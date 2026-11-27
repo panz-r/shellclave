@@ -19167,6 +19167,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: absolute CWD is not known", i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          (unsigned)n->cmd.stdin_code >
+              (unsigned)SHELL_DEP_STDIN_CODE_UNKNOWN) {
+        dep_validation_error(&r, "CMD node %u: invalid stdin code %u", i,
+                             (unsigned)n->cmd.stdin_code);
+      }
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.pipeline_time_mode > SHELL_PIPE_TIME_POSIX) {
         dep_validation_error(&r, "CMD node %u: invalid pipeline time mode %u",
                              i, (unsigned)n->cmd.pipeline_time_mode);

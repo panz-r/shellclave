@@ -4360,6 +4360,15 @@ TEST(validation_matrix) {
   ASSERT(validation.errors[0].edge_idx == 0);
   ASSERT(strstr(validation.errors[0].msg, "OOB") != NULL);
 
+  /* The stdin code is one of the four classifications. */
+  ASSERT(parse("echo ok", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  g.nodes[0].cmd.stdin_code = (shell_dep_stdin_code_t)255;
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid);
+  ASSERT(validation.error_count == 1);
+  ASSERT(strstr(validation.errors[0].msg, "stdin code") != NULL);
+
   ASSERT(parse("echo hello > out.txt", &g) == SHELL_DEP_OK);
   ASSERT(g.edge_count > 0);
   g.edges[0].type = SHELL_EDGE_READ;
