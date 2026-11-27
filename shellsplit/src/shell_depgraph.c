@@ -23,6 +23,7 @@
 #include "shell_arithmetic_internal.h"
 #include "shell_ascii.h"
 #include "shell_avl_index_internal.h"
+#include "shell_bash_options_internal.h"
 #include "shell_builtin_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_depgraph_internal.h"
@@ -1231,12 +1232,14 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
 /* The reference Bash's invocation grammar for the executed command at index
  * command of tokens (see shell_dep_stdin_code_t). Long options precede any
  * short option; in a short bundle `o` and `O` take the next word, `c` selects
- * a command string; `-` or `--` end options. Option errors make Bash exit
- * before reading. */
+ * a command string; `-` or `--` end options. Option errors, among them an
+ * unknown option name, make Bash exit before reading. The noexec option is
+ * set by -n and -o noexec and cleared by +n and +o noexec, in argument order;
+ * -D only dumps strings. */
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
     dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command) {
-  bool longs = true, command_string = false, stdin_flag = false,
-       parse_only = false;
+  bool longs = true, command_string = false, stdin_flag = false, noexec = false,
+       dump_strings = false;
   uint32_t i = command + 1;
   for (; i < tokens->count; i++) {
     if (dep_skip_nonargument(tokens, &i))
@@ -1264,7 +1267,7 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
         known |= dep_static_word_is(&word, plain[k]);
       for (size_t k = 0; longs && k < sizeof(quiet) / sizeof(quiet[0]); k++)
         if (dep_static_word_is(&word, quiet[k]))
-          known = parse_only = true;
+          known = dump_strings = true;
       if (longs && (dep_static_word_is(&word, "--rcfile") ||
                     dep_static_word_is(&word, "--init-file"))) {
         uint32_t operand = i + 1;
@@ -1289,16 +1292,31 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
         command_string = true;
       else if (letter == 's')
         stdin_flag |= minus;
-      else if (letter == 'n' || letter == 'D')
-        parse_only |= minus;
+      else if (letter == 'n')
+        noexec = minus;
+      else if (letter == 'D')
+        dump_strings |= minus;
       else if (letter == 'o' || letter == 'O') {
         /* The next word is the option name; without one, Bash lists. */
         uint32_t operand = i + 1;
         while (operand < tokens->count &&
                dep_skip_nonargument(tokens, &operand))
           operand++;
-        if (operand < tokens->count)
+        if (operand < tokens->count) {
+          dep_static_word_t name;
+          if (!dep_static_word(&tokens->tokens[operand], &name))
+            return command_string ? SHELL_DEP_STDIN_CODE_NONE
+                                  : SHELL_DEP_STDIN_CODE_UNKNOWN;
+          /* No option name is longer than the head kept of a word. */
+          if (name.length > DEP_WORD_HEAD ||
+              !(letter == 'o'
+                    ? shell_bash_set_option_name(name.head, name.length)
+                    : shell_bash_shopt_name(name.head, name.length)))
+            return SHELL_DEP_STDIN_CODE_NONE;
+          if (letter == 'o' && dep_static_word_is(&name, "noexec"))
+            noexec = minus;
           i = operand;
+        }
       } else if (!memchr("ilrabefhkmptuvxBCEHPT", letter, 21))
         return SHELL_DEP_STDIN_CODE_NONE;
     }
@@ -1318,8 +1336,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
   }
   if (operand)
     return SHELL_DEP_STDIN_CODE_NONE;
-  return parse_only ? SHELL_DEP_STDIN_CODE_PARSES
-                    : SHELL_DEP_STDIN_CODE_EXECUTES;
+  return noexec || dump_strings ? SHELL_DEP_STDIN_CODE_PARSES
+                                : SHELL_DEP_STDIN_CODE_EXECUTES;
 }
 
 /* The stdin-code fact for a simple command whose executed target is

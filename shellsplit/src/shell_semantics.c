@@ -1,5 +1,6 @@
 #include "shell_arithmetic_internal.h"
 #include "shell_ascii.h"
+#include "shell_bash_options_internal.h"
 #include "shell_builtin_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_keywords_internal.h"
@@ -279,6 +280,80 @@ static const struct {
 
 _Static_assert(sizeof(set_options) / sizeof(set_options[0]) < 32,
                "set option names must fit their selector mask");
+
+bool shell_bash_set_option_name(const char *name, size_t length) {
+  for (size_t i = 0; i < sizeof(set_options) / sizeof(set_options[0]); i++)
+    if (set_options[i].name && strlen(set_options[i].name) == length &&
+        !memcmp(set_options[i].name, name, length))
+      return true;
+  return false;
+}
+
+bool shell_bash_shopt_name(const char *name, size_t length) {
+  static const char *const names[] = {"array_expand_once",
+                                      "assoc_expand_once",
+                                      "autocd",
+                                      "bash_source_fullpath",
+                                      "cdable_vars",
+                                      "cdspell",
+                                      "checkhash",
+                                      "checkjobs",
+                                      "checkwinsize",
+                                      "cmdhist",
+                                      "compat31",
+                                      "compat32",
+                                      "compat40",
+                                      "compat41",
+                                      "compat42",
+                                      "compat43",
+                                      "compat44",
+                                      "complete_fullquote",
+                                      "direxpand",
+                                      "dirspell",
+                                      "dotglob",
+                                      "execfail",
+                                      "expand_aliases",
+                                      "extdebug",
+                                      "extglob",
+                                      "extquote",
+                                      "failglob",
+                                      "force_fignore",
+                                      "globasciiranges",
+                                      "globskipdots",
+                                      "globstar",
+                                      "gnu_errfmt",
+                                      "histappend",
+                                      "histreedit",
+                                      "histverify",
+                                      "hostcomplete",
+                                      "huponexit",
+                                      "inherit_errexit",
+                                      "interactive_comments",
+                                      "lastpipe",
+                                      "lithist",
+                                      "localvar_inherit",
+                                      "localvar_unset",
+                                      "login_shell",
+                                      "mailwarn",
+                                      "no_empty_cmd_completion",
+                                      "nocaseglob",
+                                      "nocasematch",
+                                      "noexpand_translation",
+                                      "nullglob",
+                                      "patsub_replacement",
+                                      "progcomp",
+                                      "progcomp_alias",
+                                      "promptvars",
+                                      "restricted_shell",
+                                      "shift_verbose",
+                                      "sourcepath",
+                                      "varredir_close",
+                                      "xpg_echo"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    if (strlen(names[i]) == length && !memcmp(names[i], name, length))
+      return true;
+  return false;
+}
 
 static SHELL_NONNULL(2) bool static_set_option_emit(unsigned char byte,
                                                     void *context) {
