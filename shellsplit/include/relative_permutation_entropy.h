@@ -29,7 +29,8 @@ double shell_rpe_ngram_entropy(const char *s, int n) SHELL_NONNULL(1);
  * @param s        Input string
  * @param n_perms Number of permutations to sample
  * @param n       N-gram size
- * @return        Median entropy of permutations, or NAN for invalid input or
+ * @return        Median entropy of permutations (the mean of the two middle
+ *                values for an even count), or NAN for invalid input or
  *                allocation failure. Unigram entropy (n == 1) does not depend
  *                on character order, so it is the ordinary entropy and needs
  *                no allocation. A string shorter than 12 bytes is not
@@ -63,8 +64,9 @@ double shell_rpe_conditional_entropy(const char *s) SHELL_NONNULL(1);
  * Calculate median conditional entropy over permutations
  * @param s        Input string
  * @param n_perms Number of permutations to sample
- * @return        Median conditional entropy of permutations, or NAN for
- *                invalid input or allocation failure. A string shorter than 12
+ * @return        Median conditional entropy of permutations (the mean of the
+ *                two middle values for an even count), or NAN for invalid
+ *                input or allocation failure. A string shorter than 12
  *                bytes is not permuted: the result is its own conditional
  *                entropy.
  */

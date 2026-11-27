@@ -43,6 +43,14 @@ double shell_rpe_ngram_entropy(const char *s, int n) {
 // Forward declaration
 void fixed_permute_string(char *s, int perm_index);
 
+/* The median of count sorted values: the middle one, or the mean of the two
+ * middle ones for an even count. count is positive. */
+static double sorted_median(const double *sorted, int count) {
+  size_t middle = (size_t)count / 2;
+  return count % 2 ? sorted[middle]
+                   : (sorted[middle - 1] + sorted[middle]) / 2.0;
+}
+
 // Conditional entropy H(Char_i | Char_{i-1}) - entropy of char given previous
 // char
 double shell_rpe_conditional_entropy(const char *s) {
@@ -122,7 +130,7 @@ double shell_rpe_permutation_conditional_entropy(const char *s, int n_perms) {
     }
   }
 
-  double median = entropies[n_perms / 2];
+  double median = sorted_median(entropies, n_perms);
   free(entropies);
   free(perm);
   return median;
@@ -202,7 +210,7 @@ double shell_rpe_permutation_entropy(const char *s, int n_perms, int n) {
     }
   }
 
-  double median = entropies[n_perms / 2];
+  double median = sorted_median(entropies, n_perms);
   free(entropies);
   free(perm);
   return median;

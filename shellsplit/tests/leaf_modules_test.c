@@ -1675,6 +1675,17 @@ static int entropy_test_permutation_boundaries_and_ranges(void) {
   ASSERT(isnan(shell_rpe_permutation_entropy("abcd", 5, 3)));
   ASSERT(isnan(shell_rpe_permutation_conditional_entropy("abcd", 0)));
 
+  /* The two deterministic samples of this input are 2.118078 and 2.550341
+   * bits (bigram) and 0.623159 and 1.055422 bits (conditional). The median of
+   * an even count is the mean of its two middle values, not the upper one. */
+  ASSERT(entropy_near(shell_rpe_permutation_entropy("aaaaabbbbbcc", 1, 2),
+                      2.118078, 1e-6));
+  ASSERT(entropy_near(shell_rpe_permutation_entropy("aaaaabbbbbcc", 2, 2),
+                      2.334209, 1e-6));
+  ASSERT(
+      entropy_near(shell_rpe_permutation_conditional_entropy("aaaaabbbbbcc", 2),
+                   0.839291, 1e-6));
+
   char long_input[512];
   static const char alphabet[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
