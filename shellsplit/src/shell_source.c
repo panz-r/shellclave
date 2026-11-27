@@ -328,11 +328,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
             need(body, SHELL_SOURCE_NEEDS_HEREDOC_BODY, doc->declaration.start);
           }
           /* Keep raw received content above, but publish children only from
-           * confirmed data. Appending may finish the candidate delimiter. */
+           * confirmed data. Appending may finish the candidate delimiter. The
+           * body arrives after its owner: the substitutions sit at the depth
+           * of the owning header, not of the groups open where the body is. */
           if (!(doc->content.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) &&
               !collect_expansions(collector, body, base + body_start,
                                   frame.confirmed_end - body_start,
-                                  depth + group_count, true, false, false))
+                                  out->headers[doc->header].group_depth, true,
+                                  false, false))
             return false;
           body_start = frame.after;
           if (!frame.complete)

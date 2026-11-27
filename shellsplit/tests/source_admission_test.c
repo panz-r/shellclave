@@ -1711,6 +1711,30 @@ static void source_if_headers(void) {
   }
 }
 
+/* The substitutions of a heredoc body sit one level below the command or
+ * compound that owns the heredoc, wherever the body is in the source. */
+static void source_heredoc_substitution_depths(void) {
+  static const struct {
+    const char *source;
+    uint32_t count;
+    uint16_t depths[4];
+  } cases[] = {
+      {"{ cat <<EOF\n$(echo x)\nEOF\n}", 3, {0, 1, 2}},
+      {"{ cat <<EOF; }\n$(echo x)\nEOF", 3, {0, 1, 2}},
+      {"cat <<EOF; {\n$(echo x)\nEOF\n:; }", 4, {0, 0, 1, 1}},
+      {"{ :; } <<EOF\n$(echo x)\nEOF", 3, {0, 1, 1}},
+      {"cat <<EOF\n$(echo x)\nEOF", 2, {0, 1}},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    const char *source = cases[c].source;
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(source_draft.header_count == cases[c].count);
+    for (uint32_t h = 0; h < cases[c].count; ++h)
+      CHECK(source_draft.headers[h].group_depth == cases[c].depths[h]);
+  }
+}
+
 static void source_ansi_nul_words(void) {
   for (size_t c = 0; c < sizeof(shellsplit_test_ansi_nul_words) /
                              sizeof(shellsplit_test_ansi_nul_words[0]);
@@ -4727,6 +4751,7 @@ static int run_source(int argc, char **argv) {
   source_ansi_byte_source();
   source_ansi_nul_words();
   source_if_headers();
+  source_heredoc_substitution_depths();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();
