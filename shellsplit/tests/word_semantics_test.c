@@ -445,11 +445,16 @@ static void semantics_test_abstraction_expansion(void) {
 
   const shell_runtime_context_t no_environment = {
       .env = NULL, .cwd = NULL, .resolve_symlinks = false};
+  char home_spelling[] = "~";
+  char absolute_spelling[] = "/missing";
   shell_abstract_element_t missing_home = {.type = SHELL_ABSTRACT_HP,
+                                           .original = home_spelling,
                                            .data.path.path = "~"};
   shell_abstract_element_t missing_home_path = {.type = SHELL_ABSTRACT_HP,
+                                                .original = home_spelling,
                                                 .data.path.path = NULL};
   shell_abstract_element_t missing_path = {.type = SHELL_ABSTRACT_AP,
+                                           .original = absolute_spelling,
                                            .data.path.path = NULL};
   CHECK(shell_abstract_element_expand(&missing_home, &no_environment) == NULL);
   CHECK(shell_abstract_element_expand(&missing_home_path, &context) == NULL);
@@ -462,6 +467,53 @@ static void semantics_test_abstraction_expansion(void) {
   CHECK(resolvable &&
         shell_abstract_command_expand(resolvable, &resolve_context));
   shell_abstract_command_free(resolvable);
+
+  /* The logical spelling decides a tilde prefix and the `>&` operator, so an
+   * escaped line ending inside either changes nothing. An active brace
+   * expansion is several words and resolves to none; escaped and quoted
+   * braces are literal. */
+  static const struct {
+    const char *source;
+    shell_abstract_type_t type;
+    const char *expanded; /* NULL: unresolved */
+  } logical_cases[] = {
+      {"echo ~/x", SHELL_ABSTRACT_HP, "/home/test/x"},
+      {"echo ~\\\n/x", SHELL_ABSTRACT_HP, "/home/test/x"},
+      {"echo ~\\\n", SHELL_ABSTRACT_HP, "/home/test"},
+      {"echo /tmp/{a,b}", SHELL_ABSTRACT_AP, NULL},
+      {"echo /tmp/{1..2}", SHELL_ABSTRACT_AP, NULL},
+      {"echo /tmp/{1..1}", SHELL_ABSTRACT_AP, NULL},
+      {"echo /tmp/\\{a,b\\}", SHELL_ABSTRACT_AP, "/tmp/{a,b}"},
+      {"echo /tmp/'{a,b}'", SHELL_ABSTRACT_AP, "/tmp/{a,b}"},
+  };
+  for (size_t i = 0; i < sizeof(logical_cases) / sizeof(logical_cases[0]);
+       i++) {
+    shell_abstract_command_t *logical =
+        semantics_parse_abstract(logical_cases[i].source);
+    CHECK(logical && logical->element_count == 1 &&
+          logical->elements[0]->type == logical_cases[i].type);
+    if (!logical || logical->element_count != 1)
+      continue;
+    bool complete = shell_abstract_command_expand(logical, &context);
+    const char *expanded = logical->elements[0]->expanded;
+    CHECK(complete == (logical_cases[i].expanded != NULL));
+    CHECK(logical_cases[i].expanded
+              ? expanded && !strcmp(expanded, logical_cases[i].expanded)
+              : expanded == NULL);
+    shell_abstract_command_free(logical);
+  }
+
+  static const char *const legacy_operators[] = {
+      "echo >& /tmp/out", "echo >\\\n& /tmp/out", "echo >&\\\n /tmp/out"};
+  for (size_t i = 0; i < sizeof(legacy_operators) / sizeof(legacy_operators[0]);
+       i++) {
+    shell_abstract_command_t *legacy =
+        semantics_parse_abstract(legacy_operators[i]);
+    CHECK(legacy && legacy->has_redirects && !legacy->has_abs_paths &&
+          legacy->element_count == 1 &&
+          legacy->elements[0]->type == SHELL_ABSTRACT_REDIR);
+    shell_abstract_command_free(legacy);
+  }
 }
 
 static void semantics_test_canonical_sequences(void) {

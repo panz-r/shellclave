@@ -321,11 +321,15 @@ static bool has_expanding_tilde_prefix(const char *source, size_t len) {
   if (len == 0 || source[0] != '~' ||
       !shell_source_conditional_has_tilde_expansion(source, len))
     return false;
-  if (len == 1 || source[1] == '/')
+  /* The byte after an escaped line ending is the logically adjacent one. */
+  size_t second = shell_source_logical_following(source, len, 0);
+  if (second == len || source[second] == '/')
     return true;
-  if ((source[1] == '+' || source[1] == '-') && (len == 2 || source[2] == '/'))
-    return true;
-  return shell_ascii_alpha((unsigned char)source[1]);
+  if (source[second] == '+' || source[second] == '-') {
+    size_t third = shell_source_logical_following(source, len, second);
+    return third == len || source[third] == '/';
+  }
+  return shell_ascii_alpha((unsigned char)source[second]);
 }
 
 /**
@@ -362,9 +366,18 @@ static bool is_home_path(const char *s, size_t len) {
 
 /* Bare `>&` overloads its operand: Bash treats a pathname as a target for
  * stdout and stderr, and a descriptor or `-` as duplication or close. An
- * explicit descriptor prefix always selects duplication. */
+ * explicit descriptor prefix always selects duplication. The operator may
+ * contain escaped line endings, which the logical spelling ignores. */
 static bool redirection_is_legacy_output(const shell_token_t *token) {
-  return token->length == 2 && token->start[0] == '>' && token->start[1] == '&';
+  size_t first =
+      shell_source_skip_escaped_line_endings(token->start, token->length, 0);
+  if (first >= token->length || token->start[first] != '>')
+    return false;
+  size_t second =
+      shell_source_logical_following(token->start, token->length, first);
+  return second < token->length && token->start[second] == '&' &&
+         shell_source_logical_following(token->start, token->length, second) ==
+             token->length;
 }
 
 static bool redirection_consumes_operand(const shell_token_t *token) {
@@ -1681,6 +1694,16 @@ static SHELL_NONNULL(1, 2) char *abstract_expand_parameter(
   return copy;
 }
 
+/* A path word whose active brace expansion yields several words, or none,
+ * has no single static value: quote removal alone does not resolve it. The
+ * element keeps its source spelling in original. */
+static SHELL_NONNULL(1) bool abstract_path_is_dynamic(
+    const shell_abstract_element_t *elem) {
+  return shell_source_word_expansion(elem->original, strlen(elem->original),
+                                     SHELL_SOURCE_WORD_ARGUMENT)
+      .dynamic;
+}
+
 char *shell_abstract_element_expand(shell_abstract_element_t *elem,
                                     const shell_runtime_context_t *ctx) {
   switch (elem->type) {
@@ -1707,7 +1730,7 @@ char *shell_abstract_element_expand(shell_abstract_element_t *elem,
   }
 
   case SHELL_ABSTRACT_HP: {
-    if (!elem->data.path.path)
+    if (!elem->data.path.path || abstract_path_is_dynamic(elem))
       return NULL;
     const char *path = elem->data.path.path;
 
@@ -1736,7 +1759,7 @@ char *shell_abstract_element_expand(shell_abstract_element_t *elem,
 
   case SHELL_ABSTRACT_AP:
   case SHELL_ABSTRACT_RP: {
-    if (!elem->data.path.path)
+    if (!elem->data.path.path || abstract_path_is_dynamic(elem))
       return NULL;
 
     if (!elem->data.path.is_absolute && ctx->cwd) {

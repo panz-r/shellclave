@@ -267,10 +267,13 @@ typedef struct {
  * resolves only through the context's `parameters` callback and is never read
  * from the environment, even from an entry named `1` or `?`. Path elements hold
  * the decoded word value, so escapes and quotes in the source are already
- * removed. A home path resolves only for `~` and `~/…`, from HOME in the
- * context. A
- * `~name` form names another user's home directory, which the context cannot
- * supply, so it returns NULL rather than the unexpanded text.
+ * removed. A path word with an active brace expansion (`/tmp/{a,b}`) is
+ * several words, not one path, so it returns NULL; an escaped or quoted brace
+ * is literal. A home path resolves only for `~` and `~/…`, from HOME in the
+ * context. A `~name` form names another user's home directory, which the
+ * context cannot supply, so it returns NULL rather than the unexpanded text.
+ * A path element carries its source spelling in `original`, as every parsed
+ * element does.
  *
  * Returns the expanded string (caller must free), or NULL when the element
  * cannot be resolved by this context or allocation fails.
