@@ -57,6 +57,8 @@ typedef enum {
  * in semantically unsupported arithmetic retain their lexical headers.
  * Container headers have kind GROUP; an `if` ... `fi` is one, spanning its
  * trailing redirects, with the commands of its lists nested one level deeper.
+ * A timed pipeline without a command is an argv-less stage: its header has no
+ * words and spans the modifier text.
  * words includes assignment prefixes; assignment_count identifies that initial
  * subset. first_redirect heads an ordered linked list in result.redirects;
  * follow next for redirect_count records (UINT32_MAX ends the list).

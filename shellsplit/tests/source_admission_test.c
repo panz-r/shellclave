@@ -1735,6 +1735,45 @@ static void source_heredoc_substitution_depths(void) {
   }
 }
 
+/* A timed pipeline without a command is an argv-less stage: it keeps a header
+ * with no words, as the fast parser keeps a range, and its source is the
+ * modifier text. A timed command keeps the header of its command. */
+static void source_empty_timed_headers(void) {
+  static const struct {
+    const char *source;
+    uint32_t headers, ranges;
+    const char *texts[3];
+    uint16_t depths[3];
+    uint32_t words[3];
+  } cases[] = {
+      {"time", 1, 1, {"time"}, {0}, {0}},
+      {"time -p", 1, 1, {"time -p"}, {0}, {0}},
+      {"! time", 1, 1, {"! time"}, {0}, {0}},
+      {"time; echo ok", 2, 2, {"time", "echo ok"}, {0, 0}, {0, 2}},
+      {"time & echo ok", 2, 2, {"time", "echo ok"}, {0, 0}, {0, 2}},
+      {"true && time", 2, 2, {"true ", "time"}, {0, 0}, {1, 0}},
+      {"{ time; }", 2, 1, {"{ time; }", "time"}, {0, 1}, {0, 0}},
+      {"time echo x", 1, 1, {"echo x"}, {0}, {2}},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    const char *source = cases[c].source;
+    shell_parse_result_t fast;
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(shell_parse_fast(source, strlen(source), NULL, &fast) == SHELL_OK &&
+          fast.count == cases[c].ranges);
+    CHECK(source_draft.header_count == cases[c].headers);
+    for (uint32_t h = 0; h < cases[c].headers; ++h) {
+      const shell_source_header_t *header = &source_draft.headers[h];
+      CHECK(header->source.length == strlen(cases[c].texts[h]) &&
+            !memcmp(source + header->source.start, cases[c].texts[h],
+                    header->source.length));
+      CHECK(header->group_depth == cases[c].depths[h] &&
+            header->word_count == cases[c].words[h]);
+    }
+  }
+}
+
 static void source_ansi_nul_words(void) {
   for (size_t c = 0; c < sizeof(shellsplit_test_ansi_nul_words) /
                              sizeof(shellsplit_test_ansi_nul_words[0]);
@@ -4752,6 +4791,7 @@ static int run_source(int argc, char **argv) {
   source_ansi_nul_words();
   source_if_headers();
   source_heredoc_substitution_depths();
+  source_empty_timed_headers();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();

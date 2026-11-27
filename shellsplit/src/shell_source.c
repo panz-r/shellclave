@@ -218,6 +218,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   uint32_t documents[SHELL_SOURCE_MAX_HEREDOCS];
   size_t group_count = 0, document_count = 0, covered = 0;
   bool allow_prefix = true, continuation = false;
+  /* A timed pipeline that has no command yet: its modifier text, which is the
+   * source of its argv-less header if none follows. */
+  bool empty_time = false;
+  size_t empty_time_start = 0, empty_time_end = 0;
   shell_token_t token;
   /* A new header belongs to the list of the `if` that encloses it, if any. */
 #define PLACE_IN_IF(id)                                                        \
@@ -226,6 +230,19 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       out->headers[(id)].role = group_role[group_count - 1];                   \
       out->headers[(id)].arm = group_arm[group_count - 1];                     \
     }                                                                          \
+  } while (0)
+  /* An argv-less timed stage keeps a header with no words. */
+#define FLUSH_EMPTY_TIME()                                                     \
+  do {                                                                         \
+    if (empty_time && current == UINT32_MAX) {                                 \
+      uint32_t stage = header_new(collector, base + empty_time_start,          \
+                                  depth + group_count, false);                 \
+      if (stage == UINT32_MAX)                                                 \
+        return false;                                                          \
+      PLACE_IN_IF(stage);                                                      \
+      header_finish(collector, stage, base + empty_time_end);                  \
+    }                                                                          \
+    empty_time = false;                                                        \
   } while (0)
   while (shell_tokenizer_next(&lexer, &token)) {
     size_t start = token.position, end = start + token.length;
@@ -259,6 +276,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
       }
+      empty_time = false;
       current = header_new(collector, base + start, depth + group_count, true);
       if (current == UINT32_MAX)
         return false;
@@ -272,6 +290,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     }
     if (structural && (token.type == SHELL_TOKEN_GROUP_END ||
                        token.type == SHELL_TOKEN_SUBSHELL_END)) {
+      FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);
       if (!group_count) {
         collector->failure = SHELL_SOURCE_INVALID;
@@ -288,6 +307,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
          token.type == SHELL_TOKEN_PIPE ||
          token.type == SHELL_TOKEN_PIPE_BOTH || token.type == SHELL_TOKEN_AND ||
          token.type == SHELL_TOKEN_OR)) {
+      FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);
       if (!newline || current != UINT32_MAX || !continuation) {
         allow_prefix = token.type != SHELL_TOKEN_PIPE &&
@@ -355,6 +375,15 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         allow_prefix = false;
         if (prefix.has_modifier && prefix.stage_start > start) {
           covered = prefix.stage_start;
+          if (prefix.time_mode != SHELL_PIPE_TIME_NONE) {
+            empty_time = true;
+            empty_time_start = start;
+            empty_time_end = prefix.stage_start;
+            while (
+                empty_time_end > start &&
+                shell_source_space((unsigned char)source[empty_time_end - 1]))
+              empty_time_end--;
+          }
           continue;
         }
       }
@@ -388,6 +417,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           collector->failure = SHELL_SOURCE_TRUNCATED;
           return false;
         }
+        empty_time = false;
         current =
             header_new(collector, base + start, depth + group_count, true);
         if (current == UINT32_MAX)
@@ -423,6 +453,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       continue;
     }
     if (current == UINT32_MAX) {
+      empty_time = false;
       current = header_new(collector, base + start, depth + group_count, false);
       if (current == UINT32_MAX)
         return false;
@@ -658,6 +689,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     need(body, SHELL_SOURCE_NEEDS_HEREDOC_HEADER,
          out->heredocs[documents[h]].declaration.start);
   }
+  FLUSH_EMPTY_TIME();
   header_finish(collector, current, base + length);
   /* Received extents remain useful even when the enclosing delimiter has not
    * arrived. Completeness belongs to that header, not its closed descendants.
