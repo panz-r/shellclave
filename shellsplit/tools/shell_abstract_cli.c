@@ -96,17 +96,91 @@ static bool lookup_parameter(shell_abstract_type_t type, const char *name,
   return false;
 }
 
-void process_command(const char *cmd, const shell_runtime_context_t *ctx,
-                     bool expand) {
+typedef enum {
+  LINE_OK,
+  LINE_EOF,
+  LINE_NUL,
+  LINE_TOO_LONG,
+  LINE_MEMORY,
+} line_status_t;
+
+/* The longest source line the tool abstracts. A longer line is rejected whole,
+ * not cut into several sources. */
+#define MAX_LINE_BYTES ((size_t)1 << 24)
+
+/* Read one physical line of stream into *line (capacity *capacity) without its
+ * newline and report its exact length, so a NUL byte is a byte of the source,
+ * not its end. A line with a NUL or beyond MAX_LINE_BYTES is consumed to its
+ * newline and reported, leaving the stream at the next line. */
+static line_status_t read_line(FILE *stream, char **line, size_t *capacity,
+                               size_t *length) {
+  size_t used = 0;
+  line_status_t status = LINE_OK;
+  for (;;) {
+    int current = fgetc(stream);
+    if (current == EOF) {
+      if (used == 0 && status == LINE_OK)
+        return LINE_EOF;
+      break;
+    }
+    if (current == '\n')
+      break;
+    if (current == '\0' && status == LINE_OK)
+      status = LINE_NUL;
+    if (status != LINE_OK && status != LINE_NUL)
+      continue;
+    if (used == MAX_LINE_BYTES) {
+      status = LINE_TOO_LONG;
+      continue;
+    }
+    if (used + 1 >= *capacity) {
+      size_t grown_capacity = *capacity ? *capacity * 2 : 256;
+      char *grown = malloc(grown_capacity);
+      if (!grown)
+        return LINE_MEMORY;
+      if (used)
+        memcpy(grown, *line, used);
+      free(*line);
+      *line = grown;
+      *capacity = grown_capacity;
+    }
+    (*line)[used++] = (char)current;
+  }
+  if (*capacity == 0) {
+    *line = malloc(1);
+    if (!*line)
+      return LINE_MEMORY;
+    *capacity = 1;
+  }
+  (*line)[used] = '\0';
+  *length = used;
+  return status;
+}
+
+static const char *line_problem(line_status_t status) {
+  return status == LINE_NUL        ? "contains a NUL byte"
+         : status == LINE_TOO_LONG ? "is longer than the line limit"
+                                   : "cannot be read";
+}
+
+/* Abstract one source of length bytes and print the result. Returns false when
+ * the source cannot be abstracted. */
+bool process_command(const char *cmd, size_t length,
+                     const shell_runtime_context_t *ctx, bool expand) {
   printf("========================================\n");
-  printf("Command: %s\n", cmd);
+  printf("Command: %.*s\n", (int)length, cmd);
   printf("========================================\n");
 
   shell_abstract_command_t *result = NULL;
-  if (shell_abstract_command_parse(cmd, strlen(cmd), &result) !=
-      SHELL_ABSTRACT_OK) {
+  shell_abstract_status_t status =
+      shell_abstract_command_parse(cmd, length, &result);
+  if (status == SHELL_ABSTRACT_BLANK) {
+    printf("(blank)\n\n");
+    return true;
+  }
+  if (status != SHELL_ABSTRACT_OK) {
     printf("ERROR: Failed to abstract command\n\n");
-    return;
+    return false;
   }
 
   printf("\n--- Results ---\n");
@@ -149,6 +223,7 @@ void process_command(const char *cmd, const shell_runtime_context_t *ctx,
 
   printf("\n");
   shell_abstract_command_free(result);
+  return true;
 }
 
 int main(int argc, char **argv) {
@@ -164,6 +239,9 @@ int main(int argc, char **argv) {
   char **env_add = NULL;
   const char **env = NULL;
   char *command = NULL;
+  char *line = NULL;
+  size_t line_capacity = 0;
+  bool failed = false;
   FILE *input = NULL;
   int env_count = 0;
   int env_capacity = 10;
@@ -268,18 +346,26 @@ int main(int argc, char **argv) {
       goto cleanup;
     }
 
-    char line[8192];
-    while (fgets(line, sizeof(line), input)) {
-      // Remove trailing newline
-      size_t len = strlen(line);
-      if (len > 0 && line[len - 1] == '\n') {
-        line[len - 1] = '\0';
+    line_status_t line_status;
+    size_t line_length = 0, line_number = 0;
+    while ((line_status = read_line(input, &line, &line_capacity,
+                                    &line_length)) != LINE_EOF) {
+      line_number++;
+      if (line_status == LINE_MEMORY) {
+        fprintf(stderr, "Memory error\n");
+        goto cleanup;
       }
-      // Skip empty lines and comments
-      if (line[0] == '\0' || line[0] == '#') {
+      if (line_status != LINE_OK) {
+        fprintf(stderr, "Error: line %zu %s\n", line_number,
+                line_problem(line_status));
+        failed = true;
         continue;
       }
-      process_command(line, &ctx, expand);
+      // Skip empty lines and comments
+      if (line_length == 0 || line[0] == '#') {
+        continue;
+      }
+      failed |= !process_command(line, line_length, &ctx, expand);
     }
 
     if (ferror(input)) {
@@ -309,20 +395,28 @@ int main(int argc, char **argv) {
     }
     *position = '\0';
 
-    process_command(command, &ctx, expand);
+    failed |= !process_command(command, strlen(command), &ctx, expand);
   } else {
     // Read from stdin
-    char line[8192];
     printf("Enter shell commands (Ctrl-D to end):\n");
-    while (fgets(line, sizeof(line), stdin)) {
-      // Remove trailing newline
-      size_t len = strlen(line);
-      if (len > 0 && line[len - 1] == '\n') {
-        line[len - 1] = '\0';
+    line_status_t line_status;
+    size_t line_length = 0, line_number = 0;
+    while ((line_status = read_line(stdin, &line, &line_capacity,
+                                    &line_length)) != LINE_EOF) {
+      line_number++;
+      if (line_status == LINE_MEMORY) {
+        fprintf(stderr, "Memory error\n");
+        goto cleanup;
       }
-      if (line[0] == '\0')
+      if (line_status != LINE_OK) {
+        fprintf(stderr, "Error: line %zu %s\n", line_number,
+                line_problem(line_status));
+        failed = true;
         continue;
-      process_command(line, &ctx, expand);
+      }
+      if (line_length == 0)
+        continue;
+      failed |= !process_command(line, line_length, &ctx, expand);
     }
     if (ferror(stdin)) {
       fprintf(stderr, "Error: Cannot read stdin\n");
@@ -330,13 +424,14 @@ int main(int argc, char **argv) {
     }
   }
 
-  status = EXIT_SUCCESS;
+  status = failed ? EXIT_FAILURE : EXIT_SUCCESS;
 cleanup:
   if (input && fclose(input) != 0) {
     fprintf(stderr, "Error: Cannot close input file\n");
     status = EXIT_FAILURE;
   }
   free(command);
+  free(line);
   free(env_add);
   free(env);
 

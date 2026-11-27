@@ -19,7 +19,7 @@
 
 typedef struct {
   size_t fail_at, allocations, live, opens, closes, cwd_calls, expansions;
-  void *owned[3];
+  void *owned[6];
   const char *expected_cwd;
   bool missing, read_error, close_error, unknown_cwd;
 } cli_fixture_t;
@@ -222,6 +222,42 @@ static void run_case(unsigned cwd_mode, input_kind_t input_kind, size_t fail_at,
   CHECK(fclose(out) == 0 && fclose(err) == 0 && fclose(cli_stdin) == 0);
 }
 
+/* Standard input is read whole line by line with its exact length: a source the
+ * abstraction rejects, a NUL byte or a line beyond one read buffer must not
+ * pass for success or split into several sources. */
+static void run_input_case(const char *input, size_t length, int exit_status,
+                           size_t commands) {
+  fixture = (cli_fixture_t){.expected_cwd = "/workspace"};
+  char *args[] = {"abstract-cli", "-c", "/workspace", NULL};
+  FILE *out = tmpfile(), *err = tmpfile();
+  cli_stdin = tmpfile();
+  CHECK(out && err && cli_stdin);
+  CHECK(fwrite(input, 1, length, cli_stdin) == length);
+  CHECK(fseek(cli_stdin, 0, SEEK_SET) == 0);
+  CHECK(fflush(stdout) == 0 && fflush(stderr) == 0);
+  int saved_out = dup(STDOUT_FILENO), saved_err = dup(STDERR_FILENO);
+  CHECK(saved_out >= 0 && saved_err >= 0);
+  CHECK(dup2(fileno(out), STDOUT_FILENO) >= 0);
+  CHECK(dup2(fileno(err), STDERR_FILENO) >= 0);
+  optind = 0;
+  opterr = 0;
+  int status = abstract_cli_main(3, args);
+  CHECK(fflush(stdout) == 0 && fflush(stderr) == 0);
+  CHECK(dup2(saved_out, STDOUT_FILENO) >= 0);
+  CHECK(dup2(saved_err, STDERR_FILENO) >= 0);
+  CHECK(close(saved_out) == 0 && close(saved_err) == 0);
+  CHECK(status == exit_status && fixture.live == 0);
+  CHECK(fseek(out, 0, SEEK_SET) == 0);
+  static char output[65536];
+  size_t read = fread(output, 1, sizeof(output) - 1, out);
+  output[read] = '\0';
+  size_t seen = 0;
+  for (const char *at = output; (at = strstr(at, "Command:")); at++)
+    seen++;
+  CHECK(seen == commands);
+  CHECK(fclose(out) == 0 && fclose(err) == 0 && fclose(cli_stdin) == 0);
+}
+
 /* -p supplies positional and special parameters; an environment entry with
  * such a name must not. Capture the expansion report for both. */
 static void run_parameter_case(bool with_parameters) {
@@ -285,6 +321,17 @@ int main(void) {
   }
   run_parameter_case(false);
   run_parameter_case(true);
+  run_input_case("echo ok\n", 8, EXIT_SUCCESS, 1);
+  run_input_case("echo \"\n", 6, EXIT_FAILURE, 1);
+  run_input_case("echo ok\0; echo ignored\nls\n", 25, EXIT_FAILURE, 1);
+  {
+    /* One line longer than the old 8192-byte buffer is one source. */
+    static char long_line[10000];
+    memcpy(long_line, "echo ", 5);
+    memset(long_line + 5, 'a', sizeof(long_line) - 6);
+    long_line[sizeof(long_line) - 1] = '\n';
+    run_input_case(long_line, sizeof(long_line), EXIT_SUCCESS, 1);
+  }
   puts("abstract CLI ownership and operational failures passed");
   return 0;
 }
