@@ -2653,6 +2653,10 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
        * word that continues a command. The other keywords can. */
       bool settled = !(draft && can_append && word_end == input_length) ||
                      (keyword && keyword->kind == SHELL_KEYWORD_FI);
+      /* A complete source has no use for a `]]` where a command starts: no
+       * conditional is open. A draft keeps it as an unsupported word. */
+      if (keyword && !draft && keyword->kind == SHELL_KEYWORD_TEST_CLOSE)
+        return list_invalid_at(draft, token.position);
       if (keyword && settled &&
           (keyword->kind == SHELL_KEYWORD_IF ||
            keyword->kind == SHELL_KEYWORD_THEN ||

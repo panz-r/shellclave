@@ -1917,6 +1917,9 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       /* Prefixes commit a simple command, not reserved control syntax. */
       {"VALUE=x [[ $VALUE == x ]]", 1},
       {">out [[ x ]]", 1},
+      /* A `]]` that closes nothing is an ordinary word after a command word. */
+      {"echo ]]", 1},
+      {"echo ']]'", 1},
       {"VALUE=x then", 1},
       {">out then", 1},
   };
@@ -1966,6 +1969,14 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       "echo ok >\n",
       "echo ok { cat; }",
       "{ echo; } echo",
+      /* A `]]` at command position closes no conditional. */
+      "]]",
+      ": | ]]",
+      ": && ]]",
+      "! ]]",
+      "echo one; ]]",
+      "{ ]]; }",
+      "[[ 1 ]] ]]",
   };
   for (size_t i = 0;
        i < sizeof(invalid_list_forms) / sizeof(invalid_list_forms[0]); i++) {
