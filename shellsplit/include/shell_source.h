@@ -55,34 +55,34 @@ typedef enum {
  * ordered operands, normalized predicate and lexical negation, and no argv.
  * Supported literal arithmetic has no nested headers; executable substitutions
  * in semantically unsupported arithmetic retain their lexical headers.
- * Container headers have kind GROUP. words includes assignment prefixes;
- * assignment_count identifies that initial subset. first_redirect heads an
- * ordered linked list in result.redirects; follow next for redirect_count
- * records (UINT32_MAX ends the list). Quoted/expanded words retain their exact
- * source spelling; use Shellsplit's isolated-word interfaces when a static
- * decoded value is needed. complete establishes this header's grammar only,
- * never execution or native-write eligibility. A closed nested header can be
- * complete inside an unfinished enclosing group, word, or heredoc body. An open
- * compound spans all received bytes through EOF and is incomplete; its closed
- * children remain complete. COMPLETE source has complete headers. A comment
- * ends at its raw LF even when its final byte is a backslash; that LF separates
- * headers normally. Completed substitutions retain their headers, redirects and
- * heredocs even when a following word fragment is unfinished. Malformed closed
- * children invalidate the draft; appending cannot repair their enclosed
- * grammar. Closed children using Bash's implicit heredoc termination at EOF are
- * UNSUPPORTED: complete delimiter words exist, but exact termination framing
- * is not modeled. Missing delimiter words remain grammar errors.
- * Supported unfinished $(), process substitutions and backticks retain their
- * received local headers too. Their unfinished redirect operands remain
- * append-repairable recursively, including after compounds. Local recovery
- * facts do not replace the outer unfinished construct's public diagnostic;
- * only earlier complete top-level list units can qualify as a prefix.
- * Legacy backticks requiring escape-layer removal
- * are UNSUPPORTED (complete or unfinished); raw spans cannot faithfully
- * represent their decoded child source. Literal escaped/quoted backticks are
- * unaffected. group_depth and compound prevent treating a compound's redirects
- * as a simple command's. Parentheses/substitutions never expose their body as
- * outer words.
+ * Container headers have kind GROUP; an `if` ... `fi` is one, spanning its
+ * trailing redirects, with the commands of its lists nested one level deeper.
+ * words includes assignment prefixes; assignment_count identifies that initial
+ * subset. first_redirect heads an ordered linked list in result.redirects;
+ * follow next for redirect_count records (UINT32_MAX ends the list).
+ * Quoted/expanded words retain their exact source spelling; use Shellsplit's
+ * isolated-word interfaces when a static decoded value is needed. complete
+ * establishes this header's grammar only, never execution or native-write
+ * eligibility. A closed nested header can be complete inside an unfinished
+ * enclosing group, word, or heredoc body. An open compound spans all received
+ * bytes through EOF and is incomplete; its closed children remain complete.
+ * COMPLETE source has complete headers. A comment ends at its raw LF even when
+ * its final byte is a backslash; that LF separates headers normally. Completed
+ * substitutions retain their headers, redirects and heredocs even when a
+ * following word fragment is unfinished. Malformed closed children invalidate
+ * the draft; appending cannot repair their enclosed grammar. Closed children
+ * using Bash's implicit heredoc termination at EOF are UNSUPPORTED: complete
+ * delimiter words exist, but exact termination framing is not modeled. Missing
+ * delimiter words remain grammar errors. Supported unfinished $(), process
+ * substitutions and backticks retain their received local headers too. Their
+ * unfinished redirect operands remain append-repairable recursively, including
+ * after compounds. Local recovery facts do not replace the outer unfinished
+ * construct's public diagnostic; only earlier complete top-level list units can
+ * qualify as a prefix. Legacy backticks requiring escape-layer removal are
+ * UNSUPPORTED (complete or unfinished); raw spans cannot faithfully represent
+ * their decoded child source. Literal escaped/quoted backticks are unaffected.
+ * group_depth and compound prevent treating a compound's redirects as a simple
+ * command's. Parentheses/substitutions never expose their body as outer words.
  */
 typedef struct {
   shell_source_span_t source;
@@ -103,6 +103,10 @@ typedef struct {
   uint32_t word_count, assignment_count;
   uint32_t first_redirect, redirect_count;
   uint16_t group_depth;
+  /* The list of the `if` group that immediately encloses this header
+   * (shell_range_role_t) and its arm: 0 for `if` ... `then`, 1 for the first
+   * `elif`, and so on, as for shell_range_t. Both are 0 outside an `if`. */
+  uint8_t role, arm;
   bool complete, compound;
 } shell_source_header_t;
 

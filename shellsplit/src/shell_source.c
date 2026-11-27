@@ -212,10 +212,21 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   shell_tokenizer_state_t lexer;
   shell_tokenizer_init_prechecked(&lexer, source, length);
   uint32_t current = UINT32_MAX, groups[SHELL_MAX_GROUPS];
+  /* Per open group: whether it is an `if`, and the list and arm it is in. */
+  bool group_is_if[SHELL_MAX_GROUPS] = {false};
+  uint8_t group_role[SHELL_MAX_GROUPS] = {0}, group_arm[SHELL_MAX_GROUPS] = {0};
   uint32_t documents[SHELL_SOURCE_MAX_HEREDOCS];
   size_t group_count = 0, document_count = 0, covered = 0;
   bool allow_prefix = true, continuation = false;
   shell_token_t token;
+  /* A new header belongs to the list of the `if` that encloses it, if any. */
+#define PLACE_IN_IF(id)                                                        \
+  do {                                                                         \
+    if ((id) != UINT32_MAX && group_count && group_is_if[group_count - 1]) {   \
+      out->headers[(id)].role = group_role[group_count - 1];                   \
+      out->headers[(id)].arm = group_arm[group_count - 1];                     \
+    }                                                                          \
+  } while (0)
   while (shell_tokenizer_next(&lexer, &token)) {
     size_t start = token.position, end = start + token.length;
     if (start < covered)
@@ -251,6 +262,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       current = header_new(collector, base + start, depth + group_count, true);
       if (current == UINT32_MAX)
         return false;
+      PLACE_IN_IF(current);
+      group_is_if[group_count] = false;
       groups[group_count++] = current;
       current = UINT32_MAX;
       allow_prefix = true;
@@ -342,9 +355,75 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           continue;
         }
       }
+    }
+    /* The words of an `if` that structure the list are no command: they open
+     * or close its container and sections, the grammar having placed them. A
+     * word still open at the end of a draft may grow, and stays a word. After
+     * a closed compound without redirects, the words that end a list do too. */
+    size_t keyword_end = 0;
+    const shell_keyword_t *structure =
+        (token.type == SHELL_TOKEN_COMMAND ||
+         token.type == SHELL_TOKEN_ARGUMENT) &&
+                (current == UINT32_MAX ||
+                 (out->headers[current].compound &&
+                  out->headers[current].redirect_count == 0))
+            ? shell_source_keyword(source, length, start, &keyword_end)
+            : NULL;
+    if (structure && current != UINT32_MAX &&
+        structure->kind == SHELL_KEYWORD_IF)
+      structure = NULL;
+    if (structure &&
+        (structure->kind == SHELL_KEYWORD_FI ||
+         (keyword_end != length && (structure->kind == SHELL_KEYWORD_IF ||
+                                    structure->kind == SHELL_KEYWORD_THEN ||
+                                    structure->kind == SHELL_KEYWORD_ELIF ||
+                                    structure->kind == SHELL_KEYWORD_ELSE)))) {
+      current = UINT32_MAX;
+      bool inside_if = group_count && group_is_if[group_count - 1];
+      if (structure->kind == SHELL_KEYWORD_IF) {
+        if (group_count == SHELL_MAX_GROUPS) {
+          collector->failure = SHELL_SOURCE_TRUNCATED;
+          return false;
+        }
+        current =
+            header_new(collector, base + start, depth + group_count, true);
+        if (current == UINT32_MAX)
+          return false;
+        PLACE_IN_IF(current);
+        group_is_if[group_count] = true;
+        group_role[group_count] = SHELL_RANGE_ROLE_CONDITION;
+        group_arm[group_count] = 0;
+        groups[group_count++] = current;
+        current = UINT32_MAX;
+      } else if (structure->kind == SHELL_KEYWORD_FI) {
+        if (!inside_if) {
+          collector->failure = SHELL_SOURCE_INVALID;
+          invalid(collector, base + start);
+          return false;
+        }
+        current = groups[--group_count];
+        header_finish(collector, current, base + keyword_end);
+      } else if (inside_if) {
+        size_t top = group_count - 1;
+        if (structure->kind == SHELL_KEYWORD_THEN) {
+          group_role[top] = SHELL_RANGE_ROLE_THEN;
+        } else {
+          group_role[top] = structure->kind == SHELL_KEYWORD_ELIF
+                                ? SHELL_RANGE_ROLE_CONDITION
+                                : SHELL_RANGE_ROLE_ELSE;
+          group_arm[top]++;
+        }
+      }
+      covered = keyword_end;
+      allow_prefix = true;
+      continuation = false;
+      continue;
+    }
+    if (current == UINT32_MAX) {
       current = header_new(collector, base + start, depth + group_count, false);
       if (current == UINT32_MAX)
         return false;
+      PLACE_IN_IF(current);
       continuation = false;
     }
     collector->header = current;
@@ -547,16 +626,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
             ? shell_source_keyword(source, length, start, NULL)
             : NULL;
     if (keyword) {
-      /* The `if` family is structure, not a word of any command: the grammar
-       * places it. Every other reserved word is unsupported once complete. */
-      if ((word_end != length && (keyword->kind == SHELL_KEYWORD_IF ||
-                                  keyword->kind == SHELL_KEYWORD_THEN ||
-                                  keyword->kind == SHELL_KEYWORD_ELIF ||
-                                  keyword->kind == SHELL_KEYWORD_ELSE)) ||
-          keyword->kind == SHELL_KEYWORD_FI) {
-        covered = word_end;
-        continue;
-      }
+      /* The `if` family is structure and was placed above, unless it is the
+       * word still open at the end of a draft. Every other reserved word is
+       * unsupported once complete. */
       if (word_end != length)
         return false;
       header->complete = false;

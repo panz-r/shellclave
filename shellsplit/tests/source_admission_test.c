@@ -1605,6 +1605,112 @@ static void source_ansi_byte_source(void) {
         SHELL_SOURCE_INVALID_INPUT);
 }
 
+/* An `if` is one container header spanning its redirects, and the commands of
+ * its lists nest one level deeper, each knowing its list and arm. */
+static void source_if_headers(void) {
+  typedef struct {
+    const char *text;
+    bool compound;
+    uint16_t depth;
+    uint32_t words, redirects;
+    uint8_t role, arm;
+  } header_expectation_t;
+  static const struct {
+    const char *source;
+    shell_source_status_t status;
+    uint32_t count;
+    header_expectation_t headers[8];
+  } cases[] = {
+      {"if :; then :; fi >out",
+       SHELL_SOURCE_COMPLETE,
+       3,
+       {{"if :; then :; fi >out", true, 0, 0, 1, 0, 0},
+        {":", false, 1, 1, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {":", false, 1, 1, 0, SHELL_RANGE_ROLE_THEN, 0}}},
+      {"if :; then { :; }; fi",
+       SHELL_SOURCE_COMPLETE,
+       4,
+       {{"if :; then { :; }; fi", true, 0, 0, 0, 0, 0},
+        {":", false, 1, 1, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {"{ :; }", true, 1, 0, 0, SHELL_RANGE_ROLE_THEN, 0},
+        {":", false, 2, 1, 0, 0, 0}}},
+      {"if a; then b; elif c; then d; else e; fi",
+       SHELL_SOURCE_COMPLETE,
+       6,
+       {{"if a; then b; elif c; then d; else e; fi", true, 0, 0, 0, 0, 0},
+        {"a", false, 1, 1, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {"b", false, 1, 1, 0, SHELL_RANGE_ROLE_THEN, 0},
+        {"c", false, 1, 1, 0, SHELL_RANGE_ROLE_CONDITION, 1},
+        {"d", false, 1, 1, 0, SHELL_RANGE_ROLE_THEN, 1},
+        {"e", false, 1, 1, 0, SHELL_RANGE_ROLE_ELSE, 2}}},
+      {"if { :; } then x; fi",
+       SHELL_SOURCE_COMPLETE,
+       4,
+       {{"if { :; } then x; fi", true, 0, 0, 0, 0, 0},
+        {"{ :; }", true, 1, 0, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {":", false, 2, 1, 0, 0, 0},
+        {"x", false, 1, 1, 0, SHELL_RANGE_ROLE_THEN, 0}}},
+      {"if ( : ) then x; elif { :; } then y; else z; fi",
+       SHELL_SOURCE_COMPLETE,
+       8,
+       {{"if ( : ) then x; elif { :; } then y; else z; fi", true, 0, 0, 0, 0,
+         0},
+        {"( : )", true, 1, 0, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {": ", false, 2, 1, 0, 0, 0},
+        {"x", false, 1, 1, 0, SHELL_RANGE_ROLE_THEN, 0},
+        {"{ :; }", true, 1, 0, 0, SHELL_RANGE_ROLE_CONDITION, 1},
+        {":", false, 2, 1, 0, 0, 0},
+        {"y", false, 1, 1, 0, SHELL_RANGE_ROLE_THEN, 1},
+        {"z", false, 1, 1, 0, SHELL_RANGE_ROLE_ELSE, 2}}},
+      /* Escaped line endings inside a keyword do not change what it is. */
+      {"i\\\nf :; then :; f\\\ni >o\\\nut",
+       SHELL_SOURCE_COMPLETE,
+       3,
+       {{"i\\\nf :; then :; f\\\ni >o\\\nut", true, 0, 0, 1, 0, 0},
+        {":", false, 1, 1, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {":", false, 1, 1, 0, SHELL_RANGE_ROLE_THEN, 0}}},
+      {"if :; then if :; then :; fi; fi",
+       SHELL_SOURCE_COMPLETE,
+       5,
+       {{"if :; then if :; then :; fi; fi", true, 0, 0, 0, 0, 0},
+        {":", false, 1, 1, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {"if :; then :; fi", true, 1, 0, 0, SHELL_RANGE_ROLE_THEN, 0},
+        {":", false, 2, 1, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {":", false, 2, 1, 0, SHELL_RANGE_ROLE_THEN, 0}}},
+      {"if :; then :;",
+       SHELL_SOURCE_INCOMPLETE,
+       3,
+       {{"if :; then :;", true, 0, 0, 0, 0, 0},
+        {":", false, 1, 1, 0, SHELL_RANGE_ROLE_CONDITION, 0},
+        {":", false, 1, 1, 0, SHELL_RANGE_ROLE_THEN, 0}}},
+      {"echo if",
+       SHELL_SOURCE_COMPLETE,
+       1,
+       {{"echo if", false, 0, 2, 0, 0, 0}}},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    const char *source = cases[c].source;
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+          cases[c].status);
+    CHECK(source_draft.header_count == cases[c].count);
+    for (uint32_t h = 0; h < cases[c].count; ++h) {
+      const shell_source_header_t *header = &source_draft.headers[h];
+      const header_expectation_t *want = &cases[c].headers[h];
+      CHECK(header->source.length == strlen(want->text) &&
+            !memcmp(source + header->source.start, want->text,
+                    header->source.length));
+      CHECK(header->compound == want->compound &&
+            header->group_depth == want->depth &&
+            header->word_count == want->words &&
+            header->redirect_count == want->redirects &&
+            header->role == want->role && header->arm == want->arm);
+    }
+    /* Only the container of an unfinished `if` is incomplete. */
+    CHECK(source_draft.headers[0].complete ==
+          (cases[c].status == SHELL_SOURCE_COMPLETE));
+  }
+}
+
 static void source_ansi_nul_words(void) {
   for (size_t c = 0; c < sizeof(shellsplit_test_ansi_nul_words) /
                              sizeof(shellsplit_test_ansi_nul_words[0]);
@@ -4620,6 +4726,7 @@ static int run_source(int argc, char **argv) {
   source_dollar_pair_does_not_open_a_parameter();
   source_ansi_byte_source();
   source_ansi_nul_words();
+  source_if_headers();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();
