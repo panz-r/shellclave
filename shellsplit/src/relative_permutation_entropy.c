@@ -10,12 +10,15 @@
 double shell_rpe_ngram_entropy(const char *s, int n) {
   if ((n != 1) && (n != 2))
     return NAN;
-  int freq[256 * 256] = {0}; // Supports up to 2-grams
+  uint32_t freq[256 * 256] = {0}; // Supports up to 2-grams
   size_t total_ngrams = 0;
   size_t len = strlen(s);
 
   if (len < (size_t)n)
     return 0.0;
+  /* The counts are 32 bits wide. */
+  if (len - (size_t)n + 1 > UINT32_MAX)
+    return NAN;
 
   for (size_t i = 0; i <= len - (size_t)n; i++) {
     int index = 0;

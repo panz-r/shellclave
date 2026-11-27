@@ -20,7 +20,8 @@ extern "C" {
  * Calculate n-gram entropy
  * @param s  Input string
  * @param n  N-gram size (1 for char, 2 for 2-gram)
- * @return   Entropy in bits, or NAN for invalid input
+ * @return   Entropy in bits, or NAN for an unsupported n or a string with more
+ *           than UINT32_MAX n-grams
  */
 double shell_rpe_ngram_entropy(const char *s, int n) SHELL_NONNULL(1);
 
