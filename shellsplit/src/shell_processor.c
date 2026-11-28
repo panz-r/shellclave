@@ -1274,11 +1274,13 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
   info->command_tokens = command_tokens;
   info->command_token_count = command_count;
   info->assignment_prefix_count = 0;
+  /* Assignment recognition is lexical: a wholly elided word, such as an empty
+   * process substitution, is still a word that is not an assignment, so it
+   * ends the prefix although it leaves no argv word behind. */
   for (size_t i = 0; i < command_count; i++) {
     if (shell_source_word_is_elided(command_tokens[i].start,
-                                    command_tokens[i].length))
-      continue;
-    if (!processed_word_is_assignment(&command_tokens[i]))
+                                    command_tokens[i].length) ||
+        !processed_word_is_assignment(&command_tokens[i]))
       break;
     info->assignment_prefix_count = i + 1;
   }

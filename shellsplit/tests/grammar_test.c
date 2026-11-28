@@ -13068,6 +13068,38 @@ static void parser_test_decoded_word_retains_substitution_source(void) {
               valid);
 }
 
+/* A wholly elided word is still a word that is not an assignment: it ends the
+ * assignment prefix, so what follows it is an ordinary argv word. */
+static void parser_test_elided_word_ends_assignment_prefix(void) {
+  static const struct {
+    const char *source;
+    size_t prefix;
+    const char *netargv;
+  } cases[] = {
+      {"<() X=1 echo hi", 0, "3:X=1,4:echo,2:hi,"},
+      {"<() X=1", 0, "3:X=1,"},
+      {"X=1 <() echo hi", 1, "4:echo,2:hi,"},
+      {"X=1 <() Y=2 echo hi", 1, "3:Y=2,4:echo,2:hi,"},
+      {"X=1 echo hi", 1, "4:echo,2:hi,"},
+  };
+  bool valid = true;
+  for (size_t i = 0; valid && i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_command_info_t *infos = NULL;
+    size_t count = 0;
+    shell_netstring_buffer_t netargv = {0};
+    valid = shell_process_command(cases[i].source, strlen(cases[i].source),
+                                  NULL, &infos, &count) == SHELL_PROCESS_OK &&
+            count == 1 && infos[0].assignment_prefix_count == cases[i].prefix &&
+            shell_render_netargv_buffer(&infos[0], NULL, &netargv) ==
+                SHELL_PROCESS_OK &&
+            netargv.length == strlen(cases[i].netargv) &&
+            !memcmp(netargv.data, cases[i].netargv, netargv.length);
+    shell_netstring_buffer_free(&netargv);
+    shell_command_infos_free(infos, count);
+  }
+  parser_test("An elided word ends the assignment prefix", valid);
+}
+
 /* Zero-length input is invalid input for the structured processor, while
  * whitespace, comments and escaped line endings are valid blank source. */
 static void parser_test_structured_blank_and_empty_source(void) {
@@ -14368,6 +14400,7 @@ static int run_parser(int argc, char **argv) {
   parser_test_escaped_backslash_before_newline();
   parser_test_ansi_c_braced_hex_escape();
   parser_test_decoded_word_retains_substitution_source();
+  parser_test_elided_word_ends_assignment_prefix();
   parser_test_structured_blank_and_empty_source();
   parser_test_if_keyword_after_compound();
   parser_test_unsupported_syntax_after_compound_keyword();
