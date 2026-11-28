@@ -1129,6 +1129,21 @@ static bool span_is_url(st_text_span_t token) {
         c != '.')
       return false;
   }
+  /* An http or https URL names a host: its authority, up to the first slash,
+   * question mark or number sign, has a nonempty host after any userinfo.
+   * Hostless forms such as file:///tmp/x keep their meaning. */
+  if (span_eq_ci((st_text_span_t){token.data, scheme_length}, "http") ||
+      span_eq_ci((st_text_span_t){token.data, scheme_length}, "https")) {
+    size_t host = scheme_length + 3, end = host;
+    while (end < token.length && token.data[end] != '/' &&
+           token.data[end] != '?' && token.data[end] != '#')
+      end++;
+    for (size_t i = host; i < end; i++)
+      if (token.data[i] == '@')
+        host = i + 1;
+    if (host >= end || token.data[host] == ':')
+      return false;
+  }
   return true;
 }
 
