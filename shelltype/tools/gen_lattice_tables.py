@@ -409,47 +409,52 @@ def main() -> None:
 
         cur_j, cur_c = parse_hand_coded_tables(current)
 
-        print("=== JOIN TABLE DIFF ===")
-        for a in TYPE_ORDER:
-            gen_row = [join[a][b] for b in TYPE_ORDER]
-            if a in cur_j:
-                cur_vals = cur_j[a]
+        failed = False
+
+        def report(name, rows, expected_row, fmt):
+            """Print one table's rows against the generated ones.
+
+            A row must have one entry per type: a short initializer is
+            zero-filled by C, and a long one is a compile error away from
+            hiding a shifted column."""
+            nonlocal failed
+            for a in TYPE_ORDER:
+                if a not in rows:
+                    print(f"  ST_TYPE_{a}: MISSING in current")
+                    failed = True
+                    continue
+                cur_vals = rows[a]
+                gen_row = expected_row(a)
                 diffs = []
+                if len(cur_vals) != len(TYPE_ORDER):
+                    diffs.append(
+                        f"row has {len(cur_vals)} entries, "
+                        f"expected {len(TYPE_ORDER)}")
                 for bi, b in enumerate(TYPE_ORDER):
-                    if bi < len(cur_vals):
-                        gen_val = gen_row[bi]
-                        cur_val = cur_vals[bi].replace("ST_TYPE_", "")
-                        if cur_val != gen_val:
-                            diffs.append(f"{b}: hand={cur_val} gen={gen_val}")
+                    if bi >= len(cur_vals):
+                        diffs.append(f"{b}: missing, gen={gen_row[bi]}")
+                    elif fmt(cur_vals[bi]) != gen_row[bi]:
+                        diffs.append(
+                            f"{b}: hand={fmt(cur_vals[bi])} gen={gen_row[bi]}")
                 if diffs:
+                    failed = True
                     print(f"  ST_TYPE_{a}:")
                     for d in diffs:
                         print(f"    col[{d}]")
                 else:
                     print(f"  ST_TYPE_{a}: OK")
-            else:
-                print(f"  ST_TYPE_{a}: MISSING in current")
+
+        print("=== JOIN TABLE DIFF ===")
+        report("join", cur_j, lambda a: [join[a][b] for b in TYPE_ORDER],
+               lambda value: value.replace("ST_TYPE_", ""))
 
         print()
         print("=== COMPAT TABLE DIFF ===")
-        for a in TYPE_ORDER:
-            gen_row = ["true" if le_matrix[a][b] else "false" for b in TYPE_ORDER]
-            if a in cur_c:
-                cur_vals = cur_c[a]
-                diffs = []
-                for bi, b in enumerate(TYPE_ORDER):
-                    if bi < len(cur_vals):
-                        if cur_vals[bi] != gen_row[bi]:
-                            diffs.append(f"{b}: hand={cur_vals[bi]} gen={gen_row[bi]}")
-                if diffs:
-                    print(f"  ST_TYPE_{a}:")
-                    for d in diffs:
-                        print(f"    col[{d}]")
-                else:
-                    print(f"  ST_TYPE_{a}: OK")
-            else:
-                print(f"  ST_TYPE_{a}: MISSING in current")
-        return
+        report("compat", cur_c,
+               lambda a: ["true" if le_matrix[a][b] else "false"
+                          for b in TYPE_ORDER],
+               lambda value: value)
+        sys.exit(1 if failed else 0)
 
     # Generate C tables to stdout
     print(header_comment())

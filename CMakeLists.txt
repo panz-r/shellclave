@@ -742,6 +742,13 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestCommandFixtureEscaping.cmake")
   set_tests_properties(shellclave_command_fixture_escaping
     PROPERTIES LABELS "fixtures")
+  add_test(NAME shelltype_lattice_table_checker
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/shelltype/tests/test_gen_lattice_tables.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/shelltype/tools/gen_lattice_tables.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/shelltype/src/normalize.c")
+  set_tests_properties(shelltype_lattice_table_checker
+    PROPERTIES LABELS "shelltype")
   add_test(NAME shellsplit_sanitize_command_fixtures
     COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/shellsplit/tests/test_sanitize_command_fixtures.py"
