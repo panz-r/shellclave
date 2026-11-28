@@ -89,10 +89,49 @@ def main() -> None:
         )
         assert unsafe.returncode != 0
 
+        # Paths whose spelling cannot be anonymized without changing the
+        # shell syntax are refused, and a non-ASCII byte never becomes glob
+        # syntax.
+        hostile = root / "hostile.json"
+        hostile.write_text(
+            json.dumps(
+                [
+                    {"command": "echo /home/first\\ last/file"},
+                    {"command": "echo /home/$USER/file"},
+                    {"command": "echo /home/{one,two}/file"},
+                    {"command": "echo /home/alice/file"},
+                    {"command": "echo café"},
+                    {"command": "echo ✓ 'a?b'"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        hostile_output = root / "hostile-fixtures.json"
+        subprocess.run(
+            [sys.executable, str(sanitizer), str(hostile), str(hostile_output)],
+            check=True,
+        )
+        assert json.loads(hostile_output.read_text(encoding="utf-8"))[
+            "commands"
+        ] == ["echo /home/user/file", "echo caf_", "echo ok 'a?b'"]
+
+        # An empty result is refused when generated, as the verifier refuses it.
+        for records in ([], [{"command": "echo /home/$USER/file"}]):
+            empty = root / "empty.json"
+            empty_output = root / "empty-fixtures.json"
+            empty.write_text(json.dumps(records), encoding="utf-8")
+            generated = subprocess.run(
+                [sys.executable, str(sanitizer), str(empty), str(empty_output)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            assert generated.returncode != 0 and not empty_output.exists()
+
     assert fixture["format"] == "shellclave-command-fixtures-v1"
     assert fixture["commands"] == [
         "cd /home/user/private && ls /work/project",
-        "cat /project/DataStoreIterator.c [ok]",
+        "cat /project/DataStoreIterator.c ok",
         "git clone https://example.invalid/org/repo.git",
         "git fetch user@example.invalid:org/repo.git",
         "ssh user@example.invalid uname -a",

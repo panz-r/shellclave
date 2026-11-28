@@ -34,6 +34,25 @@ IDENTIFYING_PATHS = (
     (re.compile(r"/w/[^/\s\"'`|&;()<>]+"), "/work/project"),
 )
 
+# Only a plainly literal component can be replaced without changing how the
+# shell reads the word. An escape, expansion, brace list or pattern in it
+# means the replacement would change the argument boundaries or drop the
+# expansion, so the whole command is refused instead.
+LITERAL_COMPONENT = re.compile(r"/[^/]+/([A-Za-z0-9._@+-]+)\Z")
+
+
+class _Unanonymizable(Exception):
+    """The command cannot be anonymized without changing its shell syntax."""
+
+
+def _identifying_path(replacement: str):
+    def replace(match: re.Match[str]) -> str:
+        if not LITERAL_COMPONENT.match(match.group(0)):
+            raise _Unanonymizable
+        return replacement
+
+    return replace
+
 PROJECT_REPLACEMENTS = (
     (re.compile(r"\bLinkedListIterator\b"), "DataStoreIterator"),
     (re.compile(r"\bLinkedList\b"), "DataStore"),
@@ -457,8 +476,11 @@ def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
 
     for original, replacement in PATH_REPLACEMENTS:
         command = command.replace(original, replacement)
-    for pattern, replacement in IDENTIFYING_PATHS:
-        command = pattern.sub(replacement, command)
+    try:
+        for pattern, replacement in IDENTIFYING_PATHS:
+            command = pattern.sub(_identifying_path(replacement), command)
+    except _Unanonymizable:
+        return None
     for pattern, replacement in PROJECT_REPLACEMENTS:
         command = pattern.sub(replacement, command)
     command = URI_ENDPOINT.sub(normalize_uri_endpoint, command)
@@ -467,8 +489,10 @@ def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
     command = IPV4_ADDRESS.sub("192.0.2.1", command)
     command = _normalize_ipv6_literals(command)
     command = _normalize_contextual_endpoints(command)
-    command = command.replace("✓", "[ok]")
-    command = command.encode("ascii", "replace").decode("ascii")
+    # The substitutes are plain word characters: neither `?` nor `[...]` may
+    # appear, since they would be active glob syntax in the fixture.
+    command = command.replace("✓", "ok")
+    command = "".join(char if char.isascii() else "_" for char in command)
     if any(ord(char) < 0x20 or ord(char) > 0x7E for char in command):
         return None
     if len(command.encode("ascii")) > MAX_COMMAND_BYTES:
@@ -531,6 +555,9 @@ def main() -> None:
         if command is not None and command not in seen:
             commands.append(command)
             seen.add(command)
+
+    if not commands:
+        raise SystemExit("no command survived sanitization; nothing written")
 
     result = {
         "format": FIXTURE_FORMAT,
