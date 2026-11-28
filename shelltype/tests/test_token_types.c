@@ -236,6 +236,8 @@ static int test_classification_matrix(void) {
       {"a-b.c", ST_TYPE_LITERAL},
       {"docker-compose.yml", ST_TYPE_LITERAL},
       {"example.com", ST_TYPE_HOSTNAME},
+      {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+       ST_TYPE_HOSTNAME},
       {"github.io", ST_TYPE_HOSTNAME},
       {"myapp.dev", ST_TYPE_HOSTNAME},
       {"server.local", ST_TYPE_HOSTNAME},
@@ -418,6 +420,16 @@ static int test_classification_matrix(void) {
       {"alice@example", ST_TYPE_EMAIL},
       {"@example.com", ST_TYPE_EMAIL},
       {"alice@", ST_TYPE_EMAIL},
+      {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+       ST_TYPE_HOSTNAME},
+      {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+       ST_TYPE_HOSTNAME},
+      {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa."
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa."
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa."
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+       ST_TYPE_HOSTNAME},
       {"alice+build@.", ST_TYPE_EMAIL},
       {"alice+build@..", ST_TYPE_EMAIL},
       {"alice+build@-example.com", ST_TYPE_EMAIL},

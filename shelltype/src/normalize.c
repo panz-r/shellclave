@@ -1183,8 +1183,11 @@ static bool span_is_hostname(st_text_span_t token) {
       !shell_ascii_alnum((unsigned char)token.data[0]) ||
       !shell_ascii_alnum((unsigned char)token.data[token.length - 1]))
     return false;
+  /* A DNS name has at most 253 characters, in labels of at most 63. */
+  if (token.length > 253)
+    return false;
   bool has_dot = false;
-  size_t last_dot = 0;
+  size_t last_dot = 0, label_start = 0;
   for (size_t i = 0; i < token.length; i++) {
     char c = token.data[i];
     if (c == '-') {
@@ -1195,6 +1198,9 @@ static bool span_is_hostname(st_text_span_t token) {
         return false;
     } else if (c == '.') {
       has_dot = true;
+      if (i - label_start > 63)
+        return false;
+      label_start = i + 1;
       last_dot = i;
       if (i != 0 && token.data[i - 1] == '.')
         return false;
@@ -1204,7 +1210,7 @@ static bool span_is_hostname(st_text_span_t token) {
       return false;
     }
   }
-  if (!has_dot)
+  if (!has_dot || token.length - label_start > 63)
     return false;
   st_text_span_t tld = {token.data + last_dot + 1, token.length - last_dot - 1};
   for (const char *const *known = known_tlds; *known; known++)
