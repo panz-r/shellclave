@@ -154,29 +154,8 @@ render_processed_word(const char *text, size_t length, char *destination,
       continue;
     }
     size_t dynamic_after = i;
-    bool dynamic = false;
-    if (quote != '\'' && c == '$' &&
-        shell_source_dollar_parentheses_open(text, length, i, NULL)) {
-      if (shell_source_dollar_arithmetic_open(text, length, i, NULL)) {
-        dynamic = shell_source_skip_arithmetic_expansion(text, length, i,
-                                                         &dynamic_after);
-      } else {
-        size_t open = 0;
-        dynamic =
-            shell_source_dollar_parentheses_open(text, length, i, &open) &&
-            shell_source_find_balanced_parentheses(text, length, open,
-                                                   &dynamic_after);
-      }
-    } else if (quote == '\0' && (c == '<' || c == '>')) {
-      size_t open = 0;
-      dynamic =
-          shell_source_process_substitution_open(text, length, i, &open) &&
-          shell_source_find_balanced_parentheses(text, length, open,
-                                                 &dynamic_after);
-    } else if (quote != '\'' && c == '`') {
-      dynamic = shell_source_skip_complete_quoted_text(text, length, i, '`',
-                                                       &dynamic_after);
-    }
+    bool dynamic =
+        shell_word_dynamic_region(text, length, i, quote, &dynamic_after);
     if (dynamic) {
       size_t dynamic_length = dynamic_after - i;
       if (out > SIZE_MAX - dynamic_length)

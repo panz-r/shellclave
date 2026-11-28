@@ -54,6 +54,33 @@ static inline SHELL_NONNULL(1, 3, 4) shell_process_status_t
   return sink->error == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE : sink->error;
 }
 
+/* Whether a complete executable substitution (`$(...)`, `$((...))`, a nonempty
+ * process substitution or a backtick pair) starts at text[i] outside single
+ * quotes, and where it ends. Its source spelling is retained in every decoded
+ * form of the word: the bytes belong to another shell's input, so quote
+ * removal must not touch them. quote is the active quote character or 0. */
+static inline SHELL_NONNULL(1, 5) bool shell_word_dynamic_region(
+    const char *text, size_t length, size_t i, char quote, size_t *after) {
+  char c = text[i];
+  *after = i;
+  if (quote != '\'' && c == '$' &&
+      shell_source_dollar_parentheses_open(text, length, i, NULL)) {
+    if (shell_source_dollar_arithmetic_open(text, length, i, NULL))
+      return shell_source_skip_arithmetic_expansion(text, length, i, after);
+    size_t open = 0;
+    return shell_source_dollar_parentheses_open(text, length, i, &open) &&
+           shell_source_find_balanced_parentheses(text, length, open, after);
+  }
+  if (quote == '\0' && (c == '<' || c == '>')) {
+    size_t open = 0;
+    return shell_source_process_substitution_open(text, length, i, &open) &&
+           shell_source_find_balanced_parentheses(text, length, open, after);
+  }
+  if (quote != '\'' && c == '`')
+    return shell_source_skip_complete_quoted_text(text, length, i, '`', after);
+  return false;
+}
+
 static inline SHELL_NONNULL(1, 3) shell_process_status_t
     decode_shell_word(const char *text, size_t length,
                       decoded_word_sink_t *sink,
@@ -77,6 +104,18 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
       if (status != SHELL_PROCESS_OK)
         return status;
       i = position;
+      continue;
+    }
+    size_t dynamic_after = i;
+    if (shell_word_dynamic_region(text, length, i, quote, &dynamic_after)) {
+      for (; i < dynamic_after; i++) {
+        shell_process_status_t status =
+            decoded_word_emit(sink, (unsigned char)text[i]);
+        if (status != SHELL_PROCESS_OK)
+          return status;
+        if (sink->stopped)
+          return SHELL_PROCESS_OK;
+      }
       continue;
     }
     unsigned char byte;

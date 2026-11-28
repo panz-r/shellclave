@@ -13033,6 +13033,41 @@ static void parser_test_ansi_c_braced_hex_escape(void) {
               valid);
 }
 
+/* A nonempty substitution keeps its source spelling in the decoded word: the
+ * bytes are another shell's input, so its quotes and escapes survive, while a
+ * statically empty process substitution contributes nothing. */
+static void parser_test_decoded_word_retains_substitution_source(void) {
+  static const char *const words[] = {
+      "$(printf '%s' x)", "`printf '%s' x`", "<(printf '%s' x)",
+      "$(echo a\\ b)",    "a$((1 + 2))b",
+  };
+  bool valid = true;
+  for (size_t i = 0; valid && i < sizeof(words) / sizeof(words[0]); i++) {
+    char *decoded = NULL;
+    size_t length = 0;
+    valid = shell_decode_word(words[i], strlen(words[i]), &decoded, &length) ==
+                SHELL_PROCESS_OK &&
+            length == strlen(words[i]) && !memcmp(decoded, words[i], length);
+    free(decoded);
+  }
+  /* Quote removal still applies outside the substitutions. */
+  char *decoded = NULL;
+  size_t length = 0;
+  valid = valid &&
+          shell_decode_word("\"p $(echo \"x y\") q\"", 19, &decoded, &length) ==
+              SHELL_PROCESS_OK &&
+          length == 17 && !memcmp(decoded, "p $(echo \"x y\") q", 17);
+  free(decoded);
+  decoded = NULL;
+  valid = valid &&
+          shell_decode_word("'a b'$(echo 'c')<()\"d\"", 22, &decoded,
+                            &length) == SHELL_PROCESS_OK &&
+          length == 15 && !memcmp(decoded, "a b$(echo 'c')d", 15);
+  free(decoded);
+  parser_test("Decoded words retain the source of nonempty substitutions",
+              valid);
+}
+
 /* Zero-length input is invalid input for the structured processor, while
  * whitespace, comments and escaped line endings are valid blank source. */
 static void parser_test_structured_blank_and_empty_source(void) {
@@ -14332,6 +14367,7 @@ static int run_parser(int argc, char **argv) {
   parser_test_pipe_after_escaped_redirect_byte();
   parser_test_escaped_backslash_before_newline();
   parser_test_ansi_c_braced_hex_escape();
+  parser_test_decoded_word_retains_substitution_source();
   parser_test_structured_blank_and_empty_source();
   parser_test_if_keyword_after_compound();
   parser_test_unsupported_syntax_after_compound_keyword();
