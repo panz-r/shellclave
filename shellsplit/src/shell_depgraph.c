@@ -18834,6 +18834,8 @@ typedef struct {
    * effective bytes: a READ out of it or a WRITE/APPEND into it by a command
    * or group. */
   bool doc_setup[SHELL_DEP_MAX_NODES];
+  /* The group of a GROUP containment edge into a command, plus one. */
+  uint32_t command_group[SHELL_DEP_MAX_NODES];
   /* The ordered FILE operands of a comparison, as node ids plus one. */
   uint32_t comparison_left_doc[SHELL_DEP_MAX_NODES];
   uint32_t comparison_right_doc[SHELL_DEP_MAX_NODES];
@@ -18852,6 +18854,37 @@ typedef struct {
   uint16_t comparison_right[SHELL_DEP_MAX_NODES];
   uint32_t control_indegree[SHELL_DEP_MAX_NODES];
 } dep_validation_index_t;
+
+/* The enclosing group depth and kinds of a command, from its containment
+ * ancestry; false when the ancestry is not a chain of groups ending at a
+ * root. A group kind is its own bit in shell_group_kind_t; an ancestor with
+ * any other kind is reported by its own node check and leaves the command
+ * without an expectation (*kinds becomes UINT8_MAX). */
+static bool dep_command_ancestry(const shell_dep_graph_t *g,
+                                 const dep_validation_index_t *index,
+                                 uint32_t command, uint32_t *depth,
+                                 uint8_t *kinds) {
+  *depth = 0;
+  *kinds = 0;
+  uint32_t group = index->command_group[command];
+  for (uint32_t steps = 0; group != 0; steps++) {
+    uint32_t node = group - 1;
+    if (steps >= g->node_count || g->nodes[node].type != SHELL_NODE_GROUP)
+      return false;
+    ++*depth;
+    uint8_t kind = (uint8_t)g->nodes[node].group.kind;
+    *kinds |= kind == SHELL_GROUP_BRACE || kind == SHELL_GROUP_SUBSHELL ||
+                      kind == SHELL_GROUP_IF
+                  ? kind
+                  : UINT8_MAX;
+    group = g->nodes[node].group.parent == UINT32_MAX
+                ? 0
+                : g->nodes[node].group.parent + 1;
+    if (group - 1 >= g->node_count && group != 0)
+      return false;
+  }
+  return true;
+}
 
 static SHELL_NONNULL(1, 3) int dep_boundary_number_compare(const void *context,
                                                            uint32_t node,
@@ -18918,6 +18951,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if (edge->type == SHELL_EDGE_GROUP && from->type == SHELL_NODE_GROUP &&
+        to->type == SHELL_NODE_CMD)
+      index->command_group[edge->to] = edge->from + 1;
     if (edge->type == SHELL_EDGE_FD_OPEN) {
       index->doc_setup[edge->from] |= from->type == SHELL_NODE_DOC;
       index->doc_setup[edge->to] |= to->type == SHELL_NODE_DOC;
@@ -19213,6 +19249,19 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(
             &r, "CMD node %u: cwd_offset %u is inside a pool entry", i,
             n->cmd.cwd_offset);
+      }
+      /* A truncated graph may have dropped the groups of its commands. */
+      uint32_t expected_depth = 0;
+      uint8_t expected_kinds = 0;
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          (!dep_command_ancestry(g, &index, i, &expected_depth,
+                                 &expected_kinds) ||
+           n->cmd.group_depth != expected_depth ||
+           (expected_kinds != UINT8_MAX &&
+            n->cmd.group_kinds != expected_kinds))) {
+        dep_validation_error(
+            &r, "CMD node %u: group depth/kinds contradict containment", i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           (n->cmd.group_kinds &

@@ -4451,6 +4451,21 @@ TEST(validation_matrix) {
   g.nodes[0].cmd.group_kinds = 0x80;
   ASSERT(!shell_dep_graph_validate(&g).valid);
   g.nodes[0].cmd.group_kinds = 0;
+  /* Depth and kinds follow the containment ancestry. */
+  ASSERT(parse("{ ( echo x ); }", &g) == SHELL_DEP_OK);
+  uint32_t nested = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_CMD)
+      nested = n;
+  ASSERT(nested != UINT32_MAX && g.nodes[nested].cmd.group_depth == 2 &&
+         g.nodes[nested].cmd.group_kinds ==
+             (SHELL_GROUP_BRACE | SHELL_GROUP_SUBSHELL) &&
+         shell_dep_graph_validate(&g).valid);
+  g.nodes[nested].cmd.group_depth = 0;
+  g.nodes[nested].cmd.group_kinds = 0;
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid &&
+         strstr(validation.errors[0].msg, "contradict containment") != NULL);
   ASSERT(parse_cwd("echo hi >out", "/tmp", &g) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&g).valid && g.nodes[0].cmd.cwd_known);
   g.nodes[0].cmd.cwd_offset++;
