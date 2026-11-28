@@ -419,3 +419,18 @@ if(EXISTS "/dev/full")
     message(FATAL_ERROR "anomaly_calibrate saved the model after report publication failed")
   endif()
 endif()
+
+# A corpus record is the source exactly as read: the escaped blank at the end
+# of foo\\<space> stays part of the learned command name.
+set(escaped_corpus "${SHELLCLAVE_ANOMALY_TEMP}/escaped-corpus.txt")
+set(escaped_model "${SHELLCLAVE_ANOMALY_TEMP}/escaped-model.bin")
+file(WRITE "${escaped_corpus}" "cat a | grep b | sort\nfoo\\ \n")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_CALIBRATE}" -n "${escaped_corpus}"
+          -N 1 -r 3 -t 0,1,1 -f text -s "${escaped_model}"
+  RESULT_VARIABLE escaped_result OUTPUT_QUIET ERROR_QUIET)
+file(READ "${escaped_model}" escaped_hex HEX)
+string(FIND "${escaped_hex}" "666f6f20" escaped_position)
+if(NOT escaped_result EQUAL 0 OR escaped_position EQUAL -1)
+  message(FATAL_ERROR "anomaly_calibrate altered a trailing escaped blank")
+endif()

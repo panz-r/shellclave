@@ -26,7 +26,6 @@
  *   anomaly_demo -m model.bin -d 0.99 -c -s model.bin
  */
 
-#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <stdbool.h>
@@ -90,17 +89,20 @@ static SHELL_NONNULL(1, 2) bool parse_count(const char *text, size_t *out) {
   return true;
 }
 
-typedef enum { LINE_OK, LINE_EOF, LINE_NUL, LINE_LONG } line_status_t;
+typedef enum { LINE_OK, LINE_EOF, LINE_IO, LINE_NUL, LINE_LONG } line_status_t;
 
 /* Read one physical line into line (size bytes) without its newline. A line
  * with a NUL byte or longer than the buffer is consumed and reported, so it
- * is neither truncated nor split into several commands. */
+ * is neither truncated nor split into several commands. A read error is
+ * reported, never taken for the end of input, and discards a partial line. */
 static SHELL_NONNULL(1) line_status_t read_line(char *line, size_t size) {
   size_t used = 0;
   line_status_t status = LINE_OK;
   for (;;) {
     int current = fgetc(stdin);
     if (current == EOF) {
+      if (ferror(stdin))
+        return LINE_IO;
       if (used == 0 && status == LINE_OK)
         return LINE_EOF;
       break;
@@ -118,19 +120,6 @@ static SHELL_NONNULL(1) line_status_t read_line(char *line, size_t size) {
   return status;
 }
 
-static char *trim(char *s) {
-  while (isspace((unsigned char)*s))
-    s++;
-  if (*s == 0)
-    return s;
-
-  char *end = s + strlen(s) - 1;
-  while (end > s && isspace((unsigned char)*end))
-    end--;
-  end[1] = '\0';
-  return s;
-}
-
 int main(int argc, char **argv) {
   const char *model_path = NULL;
   const char *save_path = NULL;
@@ -142,6 +131,7 @@ int main(int argc, char **argv) {
   bool do_prune = false;
   bool do_compact = false;
   bool save_failed = false;
+  bool input_failed = false;
 
   /* Parse CLI options into runtime settings. */
   for (int i = 1; i < argc; i++) {
@@ -253,13 +243,21 @@ int main(int argc, char **argv) {
     char line[MAX_LINE] = {0};
     line_status_t line_status;
     while ((line_status = read_line(line, sizeof(line))) != LINE_EOF) {
+      if (line_status == LINE_IO) {
+        fprintf(stderr, "Cannot read input: %s\n", strerror(errno));
+        input_failed = true;
+        break;
+      }
       if (line_status != LINE_OK) {
         fprintf(stderr, "Skipped a line %s\n",
                 line_status == LINE_NUL ? "with a NUL byte"
                                         : "longer than the line buffer");
         continue;
       }
-      char *cmd = trim(line);
+      /* The line is the source exactly as read: trailing blanks can be an
+       * escaped part of a word. Blank and comment-only lines are blank to
+       * Shellsplit. */
+      char *cmd = line;
       if (!*cmd)
         continue;
 
@@ -311,7 +309,7 @@ int main(int argc, char **argv) {
   }
 
   /* Save on exit if requested */
-  if (save_path && !do_decay && !do_prune && !do_compact) {
+  if (save_path && !input_failed && !do_decay && !do_prune && !do_compact) {
     if (sg_anomaly_model_save(model, save_path) == SG_ANOMALY_OK) {
       printf("Model saved to %s\n", save_path);
     } else {
@@ -325,5 +323,5 @@ int main(int argc, char **argv) {
   }
 
   sg_anomaly_model_free(model);
-  return save_failed ? 1 : 0;
+  return save_failed || input_failed ? 1 : 0;
 }

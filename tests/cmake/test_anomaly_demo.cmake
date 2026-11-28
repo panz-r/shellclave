@@ -54,3 +54,28 @@ execute_process(
 if(NOT result EQUAL 0 OR output MATCHES "score=inf")
   message(FATAL_ERROR "the saved model does not score learned commands: ${output} ${error}")
 endif()
+
+# A line is the source exactly as read: a trailing escaped blank belongs to
+# its word, and a blank line is nothing to score.
+set(escaped "${SHELLCLAVE_ANOMALY_TEMP}/escaped.txt")
+file(WRITE "${escaped}" "foo\\ \n   \n")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_DEMO}"
+  INPUT_FILE "${escaped}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+string(FIND "${output}" "[foo\\ ]" escaped_position)
+if(NOT result EQUAL 0 OR escaped_position EQUAL -1)
+  message(FATAL_ERROR "anomaly_demo altered a trailing escaped blank: ${output} ${error}")
+endif()
+
+# A read error is not the end of the input: it fails the run and publishes no
+# model.
+set(unread_model "${SHELLCLAVE_ANOMALY_TEMP}/unread.bin")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_DEMO}" -u -s "${unread_model}"
+  INPUT_FILE "${SHELLCLAVE_ANOMALY_TEMP}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(result EQUAL 0 OR NOT error MATCHES "Cannot read input" OR
+   EXISTS "${unread_model}")
+  message(FATAL_ERROR "anomaly_demo took a read error for end of input: ${result} ${output} ${error}")
+endif()

@@ -147,18 +147,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
   }
 }
 
-static char *trim(char *s) {
-  while (isspace((unsigned char)*s))
-    s++;
-  if (*s == 0)
-    return s;
-  char *end = s + strlen(s) - 1;
-  while (end > s && isspace((unsigned char)*end))
-    end--;
-  end[1] = '\0';
-  return s;
-}
-
 typedef enum {
   CORPUS_LINE_OK,
   CORPUS_LINE_EOF,
@@ -1398,7 +1386,9 @@ int main(int argc, char **argv) {
       fprintf(stderr, "Corpus line %zu %s\n", source_line, reason);
       goto cleanup;
     }
-    char *cmd = trim(line);
+    /* The record is the source exactly as read: trailing blanks can be an
+     * escaped part of a word, and Shellsplit treats blank lines as blank. */
+    char *cmd = line;
     if (!*cmd)
       continue;
 
