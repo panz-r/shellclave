@@ -1884,6 +1884,45 @@ static int policy_variants_match(st_learner_t *learner, const char **tokens,
   return 1;
 }
 
+/* Alternatives are ordered from specific to general, incomparable ones by
+ * enumeration order, and the general categories of the current type take part
+ * in that order like the observed types. */
+static int policy_test_variant_order_includes_general_categories(void) {
+  static const char *const records[] = {
+      "4:tool,2:/x,", "4:tool,16:https://host.com,", "4:tool,3:1.2,"};
+  st_learner_t *learner = st_learner_new(NULL);
+  ASSERT(learner != NULL);
+  for (size_t i = 0; i < sizeof(records) / sizeof(records[0]); i++)
+    ASSERT(st_learner_feed_netargv_view(
+               learner, (st_netargv_view_t){records[i], strlen(records[i])}) ==
+           ST_OK);
+  st_netpattern_t pattern = {0};
+  st_token_array_t decoded = {0};
+  ASSERT(st_netpattern_from_cpl_owned("tool #p", &pattern) == ST_OK);
+  ASSERT(st_netpattern_decode_view(
+             (st_netpattern_view_t){(const char *)pattern.data, pattern.length},
+             &decoded) == ST_OK);
+  st_token_variant_t variants[ST_MAX_TOKEN_VARIANTS] = {0};
+  size_t count =
+      st_learner_suggest_token_variants(learner, &decoded, 1, variants);
+  /* #p first, then #path before #u: they are incomparable, and the
+   * enumeration orders them (#path precedes #u). */
+  size_t path_at = count, url_at = count;
+  for (size_t i = 0; i < count; i++) {
+    if (variants[i].type == ST_TYPE_PATH)
+      path_at = i;
+    if (variants[i].type == ST_TYPE_URL)
+      url_at = i;
+  }
+  ASSERT(count != 0 && variants[0].type == ST_TYPE_ABS_PATH);
+  ASSERT(path_at < count && url_at < count && path_at < url_at);
+  ASSERT(variants[count - 1].type == ST_TYPE_ANY);
+  st_token_array_free(&decoded);
+  st_netpattern_free(&pattern);
+  st_learner_free(learner);
+  return 1;
+}
+
 static int policy_test_variant_queries_are_allocation_free(void) {
   static const struct {
     const char *cpl;
@@ -2299,6 +2338,7 @@ static int run_policy(int argc, char **argv) {
 
   printf("\nToken variant suggestion (st_policy_suggest_token_variants):\n");
   TEST(policy_test_token_variant_matrix);
+  TEST(policy_test_variant_order_includes_general_categories);
   TEST(policy_test_variant_queries_are_allocation_free);
 
   printf("\nApply type at position (st_policy_apply_type_at):\n");

@@ -258,6 +258,13 @@ size_t st_learner_suggest_token_variants(const st_learner_t *learner,
     }
   }
 
+  /* General categories of common types are candidates like the observed ones,
+   * so they take their place in the same order and truncation. */
+  if (current_type == ST_TYPE_ABS_PATH || current_type == ST_TYPE_REL_PATH)
+    observed_types |= 1ULL << ST_TYPE_PATH;
+  if (current_type == ST_TYPE_HEXHASH || current_type == ST_TYPE_SHA)
+    observed_types |= 1ULL << ST_TYPE_VALUE;
+
   /* Build variant list */
   size_t out_count = 0;
 
@@ -280,38 +287,6 @@ size_t st_learner_suggest_token_variants(const st_learner_t *learner,
     out_variants[out_count].type_symbol = st_type_symbol[selected];
     out_count++;
     observed_types &= ~(1ULL << selected);
-  }
-
-  /* Add general categories for common types */
-  if (out_count < ST_MAX_TOKEN_VARIANTS - 1) {
-    if (current_type == ST_TYPE_ABS_PATH || current_type == ST_TYPE_REL_PATH) {
-      bool has_path = false;
-      for (size_t i = 0; i < out_count; i++) {
-        if (out_variants[i].type == ST_TYPE_PATH) {
-          has_path = true;
-          break;
-        }
-      }
-      if (!has_path) {
-        out_variants[out_count].type = ST_TYPE_PATH;
-        out_variants[out_count].type_symbol = st_type_symbol[ST_TYPE_PATH];
-        out_count++;
-      }
-    }
-    if (current_type == ST_TYPE_HEXHASH || current_type == ST_TYPE_SHA) {
-      bool has_val = false;
-      for (size_t i = 0; i < out_count; i++) {
-        if (out_variants[i].type == ST_TYPE_VALUE) {
-          has_val = true;
-          break;
-        }
-      }
-      if (!has_val) {
-        out_variants[out_count].type = ST_TYPE_VALUE;
-        out_variants[out_count].type_symbol = st_type_symbol[ST_TYPE_VALUE];
-        out_count++;
-      }
-    }
   }
 
   /* Reserve the final slot for exactly one wildcard, the most general type.
