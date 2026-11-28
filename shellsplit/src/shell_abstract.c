@@ -1728,6 +1728,12 @@ static char *finish_expanded_path(char *path,
   if (!path || !ctx->resolve_symlinks)
     return path;
 
+  /* realpath would resolve a relative path against the analyzing process's
+   * own directory, which the supplied context knows nothing about. */
+  if (path[0] != '/') {
+    free(path);
+    return NULL;
+  }
   char *resolved = realpath(path, NULL);
   free(path);
   return resolved;
@@ -1841,7 +1847,14 @@ char *shell_abstract_element_expand(shell_abstract_element_t *elem,
       if (!home)
         return NULL;
 
-      return finish_expanded_path(expand_home_prefix(home, path + 1), ctx);
+      char *expanded = expand_home_prefix(home, path + 1);
+      /* A relative HOME names a directory below the context's CWD. */
+      if (expanded && expanded[0] != '/' && ctx->cwd) {
+        char *joined = join_path(ctx->cwd, expanded);
+        free(expanded);
+        expanded = joined;
+      }
+      return finish_expanded_path(expanded, ctx);
     }
     /* `~name` names another user's home. The context carries no account
      * database, and the analyzing host need not be the executing host, so

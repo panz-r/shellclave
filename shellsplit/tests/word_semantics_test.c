@@ -590,6 +590,47 @@ static void semantics_test_abstraction_expansion(void) {
     shell_abstract_command_free(braces);
   }
 
+  /* A relative HOME names a directory below the context's CWD, never below
+   * the analyzing process's own. */
+  static const char *const relative_home[] = {"HOME=home", NULL};
+  static const struct {
+    const char *cwd;
+    bool resolve;
+    const char *expanded; /* NULL: unresolved */
+  } home_cases[] = {
+      {"/workspace", false, "/workspace/home/child"},
+      {NULL, false, "home/child"},
+      {NULL, true, NULL},
+  };
+  for (size_t i = 0; i < sizeof(home_cases) / sizeof(home_cases[0]); i++) {
+    shell_abstract_command_t *home = semantics_parse_abstract("echo ~/child");
+    shell_runtime_context_t home_context = {.env = relative_home,
+                                            .cwd = home_cases[i].cwd,
+                                            .resolve_symlinks =
+                                                home_cases[i].resolve};
+    CHECK(home && home->element_count == 1);
+    bool complete = home && shell_abstract_command_expand(home, &home_context);
+    CHECK(complete == (home_cases[i].expanded != NULL));
+    CHECK(home &&
+          (home_cases[i].expanded ? home->elements[0]->expanded &&
+                                        !strcmp(home->elements[0]->expanded,
+                                                home_cases[i].expanded)
+                                  : home->elements[0]->expanded == NULL));
+    shell_abstract_command_free(home);
+  }
+  shell_abstract_command_t *root_home = semantics_parse_abstract("echo ~");
+  shell_runtime_context_t root_context = {
+      .env = (const char *const[]){"HOME=tmp", NULL},
+      .cwd = "/",
+      .resolve_symlinks = true};
+  char *canonical_tmp = realpath("/tmp", NULL);
+  CHECK(root_home && canonical_tmp &&
+        shell_abstract_command_expand(root_home, &root_context) &&
+        root_home->elements[0]->expanded &&
+        !strcmp(root_home->elements[0]->expanded, canonical_tmp));
+  free(canonical_tmp);
+  shell_abstract_command_free(root_home);
+
   static const char *const legacy_operators[] = {
       "echo >& /tmp/out", "echo >\\\n& /tmp/out", "echo >&\\\n /tmp/out"};
   for (size_t i = 0; i < sizeof(legacy_operators) / sizeof(legacy_operators[0]);
