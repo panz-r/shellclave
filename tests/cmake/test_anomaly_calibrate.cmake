@@ -470,3 +470,19 @@ foreach(grid IN ITEMS "0,0x1p+30000000,1" "0,1,0x1p-30000000"
       "anomaly_calibrate did not refuse the threshold grid ${grid} (${grid_result})")
   endif()
 endforeach()
+
+# Calibration detects as the gate does: a sequence of fewer than three stages
+# scores zero and is never anomalous, so a threshold below zero must not make
+# the two one-stage normal commands false positives.
+set(mixed_corpus "${SHELLCLAVE_ANOMALY_TEMP}/mixed-normal.txt")
+file(WRITE "${mixed_corpus}"
+  "ls | grep a | sort\nls | grep b | sort\nls | grep c | sort\necho a\necho b\n")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_CALIBRATE}" -n "${mixed_corpus}"
+          -N 2 -r 3 -t -1,-1,1 -f csv
+  RESULT_VARIABLE mixed_result OUTPUT_VARIABLE mixed_output ERROR_QUIET)
+if(NOT mixed_result EQUAL 0 OR
+   NOT mixed_output MATCHES "\n-1,[0-9]+,3,2,[0-9]+,")
+  message(FATAL_ERROR
+    "anomaly_calibrate detected sequences the gate never detects: ${mixed_output}")
+endif()

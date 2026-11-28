@@ -1233,6 +1233,15 @@ static SHELL_NONNULL(1, 2) bool same_file(const char *left, const char *right) {
   return same;
 }
 
+/* The gate's detection rule for a scored sequence: sequences of fewer than
+ * three stages are never anomalous, whatever the threshold, and the score
+ * must be finite. A threshold below the zero score of such a sequence must not
+ * make calibration call it detected when the gate would not. */
+static bool anomaly_detected(double score, size_t stage_count,
+                             double threshold) {
+  return stage_count >= 3 && isfinite(score) && score > threshold;
+}
+
 /* Whether a report for path may be written aside and renamed over it: the
  * path is absent or names a regular file. */
 static SHELL_NONNULL(1) bool report_target_is_replaceable(const char *path) {
@@ -1391,6 +1400,9 @@ int main(int argc, char **argv) {
   corpus_record_t *normal = NULL;
   double *normal_scores = NULL;
   double *synth_scores = NULL;
+  /* Stage counts of the scored sequences: the gate detects none below three. */
+  size_t *normal_stages = NULL;
+  size_t *synth_stages = NULL;
   roc_point_t *roc = NULL;
   char *line = NULL;
   char *evaluation_buffer = NULL;
@@ -1542,7 +1554,8 @@ int main(int argc, char **argv) {
       sg_anomaly_model_vocab_size(sg_gate_anomaly_raw_model_borrowed(gate)));
 
   normal_scores = calloc(normal_count, sizeof(*normal_scores));
-  if (!normal_scores) {
+  normal_stages = calloc(normal_count, sizeof(*normal_stages));
+  if (!normal_scores || !normal_stages) {
     fprintf(stderr, "Cannot allocate normal scores\n");
     goto cleanup;
   }
@@ -1558,6 +1571,7 @@ int main(int argc, char **argv) {
       goto cleanup;
     }
     normal_scores[i] = score.combined_score;
+    normal_stages[i] = score.stage_count;
   }
 
   size_t eligible_records = 0;
@@ -1594,7 +1608,8 @@ int main(int argc, char **argv) {
   }
   synthetic_target = eligible_records * num_synth_per_cmd;
   synth_scores = calloc(synthetic_target, sizeof(*synth_scores));
-  if (!synth_scores) {
+  synth_stages = calloc(synthetic_target, sizeof(*synth_stages));
+  if (!synth_scores || !synth_stages) {
     fprintf(stderr, "Cannot allocate synthetic scores\n");
     goto cleanup;
   }
@@ -1678,6 +1693,7 @@ int main(int argc, char **argv) {
                 normal[i].source_line);
         goto cleanup;
       }
+      synth_stages[synth_count] = score.stage_count;
       synth_scores[synth_count++] = score.combined_score;
       perturb_counts[applied]++;
     }
@@ -1705,13 +1721,13 @@ int main(int argc, char **argv) {
     double threshold = thresholds[t];
     int tp = 0, fp_count = 0, tn = 0, fn = 0;
     for (size_t i = 0; i < normal_count; i++) {
-      if (normal_scores[i] > threshold)
+      if (anomaly_detected(normal_scores[i], normal_stages[i], threshold))
         fp_count++;
       else
         tn++;
     }
     for (size_t i = 0; i < synth_count; i++) {
-      if (synth_scores[i] > threshold)
+      if (anomaly_detected(synth_scores[i], synth_stages[i], threshold))
         tp++;
       else
         fn++;
@@ -1848,6 +1864,8 @@ cleanup:
   free(roc);
   free(synth_scores);
   free(normal_scores);
+  free(synth_stages);
+  free(normal_stages);
   free_corpus(normal, normal_count);
   sg_gate_free(gate);
   return exit_status;
