@@ -651,6 +651,14 @@ static void semantics_test_abstraction_expansion(void) {
                                   : home->elements[0]->expanded == NULL));
     shell_abstract_command_free(home);
   }
+  /* A relative path with symlink resolution needs the context's CWD:
+   * realpath would otherwise resolve it against the analyzer's directory. */
+  shell_abstract_command_t *relative = semantics_parse_abstract("echo ./child");
+  shell_runtime_context_t no_cwd = {.resolve_symlinks = true};
+  CHECK(relative && !shell_abstract_command_expand(relative, &no_cwd) &&
+        relative->elements[0]->expanded == NULL);
+  shell_abstract_command_free(relative);
+
   shell_abstract_command_t *root_home = semantics_parse_abstract("echo ~");
   shell_runtime_context_t root_context = {
       .env = (const char *const[]){"HOME=tmp", NULL},
