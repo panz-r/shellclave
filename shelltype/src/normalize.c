@@ -1162,6 +1162,13 @@ static bool span_is_email(st_text_span_t token) {
       has_dot |= c == '.';
       if (!shell_ascii_alnum((unsigned char)c) && c != '.' && c != '-')
         return false;
+      /* Every domain label is nonempty and neither starts nor ends with a
+       * hyphen. */
+      bool label_start = i == at_index + 1 || token.data[i - 1] == '.';
+      bool label_end = i + 1 == token.length || token.data[i + 1] == '.';
+      if ((c == '.' && (label_start || label_end)) ||
+          (c == '-' && (label_start || label_end)))
+        return false;
     }
   }
   return has_dot;
@@ -1550,7 +1557,8 @@ static bool span_is_image(st_text_span_t token) {
     if (rest_lower)
       return false;
   }
-  if (span_has_pair(token, ':', ':'))
+  if (span_has_pair(token, ':', ':') || token.data[0] == ':' ||
+      token.data[0] == '@' || token.data[token.length - 1] == ':')
     return false;
   bool colon = false;
   for (size_t i = 0; i < token.length; i++) {
@@ -1580,7 +1588,8 @@ static bool span_is_pkg(st_text_span_t token) {
       if (!shell_ascii_alnum((unsigned char)token.data[i]) &&
           token.data[i] != '-' && token.data[i] != '_')
         return false;
-    if (i == 1 || i == token.length || ++i == token.length)
+    if (i == 1 || i == token.length || ++i == token.length ||
+        token.data[i] == '@')
       return false;
     for (; i < token.length && token.data[i] != '@'; i++)
       if (!shell_ascii_alnum((unsigned char)token.data[i]) &&
@@ -1616,7 +1625,7 @@ static bool span_is_fingerprint(st_text_span_t token) {
       return false;
     for (size_t i = 7; i < token.length; i++)
       if (!shell_ascii_alnum((unsigned char)token.data[i]) &&
-          token.data[i] != '+' && token.data[i] != '/' && token.data[i] != '=')
+          token.data[i] != '+' && token.data[i] != '/')
         return false;
     return true;
   }
