@@ -927,6 +927,13 @@ endif()
 if(BUILD_TESTING)
   find_program(SHELLCLAVE_BASH bash)
   if(SHELLCLAVE_BASH)
+    add_test(NAME shellclave_verify_push_sources
+      COMMAND ${SHELLCLAVE_BASH}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_verify_push_sources.sh
+        ${CMAKE_CURRENT_BINARY_DIR}/verify-push-sources-test
+        ${CMAKE_CURRENT_SOURCE_DIR}/scripts/verify-push)
+    set_tests_properties(shellclave_verify_push_sources PROPERTIES
+      LABELS cmake TIMEOUT 60)
     add_test(NAME shellsplit_memory_watchdog
       COMMAND ${SHELLCLAVE_BASH}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_memory_watchdog.sh

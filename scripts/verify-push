@@ -20,8 +20,11 @@ stamp_digest() {
 }
 
 require_clean_sources() {
-  if ! git diff --quiet --ignore-submodules=all ||
-    ! git diff --cached --quiet --ignore-submodules=all; then
+  # A submodule revision is part of the committed tree: a staged or unstaged
+  # change of it is not ignored here, or the stamp for HEAD would certify
+  # tests run against another dependency.
+  if ! git diff --quiet --ignore-submodules=none ||
+    ! git diff --cached --quiet --ignore-submodules=none; then
     echo "verify-push: tracked files must be committed before verification" >&2
     return 1
   fi
