@@ -53,20 +53,20 @@ verified_commit=$(git rev-parse --verify HEAD^{commit})
 reference_bash=$("$repo_root/scripts/prepare-reference-bash" "$build_root/reference-bash")
 
 echo "verify-push: configuring normal build"
-cmake -S . -B "$normal_build" -DCMAKE_BUILD_TYPE=Debug \
+cmake -S . -B "$normal_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
 cmake --build "$normal_build"
 cmake --build "$normal_build" --target format-check clang-analyze
-ctest --test-dir "$normal_build" --output-on-failure
+ctest --test-dir "$normal_build" --output-on-failure --no-tests=error
 
 echo "verify-push: configuring sanitizer build"
-cmake -S . -B "$asan_build" -DCMAKE_BUILD_TYPE=Debug \
+cmake -S . -B "$asan_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
   -DSHELLCLAVE_ENABLE_SANITIZERS=ON \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
 cmake --build "$asan_build"
 ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=1} \
 LSAN_OPTIONS=${LSAN_OPTIONS:-detect_leaks=1} \
-  ctest --test-dir "$asan_build" --output-on-failure
+  ctest --test-dir "$asan_build" --output-on-failure --no-tests=error
 
 echo "verify-push: configuring fuzz build"
 cmake -S . -B "$fuzz_build" -DCMAKE_BUILD_TYPE=Debug \
