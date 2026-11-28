@@ -19520,8 +19520,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         }
       }
     } else if (n->type == SHELL_NODE_FD) {
-      if (n->fd.number > SHELL_DEP_FD_MAX || index.fd_duplicate[i] ||
-          !index.fd_used[i]) {
+      /* Only 0, 1 and 2 are inherited under the executor contract; larger
+       * numbers belong to the descriptors of edges, not to this boundary. */
+      if (n->fd.number > 2 || index.fd_duplicate[i] || !index.fd_used[i]) {
         dep_validation_error(
             &r,
             "FD node %u: invalid, duplicate, or unused inherited descriptor",

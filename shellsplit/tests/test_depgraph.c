@@ -4549,6 +4549,18 @@ TEST(validation_matrix) {
          strstr(validation.errors[0].msg, "CWD entry is relative") != NULL);
   g.nodes[0].cmd.cwd_absolute = false;
 
+  /* Only descriptors 0, 1 and 2 are inherited. */
+  ASSERT(parse("echo x", &g) == SHELL_DEP_OK);
+  uint32_t inherited = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_FD && g.nodes[n].fd.number == 1)
+      inherited = n;
+  ASSERT(inherited != UINT32_MAX && shell_dep_graph_validate(&g).valid);
+  g.nodes[inherited].fd.number = 3;
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid &&
+         strstr(validation.errors[0].msg, "inherited descriptor") != NULL);
+
   /* The stdin code is one of the four classifications. */
   ASSERT(parse("echo ok", &g) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&g).valid);
@@ -5636,13 +5648,15 @@ TEST(bash_pipeline_time_external_count_validation) {
   ASSERT(timer >= 0);
   graph.nodes[timer].time.report_route = SHELL_TIME_REPORT_MULTIPLE;
   graph.nodes[timer].time.report_target_fd = SHELL_DEP_FD_NONE;
-  graph.nodes[timer].time.report_external_fd_count =
-      SHELL_DEP_TIME_MAX_EXTERNAL_FDS;
-  for (uint32_t fd = 0; fd < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; fd++)
+  /* The executor contract inherits descriptors 0, 1 and 2 only, so these are
+   * the alternatives a report can distinctly reach. */
+  enum { INHERITED = 3 };
+  graph.nodes[timer].time.report_external_fd_count = INHERITED;
+  for (uint32_t fd = 0; fd < INHERITED; fd++)
     graph.nodes[timer].time.report_external_fds[fd] = fd;
   /* External summaries are derived conveniences, so a valid fixture retains
    * a matching WRITE-to-FD relation for every declared alternative. */
-  for (uint32_t fd = 0; fd < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; fd++) {
+  for (uint32_t fd = 0; fd < INHERITED; fd++) {
     uint32_t endpoint = UINT32_MAX;
     for (uint32_t node = 0; node < graph.node_count; node++)
       if (graph.nodes[node].type == SHELL_NODE_FD &&
@@ -5673,14 +5687,11 @@ TEST(bash_pipeline_time_external_count_validation) {
     ASSERT(!shellsplit_test_depgraph_invariants(source, sizeof(source) - 1,
                                                 SHELL_DEP_OK, &graph, &limits));
   }
-  graph.nodes[timer].time.report_external_fd_count =
-      SHELL_DEP_TIME_MAX_EXTERNAL_FDS;
-  graph.nodes[timer]
-      .time.report_external_fds[SHELL_DEP_TIME_MAX_EXTERNAL_FDS - 1] =
+  graph.nodes[timer].time.report_external_fd_count = INHERITED;
+  graph.nodes[timer].time.report_external_fds[INHERITED - 1] =
       SHELL_DEP_FD_MAX + 1;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
-  graph.nodes[timer]
-      .time.report_external_fds[SHELL_DEP_TIME_MAX_EXTERNAL_FDS - 1] = 0;
+  graph.nodes[timer].time.report_external_fds[INHERITED - 1] = 0;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
