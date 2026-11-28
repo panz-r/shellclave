@@ -261,6 +261,7 @@ static int test_classification_matrix(void) {
       {"--version", ST_TYPE_LONGOPT},
       {"--verbose", ST_TYPE_LONGOPT},
       {"--output=file", ST_TYPE_LONGOPT},
+      {"--a=12", ST_TYPE_LONGOPT},
       {"--max-count=10", ST_TYPE_LONGOPT},
       {"--name", ST_TYPE_LONGOPT},
       {"-42", ST_TYPE_NUMBER},
@@ -420,6 +421,8 @@ static int test_classification_matrix(void) {
       {"alice@example", ST_TYPE_EMAIL},
       {"@example.com", ST_TYPE_EMAIL},
       {"alice@", ST_TYPE_EMAIL},
+      {"--=foo", ST_TYPE_LONGOPT},
+      {"--=", ST_TYPE_LONGOPT},
       {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
        ST_TYPE_HOSTNAME},
       {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

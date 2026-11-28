@@ -1102,7 +1102,9 @@ static bool span_is_short_option(st_text_span_t token) {
 }
 
 static bool span_is_long_option(st_text_span_t token) {
-  if (token.length < 3 || token.data[0] != '-' || token.data[1] != '-')
+  /* An option name precedes any `=value`: `--=foo` names no option. */
+  if (token.length < 3 || token.data[0] != '-' || token.data[1] != '-' ||
+      token.data[2] == '=')
     return false;
   for (size_t i = 2; i < token.length; i++) {
     char c = token.data[i];
