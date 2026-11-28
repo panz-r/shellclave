@@ -1781,6 +1781,11 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"rbash", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"command bash", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"exec bash", SHELL_DEP_STDIN_CODE_EXECUTES},
+      /* bash is no builtin: the lookup fails and nothing starts. */
+      {"builtin bash", SHELL_DEP_STDIN_CODE_NONE},
+      {"builtin /bin/bash", SHELL_DEP_STDIN_CODE_NONE},
+      {"builtin builtin bash", SHELL_DEP_STDIN_CODE_NONE},
+      {"builtin exec bash", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash -O extglob", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash -n +n", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash -n +o noexec", SHELL_DEP_STDIN_CODE_EXECUTES},
@@ -1849,6 +1854,16 @@ TEST(bash_stdin_code_invocation_grammar) {
            graph.nodes[0].cmd.stdin_code == SHELL_DEP_STDIN_CODE_NONE ||
            consumer == 0);
   }
+
+  /* A failed builtin lookup has no effective target, but the attempted name
+   * stays among the tokens. */
+  shell_dep_graph_t failed;
+  ASSERT(parse("builtin bash", &failed) == SHELL_DEP_OK);
+  ASSERT(failed.node_count > 0 && failed.nodes[0].type == SHELL_NODE_CMD &&
+         !failed.nodes[0].cmd.effective_command_known &&
+         failed.nodes[0].cmd.token_count == 2 &&
+         failed.nodes[0].cmd.token_lens[1] == 4 &&
+         !memcmp(failed.nodes[0].cmd.tokens[1], "bash", 4));
   pass_count++;
 }
 

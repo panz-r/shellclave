@@ -17851,7 +17851,13 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                                   : SHELL_CONDITIONAL_UNKNOWN;
     }
 
-    const dep_token_t *execution_target = effective_builtin;
+    /* A builtin-only lookup that finds no builtin fails without running
+     * anything; the attempted name stays in the lexical tokens. */
+    const dep_token_t *execution_target =
+        (expansion_status[source_event].redirect_scopes &
+         DEP_REDIRECT_BAD_BUILTIN)
+            ? NULL
+            : effective_builtin;
     shell_dep_command_wrapper_t execution_wrapper = effective_wrapper;
     if (exec_analysis.kind != DEP_EXEC_NONE) {
       if (exec_analysis.kind == DEP_EXEC_REPLACE) {
