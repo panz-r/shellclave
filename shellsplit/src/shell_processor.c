@@ -400,6 +400,23 @@ shell_process_classify_legacy_output_target(const char *text, size_t length) {
   return SHELL_PROCESS_LEGACY_REDIRECT_UNSUPPORTED;
 }
 
+/* Whether a redirection operator writes or reads descriptor 2. The leading
+ * descriptor number decides, never the operator's token type: `1>out` and
+ * `3>out` leave stderr alone, `2>>out`, `2>|out` and `2>&1` do not. `&>` and
+ * `&>>` name both output descriptors. A named `{fd}` prefix allocates a
+ * descriptor above 9. */
+static bool token_redirects_stderr(const shell_token_t *token) {
+  if (token->type == SHELL_TOKEN_REDIRECT_BOTH ||
+      token->type == SHELL_TOKEN_REDIRECT_BOTH_APPEND)
+    return true;
+  size_t after = 0;
+  uint32_t descriptor = 0;
+  return shell_source_parse_io_number(token->start, 0, token->length, &after,
+                                      &descriptor) ==
+             SHELL_SOURCE_IO_NUMBER_VALID &&
+         descriptor == 2;
+}
+
 static bool token_is_legacy_output_redirect(const shell_token_t *token) {
   if (!token || token->type != SHELL_TOKEN_REDIRECT_ERR)
     return false;
@@ -412,6 +429,32 @@ static bool token_is_legacy_output_redirect(const shell_token_t *token) {
     return false;
   return number == SHELL_SOURCE_IO_NUMBER_NONE ||
          (number == SHELL_SOURCE_IO_NUMBER_VALID && descriptor == 1);
+}
+
+/* The operand word of the legacy output redirect at command->tokens[index],
+ * spanning the tokens that continue it: *length bytes from the returned
+ * token's start. NULL when no operand word follows. */
+static const shell_token_t *
+legacy_output_operand(const shell_command_t *command, size_t index,
+                      size_t *length) {
+  size_t operand_index = index + 1;
+  if (operand_index == command->token_count ||
+      shell_token_type_is_syntax(command->tokens[operand_index].type))
+    return NULL;
+  const shell_token_t *first = &command->tokens[operand_index];
+  if (first->position > SIZE_MAX - first->length)
+    return NULL;
+  size_t operand_end = first->position + first->length;
+  while (++operand_index < command->token_count) {
+    const shell_token_t *next = &command->tokens[operand_index];
+    if (shell_token_type_is_syntax(next->type) ||
+        next->position > SIZE_MAX - next->length ||
+        !shell_tokenizer_token_continues_word(next, operand_end))
+      break;
+    operand_end = next->position + next->length;
+  }
+  *length = operand_end - first->position;
+  return first;
 }
 
 /* The full tokenizer preserves `>&word` as descriptor syntax. Decide its
@@ -427,25 +470,12 @@ static bool validate_legacy_output_redirects(const shell_command_t *commands,
          token_index++) {
       if (!token_is_legacy_output_redirect(&command->tokens[token_index]))
         continue;
-      size_t operand_index = token_index + 1;
-      if (operand_index == command->token_count ||
-          shell_token_type_is_syntax(command->tokens[operand_index].type))
-        return false;
-      const shell_token_t *first = &command->tokens[operand_index];
-      if (first->position > SIZE_MAX - first->length)
-        return false;
-      size_t operand_end = first->position + first->length;
-      while (++operand_index < command->token_count) {
-        const shell_token_t *next = &command->tokens[operand_index];
-        if (shell_token_type_is_syntax(next->type) ||
-            next->position > SIZE_MAX - next->length ||
-            !shell_tokenizer_token_continues_word(next, operand_end))
-          break;
-        operand_end = next->position + next->length;
-      }
-      if (shell_process_classify_legacy_output_target(
-              first->start, operand_end - first->position) ==
-          SHELL_PROCESS_LEGACY_REDIRECT_UNSUPPORTED)
+      size_t length = 0;
+      const shell_token_t *operand =
+          legacy_output_operand(command, token_index, &length);
+      if (!operand ||
+          shell_process_classify_legacy_output_target(operand->start, length) ==
+              SHELL_PROCESS_LEGACY_REDIRECT_UNSUPPORTED)
         return false;
     }
   }
@@ -1118,13 +1148,22 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
       case SHELL_TOKEN_REDIRECT_CLOBBER:
       case SHELL_TOKEN_HEREDOC:
       case SHELL_TOKEN_HERESTRING:
-        has_redirections = true;
-        break;
       case SHELL_TOKEN_REDIRECT_ERR:
       case SHELL_TOKEN_REDIRECT_BOTH:
       case SHELL_TOKEN_REDIRECT_BOTH_APPEND:
         has_redirections = true;
-        has_error_redirection = true;
+        has_error_redirection |= token_redirects_stderr(token);
+        /* `>&path` and `1>&path` write both output descriptors to the path;
+         * the validated descriptor forms leave stderr alone. */
+        if (token_is_legacy_output_redirect(token)) {
+          size_t length = 0;
+          const shell_token_t *operand =
+              legacy_output_operand(basic_cmd, i, &length);
+          has_error_redirection |=
+              operand &&
+              shell_process_classify_legacy_output_target(
+                  operand->start, length) == SHELL_PROCESS_LEGACY_REDIRECT_PATH;
+        }
         break;
       default:
         break;
