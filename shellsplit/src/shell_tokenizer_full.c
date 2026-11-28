@@ -213,7 +213,8 @@ static bool is_brace_group_delimiter(const shell_tokenizer_state_t *state,
 
 static size_t
 shell_tokenizer_group_depth(const shell_tokenizer_state_t *state) {
-  return (size_t)state->paren_depth + (size_t)state->brace_group_depth;
+  return (size_t)state->paren_depth + (size_t)state->brace_group_depth +
+         (size_t)state->if_group_depth;
 }
 
 static void shell_token_set_group_context(shell_token_t *token,
@@ -3038,9 +3039,9 @@ static SHELL_NONNULL(1,
  * to the syntax it stands for (a group delimiter, or a separator already
  * implied by the list before it) and returns whether it is one of those
  * separator words, which the caller skips. */
-static SHELL_NONNULL(1, 3) bool full_if_keyword_syntax(const char *input,
-                                                       size_t input_length,
-                                                       shell_token_t *token) {
+static SHELL_NONNULL(1, 3, 4) bool full_if_keyword_syntax(
+    const char *input, size_t input_length, shell_token_t *token,
+    shell_tokenizer_state_t *state) {
   size_t after;
   const shell_keyword_t *keyword;
   if (!control_token_is_word(token) ||
@@ -3050,10 +3051,21 @@ static SHELL_NONNULL(1, 3) bool full_if_keyword_syntax(const char *input,
     return false;
   switch (keyword->kind) {
   case SHELL_KEYWORD_IF:
+    /* The list is a group like a brace group: its words lie one level deeper
+     * and the opener already reports the new context. */
     token->type = SHELL_TOKEN_GROUP_START;
+    state->if_group_depth++;
+    state->group_kinds |= SHELL_GROUP_IF;
+    shell_token_set_group_context(token, shell_tokenizer_group_depth(state),
+                                  state->group_kinds);
     return false;
   case SHELL_KEYWORD_FI:
+    /* The closer still reports the context it closes. */
     token->type = SHELL_TOKEN_GROUP_END;
+    shell_token_set_group_context(token, shell_tokenizer_group_depth(state),
+                                  state->group_kinds);
+    if (state->if_group_depth > 0 && --state->if_group_depth == 0)
+      state->group_kinds &= (uint8_t)~SHELL_GROUP_IF;
     return false;
   case SHELL_KEYWORD_THEN:
   case SHELL_KEYWORD_ELIF:
@@ -3134,7 +3146,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         continue;
     }
     visible = true;
-    if (expect_command && full_if_keyword_syntax(input, input_length, &token))
+    if (expect_command &&
+        full_if_keyword_syntax(input, input_length, &token, &temp_state))
       continue;
     if (pipeline_start) {
       shell_pipeline_prefix_step_t prefix_step = shell_pipeline_prefix_step(
@@ -3291,7 +3304,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE)
         continue;
     }
-    if (expect_command && full_if_keyword_syntax(input, input_length, &token))
+    if (expect_command &&
+        full_if_keyword_syntax(input, input_length, &token, &state))
       continue;
     closed_group_at_end = token.type == SHELL_TOKEN_GROUP_END;
     saw_loop = saw_loop || state.loop_depth > 0;
@@ -3361,8 +3375,12 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
             current_cmd->token_count == pipeline_modifier_token_count) {
           current_cmd->token_count = 0;
           current_cmd->start_pos = token.position + token.length;
-          /* Negation belongs to the compound pipeline result, not to the first
-           * simple command executed inside the compound. */
+        }
+        /* Negation belongs to the compound pipeline result, not to the first
+         * simple command executed inside the compound. The record may have
+         * inherited it from an earlier stage, as in `! a | { b; }`, so this
+         * does not depend on modifier tokens in the record. */
+        if (current_cmd->token_count == 0) {
           current_cmd->pipeline_negation_count = 0;
           current_cmd->pipeline_negated = false;
         }

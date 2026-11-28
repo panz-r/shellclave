@@ -148,15 +148,18 @@ typedef struct {
  * Tokenizer state
  */
 typedef struct {
-  const char *input;        // Input string
-  size_t position;          // Current position
-  size_t length;            // Total length
-  bool in_quotes;           // Currently in quotes
-  bool in_subshell;         // Currently in subshell
-  char quote_char;          // Current quote character
-  int paren_depth;          // Parentheses depth
-  int brace_depth;          // Brace depth for ${VAR}
-  int brace_group_depth;    // POSIX brace-group nesting depth
+  const char *input;     // Input string
+  size_t position;       // Current position
+  size_t length;         // Total length
+  bool in_quotes;        // Currently in quotes
+  bool in_subshell;      // Currently in subshell
+  char quote_char;       // Current quote character
+  int paren_depth;       // Parentheses depth
+  int brace_depth;       // Brace depth for ${VAR}
+  int brace_group_depth; // POSIX brace-group nesting depth
+  /* Nesting of `if` ... `fi` lists that the command collector has recognized
+   * at command position; a word spelled `if` elsewhere is no group. */
+  int if_group_depth;
   uint8_t group_kinds;      // shell_group_kind_t bitset of enclosing groups
   bool in_conditional;      // Received unfinished conditional command
   bool conditional_invalid; // Established conditional grammar error

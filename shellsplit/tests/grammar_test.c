@@ -5030,6 +5030,53 @@ static void tokenizer_test_record_less_syntax_is_not_blank(void) {
   test("Record-less incomplete syntax is a parse error, not blank", valid);
 }
 
+/* A list of `if` ... `fi` encloses its commands like a brace group, and only
+ * a grammar-qualified `if` does: the word as an argument encloses nothing. A
+ * negation belongs to its pipeline's status, not to the first command that a
+ * downstream group runs. */
+static void tokenizer_test_if_group_and_negation_metadata(void) {
+  static const struct {
+    const char *input;
+    size_t command_count;
+    size_t depth[5];
+    uint8_t kinds[5];
+    uint32_t negation[5];
+  } cases[] = {
+      {"if :; then { echo hi; }; fi",
+       2,
+       {1, 2},
+       {SHELL_GROUP_IF, SHELL_GROUP_IF | SHELL_GROUP_BRACE},
+       {0, 0}},
+      {"if :; then echo hi; fi", 2, {1, 1}, {4, 4}, {0, 0}},
+      {"echo if; if :; then if :; then echo x; fi; fi; echo after",
+       5,
+       {0, 1, 2, 2, 0},
+       {0, 4, 4, 4, 0},
+       {0, 0, 0, 0, 0}},
+      {"! echo a | { echo b; echo c; }",
+       3,
+       {0, 1, 1},
+       {0, SHELL_GROUP_BRACE, SHELL_GROUP_BRACE},
+       {1, 0, 0}},
+      {"! echo a | cat", 2, {0, 0}, {0, 0}, {1, 1}},
+  };
+  bool valid = true;
+  for (size_t i = 0; valid && i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_command_t *commands = NULL;
+    size_t command_count = 0;
+    valid = shell_tokenize_commands(cases[i].input, strlen(cases[i].input),
+                                    &commands,
+                                    &command_count) == SHELL_TOKENIZE_OK &&
+            command_count == cases[i].command_count;
+    for (size_t c = 0; valid && c < command_count; c++)
+      valid = commands[c].group_depth == cases[i].depth[c] &&
+              commands[c].group_kinds == cases[i].kinds[c] &&
+              commands[c].pipeline_negation_count == cases[i].negation[c];
+    shell_commands_free(commands, command_count);
+  }
+  test("If groups and downstream negation have their own metadata", valid);
+}
+
 static void tokenizer_test_posix_brace_group_forms(void) {
   static const struct {
     const char *input;
@@ -8077,6 +8124,7 @@ static int run_tokenizer(int argc, char **argv) {
   tokenizer_test_blank_source_convention();
   tokenizer_test_record_less_syntax_is_not_blank();
   tokenizer_test_posix_brace_group_forms();
+  tokenizer_test_if_group_and_negation_metadata();
   tokenizer_test_brace_group_process_substitution_contract();
   tokenizer_test_brace_group_heredoc_sequence_contract();
   tokenizer_test_brace_group_grammar_matrix();
