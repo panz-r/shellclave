@@ -293,8 +293,38 @@ shell_transform_command(const shell_command_t *cmd,
     return SHELL_TRANSFORM_ENOMEM;
   }
 
+  /* Assignment prefixes are semantic syntax only before the command name,
+   * as in the processor: redirect operands are not words, and a word split
+   * into several tokens is judged by its first token. */
+  bool prefix_open = true, consume_operand = false;
+  size_t word_end = 0, operand_end = 0;
   for (size_t i = 0; i < cmd->token_count; i++) {
     const shell_token_t *tok = &cmd->tokens[i];
+    if (shell_token_type_is_syntax(tok->type)) {
+      consume_operand =
+          shell_token_type_is_redirection(tok->type) &&
+          shell_source_redirection_consumes_word(tok->start, tok->length);
+      operand_end = 0;
+    } else if (consume_operand &&
+               (operand_end == 0 ||
+                shell_tokenizer_token_continues_word(tok, operand_end))) {
+      operand_end = tok->position + tok->length;
+    } else {
+      consume_operand = false;
+      if (prefix_open &&
+          !(word_end != 0 &&
+            shell_tokenizer_token_continues_word(tok, word_end))) {
+        shell_source_assignment_word_t assignment;
+        if (shell_source_word_is_elided(tok->start, tok->length))
+          prefix_open = true;
+        else if (shell_source_parse_scalar_assignment_word(
+                     tok->start, tok->length, &assignment))
+          tcmd->has_shell_syntax = true;
+        else
+          prefix_open = false;
+      }
+      word_end = tok->position + tok->length;
+    }
     shell_transform_type_t type = SHELL_TRANSFORM_NONE;
     const char *replacement = NULL;
     char *word_variable_replacement = NULL;
