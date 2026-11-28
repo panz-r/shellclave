@@ -917,6 +917,13 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/shellgate/fuzz/memory_watchdog.sh)
     set_tests_properties(shellsplit_memory_watchdog PROPERTIES
       LABELS shellsplit TIMEOUT 60)
+    add_test(NAME shellclave_fuzz_launchers
+      COMMAND ${SHELLCLAVE_BASH}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fuzz_launchers.sh
+        ${CMAKE_CURRENT_BINARY_DIR}/fuzz-launchers-test
+        ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(shellclave_fuzz_launchers PROPERTIES
+      LABELS shellsplit TIMEOUT 120)
   endif()
 endif()
 

@@ -44,21 +44,25 @@ cleanup() {
         kill "$WATCHDOG_PID" 2>/dev/null || true
         wait "$WATCHDOG_PID" 2>/dev/null || true
     fi
-    # Kill the fuzzer process tree (covers systemd-run, cgroup, and direct modes)
+    # The fuzzer was started in a process group of its own, so this session's
+    # processes, and only they, are the members of that group. No command-line
+    # match is used: it would also reach other sessions' fuzzers.
     if [ -n "$FUZZER_PID" ]; then
-        kill -TERM -- -"$FUZZER_PID" 2>/dev/null || true
-        kill -TERM "$FUZZER_PID" 2>/dev/null || true
+        kill -TERM -- "-$FUZZER_PID" 2>/dev/null || true
+        for _ in 1 2 3 4 5; do
+            kill -0 -- "-$FUZZER_PID" 2>/dev/null || break
+            sleep 1
+        done
+        kill -KILL -- "-$FUZZER_PID" 2>/dev/null || true
     fi
-    # Fallback: kill any remaining fuzz_shellgate processes we spawned
-    pkill -TERM -f "fuzz_shellgate.*fuzz-session-shellgate" 2>/dev/null || true
-    sleep 1
-    # Force kill anything still alive
-    pkill -KILL -f "fuzz_shellgate.*fuzz-session-shellgate" 2>/dev/null || true
     if [ -n "$SESSION_DIR" ]; then
         rm -rf "$SESSION_DIR"
     fi
 }
-trap cleanup EXIT INT TERM
+# A signal ends the script: running the handler alone would let it carry on.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 FUZZER_BIN="$BUILD_DIR/fuzz_shellgate"
 echo "Configuring and rebuilding fuzz_shellgate (clang required for libFuzzer)..."
@@ -107,9 +111,9 @@ fi
 # Run with cgroup isolation if available, otherwise directly
 # Wrap with timeout as safety net (libFuzzer should respect -max_total_time)
 if [ -f "$SCRIPT_DIR/run_in_cgroup.sh" ] && [ "$(id -u)" = "0" ]; then
-    timeout "$DURATION" "$SCRIPT_DIR/run_in_cgroup.sh" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
+    setsid timeout "$DURATION" "$SCRIPT_DIR/run_in_cgroup.sh" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 else
-    timeout "$((DURATION + 60))" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
+    setsid timeout "$((DURATION + 60))" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 fi
 FUZZER_PID=$!
 

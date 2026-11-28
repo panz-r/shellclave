@@ -15,8 +15,24 @@ SESSION_ROOT="$BUILD_DIR/fuzz-session-shellsplit"
 
 mkdir -p "$LOG_DIR" "$SCRIPT_DIR/crashes" "$SESSION_ROOT"
 SESSION_DIR="$(mktemp -d "$SESSION_ROOT/XXXXXX")"
-cleanup() { rm -rf "$SESSION_DIR"; }
-trap cleanup EXIT INT TERM
+FUZZER_PID=""
+# The fuzzer runs in a process group of its own: cancelling the session stops
+# that group, and only it, before the session directory is removed.
+cleanup() {
+  if [ -n "$FUZZER_PID" ]; then
+    kill -TERM -- "-$FUZZER_PID" 2>/dev/null || true
+    for _ in 1 2 3 4 5; do
+      kill -0 -- "-$FUZZER_PID" 2>/dev/null || break
+      sleep 1
+    done
+    kill -KILL -- "-$FUZZER_PID" 2>/dev/null || true
+  fi
+  rm -rf "$SESSION_DIR"
+}
+# A signal ends the script: running the handler alone would let it carry on.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cmake -S "$REPO_ROOT" -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Debug \
@@ -40,4 +56,10 @@ FUZZER_ARGS=(
 )
 
 echo "Running $FUZZER_BIN for $DURATION seconds with $WORKERS workers"
-"$FUZZER_BIN" "${FUZZER_ARGS[@]}" 2>&1 | tee "$LOG_DIR/fuzzer.log"
+LOG="$LOG_DIR/fuzzer.log" setsid bash -c 'set -o pipefail; "$@" 2>&1 | tee "$LOG"' _ "$FUZZER_BIN" \
+  "${FUZZER_ARGS[@]}" &
+FUZZER_PID=$!
+fuzzer_status=0
+wait "$FUZZER_PID" || fuzzer_status=$?
+FUZZER_PID=""
+exit "$fuzzer_status"
