@@ -1045,6 +1045,69 @@ static SHELL_NONNULL(1, 2, 3, 4, 8) bool compound_abstract_append_fragment(
   return true;
 }
 
+/* Whether an unquoted parameter expansion in the word has a default or
+ * alternative operand (`${X:-*}`, `${X+a?}`) with active pathname syntax: the
+ * operand is itself a word and is expanded and globbed where the expansion
+ * is. Pattern operators (`#`, `%`, `/`), substring and case operators, name
+ * enumeration and an expansion inside double quotes have other semantics and
+ * are not pathname patterns. The outer word scanner treats the whole
+ * expansion as opaque. */
+static SHELL_NONNULL(1) bool abstract_default_operand_has_glob(
+    const char *input, size_t length) {
+  char quote = 0;
+  for (size_t position = 0; position < length;) {
+    char byte = input[position];
+    if (quote == '\'') {
+      quote = byte == '\'' ? 0 : quote;
+      position++;
+      continue;
+    }
+    if (byte == '\\') {
+      position += position + 1 < length ? 2 : 1;
+      continue;
+    }
+    if (byte == '\'' && !quote) {
+      quote = '\'';
+      position++;
+      continue;
+    }
+    if (byte == '"') {
+      quote = quote ? 0 : '"';
+      position++;
+      continue;
+    }
+    size_t after = 0;
+    if (byte != '$' || position + 1 >= length || input[position + 1] != '{' ||
+        !shell_source_skip_variable_expansion(input, length, position,
+                                              &after)) {
+      position++;
+      continue;
+    }
+    if (!quote && after >= position + 4) {
+      const char *inner = input + position + 2;
+      size_t inner_length = after - position - 3;
+      size_t at = 0;
+      while (at < inner_length &&
+             (shell_ascii_alnum((unsigned char)inner[at]) || inner[at] == '_'))
+        at++;
+      if (at != 0 && at < inner_length) {
+        size_t operator_at = inner[at] == ':' ? at + 1 : at;
+        if (operator_at < inner_length &&
+            strchr("-=+?", inner[operator_at]) != NULL &&
+            (inner[at] != ':' || operator_at == at + 1)) {
+          const char *operand = inner + operator_at + 1;
+          size_t operand_length = inner_length - operator_at - 1;
+          if (shell_source_word_has_glob(operand, operand_length) ||
+              abstract_default_operand_has_glob(operand, operand_length))
+            return true;
+        }
+      }
+    }
+    position = after;
+  }
+  return false;
+}
+
 /* Features use the construct's borrowed expansion regions. Redirect operands
  * retain ordinary-word context even when their diagnostic token has a special
  * type. Each executable child remains a separate shell inspection. */
@@ -1064,6 +1127,12 @@ static SHELL_NONNULL(1, 2) void abstract_word_features(
         .regions = {{token->start, token->length, SHELL_TOKEN_REGION_WORD}},
         .count = 1};
   }
+  if (!redirect_operand && (token->type == SHELL_TOKEN_COMMAND ||
+                            token->type == SHELL_TOKEN_ARGUMENT ||
+                            token->type == SHELL_TOKEN_VARIABLE ||
+                            token->type == SHELL_TOKEN_VARIABLE_QUOTED))
+    command->has_globs |=
+        abstract_default_operand_has_glob(token->start, token->length);
   for (unsigned i = 0; i < regions.count; ++i) {
     const shell_token_region_t *region = &regions.regions[i];
     bool arithmetic = region->context == SHELL_TOKEN_REGION_ARITHMETIC;

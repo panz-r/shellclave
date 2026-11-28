@@ -606,6 +606,29 @@ static void semantics_test_abstraction_expansion(void) {
     shell_abstract_command_free(tilde);
   }
 
+  /* The default or alternative operand of an unquoted parameter expansion is
+   * globbed where the expansion is; patterns, enumeration, quoted operands
+   * and quoted expansions are not pathname patterns. */
+  static const struct {
+    const char *source;
+    bool globs;
+  } default_globs[] = {
+      {"echo ${X:-*}", true},        {"echo ${X:-a*b}", true},
+      {"echo ${X+a?}", true},        {"echo ${X:-${Y:-*}}", true},
+      {"echo pre${X:-*}post", true}, {"echo \"${X:-*}\"", false},
+      {"echo ${X:-\"*\"}", false},   {"echo ${X:-\\*}", false},
+      {"echo ${X#*}", false},        {"echo ${X/a*/b}", false},
+      {"echo ${!X*}", false},        {"echo ${X:-plain}", false},
+  };
+  for (size_t i = 0; i < sizeof(default_globs) / sizeof(default_globs[0]);
+       i++) {
+    shell_abstract_command_t *globbed =
+        semantics_parse_abstract(default_globs[i].source);
+    CHECK(globbed && globbed->has_variables &&
+          globbed->has_globs == default_globs[i].globs);
+    shell_abstract_command_free(globbed);
+  }
+
   /* An explicit descriptor 1 is the same combined redirection as none. */
   static const char *const combined_output[] = {"echo >&/tmp/out",
                                                 "echo 1>&/tmp/out"};
