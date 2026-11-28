@@ -13,7 +13,9 @@
 #define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
+#include <errno.h>
 #include <getopt.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -103,6 +105,27 @@ static int print_escaped_bytes(const char *text, size_t length) {
   return fputc('"', stdout) == EOF ? -1 : 0;
 }
 
+/* Parse a complete unsigned decimal number no larger than limit. A sign, a
+ * trailing character or an overflow is an error, not a different number. */
+static bool parse_unsigned(const char *text, unsigned long long limit,
+                           unsigned long long *value) {
+  if (*text < '0' || *text > '9')
+    return false;
+  char *end = NULL;
+  errno = 0;
+  *value = strtoull(text, &end, 10);
+  return *end == '\0' && errno == 0 && *value <= limit;
+}
+
+/* Parse a complete finite number in [0, 1], the range of a confidence. */
+static bool parse_confidence(const char *text, double *value) {
+  char *end = NULL;
+  errno = 0;
+  *value = strtod(text, &end);
+  return end != text && *end == '\0' && errno == 0 && isfinite(*value) &&
+         *value >= 0.0 && *value <= 1.0;
+}
+
 static void print_usage(const char *prog) {
   fprintf(stderr, "Usage: %s [options]\n", prog);
   fprintf(stderr, "\n");
@@ -188,15 +211,32 @@ int main(int argc, char *argv[]) {
     case 's':
       do_suggest = true;
       break;
-    case 'm':
-      min_support = (uint32_t)atoi(optarg);
+    case 'm': {
+      unsigned long long value;
+      if (!parse_unsigned(optarg, UINT32_MAX, &value)) {
+        fprintf(stderr, "Error: --min-support must be a number up to %u\n",
+                UINT32_MAX);
+        return 1;
+      }
+      min_support = (uint32_t)value;
       break;
+    }
     case 'c':
-      min_confidence = atof(optarg);
+      if (!parse_confidence(optarg, &min_confidence)) {
+        fprintf(stderr, "Error: --min-confidence must be a number in [0, 1]\n");
+        return 1;
+      }
       break;
-    case 'x':
-      max_suggestions = (size_t)atoi(optarg);
+    case 'x': {
+      unsigned long long value;
+      if (!parse_unsigned(optarg, SIZE_MAX, &value)) {
+        fprintf(stderr, "Error: --max-suggestions must be a non-negative "
+                        "number\n");
+        return 1;
+      }
+      max_suggestions = (size_t)value;
       break;
+    }
     case 'o':
       output_file = optarg;
       break;
@@ -244,8 +284,15 @@ int main(int argc, char *argv[]) {
     }
     for (size_t i = 0; i < arr.count; i++) {
       const char *sym = st_type_symbol[arr.tokens[i].type];
-      printf("  [%zu] %-30s type=%-4d (%s)\n", i, arr.tokens[i].text,
-             arr.tokens[i].type, sym[0] ? sym : "LITERAL");
+      /* The argument is arbitrary bytes of explicit length: escape them so
+       * one record stays one line. */
+      printf("  [%zu] ", i);
+      if (print_escaped_bytes(arr.tokens[i].text, arr.tokens[i].text_length) !=
+          0) {
+        st_token_array_free(&arr);
+        return 1;
+      }
+      printf(" type=%-4d (%s)\n", arr.tokens[i].type, sym[0] ? sym : "LITERAL");
     }
     st_token_array_free(&arr);
     return 0;
@@ -538,9 +585,17 @@ int main(int argc, char *argv[]) {
       }
     }
 
-    if (out != stdout)
-      fclose(out);
+    /* The report is delivered only if every write reached its destination. */
+    bool delivered = fflush(out) == 0 && ferror(out) == 0;
+    if (out != stdout && fclose(out) != 0)
+      delivered = false;
     st_suggestion_list_free(suggestions, sug_count);
+    if (!delivered) {
+      fprintf(stderr, "Error: cannot write the suggestions to '%s'\n",
+              output_file ? output_file : "standard output");
+      st_learner_free(learner);
+      return 1;
+    }
   }
 
   /* Save state */

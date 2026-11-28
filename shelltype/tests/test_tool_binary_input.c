@@ -131,10 +131,81 @@ static bool test_validation_details(const char *tool) {
          strstr(output, "INVALID:") == output;
 }
 
+/* A number that is not complete, in range and unsigned is refused, not turned
+ * into another one: -1 would otherwise become UINT32_MAX and garbage 0. */
+static bool test_numeric_options(const char *tool) {
+  static const char *const refused[][2] = {
+      {"--min-support", "-1"},         {"--min-support", "12garbage"},
+      {"--min-support", "4294967296"}, {"--min-confidence", "garbage"},
+      {"--min-confidence", "2"},       {"--min-confidence", "nan"},
+      {"--max-suggestions", "-1"},     {"--max-suggestions", "x"},
+  };
+  char output[4096];
+  for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+    const char *args[] = {tool, "--suggest", refused[i][0], refused[i][1],
+                          NULL};
+    int status = -1;
+    if (!run_tool(args, output, sizeof(output), &status) || status != 1)
+      return false;
+  }
+  char path[] = "/tmp/shelltype-tool-options-XXXXXX";
+  int fd = mkstemp(path);
+  if (fd < 0)
+    return false;
+  int write_status =
+      write_all(fd, binary_netargv_record, sizeof(binary_netargv_record));
+  int close_status = close(fd);
+  const char *accepted[] = {
+      tool, "--input",          path,  "--suggest",         "--min-support",
+      "1",  "--min-confidence", "0.5", "--max-suggestions", "3",
+      NULL};
+  int status = -1;
+  bool ok = write_status == 0 && close_status == 0 &&
+            run_tool(accepted, output, sizeof(output), &status) && status == 0;
+  unlink(path);
+  return ok;
+}
+
+/* A suggestion report that could not be written fails the run. */
+static bool test_report_write_failure(const char *tool) {
+  char path[] = "/tmp/shelltype-tool-report-XXXXXX";
+  int fd = mkstemp(path);
+  if (fd < 0)
+    return false;
+  int write_status =
+      write_all(fd, binary_netargv_record, sizeof(binary_netargv_record));
+  int close_status = close(fd);
+  const char *args[] = {tool,        "--input",       path,
+                        "--suggest", "--min-support", "1",
+                        "--output",  "/dev/full",     NULL};
+  char output[4096];
+  int status = -1;
+  bool ok = write_status == 0 && close_status == 0 &&
+            run_tool(args, output, sizeof(output), &status) && status == 1 &&
+            strstr(output, "cannot write the suggestions") != NULL;
+  unlink(path);
+  return ok;
+}
+
+/* A classified argument with control characters stays one escaped record. */
+static bool test_classify_escapes_arguments(const char *tool) {
+  const char *args[] = {tool, "--classify", "4:echo,3:a\nb,3:c\rd,", NULL};
+  char output[4096];
+  int status = -1;
+  return run_tool(args, output, sizeof(output), &status) && status == 0 &&
+         strstr(output, "[1] \"a\\nb\" ") != NULL &&
+         strstr(output, "[2] \"c\\r") != NULL && strchr(output, '\r') == NULL;
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) {
     fprintf(stderr, "usage: %s <shelltype-tool>\n", argv[0]);
     return 2;
   }
-  return test_binary_input(argv[1]) && test_validation_details(argv[1]) ? 0 : 1;
+  return test_binary_input(argv[1]) && test_validation_details(argv[1]) &&
+                 test_numeric_options(argv[1]) &&
+                 test_report_write_failure(argv[1]) &&
+                 test_classify_escapes_arguments(argv[1])
+             ? 0
+             : 1;
 }
