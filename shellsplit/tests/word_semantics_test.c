@@ -631,6 +631,29 @@ static void semantics_test_abstraction_expansion(void) {
   free(canonical_tmp);
   shell_abstract_command_free(root_home);
 
+  /* The quote state of each expansion is its own, not the word's. */
+  static const struct {
+    const char *source;
+    bool x_quoted, y_quoted;
+  } quote_cases[] = {
+      {"echo x\"$X\"$Y", true, false}, {"echo x$X\"$Y\"", false, true},
+      {"echo \"$X\"$Y", true, false},  {"echo $X\"a$Y\"", false, true},
+      {"echo \"a$X$Y\"", true, true},  {"echo $X$Y", false, false},
+  };
+  for (size_t i = 0; i < sizeof(quote_cases) / sizeof(quote_cases[0]); i++) {
+    shell_abstract_command_t *quoted_word =
+        semantics_parse_abstract(quote_cases[i].source);
+    CHECK(quoted_word && quoted_word->element_count == 2);
+    for (size_t e = 0; quoted_word && e < quoted_word->element_count; e++) {
+      const shell_abstract_element_t *element = quoted_word->elements[e];
+      bool expected = element->data.var.name[0] == 'X'
+                          ? quote_cases[i].x_quoted
+                          : quote_cases[i].y_quoted;
+      CHECK(element->data.var.is_quoted == expected);
+    }
+    shell_abstract_command_free(quoted_word);
+  }
+
   static const char *const legacy_operators[] = {
       "echo >& /tmp/out", "echo >\\\n& /tmp/out", "echo >&\\\n /tmp/out"};
   for (size_t i = 0; i < sizeof(legacy_operators) / sizeof(legacy_operators[0]);
@@ -4544,6 +4567,9 @@ static void abstract_test_path_and_name_matrices(void) {
     const char *path;
     shell_path_category_t category;
   } paths[] = {{"/", SHELL_PATH_ROOT},
+               {"//", SHELL_PATH_ROOT},
+               {"///etc/passwd", SHELL_PATH_ETC},
+               {"//tmp", SHELL_PATH_TMP},
                {"/etc/passwd", SHELL_PATH_ETC},
                {"/var/log", SHELL_PATH_VAR},
                {"/usr/bin", SHELL_PATH_USR},

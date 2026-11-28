@@ -1367,7 +1367,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
                 !compound_abstract_append(
                     abst, elements, &element_count, variable.type,
                     tok->start + span.start, span.after - span.start,
-                    tok->position + span.start, tok->is_quoted, false,
+                    tok->position + span.start, quote == '"', false,
                     compound_indices)) {
               allocation_failed = true;
               break;
@@ -1920,8 +1920,10 @@ shell_path_category_t shell_path_category_from_path(const char *resolved_path) {
     return SHELL_PATH_OTHER;
   }
 
-  // Skip leading /
-  const char *p = resolved_path + 1;
+  /* Redundant leading separators name the same location. */
+  const char *p = resolved_path;
+  while (*p == '/')
+    p++;
   if (*p == '\0')
     return SHELL_PATH_ROOT;
 
