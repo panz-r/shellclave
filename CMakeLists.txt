@@ -192,10 +192,12 @@ function(shellclave_configure_shellgate_target target shelltype_target
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shellsplit/src)
   target_link_libraries(${target} PUBLIC ${shellsplit_target} ${shelltype_target} PRIVATE m)
 
-  # Reuse dependency targets supplied by a parent. In a standalone build,
-  # compile the pinned private implementations into Shellgate so installed
-  # static archives do not expose third-party targets to consumers.
-  if(TARGET draugr)
+  # Reuse dependency targets supplied by a parent only for a shared library,
+  # which resolves them when it is linked. A static archive keeps unresolved
+  # references, and the installed export cannot name the parent's targets, so
+  # a static Shellgate compiles the pinned private implementations in, as a
+  # standalone build does.
+  if(TARGET draugr AND BUILD_SHARED_LIBS)
     target_link_libraries(${target} PRIVATE $<BUILD_INTERFACE:draugr>)
   else()
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/draugr/src/ht.c")
@@ -207,9 +209,9 @@ function(shellclave_configure_shellgate_target target shelltype_target
     target_include_directories(${target} PRIVATE deps/draugr/include)
     target_compile_definitions(${target} PRIVATE DRAUGR_USE_MALLOC)
   endif()
-  if(TARGET xxHash::xxhash)
+  if(TARGET xxHash::xxhash AND BUILD_SHARED_LIBS)
     target_link_libraries(${target} PRIVATE $<BUILD_INTERFACE:xxHash::xxhash>)
-  elseif(TARGET xxhash)
+  elseif(TARGET xxhash AND BUILD_SHARED_LIBS)
     target_link_libraries(${target} PRIVATE $<BUILD_INTERFACE:xxhash>)
   else()
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/xxhash/xxhash.c")
@@ -830,6 +832,15 @@ if(BUILD_TESTING)
         -DSHELLCLAVE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
         -DSHELLCLAVE_VERSION=${PROJECT_VERSION}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_installed.cmake)
+    add_test(NAME shellclave_parent_dependencies_consumer
+      COMMAND ${CMAKE_COMMAND}
+        -DSHELLCLAVE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DSHELLCLAVE_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}
+        -DSHELLCLAVE_GENERATOR=${CMAKE_GENERATOR}
+        -DSHELLCLAVE_C_COMPILER=${CMAKE_C_COMPILER}
+        -DSHELLCLAVE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+        -DSHELLCLAVE_BASH_EXECUTABLE=${SHELLCLAVE_BASH_EXECUTABLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_parent_dependencies.cmake)
     add_test(NAME shellclave_embedded_consumer
       COMMAND ${CMAKE_COMMAND}
         -DSHELLCLAVE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
