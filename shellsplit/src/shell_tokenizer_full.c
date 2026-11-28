@@ -3054,6 +3054,37 @@ static SHELL_NONNULL(1, 3) bool full_if_keyword_syntax(const char *input,
   }
 }
 
+/* Whether each expandable heredoc body of one declaration line holds an
+ * executable substitution, in declaration order. A quoted delimiter or an
+ * unterminated document leaves its entry false. The bodies are data for the
+ * list grammar, so this feature reaches the command that declared them. */
+typedef struct {
+  bool substitution[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
+  size_t count;
+} heredoc_body_substitutions_t;
+
+static bool note_heredoc_body_substitution(const char *input, size_t body_start,
+                                           size_t body_length,
+                                           bool delimiter_quoted,
+                                           void *context) {
+  heredoc_body_substitutions_t *notes = context;
+  if (notes->count == SHELL_SOURCE_MAX_PENDING_HEREDOCS)
+    return false;
+  bool found = false;
+  if (!delimiter_quoted) {
+    shell_source_substitution_scan_t scan = {
+        .scope = {.heredoc = true, .suppress_process = true}};
+    size_t start, after;
+    shell_source_substitution_kind_t kind;
+    if (shell_source_next_executable_substitution(
+            input + body_start, body_length, &scan, &start, &after, &kind) ==
+        SHELL_SOURCE_SCAN_FOUND)
+      found = true;
+  }
+  notes->substitution[notes->count++] = found;
+  return true;
+}
+
 shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     shell_command_t **commands, size_t *command_count) {
@@ -3238,6 +3269,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   bool saw_case = false;
   bool closed_group_at_end = false;
   bool group_tail_active = false;
+  heredoc_body_substitutions_t heredoc_notes = {.count = 0};
+  size_t heredoc_notes_after = 0, heredoc_notes_used = 0;
 
   while (shell_tokenizer_next(&state, &token)) {
     if (shell_source_is_escaped_line_ending(input, token.position,
@@ -3561,6 +3594,27 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     case SHELL_TOKEN_SUBSHELL:
       current_cmd->has_subshells = true;
       break;
+    case SHELL_TOKEN_HEREDOC: {
+      /* The first declaration of a line frames every body of that line. */
+      size_t operator_position = 0;
+      if (token.position >= heredoc_notes_after &&
+          heredoc_token_operator_position(&token, &operator_position)) {
+        size_t after = input_length;
+        bool complete = false;
+        heredoc_notes.count = 0;
+        heredoc_notes_used = 0;
+        if (shell_source_visit_heredoc_sequence(
+                input, input_length, operator_position,
+                note_heredoc_body_substitution, &heredoc_notes, &after,
+                &complete))
+          heredoc_notes_after = after;
+      }
+      if (heredoc_notes_used < heredoc_notes.count)
+        current_cmd->has_subshells |=
+            heredoc_notes.substitution[heredoc_notes_used];
+      heredoc_notes_used++;
+      break;
+    }
     case SHELL_TOKEN_GROUP_START:
     case SHELL_TOKEN_GROUP_END:
       current_cmd->has_groups = true;

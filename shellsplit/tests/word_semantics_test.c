@@ -536,6 +536,42 @@ static void semantics_test_abstraction_expansion(void) {
     shell_abstract_command_free(quoted);
   }
 
+  /* Executable substitutions of an expandable heredoc body belong to the
+   * command that declared it: a quoted delimiter or plain text has none. */
+  static const struct {
+    const char *source;
+    size_t commands;
+    bool subshells[2]; /* has_subshells per command */
+  } heredoc_cases[] = {
+      {"cat <<EOF\n$(echo x)\nEOF", 1, {true}},
+      {"cat <<EOF\n`echo x`\nEOF", 1, {true}},
+      {"cat <<EOF\n${y:-$(echo x)}\nEOF", 1, {true}},
+      {"cat <<'EOF'\n$(echo x)\nEOF", 1, {false}},
+      {"cat <<EOF\n$((1 + 2))\nplain\nEOF", 1, {false}},
+      {"cat <<A; cat <<B\n$(id)\nA\nplain\nB", 2, {true, false}},
+      {"cat <<A; cat <<B\nplain\nA\n$(id)\nB", 2, {false, true}},
+      {"cat <<A; cat <<'B'\n$(id)\nA\n$(id)\nB", 2, {true, false}},
+      {"cat <<EOF\n$(echo x)\nEOF\ncat <<EOF\nplain\nEOF", 2, {true, false}},
+  };
+  for (size_t i = 0; i < sizeof(heredoc_cases) / sizeof(heredoc_cases[0]);
+       i++) {
+    const char *source = heredoc_cases[i].source;
+    shell_command_t *commands = NULL;
+    size_t command_count = 0;
+    bool any = false;
+    CHECK(shell_tokenize_commands(source, strlen(source), &commands,
+                                  &command_count) == SHELL_TOKENIZE_OK &&
+          command_count == heredoc_cases[i].commands);
+    for (size_t c = 0; c < command_count && c < 2; c++) {
+      CHECK(commands[c].has_subshells == heredoc_cases[i].subshells[c]);
+      any |= heredoc_cases[i].subshells[c];
+    }
+    shell_commands_free(commands, command_count);
+    shell_abstract_command_t *heredoc = semantics_parse_abstract(source);
+    CHECK(heredoc && heredoc->has_cmd_subst == any);
+    shell_abstract_command_free(heredoc);
+  }
+
   static const char *const legacy_operators[] = {
       "echo >& /tmp/out", "echo >\\\n& /tmp/out", "echo >&\\\n /tmp/out"};
   for (size_t i = 0; i < sizeof(legacy_operators) / sizeof(legacy_operators[0]);

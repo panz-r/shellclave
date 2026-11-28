@@ -1234,6 +1234,9 @@ abstract_command_parse_impl(const char *command, size_t command_length,
       return SHELL_ABSTRACT_EOVERFLOW;
     }
     max_elements += cmds[c].token_count;
+    /* An expandable heredoc body is not a token of its command; the
+     * tokenizer reports its executable substitutions. */
+    abst->has_cmd_subst |= cmds[c].has_subshells;
     for (size_t i = 0; i < cmds[c].token_count; i++) {
       const shell_token_t *token = &cmds[c].tokens[i];
       /* Use the emission predicate, including multi-expansion quoted words.
