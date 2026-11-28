@@ -47,6 +47,8 @@ static void print_usage(const char *prog) {
   printf("  -s <file>   Save model to file\n");
   printf("  -t <num>    Set anomaly threshold (default: 5.0)\n");
   printf("  -u          Update model with commands (learning mode)\n");
+  printf("  -k          Save the model although some commands were not "
+         "learned\n");
   printf("  -d <scale>  Apply decay to model (e.g., 0.99)\n");
   printf("  -p <count>  Prune entries with count < count\n");
   printf("  -c          Compact model (recover memory)\n");
@@ -132,6 +134,8 @@ int main(int argc, char **argv) {
   bool do_compact = false;
   bool save_failed = false;
   bool input_failed = false;
+  bool keep_partial = false;
+  size_t not_learned = 0;
 
   /* Parse CLI options into runtime settings. */
   for (int i = 1; i < argc; i++) {
@@ -146,6 +150,8 @@ int main(int argc, char **argv) {
       }
     } else if (strcmp(argv[i], "-u") == 0) {
       learning = true;
+    } else if (strcmp(argv[i], "-k") == 0) {
+      keep_partial = true;
     } else if (strcmp(argv[i], "-d") == 0 && i + 1 < argc) {
       if (!parse_finite(argv[++i], &decay_scale)) {
         fprintf(stderr, "Invalid decay scale: %s\n", argv[i]);
@@ -308,9 +314,19 @@ int main(int argc, char **argv) {
       /* Update model if in learning mode */
       if (learning && count > 0) {
         if (!detected) {
-          updated =
-              sg_anomaly_model_update_netseq(model, (const char *)netseq.data,
-                                             netseq.length) == SG_ANOMALY_OK;
+          sg_anomaly_status_t learn_status = sg_anomaly_model_update_netseq(
+              model, (const char *)netseq.data, netseq.length);
+          updated = learn_status == SG_ANOMALY_OK;
+          if (!updated) {
+            /* A stage name over the learning limit can be scored but not
+             * learned; the observation is lost, so it is counted and shown. */
+            not_learned++;
+            fprintf(stderr, "Not learned (%s): %s\n",
+                    learn_status == SG_ANOMALY_ERR_LIMIT
+                        ? "a stage name exceeds the learning limit"
+                        : "update failed",
+                    cmd);
+          }
         }
       }
 
@@ -319,8 +335,15 @@ int main(int argc, char **argv) {
     }
   }
 
-  /* Save on exit if requested */
-  if (save_path && !input_failed && !do_decay && !do_prune && !do_compact) {
+  if (not_learned != 0)
+    fprintf(stderr, "%zu command(s) were not learned%s\n", not_learned,
+            save_path && !keep_partial ? "; the model is not saved (use -k)"
+                                       : "");
+
+  /* Save on exit if requested: a model that lost observations is partial and
+   * is published only on request. */
+  if (save_path && !input_failed && !do_decay && !do_prune && !do_compact &&
+      (not_learned == 0 || keep_partial)) {
     if (sg_anomaly_model_save(model, save_path) == SG_ANOMALY_OK) {
       printf("Model saved to %s\n", save_path);
     } else {
@@ -334,5 +357,5 @@ int main(int argc, char **argv) {
   }
 
   sg_anomaly_model_free(model);
-  return save_failed || input_failed ? 1 : 0;
+  return save_failed || input_failed || not_learned != 0 ? 1 : 0;
 }

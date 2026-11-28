@@ -107,3 +107,28 @@ if(NOT result EQUAL 0 OR NOT EXISTS "${new_model}")
   message(FATAL_ERROR
     "anomaly_demo did not start a model for a missing file (${result}): ${error}")
 endif()
+
+# A stage name over the learning limit can be scored but not learned: the
+# record is reported, the run fails, and the partial model is not published
+# unless it is asked for.
+string(REPEAT "x" 1024 long_name)
+set(long_commands "${SHELLCLAVE_ANOMALY_TEMP}/long-commands.txt")
+file(WRITE "${long_commands}" "echo ok\n${long_name}\n")
+set(partial_model "${SHELLCLAVE_ANOMALY_TEMP}/partial.bin")
+file(REMOVE "${partial_model}")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_DEMO}" -u -s "${partial_model}"
+  INPUT_FILE "${long_commands}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(result EQUAL 0 OR NOT error MATCHES "Not learned" OR
+   EXISTS "${partial_model}")
+  message(FATAL_ERROR
+    "anomaly_demo hid a record it could not learn (${result}): ${output}${error}")
+endif()
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_DEMO}" -u -k -s "${partial_model}"
+  INPUT_FILE "${long_commands}"
+  RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+if(result EQUAL 0 OR NOT EXISTS "${partial_model}")
+  message(FATAL_ERROR "anomaly_demo -k did not keep the partial model")
+endif()
