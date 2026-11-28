@@ -503,6 +503,39 @@ static void semantics_test_abstraction_expansion(void) {
     shell_abstract_command_free(logical);
   }
 
+  /* A literal span of a double-quoted word is read inside the quotes: the
+   * tilde stays literal and a backslash survives before any byte but `$`,
+   * a backtick, `"` and itself. */
+  static const struct {
+    const char *source;
+    shell_abstract_type_t type;
+    const char *expanded;
+  } quoted_cases[] = {
+      {"echo \"~/$X\"", SHELL_ABSTRACT_RP, "/workspace/~/"},
+      {"echo \"x\\q/$X\"", SHELL_ABSTRACT_RP, "/workspace/x\\q/"},
+      {"echo \"\\$/a/$X\"", SHELL_ABSTRACT_RP, "/workspace/$/a/"},
+      {"echo \"/a\\\\b/$X\"", SHELL_ABSTRACT_AP, "/a\\b/"},
+      {"echo \"a\\\n/b/$X\"", SHELL_ABSTRACT_RP, "/workspace/a/b/"},
+      {"echo ~/$X", SHELL_ABSTRACT_HP, "/home/test/"},
+      {"echo x\\q/$X", SHELL_ABSTRACT_RP, "/workspace/xq/"},
+  };
+  static const char *const quoted_environment[] = {"HOME=/home/test", "X=xyz",
+                                                   NULL};
+  const shell_runtime_context_t quoted_context = {.env = quoted_environment,
+                                                  .cwd = "/workspace"};
+  for (size_t i = 0; i < sizeof(quoted_cases) / sizeof(quoted_cases[0]); i++) {
+    shell_abstract_command_t *quoted =
+        semantics_parse_abstract(quoted_cases[i].source);
+    CHECK(quoted && quoted->element_count == 2 &&
+          quoted->elements[0]->type == quoted_cases[i].type);
+    if (!quoted || quoted->element_count != 2)
+      continue;
+    CHECK(shell_abstract_command_expand(quoted, &quoted_context));
+    CHECK(quoted->elements[0]->expanded &&
+          !strcmp(quoted->elements[0]->expanded, quoted_cases[i].expanded));
+    shell_abstract_command_free(quoted);
+  }
+
   static const char *const legacy_operators[] = {
       "echo >& /tmp/out", "echo >\\\n& /tmp/out", "echo >&\\\n /tmp/out"};
   for (size_t i = 0; i < sizeof(legacy_operators) / sizeof(legacy_operators[0]);

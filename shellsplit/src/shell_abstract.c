@@ -290,6 +290,27 @@ static bool abstract_path_shape_byte(unsigned char byte, size_t position,
   return true;
 }
 
+/* Visit the value of text read inside double quotes: a backslash escapes only
+ * `$`, a backtick, `"` and itself, an escaped line ending vanishes, and every
+ * other backslash is literal. text is a literal span between expansions, so
+ * it holds no unescaped double quote. */
+static SHELL_NONNULL(1) void abstract_visit_double_quoted(
+    const char *text, size_t len, bool (*visit)(unsigned char, size_t, void *),
+    void *context) {
+  size_t decoded = 0;
+  for (size_t position = 0; position < len;) {
+    size_t next = shell_source_skip_escaped_line_endings(text, len, position);
+    if (next != position) {
+      position = next;
+      continue;
+    }
+    if (text[position] == '\\' && position + 1 < len &&
+        text[position + 1] != '\0' && strchr("$`\"\\", text[position + 1]))
+      position++;
+    visit((unsigned char)text[position++], decoded++, context);
+  }
+}
+
 static SHELL_NONNULL(1) abstract_path_shape_t
     abstract_path_shape(const char *text, size_t len) {
   abstract_path_shape_t shape = {0};
@@ -362,6 +383,22 @@ static bool is_relative_path(const abstract_path_shape_t *shape,
  */
 static bool is_home_path(const char *s, size_t len) {
   return has_expanding_tilde_prefix(s, len);
+}
+
+/* The path kind of a literal span read inside double quotes. Quoting cancels a
+ * tilde prefix and pattern characters, so the span is an absolute or relative
+ * path by its decoded value alone, never a home path or a glob. */
+static SHELL_NONNULL(1, 3) bool abstract_double_quoted_path_type(
+    const char *text, size_t len, shell_abstract_type_t *type) {
+  abstract_path_shape_t shape = {0};
+  abstract_visit_double_quoted(text, len, abstract_path_shape_byte, &shape);
+  if (is_absolute_path(&shape))
+    *type = SHELL_ABSTRACT_AP;
+  else if (is_relative_path(&shape, NULL, 0))
+    *type = SHELL_ABSTRACT_RP;
+  else
+    return false;
+  return true;
 }
 
 /* Bare `>&` overloads its operand: Bash treats a pathname as a target for
@@ -537,14 +574,37 @@ static SHELL_NONNULL(2, 4) bool try_abstract_type(shell_token_type_t tok_type,
   return false;
 }
 
+static bool abstract_count_byte(unsigned char byte, size_t position,
+                                void *context) {
+  (void)byte;
+  *(size_t *)context = position + 1;
+  return true;
+}
+
+static bool abstract_store_byte(unsigned char byte, size_t position,
+                                void *context) {
+  ((char *)context)[position] = (char)byte;
+  return true;
+}
+
 /* Store the decoded static value of a path word; `original` keeps the exact
- * spelling. A word that cannot be decoded retains its source spelling. */
+ * spelling. A word that cannot be decoded retains its source spelling. A span
+ * read inside double quotes (in_double) decodes by their rules. */
 static SHELL_NONNULL(1, 2) bool abstract_fill_path(
-    shell_abstract_element_t *element, const char *text, size_t length) {
+    shell_abstract_element_t *element, const char *text, size_t length,
+    bool in_double) {
   size_t decoded_length = 0;
   char *path = NULL;
-  if (shell_process_measure_word_value(text, length, &decoded_length) ==
-      SHELL_PROCESS_OK) {
+  if (in_double) {
+    abstract_visit_double_quoted(text, length, abstract_count_byte,
+                                 &decoded_length);
+    path = malloc(decoded_length + 1);
+    if (!path)
+      return false;
+    abstract_visit_double_quoted(text, length, abstract_store_byte, path);
+    path[decoded_length] = '\0';
+  } else if (shell_process_measure_word_value(text, length, &decoded_length) ==
+             SHELL_PROCESS_OK) {
     path = malloc(decoded_length + 1);
     size_t written = 0;
     if (path &&
@@ -841,11 +901,12 @@ static SHELL_NONNULL(1) bool token_needs_compound_abstraction(
 
 /* The count pass reserves a free element slot. type is a variable or path
  * kind in [SHELL_ABSTRACT_EV, SHELL_ABSTRACT_HP], with a matching source span.
- */
-static SHELL_NONNULL(1, 2, 3, 5, 9) bool compound_abstract_append(
+ * in_double marks a path span read inside double quotes. */
+static SHELL_NONNULL(1, 2, 3, 5, 10) bool compound_abstract_append(
     shell_abstract_command_t *command, shell_abstract_element_t **elements,
     size_t *count, shell_abstract_type_t type, const char *text, size_t length,
-    size_t position, bool is_quoted, size_t indices[SHELL_ABSTRACT_HP + 1]) {
+    size_t position, bool is_quoted, bool in_double,
+    size_t indices[SHELL_ABSTRACT_HP + 1]) {
   size_t index = ++indices[type];
   shell_abstract_element_t *element = calloc(1, sizeof(*element));
   if (!element)
@@ -877,7 +938,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 9) bool compound_abstract_append(
       return false;
     }
   } else {
-    if (!abstract_fill_path(element, text, length)) {
+    if (!abstract_fill_path(element, text, length, in_double)) {
       free_abstract_element(element);
       return false;
     }
@@ -1020,38 +1081,62 @@ static SHELL_NONNULL(1, 2, 3) void compound_abstract_literal_bounds(
     (*end)--;
 }
 
+/* A literal span is read inside double quotes when the quote state at its
+ * neighboring expansion is `"` and the span itself holds no quote character,
+ * which would change that state. Quoting is lexical context: the span's bytes
+ * alone do not say whether `~` expands or `\q` loses its backslash. The span
+ * lies within the token, as the iterator supplies it. */
+static SHELL_NONNULL(1) bool compound_abstract_literal_in_double(
+    const shell_token_t *token, size_t start, size_t end, char quote) {
+  return quote == '"' && !memchr(token->start + start, '"', end - start);
+}
+
+/* Whether the literal span is path-shaped, and its kind. start < end, after
+ * compound_abstract_literal_bounds. */
+static SHELL_NONNULL(1, 5) bool compound_abstract_literal_path(
+    const shell_token_t *token, size_t start, size_t end, bool in_double,
+    shell_abstract_type_t *type) {
+  if (in_double)
+    return abstract_double_quoted_path_type(token->start + start, end - start,
+                                            type);
+  return try_abstract_type(SHELL_TOKEN_ARGUMENT, token->start + start,
+                           end - start, type) &&
+         compound_abstract_type_is_path(*type);
+}
+
 /* Literal spans between or around variable expansions remain part of the same
  * shell word. Only path-shaped spans are independently abstracted. Keep this
  * helper shared by the allocation and emission passes so a final path suffix
  * cannot be displayed without a matching abstraction element. The iterator
- * supplies start <= end <= token->length; the count pass reserves any entry. */
-static SHELL_NONNULL(1, 2, 3, 4, 7) bool compound_abstract_append_literal(
+ * supplies start <= end <= token->length and the quote state in effect at the
+ * span; the count pass reserves any entry. */
+static SHELL_NONNULL(1, 2, 3, 4, 8) bool compound_abstract_append_literal(
     shell_abstract_command_t *command, shell_abstract_element_t **elements,
     size_t *count, const shell_token_t *token, size_t start, size_t end,
-    size_t indices[SHELL_ABSTRACT_HP + 1]) {
+    char quote, size_t indices[SHELL_ABSTRACT_HP + 1]) {
   compound_abstract_literal_bounds(token, &start, &end);
   if (start == end)
     return true;
+  bool in_double =
+      compound_abstract_literal_in_double(token, start, end, quote);
   shell_abstract_type_t type;
-  bool path = try_abstract_type(SHELL_TOKEN_ARGUMENT, token->start + start,
-                                end - start, &type) &&
-              compound_abstract_type_is_path(type);
-  return !path || compound_abstract_append(command, elements, count, type,
-                                           token->start + start, end - start,
-                                           token->position + start,
-                                           token->is_quoted, indices);
+  return !compound_abstract_literal_path(token, start, end, in_double, &type) ||
+         compound_abstract_append(
+             command, elements, count, type, token->start + start, end - start,
+             token->position + start, token->is_quoted, in_double, indices);
 }
 
-/* start <= end <= token->length, as supplied by the span iterator. */
-static SHELL_NONNULL(1, 4) bool compound_abstract_count_literal(
-    const shell_token_t *token, size_t start, size_t end, size_t *count) {
+/* start <= end <= token->length and quote, as supplied by the span iterator. */
+static SHELL_NONNULL(1, 5) bool compound_abstract_count_literal(
+    const shell_token_t *token, size_t start, size_t end, char quote,
+    size_t *count) {
   compound_abstract_literal_bounds(token, &start, &end);
   if (start == end)
     return true;
   shell_abstract_type_t type;
-  if (!try_abstract_type(SHELL_TOKEN_ARGUMENT, token->start + start,
-                         end - start, &type) ||
-      !compound_abstract_type_is_path(type))
+  if (!compound_abstract_literal_path(
+          token, start, end,
+          compound_abstract_literal_in_double(token, start, end, quote), &type))
     return true;
   if (*count == SIZE_MAX)
     return false;
@@ -1069,12 +1154,14 @@ static SHELL_NONNULL(1, 2) bool compound_abstract_element_count(
   size_t total = 0;
   size_t literal_start = 0;
   bool found_span = false;
+  char quote = 0;
   compound_abstract_span_iterator_t iterator;
   compound_abstract_span_iterator_init(&iterator, token);
   compound_abstract_span_t span;
   while (compound_abstract_span_iterator_next(&iterator, &span)) {
+    quote = iterator.quote;
     if (!compound_abstract_count_literal(token, literal_start, span.start,
-                                         &total))
+                                         quote, &total))
       return false;
     if (total == SIZE_MAX)
       return false;
@@ -1082,8 +1169,8 @@ static SHELL_NONNULL(1, 2) bool compound_abstract_element_count(
     found_span = true;
     literal_start = span.after;
   }
-  if (found_span && !compound_abstract_count_literal(token, literal_start,
-                                                     token->length, &total))
+  if (found_span && !compound_abstract_count_literal(
+                        token, literal_start, token->length, quote, &total))
     return false;
   *count = total;
   return true;
@@ -1256,13 +1343,15 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         compound_indices[SHELL_ABSTRACT_HP] = idx_hp;
         bool compound = false;
         size_t literal_start = 0;
+        char quote = 0;
         compound_abstract_span_iterator_t iterator;
         compound_abstract_span_iterator_init(&iterator, tok);
         compound_abstract_span_t span;
         while (compound_abstract_span_iterator_next(&iterator, &span)) {
+          quote = iterator.quote;
           if (!compound_abstract_append_literal(abst, elements, &element_count,
                                                 tok, literal_start, span.start,
-                                                compound_indices)) {
+                                                quote, compound_indices)) {
             allocation_failed = true;
             break;
           }
@@ -1274,7 +1363,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
                 !compound_abstract_append(
                     abst, elements, &element_count, variable.type,
                     tok->start + span.start, span.after - span.start,
-                    tok->position + span.start, tok->is_quoted,
+                    tok->position + span.start, tok->is_quoted, false,
                     compound_indices)) {
               allocation_failed = true;
               break;
@@ -1301,7 +1390,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         if (compound && !allocation_failed &&
             !compound_abstract_append_literal(abst, elements, &element_count,
                                               tok, literal_start, tok->length,
-                                              compound_indices))
+                                              quote, compound_indices))
           allocation_failed = true;
         if (allocation_failed)
           break;
@@ -1409,7 +1498,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
       case SHELL_ABSTRACT_AP:
       case SHELL_ABSTRACT_RP:
       case SHELL_ABSTRACT_HP:
-        if (!abstract_fill_path(elem, tok->start, tok->length))
+        if (!abstract_fill_path(elem, tok->start, tok->length, false))
           elem->data.path.path = NULL;
         break;
 
