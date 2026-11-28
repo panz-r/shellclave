@@ -486,3 +486,32 @@ if(NOT mixed_result EQUAL 0 OR
   message(FATAL_ERROR
     "anomaly_calibrate detected sequences the gate never detects: ${mixed_output}")
 endif()
+
+# A report replaces its file with that file's permissions, and a destination
+# with the longest name the filesystem allows can be replaced: the temporary
+# file must not append to that name.
+set(publish_directory "${SHELLCLAVE_ANOMALY_TEMP}/publish")
+file(REMOVE_RECURSE "${publish_directory}")
+file(MAKE_DIRECTORY "${publish_directory}")
+string(REPEAT "a" 255 longest_name)
+foreach(name IN ITEMS private-report "${longest_name}")
+  set(target "${publish_directory}/${name}")
+  file(WRITE "${target}" "previous\n")
+  file(CHMOD "${target}" PERMISSIONS OWNER_READ OWNER_WRITE)
+  execute_process(
+    COMMAND "${SHELLCLAVE_ANOMALY_CALIBRATE}" -n "${long_corpus}"
+            -N 1 -r 3 -t 0,1,1 -f csv -o "${target}"
+    RESULT_VARIABLE publish_result OUTPUT_QUIET ERROR_VARIABLE publish_error)
+  file(READ "${target}" published_text)
+  if(NOT publish_result EQUAL 0 OR
+     NOT published_text MATCHES "^threshold,tp,fp,tn,fn")
+    message(FATAL_ERROR
+      "anomaly_calibrate could not replace ${name}: ${publish_error}")
+  endif()
+  execute_process(COMMAND stat -c %a "${target}"
+    OUTPUT_VARIABLE published_mode OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT published_mode STREQUAL "600")
+    message(FATAL_ERROR
+      "anomaly_calibrate widened the permissions of its report: ${published_mode}")
+  endif()
+endforeach()

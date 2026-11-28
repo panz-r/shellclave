@@ -1249,29 +1249,39 @@ static SHELL_NONNULL(1) bool report_target_is_replaceable(const char *path) {
   return stat(path, &status) != 0 || S_ISREG(status.st_mode);
 }
 
-/* Create a private sibling of path for the report and open it for writing, with
- * the mode fopen would give path. The caller frees *temp_path, which names the
- * file whenever the result is not NULL. */
+/* The permissions the published report gets: those of the regular file it
+ * replaces, as fopen would keep them, and otherwise those fopen would give a
+ * new file under the process's umask. */
+static SHELL_NONNULL(1) mode_t report_publish_mode(const char *path) {
+  struct stat status;
+  if (stat(path, &status) == 0 && S_ISREG(status.st_mode))
+    return status.st_mode & 07777;
+  mode_t mask = umask(0);
+  umask(mask);
+  return 0666 & ~mask;
+}
+
+/* Create a private sibling of path for the report and open it for writing. It
+ * stays private (mkstemp's 0600) until the report is complete and is given its
+ * final mode just before it replaces path. Its name is short and independent
+ * of the destination's, so a destination whose own name is as long as the
+ * filesystem allows can be replaced. The caller frees *temp_path, which names
+ * the file whenever the result is not NULL. */
 static SHELL_NONNULL(1, 2) FILE *open_report_temp(const char *path,
                                                   char **temp_path) {
-  static const char suffix[] = ".XXXXXX";
-  size_t length = strlen(path);
-  char *temp = malloc(length + sizeof(suffix));
+  static const char name[] = ".calibrate-report.XXXXXX";
+  const char *slash = strrchr(path, '/');
+  size_t directory = slash ? (size_t)(slash - path) + 1 : 0;
+  char *temp = malloc(directory + sizeof(name));
   if (!temp)
     return NULL;
-  memcpy(temp, path, length);
-  memcpy(temp + length, suffix, sizeof(suffix));
+  memcpy(temp, path, directory);
+  memcpy(temp + directory, name, sizeof(name));
   int descriptor = mkstemp(temp);
-  FILE *stream = NULL;
-  if (descriptor >= 0) {
-    mode_t mask = umask(0);
-    umask(mask);
-    if (fchmod(descriptor, 0666 & ~mask) == 0)
-      stream = fdopen(descriptor, "w");
-    if (!stream) {
-      close(descriptor);
-      unlink(temp);
-    }
+  FILE *stream = descriptor >= 0 ? fdopen(descriptor, "w") : NULL;
+  if (descriptor >= 0 && !stream) {
+    close(descriptor);
+    unlink(temp);
   }
   if (!stream) {
     free(temp);
@@ -1828,7 +1838,8 @@ int main(int argc, char **argv) {
       fprintf(stderr, "Cannot close output: %s\n", output_path);
       goto cleanup;
     }
-    if (temp_path && rename(temp_path, output_path) != 0) {
+    if (temp_path && (chmod(temp_path, report_publish_mode(output_path)) != 0 ||
+                      rename(temp_path, output_path) != 0)) {
       fprintf(stderr, "Cannot write output: %s\n", output_path);
       goto cleanup;
     }
