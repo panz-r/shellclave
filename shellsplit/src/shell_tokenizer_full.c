@@ -2996,30 +2996,40 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
 static bool token_is_expandable_word(shell_token_type_t type) {
   return type == SHELL_TOKEN_COMMAND || type == SHELL_TOKEN_ARGUMENT ||
          type == SHELL_TOKEN_GLOB || type == SHELL_TOKEN_EXTGLOB ||
-         type == SHELL_TOKEN_ARRAY_ASSIGNMENT;
+         type == SHELL_TOKEN_ARRAY_ASSIGNMENT || type == SHELL_TOKEN_VARIABLE ||
+         type == SHELL_TOKEN_VARIABLE_QUOTED || type == SHELL_TOKEN_ARITHMETIC;
 }
 
-/* Record the quote-aware expansions inside one word token. */
-static SHELL_NONNULL(1,
-                     2) void note_word_expansions(shell_command_t *command,
-                                                  const shell_token_t *token) {
-  shell_source_substitution_scan_t scan = {0};
+/* Record the quote-aware expansions inside one word token. An arithmetic
+ * body is scanned in arithmetic scope: its bare names are variables. */
+static SHELL_NONNULL(1, 2) bool note_expansions(shell_command_t *command,
+                                                const char *text, size_t length,
+                                                bool arithmetic_body) {
+  shell_source_substitution_scan_t scan = {
+      .scope = {.arithmetic_scope = arithmetic_body,
+                .suppress_process = arithmetic_body}};
   size_t start, after;
   shell_source_substitution_kind_t kind;
   shell_source_scan_status_t status;
   while ((status = shell_source_next_executable_substitution(
-              token->start, token->length, &scan, &start, &after, &kind)) ==
+              text, length, &scan, &start, &after, &kind)) ==
          SHELL_SOURCE_SCAN_FOUND)
     command->has_subshells |= kind == SHELL_SOURCE_SUBST_COMMAND ||
                               kind == SHELL_SOURCE_SUBST_BACKTICK;
   /* An unterminated expansion is tolerated lexically but establishes no
    * feature, matching an unclosed command substitution. */
   if (status != SHELL_SOURCE_SCAN_DONE)
-    return;
-  command->has_variables |= scan.has_variables ||
-                            scan.has_arithmetic_variables ||
-                            shell_tokenizer_token_has_variable(token);
+    return false;
+  command->has_variables |= scan.has_variables || scan.has_arithmetic_variables;
   command->has_arithmetic |= scan.has_arithmetic;
+  return true;
+}
+
+static SHELL_NONNULL(1,
+                     2) void note_word_expansions(shell_command_t *command,
+                                                  const shell_token_t *token) {
+  if (note_expansions(command, token->start, token->length, false))
+    command->has_variables |= shell_tokenizer_token_has_variable(token);
 }
 
 /* At command position the words of an `if` are structure, not command words:
@@ -3655,6 +3665,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     case SHELL_TOKEN_ARITHMETIC_COMMAND:
       current_cmd->kind = SHELL_COMMAND_ARITHMETIC;
       current_cmd->ends_group = true;
+      /* The body between the parentheses is an arithmetic expression. */
+      if (token.length >= 4 && token.start[token.length - 1] == ')')
+        note_expansions(current_cmd, token.start + 2, token.length - 4, true);
       /* fall through */
     case SHELL_TOKEN_ARITHMETIC:
       current_cmd->has_arithmetic = true;
