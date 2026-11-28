@@ -79,3 +79,31 @@ if(result EQUAL 0 OR NOT error MATCHES "Cannot read input" OR
    EXISTS "${unread_model}")
   message(FATAL_ERROR "anomaly_demo took a read error for end of input: ${result} ${output} ${error}")
 endif()
+
+# A model that exists but cannot be loaded is an error, not an empty start:
+# maintenance would otherwise replace it with an empty model and succeed.
+set(corrupt_model "${SHELLCLAVE_ANOMALY_TEMP}/corrupt.bin")
+file(WRITE "${corrupt_model}" "not a model")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_DEMO}" -m "${corrupt_model}" -d 0.99
+          -s "${corrupt_model}"
+  INPUT_FILE /dev/null
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(READ "${corrupt_model}" corrupt_after)
+if(result EQUAL 0 OR NOT error MATCHES "could not load model" OR
+   NOT corrupt_after STREQUAL "not a model")
+  message(FATAL_ERROR
+    "anomaly_demo replaced an unreadable model (${result}): ${output}${error}")
+endif()
+
+# A model file that does not exist yet starts a new model, as documented.
+set(new_model "${SHELLCLAVE_ANOMALY_TEMP}/new.bin")
+file(REMOVE "${new_model}")
+execute_process(
+  COMMAND "${SHELLCLAVE_ANOMALY_DEMO}" -m "${new_model}" -s "${new_model}"
+  INPUT_FILE /dev/null
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT result EQUAL 0 OR NOT EXISTS "${new_model}")
+  message(FATAL_ERROR
+    "anomaly_demo did not start a model for a missing file (${result}): ${error}")
+endif()

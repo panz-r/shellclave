@@ -180,8 +180,19 @@ int main(int argc, char **argv) {
   }
 
   if (model_path) {
-    if (sg_anomaly_model_load(model, model_path) != SG_ANOMALY_OK) {
-      fprintf(stderr, "Warning: Could not load model from %s, starting fresh\n",
+    errno = 0;
+    sg_anomaly_status_t load_status = sg_anomaly_model_load(model, model_path);
+    if (load_status != SG_ANOMALY_OK &&
+        !(load_status == SG_ANOMALY_ERR_IO && errno == ENOENT)) {
+      /* A model that exists but cannot be read is not an absent one:
+       * starting empty could replace it when the result is saved. */
+      fprintf(stderr, "Error: could not load model from %s (%d)\n", model_path,
+              (int)load_status);
+      sg_anomaly_model_free(model);
+      return 1;
+    }
+    if (load_status != SG_ANOMALY_OK) {
+      fprintf(stderr, "Note: %s does not exist, starting a new model\n",
               model_path);
     } else {
       printf("Loaded model from %s (vocab=%zu)\n", model_path,
