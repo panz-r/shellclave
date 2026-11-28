@@ -330,6 +330,10 @@ static void semantics_test_raw_token_classification(void) {
       {"$((1 + 2))", SHELL_TOKEN_ARITHMETIC},
       {"$(printf value)", SHELL_TOKEN_SUBSHELL},
       {"`printf value`", SHELL_TOKEN_SUBSHELL},
+      /* An escaped line ending inside an opener leaves the same opener. */
+      {"$\\\n(printf value)", SHELL_TOKEN_SUBSHELL},
+      {"$(\\\n(1 + 2))", SHELL_TOKEN_ARITHMETIC},
+      {"$((1 + 2)\\\n)", SHELL_TOKEN_ARITHMETIC},
       {"$1", SHELL_TOKEN_SPECIAL_VAR},
       {"${10}", SHELL_TOKEN_SPECIAL_VAR},
       {"$?", SHELL_TOKEN_SPECIAL_VAR},

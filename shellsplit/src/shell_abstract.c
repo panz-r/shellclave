@@ -464,15 +464,33 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
     return SHELL_TOKEN_ARGUMENT; // Will be treated as string in abstraction
   }
 
+  /* An opener split by an escaped line ending is the same opener, so the whole
+   * word is also read through the logical scanners. */
+  size_t substitution_after = 0, open = 0;
+  bool logical_arithmetic =
+      shell_source_dollar_arithmetic_open(text, len, 0, NULL) &&
+      shell_source_skip_arithmetic_expansion(text, len, 0,
+                                             &substitution_after) &&
+      substitution_after == len;
+  bool logical_substitution =
+      !logical_arithmetic &&
+      shell_source_dollar_parentheses_open(text, len, 0, &open) &&
+      !shell_source_dollar_arithmetic_open(text, len, 0, NULL) &&
+      shell_source_find_balanced_parentheses(text, len, open,
+                                             &substitution_after) &&
+      substitution_after == len;
+
   // Arithmetic must be checked before command substitution because $((...))
   // also has the outer $(...) shape.
-  if (len >= 5 && text[0] == '$' && text[1] == '(' && text[2] == '(' &&
-      text[len - 1] == ')' && text[len - 2] == ')') {
+  if (logical_arithmetic ||
+      (len >= 5 && text[0] == '$' && text[1] == '(' && text[2] == '(' &&
+       text[len - 1] == ')' && text[len - 2] == ')')) {
     return SHELL_TOKEN_ARITHMETIC;
   }
 
   // Command substitutions can have an empty payload.
-  if ((len >= 3 && text[0] == '$' && text[1] == '(' && text[len - 1] == ')') ||
+  if (logical_substitution ||
+      (len >= 3 && text[0] == '$' && text[1] == '(' && text[len - 1] == ')') ||
       (len >= 2 && text[0] == '`' && text[len - 1] == '`'))
     return SHELL_TOKEN_SUBSHELL;
 
