@@ -427,6 +427,53 @@ TEST(unigram_distribution_is_normalized) {
   }
 }
 
+/* The continuations of a context, a learned stage or an unknown one, make one
+ * distribution at every order: the window `context + x` scores -log2 P(x |
+ * context), and those probabilities sum to one. */
+static double continuation_mass(const sg_anomaly_model_t *model,
+                                const char *context, size_t context_length,
+                                const char *const *stages, size_t count) {
+  double mass = 0.0;
+  for (size_t i = 0; i < count; i++) {
+    char window[128];
+    int length =
+        snprintf(window, sizeof(window), "%.*s%zu:%s,", (int)context_length,
+                 context, strlen(stages[i]), stages[i]);
+    double bits = INFINITY;
+    if (sg_anomaly_model_score_netseq(model, window, (size_t)length, &bits) !=
+        SG_ANOMALY_OK)
+      return NAN;
+    mass += exp2(-bits);
+  }
+  return mass;
+}
+
+TEST(higher_order_distributions_are_normalized) {
+  static const char *const stages[] = {"A", "B", "C", "unseen"};
+  static const char learned[] = "1:A,1:B,1:A,1:B,1:A,1:C,1:A,1:B,1:C,";
+  static const struct {
+    const char *context;
+  } contexts[] = {
+      {"1:A,1:B,"},     /* trigram: seen context, seen and unseen x */
+      {"1:B,1:A,"},     /* trigram: seen context */
+      {"1:C,1:C,"},     /* trigram: context never seen */
+      {"1:A,1:B,1:A,"}, /* 4-gram */
+      {"1:B,1:A,1:B,"}, /* 4-gram */
+  };
+  sg_anomaly_model_t *model = sg_anomaly_model_new();
+  ASSERT(model != NULL);
+  for (int repeat = 0; repeat < 2; repeat++)
+    ASSERT_EQ_INT(
+        sg_anomaly_model_update_netseq(model, learned, sizeof(learned) - 1),
+        SG_ANOMALY_OK);
+  for (size_t c = 0; c < sizeof(contexts) / sizeof(contexts[0]); c++)
+    ASSERT_EQ_DBL(continuation_mass(model, contexts[c].context,
+                                    strlen(contexts[c].context), stages,
+                                    sizeof(stages) / sizeof(stages[0])),
+                  1.0, 1e-9);
+  sg_anomaly_model_free(model);
+}
+
 TEST(extreme_alpha_scores_are_finite) {
   static const double alphas[] = {DBL_TRUE_MIN, DBL_MIN, 0.1, DBL_MAX};
   static const char learned[] = "1:a,1:b,1:c,";
@@ -1095,8 +1142,6 @@ reference_stage_probability(const sg_anomaly_model_t *model,
   for (size_t level = 2; level <= order; level++) {
     const sg_anomaly_item_view_t *items = window + order - level;
     count = reference_ngram_count(model, items, level);
-    if (!count)
-      continue;
     sg_anomaly_item_view_t candidate[4];
     memcpy(candidate, items, (level - 1) * sizeof(*candidate));
     size_t total = 0, continuations = 0;
@@ -1106,6 +1151,10 @@ reference_stage_probability(const sg_anomaly_model_t *model,
       total += observed;
       continuations += observed != 0;
     }
+    /* A context never seen has no distribution of its own; every continuation
+     * of a seen one, observed or not, interpolates. */
+    if (!total)
+      continue;
     probability = (fmax(0.0, (double)count - discount) +
                    discount * (double)continuations * probability) /
                   (double)total;
@@ -2859,6 +2908,7 @@ int main(void) {
   RUN(lifecycle_and_null_safety);
   RUN(config_contract);
   RUN(unigram_distribution_is_normalized);
+  RUN(higher_order_distributions_are_normalized);
   RUN(extreme_alpha_scores_are_finite);
   RUN(unseen_stage_score_follows_smoothing_and_counts);
   RUN(update_count_matrix);

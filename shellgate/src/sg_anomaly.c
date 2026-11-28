@@ -1,16 +1,17 @@
 /*
  * sg_anomaly.c - Statistical Anomaly Detection
  *
- * 4-gram language model with Kneser-Ney absolute discounting and
- * backoff to trigram/bigram/unigram.  All strings are owned by the model.
+ * 4-gram language model with interpolated Kneser-Ney absolute discounting
+ * over trigram/bigram/unigram.  All strings are owned by the model.
  * Context totals and distinct continuation counts are maintained together
  * for O(1) expected probability lookups.
  *
  * Kneser-Ney discounting:
- *   Observed n-grams:
+ *   Every continuation w of a context seen before, observed or not:
  *     P_KN(w|ctx) = max(0, c - D) / c_ctx
  *                  + D * |unique_cont| / c_ctx * P_KN_lower(w|ctx')
- *   Unobserved n-grams: back off to lower-order model.
+ *   with c = 0 for a continuation never seen, so the continuations sum to
+ *   one. A context never seen has no counts: the lower-order model answers.
  *   D = absolute discount (default 0.5)
  *
  * Serialisation uses a binary format with length-prefixed keys:
@@ -420,14 +421,20 @@ double sg_anomaly_unigram_logprob(const sg_anomaly_model_t *model,
 /*
  * KN probability at a given n-gram level.
  *
- * n_count: count of this observed n-gram.
- * context: statistics maintained for its canonical netstring prefix.
- * Every observed n-gram has a live context with a positive total.
+ * n_count: count of this n-gram, zero for a continuation never seen.
+ * context: statistics maintained for its canonical netstring prefix. An
+ * observed n-gram always has a live context with a positive total; a context
+ * with no total was never seen, and the lower order answers alone.
+ * Interpolation discounts every continuation of a seen context and gives the
+ * freed mass lambda to the lower order, so the distribution over the
+ * continuations sums to one whether or not this one was seen.
  * Returns log probability in bits.
  */
 static double kn_level_logprob(const sg_anomaly_model_t *m, size_t n_count,
                                anomaly_context_t context,
                                double lower_logprob) {
+  if (context.total == 0)
+    return lower_logprob;
   double D = m->kn_discount;
   double ctx_total = (double)context.total;
 
@@ -467,27 +474,17 @@ static double kn_logprob(const sg_anomaly_model_t *m, const anomaly_bytes_t *p3,
   const anomaly_bytes_t bigram[] = {*p1, *curr};
   key_len = build_key(key, sizeof(key), bigram, 2);
   size_t bi_count = key_len > 0 ? count_get(m->bi, key, key_len) : 0;
-  double bigram_lp;
-  if (bi_count > 0) {
-    ctx_len = build_key(ctx, sizeof(ctx), p1, 1);
-    bigram_lp = kn_level_logprob(
-        m, bi_count, context_get(m->bi_ctx, ctx, ctx_len), unigram_lp);
-  } else {
-    bigram_lp = unigram_lp;
-  }
+  ctx_len = build_key(ctx, sizeof(ctx), p1, 1);
+  double bigram_lp = kn_level_logprob(
+      m, bi_count, context_get(m->bi_ctx, ctx, ctx_len), unigram_lp);
 
   /* --- Level 3: Trigram --- */
   const anomaly_bytes_t trigram[] = {*p2, *p1, *curr};
   key_len = build_key(key, sizeof(key), trigram, 3);
   size_t tri_count = key_len > 0 ? count_get(m->tri, key, key_len) : 0;
-  double trigram_lp;
-  if (tri_count > 0) {
-    ctx_len = build_key(ctx, sizeof(ctx), trigram, 2);
-    trigram_lp = kn_level_logprob(
-        m, tri_count, context_get(m->tri_ctx, ctx, ctx_len), bigram_lp);
-  } else {
-    trigram_lp = bigram_lp;
-  }
+  ctx_len = build_key(ctx, sizeof(ctx), trigram, 2);
+  double trigram_lp = kn_level_logprob(
+      m, tri_count, context_get(m->tri_ctx, ctx, ctx_len), bigram_lp);
 
   /* --- Level 4: 4-gram --- */
   if (!p3)
@@ -495,13 +492,9 @@ static double kn_logprob(const sg_anomaly_model_t *m, const anomaly_bytes_t *p3,
   const anomaly_bytes_t quadgram[] = {*p3, *p2, *p1, *curr};
   key_len = build_key(key, sizeof(key), quadgram, 4);
   size_t quad_count = key_len > 0 ? count_get(m->quad, key, key_len) : 0;
-  if (quad_count > 0) {
-    ctx_len = build_key(ctx, sizeof(ctx), quadgram, 3);
-    return kn_level_logprob(m, quad_count,
-                            context_get(m->quad_ctx, ctx, ctx_len), trigram_lp);
-  }
-
-  return trigram_lp;
+  ctx_len = build_key(ctx, sizeof(ctx), quadgram, 3);
+  return kn_level_logprob(m, quad_count, context_get(m->quad_ctx, ctx, ctx_len),
+                          trigram_lp);
 }
 
 /* --- SCORING --- */
