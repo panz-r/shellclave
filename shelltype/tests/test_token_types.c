@@ -337,6 +337,8 @@ static int test_classification_matrix(void) {
       {"$", ST_TYPE_LITERAL},
       {"${}", ST_TYPE_LITERAL},
       {"${1ABC}", ST_TYPE_LITERAL},
+      {"M-SEARCH", ST_TYPE_METHOD},
+      {"M-search", ST_TYPE_HYPHENATED},
       {"abc-def-ghi", ST_TYPE_HYPHENATED},
       {"abc-", ST_TYPE_LITERAL},
       {"abc--def", ST_TYPE_LITERAL},

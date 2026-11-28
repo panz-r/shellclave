@@ -1909,6 +1909,11 @@ static st_token_type_t st_token_classify_span(st_text_span_t token) {
     return ST_TYPE_RANGE;
   if (span_is_cron_like(token))
     return ST_TYPE_CRON;
+  /* A listed method that is itself hyphenated (M-SEARCH) is a method before
+   * it is a generic hyphenated identifier; the others keep their place after
+   * the branch names. */
+  if (span_find(token, '-') && span_is_http_method(token))
+    return ST_TYPE_METHOD;
   if (span_is_hyphenated(token))
     return ST_TYPE_HYPHENATED;
   if (span_is_branch(token))
