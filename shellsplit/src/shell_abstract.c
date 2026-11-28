@@ -623,6 +623,7 @@ static SHELL_NONNULL(1, 2) bool abstract_fill_path(
       return false;
   }
   element->data.path.path = path;
+  element->data.path.in_double_quotes = in_double;
   element->data.path.is_absolute = decoded_length != 0 && path[0] == '/';
   element->data.path.ends_with_slash =
       decoded_length != 0 && path[decoded_length - 1] == '/';
@@ -1791,9 +1792,10 @@ static SHELL_NONNULL(1, 2) char *abstract_expand_parameter(
  * element keeps its source spelling in original. */
 static SHELL_NONNULL(1) bool abstract_path_is_dynamic(
     const shell_abstract_element_t *elem) {
-  return shell_source_word_expansion(elem->original, strlen(elem->original),
+  return !elem->data.path.in_double_quotes &&
+         shell_source_word_expansion(elem->original, strlen(elem->original),
                                      SHELL_SOURCE_WORD_ARGUMENT)
-      .dynamic;
+             .dynamic;
 }
 
 char *shell_abstract_element_expand(shell_abstract_element_t *elem,

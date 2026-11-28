@@ -1796,6 +1796,12 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"bash +n -o noexec", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash -o noexec -n", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash -D", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash +D", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -D +n", SHELL_DEP_STDIN_CODE_PARSES},
+      /* Without a name, -o and -O list the options, then read stdin. */
+      {"bash -o", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash +O", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -n -o", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash --dump-strings", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash --pretty-print", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash -c 'echo hello'", SHELL_DEP_STDIN_CODE_NONE},

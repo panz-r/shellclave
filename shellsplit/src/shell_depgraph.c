@@ -1235,7 +1235,7 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
  * a command string; `-` or `--` end options. Option errors, among them an
  * unknown option name, make Bash exit before reading. The noexec option is
  * set by -n and -o noexec and cleared by +n and +o noexec, in argument order;
- * -D only dumps strings. */
+ * -D and +D alike dump strings without executing, which +n does not undo. */
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
     dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command) {
   bool longs = true, command_string = false, stdin_flag = false, noexec = false,
@@ -1295,7 +1295,7 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       else if (letter == 'n')
         noexec = minus;
       else if (letter == 'D')
-        dump_strings |= minus;
+        dump_strings = true; /* +D dumps too, and neither -n nor +n undoes it */
       else if (letter == 'o' || letter == 'O') {
         /* The next word is the option name; without one, Bash lists. */
         uint32_t operand = i + 1;

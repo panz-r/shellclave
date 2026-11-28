@@ -88,6 +88,9 @@ typedef struct {
       char *path;
       bool is_absolute;
       bool ends_with_slash;
+      /* A literal span of a double-quoted word: `original` lacks the quotes,
+       * and tilde, brace and pattern syntax in it is literal. */
+      bool in_double_quotes;
     } path;
 
     struct {
@@ -134,7 +137,9 @@ typedef struct {
   bool has_special_vars;
   bool has_globs;
   /* Includes direct and parameter-expansion-nested command/process
-   * substitutions. A nested substitution remains inside its enclosing
+   * substitutions, and the command and backtick substitutions of an
+   * expandable heredoc body (process substitutions stay literal there). A
+   * nested substitution remains inside its enclosing
    * element so diagnostic display elements never overlap. Comparisons and
    * shifts in arithmetic commands preserve their arithmetic context. */
   bool has_cmd_subst;

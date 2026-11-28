@@ -572,6 +572,24 @@ static void semantics_test_abstraction_expansion(void) {
     shell_abstract_command_free(heredoc);
   }
 
+  /* A brace pair inside double quotes is literal, whichever side of an
+   * expansion its fragment lies on. */
+  static const char *const quoted_braces[] = {"echo \"$X~/{a,b}\"",
+                                              "echo \"~/{a,b}$X\""};
+  for (size_t i = 0; i < sizeof(quoted_braces) / sizeof(quoted_braces[0]);
+       i++) {
+    shell_abstract_command_t *braces =
+        semantics_parse_abstract(quoted_braces[i]);
+    CHECK(braces && shell_abstract_command_expand(braces, &quoted_context));
+    bool found = false;
+    for (size_t e = 0; braces && e < braces->element_count; e++)
+      found |= braces->elements[e]->type == SHELL_ABSTRACT_RP &&
+               braces->elements[e]->expanded &&
+               !strcmp(braces->elements[e]->expanded, "/workspace/~/{a,b}");
+    CHECK(found);
+    shell_abstract_command_free(braces);
+  }
+
   static const char *const legacy_operators[] = {
       "echo >& /tmp/out", "echo >\\\n& /tmp/out", "echo >&\\\n /tmp/out"};
   for (size_t i = 0; i < sizeof(legacy_operators) / sizeof(legacy_operators[0]);
