@@ -346,11 +346,21 @@ static bool has_expanding_tilde_prefix(const char *source, size_t len) {
   size_t second = shell_source_logical_following(source, len, 0);
   if (second == len || source[second] == '/')
     return true;
-  if (source[second] == '+' || source[second] == '-') {
+  bool signed_selector = source[second] == '+' || source[second] == '-';
+  if (signed_selector) {
     size_t third = shell_source_logical_following(source, len, second);
-    return third == len || source[third] == '/';
+    if (third == len || source[third] == '/')
+      return true;
+    second = third;
   }
-  return shell_ascii_alpha((unsigned char)source[second]);
+  /* `~N`, `~+N` and `~-N` select a directory-stack entry; the digits end at
+   * the end of the word or a slash. */
+  if (shell_ascii_digit((unsigned char)source[second])) {
+    while (second < len && shell_ascii_digit((unsigned char)source[second]))
+      second = shell_source_logical_following(source, len, second);
+    return second == len || source[second] == '/';
+  }
+  return !signed_selector && shell_ascii_alpha((unsigned char)source[second]);
 }
 
 /**
@@ -401,13 +411,21 @@ static SHELL_NONNULL(1, 3) bool abstract_double_quoted_path_type(
   return true;
 }
 
-/* Bare `>&` overloads its operand: Bash treats a pathname as a target for
- * stdout and stderr, and a descriptor or `-` as duplication or close. An
- * explicit descriptor prefix always selects duplication. The operator may
+/* `>&` and `1>&` overload their operand: Bash treats a pathname as a target
+ * for stdout and stderr, and a descriptor or `-` as duplication or close. Any
+ * other descriptor prefix always selects duplication. The operator may
  * contain escaped line endings, which the logical spelling ignores. */
 static bool redirection_is_legacy_output(const shell_token_t *token) {
-  size_t first =
-      shell_source_skip_escaped_line_endings(token->start, token->length, 0);
+  size_t number_end = 0;
+  uint32_t descriptor = 0;
+  shell_source_io_number_t number = shell_source_parse_io_number(
+      token->start, 0, token->length, &number_end, &descriptor);
+  if (number == SHELL_SOURCE_IO_NUMBER_OVERFLOW ||
+      (number == SHELL_SOURCE_IO_NUMBER_VALID && descriptor != 1))
+    return false;
+  size_t first = shell_source_skip_escaped_line_endings(
+      token->start, token->length,
+      number == SHELL_SOURCE_IO_NUMBER_VALID ? number_end : 0);
   if (first >= token->length || token->start[first] != '>')
     return false;
   size_t second =

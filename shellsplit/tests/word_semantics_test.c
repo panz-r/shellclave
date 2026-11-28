@@ -590,6 +590,39 @@ static void semantics_test_abstraction_expansion(void) {
     shell_abstract_command_free(braces);
   }
 
+  /* A directory-stack selector and an assignment-shaped tilde depend on state
+   * or expand inside the word: neither is a literal path. */
+  static const char *const unresolved_tildes[] = {
+      "echo ~0/x", "echo ~+0/x",   "echo ~-0/x",
+      "echo ~1/x", "echo x=~/foo", "echo x=a:~/foo",
+  };
+  for (size_t i = 0;
+       i < sizeof(unresolved_tildes) / sizeof(unresolved_tildes[0]); i++) {
+    shell_abstract_command_t *tilde =
+        semantics_parse_abstract(unresolved_tildes[i]);
+    CHECK(tilde && tilde->element_count == 1 &&
+          !shell_abstract_command_expand(tilde, &quoted_context) &&
+          tilde->elements[0]->expanded == NULL);
+    shell_abstract_command_free(tilde);
+  }
+
+  /* An explicit descriptor 1 is the same combined redirection as none. */
+  static const char *const combined_output[] = {"echo >&/tmp/out",
+                                                "echo 1>&/tmp/out"};
+  for (size_t i = 0; i < sizeof(combined_output) / sizeof(combined_output[0]);
+       i++) {
+    shell_abstract_command_t *combined =
+        semantics_parse_abstract(combined_output[i]);
+    CHECK(combined && combined->has_redirects && !combined->has_abs_paths &&
+          combined->element_count == 1 &&
+          combined->elements[0]->type == SHELL_ABSTRACT_REDIR);
+    shell_abstract_command_free(combined);
+  }
+  shell_abstract_command_t *duplicated =
+      semantics_parse_abstract("echo 2>&/tmp/out");
+  CHECK(duplicated && duplicated->has_abs_paths);
+  shell_abstract_command_free(duplicated);
+
   /* A relative HOME names a directory below the context's CWD, never below
    * the analyzing process's own. */
   static const char *const relative_home[] = {"HOME=home", NULL};
@@ -4263,7 +4296,11 @@ static void abstract_test_abstraction_matrix(void) {
        abstract_FLAG_PATHS | abstract_FLAG_REL_PATHS},
       {"quote-cancelled user is relative", "cat ~root''/child", "cat $RP_1", 1,
        abstract_FLAG_PATHS | abstract_FLAG_REL_PATHS},
-      {"numeric tilde body is relative", "cat ~1/x", "cat $RP_1", 1,
+      {"directory stack tilde is a home path", "cat ~1/x", "cat $HP_1", 1,
+       abstract_FLAG_PATHS | abstract_FLAG_HOME_PATHS},
+      {"signed directory stack tilde is a home path", "cat ~-0/x", "cat $HP_1",
+       1, abstract_FLAG_PATHS | abstract_FLAG_HOME_PATHS},
+      {"digits then letters stay relative", "cat ~0a/x", "cat $RP_1", 1,
        abstract_FLAG_PATHS | abstract_FLAG_REL_PATHS},
       {"tilde plus suffix is relative", "cat ~+x/y", "cat $RP_1", 1,
        abstract_FLAG_PATHS | abstract_FLAG_REL_PATHS},
