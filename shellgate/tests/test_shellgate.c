@@ -6478,6 +6478,21 @@ TEST(anomaly_model_failure_verdict_contract) {
   sg_gate_free(gate);
 }
 
+/* A structural stage with no policy command, such as an empty timed pipeline,
+ * is an anomaly stage like any other: it is scored and learned. */
+TEST(anomaly_update_learns_argvless_stages) {
+  static const char *const commands[] = {"time", "time -p", "! time"};
+  for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+    sg_result_t result = {0};
+    sg_gate_t *gate = anomaly_gate_with_cache(0);
+    ASSERT(gate != NULL);
+    ASSERT_SG_OK(eval_cmd(gate, commands[i], &result));
+    ASSERT(result.subcommand_count == 0 && result.verdict == SG_VERDICT_ALLOW);
+    ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+    sg_gate_free(gate);
+  }
+}
+
 TEST(anomaly_update_outcome_contract) {
   static const char *command = "cat a ; grep b ; sort";
   sg_result_t result = {0};
@@ -7261,6 +7276,7 @@ int main(int argc, char **argv) {
   RUN(truncated_graph_skips_anomaly_work);
   RUN(anomaly_cache_allocation_failure_matrix);
   RUN(anomaly_model_failure_verdict_contract);
+  RUN(anomaly_update_learns_argvless_stages);
   RUN(anomaly_update_outcome_contract);
 
   printf("\nSeparate scores:\n");

@@ -2294,6 +2294,82 @@ static void sg_complete_outputs(const sg_gate_t *gate, sg_result_t *out) {
         (sg_output_t){.verdict = out->verdict, .policy = UINT32_MAX};
 }
 
+/* Deferred anomaly model update, after a complete verdict is known. The
+ * sequences are those of the evaluation: anomaly_count stages, of which
+ * type_count carry a type signature. An evaluation with no policy-evaluable
+ * command still has stages, such as an empty timed pipeline, and learns them
+ * like any other. On a failure the caller releases the sequences. */
+static sg_error_t sg_anomaly_learn(sg_gate_t *gate, sg_result_t *out,
+                                   const char *owned_cmd_seq,
+                                   size_t cmd_seq_length, const char *type_seq,
+                                   size_t type_seq_length, size_t type_count,
+                                   size_t anomaly_count) {
+  if (gate->anomaly_enabled && gate->anomaly_model && anomaly_count > 0 &&
+      !(out->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARITHMETIC)) {
+    bool should_update = false;
+    if (!gate->anomaly_update_only_on_allow) {
+      /* Always update, but skip if anomalous and flag is set */
+      should_update = !out->anomaly_detected || !gate->anomaly_skip_on_detected;
+      if (!should_update)
+        out->anomaly_update = SG_ANOMALY_UPDATE_SKIPPED_DETECTED;
+    } else if (out->verdict == SG_VERDICT_ALLOW && out->requirements == 0) {
+      /* Only update on an ALLOW with nothing outstanding to inspect */
+      should_update = !out->anomaly_detected || !gate->anomaly_skip_on_detected;
+      if (!should_update)
+        out->anomaly_update = SG_ANOMALY_UPDATE_SKIPPED_DETECTED;
+    } else {
+      out->anomaly_update = SG_ANOMALY_UPDATE_SKIPPED_VERDICT;
+    }
+
+    /* A resource-failed transaction must not enter adaptive/CDF calibration.
+     * Policy-configured learning skips retain their established independent
+     * score-history behavior. */
+    bool record_history = true;
+    if (should_update) {
+      sg_anomaly_status_t update_status = sg_anomaly_models_update_netseq_pair(
+          gate->anomaly_model, owned_cmd_seq, cmd_seq_length,
+          gate->anomaly_model_type && type_count > 0 ? gate->anomaly_model_type
+                                                     : NULL,
+          type_seq, type_seq_length);
+      if (update_status != SG_ANOMALY_OK &&
+          update_status != SG_ANOMALY_ERR_MEMORY &&
+          update_status != SG_ANOMALY_ERR_LIMIT) {
+        out->anomaly_update = SG_ANOMALY_UPDATE_FAILED_FORMAT;
+        return sg_fail_undetermined(out, SG_ERR_PARSE);
+      }
+      /* Learning resource failures are non-fatal by contract, but the sample
+       * did not enter either model. Do not let a retry distort adaptive or CDF
+       * calibration with a score whose learning transaction was rolled back. */
+      record_history = update_status == SG_ANOMALY_OK;
+      if (update_status == SG_ANOMALY_OK)
+        out->anomaly_update = SG_ANOMALY_UPDATE_APPLIED;
+      else if (update_status == SG_ANOMALY_ERR_LIMIT)
+        out->anomaly_update = SG_ANOMALY_UPDATE_REJECTED_LIMIT;
+      else
+        out->anomaly_update = SG_ANOMALY_UPDATE_FAILED_MEMORY;
+    }
+
+    if (record_history && !out->anomaly_detected && anomaly_count >= 3) {
+      bool was_bayesian = anomaly_uses_bayesian(gate);
+      if (gate->anomaly_combine_mode == SG_ANOMALY_COMBINE_BAYESIAN) {
+        cdf_record(gate->cdf_raw_hist, &gate->cdf_raw_count,
+                   out->anomaly_score_raw);
+        cdf_record(gate->cdf_type_hist, &gate->cdf_type_count,
+                   out->anomaly_score_type);
+      }
+      /* The last weighted warm-up score cannot enter a log-odds window.
+       * Commit the CDF transition only after the evaluation/learning
+       * transaction succeeds, retaining its component distributions. */
+      if (was_bayesian != anomaly_uses_bayesian(gate))
+        adaptive_reset(gate);
+      else if (gate->anomaly_adaptive && isfinite(out->anomaly_score))
+        adaptive_record_score(gate, out->anomaly_score);
+    }
+  }
+
+  return SG_OK;
+}
+
 sg_error_t sg_gate_evaluate(sg_gate_t *gate, const char *cmd, size_t cmd_len,
                             char *buf, size_t buf_size, sg_result_t *out) {
   sg_error_t status =
@@ -2884,9 +2960,9 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     /* Truncation that leaves no subcommands means nothing was evaluated at all.
      * Reporting ALLOW/SG_OK would fail open on input the gate never inspected,
      * so surface it as undetermined and propagate the truncation error. */
-    free(owned_cmd_seq);
-    free(owned_type_seq);
     if (out->truncated) {
+      free(owned_cmd_seq);
+      free(owned_type_seq);
       out->verdict = SG_VERDICT_UNDETERMINED;
       return SG_ERR_TRUNC;
     }
@@ -2894,7 +2970,13 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
         (out->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARITHMETIC)
             ? SG_VERDICT_UNDETERMINED
             : SG_VERDICT_ALLOW;
-    return SG_OK;
+    /* Stages without a policy command, such as `time`, are still learned. */
+    sg_error_t status =
+        sg_anomaly_learn(gate, out, owned_cmd_seq, cmd_seq_length, type_seq,
+                         type_seq_length, type_count, anomaly_count);
+    free(owned_cmd_seq);
+    free(owned_type_seq);
+    return status;
   }
 
   /* Each output is its most restrictive subcommand; the verdict is the most
@@ -2928,69 +3010,13 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   }
 
   /* Deferred anomaly model update — after a complete verdict is known. */
-  if (gate->anomaly_enabled && gate->anomaly_model && anomaly_count > 0 &&
-      !(out->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARITHMETIC)) {
-    bool should_update = false;
-    if (!gate->anomaly_update_only_on_allow) {
-      /* Always update, but skip if anomalous and flag is set */
-      should_update = !out->anomaly_detected || !gate->anomaly_skip_on_detected;
-      if (!should_update)
-        out->anomaly_update = SG_ANOMALY_UPDATE_SKIPPED_DETECTED;
-    } else if (out->verdict == SG_VERDICT_ALLOW && out->requirements == 0) {
-      /* Only update on an ALLOW with nothing outstanding to inspect */
-      should_update = !out->anomaly_detected || !gate->anomaly_skip_on_detected;
-      if (!should_update)
-        out->anomaly_update = SG_ANOMALY_UPDATE_SKIPPED_DETECTED;
-    } else {
-      out->anomaly_update = SG_ANOMALY_UPDATE_SKIPPED_VERDICT;
-    }
-
-    /* A resource-failed transaction must not enter adaptive/CDF calibration.
-     * Policy-configured learning skips retain their established independent
-     * score-history behavior. */
-    bool record_history = true;
-    if (should_update) {
-      sg_anomaly_status_t update_status = sg_anomaly_models_update_netseq_pair(
-          gate->anomaly_model, owned_cmd_seq, cmd_seq_length,
-          gate->anomaly_model_type && type_count > 0 ? gate->anomaly_model_type
-                                                     : NULL,
-          type_seq, type_seq_length);
-      if (update_status != SG_ANOMALY_OK &&
-          update_status != SG_ANOMALY_ERR_MEMORY &&
-          update_status != SG_ANOMALY_ERR_LIMIT) {
-        out->anomaly_update = SG_ANOMALY_UPDATE_FAILED_FORMAT;
-        free(owned_cmd_seq);
-        free(owned_type_seq);
-        return sg_fail_undetermined(out, SG_ERR_PARSE);
-      }
-      /* Learning resource failures are non-fatal by contract, but the sample
-       * did not enter either model. Do not let a retry distort adaptive or CDF
-       * calibration with a score whose learning transaction was rolled back. */
-      record_history = update_status == SG_ANOMALY_OK;
-      if (update_status == SG_ANOMALY_OK)
-        out->anomaly_update = SG_ANOMALY_UPDATE_APPLIED;
-      else if (update_status == SG_ANOMALY_ERR_LIMIT)
-        out->anomaly_update = SG_ANOMALY_UPDATE_REJECTED_LIMIT;
-      else
-        out->anomaly_update = SG_ANOMALY_UPDATE_FAILED_MEMORY;
-    }
-
-    if (record_history && !out->anomaly_detected && anomaly_count >= 3) {
-      bool was_bayesian = anomaly_uses_bayesian(gate);
-      if (gate->anomaly_combine_mode == SG_ANOMALY_COMBINE_BAYESIAN) {
-        cdf_record(gate->cdf_raw_hist, &gate->cdf_raw_count,
-                   out->anomaly_score_raw);
-        cdf_record(gate->cdf_type_hist, &gate->cdf_type_count,
-                   out->anomaly_score_type);
-      }
-      /* The last weighted warm-up score cannot enter a log-odds window.
-       * Commit the CDF transition only after the evaluation/learning
-       * transaction succeeds, retaining its component distributions. */
-      if (was_bayesian != anomaly_uses_bayesian(gate))
-        adaptive_reset(gate);
-      else if (gate->anomaly_adaptive && isfinite(out->anomaly_score))
-        adaptive_record_score(gate, out->anomaly_score);
-    }
+  sg_error_t learn_status =
+      sg_anomaly_learn(gate, out, owned_cmd_seq, cmd_seq_length, type_seq,
+                       type_seq_length, type_count, anomaly_count);
+  if (learn_status != SG_OK) {
+    free(owned_cmd_seq);
+    free(owned_type_seq);
+    return learn_status;
   }
 
   /* Free evaluation-owned anomaly sequence buffers. */
