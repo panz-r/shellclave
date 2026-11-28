@@ -18809,6 +18809,13 @@ static bool dep_time_owner_valid(const shell_dep_graph_t *graph,
          graph->nodes[timer].time.mode == mode;
 }
 
+/* A CWD offset names an entry of the pool: it starts the pool or follows the
+ * NUL that ends the previous entry. */
+static bool dep_cwd_offset_starts_entry(const shell_dep_graph_t *g,
+                                        uint32_t offset) {
+  return offset == 0 || g->cwd_buf.data[offset - 1] == '\0';
+}
+
 typedef struct {
   bool edge_in_bounds[SHELL_DEP_MAX_EDGES];
   bool group_parent_edge[SHELL_DEP_MAX_NODES];
@@ -18827,6 +18834,9 @@ typedef struct {
    * effective bytes: a READ out of it or a WRITE/APPEND into it by a command
    * or group. */
   bool doc_setup[SHELL_DEP_MAX_NODES];
+  /* The ordered FILE operands of a comparison, as node ids plus one. */
+  uint32_t comparison_left_doc[SHELL_DEP_MAX_NODES];
+  uint32_t comparison_right_doc[SHELL_DEP_MAX_NODES];
   bool doc_effective[SHELL_DEP_MAX_NODES];
   bool time_topology_valid[SHELL_DEP_MAX_NODES];
   bool endpoint_input_direction[SHELL_DEP_MAX_NODES];
@@ -18897,10 +18907,14 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     index->edge_in_bounds[edge_index] = true;
     if (edge->type == SHELL_EDGE_FILE_COMPARE)
       index->comparison_owner[edge->to]++;
-    if (edge->type == SHELL_EDGE_FILE_LEFT)
+    if (edge->type == SHELL_EDGE_FILE_LEFT) {
       index->comparison_left[edge->from]++;
-    if (edge->type == SHELL_EDGE_FILE_RIGHT)
+      index->comparison_left_doc[edge->from] = edge->to + 1;
+    }
+    if (edge->type == SHELL_EDGE_FILE_RIGHT) {
       index->comparison_right[edge->from]++;
+      index->comparison_right_doc[edge->from] = edge->to + 1;
+    }
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
@@ -19195,6 +19209,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(
             &r, "CMD node %u: cwd at offset %u is not NUL-terminated", i,
             n->cmd.cwd_offset);
+      } else if (!dep_cwd_offset_starts_entry(g, n->cmd.cwd_offset)) {
+        dep_validation_error(
+            &r, "CMD node %u: cwd_offset %u is inside a pool entry", i,
+            n->cmd.cwd_offset);
+      }
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          (n->cmd.group_kinds &
+           ~(unsigned)(SHELL_GROUP_BRACE | SHELL_GROUP_SUBSHELL |
+                       SHELL_GROUP_IF)) != 0) {
+        dep_validation_error(&r, "CMD node %u: unknown group kind bits %#x", i,
+                             (unsigned)n->cmd.group_kinds);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           ((n->cmd.effective_command_known &&
@@ -19321,9 +19346,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           doc->kind == SHELL_DOC_FILE &&
           ((doc->cwd_absolute && !doc->cwd_known) ||
-           (doc->cwd_known && (doc->cwd_offset >= g->cwd_buf.len ||
-                               !memchr(g->cwd_buf.data + doc->cwd_offset, 0,
-                                       g->cwd_buf.len - doc->cwd_offset))))) {
+           (doc->cwd_known &&
+            (doc->cwd_offset >= g->cwd_buf.len ||
+             !memchr(g->cwd_buf.data + doc->cwd_offset, 0,
+                     g->cwd_buf.len - doc->cwd_offset) ||
+             !dep_cwd_offset_starts_entry(g, doc->cwd_offset))))) {
         dep_validation_error(&r, "DOC node %u: invalid file CWD", i);
       }
     } else if (n->type == SHELL_NODE_GROUP) {
@@ -19375,6 +19402,21 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           index.comparison_right[i] != 1) {
         dep_validation_error(
             &r, "FILE_COMPARISON node %u: invalid kind, operands or owner", i);
+      } else {
+        /* A known-empty operand has no file identity, so its document holds
+         * no resolved nonempty path. */
+        for (unsigned side = 0; side < 2; side++) {
+          uint32_t operand = side ? index.comparison_right_doc[i]
+                                  : index.comparison_left_doc[i];
+          if ((n->file_comparison.empty_operands & (1u << side)) &&
+              operand != 0 && g->nodes[operand - 1].type == SHELL_NODE_DOC &&
+              (g->nodes[operand - 1].doc.flags &
+               SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
+            dep_validation_error(&r,
+                                 "FILE_COMPARISON node %u: empty operand "
+                                 "has a resolved path",
+                                 i);
+        }
       }
     } else if (n->type == SHELL_NODE_FD) {
       if (n->fd.number > SHELL_DEP_FD_MAX || index.fd_duplicate[i] ||

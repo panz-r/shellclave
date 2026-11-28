@@ -4444,6 +4444,39 @@ TEST(validation_matrix) {
     document_error |= strstr(validation.errors[e].msg, "DOC node") != NULL;
   ASSERT(!validation.valid && document_error);
 
+  /* A CWD offset starts a pool entry, group kinds are defined bits, and a
+   * known-empty comparison operand has no resolved path. */
+  ASSERT(parse("echo hi", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  g.nodes[0].cmd.group_kinds = 0x80;
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+  g.nodes[0].cmd.group_kinds = 0;
+  ASSERT(parse_cwd("echo hi >out", "/tmp", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid && g.nodes[0].cmd.cwd_known);
+  g.nodes[0].cmd.cwd_offset++;
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid &&
+         strstr(validation.errors[0].msg, "inside a pool entry") != NULL);
+  g.nodes[0].cmd.cwd_offset--;
+  ASSERT(parse("[[ a -nt /tmp/b ]]", &g) == SHELL_DEP_OK);
+  uint32_t comparison = UINT32_MAX, left = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_FILE_COMPARISON)
+      comparison = n;
+  for (uint32_t e = 0; e < g.edge_count; e++)
+    if (g.edges[e].type == SHELL_EDGE_FILE_LEFT)
+      left = g.edges[e].to;
+  ASSERT(comparison != UINT32_MAX && left != UINT32_MAX &&
+         shell_dep_graph_validate(&g).valid);
+  g.nodes[left].doc.flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+  g.nodes[left].doc.value = "a";
+  g.nodes[left].doc.value_len = 1;
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  g.nodes[comparison].file_comparison.empty_operands = 1;
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid &&
+         strstr(validation.errors[0].msg, "empty operand") != NULL);
+
   /* The stdin code is one of the four classifications. */
   ASSERT(parse("echo ok", &g) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&g).valid);
