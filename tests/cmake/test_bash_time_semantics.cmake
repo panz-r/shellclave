@@ -1150,6 +1150,7 @@ done
 # exit behavior: Bash has changed that behavior, unlike valid numeric exits.
 test "$("$BASH" -p -c 'exit 2 2>&9; printf AFTER' 9>&- 2>/dev/null)" = AFTER
 test "$("$BASH" -p -c 'exit --help >/dev/null; printf AFTER')" = AFTER
+test "$("$BASH" -p -c 'exit --help >/dev/null; printf %s "$?"')" = 2
 # A command substitution during setup can replace $? before exit runs. A
 # process substitution does not do so; distinguish it from the later $().
 for source in \

@@ -8859,7 +8859,6 @@ static SHELL_NONNULL(1) uint8_t
         outcomes |= DEP_STATUS_MAY_FAIL | DEP_STATUS_TERMINAL_FAILURE;
         if (phases & OPTIONS) {
           next |= OPERAND;
-          outcomes |= DEP_STATUS_MAY_SUCCEED; /* --help */
         }
       } else if ((phases & OPTIONS) && operand.end_options &&
                  operand.length == 2) {
@@ -8867,7 +8866,8 @@ static SHELL_NONNULL(1) uint8_t
         if (phases & OPERAND)
           outcomes |= DEP_STATUS_MAY_FAIL | DEP_STATUS_TERMINAL_FAILURE;
       } else if ((phases & OPTIONS) && operand.help && operand.length == 6) {
-        outcomes |= DEP_STATUS_MAY_SUCCEED;
+        /* Help returns EX_USAGE, a failure that does not leave the shell. */
+        outcomes |= DEP_STATUS_MAY_FAIL;
         if (phases & OPERAND)
           outcomes |= DEP_STATUS_MAY_FAIL | DEP_STATUS_TERMINAL_FAILURE;
       } else if (!operand.invalid && operand.digits) {

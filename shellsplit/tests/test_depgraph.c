@@ -5898,6 +5898,19 @@ TEST(exit_operand_and_status_transfer) {
            graph.nodes[timer].time.report_route == SHELL_TIME_REPORT_EXTERNAL &&
            shell_dep_graph_validate(&graph).valid);
   }
+  /* `exit --help` prints help and returns EX_USAGE: the list continues as it
+   * does after `false`, and only `||` reaches its right side. */
+  static const char *const help_lists[][2] = {
+      {"exit --help && echo a >f", "false && echo a >f"},
+      {"exit --help || echo a >f", "false || echo a >f"},
+  };
+  for (size_t i = 0; i < sizeof(help_lists) / sizeof(help_lists[0]); i++) {
+    shell_dep_graph_t reference = {0};
+    ASSERT(parse(help_lists[i][1], &reference) == SHELL_DEP_OK);
+    uint32_t reference_edges = reference.edge_count;
+    ASSERT(parse(help_lists[i][0], &graph) == SHELL_DEP_OK);
+    ASSERT(graph.edge_count == reference_edges);
+  }
   static const char *const expansion_status[] = {
       "(true; exit >\"$(printf /dev/null; false)\") || time true",
       "true; ( { exit; } >\"$(printf /dev/null; false)\" ) || time true",
