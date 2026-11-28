@@ -1755,6 +1755,26 @@ TEST(final_backslash_is_a_literal_word) {
 /* Whether the executed command reads its stdin as shell code follows the
  * reference Bash's invocation grammar (verified per case against the pinned
  * Bash by piping `echo` into each invocation). */
+/* A command whose location is no longer known does not show the initial one:
+ * offset zero would select it. */
+TEST(dump_shows_an_unknown_cwd) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cd \"$X\"; echo hi >out", "/tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(graph.node_count > 1 && graph.nodes[0].cmd.cwd_known &&
+         !graph.nodes[1].cmd.cwd_known);
+  FILE *output = tmpfile();
+  ASSERT(output != NULL);
+  shell_dep_graph_dump(&graph, output);
+  ASSERT(fflush(output) == 0 && fseek(output, 0, SEEK_SET) == 0);
+  char text[8192];
+  size_t length = fread(text, 1, sizeof(text) - 1, output);
+  fclose(output);
+  text[length] = '\0';
+  ASSERT(strstr(text, "[0] CMD cwd=\"/tmp\"") != NULL);
+  ASSERT(strstr(text, "[1] CMD cwd=unknown") != NULL);
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -4444,6 +4464,22 @@ TEST(validation_matrix) {
     document_error |= strstr(validation.errors[e].msg, "DOC node") != NULL;
   ASSERT(!validation.valid && document_error);
 
+  /* Status bits are defined, and a pipeline joins two different stages. */
+  ASSERT(parse("echo x", &g) == SHELL_DEP_OK);
+  g.status |= UINT32_C(0x80000000);
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid &&
+         strstr(validation.errors[0].msg, "undefined bits") != NULL);
+  g.status &= ~UINT32_C(0x80000000);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  g.nodes[0].cmd.pipe_stdin_source = 0;
+  g.nodes[0].cmd.pipe_stdin_target = 0;
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid &&
+         strstr(validation.errors[0].msg, "pipe owner") != NULL);
+  g.nodes[0].cmd.pipe_stdin_source = g.nodes[0].cmd.pipe_stdin_target =
+      UINT32_MAX;
+
   /* A CWD offset starts a pool entry, group kinds are defined bits, and a
    * known-empty comparison operand has no resolved path. */
   ASSERT(parse("echo hi", &g) == SHELL_DEP_OK);
@@ -4577,6 +4613,9 @@ TEST(validation_matrix) {
   memset(&g, 0, sizeof(g));
   g.node_count = 1;
   g.nodes[0].type = SHELL_NODE_CMD;
+  g.nodes[0].cmd.pipe_stdin_source = g.nodes[0].cmd.pipe_stdin_target =
+      g.nodes[0].cmd.pipe_stdout_source = g.nodes[0].cmd.pipe_stdout_target =
+          UINT32_MAX;
   g.cwd_buf.data[0] = 'x';
   g.cwd_buf.len = 1;
   validation = shell_dep_graph_validate(&g);
@@ -6861,6 +6900,12 @@ TEST(validation_defensive_diagnostics_matrix) {
   graph.nodes[1].type = SHELL_NODE_CMD;
   graph.nodes[0].cmd.cwd_offset = 0;
   graph.nodes[1].cmd.cwd_offset = 0;
+  /* No pipeline: a zero endpoint would name node 0 on both ends. */
+  for (int command = 0; command < 2; command++)
+    graph.nodes[command].cmd.pipe_stdin_source =
+        graph.nodes[command].cmd.pipe_stdin_target =
+            graph.nodes[command].cmd.pipe_stdout_source =
+                graph.nodes[command].cmd.pipe_stdout_target = UINT32_MAX;
 
   shell_dep_graph_t malformed = graph;
   malformed.nodes[0].type = (shell_dep_node_type_t)99;
@@ -7445,6 +7490,7 @@ int main(int argc, char **argv) {
   RUN(final_backslash_is_a_literal_word);
   RUN(live_route_states_survive_journal_collection);
   RUN(named_fd_prefixed_process_substitution_is_a_word);
+  RUN(dump_shows_an_unknown_cwd);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);

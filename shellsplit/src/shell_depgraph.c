@@ -18576,12 +18576,18 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
     if (n->type == SHELL_NODE_CMD) {
       /* The CWD is caller-supplied filesystem context and may contain line
        * ends or quotes, so it is escaped like every other dumped string. */
-      const char *cwd = n->cmd.cwd_offset < g->cwd_buf.len
-                            ? g->cwd_buf.data + n->cmd.cwd_offset
-                            : "?";
-      fprintf(fp, "  [%u] CMD cwd=\"", i);
-      dep_dump_escaped_span(fp, cwd, (uint32_t)strlen(cwd));
-      fputc('"', fp);
+      if (!n->cmd.cwd_known) {
+        /* An unknown location has no meaningful offset: zero would name the
+         * initial directory. */
+        fprintf(fp, "  [%u] CMD cwd=unknown", i);
+      } else {
+        const char *cwd = n->cmd.cwd_offset < g->cwd_buf.len
+                              ? g->cwd_buf.data + n->cmd.cwd_offset
+                              : "?";
+        fprintf(fp, "  [%u] CMD cwd=\"", i);
+        dep_dump_escaped_span(fp, cwd, (uint32_t)strlen(cwd));
+        fputc('"', fp);
+      }
       if (n->cmd.pipeline_negation_count != 0)
         fprintf(fp, " negation-count=%u%s", n->cmd.pipeline_negation_count,
                 n->cmd.pipeline_negated ? " negated" : "");
@@ -19159,10 +19165,19 @@ static SHELL_NONNULL(1, 3)
   va_end(arguments);
 }
 
+/* The defined bits of shell_dep_graph_t.status. */
+#define DEP_KNOWN_STATUS                                                       \
+  ((uint32_t)(SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_ERROR |            \
+              SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
+
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
   r.valid = true;
+
+  if ((g->status & ~DEP_KNOWN_STATUS) != 0)
+    dep_validation_error(&r, "graph status has undefined bits %#x",
+                         g->status & ~DEP_KNOWN_STATUS);
 
   /* Counts are caller-controlled fields in front of fixed arrays. Validate
    * every bound before the node and edge walks below so this diagnostic helper
@@ -19314,7 +19329,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              !dep_is_execution_node(g, n->cmd.pipe_stdout_source))) ||
            (n->cmd.pipe_stdout_target != UINT32_MAX &&
             (n->cmd.pipe_stdout_target >= g->node_count ||
-             !dep_is_execution_node(g, n->cmd.pipe_stdout_target))))) {
+             !dep_is_execution_node(g, n->cmd.pipe_stdout_target))) ||
+           /* A pipeline connects two different stages. */
+           (n->cmd.pipe_stdin_source != UINT32_MAX &&
+            n->cmd.pipe_stdin_source == n->cmd.pipe_stdin_target) ||
+           (n->cmd.pipe_stdout_source != UINT32_MAX &&
+            n->cmd.pipe_stdout_source == n->cmd.pipe_stdout_target))) {
         dep_validation_error(&r, "CMD node %u: invalid effective pipe owner",
                              i);
       }
