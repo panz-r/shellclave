@@ -1735,6 +1735,28 @@ static void source_heredoc_substitution_depths(void) {
   }
 }
 
+/* A draft rejected inside a nested substitution still retains consistent
+ * records: every retained word lies within its own header's source. */
+static void source_failed_headers_contain_their_words(void) {
+  static const char *const sources[] = {
+      "echo $(echo |)",
+      "echo $(echo x | !)",
+      "echo a$(echo |)b c",
+      "{ echo $(echo |); }",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+    CHECK(shell_parse_draft(sources[i], strlen(sources[i]), NULL,
+                            &source_draft) == SHELL_SOURCE_INVALID);
+    for (uint32_t h = 0; h < source_draft.header_count; h++) {
+      const shell_source_header_t *header = &source_draft.headers[h];
+      for (uint32_t w = 0; w < header->word_count; w++)
+        CHECK(header->words[w].start >= header->source.start &&
+              header->words[w].start + header->words[w].length <=
+                  header->source.start + header->source.length);
+    }
+  }
+}
+
 /* A timed pipeline without a command is an argv-less stage: it keeps a header
  * with no words, as the fast parser keeps a range, and its source is the
  * modifier text. A timed command keeps the header of its command. */
@@ -4792,6 +4814,7 @@ static int run_source(int argc, char **argv) {
   source_if_headers();
   source_heredoc_substitution_depths();
   source_empty_timed_headers();
+  source_failed_headers_contain_their_words();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();

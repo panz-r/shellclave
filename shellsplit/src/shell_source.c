@@ -713,11 +713,25 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
   const char *source = collector->source + body->base;
   shell_source_scope_t previous = shell_source_scope_begin(source, length);
   shell_source_status_t status;
-  if (collect_body(collector, body, length, depth))
+  uint32_t first_header = collector->result->header_count;
+  if (collect_body(collector, body, length, depth)) {
     status =
         shell_source_draft_grammar(source, length, end_context, &body->grammar);
-  else
+  } else {
     status = collector->failure;
+    /* A header still open when collection stopped spans the words already
+     * retained, so its source and words agree. */
+    for (uint32_t id = first_header; id < collector->result->header_count;
+         id++) {
+      shell_source_header_t *header = &collector->result->headers[id];
+      if (header->source.length == 0 && header->word_count != 0) {
+        const shell_source_span_t *last =
+            &header->words[header->word_count - 1];
+        header->source.length =
+            last->start + last->length - header->source.start;
+      }
+    }
+  }
   if (end_context != SHELL_SOURCE_END_RECEIVED &&
       end_context != SHELL_SOURCE_END_OPEN_CHILD &&
       status == SHELL_SOURCE_INCOMPLETE)
