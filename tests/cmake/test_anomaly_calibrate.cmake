@@ -434,3 +434,24 @@ string(FIND "${escaped_hex}" "666f6f20" escaped_position)
 if(NOT escaped_result EQUAL 0 OR escaped_position EQUAL -1)
   message(FATAL_ERROR "anomaly_calibrate altered a trailing escaped blank")
 endif()
+
+# Two spellings of one not yet existing destination are one file: the report
+# and the model would otherwise replace each other, and the run would succeed.
+set(alias_directory "${SHELLCLAVE_ANOMALY_TEMP}/alias")
+file(REMOVE_RECURSE "${alias_directory}")
+file(MAKE_DIRECTORY "${alias_directory}")
+foreach(spelling IN ITEMS "${alias_directory}/./result"
+    "${alias_directory}/../alias/result")
+  execute_process(
+    COMMAND "${SHELLCLAVE_ANOMALY_CALIBRATE}" -n "${long_corpus}"
+            -N 1 -r 3 -t 0,1,1 -f text
+            -o "${alias_directory}/result" -s "${spelling}"
+    RESULT_VARIABLE alias_result OUTPUT_QUIET ERROR_VARIABLE alias_error)
+  if(alias_result EQUAL 0 OR NOT alias_error MATCHES "different files")
+    message(FATAL_ERROR
+      "anomaly_calibrate accepted the aliases ${spelling}: ${alias_error}")
+  endif()
+endforeach()
+if(EXISTS "${alias_directory}/result")
+  message(FATAL_ERROR "anomaly_calibrate wrote a file for aliased destinations")
+endif()

@@ -106,7 +106,8 @@ static SHELL_NONNULL(1,
   size_t required = sg_gate_evaluate_size_hint(command_length);
   if (required == SIZE_MAX)
     return false;
-  if (required <= *capacity)
+  /* Success leaves a buffer: capacity alone does not make one. */
+  if (*buffer && required <= *capacity)
     return true;
   char *grown = realloc(*buffer, required);
   if (!grown)
@@ -1166,14 +1167,47 @@ static SHELL_NONNULL(1, 3, 5) bool empirical_auc(const double *normal,
   return true;
 }
 
-/* Whether two paths name one file, by spelling or, when both exist, by
- * identity. */
+/* The canonical directory and the file name of a destination, whether or not
+ * the file exists yet. The caller frees *directory. False when the directory
+ * cannot be resolved. */
+static SHELL_NONNULL(1, 2, 3) bool destination_parts(const char *path,
+                                                     char **directory,
+                                                     const char **name) {
+  const char *slash = strrchr(path, '/');
+  *name = slash ? slash + 1 : path;
+  char *parent = NULL;
+  if (!slash)
+    parent = strdup(".");
+  else if (slash == path)
+    parent = strdup("/");
+  else
+    parent = strndup(path, (size_t)(slash - path));
+  if (!parent)
+    return false;
+  *directory = realpath(parent, NULL);
+  free(parent);
+  return *directory != NULL;
+}
+
+/* Whether two paths name one file, by spelling, by identity when both exist,
+ * or, for files not created yet, by the same name in the same directory. */
 static SHELL_NONNULL(1, 2) bool same_file(const char *left, const char *right) {
   struct stat left_status, right_status;
-  return strcmp(left, right) == 0 ||
-         (stat(left, &left_status) == 0 && stat(right, &right_status) == 0 &&
-          left_status.st_dev == right_status.st_dev &&
-          left_status.st_ino == right_status.st_ino);
+  if (strcmp(left, right) == 0 ||
+      (stat(left, &left_status) == 0 && stat(right, &right_status) == 0 &&
+       left_status.st_dev == right_status.st_dev &&
+       left_status.st_ino == right_status.st_ino))
+    return true;
+  char *left_directory = NULL, *right_directory = NULL;
+  const char *left_name, *right_name;
+  bool same = false;
+  if (destination_parts(left, &left_directory, &left_name) &&
+      destination_parts(right, &right_directory, &right_name))
+    same = *left_name != '\0' && strcmp(left_name, right_name) == 0 &&
+           strcmp(left_directory, right_directory) == 0;
+  free(left_directory);
+  free(right_directory);
+  return same;
 }
 
 /* Whether a report for path may be written aside and renamed over it: the
