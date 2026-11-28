@@ -4387,6 +4387,57 @@ TEST(validation_matrix) {
   ASSERT(validation.errors[0].edge_idx == 0);
   ASSERT(strstr(validation.errors[0].msg, "OOB") != NULL);
 
+  /* An environment read is no assignment, and an append assignment has a
+   * value. */
+  ASSERT(parse("[[ count -eq 0 ]]", &g) == SHELL_DEP_OK);
+  uint32_t variable = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_DOC &&
+        g.nodes[n].doc.kind == SHELL_DOC_ENVVAR)
+      variable = n;
+  ASSERT(variable != UINT32_MAX && shell_dep_graph_validate(&g).valid);
+  g.nodes[variable].doc.flags |= SHELL_DEP_DOC_FLAG_ENVVAR_APPEND;
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+  ASSERT(parse("x+=1 true", &g) == SHELL_DEP_OK);
+  variable = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_DOC &&
+        g.nodes[n].doc.kind == SHELL_DOC_ENVVAR)
+      variable = n;
+  ASSERT(variable != UINT32_MAX && shell_dep_graph_validate(&g).valid);
+  g.nodes[variable].doc.value = NULL;
+  g.nodes[variable].doc.value_len = 0;
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+
+  /* A transient document keeps setup and no effective bytes. */
+  ASSERT(parse("echo ok >out", &g) == SHELL_DEP_OK);
+  uint32_t file = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_DOC &&
+        g.nodes[n].doc.kind == SHELL_DOC_FILE)
+      file = n;
+  ASSERT(file != UINT32_MAX && shell_dep_graph_validate(&g).valid);
+  g.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_TRANSIENT;
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+  ASSERT(parse("exec 3>out; exec 3>&-", &g) == SHELL_DEP_OK);
+  file = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_DOC &&
+        g.nodes[n].doc.kind == SHELL_DOC_FILE)
+      file = n;
+  ASSERT(file != UINT32_MAX && shell_dep_graph_validate(&g).valid);
+  ASSERT(g.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT);
+  for (uint32_t e = 0; e < g.edge_count; e++)
+    if (g.edges[e].type == SHELL_EDGE_FD_OPEN) {
+      g.edges[e].type = SHELL_EDGE_SEQ;
+      break;
+    }
+  validation = shell_dep_graph_validate(&g);
+  bool document_error = false;
+  for (uint32_t e = 0; e < validation.error_count; e++)
+    document_error |= strstr(validation.errors[e].msg, "DOC node") != NULL;
+  ASSERT(!validation.valid && document_error);
+
   /* The stdin code is one of the four classifications. */
   ASSERT(parse("echo ok", &g) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&g).valid);

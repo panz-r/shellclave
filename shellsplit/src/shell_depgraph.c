@@ -18823,6 +18823,11 @@ typedef struct {
   bool fd_used[SHELL_DEP_MAX_NODES];
   bool implicit_used[SHELL_DEP_MAX_NODES];
   bool implicit_invalid[SHELL_DEP_MAX_NODES];
+  /* A document with an incident FD_OPEN setup edge, and one that carries
+   * effective bytes: a READ out of it or a WRITE/APPEND into it by a command
+   * or group. */
+  bool doc_setup[SHELL_DEP_MAX_NODES];
+  bool doc_effective[SHELL_DEP_MAX_NODES];
   bool time_topology_valid[SHELL_DEP_MAX_NODES];
   bool endpoint_input_direction[SHELL_DEP_MAX_NODES];
   bool endpoint_output_direction[SHELL_DEP_MAX_NODES];
@@ -18899,6 +18904,17 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if (edge->type == SHELL_EDGE_FD_OPEN) {
+      index->doc_setup[edge->from] |= from->type == SHELL_NODE_DOC;
+      index->doc_setup[edge->to] |= to->type == SHELL_NODE_DOC;
+    } else if (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC) {
+      index->doc_effective[edge->from] = true;
+    } else if ((edge->type == SHELL_EDGE_WRITE ||
+                edge->type == SHELL_EDGE_APPEND) &&
+               to->type == SHELL_NODE_DOC && from->type != SHELL_NODE_TIME) {
+      /* A timer's report route is added after transience is decided. */
+      index->doc_effective[edge->to] = true;
+    }
     if (from->type == SHELL_NODE_FD && edge->type == SHELL_EDGE_READ)
       index->fd_used[edge->from] = true;
     if (to->type == SHELL_NODE_FD && edge->type == SHELL_EDGE_WRITE)
@@ -19286,6 +19302,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
+      /* Transient redirection documents retain setup and no effective bytes.
+       * A truncated graph may have lost the setup edge. */
+      if ((doc->flags & SHELL_DEP_DOC_FLAG_TRANSIENT) &&
+          (doc->kind == SHELL_DOC_FILE || doc->kind == SHELL_DOC_HEREDOC ||
+           doc->kind == SHELL_DOC_HERESTRING) &&
+          (index.doc_effective[i] ||
+           (!index.doc_setup[i] && !(g->status & SHELL_DEP_STATUS_TRUNCATED))))
+        shape_valid = false;
+      if (doc->kind == SHELL_DOC_ENVVAR &&
+          (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) && !doc->value)
+        shape_valid = false;
       if (!kind_valid || !spans_valid || (doc->flags & ~known_flags) != 0 ||
           !shape_valid) {
         dep_validation_error(
@@ -19694,7 +19721,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-                ? g->nodes[e->from].doc.value == NULL
+                ? g->nodes[e->from].doc.value == NULL &&
+                      g->nodes[e->from].doc.flags == 0
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL);
       break;
     case SHELL_EDGE_ARG:
