@@ -862,6 +862,14 @@ if(SHELLCLAVE_BUILD_TOOLS)
     shellclave_project_target(${tool})
     target_link_libraries(${tool} PRIVATE shellsplit)
   endforeach()
+  if(BUILD_TESTING)
+    add_test(NAME shellsplit_env_screener_demo
+      COMMAND ${CMAKE_COMMAND}
+        -DSHELLCLAVE_ENV_SCREENER_DEMO=$<TARGET_FILE:env_screener_demo>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_env_screener_demo.cmake)
+    set_tests_properties(shellsplit_env_screener_demo PROPERTIES
+      LABELS shellsplit)
+  endif()
   add_executable(shelltype_tool shelltype/tools/shelltype-tool.c)
   shellclave_project_target(shelltype_tool)
   target_link_libraries(shelltype_tool PRIVATE shelltype)

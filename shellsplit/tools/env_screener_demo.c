@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
+#include <errno.h>
 #include <getopt.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -73,7 +75,7 @@ void print_entropy_analysis(const char *value, bool has_prefix,
   print_banner("4. ENTROPY ANALYSIS");
 
   double shannon;
-  if (has_prefix && suffix_entropy > 0) {
+  if (has_prefix) {
     printf("%sHas secret prefix: YES\n", INDENT);
     printf("%sUsing suffix entropy (after prefix): %.4f bits\n", INDENT,
            suffix_entropy);
@@ -168,12 +170,12 @@ void print_bayesian_scoring(double shannon, double rel_conditional,
   deviation = rel_2gram - 1.0;
   gaussian = exp(-0.5 * pow(deviation / 0.15, 2));
   double lh_s_2gram = 0.1 + 0.85 * gaussian;
-  lh_ns_cond =
+  double lh_ns_2gram =
       (fabs(deviation) < 0.3)
           ? 0.1
           : (0.5 + 0.45 * exp(-0.5 * pow((fabs(deviation) - 0.3) / 0.2, 2)));
   printf("%s    2-gram ratio: %.4f -> P(E|secret)=%.4f, P(E|~secret)=%.4f\n",
-         INDENT, rel_2gram, lh_s_2gram, lh_ns_cond);
+         INDENT, rel_2gram, lh_s_2gram, lh_ns_2gram);
 
   double shannon_norm = shannon / 8.0;
   double lh_shannon = 1.0 / (1.0 + exp(-10.0 * (shannon_norm - 0.6)));
@@ -187,7 +189,7 @@ void print_bayesian_scoring(double shannon, double rel_conditional,
   printf("%s    Posterior after [A]: %.4f\n", INDENT, posterior);
 
   posterior = posterior * lh_s_2gram /
-              (posterior * lh_s_2gram + (1.0 - posterior) * lh_ns_cond);
+              (posterior * lh_s_2gram + (1.0 - posterior) * lh_ns_2gram);
   printf("%s    Posterior after [B]: %.4f\n", INDENT, posterior);
 
   posterior = posterior * lh_shannon /
@@ -278,12 +280,31 @@ int main(int argc, char **argv) {
   int opt;
   while ((opt = getopt(argc, argv, "t:m:h")) != -1) {
     switch (opt) {
-    case 't':
-      threshold = atof(optarg);
+    case 't': {
+      char *end = NULL;
+      errno = 0;
+      threshold = strtod(optarg, &end);
+      /* The screener itself requires a finite threshold within [0, 1]. */
+      if (end == optarg || *end != '\0' || errno != 0 || !isfinite(threshold) ||
+          threshold < 0.0 || threshold > 1.0) {
+        fprintf(stderr, "Error: threshold must be a number in [0, 1]\n");
+        return 1;
+      }
       break;
-    case 'm':
-      min_length = atoi(optarg);
+    }
+    case 'm': {
+      char *end = NULL;
+      errno = 0;
+      long parsed = strtol(optarg, &end, 10);
+      if (end == optarg || *end != '\0' || errno != 0 || parsed < 0 ||
+          parsed > INT_MAX) {
+        fprintf(stderr,
+                "Error: minimum length must be a non-negative integer\n");
+        return 1;
+      }
+      min_length = (int)parsed;
       break;
+    }
     case 'h':
     default:
       print_usage(argv[0]);
@@ -367,7 +388,7 @@ int main(int argc, char **argv) {
       shell_env_screener_check_secret_prefix(value, &suffix_entropy);
 
   double shannon;
-  if (has_prefix && suffix_entropy > 0) {
+  if (has_prefix) {
     shannon = suffix_entropy;
   } else {
     shannon = shell_env_screener_calculate_entropy(value);
