@@ -62,7 +62,7 @@ bool shell_visit_static_word(const char *text, size_t length,
                              shell_decoded_word_visitor_t visitor,
                              void *context, size_t *decoded_length) {
   *decoded_length = 0;
-  if (shell_source_word_has_dynamic_syntax(text, length))
+  if (shell_source_complete_word_is_dynamic(text, length))
     return false;
   return shell_process_visit_word_value(text, length, visitor, context,
                                         decoded_length) == SHELL_PROCESS_OK;

@@ -13068,6 +13068,41 @@ static void parser_test_decoded_word_retains_substitution_source(void) {
               valid);
 }
 
+static bool static_word_count_bytes(unsigned char byte, size_t offset,
+                                    void *context) {
+  (void)byte;
+  (void)offset;
+  ++*(size_t *)context;
+  return true;
+}
+
+/* A complete isolated word that ends in a backslash holds that backslash as a
+ * literal byte, like the same word with it doubled, so its value is static.
+ * Pending expansions still make a word dynamic. */
+static void parser_test_static_word_with_final_backslash(void) {
+  static const struct {
+    const char *word;
+    bool is_static;
+    size_t length;
+  } cases[] = {
+      {"foo\\", true, 4}, {"foo\\\\", true, 4},  {"\\", true, 1},
+      {"a/b\\", true, 4}, {"~\\", true, 2},      {"$x\\", false, 0},
+      {"*\\", false, 0},  {"{a,b}\\", false, 0},
+  };
+  bool valid = true;
+  for (size_t i = 0; valid && i < sizeof(cases) / sizeof(cases[0]); i++) {
+    size_t seen = 0, decoded = 0;
+    bool is_static =
+        shell_visit_static_word(cases[i].word, strlen(cases[i].word),
+                                static_word_count_bytes, &seen, &decoded);
+    valid =
+        is_static == cases[i].is_static &&
+        (!is_static || (seen == cases[i].length && decoded == cases[i].length));
+  }
+  parser_test("A final lone backslash is a literal byte of a static word",
+              valid);
+}
+
 /* A wholly elided word is still a word that is not an assignment: it ends the
  * assignment prefix, so what follows it is an ordinary argv word. */
 static void parser_test_elided_word_ends_assignment_prefix(void) {
@@ -14401,6 +14436,7 @@ static int run_parser(int argc, char **argv) {
   parser_test_ansi_c_braced_hex_escape();
   parser_test_decoded_word_retains_substitution_source();
   parser_test_elided_word_ends_assignment_prefix();
+  parser_test_static_word_with_final_backslash();
   parser_test_structured_blank_and_empty_source();
   parser_test_if_keyword_after_compound();
   parser_test_unsupported_syntax_after_compound_keyword();

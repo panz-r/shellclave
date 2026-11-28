@@ -5280,11 +5280,13 @@ typedef struct {
  * dynamic is false. The private literal_quoted mode skips complete double
  * quotes, classifying only expansions outside quotes. This mode requires
  * CONDITIONAL context; ordinary value classification keeps all runtime
- * expansions dynamic. Both modes share tilde cancellation rules. */
-static inline shell_source_word_expansion_t
-shell_source_word_expansion_scan(const char *input, size_t length,
-                                 shell_source_word_context_t context,
-                                 bool literal_quoted, bool tilde_only) {
+ * expansions dynamic. Both modes share tilde cancellation rules.
+ * complete_word marks a word that is the whole of its source, so a final lone
+ * backslash is the literal byte Bash reads it as; received draft input may
+ * still be extended and reports it dynamic. */
+static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
+    const char *input, size_t length, shell_source_word_context_t context,
+    bool literal_quoted, bool tilde_only, bool complete_word) {
   shell_source_word_expansion_t expansion = {0};
   if (!input || length == 0)
     return (shell_source_word_expansion_t){.dynamic = true};
@@ -5325,8 +5327,16 @@ shell_source_word_expansion_scan(const char *input, size_t length,
       /* Received input may continue a final lone backslash, so the word is
        * reported dynamic. A complete source reads it as a literal byte, which
        * shell_source_skip_complete_shell_word accounts for. */
-      if (position + 1 >= length)
-        return (shell_source_word_expansion_t){.dynamic = true};
+      if (position + 1 >= length) {
+        if (!complete_word)
+          return (shell_source_word_expansion_t){.dynamic = true};
+        tilde_prefix = false;
+        shell_source_brace_scan_literal(&braces);
+        shell_source_glob_scan_step(&glob, '\\', true);
+        position++;
+        tilde_start = false;
+        continue;
+      }
       tilde_prefix = false;
       shell_source_brace_scan_literal(&braces);
       shell_source_glob_scan_step(&glob, (unsigned char)input[position + 1],
@@ -5467,15 +5477,25 @@ shell_source_word_expansion_impl(const char *input, size_t length,
                                  shell_source_word_context_t context,
                                  bool literal_quoted) {
   return shell_source_word_expansion_scan(input, length, context,
-                                          literal_quoted, false);
+                                          literal_quoted, false, false);
 }
 
 static inline SHELL_NONNULL(
     1) bool shell_source_conditional_has_tilde_expansion(const char *input,
                                                          size_t length) {
   return shell_source_word_expansion_scan(
-             input, length, SHELL_SOURCE_WORD_CONDITIONAL, false, true)
+             input, length, SHELL_SOURCE_WORD_CONDITIONAL, false, true, false)
       .leading_tilde;
+}
+
+/* Whether a word that is the whole of its source, such as an isolated word
+ * handed to the decoders, has runtime expansion. Unlike a received draft, its
+ * final lone backslash is the literal byte it is. */
+static inline SHELL_NONNULL(1) bool shell_source_complete_word_is_dynamic(
+    const char *input, size_t length) {
+  shell_source_word_expansion_t expansion = shell_source_word_expansion_scan(
+      input, length, SHELL_SOURCE_WORD_GENERIC, false, false, true);
+  return expansion.dynamic || expansion.leading_tilde;
 }
 
 /* Value consumers classify all runtime expansions, including quoted ones.
