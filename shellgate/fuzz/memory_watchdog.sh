@@ -77,11 +77,24 @@ echo "Interval: ${INTERVAL}s"
 echo ""
 
 KILL_SIGNAL=TERM
+# The target's descendants as they were when it was told to stop. Once the
+# target has exited its children are reparented and can no longer be found
+# through it, so they are recorded before the first signal.
+TRACKED=""
+kill_tracked() {
+    local pid
+    for pid in $TRACKED; do
+        if [ "$pid" != "$TARGET_PID" ] && kill -0 "$pid" 2>/dev/null; then
+            kill -9 "$pid" 2>/dev/null || true
+        fi
+    done
+}
 while true; do
     sleep "$INTERVAL"
 
     # Check if target still exists
     if ! kill -0 "$TARGET_PID" 2>/dev/null; then
+        kill_tracked
         echo "Target PID $TARGET_PID exited, watchdog stopping"
         exit 0
     fi
@@ -94,14 +107,18 @@ while true; do
 
         # First try graceful shutdown
         if [ "$KILL_SIGNAL" = "TERM" ]; then
-            echo "Sending SIGTERM to PID $TARGET_PID"
-            kill -TERM "$TARGET_PID" 2>/dev/null || true
+            echo "Sending SIGTERM to PID $TARGET_PID and children"
+            TRACKED=$(get_all_children "$TARGET_PID" | tr ' ' '\n' | sort -u)
+            for pid in $TRACKED; do
+                kill -TERM "$pid" 2>/dev/null || true
+            done
             KILL_SIGNAL=KILL
             sleep 2
         else
             # Force kill
             echo "Sending SIGKILL to PID $TARGET_PID and children"
-            for pid in $(get_all_children "$TARGET_PID" | tr ' ' '\n' | sort -u); do
+            for pid in $(get_all_children "$TARGET_PID" | tr ' ' '\n' | sort -u) \
+                $TRACKED; do
                 kill -9 "$pid" 2>/dev/null || true
             done
             exit 1

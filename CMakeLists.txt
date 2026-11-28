@@ -906,6 +906,20 @@ if(SHELLCLAVE_BUILD_TOOLS)
   endif()
 endif()
 
+if(BUILD_TESTING)
+  find_program(SHELLCLAVE_BASH bash)
+  if(SHELLCLAVE_BASH)
+    add_test(NAME shellsplit_memory_watchdog
+      COMMAND ${SHELLCLAVE_BASH}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_memory_watchdog.sh
+        ${CMAKE_CURRENT_BINARY_DIR}/memory-watchdog-test
+        ${CMAKE_CURRENT_SOURCE_DIR}/shellsplit/fuzz/memory_watchdog.sh
+        ${CMAKE_CURRENT_SOURCE_DIR}/shellgate/fuzz/memory_watchdog.sh)
+    set_tests_properties(shellsplit_memory_watchdog PROPERTIES
+      LABELS shellsplit TIMEOUT 60)
+  endif()
+endif()
+
 if(SHELLCLAVE_BUILD_BENCHMARKS)
   add_executable(shelltype_policy_benchmark
     shelltype/benchmarks/policy_benchmark.c)
