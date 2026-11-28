@@ -102,8 +102,8 @@ setup_cgroup_v1() {
     if [ -d "/sys/fs/cgroup/memory/$CGROUP_NAME" ]; then
         echo "$limit_bytes" > "/sys/fs/cgroup/memory/$CGROUP_NAME/memory.limit_in_bytes"
         echo "0" > "/sys/fs/cgroup/memory/$CGROUP_NAME/memory.swappiness"
-        # Enable OOM killer notification
-        echo "1" > "/sys/fs/cgroup/memory/$CGROUP_NAME/memory.oom_control" 2>/dev/null || true
+        # memory.oom_control stays as it is: writing 1 to it would disable
+        # the cgroup OOM killer and leave tasks blocked at the limit.
     fi
 
     # Set CPU limit (prevent CPU exhaustion)
@@ -117,26 +117,37 @@ setup_cgroup_v1() {
     echo "  memory.limit_in_bytes: $limit_bytes"
 }
 
+# The workload runs in a child that joins the cgroup before it replaces itself
+# with the command. This supervisor stays outside the cgroup: an exec of the
+# supervisor itself would skip its EXIT trap, and cleanup would also kill it.
+# It waits, then returns the workload's status; the EXIT trap removes the
+# cgroup.
 run_in_cgroup_v2() {
-    # Move current shell into cgroup
-    echo $$ > "/sys/fs/cgroup/$CGROUP_NAME/cgroup.procs"
-    # Set OOM score to make us more killable
-    echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
-    # Execute the command
-    exec "$@"
+    (
+        echo "$BASHPID" > "/sys/fs/cgroup/$CGROUP_NAME/cgroup.procs"
+        echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
+        exec "$@"
+    ) &
+    local workload=$!
+    local status=0
+    wait "$workload" || status=$?
+    return "$status"
 }
 
 run_in_cgroup_v1() {
-    # Move current shell into cgroups
-    for ctrl in memory cpu; do
-        if [ -d "/sys/fs/cgroup/$ctrl/$CGROUP_NAME" ]; then
-            echo $$ > "/sys/fs/cgroup/$ctrl/$CGROUP_NAME/tasks"
-        fi
-    done
-    # Set OOM score
-    echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
-    # Execute the command
-    exec "$@"
+    (
+        for ctrl in memory cpu; do
+            if [ -d "/sys/fs/cgroup/$ctrl/$CGROUP_NAME" ]; then
+                echo "$BASHPID" > "/sys/fs/cgroup/$ctrl/$CGROUP_NAME/tasks"
+            fi
+        done
+        echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
+        exec "$@"
+    ) &
+    local workload=$!
+    local status=0
+    wait "$workload" || status=$?
+    return "$status"
 }
 
 # Main
@@ -166,10 +177,12 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 # Set up cgroup
+status=0
 if [ "$CGROUP_VERSION" = "2" ]; then
     setup_cgroup_v2
-    run_in_cgroup_v2 "$@"
+    run_in_cgroup_v2 "$@" || status=$?
 else
     setup_cgroup_v1
-    run_in_cgroup_v1 "$@"
+    run_in_cgroup_v1 "$@" || status=$?
 fi
+exit "$status"
