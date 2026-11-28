@@ -708,6 +708,15 @@ static int threshold_hex_digit(char byte) {
   return -1;
 }
 
+/* Exponent bounds of an exact threshold, outside which no finite double with
+ * a specification of at most 1024 bytes exists: DBL_MAX is below 2^1024 and
+ * 10^309, DBL_TRUE_MIN above 2^-1075 and 10^-324, and the coefficient has at
+ * most 4096 bits or 1024 digits. */
+#define THRESHOLD_MAX_BINARY_EXPONENT 1100
+#define THRESHOLD_MIN_BINARY_EXPONENT (1100 + 4096)
+#define THRESHOLD_MAX_DECIMAL_EXPONENT 400
+#define THRESHOLD_MIN_DECIMAL_EXPONENT (400 + 1024)
+
 static SHELL_NONNULL(1, 2,
                      3) bool threshold_exact_parse(const char *begin,
                                                    const char *end,
@@ -799,6 +808,14 @@ static SHELL_NONNULL(1, 2,
         parsed_exponent < INT64_MIN + (int64_t)fractional_digits * 4)
       goto failure;
     int64_t binary_exponent = parsed_exponent - (int64_t)fractional_digits * 4;
+    /* The value is the integer coefficient times 2^binary_exponent. Beyond
+     * these bounds it is past the largest double, or below the smallest one
+     * whatever the 4096 bits a bounded specification can hold, so no threshold
+     * is lost; the multiplications below cost time that grows with the
+     * exponent. */
+    if (binary_exponent > THRESHOLD_MAX_BINARY_EXPONENT ||
+        binary_exponent < -THRESHOLD_MIN_BINARY_EXPONENT)
+      goto failure;
     if (binary_exponent < 0) {
       if (binary_exponent == INT64_MIN)
         goto failure;
@@ -815,6 +832,11 @@ static SHELL_NONNULL(1, 2,
     if (parsed_exponent < INT64_MIN + (int64_t)fractional_digits)
       goto failure;
     out->exponent = parsed_exponent - (int64_t)fractional_digits;
+    /* Likewise for an integer coefficient times 10^exponent: past the largest
+     * double, or below the smallest for any coefficient of 1024 digits. */
+    if (out->exponent > THRESHOLD_MAX_DECIMAL_EXPONENT ||
+        out->exponent < -THRESHOLD_MIN_DECIMAL_EXPONENT)
+      goto failure;
   }
   if (!threshold_exact_normalize(out))
     goto failure;
@@ -996,16 +1018,17 @@ static SHELL_NONNULL(1, 2, 3) bool build_threshold_grid(
   char *first_end = NULL;
   char *second_end = NULL;
   char *third_end = NULL;
-  (void)strtod(range_text, &first_end);
-  if (!first_end || *first_end != ',')
+  /* The converted values must be finite before any exact arithmetic starts. */
+  double first_value = strtod(range_text, &first_end);
+  if (!first_end || *first_end != ',' || !isfinite(first_value))
     return false;
   const char *second = first_end + 1;
-  (void)strtod(second, &second_end);
-  if (!second_end || *second_end != ',')
+  double second_value = strtod(second, &second_end);
+  if (!second_end || *second_end != ',' || !isfinite(second_value))
     return false;
   const char *third = second_end + 1;
-  (void)strtod(third, &third_end);
-  if (!third_end || *third_end != '\0')
+  double third_value = strtod(third, &third_end);
+  if (!third_end || *third_end != '\0' || !isfinite(third_value))
     return false;
 
   threshold_exact_t start = {0}, end = {0}, step = {0}, range = {0};

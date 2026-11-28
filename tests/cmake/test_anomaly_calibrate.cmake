@@ -455,3 +455,18 @@ endforeach()
 if(EXISTS "${alias_directory}/result")
   message(FATAL_ERROR "anomaly_calibrate wrote a file for aliased destinations")
 endif()
+
+# A bounded specification must bound the work: thresholds past the double
+# range, such as a huge hexadecimal exponent, are refused at once instead of
+# multiplying an arbitrary-precision coefficient for as long as the exponent.
+foreach(grid IN ITEMS "0,0x1p+30000000,1" "0,1,0x1p-30000000"
+    "0,1e-999999999,1" "0,1e999999999,1")
+  execute_process(
+    COMMAND "${SHELLCLAVE_ANOMALY_CALIBRATE}" -n "${long_corpus}"
+            -N 1 -r 3 -t ${grid} -f text
+    TIMEOUT 20 RESULT_VARIABLE grid_result OUTPUT_QUIET ERROR_QUIET)
+  if(NOT grid_result EQUAL 1)
+    message(FATAL_ERROR
+      "anomaly_calibrate did not refuse the threshold grid ${grid} (${grid_result})")
+  endif()
+endforeach()
