@@ -8,7 +8,10 @@ DURATION="${2:-14400}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${FUZZ_BUILD_DIR:-$REPO_ROOT/build-fuzz}"
-LOG_DIR="$SCRIPT_DIR/logs/$(date +%Y%m%d_%H%M%S)"
+# A timestamp alone repeats within a second: the unique suffix keeps two
+# sessions' logs apart.
+mkdir -p "$SCRIPT_DIR/logs"
+LOG_DIR="$(mktemp -d "$SCRIPT_DIR/logs/$(date +%Y%m%d_%H%M%S)_XXXXXX")"
 FUZZER_BIN="$BUILD_DIR/fuzz_shellsplit"
 SEED_DIR="$SCRIPT_DIR/smoke-seeds"
 SESSION_ROOT="$BUILD_DIR/fuzz-session-shellsplit"

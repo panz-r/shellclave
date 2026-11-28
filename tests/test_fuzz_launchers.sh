@@ -33,6 +33,8 @@ case "\$*" in
 case "\$*" in *-help=1*) exit 0 ;; esac
 echo started >> "$tree/started"
 echo \$\$ > "$tree/fuzzer.pid"
+echo "run \$MOCK_RUN" 
+[ -z "\${MOCK_QUICK:-}" ] || exit 0
 exec sleep 300
 FUZZER
     chmod +x "$fuzzer" ;;
@@ -74,5 +76,52 @@ MOCK
         fail "$component: cancelling ended an unrelated process"
     kill -9 "$bystander" 2>/dev/null
     wait "$bystander" 2>/dev/null
+
+    # Two sessions within one second keep separate logs.
+    cat > "$tree/bin/date" <<'DATE'
+#!/bin/bash
+echo 20200101_000000
+DATE
+    chmod +x "$tree/bin/date"
+    rm -rf "$tree/$component/fuzz/logs"
+    for run in first second; do
+        MOCK_RUN=$run MOCK_QUICK=1 PATH="$tree/bin:$PATH" \
+            FUZZ_BUILD_DIR="$tree/build" bash "$launcher" 1 60 \
+            >"$tree/quick-$run.log" 2>&1 || fail "$component: $run run failed"
+    done
+    logs=$(find "$tree/$component/fuzz/logs" -name fuzzer.log | wc -l)
+    [ "$logs" -eq 2 ] || fail "$component: $logs session logs for two runs"
+    rm -f "$tree/bin/date"
+
+    # An unprivileged shellgate session goes through a systemd scope when one
+    # is available, and says so when it is not; it never silently shows a
+    # limit it does not enforce.
+    if [ "$component" = shellgate ] && [ "$(id -u)" != 0 ]; then
+        cp "$repo/shellgate/fuzz/run_in_cgroup.sh" "$tree/shellgate/fuzz/"
+        cat > "$tree/bin/systemd-run" <<SYSTEMD
+#!/bin/bash
+echo "\$*" >> "$tree/systemd-run.log"
+while [ \$# -gt 0 ] && [ "\${1#-}" != "\$1" ]; do shift; done
+exec "\$@"
+SYSTEMD
+        chmod +x "$tree/bin/systemd-run"
+        rm -f "$tree/systemd-run.log"
+        MOCK_RUN=scope MOCK_QUICK=1 PATH="$tree/bin:$PATH" \
+            FUZZ_BUILD_DIR="$tree/build" FUZZ_MEMORY_LIMIT=64M \
+            bash "$launcher" 1 60 >"$tree/scope.log" 2>&1 ||
+            fail "$component: scoped run failed"
+        grep -q "MemoryMax=64M" "$tree/systemd-run.log" 2>/dev/null ||
+            fail "$component: the memory limit did not reach systemd-run"
+        grep -q "enforced through systemd" "$tree/scope.log" ||
+            fail "$component: the isolation was not reported"
+        # No user manager answers: the probe fails.
+        printf '#!/bin/bash\nexit 1\n' > "$tree/bin/systemd-run"
+        MOCK_RUN=direct MOCK_QUICK=1 PATH="$tree/bin:$PATH" \
+            FUZZ_BUILD_DIR="$tree/build" FUZZ_MEMORY_LIMIT=64M \
+            bash "$launcher" 1 60 >"$tree/direct.log" 2>&1 ||
+            fail "$component: unisolated run failed"
+        grep -q "NOT enforced" "$tree/direct.log" ||
+            fail "$component: the missing isolation was not reported"
+    fi
 done
 exit "$status"

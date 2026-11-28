@@ -19,8 +19,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${FUZZ_BUILD_DIR:-$REPO_ROOT/build-fuzz}"
 
-LOG_DIR="$SCRIPT_DIR/logs/$(date +%Y%m%d_%H%M%S)"
-mkdir -p "$LOG_DIR"
+# A timestamp alone repeats within a second: the unique suffix keeps two
+# sessions' logs apart.
+mkdir -p "$SCRIPT_DIR/logs"
+LOG_DIR="$(mktemp -d "$SCRIPT_DIR/logs/$(date +%Y%m%d_%H%M%S)_XXXXXX")"
 
 echo "========================================"
 echo "Shellgate Fuzzing Session"
@@ -108,11 +110,25 @@ if [ "$HAS_LIBFUZZER" = "false" ]; then
     exit 1
 fi
 
-# Run with cgroup isolation if available, otherwise directly
+# The memory limit is enforced by a cgroup (root) or a systemd scope (other
+# users, when a user manager answers). Without either, only libFuzzer's own
+# RSS limit applies, and the limit shown above is not enforced: say so.
 # Wrap with timeout as safety net (libFuzzer should respect -max_total_time)
-if [ -f "$SCRIPT_DIR/run_in_cgroup.sh" ] && [ "$(id -u)" = "0" ]; then
+ISOLATION=""
+if [ -f "$SCRIPT_DIR/run_in_cgroup.sh" ]; then
+    if [ "$(id -u)" = "0" ]; then
+        ISOLATION=cgroup
+    elif command -v systemd-run >/dev/null 2>&1 &&
+        systemd-run --user --scope --quiet true >/dev/null 2>&1; then
+        ISOLATION=systemd
+    fi
+fi
+if [ -n "$ISOLATION" ]; then
+    echo "Memory limit $MEMORY_LIMIT enforced through $ISOLATION"
     setsid timeout "$DURATION" "$SCRIPT_DIR/run_in_cgroup.sh" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 else
+    echo "WARNING: memory limit $MEMORY_LIMIT is NOT enforced (no cgroup or" \
+        "systemd scope available); only libFuzzer's rss_limit_mb applies"
     setsid timeout "$((DURATION + 60))" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 fi
 FUZZER_PID=$!
