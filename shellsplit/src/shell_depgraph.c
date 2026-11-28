@@ -19317,6 +19317,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.cwd_absolute && !n->cmd.cwd_known) {
         dep_validation_error(&r, "CMD node %u: absolute CWD is not known", i);
+      } else if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+                 n->cmd.cwd_absolute && n->cmd.cwd_offset < g->cwd_buf.len &&
+                 g->cwd_buf.data[n->cmd.cwd_offset] != '/') {
+        /* An absolute classification needs an absolute entry; the converse
+         * is not required, as relative-base modeling allows both. */
+        dep_validation_error(&r, "CMD node %u: absolute CWD entry is relative",
+                             i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           (unsigned)n->cmd.stdin_code >
@@ -19442,7 +19449,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             (doc->cwd_offset >= g->cwd_buf.len ||
              !memchr(g->cwd_buf.data + doc->cwd_offset, 0,
                      g->cwd_buf.len - doc->cwd_offset) ||
-             !dep_cwd_offset_starts_entry(g, doc->cwd_offset))))) {
+             !dep_cwd_offset_starts_entry(g, doc->cwd_offset) ||
+             (doc->cwd_absolute &&
+              g->cwd_buf.data[doc->cwd_offset] != '/'))))) {
         dep_validation_error(&r, "DOC node %u: invalid file CWD", i);
       }
     } else if (n->type == SHELL_NODE_GROUP) {

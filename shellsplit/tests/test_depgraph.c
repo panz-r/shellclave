@@ -4528,6 +4528,27 @@ TEST(validation_matrix) {
   ASSERT(!validation.valid &&
          strstr(validation.errors[0].msg, "empty operand") != NULL);
 
+  /* An absolute CWD classification needs an absolute entry. */
+  ASSERT(parse_cwd("echo >out", "relative", &g) == SHELL_DEP_OK);
+  uint32_t relative_file = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_DOC &&
+        g.nodes[n].doc.kind == SHELL_DOC_FILE)
+      relative_file = n;
+  ASSERT(relative_file != UINT32_MAX && g.nodes[relative_file].doc.cwd_known &&
+         !g.nodes[relative_file].doc.cwd_absolute &&
+         shell_dep_graph_validate(&g).valid);
+  g.nodes[relative_file].doc.cwd_absolute = true;
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid &&
+         strstr(validation.errors[0].msg, "file CWD") != NULL);
+  g.nodes[relative_file].doc.cwd_absolute = false;
+  g.nodes[0].cmd.cwd_absolute = true;
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid &&
+         strstr(validation.errors[0].msg, "CWD entry is relative") != NULL);
+  g.nodes[0].cmd.cwd_absolute = false;
+
   /* The stdin code is one of the four classifications. */
   ASSERT(parse("echo ok", &g) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&g).valid);
