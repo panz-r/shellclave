@@ -4718,6 +4718,28 @@ TEST(validation_rejects_malformed_named_fd_metadata) {
   ASSERT(!validation.valid && validation.error_count == 1);
   ASSERT(strstr(validation.errors[0].msg, "named descriptor") != NULL);
 
+  /* The name is the identifier alone, never its braces or dollar. */
+  ASSERT(parse("exec {out}>/tmp/out; printf bytes >&$out", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool widened = false;
+  for (uint32_t edge = 0; edge < graph.edge_count && !widened; edge++) {
+    shell_dep_edge_t *e = &graph.edges[edge];
+    if (e->source_fd == SHELL_DEP_FD_NAMED) {
+      e->source_fd_name--;
+      e->source_fd_name_len += 2;
+      widened = true;
+    } else if (e->target_fd == SHELL_DEP_FD_NAMED) {
+      e->target_fd_name--;
+      e->target_fd_name_len += 2;
+      widened = true;
+    }
+  }
+  ASSERT(widened);
+  validation = shell_dep_graph_validate(&graph);
+  ASSERT(!validation.valid && validation.error_count == 1);
+  ASSERT(strstr(validation.errors[0].msg, "malformed") != NULL);
+
   ASSERT(parse("exec {out}>/tmp/out; exec {out}>&-", &graph) == SHELL_DEP_OK);
   uint32_t close_edge = UINT32_MAX;
   for (uint32_t edge = 0; edge < graph.edge_count; edge++)

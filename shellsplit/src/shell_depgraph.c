@@ -18815,6 +18815,29 @@ static bool dep_time_owner_valid(const shell_dep_graph_t *graph,
          graph->nodes[timer].time.mode == mode;
 }
 
+/* A named descriptor's spelling is a shell identifier, without braces, dollar
+ * or quote bytes; escaped line endings inside it are not part of the name.
+ * The pointer borrows the command source, which this validation cannot see:
+ * only the span's own bytes are examined. */
+static bool dep_named_fd_spelling_valid(const char *name, uint32_t length) {
+  if (!name || length == 0)
+    return false;
+  size_t logical = 0;
+  for (size_t i = 0; i < length;) {
+    size_t next = shell_source_skip_escaped_line_endings(name, length, i);
+    if (next != i) {
+      i = next;
+      continue;
+    }
+    unsigned char byte = (unsigned char)name[i++];
+    bool first = logical++ == 0;
+    if (!(shell_ascii_alpha(byte) || byte == '_' ||
+          (!first && shell_ascii_digit(byte))))
+      return false;
+  }
+  return logical != 0;
+}
+
 /* A CWD offset names an entry of the pool: it starts the pool or follows the
  * NUL that ends the previous entry. */
 static bool dep_cwd_offset_starts_entry(const shell_dep_graph_t *g,
@@ -19679,15 +19702,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
 
     bool source_name_valid =
         e->source_fd == SHELL_DEP_FD_NAMED
-            ? e->source_fd_name != NULL && e->source_fd_name_len != 0
+            ? dep_named_fd_spelling_valid(e->source_fd_name,
+                                          e->source_fd_name_len)
             : e->source_fd_name == NULL && e->source_fd_name_len == 0;
     bool target_name_valid =
         e->target_fd == SHELL_DEP_FD_NAMED
-            ? e->target_fd_name != NULL && e->target_fd_name_len != 0
+            ? dep_named_fd_spelling_valid(e->target_fd_name,
+                                          e->target_fd_name_len)
             : e->target_fd_name == NULL && e->target_fd_name_len == 0;
     if (!source_name_valid || !target_name_valid) {
       dep_validation_edge_error(
-          &r, i, "named descriptor is missing or has stray name metadata");
+          &r, i,
+          "named descriptor is missing, malformed or has stray name metadata");
       continue;
     }
 
