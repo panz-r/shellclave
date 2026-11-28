@@ -1075,7 +1075,7 @@ static bool span_is_cron_like(st_text_span_t token) {
 }
 
 static bool span_is_absolute_path(st_text_span_t token) {
-  return token.length > 1 && token.data[0] == '/';
+  return token.length != 0 && token.data[0] == '/';
 }
 
 static bool span_is_relative_path(st_text_span_t token) {
@@ -1482,12 +1482,16 @@ static bool span_is_hyphenated(st_text_span_t token) {
   if (token.length == 0 || (!shell_ascii_alpha((unsigned char)token.data[0]) &&
                             token.data[0] != '_'))
     return false;
+  /* Every component between hyphens is nonempty: no trailing or doubled
+   * hyphen. */
   bool hyphen = false;
   for (size_t i = 1; i < token.length; i++) {
-    if (token.data[i] == '-')
+    if (token.data[i] == '-') {
+      if (token.data[i - 1] == '-' || i + 1 == token.length)
+        return false;
       hyphen = true;
-    else if (!shell_ascii_alnum((unsigned char)token.data[i]) &&
-             token.data[i] != '_')
+    } else if (!shell_ascii_alnum((unsigned char)token.data[i]) &&
+               token.data[i] != '_')
       return false;
   }
   return hyphen;
