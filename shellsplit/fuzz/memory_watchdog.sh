@@ -13,18 +13,18 @@ if [ -z "$TARGET_PID" ]; then
     echo "  WATCHDOG_TARGET_PID - PID to monitor and kill if needed"
     echo "  WATCHDOG_INTERVAL - Check interval in seconds (default: 1)"
     echo "  WATCHDOG_THRESHOLD - Memory % threshold to kill at (default: 95)"
+    echo "  WATCHDOG_MEMORY_TOTAL_KB - Memory the RSS share is taken of (default: MemTotal)"
     exit 1
 fi
 
-# Get cgroup memory usage for a PID
-get_cgroup_memory_usage() {
+# Percentage of its memory limit used by the cgroup of a PID; nothing when
+# that cgroup has no limit to compare with.
+get_cgroup_memory_percent() {
     local pid=$1
     local cgroup_path
 
-    # Get cgroup v2 path
     cgroup_path=$(cat /proc/$pid/cgroup 2>/dev/null | grep '^0::' | cut -d: -f3)
     if [ -n "$cgroup_path" ]; then
-        # cgroup v2
         local mem_current="/sys/fs/cgroup$cgroup_path/memory.current"
         local mem_max="/sys/fs/cgroup$cgroup_path/memory.max"
         if [ -f "$mem_current" ] && [ -f "$mem_max" ]; then
@@ -33,19 +33,8 @@ get_cgroup_memory_usage() {
             max=$(cat "$mem_max" 2>/dev/null || echo 0)
             if [ "$max" != "0" ] && [ "$max" != "max" ]; then
                 echo "$((current * 100 / max))"
-                return
             fi
         fi
-    fi
-
-    # Fallback: check process RSS vs system memory
-    local rss kb_total
-    rss=$(cat /proc/$pid/status 2>/dev/null | grep VmRSS | awk '{print $2}')
-    kb_total=$(grep MemTotal /proc/meminfo | awk '{print $2}')
-    if [ -n "$rss" ] && [ -n "$kb_total" ] && [ "$kb_total" != "0" ]; then
-        echo "$((rss * 100 / kb_total))"
-    else
-        echo "0"
     fi
 }
 
@@ -60,15 +49,37 @@ get_all_children() {
     done
 }
 
-# Get total RSS of process tree
+# Get total RSS of the target's process tree: the target is often only a
+# supervisor, such as timeout, of the processes that hold the memory.
 get_tree_rss() {
     local total=0
     for pid in $(get_all_children "$TARGET_PID" | tr ' ' '\n' | sort -u); do
         local rss
         rss=$(cat /proc/$pid/status 2>/dev/null | grep VmRSS | awk '{print $2}' || echo 0)
-        total=$((total + rss))
+        total=$((total + ${rss:-0}))
     done
     echo "$total"
+}
+
+# Memory use of the whole tree as a percentage: the highest of each member's
+# cgroup use against its limit, which includes a dedicated workload cgroup
+# the target itself is not in, and the tree's RSS against system memory.
+get_memory_usage() {
+    local highest=0 pid percent kb_total
+    for pid in $(get_all_children "$TARGET_PID" | tr ' ' '\n' | sort -u); do
+        percent=$(get_cgroup_memory_percent "$pid")
+        if [ -n "$percent" ] && [ "$percent" -gt "$highest" ]; then
+            highest=$percent
+        fi
+    done
+    kb_total="${WATCHDOG_MEMORY_TOTAL_KB:-$(grep MemTotal /proc/meminfo | awk '{print $2}')}"
+    if [ -n "$kb_total" ] && [ "$kb_total" != "0" ]; then
+        percent=$(($(get_tree_rss) * 100 / kb_total))
+        if [ "$percent" -gt "$highest" ]; then
+            highest=$percent
+        fi
+    fi
+    echo "$highest"
 }
 
 echo "Memory watchdog started for PID $TARGET_PID"
@@ -100,7 +111,7 @@ while true; do
     fi
 
     # Get memory usage percentage
-    mem_pct=$(get_cgroup_memory_usage "$TARGET_PID")
+    mem_pct=$(get_memory_usage)
 
     if [ "$mem_pct" -ge "$MEMORY_THRESHOLD" ]; then
         echo "WARNING: Memory usage at ${mem_pct}% (threshold: ${MEMORY_THRESHOLD}%)"

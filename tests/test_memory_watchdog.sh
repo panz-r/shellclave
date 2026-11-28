@@ -1,8 +1,9 @@
 #!/bin/bash
-# The memory watchdog must stop the descendants of its target as well as the
-# target: once the target exits they are reparented and unreachable through it.
-# A zero threshold sends the shutdown signal on the first check without
-# creating memory pressure.
+# The memory watchdog measures the whole tree of its target, a supervisor such
+# as timeout holding little memory itself, and must stop the descendants of the
+# target as well as the target: once the target exits they are reparented and
+# unreachable through it. A zero threshold sends the shutdown signal on the
+# first check without creating memory pressure.
 set -u
 
 [ $# -ge 2 ] || { echo "usage: $0 <work-directory> <watchdog>..." >&2; exit 2; }
@@ -29,6 +30,26 @@ for watchdog in "$@"; do
         status=1
     fi
     kill -9 "$parent" 2>/dev/null
+    wait "$parent" 2>/dev/null
+done
+# A child holding 60 MB under a supervisor is 60% of a nominal 100 MB, past a
+# threshold of 50%, though the supervisor alone is not.
+for watchdog in "$@"; do
+    rm -f "$work/log"
+    bash -c 'python3 -c "
+import time
+data = bytearray(60 << 20)
+data[::4096] = b\"x\" * len(data[::4096])
+time.sleep(300)
+" & echo $! > "$1"; wait' _ "$work/holder" &
+    parent=$!
+    sleep 2
+    WATCHDOG_TARGET_PID=$parent WATCHDOG_THRESHOLD=50 WATCHDOG_INTERVAL=1 \
+        WATCHDOG_MEMORY_TOTAL_KB=100000 \
+        timeout 30 bash "$watchdog" >"$work/log" 2>&1
+    grep -q "Memory usage at" "$work/log" ||
+        { echo "FAIL: $watchdog ignored the memory of its target's child" >&2; status=1; }
+    kill -9 "$parent" "$(cat "$work/holder" 2>/dev/null)" 2>/dev/null
     wait "$parent" 2>/dev/null
 done
 exit "$status"
