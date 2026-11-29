@@ -608,8 +608,15 @@ void shell_processed_word_iterator_init(
   *iterator = (shell_processed_word_iterator_t){.command = command};
 }
 
-bool shell_processed_word_iterator_next(
-    shell_processed_word_iterator_t *iterator, shell_token_t *word) {
+/* Read the next lexical word: the merged fragments of one shell word, including
+ * a wholly elided word, which `elided` reports. A word that is not elided is
+ * an argv word or an assignment; an elided word contributes no argv entry but
+ * still ends the assignment prefix, as the flat processor and the dependency
+ * graph have it. iterator was initialized above; word and elided are required
+ * writable storage. */
+static SHELL_NONNULL(1, 2, 3) bool processed_lexical_word_next(
+    shell_processed_word_iterator_t *iterator, shell_token_t *word,
+    bool *elided) {
   const shell_command_t *command = iterator->command;
   while (iterator->token_index < command->token_count) {
     const shell_token_t *token = &command->tokens[iterator->token_index++];
@@ -642,11 +649,19 @@ bool shell_processed_word_iterator_next(
       merged.is_escaped = merged.is_escaped || next->is_escaped;
       iterator->token_index++;
     }
-    if (shell_source_word_is_elided(merged.start, merged.length))
-      continue;
+    *elided = shell_source_word_is_elided(merged.start, merged.length);
     *word = merged;
     return true;
   }
+  return false;
+}
+
+bool shell_processed_word_iterator_next(
+    shell_processed_word_iterator_t *iterator, shell_token_t *word) {
+  bool elided;
+  while (processed_lexical_word_next(iterator, word, &elided))
+    if (!elided)
+      return true;
   return false;
 }
 
@@ -668,7 +683,8 @@ void shell_processed_argv_iterator_init(
   for (;;) {
     shell_processed_word_iterator_t before = *iterator;
     shell_token_t word;
-    if (!shell_processed_word_iterator_next(iterator, &word) ||
+    bool elided;
+    if (!processed_lexical_word_next(iterator, &word, &elided) || elided ||
         !processed_word_is_assignment(&word)) {
       *iterator = before;
       return;

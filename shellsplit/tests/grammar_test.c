@@ -13231,6 +13231,20 @@ static void parser_test_elided_word_ends_assignment_prefix(void) {
             !memcmp(netargv.data, cases[i].netargv, netargv.length);
     shell_netstring_buffer_free(&netargv);
     shell_command_infos_free(infos, count);
+    /* The argv sequence builder reads the same words as the flat processor. */
+    char record[64];
+    int record_length = snprintf(record, sizeof(record), "%zu:%s,",
+                                 strlen(cases[i].netargv), cases[i].netargv);
+    shell_netstring_buffer_t sequence = {0};
+    size_t sequence_count = 0;
+    bool has_features = false;
+    valid = valid && record_length > 0 &&
+            shell_build_netargv_sequence_buffer(
+                cases[i].source, strlen(cases[i].source), NULL, &sequence,
+                &sequence_count, &has_features) == SHELL_PROCESS_OK &&
+            sequence_count == 1 && sequence.length == (size_t)record_length &&
+            !memcmp(sequence.data, record, sequence.length);
+    shell_netstring_buffer_free(&sequence);
   }
   parser_test("An elided word ends the assignment prefix", valid);
 }
