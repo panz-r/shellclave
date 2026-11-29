@@ -1063,12 +1063,64 @@ static SHELL_NONNULL(1, 2, 3, 4, 8) bool compound_abstract_append_fragment(
   return true;
 }
 
+/* The operand of `${X/pattern/replacement}` after its `/` (and after the `/`,
+ * `#` or `%` that selects all, prefix or suffix matches): the offset after the
+ * separator that ends the pattern, or length when the replacement is absent.
+ * An escaped, quoted or nested-expansion `/` belongs to the pattern. */
+static SHELL_NONNULL(1) size_t
+    abstract_replacement_start(const char *input, size_t length) {
+  char quote = 0;
+  for (size_t position = 0; position < length;) {
+    size_t logical =
+        shell_source_skip_escaped_line_endings(input, length, position);
+    if (logical != position) {
+      position = logical;
+      continue;
+    }
+    char byte = input[position];
+    if (quote == '\'') {
+      quote = byte == '\'' ? 0 : quote;
+      position++;
+      continue;
+    }
+    if (byte == '\\') {
+      position += position + 1 < length ? 2 : 1;
+      continue;
+    }
+    if (byte == '\'' && !quote) {
+      quote = '\'';
+      position++;
+      continue;
+    }
+    if (byte == '"') {
+      quote = quote ? 0 : '"';
+      position++;
+      continue;
+    }
+    if (byte == '/' && !quote)
+      return position + 1;
+    bool recognized = false;
+    size_t after = 0;
+    if ((byte == '$' || byte == '`') &&
+        shell_source_skip_double_quote_expansion(input, length, position,
+                                                 &recognized, &after) &&
+        recognized) {
+      position = after;
+      continue;
+    }
+    position++;
+  }
+  return length;
+}
+
 /* Whether an unquoted parameter expansion in the word has a default or
  * alternative operand (`${X:-*}`, `${@+a?}`) with active pathname syntax: the
  * operand is itself a word and is expanded and globbed where the expansion
- * is. Pattern operators (`#`, `%`, `/`), substring and case operators, name
- * enumeration and an expansion inside double quotes have other semantics and
- * are not pathname patterns. The outer word scanner treats the whole
+ * is. The replacement of `${X/pattern/replacement}` is such a word too, while
+ * its pattern is not, and the message of `${X:?word}` is a diagnostic. Pattern
+ * removal (`#`, `%`), substring and case operators, name enumeration and an
+ * expansion inside double quotes have other semantics and are not pathname
+ * patterns. The outer word scanner treats the whole
  * expansion as opaque. The walk follows the logical source, with escaped line
  * endings removed, names the parameter by the shared recognizer, and skips
  * executable children, which are separate inspections with their own quoting.
@@ -1120,14 +1172,27 @@ static SHELL_NONNULL(1) bool abstract_default_operand_has_glob(
       if (shell_source_skip_parameter_base(input, length, &cursor) ==
           SHELL_SOURCE_PARAMETER_COMPLETE) {
         cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
-        if (cursor < after && input[cursor] == ':')
+        bool colon = cursor < after && input[cursor] == ':';
+        if (colon)
           cursor =
               shell_source_skip_escaped_line_endings(input, length, cursor + 1);
-        if (cursor < after && strchr("-=+?", input[cursor]) != NULL) {
+        if (cursor < after && cursor + 1 < after) {
           const char *operand = input + cursor + 1;
           size_t operand_length = after - 1 - (cursor + 1);
-          if (shell_source_word_has_glob(operand, operand_length) ||
-              abstract_default_operand_has_glob(operand, operand_length))
+          bool value = strchr("-=+", input[cursor]) != NULL;
+          if (!value && !colon && input[cursor] == '/') {
+            if (strchr("/#%", operand[0]) != NULL) {
+              operand++;
+              operand_length--;
+            }
+            size_t start = abstract_replacement_start(operand, operand_length);
+            operand += start;
+            operand_length -= start;
+            value = true;
+          }
+          if (value &&
+              (shell_source_word_has_glob(operand, operand_length) ||
+               abstract_default_operand_has_glob(operand, operand_length)))
             return true;
         }
       }

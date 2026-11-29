@@ -637,6 +637,20 @@ static void semantics_test_abstraction_expansion(void) {
       {"echo ${@:-\"*.txt\"}", false},
       {"echo \"$(echo \"${X:-*.txt}\")\"", false},
       {"echo ${X:-$(echo \"*\")}", false},
+      /* The replacement of a pattern substitution is a word: its pattern and
+       * the message of an error operator are not. */
+      {"echo ${X/a/*.txt}", true},
+      {"echo ${X//a/*.txt}", true},
+      {"echo ${X/#a/*.txt}", true},
+      {"echo ${X/%a/*.txt}", true},
+      {"echo \"${X/a/*.txt}\"", false},
+      {"echo ${X/a/\"*\"}", false},
+      {"echo ${X/a\\/*/b}", false},
+      {"echo ${X/a}", false},
+      {"echo ${X:?*.txt}", false},
+      {"echo ${X?*.txt}", false},
+      {"echo ${X:?${Y:-*}}", false},
+      {"echo ${X:+*.txt}", true},
       {"echo ${!X*}", false},
       {"echo ${X:-plain}", false},
   };
