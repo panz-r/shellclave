@@ -3669,9 +3669,14 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
           has_word ? shell_source_parameter_operand(input, length, position)
                    : SHELL_SOURCE_PARAMETER_WORD;
       size_t operator_position = position;
-      if (input[operator_position] == ':')
+      if (input[operator_position] == ':') {
         operator_position =
             shell_source_logical_following(input, length, operator_position);
+        /* The operator character may still arrive: the colon is a prefix of
+         * `:-`, `:=`, `:+`, `:?` and of a substring offset. */
+        if (shell_source_parameter_at_eof(input, length, operator_position))
+          return SHELL_SOURCE_SCAN_INCOMPLETE;
+      }
       bool conditional =
           has_word &&
           (operand == SHELL_SOURCE_PARAMETER_PATTERN ||

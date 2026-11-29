@@ -1735,6 +1735,23 @@ static void source_heredoc_substitution_depths(void) {
   }
 }
 
+/* A draft that ends after the colon of a parameter operator is incomplete,
+ * and the scan reads nothing past the received bytes: each source is copied
+ * into an allocation of exactly its length, without a terminator. */
+static void source_unfinished_parameter_colon(void) {
+  static const char *const unfinished[] = {"${x:", "echo ${x:", "echo ${x:\\",
+                                           "echo ${x:\\\n", "echo ${x:-"};
+  for (size_t i = 0; i < sizeof(unfinished) / sizeof(unfinished[0]); i++) {
+    size_t length = strlen(unfinished[i]);
+    char *exact = malloc(length);
+    CHECK(exact != NULL);
+    memcpy(exact, unfinished[i], length);
+    CHECK(shell_parse_draft(exact, length, NULL, &source_draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    free(exact);
+  }
+}
+
 /* An extglob pattern in a heredoc delimiter belongs to the word, as any other
  * delimiter text does: the delimiter is its spelling, quote removal applies
  * and pathname expansion does not, and the pattern does not split the
@@ -4936,6 +4953,7 @@ static int run_source(int argc, char **argv) {
   source_unfinished_extglob_is_appendable();
   source_compound_command_before_if_keyword();
   source_extglob_heredoc_delimiters();
+  source_unfinished_parameter_colon();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();
