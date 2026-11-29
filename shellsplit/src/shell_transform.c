@@ -315,10 +315,12 @@ shell_transform_command(const shell_command_t *cmd,
           !(word_end != 0 &&
             shell_tokenizer_token_continues_word(tok, word_end))) {
         shell_source_assignment_word_t assignment;
-        if (shell_source_word_is_elided(tok->start, tok->length))
-          prefix_open = true;
-        else if (shell_source_parse_scalar_assignment_word(
-                     tok->start, tok->length, &assignment))
+        /* A wholly elided word, such as an empty process substitution, is a
+         * word that is no assignment: it ends the prefix, as in the
+         * processor, though it leaves no argument. */
+        if (!shell_source_word_is_elided(tok->start, tok->length) &&
+            shell_source_parse_scalar_assignment_word(tok->start, tok->length,
+                                                      &assignment))
           tcmd->has_shell_syntax = true;
         else
           prefix_open = false;
