@@ -1230,16 +1230,27 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
 }
 
 /* The reference Bash's invocation grammar for the executed command at index
- * command of tokens (see shell_dep_stdin_code_t). Long options precede any
- * short option; in a short bundle `o` and `O` take the next word, `c` selects
- * a command string; `-` or `--` end options. Option errors, among them an
- * unknown option name, make Bash exit before reading. The noexec option is
- * set by -n and -o noexec and cleared by +n and +o noexec, in argument order;
- * -D and +D alike dump strings without executing, which +n does not undo. */
+ * command of tokens (see shell_dep_stdin_code_t). Leading arguments are first
+ * matched against Bash's long option names with one or two hyphens, so
+ * -norc and --norc are the same; a single-hyphen word that matches none is a
+ * short-option bundle, and a double-hyphen one is an error. A short bundle
+ * with either sign may hold no letter at all (`+`); `o` and `O` take the next
+ * word, `c` selects a command string, and `s` reads stdin whatever its sign;
+ * `-` or `--` end options. Option errors, among them an unknown option name,
+ * make Bash exit before reading. The noexec option is set by -n and -o noexec
+ * and cleared by +n and +o noexec, in argument order; -D and +D alike dump
+ * strings without executing, which +n does not undo. Pretty-printing does not
+ * execute either, except in an interactive shell (-i, until +i), where Bash
+ * turns it off. */
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
     dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command) {
+  static const char *const long_options[] = {
+      "debug",      "debugger", "dump-po-strings", "dump-strings",
+      "init-file",  "login",    "noediting",       "noprofile",
+      "norc",       "posix",    "pretty-print",    "rcfile",
+      "restricted", "verbose"};
   bool longs = true, command_string = false, stdin_flag = false, noexec = false,
-       dump_strings = false;
+       dump_strings = false, pretty_print = false, interactive = false;
   uint32_t i = command + 1;
   for (; i < tokens->count; i++) {
     if (dep_skip_nonargument(tokens, &i))
@@ -1252,37 +1263,47 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       i++;
       break;
     }
-    if (word.length < 2 || (word.head[0] != '-' && word.head[0] != '+'))
+    if (word.length < 1 || (word.head[0] != '-' && word.head[0] != '+'))
       break;
     if (word.length > DEP_WORD_HEAD)
       return SHELL_DEP_STDIN_CODE_UNKNOWN;
-    if (word.head[0] == '-' && word.head[1] == '-') {
-      static const char *const plain[] = {
-          "--debug", "--debugger", "--login",      "--noediting", "--noprofile",
-          "--norc",  "--posix",    "--restricted", "--verbose"};
-      static const char *const quiet[] = {"--dump-po-strings", "--dump-strings",
-                                          "--pretty-print"};
-      bool known = false;
-      for (size_t k = 0; longs && k < sizeof(plain) / sizeof(plain[0]); k++)
-        known |= dep_static_word_is(&word, plain[k]);
-      for (size_t k = 0; longs && k < sizeof(quiet) / sizeof(quiet[0]); k++)
-        if (dep_static_word_is(&word, quiet[k]))
-          known = dump_strings = true;
-      if (longs && (dep_static_word_is(&word, "--rcfile") ||
-                    dep_static_word_is(&word, "--init-file"))) {
-        uint32_t operand = i + 1;
-        while (operand < tokens->count &&
-               dep_skip_nonargument(tokens, &operand))
-          operand++;
-        if (operand >= tokens->count)
-          return SHELL_DEP_STDIN_CODE_NONE;
-        i = operand;
+    if (longs && word.head[0] == '-') {
+      bool double_hyphen = word.head[1] == '-';
+      size_t prefix = double_hyphen ? 2 : 1;
+      size_t match = SIZE_MAX;
+      for (size_t k = 0; k < sizeof(long_options) / sizeof(long_options[0]);
+           k++) {
+        size_t length = strlen(long_options[k]);
+        if (word.length - prefix == length &&
+            !memcmp(word.head + prefix, long_options[k], length))
+          match = k;
+      }
+      if (match != SIZE_MAX) {
+        const char *name = long_options[match];
+        if (!strcmp(name, "dump-strings") || !strcmp(name, "dump-po-strings"))
+          dump_strings = true;
+        else if (!strcmp(name, "pretty-print"))
+          pretty_print = true;
+        else if (!strcmp(name, "rcfile") || !strcmp(name, "init-file")) {
+          uint32_t operand = i + 1;
+          while (operand < tokens->count &&
+                 dep_skip_nonargument(tokens, &operand))
+            operand++;
+          if (operand >= tokens->count)
+            return SHELL_DEP_STDIN_CODE_NONE; /* a missing argument exits */
+          /* A dynamic word may expand to no argument, or to several, and
+           * then the operand is another word. */
+          dep_static_word_t file;
+          if (!dep_static_word(&tokens->tokens[operand], &file))
+            return SHELL_DEP_STDIN_CODE_UNKNOWN;
+          i = operand;
+        }
         continue;
       }
-      /* --help and --version exit; any other is an invalid option. */
-      if (!known)
+      /* --help, --version and any other double-hyphen word exit; a
+       * single-hyphen word that names no long option is a short bundle. */
+      if (double_hyphen)
         return SHELL_DEP_STDIN_CODE_NONE;
-      continue;
     }
     longs = false;
     bool minus = word.head[0] == '-';
@@ -1291,7 +1312,9 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       if (letter == 'c')
         command_string = true;
       else if (letter == 's')
-        stdin_flag |= minus;
+        stdin_flag = true;
+      else if (letter == 'i')
+        interactive = minus;
       else if (letter == 'n')
         noexec = minus;
       else if (letter == 'D')
@@ -1317,7 +1340,7 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
             noexec = minus;
           i = operand;
         }
-      } else if (!memchr("ilrabefhkmptuvxBCEHPT", letter, 21))
+      } else if (!memchr("lrabefhkmptuvxBCEHPT", letter, 20))
         return SHELL_DEP_STDIN_CODE_NONE;
     }
   }
@@ -1336,8 +1359,9 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
   }
   if (operand)
     return SHELL_DEP_STDIN_CODE_NONE;
-  return noexec || dump_strings ? SHELL_DEP_STDIN_CODE_PARSES
-                                : SHELL_DEP_STDIN_CODE_EXECUTES;
+  return noexec || dump_strings || (pretty_print && !interactive)
+             ? SHELL_DEP_STDIN_CODE_PARSES
+             : SHELL_DEP_STDIN_CODE_EXECUTES;
 }
 
 /* The stdin-code fact for a simple command whose executed target is

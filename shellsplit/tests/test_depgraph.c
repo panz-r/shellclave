@@ -1817,6 +1817,30 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"bash -o noexec -n", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash -D", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash +D", SHELL_DEP_STDIN_CODE_PARSES},
+      /* `s` reads stdin whatever its sign; a lone `+` is an empty bundle, and
+       * does not end options as a lone `-` does. */
+      {"bash +s /dev/null", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash +", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash + -s /dev/null", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash + -n", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -n +", SHELL_DEP_STDIN_CODE_PARSES},
+      /* Long options take one hyphen as well as two. */
+      {"bash -norc", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -noprofile", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -rcfile /dev/null", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -rcfile", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --nosuch", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -nosuch", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -dump-strings", SHELL_DEP_STDIN_CODE_PARSES},
+      /* A dynamic operand may be no argument or several. */
+      {"bash --rcfile $x /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --init-file $x /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Pretty-printing does not execute, except in an interactive shell. */
+      {"bash --pretty-print", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash --pretty-print -i", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash --pretty-print -i -n", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash --pretty-print -i +i", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash --dump-strings -i", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash -D +n", SHELL_DEP_STDIN_CODE_PARSES},
       /* Without a name, -o and -O list the options, then read stdin. */
       {"bash -o", SHELL_DEP_STDIN_CODE_EXECUTES},
