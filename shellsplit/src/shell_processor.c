@@ -424,8 +424,17 @@ static bool token_is_legacy_output_redirect(const shell_token_t *token) {
   uint32_t descriptor = 0;
   shell_source_io_number_t number = shell_source_parse_io_number(
       token->start, 0, token->length, &after, &descriptor);
-  if (number == SHELL_SOURCE_IO_NUMBER_OVERFLOW || after + 2 != token->length ||
-      token->start[after] != '>' || token->start[after + 1] != '&')
+  /* The operator is `>&` in the logical source: escaped line endings before,
+   * between and after its bytes are erased. */
+  size_t operator_end = 0;
+  if (number == SHELL_SOURCE_IO_NUMBER_OVERFLOW ||
+      !shell_source_match_logical_punctuation(
+          token->start, token->length,
+          shell_source_skip_escaped_line_endings(token->start, token->length,
+                                                 after),
+          ">&", &operator_end) ||
+      shell_source_skip_escaped_line_endings(token->start, token->length,
+                                             operator_end) != token->length)
     return false;
   return number == SHELL_SOURCE_IO_NUMBER_NONE ||
          (number == SHELL_SOURCE_IO_NUMBER_VALID && descriptor == 1);

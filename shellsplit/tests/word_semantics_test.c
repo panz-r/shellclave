@@ -1732,9 +1732,12 @@ static void semantics_test_production_fd_target_contract(void) {
     shell_processed_commands_free(&processed);
   }
 
+  /* The operator may be continued across physical lines: its logical
+   * spelling is the same ambiguous legacy redirection. */
   static const char *const ambiguous_direct[] = {
-      "printf x >&$(printf 2)",
-      "printf x >&`printf 2`",
+      "printf x >&$(printf 2)",      "printf x >&`printf 2`",
+      "printf x >\\\n&$(printf 2)",  "printf x >&\\\n$(printf 2)",
+      "printf x 1>\\\n&$(printf 2)",
   };
   for (size_t i = 0; i < sizeof(ambiguous_direct) / sizeof(ambiguous_direct[0]);
        i++) {
