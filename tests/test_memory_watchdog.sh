@@ -24,7 +24,11 @@ for watchdog in "$@"; do
     WATCHDOG_TARGET_PID=$parent WATCHDOG_THRESHOLD=0 WATCHDOG_INTERVAL=1 \
         bash "$watchdog" >"$work/log" 2>&1
     sleep 0.5
-    if kill -0 "$child" 2>/dev/null; then
+    # PID 0 names the caller's own process group: never signal it.
+    if [ "$child" -le 0 ]; then
+        echo "FAIL: $watchdog: the child never recorded its pid" >&2
+        status=1
+    elif kill -0 "$child" 2>/dev/null; then
         echo "FAIL: $watchdog left child $child running" >&2
         kill -9 "$child" 2>/dev/null
         status=1
@@ -49,7 +53,9 @@ time.sleep(300)
         timeout 30 bash "$watchdog" >"$work/log" 2>&1
     grep -q "Memory usage at" "$work/log" ||
         { echo "FAIL: $watchdog ignored the memory of its target's child" >&2; status=1; }
-    kill -9 "$parent" "$(cat "$work/holder" 2>/dev/null)" 2>/dev/null
+    holder=$(cat "$work/holder" 2>/dev/null || echo 0)
+    kill -9 "$parent" 2>/dev/null
+    [ "$holder" -gt 0 ] && kill -9 "$holder" 2>/dev/null
     wait "$parent" 2>/dev/null
 done
 exit "$status"
