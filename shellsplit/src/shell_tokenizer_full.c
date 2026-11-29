@@ -96,6 +96,20 @@ static bool is_shell_operator(char c) {
          c == ')' || c == '{' || c == '}' || c == '$' || c == '`' || c == '[';
 }
 
+/* A dollar sign that opens no expansion is an ordinary word byte: `$/foo` and
+ * `x$` are single words. Only `$(` and `$((` still end the word here, as they
+ * begin a substitution of their own. State holds its input, and position is
+ * within it. */
+static SHELL_NONNULL(1) bool is_literal_dollar(
+    const shell_tokenizer_state_t *state, size_t position) {
+  size_t open = 0;
+  return state->input[position] == '$' &&
+         !shell_source_dollar_parentheses_open(state->input, state->length,
+                                               position, &open) &&
+         !shell_source_dollar_arithmetic_open(state->input, state->length,
+                                              position, &open);
+}
+
 static SHELL_NONNULL(1) bool token_at_word_boundary(
     const shell_tokenizer_state_t *state) {
   if (state->position == 0)
@@ -952,7 +966,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
   if (!state->in_quotes && (current_char == '{' || current_char == '}') &&
       !is_brace_group_delimiter(state, current_char == '{')) {
     /* Braces outside reserved-word positions are ordinary word bytes. */
-  } else if (!state->in_quotes && is_shell_operator(current_char)) {
+  } else if (!state->in_quotes && is_shell_operator(current_char) &&
+             !is_literal_dollar(state, state->position)) {
     size_t logical_next = shell_source_logical_following(
         state->input, state->length, state->position);
     if (current_char == '<' || current_char == '>') {
@@ -1177,7 +1192,8 @@ ordinary_word:
         break;
       }
       if (shell_source_space((unsigned char)c) ||
-          (is_shell_operator(c) && c != '{' && c != '}' && c != '[')) {
+          (is_shell_operator(c) && c != '{' && c != '}' && c != '[' &&
+           !is_literal_dollar(state, state->position))) {
         break;
       }
       state->position++;

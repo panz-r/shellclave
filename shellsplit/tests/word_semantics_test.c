@@ -764,6 +764,59 @@ static void semantics_test_abstraction_expansion(void) {
   }
 }
 
+/* The fragments of one shell word, as the abstraction reports them. A quote
+ * delimiter bordering a literal fragment is not part of its value; a tilde
+ * that does not start the word is literal, and a dollar sign that opens no
+ * expansion belongs to its word. Each source lists its path elements, in
+ * order, as type and decoded value; "$" stands for an expansion element. */
+static void semantics_test_word_fragments(void) {
+  static const struct {
+    const char *source;
+    const char *elements[4];
+  } cases[] = {
+      {"echo /foo\"$x\"", {"AP /foo", "$", NULL}},
+      {"echo \"$x\"/foo", {"$", "AP /foo", NULL}},
+      {"echo a/\"$x\"/b", {"RP a/", "$", "AP /b", NULL}},
+      {"echo 'a'/\"$x\"'b'", {"RP a/", "$", NULL}},
+      {"echo a\\\"b/\"$x\"", {"RP a\"b/", "$", NULL}},
+      {"echo ${x}~/file", {"$", "RP ~/file", NULL}},
+      {"echo $x~", {"$", "RP ~", NULL}},
+      {"echo $'x'~/file", {"$", "RP ~/file", NULL}},
+      {"echo $((1))~/file", {"$", "RP ~/file", NULL}},
+      {"echo $x\\\n~/file", {"$", "RP ~/file", NULL}},
+      {"echo ~/$x", {"HP ~/", "$", NULL}},
+      {"echo $x ~/y", {"$", "HP ~/y", NULL}},
+      {"echo $/foo", {"RP $/foo", NULL}},
+      {"echo x$/foo", {"RP x$/foo", NULL}},
+      {"echo $~/file", {"RP $~/file", NULL}},
+      {"echo \\$/foo", {"RP $/foo", NULL}},
+      {"echo $x$/foo", {"$", "RP $/foo", NULL}},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_abstract_command_t *command =
+        semantics_parse_abstract(cases[i].source);
+    size_t expected = 0;
+    while (cases[i].elements[expected])
+      expected++;
+    CHECK(command && command->element_count == expected);
+    for (size_t e = 0; command && e < expected && e < command->element_count;
+         e++) {
+      const shell_abstract_element_t *element = command->elements[e];
+      char actual[64] = "$";
+      if (element->type == SHELL_ABSTRACT_AP ||
+          element->type == SHELL_ABSTRACT_RP ||
+          element->type == SHELL_ABSTRACT_HP)
+        snprintf(actual, sizeof(actual), "%s %s",
+                 element->type == SHELL_ABSTRACT_AP   ? "AP"
+                 : element->type == SHELL_ABSTRACT_RP ? "RP"
+                                                      : "HP",
+                 element->data.path.path ? element->data.path.path : "(null)");
+      CHECK(strcmp(actual, cases[i].elements[e]) == 0);
+    }
+    shell_abstract_command_free(command);
+  }
+}
+
 static void semantics_test_canonical_sequences(void) {
   static const char input[] =
       "printf \"$HOME\" $1 $? /absolute ./relative ~/home *.c "
@@ -3993,6 +4046,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_document_prefix_boundaries();
   semantics_test_raw_token_classification();
   semantics_test_abstraction_expansion();
+  semantics_test_word_fragments();
   semantics_test_canonical_sequences();
   semantics_test_netstring_error_boundaries();
   semantics_test_compound_record_boundaries();
