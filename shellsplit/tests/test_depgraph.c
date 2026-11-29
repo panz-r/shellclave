@@ -1757,6 +1757,42 @@ TEST(final_backslash_is_a_literal_word) {
  * Bash by piping `echo` into each invocation). */
 /* A command whose location is no longer known does not show the initial one:
  * offset zero would select it. */
+/* A declaration with -g binds the global variable even where a command prefix
+ * shadows the name; without it the shadow takes the assignment. export takes
+ * the array options of readonly, and both leave the supported scalar model.
+ * Each row was checked against the reference Bash: x is set afterwards or not.
+ */
+TEST(global_declaration_and_export_array_options) {
+  static const struct {
+    const char *source;
+    shell_conditional_truth_t truth;
+  } cases[] = {
+      {"unset x; x=tmp declare x=; [[ -v x ]]", SHELL_CONDITIONAL_FALSE},
+      {"unset x; x=tmp declare -g x=; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
+      {"unset x; x=tmp typeset -g x=; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
+      {"unset x; x=tmp declare +g x=; [[ -v x ]]", SHELL_CONDITIONAL_FALSE},
+      {"unset x; export x=; [[ -v x ]]", SHELL_CONDITIONAL_TRUE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    shell_conditional_truth_t truth = SHELL_CONDITIONAL_UNKNOWN;
+    for (uint32_t n = 0; n < graph.node_count; n++)
+      if (graph.nodes[n].type == SHELL_NODE_CMD &&
+          graph.nodes[n].cmd.kind == SHELL_COMMAND_CONDITIONAL)
+        truth = graph.nodes[n].cmd.conditional_truth;
+    ASSERT(truth == cases[i].truth);
+  }
+  static const char *const arrays[] = {"unset x; export -a x=; [[ -v x ]]",
+                                       "unset x; export -A x=; [[ -v x ]]",
+                                       "unset x; readonly -a x=; [[ -v x ]]"};
+  for (size_t i = 0; i < sizeof(arrays) / sizeof(arrays[0]); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(arrays[i], &graph) != SHELL_DEP_OK);
+  }
+  pass_count++;
+}
+
 /* An escaped line ending between `&` and the close marker leaves the same
  * redirection: the graph of the continued spelling has the nodes, edges and
  * arguments of the plain one. */
@@ -7671,6 +7707,7 @@ int main(int argc, char **argv) {
   RUN(final_backslash_is_a_literal_word);
   RUN(live_route_states_survive_journal_collection);
   RUN(named_fd_prefixed_process_substitution_is_a_word);
+  RUN(global_declaration_and_export_array_options);
   RUN(continued_descriptor_close_marker);
   RUN(dump_shows_an_unknown_cwd);
   RUN(bash_stdin_code_invocation_grammar);

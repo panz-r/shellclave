@@ -5993,7 +5993,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
          * declaration assignments modify only a shadowing prefix unless -x
          * promoted that binding. Compare the source-aligned identifier, not
          * the entire assignment operand. */
-        if (builtin_kind == SHELL_SOURCE_BUILTIN_EXPORT ||
+        if (builtin_kind == SHELL_SOURCE_BUILTIN_EXPORT || state.global ||
             (roles & SHELL_BUILTIN_ROLE_PROMOTES_PREFIX) ||
             !dep_prefix_assignment_contains_kind(prefix_assignments, argument,
                                                  true)) {

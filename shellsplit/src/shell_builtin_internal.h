@@ -475,6 +475,8 @@ static inline SHELL_NONNULL(2) bool shell_builtin_printf_option_byte(
 typedef struct {
   shell_source_builtin_kind_t kind;
   bool options, query, readonly, error, integer, no_integer, promotes_prefix;
+  /* -g: assignments bind the global variable, past a command-prefix shadow. */
+  bool global;
 } shell_builtin_declaration_t;
 
 typedef struct {
@@ -482,7 +484,7 @@ typedef struct {
   size_t length;
   unsigned char sign;
   bool option, valid, end, query, readonly, array, attribute, integer;
-  bool exports, unexports;
+  bool exports, unexports, global;
 } shell_builtin_declaration_option_t;
 
 static inline SHELL_NONNULL(2) bool shell_builtin_declaration_option_byte(
@@ -501,7 +503,9 @@ static inline SHELL_NONNULL(2) bool shell_builtin_declaration_option_byte(
     scan->end = true;
     return true;
   }
-  const char *flags = scan->kind == SHELL_SOURCE_BUILTIN_EXPORT ? "fnp"
+  /* export and readonly take the same attribute options as declare, so
+   * their array options reach the unsupported-declaration path below. */
+  const char *flags = scan->kind == SHELL_SOURCE_BUILTIN_EXPORT ? "aAfnp"
                       : scan->kind == SHELL_SOURCE_BUILTIN_READONLY
                           ? "aAfnp"
                           : "aAfFgiIlnprtux";
@@ -519,6 +523,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_declaration_option_byte(
                    (scan->kind == SHELL_SOURCE_BUILTIN_DECLARE ||
                     scan->kind == SHELL_SOURCE_BUILTIN_TYPESET);
   scan->unexports |= byte == 'n' && scan->kind == SHELL_SOURCE_BUILTIN_EXPORT;
+  scan->global |= byte == 'g' && scan->sign == '-';
   /* readonly also accepts an undocumented -n attribute mode; it is not an
    * invalid option that can be treated as a proved non-mutating error. */
   scan->attribute |= byte == 'n' && scan->kind != SHELL_SOURCE_BUILTIN_EXPORT;
@@ -555,6 +560,7 @@ static inline SHELL_NONNULL(1, 2) unsigned shell_builtin_declaration_word(
         else
           state->no_integer |= scan.integer;
         state->promotes_prefix |= scan.exports;
+        state->global |= scan.global;
         if (scan.unexports)
           state->promotes_prefix = false;
         if (scan.array || scan.attribute)
