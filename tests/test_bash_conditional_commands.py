@@ -760,12 +760,22 @@ class ConditionalCommands(unittest.TestCase):
         # TRUNCATED=3, UNSUPPORTED=4.
         for source in ("[[ ]]", "[[ -n ]]", "[[ -z ]]", "[[ ! ]]",
                        "[[ -n\nx ]]", "[[ x y ]]", "[[ '-n' x ]]",
-                       "[[ -n x ]]word", "[[;", "[[>",
+                       "[[ -n x ]]word", "[[;",
                        "[[ -n $(|) ]]", "[[ # ignored\n-n $(|) ]]",
                        "[[ x # $(|)\n]]"):
             with self.subTest(source=source):
                 self.assertNotEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
+        # A final `<` or `>` can still become a process substitution: Bash
+        # rejects the received prefix but accepts its completion, so the draft
+        # is incomplete, not invalid.
+        for prefix in ("[[<", "[[>", "[[ <", "[[ >", "[[ ! <"):
+            with self.subTest(prefix=prefix):
+                self.assertNotEqual(self.bash_result(prefix, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(prefix, "--status"), 1)
+                completed = prefix + "(printf x) == x ]]" if "!" not in prefix else prefix + "(printf x) ]]"
+                self.assertEqual(self.bash_result(completed, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(completed, "--status"), 0)
         for source in ("[[ x == ? ]]", "[[ x =~ y ]]", "[[ x < y ]]"):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source, syntax=True).returncode, 0)

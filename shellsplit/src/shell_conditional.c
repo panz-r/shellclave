@@ -150,6 +150,12 @@ static SHELL_NONNULL(1, 5, 6) bool operand(const char *s, size_t n, size_t p,
   if (!shell_source_skip_shell_word_impl(s, n, p, end, true))
     return false;
   if (*end == p) {
+    /* A final `<` or `>` can still acquire the `(` of a process substitution,
+     * also across an escaped line ending that has not arrived whole. */
+    if ((s[p] == '<' || s[p] == '>') &&
+        shell_source_parameter_at_eof(s, n,
+                                      shell_source_logical_following(s, n, p)))
+      return false;
     r->frame = SHELL_CONDITIONAL_INVALID;
     return false;
   }

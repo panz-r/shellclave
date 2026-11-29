@@ -647,7 +647,10 @@ static void source_conditional_opener_needs_a_word_boundary(void) {
                                 &source_graph) == SHELL_DEP_OK);
   }
   static const char *const invalid[] = {
-      "[[<", "[[>", "[[<f", "[[ <f ]]", "[[ x ]]<(y)", "[[ ]]",
+      "[[<f",
+      "[[ <f ]]",
+      "[[ x ]]<(y)",
+      "[[ ]]",
   };
   for (size_t c = 0; c < sizeof(invalid) / sizeof(invalid[0]); c++) {
     int status =
@@ -656,7 +659,9 @@ static void source_conditional_opener_needs_a_word_boundary(void) {
       fprintf(stderr, "expected INVALID (%d): %s\n", status, invalid[c]);
     CHECK(status == SHELL_SOURCE_INVALID);
   }
-  static const char *const incomplete[] = {"[[", "[[ x"};
+  /* `[[<` and `[[>` can still become `[[<(echo a) == a ]]`, which Bash
+   * accepts. */
+  static const char *const incomplete[] = {"[[", "[[ x", "[[<", "[[>"};
   for (size_t c = 0; c < sizeof(incomplete) / sizeof(incomplete[0]); c++)
     CHECK(shell_parse_draft(incomplete[c], strlen(incomplete[c]), NULL,
                             &source_draft) == SHELL_SOURCE_INCOMPLETE);
@@ -1311,9 +1316,12 @@ static void source_keyword_recovery(void) {
       snprintf(source, sizeof(source), "echo before; %s%s", words[w],
                boundaries[b]);
       if (!strcmp(words[w], "[[")) {
+        /* Only `;` after `[[` is a committed error: whitespace and a final `>`
+         * can still be followed by an operand, as in `[[>(echo a) == a ]]`. */
+        bool open = b != 3;
         CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
-              (b < 3 ? SHELL_SOURCE_INCOMPLETE : SHELL_SOURCE_INVALID));
-        if (b < 3) {
+              (open ? SHELL_SOURCE_INCOMPLETE : SHELL_SOURCE_INVALID));
+        if (open) {
           CHECK(source_draft.need == SHELL_SOURCE_NEEDS_CONDITIONAL);
           CHECK(source_draft.prefix_length == strlen("echo before;"));
         } else
@@ -1750,6 +1758,38 @@ static void source_unfinished_parameter_colon(void) {
           SHELL_SOURCE_INCOMPLETE);
     free(exact);
   }
+}
+
+/* A conditional operand that ends in `<` or `>` can still become a process
+ * substitution, so the draft is incomplete and appending the rest completes it;
+ * an operator that is committed before the end stays a grammar error. */
+static void source_conditional_process_substitution_openers(void) {
+  static const struct {
+    const char *prefix, *completion;
+  } incomplete[] = {
+      {"[[ <", "(echo a) == a ]]"},     {"[[ >", "(echo a) == a ]]"},
+      {"[[ <\\", "\n(echo a) == a ]]"}, {"[[ ! <", "(echo a) ]]"},
+      {"[[ ! >", "(echo a) ]]"},
+  };
+  for (size_t i = 0; i < sizeof(incomplete) / sizeof(incomplete[0]); i++) {
+    const char *prefix = incomplete[i].prefix;
+    CHECK(shell_parse_draft(prefix, strlen(prefix), NULL, &source_draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    char complete[64];
+    snprintf(complete, sizeof(complete), "%s%s", prefix,
+             incomplete[i].completion);
+    CHECK(shell_parse_draft(complete, strlen(complete), NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  /* The right side of `==` is a pattern, whose process substitution this
+   * library does not support, but the received prefix is still incomplete. */
+  CHECK(shell_parse_draft("[[ a == <", strlen("[[ a == <"), NULL,
+                          &source_draft) == SHELL_SOURCE_INCOMPLETE);
+  static const char *const invalid[] = {"[[ < ]]", "[[ <x ]]", "[[ a == < ]]",
+                                        "[[ <)"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL,
+                            &source_draft) == SHELL_SOURCE_INVALID);
 }
 
 /* An extglob pattern in a heredoc delimiter belongs to the word, as any other
@@ -4954,6 +4994,7 @@ static int run_source(int argc, char **argv) {
   source_compound_command_before_if_keyword();
   source_extglob_heredoc_delimiters();
   source_unfinished_parameter_colon();
+  source_conditional_process_substitution_openers();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();

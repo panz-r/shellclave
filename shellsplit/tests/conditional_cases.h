@@ -297,7 +297,6 @@ static const char *const conditional_invalid[] = {
     "[[ -n x ]]word",
     "[[ x y ]]",
     "[[;",
-    "[[>",
     "[[ x\n]]",
     "[[ ! x\n]]",
     "[[ ! ! x\n]]",
