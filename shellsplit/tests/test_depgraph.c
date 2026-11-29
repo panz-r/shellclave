@@ -5840,6 +5840,36 @@ TEST(skipped_duplication_operand_syntax) {
   pass_count++;
 }
 
+/* The internal report routes of a timer are counted by identity: an edge that
+ * repeats a route is no second destination, so it cannot make a GRAPH route
+ * invalid and a MULTIPLE route valid at once. */
+TEST(validation_rejects_duplicate_time_report_routes) {
+  static const char *const sources[] = {"exec 2>file && time echo x",
+                                        "time exec 2>new"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+    shell_dep_graph_t graph = {0};
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int timer = find_time(&graph);
+    ASSERT(timer >= 0);
+    uint32_t report = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; e++)
+      if (graph.edges[e].type == SHELL_EDGE_WRITE &&
+          graph.edges[e].from == (uint32_t)timer &&
+          graph.nodes[graph.edges[e].to].type == SHELL_NODE_DOC)
+        report = e;
+    ASSERT(report != UINT32_MAX);
+    graph.edges[graph.edge_count++] = graph.edges[report];
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    /* Without the repeat, the route classification is what it was. */
+    graph.edge_count--;
+    graph.nodes[timer].time.report_route = SHELL_TIME_REPORT_MULTIPLE;
+    graph.edges[graph.edge_count++] = graph.edges[report];
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(bash_pipeline_time_external_count_validation) {
   static const char source[] = "time true";
   shell_dep_graph_t graph = {0};
@@ -7724,6 +7754,7 @@ int main(int argc, char **argv) {
   RUN(redirect_setup_outcome_substitutions);
   RUN(reachability_cwd_transitions);
   RUN(skipped_duplication_operand_syntax);
+  RUN(validation_rejects_duplicate_time_report_routes);
   RUN(bash_pipeline_time_external_count_validation);
 
   printf("\nRedirects:\n");

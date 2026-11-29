@@ -18968,6 +18968,37 @@ static SHELL_NONNULL(1, 3) int dep_boundary_number_compare(const void *context,
   return number < other ? -1 : number != other;
 }
 
+/* Order edges by every field that distinguishes one route from another: the
+ * endpoints, the kind, the descriptors with their spellings, the flags and
+ * the direction. Two edges that compare equal are the same route. */
+static SHELL_NONNULL(1, 3) int dep_edge_identity_compare(const void *context,
+                                                         uint32_t edge,
+                                                         const void *key) {
+  const shell_dep_graph_t *graph = context;
+  const shell_dep_edge_t *a = &graph->edges[edge], *b = key;
+#define DEP_EDGE_COMPARE(field)                                                \
+  if (a->field != b->field)                                                    \
+  return a->field < b->field ? -1 : 1
+  DEP_EDGE_COMPARE(from);
+  DEP_EDGE_COMPARE(to);
+  DEP_EDGE_COMPARE(type);
+  DEP_EDGE_COMPARE(source_fd);
+  DEP_EDGE_COMPARE(target_fd);
+  DEP_EDGE_COMPARE(flags);
+  DEP_EDGE_COMPARE(dir);
+  DEP_EDGE_COMPARE(source_fd_name_len);
+  DEP_EDGE_COMPARE(target_fd_name_len);
+#undef DEP_EDGE_COMPARE
+  int order =
+      a->source_fd_name_len == 0
+          ? 0
+          : memcmp(a->source_fd_name, b->source_fd_name, a->source_fd_name_len);
+  return order != 0 || a->target_fd_name_len == 0
+             ? order
+             : memcmp(a->target_fd_name, b->target_fd_name,
+                      a->target_fd_name_len);
+}
+
 static bool dep_validation_control_edge(shell_dep_edge_type_t type) {
   return type == SHELL_EDGE_SEQ || type == SHELL_EDGE_AND ||
          type == SHELL_EDGE_OR || type == SHELL_EDGE_PIPE ||
@@ -18983,6 +19014,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
   memset(index, 0, sizeof(*index));
   shell_avl_node_t descriptors[SHELL_DEP_MAX_NODES];
   uint32_t descriptor_root = 0;
+  /* The internal timing-report routes seen so far, by identity: an identical
+   * edge is no second destination. */
+  shell_avl_node_t report_routes[SHELL_DEP_MAX_EDGES];
+  uint32_t report_root = 0;
   uint32_t implicit = UINT32_MAX;
   for (uint32_t node = 0; node < graph->node_count; node++) {
     index->time_target[node] = UINT32_MAX;
@@ -19089,8 +19124,19 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
                 break;
               }
           index->time_external_match[edge->from] &= declared;
-        } else
-          index->time_report_flow_count[edge->from] += report_flow ? 1u : 0u;
+        } else if (report_flow) {
+          /* Each internal route counts once, so that SHELL_TIME_REPORT_MULTIPLE
+           * implies two destinations; a repeated edge contradicts the
+           * topology. The identity tree holds at most one node per edge. */
+          uint32_t match = 0;
+          report_root = shell_avl_insert(
+              report_routes, report_root, edge_index + 1, SHELL_DEP_MAX_EDGES,
+              dep_edge_identity_compare, graph, edge, &match);
+          if (match == edge_index + 1)
+            index->time_report_flow_count[edge->from]++;
+          else
+            index->time_topology_valid[edge->from] = false;
+        }
       }
     }
     if (to->type == SHELL_NODE_TIME)
