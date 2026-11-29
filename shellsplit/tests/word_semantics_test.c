@@ -817,6 +817,68 @@ static void semantics_test_word_fragments(void) {
   }
 }
 
+/* The logical spelling decides a word's typed signature: an escaped line ending
+ * is erased, so it changes neither the end of a quoted word nor the length of
+ * an option, and a glob in a later fragment of a word still outranks an option.
+ */
+static void semantics_test_logical_spelling_signatures(void) {
+  static const struct {
+    const char *plain, *continued;
+  } pairs[] = {
+      {"echo \"$x\"", "echo \"$x\"\\\n"},
+      {"echo \"$x\" a", "echo \"$x\"\\\n a"},
+      {"echo \"$@\"", "echo \"$@\"\\\n"},
+      {"echo -", "echo -\\\n"},
+      {"echo - a", "echo -\\\n a"},
+  };
+  for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+    shell_netstring_buffer_t plain = {0}, continued = {0};
+    size_t count = 0;
+    CHECK(shell_build_type_netseq_buffer(pairs[i].plain, strlen(pairs[i].plain),
+                                         NULL, &plain,
+                                         &count) == SHELL_PROCESS_OK &&
+          shell_build_type_netseq_buffer(
+              pairs[i].continued, strlen(pairs[i].continued), NULL, &continued,
+              &count) == SHELL_PROCESS_OK &&
+          plain.length == continued.length &&
+          !memcmp(plain.data, continued.data, plain.length));
+    shell_netstring_buffer_free(&plain);
+    shell_netstring_buffer_free(&continued);
+  }
+  static const struct {
+    const char *source, *record;
+  } globs[] = {
+      {"echo -a*", "12:4:echo,2:GB,,"},
+      {"echo -${x}*", "12:4:echo,2:GB,,"},
+      {"echo -$((1))*", "12:4:echo,2:GB,,"},
+      {"echo -$((1))\\*", "13:4:echo,3:OPT,,"},
+      {"echo -$((1))", "13:4:echo,3:OPT,,"},
+  };
+  for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
+    shell_netstring_buffer_t type = {0};
+    size_t count = 0;
+    CHECK(shell_build_type_netseq_buffer(globs[i].source,
+                                         strlen(globs[i].source), NULL, &type,
+                                         &count) == SHELL_PROCESS_OK &&
+          type.length == strlen(globs[i].record) &&
+          !memcmp(type.data, globs[i].record, type.length));
+    shell_netstring_buffer_free(&type);
+  }
+  /* A variable-name enumeration selects several names, whatever its spelling:
+   * none is a static name. */
+  static const char *const enumerations[] = {
+      "echo ${!prefix*}", "echo ${!prefix*\\\n}", "echo ${!prefix\\\n*}",
+      "echo ${!prefix@}", "echo \"${!prefix@\\\n}\""};
+  for (size_t i = 0; i < sizeof(enumerations) / sizeof(enumerations[0]); i++) {
+    shell_abstract_command_t *command =
+        semantics_parse_abstract(enumerations[i]);
+    CHECK(command && command->element_count == 1 &&
+          command->elements[0]->type == SHELL_ABSTRACT_EV &&
+          command->elements[0]->data.var.name == NULL);
+    shell_abstract_command_free(command);
+  }
+}
+
 static void semantics_test_canonical_sequences(void) {
   static const char input[] =
       "printf \"$HOME\" $1 $? /absolute ./relative ~/home *.c "
@@ -4047,6 +4109,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_raw_token_classification();
   semantics_test_abstraction_expansion();
   semantics_test_word_fragments();
+  semantics_test_logical_spelling_signatures();
   semantics_test_canonical_sequences();
   semantics_test_netstring_error_boundaries();
   semantics_test_compound_record_boundaries();

@@ -143,8 +143,14 @@ static SHELL_NONNULL(1, 3) bool abstract_parse_variable(
     size_t after = 0;
     if (!abstract_parse_parameter_name(text, body_end, position, out, &after))
       return false;
-    if (out->type == SHELL_ABSTRACT_EV && after + 1 == body_end &&
-        (text[after] == '*' || text[after] == '@')) {
+    /* The operator ends the expansion in the logical source: escaped line
+     * endings before it or after it are erased. */
+    size_t enumerator =
+        shell_source_skip_escaped_line_endings(text, body_end, after);
+    if (out->type == SHELL_ABSTRACT_EV && enumerator < body_end &&
+        (text[enumerator] == '*' || text[enumerator] == '@') &&
+        shell_source_logical_following(text, body_end, enumerator) ==
+            body_end) {
       out->has_static_name = false;
       out->name_length = 0;
     }
@@ -2326,12 +2332,26 @@ void shell_abstract_command_free(shell_abstract_command_t *cmd) {
 
 /* --- LIGHTWEIGHT TYPE SEQUENCE GENERATION --- */
 
+/* Whether the word is an option: a hyphen followed by at least one more
+ * logical character, with no active pattern syntax. The logical source decides
+ * both conditions. An escaped line ending is erased, so `-\<LF>` is the lone
+ * hyphen `-`, and a word that the lexer split into fragments, as `-$((1))*`
+ * is, still holds the glob of a later fragment. The token is a lexical word or
+ * a merged word that starts at its first fragment. */
+static SHELL_NONNULL(1) bool token_is_option(const shell_token_t *token) {
+  return token->length >= 2 && token->start[0] == '-' &&
+         token->type != SHELL_TOKEN_GLOB &&
+         token->type != SHELL_TOKEN_EXTGLOB &&
+         shell_source_logical_following(token->start, token->length, 0) <
+             token->length &&
+         !shell_source_word_has_glob(token->start, token->length);
+}
+
 static const char *token_abbreviation(const shell_token_t *token) {
   /* Active glob syntax takes precedence over option spelling, as in
-   * shell_classify_raw_token(): the lexer has already decided which words are
-   * globs, so only an ordinary option-shaped word is an option. */
-  if (token->length >= 2 && token->start[0] == '-' &&
-      token->type != SHELL_TOKEN_GLOB && token->type != SHELL_TOKEN_EXTGLOB)
+   * shell_classify_raw_token(): only an ordinary option-shaped word is an
+   * option. */
+  if (token_is_option(token))
     return "OPT";
   shell_abstract_type_t type;
   if (!try_abstract_type(token->type, token->start, token->length, &type))

@@ -702,9 +702,14 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         }
       }
 
-      if (state->position == state->length ||
-          shell_source_space((unsigned char)state->input[state->position]) ||
-          is_shell_operator(state->input[state->position])) {
+      /* The quoted word ends where the logical source shows a delimiter: an
+       * escaped line ending after the closing quote is erased, so it neither
+       * ends nor continues the word. */
+      size_t word_end = shell_source_skip_escaped_line_endings(
+          state->input, state->length, state->position);
+      if (word_end == state->length ||
+          shell_source_space((unsigned char)state->input[word_end]) ||
+          is_shell_operator(state->input[word_end])) {
         token->type = SHELL_TOKEN_ARGUMENT;
         token->start = state->input + start_pos;
         token->length = state->position - start_pos;
