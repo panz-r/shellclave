@@ -145,6 +145,8 @@ static void source_compare_headers(void) {
   F(first_redirect, 0, UINT32_MAX)                                             \
   F(redirect_count, 1, 0)                                                      \
   F(group_depth, 0, 1)                                                         \
+  F(role, SHELL_RANGE_ROLE_CONDITION, SHELL_RANGE_ROLE_THEN)                   \
+  F(arm, 0, 1)                                                                 \
   F(complete, true, false)                                                     \
   F(compound, false, true)                                                     \
   F(words[0].start, 1, 2)                                                      \

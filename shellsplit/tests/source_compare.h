@@ -80,6 +80,8 @@ static inline SHELL_NONNULL(1, 2) const
   SHELLSPLIT_SOURCE_FIELD(first_redirect);
   SHELLSPLIT_SOURCE_FIELD(redirect_count);
   SHELLSPLIT_SOURCE_FIELD(group_depth);
+  SHELLSPLIT_SOURCE_FIELD(role);
+  SHELLSPLIT_SOURCE_FIELD(arm);
   SHELLSPLIT_SOURCE_FIELD(complete);
   SHELLSPLIT_SOURCE_FIELD(compound);
   for (uint32_t i = 0; i < a->word_count; i++) {
