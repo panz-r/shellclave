@@ -10,6 +10,7 @@
  *   -s <file>   Save model to file
  *   -t <num>    Set anomaly threshold (default: 5.0)
  *   -u          Update model with commands (learning mode)
+ *   -k          Save the model although some commands were not learned
  *   -d <scale>  Apply decay to model (e.g., 0.99)
  *   -p <count>  Prune entries with count < count
  *   -c          Compact model (recover memory)
