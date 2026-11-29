@@ -13157,6 +13157,40 @@ static void parser_test_static_word_with_final_backslash(void) {
               valid);
 }
 
+/* The operand span of a descriptor duplication, move or close isolates its
+ * word, as for every other redirection; the source span keeps the whole
+ * operation, operator included. */
+static void parser_test_descriptor_operand_spans(void) {
+  static const struct {
+    const char *source;
+    const char *operation;
+    const char *operand;
+  } cases[] = {
+      {"{ :; } <&0", "<&0", "0"},      {"{ :; } <& 0", "<& 0", "0"},
+      {"{ :; } 2>&1", "2>&1", "1"},    {"{ :; } 2>&-", "2>&-", "-"},
+      {"{ :; } 4<&3-", "4<&3-", "3-"}, {"{ :; } >&1", ">&1", "1"},
+  };
+  bool valid = true;
+  for (size_t i = 0; valid && i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_processed_commands_t result = {0};
+    const char *source = cases[i].source;
+    valid = shell_process_commands(source, strlen(source), NULL, &result) ==
+                SHELL_PROCESS_OK &&
+            result.group_io_op_count == 1;
+    if (valid) {
+      const shell_group_io_op_t *op = &result.group_io_ops[0];
+      valid = op->source_end - op->source_start == strlen(cases[i].operation) &&
+              !memcmp(source + op->source_start, cases[i].operation,
+                      op->source_end - op->source_start) &&
+              op->operand_end - op->operand_start == strlen(cases[i].operand) &&
+              !memcmp(source + op->operand_start, cases[i].operand,
+                      op->operand_end - op->operand_start);
+    }
+    shell_processed_commands_free(&result);
+  }
+  parser_test("Descriptor duplication operand spans isolate the word", valid);
+}
+
 /* A wholly elided word is still a word that is not an assignment: it ends the
  * assignment prefix, so what follows it is an ordinary argv word. */
 static void parser_test_elided_word_ends_assignment_prefix(void) {
@@ -14490,6 +14524,7 @@ static int run_parser(int argc, char **argv) {
   parser_test_ansi_c_braced_hex_escape();
   parser_test_decoded_word_retains_substitution_source();
   parser_test_elided_word_ends_assignment_prefix();
+  parser_test_descriptor_operand_spans();
   parser_test_static_word_with_final_backslash();
   parser_test_structured_blank_and_empty_source();
   parser_test_if_keyword_after_compound();

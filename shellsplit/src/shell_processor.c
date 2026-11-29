@@ -1684,12 +1684,14 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
                input[operand_start] == '&') {
       /* The duplication operand is one shell word after `&`. Horizontal
        * whitespace and escaped physical line endings are lexical trivia here,
-       * just as they are after every other redirect operator. Keep
-       * operand_start unchanged so callers retain the complete source span. */
+       * just as they are after every other redirect operator. The operand
+       * span isolates that word; source_start..source_end keeps the whole
+       * operation, the `&` included. */
       uint32_t target_start = (uint32_t)shell_source_skip_inline_continuations(
           input, operand_end, (size_t)operand_start + 1);
       if (target_start >= operand_end)
         return SHELL_PROCESS_EPARSE;
+      op.operand_start = target_start;
       bool close_target =
           input[target_start] == '-' && target_start + 1 == operand_end;
       size_t move_prefix = 0;
