@@ -5030,6 +5030,64 @@ static void tokenizer_test_record_less_syntax_is_not_blank(void) {
   test("Record-less incomplete syntax is a parse error, not blank", valid);
 }
 
+/* Active pathname syntax is a feature of the command on both tokenizers: the
+ * operand of an input or output redirection is globbed whatever its spacing,
+ * and so is the default or replacement operand of an unquoted parameter
+ * expansion. Quoted operands, the message of ${x:?word}, pattern removal and
+ * a here-string or heredoc operand are not pathname patterns. */
+static void tokenizer_test_glob_features_agree(void) {
+  static const struct {
+    const char *source;
+    bool globs;
+  } cases[] = {
+      {"echo *.txt", true},        {"echo <[ab]", true},
+      {"echo < [ab]", true},       {"echo >[ab]", true},
+      {"echo a<[ab]x", true},      {"cat <>[ab]", true},
+      {"echo <[ab", false},        {"echo ${x:-*.txt}", true},
+      {"echo ${x:+a?}", true},     {"echo ${x:-${y:-*}}", true},
+      {"echo ${x/a/*.txt}", true}, {"echo ${x//a/[ab]}", true},
+      {"cat <${x:-*.txt}", true},  {"echo \"${x:-*.txt}\"", false},
+      {"echo ${x:-\"*\"}", false}, {"echo ${x:-\\*}", false},
+      {"echo ${x:-a}", false},     {"echo ${x:?*.txt}", false},
+      {"echo ${x#*}", false},      {"echo ${x/*/a}", false},
+  };
+  bool valid = true;
+  for (size_t i = 0; valid && i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char *source = cases[i].source;
+    shell_parse_result_t fast = {0};
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    bool fast_globs = false, full_globs = false;
+    valid = shell_parse_fast(source, strlen(source), NULL, &fast) == SHELL_OK &&
+            shell_tokenize_commands(source, strlen(source), &commands,
+                                    &count) == SHELL_TOKENIZE_OK;
+    for (uint32_t c = 0; valid && c < fast.count; c++)
+      fast_globs |= (fast.cmds[c].features & SHELL_FEAT_GLOBS) != 0;
+    for (size_t c = 0; valid && c < count; c++)
+      full_globs |= commands[c].has_globs;
+    shell_commands_free(commands, count);
+    valid =
+        valid && fast_globs == cases[i].globs && full_globs == cases[i].globs;
+    if (!valid)
+      fprintf(stderr, "glob features (fast=%d full=%d, expected %d): %s\n",
+              fast_globs, full_globs, cases[i].globs, source);
+  }
+  /* A here-string or heredoc operand is data, not a pathname pattern. */
+  static const char *const data_operands[] = {"cat <<<[ab]", "cat <<< [ab]",
+                                              "cat <<[ab]\nx\n[ab]"};
+  for (size_t i = 0;
+       valid && i < sizeof(data_operands) / sizeof(data_operands[0]); i++) {
+    shell_parse_result_t fast = {0};
+    uint32_t features = 0;
+    valid = shell_parse_fast(data_operands[i], strlen(data_operands[i]), NULL,
+                             &fast) == SHELL_OK;
+    for (uint32_t c = 0; valid && c < fast.count; c++)
+      features |= fast.cmds[c].features;
+    valid = valid && !(features & SHELL_FEAT_GLOBS);
+  }
+  test("Glob features agree across tokenizers", valid);
+}
+
 /* The expansions of an expandable heredoc body belong to the command that
  * declared it, in declaration order: a command reports the variables and the
  * arithmetic of its own body only, as the fast parser does. */
@@ -8142,6 +8200,7 @@ static int run_tokenizer(int argc, char **argv) {
   tokenizer_test_posix_brace_group_forms();
   tokenizer_test_if_group_and_negation_metadata();
   tokenizer_test_heredoc_body_features();
+  tokenizer_test_glob_features_agree();
   tokenizer_test_brace_group_process_substitution_contract();
   tokenizer_test_brace_group_heredoc_sequence_contract();
   tokenizer_test_brace_group_grammar_matrix();

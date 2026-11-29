@@ -672,6 +672,12 @@ static SHELL_NONNULL(1,
       size_t after = 0;
       if (shell_source_skip_parameter_expansion(p, len, i, &after)) {
         detect_parameter_features(p, i, after, in_double_quotes, features);
+        /* The default operand of an unquoted expansion is globbed where the
+         * expansion stands, unless a `[[ ]]` operand matches it as a pattern.
+         */
+        if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
+            shell_source_default_operand_has_glob(p + i, after - i))
+          *features |= SHELL_FEAT_GLOBS;
         size_t subscript_start = 0, subscript_after = 0;
         if (shell_source_find_parameter_array_subscript(
                 p, len, i, &subscript_after, &subscript_start))
@@ -965,7 +971,7 @@ static SHELL_NONNULL(1,
       // test command are not globs. A failed probe has examined its word, so
       // no opener inside that span repeats it.
       if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
-          !(i > 0 && p[i - 1] == '<') && i >= bracket_examined) {
+          i >= bracket_examined) {
         shell_source_glob_probe_t probe =
             shell_source_probe_glob_bracket(p, len, i);
         if (probe.complete)

@@ -5136,6 +5136,161 @@ static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
   return false;
 }
 
+/* The operand of `${X/pattern/replacement}` after its `/` (and after the `/`,
+ * `#` or `%` that selects all, prefix or suffix matches): the offset after the
+ * separator that ends the pattern, or length when the replacement is absent.
+ * An escaped, quoted or nested-expansion `/` belongs to the pattern. input
+ * spans length bytes. */
+static SHELL_NONNULL(1) inline size_t
+    shell_source_replacement_start(const char *input, size_t length) {
+  char quote = 0;
+  for (size_t position = 0; position < length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    size_t logical =
+        shell_source_skip_escaped_line_endings(input, length, position);
+    if (logical != position) {
+      position = logical;
+      continue;
+    }
+    char byte = input[position];
+    if (quote == '\'') {
+      quote = byte == '\'' ? 0 : quote;
+      position++;
+      continue;
+    }
+    if (byte == '\\') {
+      position += position + 1 < length ? 2 : 1;
+      continue;
+    }
+    if (byte == '\'' && !quote) {
+      quote = '\'';
+      position++;
+      continue;
+    }
+    if (byte == '"') {
+      quote = quote ? 0 : '"';
+      position++;
+      continue;
+    }
+    if (byte == '/' && !quote)
+      return position + 1;
+    if (byte == '$' || byte == '`') {
+      bool recognized = false;
+      size_t after = 0;
+      if (!shell_source_skip_double_quote_expansion(input, length, position,
+                                                    &recognized, &after))
+        return length;
+      if (recognized) {
+        position = after;
+        continue;
+      }
+    }
+    position++;
+  }
+  return length;
+}
+
+/* Whether an unquoted parameter expansion in the word has a default or
+ * alternative operand (`${X:-*}`, `${@+a?}`) with active pathname syntax: the
+ * operand is itself a word, expanded and globbed where the expansion stands.
+ * The replacement of `${X/pattern/replacement}` is such a word too, while its
+ * pattern is not, and the message of `${X:?word}` is a diagnostic. Pattern
+ * removal (`#`, `%`), substring and case operators, name enumeration and an
+ * expansion inside double quotes have other semantics and are not pathname
+ * patterns. The walk follows the logical source, with escaped line endings
+ * removed, names the parameter by the shared recognizer and skips executable
+ * children, which are separate inspections with their own quoting. The word
+ * outside any such operand is the caller's: its own glob syntax is reported by
+ * shell_source_word_has_glob. input spans length bytes and may be unfinished;
+ * an expansion that does not close ends the walk.
+ *
+ * Work is linear in the word for each level of nested default operands, and a
+ * nested expansion that the scanners accept has at most
+ * SHELL_MAX_SUBCOMMANDS - 1 levels, so the recursion depth and the total work
+ * are bounded by a constant multiple of length. */
+static SHELL_NONNULL(1) inline bool shell_source_default_operand_has_glob(
+    const char *input, size_t length) {
+  char quote = 0;
+  for (size_t position = 0; position < length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    size_t logical =
+        shell_source_skip_escaped_line_endings(input, length, position);
+    if (logical != position) {
+      position = logical;
+      continue;
+    }
+    char byte = input[position];
+    if (quote == '\'') {
+      quote = byte == '\'' ? 0 : quote;
+      position++;
+      continue;
+    }
+    if (byte == '\\') {
+      position += position + 1 < length ? 2 : 1;
+      continue;
+    }
+    if (byte == '\'' && !quote) {
+      quote = '\'';
+      position++;
+      continue;
+    }
+    if (byte == '"') {
+      quote = quote ? 0 : '"';
+      position++;
+      continue;
+    }
+    if (byte != '$' && byte != '`') {
+      position++;
+      continue;
+    }
+    bool recognized = false;
+    size_t after = 0;
+    if (!shell_source_skip_double_quote_expansion(input, length, position,
+                                                  &recognized, &after))
+      return false;
+    if (!recognized) {
+      position++;
+      continue;
+    }
+    size_t open = 0;
+    if (!quote && byte == '$' &&
+        shell_source_logical_next_is(input, length, position, '{', &open) &&
+        after >= open + 2) {
+      size_t cursor = open + 1;
+      if (shell_source_skip_parameter_base(input, length, &cursor) ==
+          SHELL_SOURCE_PARAMETER_COMPLETE) {
+        cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+        bool colon = cursor < after && input[cursor] == ':';
+        if (colon)
+          cursor =
+              shell_source_skip_escaped_line_endings(input, length, cursor + 1);
+        if (cursor < after && cursor + 1 < after) {
+          const char *operand = input + cursor + 1;
+          size_t operand_length = after - 1 - (cursor + 1);
+          bool value = strchr("-=+", input[cursor]) != NULL;
+          if (!value && !colon && input[cursor] == '/') {
+            if (strchr("/#%", operand[0]) != NULL) {
+              operand++;
+              operand_length--;
+            }
+            size_t start =
+                shell_source_replacement_start(operand, operand_length);
+            operand += start;
+            operand_length -= start;
+            value = true;
+          }
+          if (value &&
+              (shell_source_word_has_glob(operand, operand_length) ||
+               shell_source_default_operand_has_glob(operand, operand_length)))
+            return true;
+        }
+      }
+    }
+    position = after;
+  }
+  return false;
+}
+
 /* Match a whole, unquoted scalar parameter word for a name-only callback.
  * Outputs borrow a contiguous name from input. Compound words, operators,
  * special parameters, and names requiring continuation removal do not match;
