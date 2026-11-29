@@ -1064,16 +1064,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 8) bool compound_abstract_append_fragment(
 }
 
 /* Whether an unquoted parameter expansion in the word has a default or
- * alternative operand (`${X:-*}`, `${X+a?}`) with active pathname syntax: the
+ * alternative operand (`${X:-*}`, `${@+a?}`) with active pathname syntax: the
  * operand is itself a word and is expanded and globbed where the expansion
  * is. Pattern operators (`#`, `%`, `/`), substring and case operators, name
  * enumeration and an expansion inside double quotes have other semantics and
  * are not pathname patterns. The outer word scanner treats the whole
- * expansion as opaque. */
+ * expansion as opaque. The walk follows the logical source, with escaped line
+ * endings removed, names the parameter by the shared recognizer, and skips
+ * executable children, which are separate inspections with their own quoting.
+ */
 static SHELL_NONNULL(1) bool abstract_default_operand_has_glob(
     const char *input, size_t length) {
   char quote = 0;
   for (size_t position = 0; position < length;) {
+    size_t logical =
+        shell_source_skip_escaped_line_endings(input, length, position);
+    if (logical != position) {
+      position = logical;
+      continue;
+    }
     char byte = input[position];
     if (quote == '\'') {
       quote = byte == '\'' ? 0 : quote;
@@ -1094,27 +1103,29 @@ static SHELL_NONNULL(1) bool abstract_default_operand_has_glob(
       position++;
       continue;
     }
+    bool recognized = false;
     size_t after = 0;
-    if (byte != '$' || position + 1 >= length || input[position + 1] != '{' ||
-        !shell_source_skip_variable_expansion(input, length, position,
-                                              &after)) {
+    if ((byte != '$' && byte != '`') ||
+        !shell_source_skip_double_quote_expansion(input, length, position,
+                                                  &recognized, &after) ||
+        !recognized) {
       position++;
       continue;
     }
-    if (!quote && after >= position + 4) {
-      const char *inner = input + position + 2;
-      size_t inner_length = after - position - 3;
-      size_t at = 0;
-      while (at < inner_length &&
-             (shell_ascii_alnum((unsigned char)inner[at]) || inner[at] == '_'))
-        at++;
-      if (at != 0 && at < inner_length) {
-        size_t operator_at = inner[at] == ':' ? at + 1 : at;
-        if (operator_at < inner_length &&
-            strchr("-=+?", inner[operator_at]) != NULL &&
-            (inner[at] != ':' || operator_at == at + 1)) {
-          const char *operand = inner + operator_at + 1;
-          size_t operand_length = inner_length - operator_at - 1;
+    size_t open = 0;
+    if (!quote && byte == '$' &&
+        shell_source_logical_next_is(input, length, position, '{', &open) &&
+        after >= open + 2) {
+      size_t cursor = open + 1;
+      if (shell_source_skip_parameter_base(input, length, &cursor) ==
+          SHELL_SOURCE_PARAMETER_COMPLETE) {
+        cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+        if (cursor < after && input[cursor] == ':')
+          cursor =
+              shell_source_skip_escaped_line_endings(input, length, cursor + 1);
+        if (cursor < after && strchr("-=+?", input[cursor]) != NULL) {
+          const char *operand = input + cursor + 1;
+          size_t operand_length = after - 1 - (cursor + 1);
           if (shell_source_word_has_glob(operand, operand_length) ||
               abstract_default_operand_has_glob(operand, operand_length))
             return true;

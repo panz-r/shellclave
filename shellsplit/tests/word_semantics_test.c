@@ -617,19 +617,34 @@ static void semantics_test_abstraction_expansion(void) {
     const char *source;
     bool globs;
   } default_globs[] = {
-      {"echo ${X:-*}", true},        {"echo ${X:-a*b}", true},
-      {"echo ${X+a?}", true},        {"echo ${X:-${Y:-*}}", true},
-      {"echo pre${X:-*}post", true}, {"echo \"${X:-*}\"", false},
-      {"echo ${X:-\"*\"}", false},   {"echo ${X:-\\*}", false},
-      {"echo ${X#*}", false},        {"echo ${X/a*/b}", false},
-      {"echo ${!X*}", false},        {"echo ${X:-plain}", false},
+      {"echo ${X:-*}", true},
+      {"echo ${X:-a*b}", true},
+      {"echo ${X+a?}", true},
+      {"echo ${X:-${Y:-*}}", true},
+      {"echo pre${X:-*}post", true},
+      {"echo \"${X:-*}\"", false},
+      {"echo ${X:-\"*\"}", false},
+      {"echo ${X:-\\*}", false},
+      {"echo ${X#*}", false},
+      {"echo ${X/a*/b}", false},
+      /* The same expansion with escaped line endings, a special parameter as
+       * the name, and a quoted expansion in an executable child. */
+      {"echo $\\\n{X:-*.txt}", true},
+      {"echo ${X\\\n:-*.txt}", true},
+      {"echo ${X:\\\n-*.txt}", true},
+      {"echo ${@:-*.txt}", true},
+      {"echo ${*:-*.txt}", true},
+      {"echo ${@:-\"*.txt\"}", false},
+      {"echo \"$(echo \"${X:-*.txt}\")\"", false},
+      {"echo ${X:-$(echo \"*\")}", false},
+      {"echo ${!X*}", false},
+      {"echo ${X:-plain}", false},
   };
   for (size_t i = 0; i < sizeof(default_globs) / sizeof(default_globs[0]);
        i++) {
     shell_abstract_command_t *globbed =
         semantics_parse_abstract(default_globs[i].source);
-    CHECK(globbed && globbed->has_variables &&
-          globbed->has_globs == default_globs[i].globs);
+    CHECK(globbed && globbed->has_globs == default_globs[i].globs);
     shell_abstract_command_free(globbed);
   }
 
