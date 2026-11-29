@@ -672,11 +672,12 @@ static SHELL_NONNULL(1,
       size_t after = 0;
       if (shell_source_skip_parameter_expansion(p, len, i, &after)) {
         detect_parameter_features(p, i, after, in_double_quotes, features);
-        /* The default operand of an unquoted expansion is globbed where the
+        /* The value operand of an unquoted expansion is globbed where the
          * expansion stands, unless a `[[ ]]` operand matches it as a pattern.
          */
         if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
-            shell_source_default_operand_has_glob(p + i, after - i))
+            !(*features & SHELL_FEAT_GLOBS) &&
+            shell_source_parameter_value_has_glob(p + i, after - i, 0))
           *features |= SHELL_FEAT_GLOBS;
         size_t subscript_start = 0, subscript_after = 0;
         if (shell_source_find_parameter_array_subscript(

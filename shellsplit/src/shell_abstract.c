@@ -436,35 +436,17 @@ static SHELL_NONNULL(1, 3) bool abstract_double_quoted_path_type(
  * other descriptor prefix always selects duplication. The operator may
  * contain escaped line endings, which the logical spelling ignores. */
 static bool redirection_is_legacy_output(const shell_token_t *token) {
-  size_t number_end = 0;
-  uint32_t descriptor = 0;
-  shell_source_io_number_t number = shell_source_parse_io_number(
-      token->start, 0, token->length, &number_end, &descriptor);
-  if (number == SHELL_SOURCE_IO_NUMBER_OVERFLOW ||
-      (number == SHELL_SOURCE_IO_NUMBER_VALID && descriptor != 1))
-    return false;
-  size_t first = shell_source_skip_escaped_line_endings(
-      token->start, token->length,
-      number == SHELL_SOURCE_IO_NUMBER_VALID ? number_end : 0);
-  if (first >= token->length || token->start[first] != '>')
-    return false;
-  size_t second =
-      shell_source_logical_following(token->start, token->length, first);
-  return second < token->length && token->start[second] == '&' &&
-         shell_source_logical_following(token->start, token->length, second) ==
-             token->length;
+  return shell_source_redirect_legacy_output(token->start, token->length);
 }
 
 static bool redirection_consumes_operand(const shell_token_t *token) {
-  if (token->type == SHELL_TOKEN_HERESTRING ||
-      token->type == SHELL_TOKEN_REDIRECT_CLOBBER ||
-      token->type == SHELL_TOKEN_REDIRECT_BOTH ||
-      token->type == SHELL_TOKEN_REDIRECT_BOTH_APPEND)
-    return true;
-  if (token->type == SHELL_TOKEN_HEREDOC || token->length == 0)
-    return false;
-  char last = token->start[token->length - 1];
-  return last == '<' || last == '>';
+  shell_lex_redirect_t redirect;
+  return token->type != SHELL_TOKEN_HEREDOC &&
+         shell_source_redirect_at(token->start, 0, token->length, &redirect) &&
+         !redirect.duplicate &&
+         shell_source_skip_escaped_line_endings(token->start, token->length,
+                                                redirect.operator_end) ==
+             token->length;
 }
 
 /**
@@ -865,109 +847,6 @@ static bool compound_abstract_type_is_path(shell_abstract_type_t type) {
          type == SHELL_ABSTRACT_HP;
 }
 
-typedef enum {
-  COMPOUND_ABSTRACT_VARIABLE = 0,
-  COMPOUND_ABSTRACT_SUBSTITUTION,
-  COMPOUND_ABSTRACT_STRING,
-  COMPOUND_ABSTRACT_ARITHMETIC,
-} compound_abstract_span_type_t;
-
-typedef struct {
-  compound_abstract_span_type_t type;
-  size_t start;
-  size_t after;
-} compound_abstract_span_t;
-
-/* Variables and substitutions may be nested in either direction. Emit only
- * top-level, non-overlapping spans: `${value:-$(id)}` remains one variable
- * element, while `x$VALUE$(id)` exposes both independently. ANSI-C quotes in
- * ordinary composite words retain independent string elements; arithmetic
- * expressions retain one element even when they contain nested expansions. */
-typedef struct {
-  const shell_token_t *token;
-  size_t position;
-  char quote;
-} compound_abstract_span_iterator_t;
-
-/* Required token with a valid immutable source span, retained for iteration. */
-static SHELL_NONNULL(1, 2) void compound_abstract_span_iterator_init(
-    compound_abstract_span_iterator_t *iterator, const shell_token_t *token) {
-  *iterator = (compound_abstract_span_iterator_t){.token = token};
-}
-
-/* Iterator was initialized above; out is required writable storage. */
-static SHELL_NONNULL(1, 2) bool compound_abstract_span_iterator_next(
-    compound_abstract_span_iterator_t *iterator,
-    compound_abstract_span_t *out) {
-
-  const char *input = iterator->token->start;
-  size_t length = iterator->token->length;
-  while (iterator->position < length) {
-    SHELL_SOURCE_WORD_SCAN(1);
-    size_t position = iterator->position;
-    char byte = input[position];
-    if (iterator->quote == '\'') {
-      if (byte == '\'')
-        iterator->quote = 0;
-      iterator->position++;
-      continue;
-    }
-    if (byte == '\\') {
-      size_t after =
-          shell_source_skip_escaped_line_endings(input, length, position);
-      if (after != position)
-        iterator->position = after;
-      else if (position + 1 < length &&
-               (!iterator->quote || strchr("$`\"\\", input[position + 1])))
-        iterator->position += 2;
-      else
-        iterator->position++;
-      continue;
-    }
-    if ((!iterator->quote && byte == '\'') || byte == '"') {
-      iterator->quote = iterator->quote ? 0 : byte;
-      iterator->position++;
-      continue;
-    }
-    size_t after = 0;
-    compound_abstract_span_type_t type = COMPOUND_ABSTRACT_VARIABLE;
-    if (!iterator->quote && shell_source_skip_complete_ansi_c_quote(
-                                input, length, position, &after)) {
-      type = COMPOUND_ABSTRACT_STRING;
-    } else if (byte == '$' && shell_source_skip_variable_expansion(
-                                  input, length, position, &after)) {
-      /* Its nested syntax belongs to this parameter element. */
-    } else {
-      size_t open = 0;
-      bool recognized = false;
-      if (!shell_source_skip_double_quote_expansion(input, length, position,
-                                                    &recognized, &after))
-        return false;
-      if (recognized) {
-        if (byte == '$' && shell_source_dollar_arithmetic_open(
-                               input, length, position, &open)) {
-          type = COMPOUND_ABSTRACT_ARITHMETIC;
-        } else
-          type = COMPOUND_ABSTRACT_SUBSTITUTION;
-      } else if (!iterator->quote && (byte == '<' || byte == '>') &&
-                 shell_source_process_substitution_open(input, length, position,
-                                                        &open)) {
-        if (!shell_source_find_balanced_parentheses(input, length, open,
-                                                    &after))
-          return false;
-        type = COMPOUND_ABSTRACT_SUBSTITUTION;
-      } else {
-        iterator->position++;
-        continue;
-      }
-    }
-    *out = (compound_abstract_span_t){type, position, after};
-    iterator->position = after;
-    return true;
-  }
-  return false;
-}
-
 /* The tokenizer supplies a live token with an immutable source span. A fully
  * quoted lone variable keeps its whole-token display abstraction; composite
  * words expose independent parameters, substitutions, arithmetic expressions,
@@ -975,11 +854,12 @@ static SHELL_NONNULL(1, 2) bool compound_abstract_span_iterator_next(
 static SHELL_NONNULL(1) bool token_needs_compound_abstraction(
     const shell_token_t *tok) {
   if (tok->type == SHELL_TOKEN_COMMAND || tok->type == SHELL_TOKEN_ARGUMENT) {
-    compound_abstract_span_iterator_t iterator;
-    compound_abstract_span_t span;
-    compound_abstract_span_iterator_init(&iterator, tok);
-    while (compound_abstract_span_iterator_next(&iterator, &span))
-      if (span.type != COMPOUND_ABSTRACT_SUBSTITUTION)
+    shell_word_fragment_scan_t iterator = {0};
+    shell_word_fragment_view_t span;
+    while (shell_source_next_word_fragment(tok->start, tok->length, &iterator,
+                                           &span))
+      if (span.kind != SHELL_WORD_FRAGMENT_COMMAND &&
+          span.kind != SHELL_WORD_FRAGMENT_PROCESS)
         return true;
     return false;
   }
@@ -1149,7 +1029,7 @@ static SHELL_NONNULL(1, 2) void abstract_word_features(
                             token->type == SHELL_TOKEN_VARIABLE ||
                             token->type == SHELL_TOKEN_VARIABLE_QUOTED))
     command->has_globs |=
-        shell_source_default_operand_has_glob(token->start, token->length);
+        shell_source_word_has_parameter_value_glob(token->start, token->length);
   for (unsigned i = 0; i < regions.count; ++i) {
     const shell_token_region_t *region = &regions.regions[i];
     bool arithmetic = region->context == SHELL_TOKEN_REGION_ARITHMETIC;
@@ -1311,10 +1191,10 @@ static SHELL_NONNULL(1, 2) bool compound_abstract_element_count(
   size_t literal_start = 0;
   bool found_span = false;
   char quote = 0, literal_quote = 0;
-  compound_abstract_span_iterator_t iterator;
-  compound_abstract_span_iterator_init(&iterator, token);
-  compound_abstract_span_t span;
-  while (compound_abstract_span_iterator_next(&iterator, &span)) {
+  shell_word_fragment_scan_t iterator = {0};
+  shell_word_fragment_view_t span;
+  while (shell_source_next_word_fragment(token->start, token->length, &iterator,
+                                         &span)) {
     quote = iterator.quote;
     if (!compound_abstract_count_literal(token, literal_start, span.start,
                                          literal_quote, quote, &total))
@@ -1332,40 +1212,6 @@ static SHELL_NONNULL(1, 2) bool compound_abstract_element_count(
     return false;
   *count = total;
   return true;
-}
-
-/* Whether the token type is a fragment that can be followed by more bytes of
- * the same shell word. */
-static bool abstract_token_is_word_fragment(shell_token_type_t type) {
-  switch (type) {
-  case SHELL_TOKEN_COMMAND:
-  case SHELL_TOKEN_ARGUMENT:
-  case SHELL_TOKEN_VARIABLE:
-  case SHELL_TOKEN_VARIABLE_QUOTED:
-  case SHELL_TOKEN_SPECIAL_VAR:
-  case SHELL_TOKEN_GLOB:
-  case SHELL_TOKEN_SUBSHELL:
-  case SHELL_TOKEN_ARITHMETIC:
-  case SHELL_TOKEN_PROCESS_SUB:
-  case SHELL_TOKEN_ANSI_C_QUOTED:
-  case SHELL_TOKEN_EXTGLOB:
-    return true;
-  default:
-    return false;
-  }
-}
-
-/* Whether token continues the shell word that previous ends, with only escaped
- * line endings between them: the lexer exposes the fragments of one word as
- * tokens, and a tilde after such a fragment is literal. Both tokens are spans
- * of source, which has length bytes. */
-static SHELL_NONNULL(1, 3, 4) bool abstract_token_continues_word(
-    const char *source, size_t length, const shell_token_t *previous,
-    const shell_token_t *token) {
-  return abstract_token_is_word_fragment(previous->type) &&
-         shell_source_skip_escaped_line_endings(
-             source, length, previous->position + previous->length) ==
-             token->position;
 }
 
 /* --- MAIN ABSTRACTION FUNCTION --- */
@@ -1481,48 +1327,31 @@ abstract_command_parse_impl(const char *command, size_t command_length,
   // complete pipeline or conditional sequence.
   for (size_t c = 0; c < cmd_count; c++) {
     shell_command_t *cmd = &cmds[c];
+    shell_lex_word_iterator_t words;
+    shell_lex_word_iterator_init(&words, cmd);
+    shell_lex_word_view_t word = {0};
     bool redirect_operand = false;
-    bool legacy_output_operand = false;
     for (size_t i = 0; i < cmd->token_count; i++) {
-      shell_token_t *tok = &cmd->tokens[i];
-      shell_token_t redirect_word;
-
+      const shell_token_t *tok = &cmd->tokens[i];
+      if (i == word.after) {
+        (void)shell_lex_word_next(&words, &word);
+        redirect_operand = false;
+        if (word.role == SHELL_LEX_ROLE_REDIRECT_OPERAND) {
+          const shell_token_t *op = &cmd->tokens[word.first - 1];
+          redirect_operand = redirection_consumes_operand(op) ||
+                             (redirection_is_legacy_output(op) &&
+                              shell_process_classify_legacy_output_target(
+                                  word.span.start, word.span.length) ==
+                                  SHELL_PROCESS_LEGACY_REDIRECT_PATH);
+        }
+      }
       if (shell_token_type_is_redirection(tok->type)) {
         abst->has_redirects = true;
-        redirect_operand = redirection_consumes_operand(tok);
-        legacy_output_operand = redirection_is_legacy_output(tok);
         continue;
       }
-
-      if (legacy_output_operand) {
-        /* A static pathname after `>&` is a redirection target; descriptors
-         * and unresolved words keep their ordinary classification. */
-        legacy_output_operand = false;
-        size_t operand_after = 0;
-        if (shell_source_skip_shell_word(command, command_length, tok->position,
-                                         &operand_after) &&
-            shell_process_classify_legacy_output_target(
-                command + tok->position, operand_after - tok->position) ==
-                SHELL_PROCESS_LEGACY_REDIRECT_PATH)
-          redirect_operand = true;
-      }
-
       if (redirect_operand) {
-        /* The diagnostic lexer can expose arithmetic/substitution fragments
-         * separately. A redirect consumes their complete shell word, not just
-         * its first fragment. Find that boundary once and consume the fragments
-         * in order; this is semantic ownership, not parse-result verification.
-         * The prevalidated source is complete, so its word always ends,
-         * including at a final lone backslash.
-         */
-        size_t after = 0;
-        (void)shell_source_skip_complete_shell_word(command, command_length,
-                                                    tok->position, &after);
-        redirect_word = *tok;
-        redirect_word.length = after - tok->position;
-        tok = &redirect_word;
-        while (i + 1 < cmd->token_count && cmd->tokens[i + 1].position < after)
-          i++;
+        tok = &word.span;
+        i = word.after - 1;
       }
 
       /* A simple word may combine a literal path prefix with one or more
@@ -1539,10 +1368,10 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         bool compound = false;
         size_t literal_start = 0;
         char quote = 0, literal_quote = 0;
-        compound_abstract_span_iterator_t iterator;
-        compound_abstract_span_iterator_init(&iterator, tok);
-        compound_abstract_span_t span;
-        while (compound_abstract_span_iterator_next(&iterator, &span)) {
+        shell_word_fragment_scan_t iterator = {0};
+        shell_word_fragment_view_t span;
+        while (shell_source_next_word_fragment(tok->start, tok->length,
+                                               &iterator, &span)) {
           quote = iterator.quote;
           if (!compound_abstract_append_literal(
                   abst, elements, &element_count, tok, literal_start,
@@ -1551,7 +1380,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
             break;
           }
 
-          if (span.type == COMPOUND_ABSTRACT_VARIABLE) {
+          if (span.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
             shell_abstract_variable_info_t variable = {0};
             if (!abstract_variable_info(tok->start + span.start,
                                         span.after - span.start, &variable) ||
@@ -1567,13 +1396,13 @@ abstract_command_parse_impl(const char *command, size_t command_length,
                          abst, elements, &element_count,
                          tok->start + span.start, span.after - span.start,
                          tok->position + span.start,
-                         span.type == COMPOUND_ABSTRACT_STRING
+                         span.kind == SHELL_WORD_FRAGMENT_ANSI_C
                              ? SHELL_ABSTRACT_STR
-                         : span.type == COMPOUND_ABSTRACT_ARITHMETIC
+                         : span.kind == SHELL_WORD_FRAGMENT_ARITHMETIC
                              ? SHELL_ABSTRACT_AR
                              : SHELL_ABSTRACT_CS,
-                         span.type == COMPOUND_ABSTRACT_STRING ? &idx_str
-                         : span.type == COMPOUND_ABSTRACT_ARITHMETIC
+                         span.kind == SHELL_WORD_FRAGMENT_ANSI_C ? &idx_str
+                         : span.kind == SHELL_WORD_FRAGMENT_ARITHMETIC
                              ? &idx_ar
                              : &idx_cs)) {
             allocation_failed = true;
@@ -1615,9 +1444,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         continue; // Not abstractable
 
       /* A tilde expands only at the start of a word. */
-      if (ab_type == SHELL_ABSTRACT_HP && i > 0 &&
-          abstract_token_continues_word(command, command_length,
-                                        &cmd->tokens[i - 1], tok))
+      if (ab_type == SHELL_ABSTRACT_HP && !redirect_operand && i != word.first)
         ab_type = SHELL_ABSTRACT_RP;
 
       // Determine index
@@ -2222,7 +2049,12 @@ static SHELL_NONNULL(1) bool token_is_option(const shell_token_t *token) {
          !shell_source_word_has_glob(token->start, token->length);
 }
 
-static const char *token_abbreviation(const shell_token_t *token) {
+static SHELL_NONNULL(1) const
+    char *token_abbreviation(const shell_lex_word_view_t *word) {
+  const shell_token_t *token = &word->span;
+  if (word->fragment_kinds & ((UINT64_C(1) << SHELL_TOKEN_GLOB) |
+                              (UINT64_C(1) << SHELL_TOKEN_EXTGLOB)))
+    return "GB";
   /* Active glob syntax takes precedence over option spelling, as in
    * shell_classify_raw_token(): only an ordinary option-shaped word is an
    * option. */
@@ -2317,8 +2149,9 @@ shell_build_type_netseq_impl(const char *command, size_t command_length,
       status = SHELL_PROCESS_EOVERFLOW;
       goto fail_type_netseq;
     }
-    while (shell_processed_word_iterator_next(&iterator, &word)) {
-      const char *abbreviation = token_abbreviation(&word);
+    shell_lex_word_view_t argument;
+    while (shell_processed_word_view_next(&iterator, &argument)) {
+      const char *abbreviation = token_abbreviation(&argument);
       size_t length = strlen(abbreviation);
       size_t framed = 0;
       if (shell_netstring_encoded_length(length, &framed) !=
@@ -2388,8 +2221,8 @@ shell_build_type_netseq_impl(const char *command, size_t command_length,
                                            &decoded_length);
     (void)shell_netstring_encoded_length(decoded_length, &inner_length);
     shell_processed_word_iterator_t sizing = iterator;
-    shell_token_t argument;
-    while (shell_processed_word_iterator_next(&sizing, &argument)) {
+    shell_lex_word_view_t argument;
+    while (shell_processed_word_view_next(&sizing, &argument)) {
       size_t length = strlen(token_abbreviation(&argument));
       size_t framed = 0;
       (void)shell_netstring_encoded_length(length, &framed);
@@ -2407,7 +2240,7 @@ shell_build_type_netseq_impl(const char *command, size_t command_length,
                                          decoded_length, &written);
     position += written;
     *position++ = ',';
-    while (shell_processed_word_iterator_next(&iterator, &argument)) {
+    while (shell_processed_word_view_next(&iterator, &argument)) {
       const char *abbreviation = token_abbreviation(&argument);
       size_t length = strlen(abbreviation);
       size_t prefix = 0;
@@ -2503,8 +2336,9 @@ shell_process_status_t shell_build_anomaly_netseqs_from_stages(
     command_total += raw_record_length;
 
     size_t type_inner_length = raw_record_length;
-    while (shell_processed_word_iterator_next(&iterator, &word)) {
-      size_t abbreviation_length = strlen(token_abbreviation(&word));
+    shell_lex_word_view_t argument;
+    while (shell_processed_word_view_next(&iterator, &argument)) {
+      size_t abbreviation_length = strlen(token_abbreviation(&argument));
       size_t record_length = 0;
       if (shell_netstring_encoded_length(abbreviation_length, &record_length) !=
               SHELL_NETSTRING_OK ||
@@ -2589,8 +2423,8 @@ shell_process_status_t shell_build_anomaly_netseqs_from_stages(
     size_t type_inner_length = 0;
     (void)shell_netstring_encoded_length(executable_length, &type_inner_length);
     shell_processed_word_iterator_t sizing = iterator;
-    shell_token_t argument;
-    while (shell_processed_word_iterator_next(&sizing, &argument)) {
+    shell_lex_word_view_t argument;
+    while (shell_processed_word_view_next(&sizing, &argument)) {
       size_t abbreviation_length = strlen(token_abbreviation(&argument));
       size_t record_length = 0;
       (void)shell_netstring_encoded_length(abbreviation_length, &record_length);
@@ -2617,7 +2451,7 @@ shell_process_status_t shell_build_anomaly_netseqs_from_stages(
                                          executable_length, &written);
     type_position = type_payload + written;
     *type_position++ = ',';
-    while (shell_processed_word_iterator_next(&iterator, &argument)) {
+    while (shell_processed_word_view_next(&iterator, &argument)) {
       const char *abbreviation = token_abbreviation(&argument);
       size_t abbreviation_length = strlen(abbreviation);
       (void)shell_netstring_write_prefix(type_position, SIZE_MAX,

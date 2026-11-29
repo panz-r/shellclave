@@ -602,6 +602,8 @@ if(BUILD_TESTING)
     shellsplit/tests/descriptor_move_test.c shellsplit_test)
   target_compile_definitions(shellsplit_descriptor_move_test PRIVATE
     SHELLSPLIT_TEST_ALLOCATOR SHELLSPLIT_TEST_SOURCE_SCANS)
+  target_include_directories(shellsplit_descriptor_move_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/shellsplit/tests)
   shellclave_add_production_test(shellsplit_descriptor_move_production_test
     shellsplit/tests/descriptor_move_test.c shellsplit)
   shellclave_add_test(shellsplit_depgraph_flow_test

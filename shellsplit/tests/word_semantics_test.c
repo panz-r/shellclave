@@ -4090,9 +4090,103 @@ static void semantics_test_processor_heredoc_work(void) {
   free(source);
 }
 
+/* The shared cursor exposes lexical roles before any argv projection and
+ * keeps physical spans, including continuations, without allocating strings. */
+static void semantics_test_shared_lexical_views(void) {
+  static const char source[] = "A=1 2>out <() x=1 -$((1))*";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, sizeof(source) - 1, &commands,
+                                &count) == SHELL_TOKENIZE_OK &&
+        count == 1);
+  shell_lex_word_iterator_t words;
+  shell_lex_word_iterator_init(&words, &commands[0]);
+  static const struct {
+    const char *spelling;
+    shell_lex_word_role_t role;
+    bool elided;
+  } expected[] = {
+      {"A=1", SHELL_LEX_ROLE_ASSIGNMENT, false},
+      {"2>", SHELL_LEX_ROLE_SYNTAX, false},
+      {"out", SHELL_LEX_ROLE_REDIRECT_OPERAND, false},
+      {"<()", SHELL_LEX_ROLE_COMMAND_POSITION, true},
+      {"x=1", SHELL_LEX_ROLE_ARGUMENT, false},
+      {"-$((1))*", SHELL_LEX_ROLE_ARGUMENT, false},
+  };
+  shell_lex_word_view_t word;
+  for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+    CHECK(shell_lex_word_next(&words, &word));
+    CHECK(word.role == expected[i].role && word.elided == expected[i].elided);
+    CHECK(word.span.start == source + word.span.position);
+    CHECK(word.span.length == strlen(expected[i].spelling) &&
+          memcmp(word.span.start, expected[i].spelling, word.span.length) == 0);
+  }
+  CHECK((word.fragment_kinds & (UINT64_C(1) << SHELL_TOKEN_ARITHMETIC)) &&
+        (word.fragment_kinds & (UINT64_C(1) << SHELL_TOKEN_GLOB)));
+  CHECK(!shell_lex_word_next(&words, &word));
+  shell_processed_argv_iterator_init(&words, &commands[0]);
+  CHECK(shell_processed_word_view_next(&words, &word) &&
+        word.span.length == 3 && memcmp(word.span.start, "x=1", 3) == 0);
+  shell_commands_free(commands, count);
+
+  static const char redirect[] = "3<>\\\n<(:)";
+  shell_lex_redirect_t header;
+  CHECK(shell_source_redirect_at(redirect, 0, sizeof(redirect) - 1, &header));
+  CHECK(header.numeric && header.descriptor == 3 && !header.duplicate &&
+        header.type == SHELL_TOKEN_REDIRECT_READ_WRITE &&
+        header.operator_end == 3);
+  CHECK(shell_source_redirect_extent(redirect, 0, sizeof(redirect) - 1,
+                                     &header) == sizeof(redirect) - 1);
+  CHECK(shell_source_redirect_legacy_output("1>\\\n&", 5));
+  CHECK(!shell_source_redirect_legacy_output("2>\\\n&", 5));
+
+  static const char fragment_source[] = "pre\"$x\"$((1))~/file";
+  size_t length = sizeof(fragment_source) - 1;
+  char *exact = malloc(length);
+  CHECK(exact);
+  memcpy(exact, fragment_source, length);
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  CHECK(shell_source_next_word_fragment(exact, length, &scan, &fragment) &&
+        fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+        fragment.quote == '"' && fragment.start == 4 && fragment.after == 6);
+  CHECK(shell_source_next_word_fragment(exact, length, &scan, &fragment) &&
+        fragment.kind == SHELL_WORD_FRAGMENT_ARITHMETIC &&
+        fragment.quote == 0 && fragment.start == 7);
+  CHECK(!shell_source_next_word_fragment(exact, length, &scan, &fragment));
+  free(exact);
+
+  static const struct {
+    const char *source;
+    bool pattern;
+  } features[] = {
+      {"echo ${x:-*.txt}", true},  {"echo ${x:-${y:-*}}", true},
+      {"echo ${x/a/*.txt}", true}, {"echo ${x/a/\"*\"}", false},
+      {"echo \"${x:-*}\"", false}, {"echo ${x:?*.txt}", false},
+      {"echo ${x#*.txt}", false},  {"echo <[ab]", true},
+      {"echo < [ab]", true},
+  };
+  for (size_t i = 0; i < sizeof(features) / sizeof(features[0]); i++) {
+    length = strlen(features[i].source);
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_fast(features[i].source, length, NULL, &fast) ==
+          SHELL_OK);
+    CHECK(fast.count == 1 && ((fast.cmds[0].features & SHELL_FEAT_GLOBS) !=
+                              0) == features[i].pattern);
+    commands = NULL;
+    count = 0;
+    CHECK(shell_tokenize_commands(features[i].source, length, &commands,
+                                  &count) == SHELL_TOKENIZE_OK &&
+          count == 1);
+    CHECK(commands[0].has_globs == features[i].pattern);
+    shell_commands_free(commands, count);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
+  semantics_test_shared_lexical_views();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
   semantics_test_logical_comment_boundaries();

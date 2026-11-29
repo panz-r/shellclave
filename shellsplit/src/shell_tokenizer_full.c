@@ -3090,12 +3090,14 @@ static SHELL_NONNULL(1, 2) bool note_expansions(shell_command_t *command,
 static SHELL_NONNULL(1,
                      2) void note_word_expansions(shell_command_t *command,
                                                   const shell_token_t *token) {
-  if (note_expansions(command, token->start, token->length, false))
+  if (note_expansions(command, token->start, token->length, false)) {
     command->has_variables |= shell_tokenizer_token_has_variable(token);
-  /* A default operand of an unquoted parameter expansion is globbed where the
-   * expansion stands, though the token itself is a variable, not a pattern. */
-  command->has_globs |=
-      shell_source_default_operand_has_glob(token->start, token->length);
+    /* The value operand of an unquoted parameter expansion is globbed where
+     * the expansion stands, though the token is a variable, not a pattern. */
+    if (!command->has_globs &&
+        shell_source_word_has_parameter_value_glob(token->start, token->length))
+      command->has_globs = true;
+  }
 }
 
 /* At command position the words of an `if` are structure, not command words:

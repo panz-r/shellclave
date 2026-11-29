@@ -2778,88 +2778,119 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_variable_expansion(
   return true;
 }
 
-/* Stateful iterator for ordinary and special parameter expansions in one
- * complete shell word. Command, backtick, process and arithmetic substitutions
- * are opaque spans: their bodies and quoting belong to separate structural
- * analysis, not to the enclosing word's scalar parameters. A complete braced
- * parameter expansion is emitted as one span, including its operand. Unlike a
- * raw '$' search it respects ordinary quoting, escaped bytes, and Bash ANSI-C
- * `$'...'` fragments (whose escaped apostrophes are not shell quote ends).
- * Input is an immutable span; NULL denotes an empty span only (length == 0).
- * Initialize scan to zero before the first call. Required, distinct writable
- * outputs and scan remain valid across calls; no match leaves outputs intact.
- */
+/* Streaming outer-word fragments. Literal gaps remain borrowed source spans;
+ * the quote at each boundary is part of the lexical fact, not inferred from
+ * the gap's spelling. Nested expansions are opaque here: the recursive
+ * expansion walker owns inspection of their operands and executable children.
+ * Initialize the cursor to zero. A complete immutable input span (NULL only
+ * for length zero) and distinct cursor/output storage are required. No arrays,
+ * decoded strings, or source copies are needed. */
+typedef enum {
+  SHELL_WORD_FRAGMENT_PARAMETER,
+  SHELL_WORD_FRAGMENT_COMMAND,
+  SHELL_WORD_FRAGMENT_PROCESS,
+  SHELL_WORD_FRAGMENT_ARITHMETIC,
+  SHELL_WORD_FRAGMENT_ANSI_C,
+} shell_word_fragment_kind_t;
+
+typedef struct {
+  size_t start, after;
+  shell_word_fragment_kind_t kind;
+  char quote;
+} shell_word_fragment_view_t;
+
 typedef struct {
   size_t position;
-  bool in_single_quote;
-  bool in_double_quote;
-} shell_source_variable_scan_t;
+  char quote;
+} shell_word_fragment_scan_t;
 
-static inline SHELL_NONNULL(3, 4, 5) bool shell_source_next_variable_expansion(
-    const char *input, size_t length, shell_source_variable_scan_t *scan,
-    size_t *start, size_t *after) {
+static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
+    const char *input, size_t length, shell_word_fragment_scan_t *scan,
+    shell_word_fragment_view_t *out) {
   while (scan->position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
     size_t position = scan->position;
     char c = input[position];
-    if (!scan->in_single_quote && !scan->in_double_quote && c == '$' &&
-        shell_source_logical_next_is(input, length, position, '\'', NULL)) {
-      size_t ansi_after = 0;
-      if (shell_source_skip_complete_ansi_c_quote(input, length, position,
-                                                  &ansi_after)) {
-        scan->position = ansi_after;
-        continue;
-      }
+    if (scan->quote == '\'') {
+      if (c == '\'')
+        scan->quote = 0;
+      scan->position++;
+      continue;
     }
-    if (c == '\\' && !scan->in_single_quote && position + 1 < length) {
-      size_t continued =
+    if (c == '\\') {
+      size_t after =
           shell_source_skip_escaped_line_endings(input, length, position);
-      if (continued != position) {
-        scan->position = continued;
-        continue;
-      }
-      scan->position += 2;
+      if (after != position)
+        scan->position = after;
+      else if (position + 1 < length &&
+               (!scan->quote || strchr("$`\"\\", input[position + 1])))
+        scan->position += 2;
+      else
+        scan->position++;
       continue;
     }
-    if (c == '\'' && !scan->in_double_quote) {
-      scan->in_single_quote = !scan->in_single_quote;
+    if ((!scan->quote && c == '\'') || c == '"') {
+      scan->quote = scan->quote ? 0 : c;
       scan->position++;
       continue;
     }
-    if (c == '"' && !scan->in_single_quote) {
-      scan->in_double_quote = !scan->in_double_quote;
-      scan->position++;
-      continue;
-    }
-    if (!scan->in_single_quote && c == '$' &&
-        shell_source_skip_variable_expansion(input, length, position, after)) {
-      *start = position;
-      scan->position = *after;
-      return true;
-    }
-    if (!scan->in_single_quote) {
+    size_t after = 0;
+    shell_word_fragment_kind_t kind = SHELL_WORD_FRAGMENT_PARAMETER;
+    if (!scan->quote && c == '$' &&
+        shell_source_skip_complete_ansi_c_quote(input, length, position,
+                                                &after)) {
+      kind = SHELL_WORD_FRAGMENT_ANSI_C;
+    } else if (c == '$' && shell_source_skip_variable_expansion(
+                               input, length, position, &after)) {
+      /* The complete parameter owns its nested operand. */
+    } else {
       bool recognized = false;
-      size_t substitution_after = 0;
       if ((c == '$' || c == '`') &&
-          !shell_source_skip_double_quote_expansion(
-              input, length, position, &recognized, &substitution_after))
+          !shell_source_skip_double_quote_expansion(input, length, position,
+                                                    &recognized, &after))
         return false;
       if (recognized) {
-        scan->position = substitution_after;
-        continue;
-      }
-      size_t open = 0;
-      if (!scan->in_double_quote && (c == '<' || c == '>') &&
-          shell_source_process_substitution_open(input, length, position,
-                                                 &open)) {
-        if (!shell_source_find_balanced_parentheses(input, length, open,
-                                                    &substitution_after))
-          return false;
-        scan->position = substitution_after;
-        continue;
+        kind = c == '$' && shell_source_dollar_arithmetic_open(input, length,
+                                                               position, NULL)
+                   ? SHELL_WORD_FRAGMENT_ARITHMETIC
+                   : SHELL_WORD_FRAGMENT_COMMAND;
+      } else {
+        size_t open;
+        if (!scan->quote && (c == '<' || c == '>') &&
+            shell_source_process_substitution_open(input, length, position,
+                                                   &open)) {
+          if (!shell_source_find_balanced_parentheses(input, length, open,
+                                                      &after))
+            return false;
+          kind = SHELL_WORD_FRAGMENT_PROCESS;
+        } else {
+          scan->position++;
+          continue;
+        }
       }
     }
-    scan->position++;
+    *out = (shell_word_fragment_view_t){position, after, kind, scan->quote};
+    scan->position = after;
+    return true;
+  }
+  return false;
+}
+
+/* Parameter-only projection used by the diagnostic tokenizer and renderer.
+ * It shares the same quote state and opaque-child boundaries as abstraction.
+ * The outputs remain unchanged on no match, including an empty span. */
+typedef shell_word_fragment_scan_t shell_source_variable_scan_t;
+
+static inline SHELL_NONNULL(3, 4, 5) bool shell_source_next_variable_expansion(
+    const char *input, size_t length, shell_source_variable_scan_t *scan,
+    size_t *start, size_t *after) {
+  shell_word_fragment_view_t fragment;
+  while (shell_source_next_word_fragment(input, length, scan, &fragment)) {
+    if (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
+      *start = fragment.start;
+      *after = fragment.after;
+      return true;
+    }
   }
   return false;
 }
@@ -4671,46 +4702,6 @@ shell_source_parse_named_fd_redirect(const char *input, size_t start,
   return true;
 }
 
-/* A redirection token consumes one following shell word unless its target is
- * already part of the token (for example, `2>&1` or `2>&-`).  Keep this
- * spelling-level rule shared by canonical command construction and dependency
- * analysis: `>&$fd` is normally tokenized as `>&` plus `$fd`, but `$fd` is a
- * descriptor operand, never argv. */
-static inline bool shell_source_redirection_consumes_word(const char *input,
-                                                          size_t length) {
-  if (!input || length == 0)
-    return false;
-  /* The lexer keeps a terminal physical continuation in the redirect token's
-   * raw span. It disappears before shell grammar assigns the following word
-   * to the operator, so all spelling checks below must stop at that logical
-   * end rather than the source-buffer end. */
-  size_t logical_end =
-      shell_source_skip_escaped_line_endings_backward(input, length, length);
-  if (logical_end == 0)
-    return false;
-  /* `>|` is the one ordinary output spelling whose last byte is not the
-   * operator that introduced the pathname. Match it after lexical removal of
-   * physical continuations too: `>\\\n|path` is still a clobber redirect,
-   * never a pipe followed by argv. */
-  size_t after = 0;
-  uint32_t descriptor = 0;
-  if (shell_source_parse_named_fd_redirect(input, 0, logical_end, &after)) {
-    /* `after` already names the direction byte. */
-  } else {
-    shell_source_io_number_t io_number = shell_source_parse_io_number(
-        input, 0, logical_end, &after, &descriptor);
-    if (io_number == SHELL_SOURCE_IO_NUMBER_OVERFLOW)
-      return false;
-  }
-  size_t operator_after = 0;
-  if (shell_source_match_logical_punctuation(input, logical_end, after, ">|",
-                                             &operator_after) &&
-      operator_after == logical_end)
-    return true;
-  char last = input[logical_end - 1];
-  return last == '<' || last == '>' || last == '&';
-}
-
 /* A move suffix is the last source dash outside a completed quoted fragment.
  * The caller supplies one complete shell word; escaped dashes count too,
  * whereas a dash inside a final quoted fragment does not. Strip only lexical
@@ -4862,87 +4853,15 @@ shell_source_arithmetic_content(const char *input, size_t length,
  * recognizes `>first>second` as two operations rather than one filename.
  * Quotes and all substitution forms are opaque, keeping the result an exact
  * source span even when a substituted value contains separators or spaces. */
-static inline size_t shell_source_skip_redirect_word(const char *input,
-                                                     size_t position,
-                                                     size_t end) {
-  bool word_boundary = true;
-  while (position < end) {
-    char c = input[position];
-    if (shell_source_comment_starts(c, word_boundary))
-      break;
-    size_t continued =
-        shell_source_skip_escaped_line_endings(input, end, position);
-    if (continued != position) {
-      position = continued;
-      continue;
-    }
-    word_boundary = false;
-    size_t pid_after = 0;
-    if (shell_source_skip_pid_parameter(input, end, position, &pid_after)) {
-      position = pid_after;
-      continue;
-    }
-    if (c == '$' &&
-        shell_source_logical_next_is(input, end, position, '{', NULL)) {
-      size_t parameter_after = 0;
-      if (!shell_source_skip_parameter_expansion(input, end, position,
-                                                 &parameter_after))
-        return end;
-      position = parameter_after;
-      continue;
-    }
-    size_t extglob_after = 0;
-    if (shell_source_skip_extglob(input, end, position, &extglob_after)) {
-      position = extglob_after;
-      continue;
-    }
-    if (shell_source_extglob_unfinished(input, end, position))
-      return end;
-    if (c == '$' &&
-        shell_source_logical_next_is(input, end, position, '\'', NULL)) {
-      size_t quoted = 0;
-      if (!shell_source_skip_complete_ansi_c_quote(input, end, position,
-                                                   &quoted))
-        return end;
-      position = quoted;
-      continue;
-    }
-    if (c == '\\' && position + 1 < end) {
-      position += 2;
-      continue;
-    }
-    if (c == '\'' || c == '"') {
-      position = shell_source_skip_quoted_text(input, end, position, c);
-      continue;
-    }
-    if (c == '`') {
-      position = shell_source_skip_quoted_text(input, end, position, c);
-      continue;
-    }
-    if (c == '$' &&
-        shell_source_dollar_arithmetic_open(input, end, position, NULL)) {
-      size_t after = 0;
-      if (!shell_source_skip_arithmetic_expansion(input, end, position, &after))
-        return end;
-      position = after;
-      continue;
-    }
-    size_t substitution_open = 0;
-    if ((c == '$' && shell_source_dollar_parentheses_open(
-                         input, end, position, &substitution_open)) ||
-        ((c == '<' || c == '>') &&
-         shell_source_process_substitution_open(input, end, position,
-                                                &substitution_open))) {
-      position =
-          shell_source_skip_balanced_parentheses(input, end, substitution_open);
-      continue;
-    }
-    if (shell_source_space((unsigned char)c) || c == '|' || c == ';' ||
-        c == '&' || c == '<' || c == '>' || c == '(' || c == ')')
-      break;
-    position++;
-  }
-  return position;
+static SHELL_NONNULL(1) inline size_t
+    shell_source_skip_redirect_word(const char *input, size_t position,
+                                    size_t end) {
+  position = shell_source_skip_escaped_line_endings(input, end, position);
+  if (position == end || shell_source_comment_starts(input[position], true))
+    return position;
+  size_t after;
+  return shell_source_skip_shell_word(input, end, position, &after) ? after
+                                                                    : end;
 }
 
 /* Brace classification needs no stack: a nested '{' permanently disqualifies
@@ -5190,105 +5109,67 @@ static SHELL_NONNULL(1) inline size_t
   return length;
 }
 
-/* Whether an unquoted parameter expansion in the word has a default or
- * alternative operand (`${X:-*}`, `${@+a?}`) with active pathname syntax: the
- * operand is itself a word, expanded and globbed where the expansion stands.
- * The replacement of `${X/pattern/replacement}` is such a word too, while its
- * pattern is not, and the message of `${X:?word}` is a diagnostic. Pattern
- * removal (`#`, `%`), substring and case operators, name enumeration and an
- * expansion inside double quotes have other semantics and are not pathname
- * patterns. The walk follows the logical source, with escaped line endings
- * removed, names the parameter by the shared recognizer and skips executable
- * children, which are separate inspections with their own quoting. The word
- * outside any such operand is the caller's: its own glob syntax is reported by
- * shell_source_word_has_glob. input spans length bytes and may be unfinished;
- * an expansion that does not close ends the walk.
- *
- * Work is linear in the word for each level of nested default operands, and a
- * nested expansion that the scanners accept has at most
- * SHELL_MAX_SUBCOMMANDS - 1 levels, so the recursion depth and the total work
- * are bounded by a constant multiple of length. */
-static SHELL_NONNULL(1) inline bool shell_source_default_operand_has_glob(
-    const char *input, size_t length) {
-  char quote = 0;
-  for (size_t position = 0; position < length;) {
-    SHELL_SOURCE_WORD_SCAN(1);
-    size_t logical =
-        shell_source_skip_escaped_line_endings(input, length, position);
-    if (logical != position) {
-      position = logical;
-      continue;
-    }
-    char byte = input[position];
-    if (quote == '\'') {
-      quote = byte == '\'' ? 0 : quote;
-      position++;
-      continue;
-    }
-    if (byte == '\\') {
-      position += position + 1 < length ? 2 : 1;
-      continue;
-    }
-    if (byte == '\'' && !quote) {
-      quote = '\'';
-      position++;
-      continue;
-    }
-    if (byte == '"') {
-      quote = quote ? 0 : '"';
-      position++;
-      continue;
-    }
-    if (byte != '$' && byte != '`') {
-      position++;
-      continue;
-    }
-    bool recognized = false;
-    size_t after = 0;
-    if (!shell_source_skip_double_quote_expansion(input, length, position,
-                                                  &recognized, &after))
-      return false;
-    if (!recognized) {
-      position++;
-      continue;
-    }
-    size_t open = 0;
-    if (!quote && byte == '$' &&
-        shell_source_logical_next_is(input, length, position, '{', &open) &&
-        after >= open + 2) {
-      size_t cursor = open + 1;
-      if (shell_source_skip_parameter_base(input, length, &cursor) ==
-          SHELL_SOURCE_PARAMETER_COMPLETE) {
-        cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
-        bool colon = cursor < after && input[cursor] == ':';
-        if (colon)
-          cursor =
-              shell_source_skip_escaped_line_endings(input, length, cursor + 1);
-        if (cursor < after && cursor + 1 < after) {
-          const char *operand = input + cursor + 1;
-          size_t operand_length = after - 1 - (cursor + 1);
-          bool value = strchr("-=+", input[cursor]) != NULL;
-          if (!value && !colon && input[cursor] == '/') {
-            if (strchr("/#%", operand[0]) != NULL) {
-              operand++;
-              operand_length--;
-            }
-            size_t start =
-                shell_source_replacement_start(operand, operand_length);
-            operand += start;
-            operand_length -= start;
-            value = true;
-          }
-          if (value &&
-              (shell_source_word_has_glob(operand, operand_length) ||
-               shell_source_default_operand_has_glob(operand, operand_length)))
-            return true;
-        }
-      }
-    }
-    position = after;
+/* Only value-producing operands of unquoted parameter expansions can
+ * contribute pathname patterns to the enclosing word. Match patterns and
+ * error-message operands do not. This entry receives an already framed
+ * expansion, including its closing brace. Recursion is bounded by the same
+ * depth limit as the source frontend. No descendant command body is scanned
+ * as part of its parent's pathname context. */
+static SHELL_NONNULL(1) inline bool shell_source_word_parameter_glob_impl(
+    const char *input, size_t length, unsigned depth);
+
+static SHELL_NONNULL(1) inline bool shell_source_parameter_value_has_glob(
+    const char *input, size_t length, unsigned depth) {
+  size_t open;
+  if (depth >= SHELL_MAX_SUBCOMMANDS ||
+      !shell_source_logical_next_is(input, length, 0, '{', &open))
+    return false;
+  size_t cursor = open + 1;
+  if (shell_source_skip_parameter_base(input, length, &cursor) !=
+      SHELL_SOURCE_PARAMETER_COMPLETE)
+    return false;
+  cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+  bool colon = cursor < length && input[cursor] == ':';
+  if (colon)
+    cursor = shell_source_logical_following(input, length, cursor);
+  if (cursor >= length || cursor + 1 >= length)
+    return false;
+  size_t operand = shell_source_logical_following(input, length, cursor);
+  size_t end = length - 1;
+  if (operand >= end)
+    return false;
+  if (!colon && input[cursor] == '/') {
+    if (strchr("/#%", input[operand]))
+      operand = shell_source_logical_following(input, end, operand);
+    operand += shell_source_replacement_start(input + operand, end - operand);
+  } else if (!strchr("-=+", input[cursor])) {
+    return false;
+  }
+  return operand < end &&
+         (shell_source_word_has_glob(input + operand, end - operand) ||
+          shell_source_word_parameter_glob_impl(input + operand, end - operand,
+                                                depth + 1));
+}
+
+static SHELL_NONNULL(1) inline bool shell_source_word_parameter_glob_impl(
+    const char *input, size_t length, unsigned depth) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  while (shell_source_next_word_fragment(input, length, &scan, &fragment)) {
+    if (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER && !fragment.quote &&
+        shell_source_parameter_value_has_glob(
+            input + fragment.start, fragment.after - fragment.start, depth))
+      return true;
   }
   return false;
+}
+
+/* The parameter-value projection is separate from outer lexical glob tokens:
+ * a VARIABLE token retains that identity even when its default has a glob. */
+static SHELL_NONNULL(1) inline bool shell_source_word_has_parameter_value_glob(
+    const char *input, size_t length) {
+  return memchr(input, '$', length) &&
+         shell_source_word_parameter_glob_impl(input, length, 0);
 }
 
 /* Match a whole, unquoted scalar parameter word for a name-only callback.
@@ -6319,116 +6200,136 @@ static SHELL_NONNULL(1, 4, 5) inline shell_token_type_t
   return SHELL_TOKEN_REDIRECT_IN;
 }
 
-/* At a lexical word boundary, skip one complete redirection and its operand.
- * The calling redirect-list walk supplies the boundary. Return the original
- * position when it is not a valid redirect at that offset. This is shared by
- * compound boundary detection and prefix validation so descriptor punctuation
- * never becomes a spurious command separator. */
-static inline size_t shell_source_skip_redirect(const char *input,
-                                                size_t position, size_t end) {
-  if (!input || position >= end)
-    return position;
-  /* Bash's combined-output operators have no io-number or named-descriptor
-   * form.  In `2&>file`, `2` is consequently a shell word followed by an
-   * unprefixed `&>` redirect, not a descriptor for that redirect.  Detect
-   * these operators before considering descriptor prefixes so compound-tail
-   * validation cannot consume that word as part of the redirect. */
-  size_t combined_after = position;
-  bool combined_output = shell_source_match_logical_punctuation(
-                             input, end, position, "&>>", &combined_after) ||
-                         shell_source_match_logical_punctuation(
-                             input, end, position, "&>", &combined_after);
-  size_t cursor = position;
-  uint32_t descriptor = 0;
-  bool named_fd = false;
-  shell_source_io_number_t numeric_fd = SHELL_SOURCE_IO_NUMBER_NONE;
-  if (!combined_output) {
-    named_fd = shell_source_parse_named_fd_at_word_start(input, position, end,
-                                                         &cursor);
-    if (named_fd)
-      cursor = shell_source_skip_escaped_line_endings(input, end, cursor);
-  }
-  if (!combined_output && !named_fd)
-    numeric_fd = shell_source_parse_io_number(input, position, end, &cursor,
-                                              &descriptor);
-  if (numeric_fd == SHELL_SOURCE_IO_NUMBER_OVERFLOW)
-    return position;
-  /* Bash requires `{name}` immediately before its redirect operator. Numeric
-   * io_number syntax also permits no physical whitespace. Escaped physical
-   * line endings have already been removed by shell lexical processing, so
-   * they may still bridge the descriptor and its operator. */
-  if ((named_fd || numeric_fd == SHELL_SOURCE_IO_NUMBER_VALID) &&
-      cursor < end && shell_source_space((unsigned char)input[cursor]))
-    return position;
-  if (combined_output) {
-    cursor = combined_after;
-  } else {
-    cursor = shell_source_skip_inline_continuations(input, end, cursor);
-    if (cursor == end || (input[cursor] != '<' && input[cursor] != '>'))
-      return position;
-  }
+/* A borrowed lexical redirect header. Offsets refer to the unchanged source;
+ * operator_end excludes the operand and any trailing trivia. An unprefixed
+ * operator has neither named nor numeric provenance. No descriptor routing or
+ * expansion is attempted here. All consumers use the same longest-match
+ * operator and prefix decision, including escaped physical continuations. */
+typedef struct {
+  size_t operator_start, operator_end, name_end;
+  uint32_t descriptor;
+  shell_token_type_t type;
+  bool numeric, named, duplicate;
+} shell_lex_redirect_t;
 
-  size_t operator_end;
-  bool duplicate;
-  shell_token_type_t operator_type = shell_source_redirect_operator(
-      input, end, combined_output ? position : cursor, &operator_end,
-      &duplicate);
-  bool heredoc = operator_type == SHELL_TOKEN_HEREDOC;
-  if (heredoc) {
-    /* Start at the operator's exact end: only an immediately adjacent dash
-     * is <<- syntax. Delimiter fragments have their own word grammar. */
+/* At a known lexical word boundary, start <= end. On false no header is
+ * published. A process substitution, including one after digits or {name},
+ * is a word fragment. Combined output never accepts a descriptor prefix. */
+static SHELL_NONNULL(1, 4) inline bool shell_source_redirect_at(
+    const char *input, size_t start, size_t end, shell_lex_redirect_t *out) {
+  if (start == end)
+    return false;
+  shell_lex_redirect_t redirect = {0};
+  size_t operator_start = start;
+  if (input[start] == '&') {
+    if (!shell_source_logical_next_is(input, end, start, '>', NULL))
+      return false;
+  } else {
+    if (input[start] == '{' && shell_source_parse_named_fd_at_word_start(
+                                   input, start, end, &redirect.name_end)) {
+      redirect.named = true;
+      operator_start = redirect.name_end;
+    } else if (shell_ascii_digit((unsigned char)input[start])) {
+      shell_source_io_number_t number = shell_source_parse_io_number(
+          input, start, end, &operator_start, &redirect.descriptor);
+      if (number == SHELL_SOURCE_IO_NUMBER_OVERFLOW)
+        return false;
+      redirect.numeric = number == SHELL_SOURCE_IO_NUMBER_VALID;
+    }
+    operator_start =
+        shell_source_skip_escaped_line_endings(input, end, operator_start);
+    if (operator_start == end ||
+        (input[operator_start] != '<' && input[operator_start] != '>') ||
+        shell_source_process_substitution_open(input, end, operator_start,
+                                               NULL))
+      return false;
+  }
+  redirect.operator_start = operator_start;
+  redirect.type = shell_source_redirect_operator(
+      input, end, operator_start, &redirect.operator_end, &redirect.duplicate);
+  *out = redirect;
+  return true;
+}
+
+/* The diagnostic lexer may include the whole descriptor operand or heredoc
+ * delimiter in its token. Only an operator with no retained operand consumes
+ * another word. The isolated token is a complete readable span. */
+static inline bool shell_source_redirection_consumes_word(const char *input,
+                                                          size_t length) {
+  if (!input || length == 0)
+    return false;
+  shell_lex_redirect_t redirect;
+  return shell_source_redirect_at(input, 0, length, &redirect) &&
+         shell_source_skip_escaped_line_endings(
+             input, length, redirect.operator_end) == length;
+}
+
+/* An unprefixed or explicit fd-1 >& operator may select a combined pathname.
+ * This is lexical eligibility only; its operand decides the semantic form. */
+static SHELL_NONNULL(1) inline bool shell_source_redirect_legacy_output(
+    const char *input, size_t length) {
+  shell_lex_redirect_t redirect;
+  return shell_source_redirect_at(input, 0, length, &redirect) &&
+         redirect.type == SHELL_TOKEN_REDIRECT_ERR && redirect.duplicate &&
+         !redirect.named && (!redirect.numeric || redirect.descriptor == 1) &&
+         shell_source_skip_escaped_line_endings(
+             input, length, redirect.operator_end) == length;
+}
+
+/* Skip the operand of an established redirect. Draft callers can receive an
+ * unfinished operand ending at end; their framing boundary qualifies it.
+ * Heredoc delimiters own their separate nonexpanding word grammar. */
+static SHELL_NONNULL(1, 4) inline size_t
+    shell_source_redirect_extent(const char *input, size_t position, size_t end,
+                                 const shell_lex_redirect_t *redirect) {
+  size_t cursor = redirect->operator_end;
+  if (redirect->type == SHELL_TOKEN_HEREDOC) {
     shell_source_pending_heredoc_t pending;
-    cursor = operator_end;
     return shell_source_parse_heredoc_delimiter(input, end, &cursor, &pending)
                ? cursor
                : position;
   }
-  cursor = operator_end;
   cursor = shell_source_skip_inline_continuations(input, end, cursor);
   size_t operand = cursor;
-  if (duplicate) {
-    /* A duplication target is usually one complete shell word. The raw close
-     * marker is the exception: Bash recognizes the immediate `-` in
-     * `>&-file` as `>&-`, then parses `file` as the following command word.
-     * Preserve that lexical boundary here. Quoted and escaped spellings still
-     * take the normal whole-word path and are classified after decoding. */
+  if (redirect->duplicate) {
     size_t close_end = shell_source_redirect_close_end(input, cursor, end);
-    if (close_end != cursor) {
-      cursor = close_end;
-    } else if (cursor < end && (input[cursor] == '<' || input[cursor] == '>')) {
-      /* `>& >(consumer)` uses Bash's legacy combined-output spelling. Its
-       * operand is still one process-substitution word, not a second redirect
-       * that ends the surrounding redirect list. */
-      size_t open = 0;
-      if (!shell_source_process_substitution_open(input, end, cursor, &open))
-        return position;
-      size_t after = 0;
-      if (!shell_source_find_balanced_parentheses(input, end, open, &after))
-        return position;
-      cursor = shell_source_skip_redirect_word(input, after, end);
-    } else {
-      cursor = shell_source_skip_redirect_word(input, cursor, end);
-    }
-  } else if (cursor < end && (input[cursor] == '<' || input[cursor] == '>')) {
-    /* A process-substitution operand remains one redirect operand even when
-     * whitespace separates it from its redirection operator: `> >(cmd)` and
-     * `< <(cmd)`. */
-    size_t open = 0;
-    if (!shell_source_process_substitution_open(input, end, cursor, &open))
-      return position;
-    size_t after = 0;
-    if (!shell_source_find_balanced_parentheses(input, end, open, &after))
-      return position;
-    cursor = shell_source_skip_redirect_word(input, after, end);
-  } else if (cursor < end && cursor == operator_end && input[cursor] == '(') {
-    size_t after = 0;
+    if (close_end != cursor)
+      return close_end;
+  }
+  /* Preserve the existing adjacent-parentheses recovery used by the draft
+   * collector. Ordinary process substitutions are handled by word framing. */
+  if (!redirect->duplicate && cursor < end &&
+      cursor == redirect->operator_end && input[cursor] == '(') {
+    size_t after;
     if (!shell_source_find_balanced_parentheses(input, end, cursor, &after))
       return position;
-    cursor = shell_source_skip_redirect_word(input, after, end);
-  } else {
-    cursor = shell_source_skip_redirect_word(input, cursor, end);
+    return shell_source_skip_shell_word(input, end, after, &cursor) ? cursor
+                                                                    : end;
   }
+  /* The legacy redirect-list probe distinguishes an unfinished direct process
+   * substitution from a received ordinary word tail. Keep that outcome while
+   * delegating the complete word (including its suffix) to the shared scanner.
+   */
+  if (cursor < end && (input[cursor] == '<' || input[cursor] == '>')) {
+    size_t open, after;
+    if (!shell_source_process_substitution_open(input, end, cursor, &open) ||
+        !shell_source_find_balanced_parentheses(input, end, open, &after))
+      return position;
+    return shell_source_skip_shell_word(input, end, after, &cursor) ? cursor
+                                                                    : end;
+  }
+  cursor = shell_source_skip_redirect_word(input, cursor, end);
   return operand == cursor ? position : cursor;
+}
+
+/* Shared compound-tail / prefix scanner. The caller establishes the word
+ * boundary; failure leaves the original offset unchanged. */
+static inline size_t shell_source_skip_redirect(const char *input,
+                                                size_t position, size_t end) {
+  shell_lex_redirect_t redirect;
+  if (!input || !shell_source_redirect_at(input, position, end, &redirect))
+    return position;
+  return shell_source_redirect_extent(input, position, end, &redirect);
 }
 
 typedef struct {

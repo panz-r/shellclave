@@ -520,146 +520,20 @@ typedef struct {
   bool malformed;
 } dep_token_list_t;
 
-/* After the operator of a redirection: an `&` and, when a `-` follows it
- * logically, that close marker. An escaped line ending between the two is
- * removed before the marker is recognized, so `>&\<LF>-file` closes the
- * descriptor and leaves `file` as an argument, like `>&-file`. */
-static uint32_t scan_duplication_marker(const char *cmd, uint32_t cursor,
-                                        uint32_t end) {
-  if (cursor < end && cmd[cursor] == '&') {
-    cursor++;
-    uint32_t marker =
-        (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, cursor);
-    if (marker < end && cmd[marker] == '-')
-      cursor = marker + 1;
-  }
-  return cursor;
-}
-
-static uint32_t scan_redirect_token(const char *cmd, uint32_t pos,
-                                    uint32_t end) {
-  /* Bash combined stdout/stderr redirections have no numeric io_number.
-   * Keep the complete operator as one token so its following operand is not
-   * misread as an executable command. */
-  size_t combined_after = pos;
-  if (shell_source_match_logical_punctuation(cmd, end, pos, "&>>",
-                                             &combined_after) ||
-      shell_source_match_logical_punctuation(cmd, end, pos, "&>",
-                                             &combined_after))
-    return (uint32_t)combined_after;
-  size_t named_operator = 0;
-  if (shell_source_parse_named_fd_redirect_at_word_start(cmd, pos, end,
-                                                         &named_operator)) {
-    uint32_t cursor = (uint32_t)named_operator + 1;
-    char operator_char = cmd[named_operator];
-    cursor = (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, cursor);
-    if (cursor < end && cmd[cursor] == operator_char)
-      cursor++;
-    else if (cursor < end && ((operator_char == '<' && cmd[cursor] == '>') ||
-                              (operator_char == '>' && cmd[cursor] == '|')))
-      cursor++;
-    /* Preserve Bash's raw close-marker boundary: `>&-file` closes the
-     * descriptor with `>&-` and leaves `file` as argv. Numeric prefixes stay
-     * whole-word operands so `>&123file` remains a legacy combined-output
-     * pathname. */
-    cursor = (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, cursor);
-    return scan_duplication_marker(cmd, cursor, end);
-  }
-  size_t parsed_after = 0;
-  uint32_t descriptor = 0;
-  shell_source_io_number_t io_number =
-      shell_source_parse_io_number(cmd, pos, end, &parsed_after, &descriptor);
-  if (io_number == SHELL_SOURCE_IO_NUMBER_OVERFLOW)
-    return pos;
-  uint32_t cursor =
-      (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, parsed_after);
-  if (cursor >= end || (cmd[cursor] != '<' && cmd[cursor] != '>'))
-    return pos;
-  /* `2>(cmd)` is one word holding a process substitution (`echo 2>(:)` prints
-   * `2/dev/fd/63`), not a descriptor redirect whose operand is `(cmd)`. */
-  if (shell_source_process_substitution_open(cmd, end, cursor, NULL))
-    return pos;
-
-  char operator_char = cmd[cursor++];
-  cursor = (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, cursor);
-  if (cursor < end && cmd[cursor] == operator_char)
-    cursor++;
-  else if (cursor < end && ((operator_char == '<' && cmd[cursor] == '>') ||
-                            (operator_char == '>' && cmd[cursor] == '|')))
-    cursor++;
-  cursor = (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, cursor);
-  return scan_duplication_marker(cmd, cursor, end);
-}
-
-/* Consume one complete source word without interpreting its expansion value.
- * The dependency graph and canonical netargv both need shell-word boundaries,
- * rather than the smaller lexical fragments used to inspect substitutions.
- * In particular, `prefix$(cmd)suffix` and `prefix<(cmd)suffix` remain one
- * argument even though their embedded command bodies are analyzed separately.
- */
+/* Range grammar has already qualified these words. Keep the existing graph
+ * convention that an unquoted parenthesis inside a preframed range is not a
+ * list boundary, and allow a final literal backslash in complete input. */
 static bool scan_word_token(const char *cmd, uint32_t end, uint32_t *position) {
-  uint32_t pos = *position;
-  while (pos < end) {
-    char c = cmd[pos];
-    size_t pid_after = 0;
-    if (shell_source_skip_pid_parameter(cmd, end, pos, &pid_after)) {
-      pos = (uint32_t)pid_after;
-      continue;
-    }
-    if (c == '$' && shell_source_logical_next_is(cmd, end, pos, '{', NULL)) {
-      size_t after = 0;
-      if (!shell_source_skip_parameter_expansion(cmd, end, pos, &after))
-        return false;
-      pos = (uint32_t)after;
-      continue;
-    }
-    size_t extglob_after = 0;
-    if (shell_source_skip_extglob(cmd, end, pos, &extglob_after)) {
-      pos = (uint32_t)extglob_after;
-      continue;
-    }
-    if (c == '\\' && pos + 1 < end) {
-      /* The escaped byte is literal, so an escaped `$(` must not require a
-       * matching close parenthesis. Parentheses are ordinary word bytes here.
-       */
-      pos += 2;
-      continue;
-    }
-    if (c == '$' && shell_source_logical_next_is(cmd, end, pos, '\'', NULL)) {
-      size_t after = 0;
-      if (!shell_source_skip_complete_ansi_c_quote(cmd, end, pos, &after))
-        return false;
-      pos = (uint32_t)after;
-      continue;
-    }
-    if (c == '\'' || c == '"' || c == '`') {
-      size_t after = shell_source_skip_quoted_text(cmd, end, pos, c);
-      pos = (uint32_t)after;
-      continue;
-    }
-    size_t open = 0;
-    if (c == '$' &&
-        shell_source_dollar_parentheses_open(cmd, end, pos, &open)) {
-      size_t after = 0;
-      if (!shell_source_find_balanced_parentheses(cmd, end, open, &after))
-        return false;
-      pos = (uint32_t)after;
-      continue;
-    }
-    if ((c == '<' || c == '>') &&
-        shell_source_process_substitution_open(cmd, end, pos, &open)) {
-      size_t after = 0;
-      if (!shell_source_find_balanced_parentheses(cmd, end, open, &after))
-        return false;
-      pos = (uint32_t)after;
-      continue;
-    }
-    if (shell_source_space((unsigned char)c) || c == '|' || c == ';' ||
-        c == '&' || c == '<' || c == '>')
-      break;
-    pos++;
+  size_t after;
+  if (!shell_source_skip_shell_word_impl(cmd, end, *position, &after, false)) {
+    if (cmd[end - 1] != '\\' ||
+        !shell_source_skip_shell_word_impl(cmd, end - 1, *position, &after,
+                                           false) ||
+        after != end - 1)
+      return false;
+    after = end;
   }
-  *position = pos;
+  *position = (uint32_t)after;
   return true;
 }
 
@@ -725,32 +599,29 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
                             digits != SHELL_SOURCE_IO_NUMBER_OVERFLOW;
       duplication_operand_pending = false;
     }
-    uint32_t redirect_end =
-        duplication_operand ? pos : scan_redirect_token(cmd, pos, end);
-    /* Inline document ranges remain separate for document construction, but
-     * belong to this execution stage. They must not become argv or FILE
-     * redirects when a stage resumes its ordinary words after the marker. */
-    size_t operator_pos = pos;
-    uint32_t ignored_fd = 0;
-    bool named_prefix = shell_source_parse_named_fd_redirect_at_word_start(
-        cmd, pos, end, &operator_pos);
-    shell_source_io_number_t numeric_prefix = SHELL_SOURCE_IO_NUMBER_NONE;
-    if (!named_prefix)
-      numeric_prefix = shell_source_parse_io_number(cmd, pos, end,
-                                                    &operator_pos, &ignored_fd);
-    operator_pos =
-        shell_source_skip_escaped_line_endings(cmd, end, operator_pos);
-    if (!duplication_operand &&
-        numeric_prefix != SHELL_SOURCE_IO_NUMBER_OVERFLOW &&
-        shell_source_match_logical_punctuation(cmd, end, operator_pos, "<<",
-                                               NULL)) {
-      size_t after = shell_source_skip_redirect(cmd, pos, end);
-      if (after <= pos) {
-        out->malformed = true;
-        return true;
+    shell_lex_redirect_t redirect;
+    bool has_redirect = !duplication_operand &&
+                        shell_source_redirect_at(cmd, pos, end, &redirect);
+    uint32_t redirect_end = pos;
+    if (has_redirect) {
+      if (redirect.type == SHELL_TOKEN_HEREDOC ||
+          redirect.type == SHELL_TOKEN_HERESTRING) {
+        /* Inline documents have their own construction ranges. */
+        size_t after = shell_source_redirect_extent(cmd, pos, end, &redirect);
+        if (after <= pos) {
+          out->malformed = true;
+          return true;
+        }
+        pos = (uint32_t)after;
+        continue;
       }
-      pos = (uint32_t)after;
-      continue;
+      redirect_end = (uint32_t)shell_source_skip_escaped_line_endings(
+          cmd, end, redirect.operator_end);
+      if (redirect.duplicate) {
+        size_t close = shell_source_redirect_close_end(cmd, redirect_end, end);
+        redirect_end =
+            (uint32_t)(close == redirect_end ? redirect.operator_end : close);
+      }
     }
 
     size_t process_open = 0;
@@ -777,16 +648,9 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
     } else if (redirect_end != pos) {
       subscript_blocked |= assignment_seen;
       pos = redirect_end;
-      /* `>&-` closes and takes no operand, so only a final `&` waits. */
-      size_t operator_end = shell_source_skip_escaped_line_endings_backward(
-          cmd + tok_start, pos - tok_start, pos - tok_start);
-      if (operator_end > 1 && cmd[tok_start + operator_end - 1] == '&') {
-        size_t before = shell_source_skip_escaped_line_endings_backward(
-            cmd + tok_start, pos - tok_start, operator_end - 1);
-        duplication_operand_pending =
-            before > 0 && (cmd[tok_start + before - 1] == '>' ||
-                           cmd[tok_start + before - 1] == '<');
-      }
+      /* A raw close marker is part of the graph's operator token. */
+      duplication_operand_pending =
+          redirect.duplicate && redirect.operator_end == pos;
       uint32_t target = pos;
       while (target < end) {
         size_t target_continued =
@@ -875,94 +739,36 @@ typedef enum {
   DEP_REDIRECT_BOTH_APPEND,
 } dep_redirect_t;
 
-static bool dep_token_is_process_substitution_word(const dep_token_t *tok) {
-  return tok && shell_source_word_is_process_substitution(tok->start, tok->len);
-}
-
 static dep_redirect_t classify_redirect(const dep_token_t *tok) {
   if (!tok || !tok->start || tok->len == 0)
     return DEP_REDIRECT_NONE;
-  /* Redirect tokens retain trailing escaped physical line endings in their
-   * zero-copy source span. Shell grammar discards those bytes before deciding
-   * whether the operator owns its next word. Classify the logical token while
-   * leaving the raw span available to graph consumers. */
-  size_t logical_end = shell_source_skip_escaped_line_endings_backward(
-      tok->start, tok->len, tok->len);
-  if (logical_end == 0)
+  shell_lex_redirect_t redirect;
+  if (!shell_source_redirect_at(tok->start, 0, tok->len, &redirect))
     return DEP_REDIRECT_NONE;
-  size_t operator_after = 0;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, 0, "&>",
-                                             &operator_after) &&
-      operator_after == logical_end)
+  if (redirect.duplicate)
+    return DEP_REDIRECT_DUP;
+  if (shell_source_skip_escaped_line_endings(tok->start, tok->len,
+                                             redirect.operator_end) != tok->len)
+    return DEP_REDIRECT_NONE;
+  switch (redirect.type) {
+  case SHELL_TOKEN_REDIRECT_IN:
+    return DEP_REDIRECT_IN;
+  case SHELL_TOKEN_REDIRECT_OUT:
+  case SHELL_TOKEN_REDIRECT_CLOBBER:
+    return DEP_REDIRECT_OUT;
+  case SHELL_TOKEN_REDIRECT_APPEND:
+    return DEP_REDIRECT_APPEND;
+  case SHELL_TOKEN_REDIRECT_READ_WRITE:
+    return DEP_REDIRECT_READ_WRITE;
+  case SHELL_TOKEN_HEREDOC:
+    return DEP_REDIRECT_HEREDOC;
+  case SHELL_TOKEN_REDIRECT_BOTH:
     return DEP_REDIRECT_BOTH;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, 0, "&>>",
-                                             &operator_after) &&
-      operator_after == logical_end)
+  case SHELL_TOKEN_REDIRECT_BOTH_APPEND:
     return DEP_REDIRECT_BOTH_APPEND;
-  size_t after = 0;
-  uint32_t descriptor = 0;
-  if (shell_source_parse_named_fd_redirect(tok->start, 0, logical_end,
-                                           &after)) {
-    if (shell_source_match_logical_punctuation(tok->start, logical_end, after,
-                                               "<", &operator_after) &&
-        operator_after == logical_end)
-      return DEP_REDIRECT_IN;
-    if (shell_source_match_logical_punctuation(tok->start, logical_end, after,
-                                               ">", &operator_after) &&
-        operator_after == logical_end)
-      return DEP_REDIRECT_OUT;
-    if (shell_source_match_logical_punctuation(tok->start, logical_end, after,
-                                               ">>", &operator_after) &&
-        operator_after == logical_end)
-      return DEP_REDIRECT_APPEND;
-    if (shell_source_match_logical_punctuation(tok->start, logical_end, after,
-                                               "<>", &operator_after) &&
-        operator_after == logical_end)
-      return DEP_REDIRECT_READ_WRITE;
-    if (shell_source_match_logical_punctuation(tok->start, logical_end, after,
-                                               "<&", &operator_after) ||
-        shell_source_match_logical_punctuation(tok->start, logical_end, after,
-                                               ">&", &operator_after))
-      return DEP_REDIRECT_DUP;
+  default:
     return DEP_REDIRECT_NONE;
   }
-  shell_source_io_number_t io_number = shell_source_parse_io_number(
-      tok->start, 0, logical_end, &after, &descriptor);
-  if (io_number == SHELL_SOURCE_IO_NUMBER_OVERFLOW)
-    return DEP_REDIRECT_NONE;
-  uint32_t pos = (uint32_t)after;
-  if (pos == 0 && dep_token_is_process_substitution_word(tok))
-    return DEP_REDIRECT_NONE;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, pos, "<",
-                                             &operator_after) &&
-      operator_after == logical_end)
-    return DEP_REDIRECT_IN;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, pos, ">",
-                                             &operator_after) &&
-      operator_after == logical_end)
-    return DEP_REDIRECT_OUT;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, pos, ">>",
-                                             &operator_after) &&
-      operator_after == logical_end)
-    return DEP_REDIRECT_APPEND;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, pos, "<>",
-                                             &operator_after) &&
-      operator_after == logical_end)
-    return DEP_REDIRECT_READ_WRITE;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, pos, ">|",
-                                             &operator_after) &&
-      operator_after == logical_end)
-    return DEP_REDIRECT_OUT;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, pos, "<<",
-                                             &operator_after) &&
-      operator_after == logical_end)
-    return DEP_REDIRECT_HEREDOC;
-  if (shell_source_match_logical_punctuation(tok->start, logical_end, pos, "<&",
-                                             &operator_after) ||
-      shell_source_match_logical_punctuation(tok->start, logical_end, pos, ">&",
-                                             &operator_after))
-    return DEP_REDIRECT_DUP;
-  return DEP_REDIRECT_NONE;
 }
 
 /* Token helpers borrow live source spans from scan_tokens(). Output pointers
@@ -1599,20 +1405,7 @@ static bool dep_redirect_is_legacy_combined_output(const dep_token_t *redirect,
   if (!redirect || !target || target->len == 0)
     return false;
 
-  size_t after = 0;
-  uint32_t descriptor = 0;
-  shell_source_io_number_t source = shell_source_parse_io_number(
-      redirect->start, 0, redirect->len, &after, &descriptor);
-  if (source == SHELL_SOURCE_IO_NUMBER_OVERFLOW ||
-      (source == SHELL_SOURCE_IO_NUMBER_VALID && descriptor != 1) ||
-      (source == SHELL_SOURCE_IO_NUMBER_NONE &&
-       shell_source_parse_named_fd_redirect(redirect->start, 0, redirect->len,
-                                            &after)))
-    return false;
-  size_t operator_after = 0;
-  if (!shell_source_match_logical_punctuation(redirect->start, redirect->len,
-                                              after, ">&", &operator_after) ||
-      operator_after != redirect->len)
+  if (!shell_source_redirect_legacy_output(redirect->start, redirect->len))
     return false;
 
   return shell_process_classify_legacy_output_target(
@@ -4576,8 +4369,9 @@ dep_add_prepared_dup_operations(const char *cmd, dep_token_list_t tokens,
         i++;
         continue;
       }
-      bool bare_operand = kind == DEP_REDIRECT_DUP && redirect->len >= 2 &&
-                          redirect->start[redirect->len - 1] == '&';
+      bool bare_operand =
+          kind == DEP_REDIRECT_DUP && shell_source_redirection_consumes_word(
+                                          redirect->start, redirect->len);
       if (!bare_operand)
         continue;
       if (++i >= tokens.count) {

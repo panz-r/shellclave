@@ -1,10 +1,10 @@
 #define _POSIX_C_SOURCE 200809L
 #include "shell_transform.h"
 #include "alloc.h"
-#include "shell_source_internal.h"
 #include "shell_token_traits_internal.h"
 #include "shell_tokenizer_full.h"
 #include "shell_tokenizer_full_internal.h"
+#include "shell_word_view_internal.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -159,15 +159,6 @@ static void free_transformed_tokens(shell_transformed_token_t *tokens,
   free(tokens);
 }
 
-/* Adjacent tokens come from the same command's valid source spans. */
-static SHELL_NONNULL(1, 2) bool transform_tokens_share_word(
-    const shell_token_t *left, const shell_token_t *right) {
-  return !shell_token_type_is_syntax(left->type) &&
-         !shell_token_type_is_syntax(right->type) &&
-         shell_tokenizer_token_continues_word(right,
-                                              left->position + left->length);
-}
-
 /* Remove source-only escaped physical line endings from diagnostic fragments
  * without changing literal newlines inside ordinary single quotes. */
 static SHELL_NONNULL(1) size_t
@@ -210,7 +201,7 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
   for (size_t i = 0; i < token_count; i++) {
     size_t part_length =
         transform_fragment_display_write(tokens[i].transformed, NULL);
-    bool separator = i > 0 && !transform_tokens_share_word(
+    bool separator = i > 0 && !shell_lex_fragments_share_word(
                                   &command->tokens[i - 1], &command->tokens[i]);
     if (part_length > SIZE_MAX - total_length ||
         (separator && total_length == SIZE_MAX)) {
@@ -239,8 +230,8 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
 
   char *pos = buffer;
   for (size_t i = 0; i < token_count; i++) {
-    if (i > 0 && !transform_tokens_share_word(&command->tokens[i - 1],
-                                              &command->tokens[i]))
+    if (i > 0 && !shell_lex_fragments_share_word(&command->tokens[i - 1],
+                                                 &command->tokens[i]))
       *pos++ = ' ';
     size_t length =
         transform_fragment_display_write(tokens[i].transformed, pos);
@@ -312,39 +303,15 @@ shell_transform_command(const shell_command_t *cmd,
     return SHELL_TRANSFORM_ENOMEM;
   }
 
-  /* Assignment prefixes are semantic syntax only before the command name,
-   * as in the processor: redirect operands are not words, and a word split
-   * into several tokens is judged by its first token. */
-  bool prefix_open = true, consume_operand = false;
-  size_t word_end = 0, operand_end = 0;
+  shell_lex_word_iterator_t words;
+  shell_lex_word_iterator_init(&words, cmd);
+  shell_lex_word_view_t word = {0};
   for (size_t i = 0; i < cmd->token_count; i++) {
     const shell_token_t *tok = &cmd->tokens[i];
-    if (shell_token_type_is_syntax(tok->type)) {
-      consume_operand =
-          shell_token_type_is_redirection(tok->type) &&
-          shell_source_redirection_consumes_word(tok->start, tok->length);
-      operand_end = 0;
-    } else if (consume_operand &&
-               (operand_end == 0 ||
-                shell_tokenizer_token_continues_word(tok, operand_end))) {
-      operand_end = tok->position + tok->length;
-    } else {
-      consume_operand = false;
-      if (prefix_open &&
-          !(word_end != 0 &&
-            shell_tokenizer_token_continues_word(tok, word_end))) {
-        shell_source_assignment_word_t assignment;
-        /* A wholly elided word, such as an empty process substitution, is a
-         * word that is no assignment: it ends the prefix, as in the
-         * processor, though it leaves no argument. */
-        if (!shell_source_word_is_elided(tok->start, tok->length) &&
-            shell_source_parse_scalar_assignment_word(tok->start, tok->length,
-                                                      &assignment))
-          tcmd->has_shell_syntax = true;
-        else
-          prefix_open = false;
-      }
-      word_end = tok->position + tok->length;
+    if (i == word.after) {
+      (void)shell_lex_word_next(&words, &word);
+      if (word.role == SHELL_LEX_ROLE_ASSIGNMENT)
+        tcmd->has_shell_syntax = true;
     }
     shell_transform_type_t type = SHELL_TRANSFORM_NONE;
     const char *replacement = NULL;

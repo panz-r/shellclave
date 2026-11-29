@@ -2,6 +2,7 @@
 #define SHELL_PROCESSOR_INTERNAL_H
 
 #include "shell_processor.h"
+#include "shell_word_view_internal.h"
 
 /* The actual shell word excludes operator-owned punctuation (notably the &
  * in <& and >&) and inline trivia. Completeness is lexical, not a claim that
@@ -163,26 +164,15 @@ shell_process_legacy_redirect_target_t
 shell_process_classify_legacy_output_target(const char *text, size_t length)
     SHELL_NONNULL(1);
 
-/* Borrowed tokenizer records: token pointers and positions must refer to the
- * same source buffer, including gaps occupied by escaped line continuations.
- * Tokens have complete readable spans within that buffer in source order;
- * position + length fits size_t. The parser establishes those preconditions,
- * and iteration does not revalidate them or accept fabricated token metadata.
- * Each returned token is a synthetic span for one complete source word.
- * A NULL command initializes an exhausted iterator. Iterator and word output
- * pointers are required. The token type comes from the first lexical fragment
- * and its quoted/escaped flags are the union of every fragment in the word. */
-typedef struct {
-  const shell_command_t *command;
-  size_t token_index;
-  bool consume_redirection_operand;
-  size_t redirection_operand_end;
-} shell_processed_word_iterator_t;
+/* Canonical word projection of the shared lexical cursor. The compatibility
+ * token's type remains its first fragment's diagnostic type; use the full view
+ * for lexical roles and fragment facts. */
+typedef shell_lex_word_iterator_t shell_processed_word_iterator_t;
 
-/* command must outlive the iteration and not change during it. */
+/* command, when non-NULL, outlives iteration and remains unchanged. */
 void shell_processed_word_iterator_init(
     shell_processed_word_iterator_t *iterator, const shell_command_t *command)
-    SHELL_NONNULL(1, 2);
+    SHELL_NONNULL(1);
 bool shell_processed_word_iterator_next(
     shell_processed_word_iterator_t *iterator, shell_token_t *word)
     SHELL_NONNULL(1, 2);
@@ -191,6 +181,10 @@ bool shell_processed_word_iterator_next(
  * shell_processed_word_iterator_init(). */
 void shell_processed_argv_iterator_init(
     shell_processed_word_iterator_t *iterator, const shell_command_t *command)
+    SHELL_NONNULL(1, 2);
+/* Full view, with the same word/argv filtering as the token projection. */
+bool shell_processed_word_view_next(shell_processed_word_iterator_t *iterator,
+                                    shell_lex_word_view_t *word)
     SHELL_NONNULL(1, 2);
 /* Count of argv words, so zero for a command of only redirects or
  * assignments. */

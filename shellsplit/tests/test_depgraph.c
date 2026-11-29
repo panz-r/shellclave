@@ -1796,6 +1796,23 @@ TEST(global_declaration_and_export_array_options) {
 /* An escaped line ending between `&` and the close marker leaves the same
  * redirection: the graph of the continued spelling has the nodes, edges and
  * arguments of the plain one. */
+/* A named descriptor takes the clobber operator like any other: `{fd}>|out`
+ * opens the file and allocates the descriptor, so the command keeps only its
+ * own word and no argv word stands for the redirect. */
+TEST(named_descriptor_clobber_redirect) {
+  static const char *const sources[] = {": {fd}>|out", ": {fd}>\\\n|out",
+                                        ": {fd}>>out"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+    shell_dep_graph_t graph = {0};
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    int command = find_cmd_tokens(&graph, ":", NULL);
+    ASSERT(command >= 0 && graph.nodes[command].cmd.token_count == 1);
+    ASSERT(find_file_doc(&graph, "out") >= 0);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(continued_descriptor_close_marker) {
   static const char *const pairs[][2] = {
       {": >&-file", ": >&\\\n-file"},
@@ -7777,6 +7794,7 @@ int main(int argc, char **argv) {
   RUN(live_route_states_survive_journal_collection);
   RUN(named_fd_prefixed_process_substitution_is_a_word);
   RUN(global_declaration_and_export_array_options);
+  RUN(named_descriptor_clobber_redirect);
   RUN(continued_descriptor_close_marker);
   RUN(dump_shows_an_unknown_cwd);
   RUN(bash_stdin_code_invocation_grammar);

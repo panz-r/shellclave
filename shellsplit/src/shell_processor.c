@@ -418,26 +418,8 @@ static bool token_redirects_stderr(const shell_token_t *token) {
 }
 
 static bool token_is_legacy_output_redirect(const shell_token_t *token) {
-  if (!token || token->type != SHELL_TOKEN_REDIRECT_ERR)
-    return false;
-  size_t after = 0;
-  uint32_t descriptor = 0;
-  shell_source_io_number_t number = shell_source_parse_io_number(
-      token->start, 0, token->length, &after, &descriptor);
-  /* The operator is `>&` in the logical source: escaped line endings before,
-   * between and after its bytes are erased. */
-  size_t operator_end = 0;
-  if (number == SHELL_SOURCE_IO_NUMBER_OVERFLOW ||
-      !shell_source_match_logical_punctuation(
-          token->start, token->length,
-          shell_source_skip_escaped_line_endings(token->start, token->length,
-                                                 after),
-          ">&", &operator_end) ||
-      shell_source_skip_escaped_line_endings(token->start, token->length,
-                                             operator_end) != token->length)
-    return false;
-  return number == SHELL_SOURCE_IO_NUMBER_NONE ||
-         (number == SHELL_SOURCE_IO_NUMBER_VALID && descriptor == 1);
+  return token && token->type == SHELL_TOKEN_REDIRECT_ERR &&
+         shell_source_redirect_legacy_output(token->start, token->length);
 }
 
 /* The operand word of the legacy output redirect at command->tokens[index],
@@ -450,20 +432,9 @@ legacy_output_operand(const shell_command_t *command, size_t index,
   if (operand_index == command->token_count ||
       shell_token_type_is_syntax(command->tokens[operand_index].type))
     return NULL;
-  const shell_token_t *first = &command->tokens[operand_index];
-  if (first->position > SIZE_MAX - first->length)
-    return NULL;
-  size_t operand_end = first->position + first->length;
-  while (++operand_index < command->token_count) {
-    const shell_token_t *next = &command->tokens[operand_index];
-    if (shell_token_type_is_syntax(next->type) ||
-        next->position > SIZE_MAX - next->length ||
-        !shell_tokenizer_token_continues_word(next, operand_end))
-      break;
-    operand_end = next->position + next->length;
-  }
-  *length = operand_end - first->position;
-  return first;
+  shell_lex_word_view_t view = shell_lex_word_at(command, operand_index);
+  *length = view.span.length;
+  return &command->tokens[operand_index];
 }
 
 /* The full tokenizer preserves `>&word` as descriptor syntax. Decide its
@@ -489,11 +460,6 @@ static bool validate_legacy_output_redirects(const shell_command_t *commands,
     }
   }
   return true;
-}
-
-static bool redirection_consumes_next_token(const shell_token_t *token) {
-  return token &&
-         shell_source_redirection_consumes_word(token->start, token->length);
 }
 
 static SHELL_NONNULL(1) bool tokenized_commands_have_complete_group(
@@ -614,91 +580,33 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
 
 void shell_processed_word_iterator_init(
     shell_processed_word_iterator_t *iterator, const shell_command_t *command) {
-  *iterator = (shell_processed_word_iterator_t){.command = command};
+  shell_lex_word_iterator_init(iterator, command);
 }
 
-/* Read the next lexical word: the merged fragments of one shell word, including
- * a wholly elided word, which `elided` reports. A word that is not elided is
- * an argv word or an assignment; an elided word contributes no argv entry but
- * still ends the assignment prefix, as the flat processor and the dependency
- * graph have it. iterator was initialized above; word and elided are required
- * writable storage. */
-static SHELL_NONNULL(1, 2, 3) bool processed_lexical_word_next(
-    shell_processed_word_iterator_t *iterator, shell_token_t *word,
-    bool *elided) {
-  const shell_command_t *command = iterator->command;
-  while (iterator->token_index < command->token_count) {
-    const shell_token_t *token = &command->tokens[iterator->token_index++];
-    if (shell_token_type_is_syntax(token->type)) {
-      iterator->consume_redirection_operand =
-          shell_token_type_is_redirection(token->type) &&
-          redirection_consumes_next_token(token);
-      iterator->redirection_operand_end = 0;
-      continue;
-    }
-    if (iterator->consume_redirection_operand) {
-      if (iterator->redirection_operand_end == 0 ||
-          shell_tokenizer_token_continues_word(
-              token, iterator->redirection_operand_end)) {
-        iterator->redirection_operand_end = token->position + token->length;
-        continue;
-      }
-      iterator->consume_redirection_operand = false;
-    }
-
-    shell_token_t merged = *token;
-    while (iterator->token_index < command->token_count) {
-      const shell_token_t *next = &command->tokens[iterator->token_index];
-      if (shell_token_type_is_syntax(next->type) ||
-          !shell_tokenizer_token_continues_word(next, merged.position +
-                                                          merged.length))
-        break;
-      merged.length = next->position + next->length - merged.position;
-      merged.is_quoted = merged.is_quoted || next->is_quoted;
-      merged.is_escaped = merged.is_escaped || next->is_escaped;
-      iterator->token_index++;
-    }
-    *elided = shell_source_word_is_elided(merged.start, merged.length);
-    *word = merged;
-    return true;
+bool shell_processed_word_view_next(shell_processed_word_iterator_t *iterator,
+                                    shell_lex_word_view_t *word) {
+  while (shell_lex_word_next(iterator, word)) {
+    if (word->role != SHELL_LEX_ROLE_SYNTAX &&
+        word->role != SHELL_LEX_ROLE_REDIRECT_OPERAND && !word->elided &&
+        (!iterator->argv_only || word->role != SHELL_LEX_ROLE_ASSIGNMENT))
+      return true;
   }
   return false;
 }
 
 bool shell_processed_word_iterator_next(
     shell_processed_word_iterator_t *iterator, shell_token_t *word) {
-  bool elided;
-  while (processed_lexical_word_next(iterator, word, &elided))
-    if (!elided)
-      return true;
-  return false;
+  shell_lex_word_view_t view;
+  if (!shell_processed_word_view_next(iterator, &view))
+    return false;
+  *word = view.span;
+  return true;
 }
 
-/* A leading `name=value` or `name+=value` word is an environment or shell
- * variable assignment that precedes the command name, never argv. */
-static SHELL_NONNULL(1) bool processed_word_is_assignment(
-    const shell_token_t *word) {
-  shell_source_assignment_word_t assignment;
-  return shell_source_parse_scalar_assignment_word(word->start, word->length,
-                                                   &assignment);
-}
-
-/* Start an iteration over argv words: the lexical words after any leading
- * assignments. The assignments remain visible to the lexical iterator, which
- * feature detection uses to find executable substitutions in their values. */
 void shell_processed_argv_iterator_init(
     shell_processed_word_iterator_t *iterator, const shell_command_t *command) {
-  shell_processed_word_iterator_init(iterator, command);
-  for (;;) {
-    shell_processed_word_iterator_t before = *iterator;
-    shell_token_t word;
-    bool elided;
-    if (!processed_lexical_word_next(iterator, &word, &elided) || elided ||
-        !processed_word_is_assignment(&word)) {
-      *iterator = before;
-      return;
-    }
-  }
+  shell_lex_word_iterator_init(iterator, command);
+  iterator->argv_only = true;
 }
 
 size_t shell_processed_command_word_count(const shell_command_t *command) {
@@ -1074,17 +982,16 @@ bool shell_processed_command_has_dangerous_features(
     if (shell_token_type_is_syntax(command->tokens[i].type))
       return true;
   }
-  shell_processed_word_iterator_t iterator;
-  shell_processed_word_iterator_init(&iterator, command);
-  shell_token_t word;
-  bool first = true;
-  while (shell_processed_word_iterator_next(&iterator, &word)) {
-    /* Leading assignments change the command's environment but are not in
-     * its netargv, so a command carrying them needs shell-aware handling. */
-    if ((first && processed_word_is_assignment(&word)) ||
-        shell_source_word_has_executable_substitution(word.start, word.length))
+  shell_lex_word_iterator_t iterator;
+  shell_lex_word_iterator_init(&iterator, command);
+  shell_lex_word_view_t word;
+  while (shell_lex_word_next(&iterator, &word)) {
+    /* Grammar roles precede elision: a surviving assignment-shaped argument
+     * is not a shell assignment. */
+    if (word.role == SHELL_LEX_ROLE_ASSIGNMENT ||
+        (!word.elided && shell_source_word_has_executable_substitution(
+                             word.span.start, word.span.length)))
       return true;
-    first = false;
   }
   return false;
 }
@@ -1136,10 +1043,6 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
                                             shell_command_info_t *info) {
   size_t shell_count = 0;
   size_t command_count = 0;
-  bool consume_redirection_operand = false;
-  size_t redirection_operand_end = 0;
-  bool have_command_word = false;
-  size_t command_word_end = 0;
   shell_pipe_mode_t pipe_output_mode = SHELL_PIPE_MODE_NONE;
   uint32_t pipeline_negation_count = basic_cmd->pipeline_negation_count;
   shell_pipeline_time_mode_t pipeline_time_mode = basic_cmd->pipeline_time_mode;
@@ -1149,10 +1052,13 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
   /* Count output categories before allocating. The returned metadata needs
    * exact owned arrays, so allocating full-size staging arrays only to copy
    * them again is unnecessary. */
-  for (size_t i = 0; i < basic_cmd->token_count; i++) {
-    const shell_token_t *token = &basic_cmd->tokens[i];
-
-    if (shell_token_type_is_syntax(token->type)) {
+  shell_lex_word_iterator_t iterator;
+  shell_lex_word_iterator_init(&iterator, basic_cmd);
+  shell_lex_word_view_t view;
+  size_t assignment_prefix_count = 0;
+  while (shell_lex_word_next(&iterator, &view)) {
+    const shell_token_t *token = &view.span;
+    if (view.role == SHELL_LEX_ROLE_SYNTAX) {
       shell_count++;
 
       switch (token->type) {
@@ -1183,7 +1089,7 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
         if (token_is_legacy_output_redirect(token)) {
           size_t length = 0;
           const shell_token_t *operand =
-              legacy_output_operand(basic_cmd, i, &length);
+              legacy_output_operand(basic_cmd, view.first, &length);
           has_error_redirection |=
               operand &&
               shell_process_classify_legacy_output_target(
@@ -1193,30 +1099,9 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
       default:
         break;
       }
-      consume_redirection_operand =
-          shell_token_type_is_redirection(token->type) &&
-          redirection_consumes_next_token(token);
-      redirection_operand_end = 0;
-    } else if (consume_redirection_operand) {
-      if (redirection_operand_end == 0 || shell_tokenizer_token_continues_word(
-                                              token, redirection_operand_end)) {
-        redirection_operand_end = token->position + token->length;
-        continue;
-      }
-      /* A redirection operator separates its operand from every earlier
-       * command word.  Once its operand ends, the next word necessarily
-       * starts a new command token; only the ordinary path below may merge
-       * adjacent word fragments. */
-      consume_redirection_operand = false;
+    } else if (view.role != SHELL_LEX_ROLE_REDIRECT_OPERAND) {
       command_count++;
-      have_command_word = true;
-      command_word_end = token->position + token->length;
-    } else {
-      if (!have_command_word ||
-          !shell_tokenizer_token_continues_word(token, command_word_end))
-        command_count++;
-      have_command_word = true;
-      command_word_end = token->position + token->length;
+      assignment_prefix_count += view.role == SHELL_LEX_ROLE_ASSIGNMENT;
     }
   }
 
@@ -1245,51 +1130,19 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
 
   size_t shell_index = 0;
   size_t command_index = 0;
-  consume_redirection_operand = false;
-  redirection_operand_end = 0;
-  for (size_t i = 0; i < basic_cmd->token_count; i++) {
-    const shell_token_t *token = &basic_cmd->tokens[i];
-    if (shell_token_type_is_syntax(token->type)) {
-      /* The preceding count/allocation pass used these same immutable tokens.
-       * The analyzer cannot correlate the two loops; no runtime recheck is
-       * appropriate for their established exact capacities. */
+  shell_lex_word_iterator_init(&iterator, basic_cmd);
+  while (shell_lex_word_next(&iterator, &view)) {
+    /* The preceding count pass used the same immutable stage view. */
+    if (view.role == SHELL_LEX_ROLE_SYNTAX) {
 #ifdef __clang_analyzer__
       __attribute__((suppress))
 #endif
-      shell_tokens[shell_index++] = *token;
-      consume_redirection_operand =
-          shell_token_type_is_redirection(token->type) &&
-          redirection_consumes_next_token(token);
-      redirection_operand_end = 0;
-    } else if (consume_redirection_operand) {
-      if (redirection_operand_end == 0 || shell_tokenizer_token_continues_word(
-                                              token, redirection_operand_end)) {
-        redirection_operand_end = token->position + token->length;
-        continue;
-      }
-      consume_redirection_operand = false;
-      /* The count pass includes this first word after a redirect operand. */
+      shell_tokens[shell_index++] = view.span;
+    } else if (view.role != SHELL_LEX_ROLE_REDIRECT_OPERAND) {
 #ifdef __clang_analyzer__
       __attribute__((suppress))
 #endif
-      command_tokens[command_index++] = *token;
-    } else {
-      if (command_index > 0) {
-        shell_token_t *previous = &command_tokens[command_index - 1];
-        size_t previous_end = previous->position + previous->length;
-        if (shell_tokenizer_token_continues_word(token, previous_end)) {
-          previous->length =
-              token->position + token->length - previous->position;
-          previous->is_quoted = previous->is_quoted || token->is_quoted;
-          previous->is_escaped = previous->is_escaped || token->is_escaped;
-          continue;
-        }
-      }
-      /* The count pass includes every non-continuing ordinary word. */
-#ifdef __clang_analyzer__
-      __attribute__((suppress))
-#endif
-      command_tokens[command_index++] = *token;
+      command_tokens[command_index++] = view.span;
     }
   }
 
@@ -1298,17 +1151,7 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
   info->shell_token_count = shell_count;
   info->command_tokens = command_tokens;
   info->command_token_count = command_count;
-  info->assignment_prefix_count = 0;
-  /* Assignment recognition is lexical: a wholly elided word, such as an empty
-   * process substitution, is still a word that is not an assignment, so it
-   * ends the prefix although it leaves no argv word behind. */
-  for (size_t i = 0; i < command_count; i++) {
-    if (shell_source_word_is_elided(command_tokens[i].start,
-                                    command_tokens[i].length) ||
-        !processed_word_is_assignment(&command_tokens[i]))
-      break;
-    info->assignment_prefix_count = i + 1;
-  }
+  info->assignment_prefix_count = assignment_prefix_count;
   info->pipe_output_mode = pipe_output_mode;
   info->has_pipe_output = pipe_output_mode != SHELL_PIPE_MODE_NONE;
   info->pipeline_negation_count = pipeline_negation_count;
@@ -1566,68 +1409,35 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
   *found = false;
   while (position < end) {
     uint32_t source_start = position;
-    size_t redirect_end = shell_source_skip_redirect(input, source_start, end);
+    shell_lex_redirect_t redirect;
+    if (!shell_source_redirect_at(input, source_start, end, &redirect))
+      return *found ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE;
+    size_t redirect_end =
+        shell_source_redirect_extent(input, source_start, end, &redirect);
     if (redirect_end == source_start)
       return *found ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE;
-    /* Once the shared scanner has recognized a redirect, a later semantic
-     * rejection must not be mistaken by scan_group_io() for ordinary text
-     * following the group. */
     *found = true;
 
-    uint32_t fd = SHELL_PROCESS_FD_NONE;
-    uint32_t fd_name_start = 0;
-    uint32_t fd_name_end = 0;
-    size_t combined_after = source_start;
-    bool combined_append = shell_source_match_logical_punctuation(
-        input, end, source_start, "&>>", &combined_after);
+    uint32_t fd = redirect.named     ? SHELL_PROCESS_FD_NAMED
+                  : redirect.numeric ? redirect.descriptor
+                                     : SHELL_PROCESS_FD_NONE;
+    uint32_t fd_name_start = redirect.named ? source_start : 0;
+    uint32_t fd_name_end = redirect.named ? (uint32_t)redirect.name_end : 0;
+    bool combined_append = redirect.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND;
     bool combined =
-        combined_append || shell_source_match_logical_punctuation(
-                               input, end, source_start, "&>", &combined_after);
-    if (combined) {
-      /* Bash supplies no descriptor-prefixed form of `&>` or `&>>`: a
-       * preceding numeric or named token is an ordinary shell word.  The
-       * shared scanner rejects such a group tail before this point; retain
-       * this check so a future scanner change cannot emit a false fd-2 route.
-       */
-      position = (uint32_t)combined_after;
-    } else if (!parse_group_fd(input, position, end, &fd, &position,
-                               &fd_name_start, &fd_name_end)) {
-      return SHELL_PROCESS_EPARSE;
-    }
+        combined_append || redirect.type == SHELL_TOKEN_REDIRECT_BOTH;
+    char direction = combined ? '>' : input[redirect.operator_start];
+    bool append =
+        combined_append || redirect.type == SHELL_TOKEN_REDIRECT_APPEND;
+    bool read_write = redirect.type == SHELL_TOKEN_REDIRECT_READ_WRITE;
+    bool herestring = redirect.type == SHELL_TOKEN_HERESTRING;
+    bool heredoc = herestring || redirect.type == SHELL_TOKEN_HEREDOC;
+    /* Duplication classification below still uses the source span starting at
+     * '&', but its identity comes from the header, not operand punctuation. */
     position =
-        (uint32_t)shell_source_skip_escaped_line_endings(input, end, position);
-    if (!combined &&
-        (position >= end || (input[position] != '<' && input[position] != '>')))
-      return *found ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE;
-    char direction = combined ? '>' : input[position++];
-    position =
-        (uint32_t)shell_source_skip_escaped_line_endings(input, end, position);
-    bool append = combined_append || (!combined && direction == '>' &&
-                                      position < end && input[position] == '>');
-    if (!combined && append)
-      position++;
-    position =
-        (uint32_t)shell_source_skip_escaped_line_endings(input, end, position);
-    bool clobber =
-        direction == '>' && !append && position < end && input[position] == '|';
-    if (clobber)
-      position++;
-    position =
-        (uint32_t)shell_source_skip_escaped_line_endings(input, end, position);
-    bool read_write =
-        direction == '<' && position < end && input[position] == '>';
-    if (read_write)
-      position++;
-    position =
-        (uint32_t)shell_source_skip_escaped_line_endings(input, end, position);
-    bool heredoc = direction == '<' && position < end && input[position] == '<';
-    if (heredoc)
-      position++;
-    position =
-        (uint32_t)shell_source_skip_escaped_line_endings(input, end, position);
-    bool herestring = heredoc && position < end && input[position] == '<';
-    if (herestring)
-      position++;
+        (uint32_t)(redirect.duplicate ? shell_source_logical_following(
+                                            input, end, redirect.operator_start)
+                                      : redirect.operator_end);
     position =
         (uint32_t)shell_source_skip_escaped_line_endings(input, end, position);
     if (heredoc && !herestring && position < end && input[position] == '-')
@@ -1637,8 +1447,7 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
     uint32_t operand_end = (uint32_t)redirect_end;
     if (operand_start >= operand_end || operand_end > end)
       return SHELL_PROCESS_EPARSE;
-    bool duplication = !combined && !heredoc && !append && !read_write &&
-                       input[operand_start] == '&';
+    bool duplication = redirect.duplicate;
     uint32_t word_start =
         duplication ? (uint32_t)shell_source_skip_inline_continuations(
                           input, operand_end, operand_start + 1)
@@ -1656,7 +1465,7 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
         (uint32_t)shell_source_skip_inline_continuations(input, end,
                                                          operand_start + 1);
     bool legacy_combined =
-        !combined && direction == '>' && !append && !read_write &&
+        duplication && direction == '>' &&
         (fd == SHELL_PROCESS_FD_NONE || fd == 1) &&
         operand_start < operand_end && input[operand_start] == '&' &&
         legacy_operand_start < operand_end && word.complete &&
@@ -1704,9 +1513,8 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
     }
     if (duplication && !word.complete) {
       op.kind = SHELL_GROUP_IO_DUP_FD;
-    } else if (!legacy_combined && !heredoc && !append && !read_write &&
-               operand_end - operand_start >= 2 &&
-               input[operand_start] == '&') {
+    } else if (duplication && !legacy_combined &&
+               operand_end - operand_start >= 2) {
       /* The duplication operand is one shell word after `&`. Horizontal
        * whitespace and escaped physical line endings are lexical trivia here,
        * just as they are after every other redirect operator. The operand
