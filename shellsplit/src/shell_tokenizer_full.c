@@ -880,6 +880,10 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 
   if (!state->in_quotes) {
     size_t after = 0;
+    if (shell_source_extglob_unfinished(state->input, state->length,
+                                        state->position) &&
+        state->position == start_pos)
+      goto ordinary_word;
     if (shell_source_skip_extglob(state->input, state->length, state->position,
                                   &after)) {
       /* After a quoted prefix the pattern continues that word, as in
@@ -1163,6 +1167,14 @@ ordinary_word:
                                     state->position, &extglob_after)) {
         state->position = extglob_after;
         continue;
+      }
+      /* The pattern's closing parenthesis has not arrived: the rest of the
+       * received input is its unfinished word. */
+      if (shell_source_extglob_unfinished(state->input, state->length,
+                                          state->position)) {
+        state->position = state->length;
+        state->unfinished_pattern = true;
+        break;
       }
       if (shell_source_space((unsigned char)c) ||
           (is_shell_operator(c) && c != '{' && c != '}' && c != '[')) {
@@ -2121,11 +2133,12 @@ static shell_error_t shell_list_validate_substitutions(const char *input,
     heredoc_sequence_after = after;
   }
   return !require_complete ||
-                 !(tokenizer.in_quotes || tokenizer.in_subshell ||
-                   tokenizer.paren_depth || tokenizer.brace_depth ||
-                   tokenizer.brace_group_depth || tokenizer.in_arithmetic ||
-                   tokenizer.in_conditional || tokenizer.conditional_invalid ||
-                   tokenizer.arith_depth || tokenizer.heredoc_error)
+                 !(tokenizer.in_quotes || tokenizer.unfinished_pattern ||
+                   tokenizer.in_subshell || tokenizer.paren_depth ||
+                   tokenizer.brace_depth || tokenizer.brace_group_depth ||
+                   tokenizer.in_arithmetic || tokenizer.in_conditional ||
+                   tokenizer.conditional_invalid || tokenizer.arith_depth ||
+                   tokenizer.heredoc_error)
              ? SHELL_OK
              : SHELL_EPARSE;
 }
@@ -2830,7 +2843,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
   if (tokenizer.brace_group_depth != 0)
     return SHELL_EPARSE;
   if (require_complete &&
-      (group_count != 0 || tokenizer.in_quotes || tokenizer.in_subshell ||
+      (group_count != 0 || tokenizer.in_quotes ||
+       tokenizer.unfinished_pattern || tokenizer.in_subshell ||
        tokenizer.paren_depth != 0 || tokenizer.brace_depth != 0 ||
        tokenizer.brace_group_depth != 0 || tokenizer.in_arithmetic ||
        tokenizer.in_conditional || tokenizer.conditional_invalid ||
@@ -3741,8 +3755,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
    * allocating tokenizer deliberately retains incomplete parenthesized input
    * such as `( git`; complete-command consumers apply the strict shared source
    * validator before relying on this tolerant representation. */
-  if (state.in_quotes || state.brace_depth > 0 || state.brace_group_depth > 0 ||
-      state.heredoc_error) {
+  if (state.in_quotes || state.unfinished_pattern || state.brace_depth > 0 ||
+      state.brace_group_depth > 0 || state.heredoc_error) {
     // Clean up allocated commands before returning error
     for (size_t i = 0; i < count; i++) {
       if ((*commands)[i].tokens != NULL) {

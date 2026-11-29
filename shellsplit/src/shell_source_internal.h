@@ -3036,6 +3036,25 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_extglob(const char *input,
   return shell_source_find_parentheses_cached(input, length, open, after, true);
 }
 
+/* Whether an extglob opener (`@(`, `*(`, ...) starts at position but its
+ * closing parenthesis has not arrived. The three outcomes of framing are
+ * absent (neither this nor shell_source_skip_extglob holds), complete
+ * (shell_source_skip_extglob) and unfinished (this): an unfinished pattern
+ * is a word that received input may still complete, not a group operator.
+ * After a `$` the punctuation is the special parameter's, whose pattern tail
+ * the lexer cannot model: that opener stays outside this framing. */
+static inline bool shell_source_extglob_unfinished(const char *input,
+                                                   size_t length,
+                                                   size_t position) {
+  size_t after = 0;
+  return position < length && (position == 0 || input[position - 1] != '$') &&
+         (input[position] == '?' || input[position] == '*' ||
+          input[position] == '+' || input[position] == '@' ||
+          input[position] == '!') &&
+         shell_source_logical_next_is(input, length, position, '(', NULL) &&
+         !shell_source_skip_extglob(input, length, position, &after);
+}
+
 /* A dollar byte is literal unless it begins syntax whose result depends on
  * execution.  Keep the legacy `$[...]` arithmetic spelling conservative: it
  * is deprecated Bash syntax, but accepting it as a static pathname would be
@@ -4266,6 +4285,9 @@ static inline bool shell_source_skip_shell_word_impl(const char *input,
       position = extglob_after;
       continue;
     }
+    /* An unfinished pattern is an unfinished word, not a group operator. */
+    if (shell_source_extglob_unfinished(input, length, position))
+      return false;
     if (c == '$' &&
         shell_source_logical_next_is(input, length, position, '\'', NULL)) {
       size_t quoted = 0;
@@ -4854,6 +4876,8 @@ static inline size_t shell_source_skip_redirect_word(const char *input,
       position = extglob_after;
       continue;
     }
+    if (shell_source_extglob_unfinished(input, end, position))
+      return end;
     if (c == '$' &&
         shell_source_logical_next_is(input, end, position, '\'', NULL)) {
       size_t quoted = 0;

@@ -1735,6 +1735,40 @@ static void source_heredoc_substitution_depths(void) {
   }
 }
 
+/* An extglob pattern whose closing parenthesis has not arrived is an
+ * unfinished word that appending can repair, never a proven error: no prefix
+ * of a valid source holding one may be INVALID, and the strict parser still
+ * refuses the unfinished pattern. */
+static void source_unfinished_extglob_is_appendable(void) {
+  static const char *const valid[] = {
+      "echo @(a|b)",       "ls x@(a|b)y z",     "cat *(a)$(echo @(b|c))",
+      "{ echo @(a|b); }",  "( echo ?(a) )",     "if :; then echo +(a|b); fi",
+      "echo $(echo !(a))", "[[ x == @(a|b) ]]", "echo \"q\" @(a) | cat",
+  };
+  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
+    size_t length = strlen(valid[i]);
+    for (size_t prefix = 1; prefix <= length; prefix++) {
+      shell_source_status_t status =
+          shell_parse_draft(valid[i], prefix, NULL, &source_draft);
+      if (status == SHELL_SOURCE_INVALID)
+        fprintf(stderr, "invalid prefix of %s: %.*s\n", valid[i], (int)prefix,
+                valid[i]);
+      CHECK(status != SHELL_SOURCE_INVALID);
+    }
+  }
+  static const char *const unfinished[] = {"echo @(", "echo @(a", "echo @(a|",
+                                           "echo x*(a|b", "{ echo @(a"};
+  for (size_t i = 0; i < sizeof(unfinished) / sizeof(unfinished[0]); i++) {
+    CHECK(shell_parse_draft(unfinished[i], strlen(unfinished[i]), NULL,
+                            &source_draft) == SHELL_SOURCE_INCOMPLETE);
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    shell_parse_result_t parsed;
+    strict.strict_mode = true;
+    CHECK(shell_parse_fast(unfinished[i], strlen(unfinished[i]), &strict,
+                           &parsed) != SHELL_OK);
+  }
+}
+
 /* An escaped line ending inside the redirection operand of a compound command
  * joins its fragments into one word, as removing it would: the draft, the
  * strict parser and the same source without the line ending agree. */
@@ -4843,6 +4877,7 @@ static int run_source(int argc, char **argv) {
   source_empty_timed_headers();
   source_failed_headers_contain_their_words();
   source_compound_redirect_continuations();
+  source_unfinished_extglob_is_appendable();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();
