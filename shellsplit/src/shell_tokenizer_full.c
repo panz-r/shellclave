@@ -3041,29 +3041,50 @@ static bool token_is_expandable_word(shell_token_type_t type) {
          type == SHELL_TOKEN_VARIABLE_QUOTED || type == SHELL_TOKEN_ARITHMETIC;
 }
 
-/* Record the quote-aware expansions inside one word token. An arithmetic
- * body is scanned in arithmetic scope: its bare names are variables. */
-static SHELL_NONNULL(1, 2) bool note_expansions(shell_command_t *command,
-                                                const char *text, size_t length,
-                                                bool arithmetic_body) {
-  shell_source_substitution_scan_t scan = {
-      .scope = {.arithmetic_scope = arithmetic_body,
-                .suppress_process = arithmetic_body}};
+/* The features of the expansions in a span of source. */
+typedef struct {
+  bool subshells, variables, arithmetic;
+} expansion_features_t;
+
+/* Scan the quote-aware expansions of text[0..length) in the given scope and
+ * collect their features. Executable command and backtick substitutions are
+ * reported as found; variables and arithmetic only when the scan completes: an
+ * unterminated expansion is tolerated lexically but establishes no such
+ * feature, matching an unclosed command substitution. Returns whether the
+ * scan completed. text spans length bytes; features starts zeroed. */
+static SHELL_NONNULL(1, 3) bool scan_expansion_features(
+    const char *text, size_t length, expansion_features_t *features,
+    shell_source_expansion_scope_t scope) {
+  shell_source_substitution_scan_t scan = {.scope = scope};
   size_t start, after;
   shell_source_substitution_kind_t kind;
   shell_source_scan_status_t status;
   while ((status = shell_source_next_executable_substitution(
               text, length, &scan, &start, &after, &kind)) ==
          SHELL_SOURCE_SCAN_FOUND)
-    command->has_subshells |= kind == SHELL_SOURCE_SUBST_COMMAND ||
-                              kind == SHELL_SOURCE_SUBST_BACKTICK;
-  /* An unterminated expansion is tolerated lexically but establishes no
-   * feature, matching an unclosed command substitution. */
+    features->subshells |= kind == SHELL_SOURCE_SUBST_COMMAND ||
+                           kind == SHELL_SOURCE_SUBST_BACKTICK;
   if (status != SHELL_SOURCE_SCAN_DONE)
     return false;
-  command->has_variables |= scan.has_variables || scan.has_arithmetic_variables;
-  command->has_arithmetic |= scan.has_arithmetic;
+  features->variables |= scan.has_variables || scan.has_arithmetic_variables;
+  features->arithmetic |= scan.has_arithmetic;
   return true;
+}
+
+/* Record the quote-aware expansions inside one word token. An arithmetic
+ * body is scanned in arithmetic scope: its bare names are variables. */
+static SHELL_NONNULL(1, 2) bool note_expansions(shell_command_t *command,
+                                                const char *text, size_t length,
+                                                bool arithmetic_body) {
+  expansion_features_t features = {0};
+  bool complete = scan_expansion_features(
+      text, length, &features,
+      (shell_source_expansion_scope_t){.arithmetic_scope = arithmetic_body,
+                                       .suppress_process = arithmetic_body});
+  command->has_subshells |= features.subshells;
+  command->has_variables |= features.variables;
+  command->has_arithmetic |= features.arithmetic;
+  return complete;
 }
 
 static SHELL_NONNULL(1,
@@ -3116,34 +3137,28 @@ static SHELL_NONNULL(1, 3, 4) bool full_if_keyword_syntax(
   }
 }
 
-/* Whether each expandable heredoc body of one declaration line holds an
- * executable substitution, in declaration order. A quoted delimiter or an
- * unterminated document leaves its entry false. The bodies are data for the
- * list grammar, so this feature reaches the command that declared them. */
+/* The expansion features of each expandable heredoc body of one declaration
+ * line, in declaration order. A quoted delimiter or an unterminated document
+ * leaves its entry empty. The bodies are data for the list grammar, so their
+ * features reach the command that declared them. */
 typedef struct {
-  bool substitution[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
+  expansion_features_t features[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
   size_t count;
-} heredoc_body_substitutions_t;
+} heredoc_body_features_t;
 
-static bool note_heredoc_body_substitution(const char *input, size_t body_start,
-                                           size_t body_length,
-                                           bool delimiter_quoted,
-                                           void *context) {
-  heredoc_body_substitutions_t *notes = context;
+static bool note_heredoc_body_features(const char *input, size_t body_start,
+                                       size_t body_length,
+                                       bool delimiter_quoted, void *context) {
+  heredoc_body_features_t *notes = context;
   if (notes->count == SHELL_SOURCE_MAX_PENDING_HEREDOCS)
     return false;
-  bool found = false;
-  if (!delimiter_quoted) {
-    shell_source_substitution_scan_t scan = {
-        .scope = {.heredoc = true, .suppress_process = true}};
-    size_t start, after;
-    shell_source_substitution_kind_t kind;
-    if (shell_source_next_executable_substitution(
-            input + body_start, body_length, &scan, &start, &after, &kind) ==
-        SHELL_SOURCE_SCAN_FOUND)
-      found = true;
-  }
-  notes->substitution[notes->count++] = found;
+  expansion_features_t features = {0};
+  if (!delimiter_quoted)
+    (void)scan_expansion_features(
+        input + body_start, body_length, &features,
+        (shell_source_expansion_scope_t){.heredoc = true,
+                                         .suppress_process = true});
+  notes->features[notes->count++] = features;
   return true;
 }
 
@@ -3332,7 +3347,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   bool saw_case = false;
   bool closed_group_at_end = false;
   bool group_tail_active = false;
-  heredoc_body_substitutions_t heredoc_notes = {.count = 0};
+  heredoc_body_features_t heredoc_notes = {.count = 0};
   size_t heredoc_notes_after = 0, heredoc_notes_used = 0;
 
   while (shell_tokenizer_next(&state, &token)) {
@@ -3673,13 +3688,16 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         heredoc_notes_used = 0;
         if (shell_source_visit_heredoc_sequence(
                 input, input_length, operator_position,
-                note_heredoc_body_substitution, &heredoc_notes, &after,
-                &complete))
+                note_heredoc_body_features, &heredoc_notes, &after, &complete))
           heredoc_notes_after = after;
       }
-      if (heredoc_notes_used < heredoc_notes.count)
-        current_cmd->has_subshells |=
-            heredoc_notes.substitution[heredoc_notes_used];
+      if (heredoc_notes_used < heredoc_notes.count) {
+        const expansion_features_t *body =
+            &heredoc_notes.features[heredoc_notes_used];
+        current_cmd->has_subshells |= body->subshells;
+        current_cmd->has_variables |= body->variables;
+        current_cmd->has_arithmetic |= body->arithmetic;
+      }
       heredoc_notes_used++;
       break;
     }

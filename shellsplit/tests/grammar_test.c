@@ -5030,6 +5030,22 @@ static void tokenizer_test_record_less_syntax_is_not_blank(void) {
   test("Record-less incomplete syntax is a parse error, not blank", valid);
 }
 
+/* The expansions of an expandable heredoc body belong to the command that
+ * declared it, in declaration order: a command reports the variables and the
+ * arithmetic of its own body only, as the fast parser does. */
+static void tokenizer_test_heredoc_body_features(void) {
+  static const char source[] = "cat <<A; cat <<B\n$((1))\nA\n$x\nB";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  bool valid = shell_tokenize_commands(source, sizeof(source) - 1, &commands,
+                                       &count) == SHELL_TOKENIZE_OK &&
+               count == 2 && commands[0].has_arithmetic &&
+               !commands[0].has_variables && commands[1].has_variables &&
+               !commands[1].has_arithmetic;
+  shell_commands_free(commands, count);
+  test("Heredoc body features reach the declaring command", valid);
+}
+
 /* A list of `if` ... `fi` encloses its commands like a brace group, and only
  * a grammar-qualified `if` does: the word as an argument encloses nothing. A
  * negation belongs to its pipeline's status, not to the first command that a
@@ -8125,6 +8141,7 @@ static int run_tokenizer(int argc, char **argv) {
   tokenizer_test_record_less_syntax_is_not_blank();
   tokenizer_test_posix_brace_group_forms();
   tokenizer_test_if_group_and_negation_metadata();
+  tokenizer_test_heredoc_body_features();
   tokenizer_test_brace_group_process_substitution_contract();
   tokenizer_test_brace_group_heredoc_sequence_contract();
   tokenizer_test_brace_group_grammar_matrix();
@@ -9839,6 +9856,11 @@ static int run_tokenizer(int argc, char **argv) {
       {{"Edge: process substitution", "diff <(cmd1) <(cmd2)", 1}, 0},
       {{"Edge: heredoc-shaped input", "cat <<EOF\nline1\nline2\nEOF", 1}, 0},
       {{"Edge: heredoc-shaped input with variable", "cat <<EOF\n$VAR\nEOF", 1},
+       tokenizer_EXPECT_VARIABLE},
+      {{"Edge: heredoc body with arithmetic", "cat <<EOF\n$((1))\nEOF", 1},
+       tokenizer_EXPECT_ARITHMETIC},
+      {{"Edge: quoted heredoc delimiter keeps its body literal",
+        "cat <<'EOF'\n$VAR $((1))\nEOF", 1},
        0},
       {{"Edge: double brackets", "[[ $var == \"test\" ]]", 1},
        tokenizer_EXPECT_VARIABLE | tokenizer_EXPECT_CONDITIONAL},

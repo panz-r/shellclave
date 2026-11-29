@@ -109,11 +109,13 @@ typedef struct {
   size_t end_pos;
   size_t group_depth;  // Enclosing command-group nesting depth
   uint8_t group_kinds; // shell_group_kind_t bitset of enclosing groups
-  bool has_variables;  // Contains variables ($VAR, ${VAR}, etc.)
+  bool has_variables;  // Contains variables ($VAR, ${VAR}, etc.), also in an
+                       // expandable heredoc body
   bool has_globs;      // Contains glob patterns (*, ?, [abc])
   bool has_subshells;  // Contains subshells ($(cmd), `cmd`), also in an
                        // expandable heredoc body
-  bool has_arithmetic; // Contains arithmetic expansion or command
+  bool has_arithmetic; // Contains arithmetic expansion or command, also in an
+                       // expandable heredoc body
   /* Lexical control metadata uses complete unquoted words outside redirect
    * operands. It does not establish supported control-flow semantics. */
   bool has_loops;        // Contains loop spellings (while, for, until, select)
