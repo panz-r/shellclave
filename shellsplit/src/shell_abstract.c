@@ -2034,18 +2034,24 @@ void shell_abstract_command_free(shell_abstract_command_t *cmd) {
 
 /* --- LIGHTWEIGHT TYPE SEQUENCE GENERATION --- */
 
-/* Whether the word is an option: a hyphen followed by at least one more
- * logical character, with no active pattern syntax. The logical source decides
- * both conditions. An escaped line ending is erased, so `-\<LF>` is the lone
- * hyphen `-`, and a word that the lexer split into fragments, as `-$((1))*`
- * is, still holds the glob of a later fragment. The token is a lexical word or
- * a merged word that starts at its first fragment. */
-static SHELL_NONNULL(1) bool token_is_option(const shell_token_t *token) {
+/* Whether the word is shaped like an option: a hyphen followed by at least one
+ * more logical character. The logical source decides: an escaped line ending is
+ * erased, so `-\<LF>` is the lone hyphen `-`. The token is a lexical word or a
+ * merged word that starts at its first fragment. */
+static SHELL_NONNULL(1) bool token_is_option_shaped(
+    const shell_token_t *token) {
   return token->length >= 2 && token->start[0] == '-' &&
          token->type != SHELL_TOKEN_GLOB &&
          token->type != SHELL_TOKEN_EXTGLOB &&
          shell_source_logical_following(token->start, token->length, 0) <
-             token->length &&
+             token->length;
+}
+
+/* Whether the word is an option: shaped like one, with no active pattern
+ * syntax. A word that the lexer split into fragments, as `-$((1))*` is, still
+ * holds the glob of a later fragment. */
+static SHELL_NONNULL(1) bool token_is_option(const shell_token_t *token) {
+  return token_is_option_shaped(token) &&
          !shell_source_word_has_glob(token->start, token->length);
 }
 
@@ -2057,7 +2063,11 @@ static SHELL_NONNULL(1) const
     return "GB";
   /* Active glob syntax takes precedence over option spelling, as in
    * shell_classify_raw_token(): only an ordinary option-shaped word is an
-   * option. */
+   * option. The value operand of an unquoted expansion is globbed where the
+   * expansion stands, so `-${x:-*}` is a pattern like `-a*`. */
+  if (token_is_option_shaped(token) &&
+      shell_source_word_has_parameter_value_glob(token->start, token->length))
+    return "GB";
   if (token_is_option(token))
     return "OPT";
   shell_abstract_type_t type;

@@ -855,6 +855,17 @@ static void semantics_test_logical_spelling_signatures(void) {
       {"echo -$((1))*", "12:4:echo,2:GB,,"},
       {"echo -$((1))\\*", "13:4:echo,3:OPT,,"},
       {"echo -$((1))", "13:4:echo,3:OPT,,"},
+      /* The value operand of an unquoted expansion is globbed where the
+       * expansion stands, as both tokenizers report; quoting or escaping the
+       * pattern, the ${x:?word} message and pattern removal are not. */
+      {"echo -${x:-*}", "12:4:echo,2:GB,,"},
+      {"echo -${x:-@(a|b)}", "12:4:echo,2:GB,,"},
+      {"echo -${x/a/*}", "12:4:echo,2:GB,,"},
+      {"echo -${x:-\"*\"}", "13:4:echo,3:OPT,,"},
+      {"echo -${x:-\\*}", "13:4:echo,3:OPT,,"},
+      {"echo -${x:?*}", "13:4:echo,3:OPT,,"},
+      {"echo -${x#*}", "13:4:echo,3:OPT,,"},
+      {"echo ${x:-*}", "12:4:echo,2:EV,,"},
   };
   for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
     shell_netstring_buffer_t type = {0};
