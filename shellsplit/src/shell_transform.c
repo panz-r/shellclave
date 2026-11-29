@@ -250,6 +250,25 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
   return buffer;
 }
 
+/* Whether an ordinary word holds an arithmetic expansion outside single
+ * quotes: double quotes do not disable it, so "$((1))" is shell syntax like
+ * $((1)), whatever the diagnostic display keeps of the spelling. */
+static bool transform_word_has_arithmetic(const shell_token_t *token) {
+  if (token->type != SHELL_TOKEN_COMMAND &&
+      token->type != SHELL_TOKEN_ARGUMENT &&
+      token->type != SHELL_TOKEN_VARIABLE_QUOTED)
+    return false;
+  shell_source_substitution_scan_t scan = {0};
+  size_t start, after;
+  shell_source_substitution_kind_t kind;
+  shell_source_scan_status_t status;
+  while ((status = shell_source_next_executable_substitution(
+              token->start, token->length, &scan, &start, &after, &kind)) ==
+         SHELL_SOURCE_SCAN_FOUND) {
+  }
+  return status == SHELL_SOURCE_SCAN_DONE && scan.has_arithmetic;
+}
+
 shell_transform_status_t
 shell_transform_command(const shell_command_t *cmd,
                         const shell_transform_limits_t *limits,
@@ -397,7 +416,7 @@ shell_transform_command(const shell_command_t *cmd,
       return SHELL_TRANSFORM_ENOMEM;
     }
     bool is_shell_construct =
-        replacement ||
+        transform_word_has_arithmetic(tok) || replacement ||
         (shell_token_type_is_syntax(tok->type) ||
          tok->type == SHELL_TOKEN_PROCESS_SUB) ||
         shell_source_word_has_executable_substitution(tok->start, tok->length);
