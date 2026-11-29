@@ -145,7 +145,12 @@ static bool test_numeric_options(const char *tool) {
     const char *args[] = {tool, "--suggest", refused[i][0], refused[i][1],
                           NULL};
     int status = -1;
-    if (!run_tool(args, output, sizeof(output), &status) || status != 1)
+    /* The tool also exits 1 for a missing input, after its options: the
+     * refusal itself is the message that names the option. */
+    char message[64];
+    snprintf(message, sizeof(message), "Error: %s must be", refused[i][0]);
+    if (!run_tool(args, output, sizeof(output), &status) || status != 1 ||
+        strstr(output, message) == NULL)
       return false;
   }
   char path[] = "/tmp/shelltype-tool-options-XXXXXX";
@@ -197,6 +202,29 @@ static bool test_classify_escapes_arguments(const char *tool) {
          strstr(output, "[2] \"c\\r") != NULL && strchr(output, '\r') == NULL;
 }
 
+/* Classification output that cannot be written fails the run, though the
+ * records are still in the stdio buffer when the loop ends. */
+static bool test_classify_write_failure(const char *tool) {
+  int full = open("/dev/full", O_WRONLY);
+  if (full < 0)
+    return true; /* no such device here */
+  pid_t child = fork();
+  if (child == 0) {
+    if (dup2(full, STDOUT_FILENO) < 0)
+      _exit(127);
+    int silent = open("/dev/null", O_WRONLY);
+    if (silent >= 0)
+      dup2(silent, STDERR_FILENO);
+    execl(tool, tool, "--classify", "4:echo,1:a,", (char *)NULL);
+    _exit(127);
+  }
+  close(full);
+  int status = 0;
+  if (child < 0 || waitpid(child, &status, 0) < 0)
+    return false;
+  return WIFEXITED(status) && WEXITSTATUS(status) == 1;
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) {
     fprintf(stderr, "usage: %s <shelltype-tool>\n", argv[0]);
@@ -205,7 +233,8 @@ int main(int argc, char **argv) {
   return test_binary_input(argv[1]) && test_validation_details(argv[1]) &&
                  test_numeric_options(argv[1]) &&
                  test_report_write_failure(argv[1]) &&
-                 test_classify_escapes_arguments(argv[1])
+                 test_classify_escapes_arguments(argv[1]) &&
+                 test_classify_write_failure(argv[1])
              ? 0
              : 1;
 }

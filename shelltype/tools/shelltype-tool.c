@@ -286,15 +286,22 @@ int main(int argc, char *argv[]) {
       const char *sym = st_type_symbol[arr.tokens[i].type];
       /* The argument is arbitrary bytes of explicit length: escape them so
        * one record stays one line. */
-      printf("  [%zu] ", i);
-      if (print_escaped_bytes(arr.tokens[i].text, arr.tokens[i].text_length) !=
-          0) {
+      if (printf("  [%zu] ", i) < 0 ||
+          print_escaped_bytes(arr.tokens[i].text, arr.tokens[i].text_length) !=
+              0 ||
+          printf(" type=%-4d (%s)\n", arr.tokens[i].type,
+                 sym[0] ? sym : "LITERAL") < 0) {
+        fprintf(stderr, "Error: failed to write classification output\n");
         st_token_array_free(&arr);
         return 1;
       }
-      printf(" type=%-4d (%s)\n", arr.tokens[i].type, sym[0] ? sym : "LITERAL");
     }
     st_token_array_free(&arr);
+    /* The records may still sit in the stdio buffer. */
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+      fprintf(stderr, "Error: failed to write classification output\n");
+      return 1;
+    }
     return 0;
   }
 
