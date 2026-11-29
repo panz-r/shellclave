@@ -1735,6 +1735,30 @@ static void source_heredoc_substitution_depths(void) {
   }
 }
 
+/* An extglob pattern in a heredoc delimiter belongs to the word, as any other
+ * delimiter text does: the delimiter is its spelling, quote removal applies
+ * and pathname expansion does not, and the pattern does not split the
+ * command. */
+static void source_extglob_heredoc_delimiters(void) {
+  static const char *const complete[] = {
+      "cat <<@(x|y)\n@(x|y)",
+      "cat <<x@(y)\nx@(y)",
+      "cat <<@(x y)\nbody\n@(x y)\necho after",
+      "echo $(cat <<@(x)\n@(x)\n)",
+      "cat <<-@(x)\n\t@(x)\n",
+  };
+  for (size_t i = 0; i < sizeof(complete) / sizeof(complete[0]); i++) {
+    CHECK(shell_parse_draft(complete[i], strlen(complete[i]), NULL,
+                            &source_draft) == SHELL_SOURCE_COMPLETE);
+    shell_parse_result_t parsed;
+    CHECK(shell_parse_fast(complete[i], strlen(complete[i]), NULL, &parsed) ==
+          SHELL_OK);
+  }
+  static const char unfinished[] = "cat <<@(x|y";
+  CHECK(shell_parse_draft(unfinished, strlen(unfinished), NULL,
+                          &source_draft) == SHELL_SOURCE_INCOMPLETE);
+}
+
 /* A closed arithmetic or conditional command that is followed directly by an
  * if keyword has a source span of its own, from its opener to the keyword. */
 static void source_compound_command_before_if_keyword(void) {
@@ -4911,6 +4935,7 @@ static int run_source(int argc, char **argv) {
   source_compound_redirect_continuations();
   source_unfinished_extglob_is_appendable();
   source_compound_command_before_if_keyword();
+  source_extglob_heredoc_delimiters();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();

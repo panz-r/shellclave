@@ -676,6 +676,12 @@ typedef struct {
   bool strip_tabs;
 } shell_source_pending_heredoc_t;
 
+static inline bool shell_source_skip_extglob(const char *input, size_t length,
+                                             size_t position, size_t *after);
+static inline bool shell_source_extglob_unfinished(const char *input,
+                                                   size_t length,
+                                                   size_t position);
+
 /* Read the delimiter word after a `<<` or `<<-` operator. Grouped fragments
  * undergo lexical normalization, never runtime expansion. Retain the original
  * word, then prepare its normalized delimiter once
@@ -780,6 +786,15 @@ shell_source_probe_heredoc_delimiter(const char *input, size_t length,
       cursor++;
       continue;
     }
+    /* An extglob pattern is part of the delimiter word, whose value is its
+     * spelling: quote removal applies, pathname expansion does not. */
+    size_t extglob_after = 0;
+    if (shell_source_skip_extglob(input, length, cursor, &extglob_after)) {
+      cursor = extglob_after;
+      continue;
+    }
+    if (shell_source_extglob_unfinished(input, length, cursor))
+      return SHELL_HEREDOC_WORD_INCOMPLETE;
     if ((c == '<' || c == '>') &&
         shell_source_logical_following(input, length, cursor) == length)
       return SHELL_HEREDOC_WORD_INCOMPLETE; /* A following '(' can form a word.
