@@ -19892,7 +19892,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_READ:
       /* A file whose name failed to expand was never opened. */
-      ok = (ft == SHELL_NODE_DOC || ft == SHELL_NODE_FD) &&
+      ok = ((ft == SHELL_NODE_DOC &&
+             g->nodes[e->from].doc.kind != SHELL_DOC_ENVVAR) ||
+            ft == SHELL_NODE_FD) &&
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd != SHELL_DEP_FD_NONE &&
@@ -19913,7 +19915,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->target_fd == SHELL_DEP_FD_NONE;
       break;
     case SHELL_EDGE_FD_OPEN:
+      /* An opened document is a file, heredoc or here-string for input and a
+       * file for output; an environment assignment is not a byte stream. */
       ok = dep_fd_open_edge_form_valid(e, ft, tt) &&
+           (ft != SHELL_NODE_DOC ||
+            g->nodes[e->from].doc.kind != SHELL_DOC_ENVVAR) &&
+           (tt != SHELL_NODE_DOC ||
+            g->nodes[e->to].doc.kind == SHELL_DOC_FILE) &&
            e->dir == SHELL_DIR_FORWARD &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);

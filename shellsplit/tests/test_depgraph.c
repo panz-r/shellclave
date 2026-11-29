@@ -4712,6 +4712,44 @@ TEST(validation_matrix) {
     }
   }
 
+  /* An environment assignment is no input resource: no READ or FD_OPEN edge
+   * leaves it, and no FD_OPEN edge opens a heredoc for output. */
+  ASSERT(parse("x=1", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  uint32_t env_edge = UINT32_MAX;
+  for (uint32_t e = 0; e < g.edge_count; e++)
+    if (g.nodes[g.edges[e].from].type == SHELL_NODE_DOC &&
+        g.nodes[g.edges[e].from].doc.kind == SHELL_DOC_ENVVAR)
+      env_edge = e;
+  ASSERT(env_edge != UINT32_MAX);
+  shell_dep_edge_t environment = g.edges[env_edge];
+  static const shell_dep_edge_type_t input_types[] = {SHELL_EDGE_READ,
+                                                      SHELL_EDGE_FD_OPEN};
+  for (size_t i = 0; i < sizeof(input_types) / sizeof(input_types[0]); i++) {
+    g.edges[env_edge] = (shell_dep_edge_t){.type = input_types[i],
+                                           .dir = SHELL_DIR_FORWARD,
+                                           .from = environment.from,
+                                           .to = environment.to,
+                                           .source_fd = SHELL_DEP_FD_NONE,
+                                           .target_fd = 0};
+    ASSERT(!shell_dep_graph_validate(&g).valid);
+  }
+  ASSERT(parse("cat <<<x", &g) == SHELL_DEP_OK);
+  uint32_t string_read = UINT32_MAX;
+  for (uint32_t e = 0; e < g.edge_count; e++)
+    if (g.edges[e].type == SHELL_EDGE_READ &&
+        g.nodes[g.edges[e].from].type == SHELL_NODE_DOC)
+      string_read = e;
+  ASSERT(string_read != UINT32_MAX);
+  shell_dep_edge_t here = g.edges[string_read];
+  g.edges[string_read] = (shell_dep_edge_t){.type = SHELL_EDGE_FD_OPEN,
+                                            .dir = SHELL_DIR_FORWARD,
+                                            .from = here.to,
+                                            .to = here.from,
+                                            .source_fd = 1,
+                                            .target_fd = SHELL_DEP_FD_NONE};
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+
   /* A document of an unreachable compound redirect keeps no setup edge, so it
    * is no transient document and the graph validates. */
   static const char *const unreachable[] = {
