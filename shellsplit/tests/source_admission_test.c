@@ -1735,6 +1735,33 @@ static void source_heredoc_substitution_depths(void) {
   }
 }
 
+/* An escaped line ending inside the redirection operand of a compound command
+ * joins its fragments into one word, as removing it would: the draft, the
+ * strict parser and the same source without the line ending agree. */
+static void source_compound_redirect_continuations(void) {
+  static const char *const joined[] = {
+      "{ :; } >${x}\\\ny", "( : ) >$(printf x)\\\ny", "[[ x ]] >$'x'\\\ny",
+      "((1)) >${x}\\\ny",  "{ :; } >@(x)\\\ny",       "{ :; } >${x}\\\n",
+  };
+  static const char *const plain[] = {
+      "{ :; } >${x}y", "( : ) >$(printf x)y", "[[ x ]] >$'x'y",
+      "((1)) >${x}y",  "{ :; } >@(x)y",       "{ :; } >${x}",
+  };
+  for (size_t i = 0; i < sizeof(joined) / sizeof(joined[0]); i++) {
+    shell_parse_result_t parsed;
+    CHECK(shell_parse_draft(plain[i], strlen(plain[i]), NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(shell_parse_draft(joined[i], strlen(joined[i]), NULL,
+                            &source_draft) == SHELL_SOURCE_COMPLETE);
+    CHECK(shell_parse_fast(joined[i], strlen(joined[i]), NULL, &parsed) ==
+          SHELL_OK);
+  }
+  /* A separate word after the operand is still an error. */
+  static const char *const separate = "{ :; } >${x}\\\n y";
+  CHECK(shell_parse_draft(separate, strlen(separate), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+}
+
 /* A draft rejected inside a nested substitution still retains consistent
  * records: every retained word lies within its own header's source. */
 static void source_failed_headers_contain_their_words(void) {
@@ -4815,6 +4842,7 @@ static int run_source(int argc, char **argv) {
   source_heredoc_substitution_depths();
   source_empty_timed_headers();
   source_failed_headers_contain_their_words();
+  source_compound_redirect_continuations();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();

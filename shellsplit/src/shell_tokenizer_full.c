@@ -2225,7 +2225,9 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
          draft->need == SHELL_SOURCE_NEEDS_SUBSTITUTION) &&
         (!state.after_group || state.group_redirect_operand ||
          (state.group_redirect_word_open &&
-          token.position == state.group_redirect_word_end)))
+          token.position ==
+              shell_source_skip_escaped_line_endings(
+                  input, input_length, state.group_redirect_word_end))))
       break;
     bool literal_token = shell_token_is_literal(&token);
 
@@ -2357,8 +2359,11 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
      * separator, or a containing-group close.  In particular, reject the
      * otherwise tempting but invalid `{ echo; } echo` spelling. */
     if (state.after_group) {
+      /* A removed escaped line ending joins fragments of one logical word. */
       if (state.group_redirect_word_open &&
-          token.position != state.group_redirect_word_end)
+          token.position !=
+              shell_source_skip_escaped_line_endings(
+                  input, input_length, state.group_redirect_word_end))
         state.group_redirect_word_open = false;
       if (state.group_redirect_word_open &&
           !shell_token_type_is_redirection(token.type) &&
