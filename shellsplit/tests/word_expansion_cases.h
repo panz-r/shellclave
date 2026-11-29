@@ -1851,7 +1851,10 @@ static const struct {
     {"printf '%J%n' 'values[0]'", true},
     {"printf '%n%J%n' other 'values[0]'", true},
     {"printf '%n%*J%n' other 8 'values[0]'", true},
-    {"printf '%n%(unfinished' other 'values[0]'", true},
+    /* A malformed time conversion is text, not the end of printf: the format
+     * is reused, so the second operand is reached as a %n target. */
+    {"printf '%n%(unfinished' other 'values[0]'", false},
+    {"printf '%n%(unfinished' other", true},
     {"printf "
      "'%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n%n'",
      true},

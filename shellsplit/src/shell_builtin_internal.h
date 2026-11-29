@@ -319,7 +319,22 @@ typedef struct {
   size_t arguments, count, date_depth;
   shell_builtin_printf_format_phase_t phase;
   bool initial, has_count, repeat, unsupported;
+  /* A malformed time conversion was met: Bash warns and scans again from the
+   * byte after its `%`, which this schedule does not replay. date_percent
+   * records a `%` inside a time format, which that scan revisits. */
+  bool recovering, date_percent;
 } shell_builtin_printf_format_t;
+
+/* A `%` begins a conversion. After a malformed time conversion it may begin
+ * one that Bash revisits, whose effects (a %n write) are not scheduled, so the
+ * format cannot be modeled. */
+static inline SHELL_NONNULL(1) void shell_builtin_printf_percent(
+    shell_builtin_printf_format_t *format) {
+  format->phase = SHELL_PRINTF_FLAGS;
+  format->initial = true;
+  if (format->recovering)
+    format->unsupported = format->has_count = true;
+}
 
 typedef struct {
   shell_builtin_printf_phase_t phase;
@@ -337,10 +352,8 @@ static inline SHELL_NONNULL(2) bool shell_builtin_printf_format_byte(
   if (format->phase == SHELL_PRINTF_LITERAL) {
     if (byte == '\\')
       format->phase = SHELL_PRINTF_ESCAPE;
-    else if (byte == '%') {
-      format->phase = SHELL_PRINTF_FLAGS;
-      format->initial = true;
-    }
+    else if (byte == '%')
+      shell_builtin_printf_percent(format);
     return true;
   }
   if (format->phase == SHELL_PRINTF_ESCAPE) {
@@ -349,13 +362,12 @@ static inline SHELL_NONNULL(2) bool shell_builtin_printf_format_byte(
      * format parsing: \%n emits a backslash, then performs %n. Recognized
      * escapes (including numeric escapes) do not reinterpret their output.
      * Percent is the only second byte that can introduce a conversion. */
-    if (byte == '%') {
-      format->phase = SHELL_PRINTF_FLAGS;
-      format->initial = true;
-    }
+    if (byte == '%')
+      shell_builtin_printf_percent(format);
     return true;
   }
   if (format->phase == SHELL_PRINTF_DATE) {
+    format->date_percent |= byte == '%';
     if (byte == '(')
       format->date_depth++;
     else if (byte == ')' && --format->date_depth == 0)
@@ -368,9 +380,13 @@ static inline SHELL_NONNULL(2) bool shell_builtin_printf_format_byte(
       format->phase = SHELL_PRINTF_LITERAL;
       return true;
     }
-    format->repeat = false;
-    format->phase = SHELL_PRINTF_DONE;
-    return true;
+    /* Bash warns of the malformed time format and continues with the byte
+     * after the `%`: the bytes scanned since then are format text again. */
+    format->recovering = true;
+    format->phase = SHELL_PRINTF_LITERAL;
+    if (format->date_percent)
+      format->unsupported = format->has_count = true;
+    return shell_builtin_printf_format_byte(byte, context);
   }
   if (format->phase == SHELL_PRINTF_FLAGS) {
     if (format->initial && byte == '%') {
@@ -413,6 +429,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_printf_format_byte(
   if (byte == '(') {
     format->phase = SHELL_PRINTF_DATE;
     format->date_depth = 1;
+    format->date_percent = false;
     return true;
   }
   if (!strchr("diouxXfFeEgGaAcsCSbqQn", byte)) {
@@ -1285,10 +1302,18 @@ static inline SHELL_NONNULL(1, 2) unsigned shell_builtin_printf_word(
     state->phase = SHELL_PRINTF_UNKNOWN;
     return SHELL_BUILTIN_ROLE_DYNAMIC;
   }
-  if (state->format.phase != SHELL_PRINTF_LITERAL &&
+  /* A format that ends inside a time conversion is malformed as well: Bash
+   * warns, treats the conversion as text and reuses the format like one that
+   * ends in literal text. Only the `%` that the rescan would revisit cannot
+   * be modeled. */
+  bool in_time = state->format.phase == SHELL_PRINTF_DATE ||
+                 state->format.phase == SHELL_PRINTF_DATE_END;
+  if (!in_time && state->format.phase != SHELL_PRINTF_LITERAL &&
       state->format.phase != SHELL_PRINTF_ESCAPE &&
       state->format.phase != SHELL_PRINTF_DONE)
     state->format.repeat = false;
+  if (in_time && state->format.date_percent)
+    state->format.unsupported = state->format.has_count = true;
   state->phase = SHELL_PRINTF_DATA;
   return SHELL_BUILTIN_ROLE_FORMAT |
          (state->has_target ? SHELL_BUILTIN_ROLE_WRITE : 0) |

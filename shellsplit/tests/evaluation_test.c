@@ -4048,6 +4048,52 @@ static void presence_check_nonassignable_variables(void) {
   CHECK(presence_truth(
             "unset output; printf -v output '%n' FUNCNAME; [[ -v output ]]") ==
         SHELL_CONDITIONAL_TRUE);
+  /* Bash warns of a malformed time conversion and scans again from the byte
+   * after its `%`: a `%` inside it or after it may still begin a %n that
+   * assigns, which the schedule does not replay, so such formats are not
+   * modeled (a parse error). A malformed conversion with no `%` to revisit
+   * assigns nothing. */
+  static const char *const revisited_time_formats[] = {
+      "unset v; printf '%(x)%n' v >/dev/null; [[ -v v ]]",
+      "unset v; printf '%(%n)X' v >/dev/null; [[ -v v ]]",
+      "unset v; printf '%(%n' v >/dev/null; [[ -v v ]]",
+      "unset v; printf 'a%(x)q%n' v >/dev/null; [[ -v v ]]",
+      "unset v; printf '%(%Y)T%(x)%n' 0 v >/dev/null; [[ -v v ]]",
+      "unset v; printf '%n%(%Y)' a v >/dev/null; [[ -v v ]]",
+  };
+  for (size_t i = 0;
+       i < sizeof(revisited_time_formats) / sizeof(revisited_time_formats[0]);
+       i++) {
+    presence_current = revisited_time_formats[i];
+    CHECK(shell_dep_graph_parse(revisited_time_formats[i],
+                                strlen(revisited_time_formats[i]), "/workspace",
+                                &limits, graph) == SHELL_DEP_EPARSE);
+  }
+  CHECK(presence_truth("unset v; printf '%(x)' v >/dev/null; [[ -v v ]]") ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(presence_truth("unset v; printf '%(x)abc' v >/dev/null; [[ -v v ]]") ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(presence_truth("unset v; printf '%(x' v >/dev/null; [[ -v v ]]") ==
+        SHELL_CONDITIONAL_FALSE);
+  /* Each time conversion is judged alone: the `%` of an earlier, complete
+   * conversion is not one that a later malformed conversion revisits. */
+  CHECK(presence_truth("unset v; printf '%(%Y)T%(x)' 0 v >/dev/null; "
+                       "[[ -v v ]]") == SHELL_CONDITIONAL_FALSE);
+  CHECK(presence_truth("unset v; printf '%(%Y)T%(%Y)T%(x)' 0 0 >/dev/null; "
+                       "[[ -v v ]]") == SHELL_CONDITIONAL_FALSE);
+  /* A malformed conversion that ends the format is text like any other, so
+   * the format is reused for the remaining operands: the second %n writes v,
+   * as it does when the same bytes are literal. */
+  CHECK(presence_truth("unset v; printf '%n%(x)' a v >/dev/null; [[ -v v ]]") ==
+        presence_truth("unset v; printf '%n(x)' a v >/dev/null; [[ -v v ]]"));
+  CHECK(presence_truth("unset v; printf '%n%(x' a v >/dev/null; [[ -v v ]]") ==
+        presence_truth("unset v; printf '%n(x' a v >/dev/null; [[ -v v ]]"));
+  CHECK(presence_truth("unset v; printf '%(%Y)T%n%(x)' 0 v >/dev/null; "
+                       "[[ -v v ]]") ==
+        presence_truth("unset v; printf '%(%Y)T%n(x)' 0 v >/dev/null; "
+                       "[[ -v v ]]"));
+  CHECK(presence_truth("unset v; printf '%n%(x)' a v >/dev/null; [[ -v v ]]") !=
+        SHELL_CONDITIONAL_FALSE);
   CHECK(presence_truth("OPTARG=; getopts a FUNCNAME -a; [[ -v OPTIND ]]") ==
         SHELL_CONDITIONAL_TRUE);
   /* Option scanning remains abstract: its independent OPTARG update can
