@@ -4585,6 +4585,18 @@ TEST(validation_matrix) {
   ASSERT(!validation.valid &&
          strstr(validation.errors[0].msg, "inherited descriptor") != NULL);
 
+  /* A document of an unreachable compound redirect keeps no setup edge, so it
+   * is no transient document and the graph validates. */
+  static const char *const unreachable[] = {
+      "false && { :; } {x}>/dev/null",
+      "false && ( : ) {x}>/dev/null",
+      "false && if :; then :; fi {x}>/dev/null",
+  };
+  for (size_t i = 0; i < sizeof(unreachable) / sizeof(unreachable[0]); i++) {
+    ASSERT(parse(unreachable[i], &g) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&g).valid);
+  }
+
   /* The stdin code is one of the four classifications. */
   ASSERT(parse("echo ok", &g) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&g).valid);

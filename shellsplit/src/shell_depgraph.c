@@ -11187,8 +11187,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) void dep_mark_transient_documents(
     if (document->type != SHELL_NODE_DOC)
       continue;
     bool effective = effective_documents[node];
-    bool retired_named_setup =
-        named_setup_documents[node] && !live_named_documents[node];
+    /* Historical named setup counts only while its edge survives the
+     * reachability filter: an unreachable command keeps no setup edge. */
+    bool retired_named_setup = named_setup_documents[node] &&
+                               !live_named_documents[node] &&
+                               retained_setup_documents[node];
     if (document->doc.kind == SHELL_DOC_FILE) {
       if (!effective && (numeric_setup_documents[node] || retired_named_setup))
         document->doc.flags |= SHELL_DEP_DOC_FLAG_TRANSIENT;
