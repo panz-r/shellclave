@@ -482,6 +482,8 @@ static void semantics_test_abstraction_expansion(void) {
     const char *expanded; /* NULL: unresolved */
   } logical_cases[] = {
       {"echo ~/x", SHELL_ABSTRACT_HP, "/home/test/x"},
+      {"echo ~_apt/file", SHELL_ABSTRACT_HP, NULL},
+      {"echo ~0a/file", SHELL_ABSTRACT_HP, NULL},
       {"echo ~\\\n/x", SHELL_ABSTRACT_HP, "/home/test/x"},
       {"echo ~\\\n", SHELL_ABSTRACT_HP, "/home/test"},
       {"echo /tmp/{a,b}", SHELL_ABSTRACT_AP, NULL},
@@ -4481,8 +4483,14 @@ static void abstract_test_abstraction_matrix(void) {
        abstract_FLAG_PATHS | abstract_FLAG_HOME_PATHS},
       {"signed directory stack tilde is a home path", "cat ~-0/x", "cat $HP_1",
        1, abstract_FLAG_PATHS | abstract_FLAG_HOME_PATHS},
-      {"digits then letters stay relative", "cat ~0a/x", "cat $RP_1", 1,
-       abstract_FLAG_PATHS | abstract_FLAG_REL_PATHS},
+      /* The account database is not the analyzed environment: a prefix that
+       * may name a login name, whatever its first character, is a home path. */
+      {"digits then letters may be a login name", "cat ~0a/x", "cat $HP_1", 1,
+       abstract_FLAG_PATHS | abstract_FLAG_HOME_PATHS},
+      {"leading underscore may be a login name", "cat ~_apt/x", "cat $HP_1", 1,
+       abstract_FLAG_PATHS | abstract_FLAG_HOME_PATHS},
+      {"leading hyphen may be a login name", "cat ~-x/y", "cat $HP_1", 1,
+       abstract_FLAG_PATHS | abstract_FLAG_HOME_PATHS},
       {"tilde plus suffix is relative", "cat ~+x/y", "cat $RP_1", 1,
        abstract_FLAG_PATHS | abstract_FLAG_REL_PATHS},
       {"heredoc is redirection", "cat <<EOF\npayload\nEOF",

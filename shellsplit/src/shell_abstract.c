@@ -337,12 +337,22 @@ static bool is_absolute_path(const abstract_path_shape_t *shape) {
   return shape->length != 0 && shape->prefix[0] == '/';
 }
 
+/* A byte that can start a login name: the POSIX portable filename characters.
+ * The account database of the analyzing host is not the environment under
+ * analysis, so any such name may be an account. */
+static bool tilde_login_name_byte(unsigned char byte) {
+  return shell_ascii_alnum(byte) || byte == '_' || byte == '.' || byte == '-';
+}
+
 /**
  * Whether the word starts with a tilde prefix that Bash expands: unquoted and
  * uncancelled through its delimiter, and naming the home directory (`~`), the
- * working directories (`~+`, `~-`) or a login name. Quoting is a source
- * property, so the shared source scanner decides it. A prefix with any other
- * body, such as `~1`, stays literal.
+ * working directories (`~+`, `~-`), a directory-stack entry (`~N`, `~+N`,
+ * `~-N`) or a possible login name. Quoting is a source property, so the shared
+ * source scanner decides it. Whether a login name exists is a fact of the
+ * account database, which the context does not supply; a prefix that may name
+ * one, such as `~_apt` or `~0a`, is therefore a home path, never a relative
+ * path. A prefix whose body cannot start a login name stays literal.
  */
 static bool has_expanding_tilde_prefix(const char *source, size_t len) {
   if (len == 0 || source[0] != '~' ||
@@ -352,6 +362,7 @@ static bool has_expanding_tilde_prefix(const char *source, size_t len) {
   size_t second = shell_source_logical_following(source, len, 0);
   if (second == len || source[second] == '/')
     return true;
+  size_t name = second;
   bool signed_selector = source[second] == '+' || source[second] == '-';
   if (signed_selector) {
     size_t third = shell_source_logical_following(source, len, second);
@@ -360,13 +371,16 @@ static bool has_expanding_tilde_prefix(const char *source, size_t len) {
     second = third;
   }
   /* `~N`, `~+N` and `~-N` select a directory-stack entry; the digits end at
-   * the end of the word or a slash. */
+   * the end of the word or a slash. Digits followed by anything else begin a
+   * login name instead. */
   if (shell_ascii_digit((unsigned char)source[second])) {
-    while (second < len && shell_ascii_digit((unsigned char)source[second]))
-      second = shell_source_logical_following(source, len, second);
-    return second == len || source[second] == '/';
+    size_t end = second;
+    while (end < len && shell_ascii_digit((unsigned char)source[end]))
+      end = shell_source_logical_following(source, len, end);
+    if (end == len || source[end] == '/')
+      return true;
   }
-  return !signed_selector && shell_ascii_alpha((unsigned char)source[second]);
+  return tilde_login_name_byte((unsigned char)source[name]);
 }
 
 /**

@@ -279,7 +279,9 @@ typedef struct {
  * resolve_symlinks, a path that is still relative (no cwd supplied) stays
  * unresolved, as it would otherwise resolve against the analyzing process's
  * directory. A `~name` form names another user's home directory, which the
- * context cannot supply, so it returns NULL rather than the unexpanded text.
+ * context cannot supply, so it returns NULL rather than the unexpanded text;
+ * so does any prefix that may name a login name, such as `~_svc` or `~0a`,
+ * because the analyzed environment's accounts are unknown.
  * A path element carries its source spelling in `original`, as every parsed
  * element does.
  *
