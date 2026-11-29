@@ -1757,6 +1757,36 @@ TEST(final_backslash_is_a_literal_word) {
  * Bash by piping `echo` into each invocation). */
 /* A command whose location is no longer known does not show the initial one:
  * offset zero would select it. */
+/* An escaped line ending between `&` and the close marker leaves the same
+ * redirection: the graph of the continued spelling has the nodes, edges and
+ * arguments of the plain one. */
+TEST(continued_descriptor_close_marker) {
+  static const char *const pairs[][2] = {
+      {": >&-file", ": >&\\\n-file"},
+      {"echo hi 2>&-suffix", "echo hi 2>&\\\n-suffix"},
+      {": <&-file", ": <&\\\n-file"},
+      {"echo hi 3>&-foo", "echo hi 3>&\\\n-foo"},
+      {"echo hi 2>&-", "echo hi 2>&\\\n-"},
+  };
+  for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+    shell_dep_graph_t plain, continued;
+    ASSERT(parse(pairs[i][0], &plain) == SHELL_DEP_OK);
+    ASSERT(parse(pairs[i][1], &continued) == SHELL_DEP_OK);
+    ASSERT(plain.node_count == continued.node_count &&
+           plain.edge_count == continued.edge_count);
+    for (uint32_t n = 0; n < plain.node_count; n++)
+      ASSERT(plain.nodes[n].type == continued.nodes[n].type &&
+             (plain.nodes[n].type != SHELL_NODE_CMD ||
+              plain.nodes[n].cmd.token_count ==
+                  continued.nodes[n].cmd.token_count));
+    for (uint32_t e = 0; e < plain.edge_count; e++)
+      ASSERT(plain.edges[e].type == continued.edges[e].type &&
+             plain.edges[e].from == continued.edges[e].from &&
+             plain.edges[e].to == continued.edges[e].to);
+  }
+  pass_count++;
+}
+
 TEST(dump_shows_an_unknown_cwd) {
   shell_dep_graph_t graph;
   ASSERT(parse_cwd("cd \"$X\"; echo hi >out", "/tmp", &graph) == SHELL_DEP_OK);
@@ -7641,6 +7671,7 @@ int main(int argc, char **argv) {
   RUN(final_backslash_is_a_literal_word);
   RUN(live_route_states_survive_journal_collection);
   RUN(named_fd_prefixed_process_substitution_is_a_word);
+  RUN(continued_descriptor_close_marker);
   RUN(dump_shows_an_unknown_cwd);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(posix_brace_group_input_and_redirect);

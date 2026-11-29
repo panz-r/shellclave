@@ -520,6 +520,22 @@ typedef struct {
   bool malformed;
 } dep_token_list_t;
 
+/* After the operator of a redirection: an `&` and, when a `-` follows it
+ * logically, that close marker. An escaped line ending between the two is
+ * removed before the marker is recognized, so `>&\<LF>-file` closes the
+ * descriptor and leaves `file` as an argument, like `>&-file`. */
+static uint32_t scan_duplication_marker(const char *cmd, uint32_t cursor,
+                                        uint32_t end) {
+  if (cursor < end && cmd[cursor] == '&') {
+    cursor++;
+    uint32_t marker =
+        (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, cursor);
+    if (marker < end && cmd[marker] == '-')
+      cursor = marker + 1;
+  }
+  return cursor;
+}
+
 static uint32_t scan_redirect_token(const char *cmd, uint32_t pos,
                                     uint32_t end) {
   /* Bash combined stdout/stderr redirections have no numeric io_number.
@@ -547,12 +563,7 @@ static uint32_t scan_redirect_token(const char *cmd, uint32_t pos,
      * whole-word operands so `>&123file` remains a legacy combined-output
      * pathname. */
     cursor = (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, cursor);
-    if (cursor < end && cmd[cursor] == '&') {
-      cursor++;
-      if (cursor < end && cmd[cursor] == '-')
-        cursor++;
-    }
-    return cursor;
+    return scan_duplication_marker(cmd, cursor, end);
   }
   size_t parsed_after = 0;
   uint32_t descriptor = 0;
@@ -577,12 +588,7 @@ static uint32_t scan_redirect_token(const char *cmd, uint32_t pos,
                             (operator_char == '>' && cmd[cursor] == '|')))
     cursor++;
   cursor = (uint32_t)shell_source_skip_escaped_line_endings(cmd, end, cursor);
-  if (cursor < end && cmd[cursor] == '&') {
-    cursor++;
-    if (cursor < end && cmd[cursor] == '-')
-      cursor++;
-  }
-  return cursor;
+  return scan_duplication_marker(cmd, cursor, end);
 }
 
 /* Consume one complete source word without interpreting its expansion value.
