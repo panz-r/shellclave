@@ -1735,6 +1735,38 @@ static void source_heredoc_substitution_depths(void) {
   }
 }
 
+/* A closed arithmetic or conditional command that is followed directly by an
+ * if keyword has a source span of its own, from its opener to the keyword. */
+static void source_compound_command_before_if_keyword(void) {
+  static const struct {
+    const char *source;
+    shell_command_kind_t kind;
+    const char *span;
+  } cases[] = {
+      {"if [[ x ]] then :; fi", SHELL_COMMAND_CONDITIONAL, "[[ x ]] "},
+      {"if ((1)) then :; fi", SHELL_COMMAND_ARITHMETIC, "((1)) "},
+      {"if :; then [[ x ]] fi", SHELL_COMMAND_CONDITIONAL, "[[ x ]] "},
+      {"if :; then ((1)) fi", SHELL_COMMAND_ARITHMETIC, "((1)) "},
+      {"if [[ x ]]; then :; fi", SHELL_COMMAND_CONDITIONAL, "[[ x ]]"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char *source = cases[i].source;
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    bool found = false;
+    for (uint32_t h = 0; h < source_draft.header_count; h++) {
+      const shell_source_header_t *header = &source_draft.headers[h];
+      if (header->kind != cases[i].kind)
+        continue;
+      found = true;
+      CHECK(header->source.length == strlen(cases[i].span) &&
+            !memcmp(source + header->source.start, cases[i].span,
+                    header->source.length));
+    }
+    CHECK(found);
+  }
+}
+
 /* An extglob pattern whose closing parenthesis has not arrived is an
  * unfinished word that appending can repair, never a proven error: no prefix
  * of a valid source holding one may be INVALID, and the strict parser still
@@ -4878,6 +4910,7 @@ static int run_source(int argc, char **argv) {
   source_failed_headers_contain_their_words();
   source_compound_redirect_continuations();
   source_unfinished_extglob_is_appendable();
+  source_compound_command_before_if_keyword();
   source_nested_ansi_escape_context();
   source_parameter_word_phases();
   source_selector_recovery();

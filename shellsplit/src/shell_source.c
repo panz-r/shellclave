@@ -410,6 +410,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                     structure->kind == SHELL_KEYWORD_THEN ||
                                     structure->kind == SHELL_KEYWORD_ELIF ||
                                     structure->kind == SHELL_KEYWORD_ELSE)))) {
+      /* A closed arithmetic or conditional command before the keyword ends
+       * here, as it would at a separator; a group closed its own extent. */
+      if (current != UINT32_MAX && out->headers[current].source.length == 0)
+        header_finish(collector, current, base + start);
       current = UINT32_MAX;
       bool inside_if = group_count && group_is_if[group_count - 1];
       if (structure->kind == SHELL_KEYWORD_IF) {
