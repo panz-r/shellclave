@@ -4585,6 +4585,67 @@ TEST(validation_matrix) {
   ASSERT(!validation.valid &&
          strstr(validation.errors[0].msg, "inherited descriptor") != NULL);
 
+  /* A command has one immediate container. */
+  ASSERT(parse("{ :; }; { :; }", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  uint32_t first_group = UINT32_MAX, last_command = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++) {
+    if (g.nodes[n].type == SHELL_NODE_GROUP && first_group == UINT32_MAX)
+      first_group = n;
+    if (g.nodes[n].type == SHELL_NODE_CMD)
+      last_command = n;
+  }
+  ASSERT(first_group != UINT32_MAX && last_command != UINT32_MAX);
+  g.edges[g.edge_count++] = (shell_dep_edge_t){.type = SHELL_EDGE_GROUP,
+                                               .dir = SHELL_DIR_FORWARD,
+                                               .from = first_group,
+                                               .to = last_command,
+                                               .source_fd = SHELL_DEP_FD_NONE,
+                                               .target_fd = SHELL_DEP_FD_NONE};
+  validation = shell_dep_graph_validate(&g);
+  ASSERT(!validation.valid);
+  bool multiple_parents = false;
+  for (uint32_t e = 0; e < validation.error_count; e++)
+    multiple_parents |= strstr(validation.errors[e].msg,
+                               "more than one containing group") != NULL;
+  ASSERT(multiple_parents);
+
+  /* A file whose name failed to expand was never opened. */
+  ASSERT(parse("printf x >out", &g) == SHELL_DEP_OK);
+  uint32_t output = UINT32_MAX;
+  for (uint32_t n = 0; n < g.node_count; n++)
+    if (g.nodes[n].type == SHELL_NODE_DOC &&
+        g.nodes[n].doc.kind == SHELL_DOC_FILE)
+      output = n;
+  ASSERT(output != UINT32_MAX && shell_dep_graph_validate(&g).valid);
+  g.nodes[output].doc.flags |= SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+
+  /* A heredoc and a here-string are input resources: no output edge may end
+   * at them. */
+  static const char *const inputs[] = {"cat <<<x", "cat <<EOF\nx\nEOF\n"};
+  for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+    ASSERT(parse(inputs[i], &g) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&g).valid);
+    uint32_t read = UINT32_MAX;
+    for (uint32_t e = 0; e < g.edge_count; e++)
+      if (g.edges[e].type == SHELL_EDGE_READ &&
+          g.nodes[g.edges[e].from].type == SHELL_NODE_DOC)
+        read = e;
+    ASSERT(read != UINT32_MAX);
+    shell_dep_edge_t original = g.edges[read];
+    for (int append = 0; append < 2; append++) {
+      g.edges[read] = (shell_dep_edge_t){.type = append ? SHELL_EDGE_APPEND
+                                                        : SHELL_EDGE_WRITE,
+                                         .dir = SHELL_DIR_FORWARD,
+                                         .from = original.to,
+                                         .to = original.from,
+                                         .source_fd = 1,
+                                         .target_fd = SHELL_DEP_FD_NONE};
+      ASSERT(!shell_dep_graph_validate(&g).valid);
+    }
+  }
+
   /* A document of an unreachable compound redirect keeps no setup edge, so it
    * is no transient document and the graph validates. */
   static const char *const unreachable[] = {

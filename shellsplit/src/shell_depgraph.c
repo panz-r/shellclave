@@ -18865,6 +18865,16 @@ static bool dep_named_fd_spelling_valid(const char *name, uint32_t length) {
   return logical != 0;
 }
 
+/* Whether node is a FILE document whose name failed to expand: no file was
+ * opened for it, so no setup or byte flow may touch it. A dynamic-name SUBST
+ * edge still describes the expansion that was attempted. */
+static bool dep_expansion_failed_document(const shell_dep_graph_t *g,
+                                          uint32_t node) {
+  return g->nodes[node].type == SHELL_NODE_DOC &&
+         g->nodes[node].doc.kind == SHELL_DOC_FILE &&
+         (g->nodes[node].doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED) != 0;
+}
+
 /* A CWD offset names an entry of the pool: it starts the pool or follows the
  * NUL that ends the previous entry. */
 static bool dep_cwd_offset_starts_entry(const shell_dep_graph_t *g,
@@ -18892,6 +18902,7 @@ typedef struct {
   bool doc_setup[SHELL_DEP_MAX_NODES];
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
+  bool command_group_conflict[SHELL_DEP_MAX_NODES];
   /* The ordered FILE operands of a comparison, as node ids plus one. */
   uint32_t comparison_left_doc[SHELL_DEP_MAX_NODES];
   uint32_t comparison_right_doc[SHELL_DEP_MAX_NODES];
@@ -19008,8 +19019,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
     if (edge->type == SHELL_EDGE_GROUP && from->type == SHELL_NODE_GROUP &&
-        to->type == SHELL_NODE_CMD)
+        to->type == SHELL_NODE_CMD) {
+      /* A command has one immediate container. */
+      if (index->command_group[edge->to] != 0)
+        index->command_group_conflict[edge->to] = true;
       index->command_group[edge->to] = edge->from + 1;
+    }
     if (edge->type == SHELL_EDGE_FD_OPEN) {
       index->doc_setup[edge->from] |= from->type == SHELL_NODE_DOC;
       index->doc_setup[edge->to] |= to->type == SHELL_NODE_DOC;
@@ -19314,6 +19329,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(
             &r, "CMD node %u: cwd_offset %u is inside a pool entry", i,
             n->cmd.cwd_offset);
+      }
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          index.command_group_conflict[i]) {
+        dep_validation_error(&r, "CMD node %u: more than one containing group",
+                             i);
       }
       /* A truncated graph may have dropped the groups of its commands. */
       uint32_t expected_depth = 0;
@@ -19865,23 +19885,32 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            (tt != SHELL_NODE_GROUP || g->nodes[e->to].group.parent == e->from);
       break;
     case SHELL_EDGE_READ:
+      /* A file whose name failed to expand was never opened. */
       ok = (ft == SHELL_NODE_DOC || ft == SHELL_NODE_FD) &&
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
-           e->target_fd != SHELL_DEP_FD_NONE;
+           e->target_fd != SHELL_DEP_FD_NONE &&
+           !dep_expansion_failed_document(g, e->from);
       break;
     case SHELL_EDGE_WRITE:
     case SHELL_EDGE_APPEND:
+      /* Only a file takes written bytes: a heredoc or here-string is an input
+       * resource, and a file whose name failed to expand was never opened. */
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
             ft == SHELL_NODE_TIME) &&
-           (tt == SHELL_NODE_DOC || tt == SHELL_NODE_ENDPOINT ||
+           (tt == SHELL_NODE_ENDPOINT ||
+            (tt == SHELL_NODE_DOC &&
+             g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
+             !dep_expansion_failed_document(g, e->to)) ||
             (tt == SHELL_NODE_FD && e->type == SHELL_EDGE_WRITE)) &&
            e->source_fd != SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
       break;
     case SHELL_EDGE_FD_OPEN:
-      ok =
-          dep_fd_open_edge_form_valid(e, ft, tt) && e->dir == SHELL_DIR_FORWARD;
+      ok = dep_fd_open_edge_form_valid(e, ft, tt) &&
+           e->dir == SHELL_DIR_FORWARD &&
+           !dep_expansion_failed_document(g, e->from) &&
+           !dep_expansion_failed_document(g, e->to);
       break;
     case SHELL_EDGE_FD_CLOSE:
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) && ft == tt &&
