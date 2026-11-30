@@ -19463,6 +19463,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 dep_doc_env_assignment(doc, NULL, NULL, &assignment) &&
                 assignment.append ==
                     ((doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0);
+          } else if (shape_valid) {
+            /* A truncated graph may have lost the ENV_READ edge, but the
+             * retained reference still has a logical identifier. */
+            shape_valid = dep_logical_env_name_valid(doc->name, doc->name_len);
           }
           break;
         }
@@ -19964,9 +19968,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->target_fd == SHELL_DEP_FD_NONE &&
            (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
                 ? g->nodes[e->from].doc.value == NULL &&
-                      g->nodes[e->from].doc.flags == 0 &&
-                      dep_logical_env_name_valid(g->nodes[e->from].doc.name,
-                                                 g->nodes[e->from].doc.name_len)
+                      g->nodes[e->from].doc.flags == 0
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
                       g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE) &&
            (e->flags != SHELL_DEP_EDGE_FLAG_ENV_READ ||

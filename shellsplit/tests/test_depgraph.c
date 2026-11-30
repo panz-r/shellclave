@@ -5544,6 +5544,31 @@ TEST(validation_rejects_word_expansion_into_arithmetic) {
   pass_count++;
 }
 
+TEST(validation_rejects_malformed_unlinked_env_reference) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ \"$x\" -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int doc = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(doc >= 0 && !graph.nodes[doc].doc.value);
+  uint32_t read = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].from == (uint32_t)doc &&
+        graph.edges[i].type == SHELL_EDGE_ENV &&
+        graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_ENV_READ)
+      read = i;
+  ASSERT(read != UINT32_MAX);
+  graph.edges[read] = graph.edges[--graph.edge_count];
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *const names[] = {"bad-name", "1name", "x\\\ny"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+    graph.nodes[doc].doc.name = names[i];
+    graph.nodes[doc].doc.name_len = (uint32_t)strlen(names[i]);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_substitution_from_failed_file) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo $(<path)", &graph) == SHELL_DEP_OK);
@@ -8537,6 +8562,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_operand_and_effect_facts);
   RUN(validation_rejects_expansion_of_literal_heredoc);
   RUN(validation_rejects_word_expansion_into_arithmetic);
+  RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
