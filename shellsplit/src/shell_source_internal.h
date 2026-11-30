@@ -3089,18 +3089,31 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_extglob(const char *input,
  * absent (neither this nor shell_source_skip_extglob holds), complete
  * (shell_source_skip_extglob) and unfinished (this): an unfinished pattern
  * is a word that received input may still complete, not a group operator.
- * After a `$` the punctuation is the special parameter's, whose pattern tail
- * the lexer cannot model: that opener stays outside this framing. */
+ * A special parameter's pattern tail remains outside this framing, but an
+ * immediately preceding dollar may be literal, escaped, or part of $$. */
 static inline bool shell_source_extglob_unfinished(const char *input,
                                                    size_t length,
                                                    size_t position) {
+  if (position >= length ||
+      (input[position] != '?' && input[position] != '*' &&
+       input[position] != '+' && input[position] != '@' &&
+       input[position] != '!') ||
+      !shell_source_logical_next_is(input, length, position, '(', NULL))
+    return false;
+  if (input[position] != '+' && position && input[position - 1] == '$') {
+    size_t first = position - 1;
+    while (first && input[first - 1] == '$')
+      --first;
+    size_t escapes = first;
+    while (escapes && input[escapes - 1] == '\\')
+      --escapes;
+    /* Remove a protected first dollar, then consume $$ pairs. Only an
+     * unpaired unescaped dollar can bind the punctuation as a parameter. */
+    if (((position - first) - ((first - escapes) & 1u)) & 1u)
+      return false;
+  }
   size_t after = 0;
-  return position < length && (position == 0 || input[position - 1] != '$') &&
-         (input[position] == '?' || input[position] == '*' ||
-          input[position] == '+' || input[position] == '@' ||
-          input[position] == '!') &&
-         shell_source_logical_next_is(input, length, position, '(', NULL) &&
-         !shell_source_skip_extglob(input, length, position, &after);
+  return !shell_source_skip_extglob(input, length, position, &after);
 }
 
 /* A dollar byte is literal unless it begins syntax whose result depends on

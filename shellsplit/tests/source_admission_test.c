@@ -1885,6 +1885,18 @@ static void source_unfinished_extglob_is_appendable(void) {
 /* A received prefix must not commit an if keyword to argv or expose
  * punctuation inside an unfinished word as a separate group. */
 static void source_appendable_boundary_regressions(void) {
+  static const char *const patterns[] = {
+      "echo $+(foo)",
+      "echo $$!(foo)",
+      "echo \\$!(foo)",
+  };
+  for (size_t i = 0; i < sizeof(patterns) / sizeof(patterns[0]); i++) {
+    size_t length = strlen(patterns[i]);
+    size_t open = (size_t)(strchr(patterns[i], '(') - patterns[i]);
+    for (size_t n = open + 1; n < length; n++)
+      status_check(patterns[i], n, SHELL_SOURCE_INCOMPLETE);
+    status_check(patterns[i], length, SHELL_SOURCE_COMPLETE);
+  }
   status_check("(( )", 4, SHELL_SOURCE_INCOMPLETE);
   CHECK(status_draft.need == SHELL_SOURCE_NEEDS_ARITHMETIC);
   CHECK(status_draft.header_count == 1 &&
