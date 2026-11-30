@@ -20010,8 +20010,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       } else if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0) {
         ok = ok &&
              ((tt == SHELL_NODE_CMD &&
-               (g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC ||
-                g->nodes[e->to].cmd.has_redirections)) ||
+               g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC) ||
               tt == SHELL_NODE_GROUP ||
               (tt == SHELL_NODE_DOC &&
                ((g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC &&

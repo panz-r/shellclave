@@ -9096,6 +9096,24 @@ TEST(validation_rejects_failed_transient_file) {
   pass_count++;
 }
 
+TEST(validation_rejects_arithmetic_shell_word_substitution) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("((1)); echo $(id)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round3_find_edge(&graph, SHELL_EDGE_SUBST);
+  int arithmetic = find_first_cmd(&graph);
+  ASSERT(edge != UINT32_MAX && arithmetic >= 0);
+  ASSERT(graph.nodes[arithmetic].cmd.kind == SHELL_COMMAND_ARITHMETIC);
+  ASSERT(graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD);
+  graph.edges[edge].to = (uint32_t)arithmetic;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* Arithmetic redirects may themselves contain substitutions, but their
+   * data belongs to the redirect document rather than the pure expression. */
+  ASSERT(parse("((1)) <<<$(id)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9196,6 +9214,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_noncontained_group_span);
   RUN(validation_rejects_mismatched_timed_group_span);
   RUN(validation_rejects_failed_transient_file);
+  RUN(validation_rejects_arithmetic_shell_word_substitution);
   RUN(validation_rejects_non_file_argument_documents);
   RUN(validation_rejects_malformed_named_fd_metadata);
   RUN(validation_rejects_ambiguous_fd_open_forms);
