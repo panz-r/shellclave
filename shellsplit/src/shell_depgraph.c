@@ -18664,6 +18664,23 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
          dep_file_cwd_matches_command(cmd, doc);
 }
 
+/* The empty operand facts decide only the false cases of these predicates.
+ * An empty right operand of -nt (or left operand of -ot) still requires a
+ * filesystem observation of the other path. */
+static bool dep_comparison_truth_valid(const shell_dep_cmd_t *cmd,
+                                       const shell_dep_file_comparison_t *cmp) {
+  unsigned decisive =
+      cmd->conditional_predicate == SHELL_CONDITIONAL_FILE_NEWER   ? 1u
+      : cmd->conditional_predicate == SHELL_CONDITIONAL_FILE_OLDER ? 2u
+                                                                   : 3u;
+  if ((cmp->empty_operands & decisive) == 0)
+    return cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN;
+  return cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN ||
+         cmd->conditional_truth == (cmd->conditional_negated
+                                        ? SHELL_CONDITIONAL_TRUE
+                                        : SHELL_CONDITIONAL_FALSE);
+}
+
 static bool dep_time_owner_valid(const shell_dep_graph_t *graph,
                                  shell_pipeline_time_mode_t mode,
                                  uint32_t time_id) {
@@ -20212,9 +20229,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                  SHELL_CONDITIONAL_FILE_NEWER &&
              g->nodes[e->from].cmd.conditional_predicate <=
                  SHELL_CONDITIONAL_FILE_SAME &&
-             (g->nodes[e->to].file_comparison.empty_operands != 0 ||
-              g->nodes[e->from].cmd.conditional_truth ==
-                  SHELL_CONDITIONAL_UNKNOWN) &&
+             dep_comparison_truth_valid(&g->nodes[e->from].cmd,
+                                        &g->nodes[e->to].file_comparison) &&
              g->nodes[e->to].file_comparison.predicates ==
                  (SHELL_FILE_COMPARE_NEWER
                   << (g->nodes[e->from].cmd.conditional_predicate -

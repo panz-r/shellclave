@@ -6016,6 +6016,30 @@ TEST(validation_rejects_predicate_document_byte_flow) {
   pass_count++;
 }
 
+TEST(validation_rejects_incorrect_empty_comparison_truth) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"[[ '' -ef b ]]", "[[ ! '' -ef b ]]",
+                                        "[[ '' -nt b ]]", "[[ a -ot '' ]]",
+                                        "[[ a -nt '' ]]", "[[ '' -ot b ]]"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_conditional_truth_t truth = j == 1  ? SHELL_CONDITIONAL_TRUE
+                                      : j < 4 ? SHELL_CONDITIONAL_FALSE
+                                              : SHELL_CONDITIONAL_UNKNOWN;
+    ASSERT(graph.nodes[0].cmd.conditional_truth == truth);
+    graph.nodes[0].cmd.conditional_truth = truth == SHELL_CONDITIONAL_TRUE
+                                               ? SHELL_CONDITIONAL_FALSE
+                                               : SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    if (truth == SHELL_CONDITIONAL_UNKNOWN) {
+      graph.nodes[0].cmd.conditional_truth = SHELL_CONDITIONAL_FALSE;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    }
+  }
+  pass_count++;
+}
+
 TEST(spaced_duplicate_followed_by_redirect) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {": >& 2>&1", "( : ) <& 0>&1",
@@ -9338,6 +9362,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_shared_argument_document);
   RUN(validation_rejects_predicate_cwd_contradiction);
   RUN(validation_rejects_predicate_document_byte_flow);
+  RUN(validation_rejects_incorrect_empty_comparison_truth);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
