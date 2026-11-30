@@ -293,6 +293,22 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);
       if (!group_count) {
+        /* An unresolved leading indexed candidate can own this apparent
+         * closer. Let the list grammar classify it instead of overriding its
+         * conservative recovery with an unmatched-parenthesis diagnostic. */
+        if (current != UINT32_MAX) {
+          const shell_source_header_t *header = &out->headers[current];
+          for (uint32_t w = 0;
+               w <= header->assignment_count && w < header->word_count; w++) {
+            size_t ignored;
+            if (shell_tokenizer_array_assignment_probe(
+                    source, length, header->words[w].start - base, true,
+                    &ignored) == ARRAY_WORD_UNCLASSIFIED) {
+              collector->failure = SHELL_SOURCE_UNSUPPORTED;
+              return false;
+            }
+          }
+        }
         collector->failure = SHELL_SOURCE_INVALID;
         invalid(collector, base + start);
         return false;

@@ -51,6 +51,21 @@ void shell_tokenizer_arithmetic_content(const shell_token_t *token,
                                         size_t *content_length)
     SHELL_NONNULL(1, 3, 4);
 
+typedef enum {
+  ARRAY_WORD_NONE,
+  ARRAY_WORD_INDEXED,
+  ARRAY_WORD_COMPOUND,
+  ARRAY_WORD_UNCLASSIFIED,
+} array_word_t;
+
+/* Classify an assignment-shaped word in its lexical role. A leading
+ * unresolved candidate cannot commit its interior as list syntax. end
+ * receives the assignment prefix end or compound opener on a match. */
+array_word_t shell_tokenizer_array_assignment_probe(const char *input,
+                                                    size_t length, size_t start,
+                                                    bool leading, size_t *end)
+    SHELL_NONNULL(1, 5);
+
 /* Complete-word extent beginning at a parser-produced word token. An indexed
  * assignment token already owns its balanced subscript and ends at '=';
  * scan only the RHS, never reinterpret its subscript as outer word syntax.

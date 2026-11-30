@@ -129,20 +129,14 @@ static SHELL_NONNULL(1) bool token_starts_word(
              state->position;
 }
 
-typedef enum {
-  ARRAY_WORD_NONE,
-  ARRAY_WORD_INDEXED,
-  ARRAY_WORD_COMPOUND,
-  ARRAY_WORD_UNCLASSIFIED,
-} array_word_t;
-
 /* Only a leading indexed assignment can absorb unquoted subscript blanks.
  * Declaration operands retain ordinary word boundaries; their special syntax
  * is the compound-array opener, not arbitrary assignment-looking operands.
  * end owns the assignment prefix through '=' or the compound body's '('. */
-static SHELL_NONNULL(1, 5) array_word_t
-    array_assignment_probe(const char *input, size_t length, size_t start,
-                           bool leading, size_t *end) {
+SHELL_NONNULL(1, 5)
+array_word_t shell_tokenizer_array_assignment_probe(const char *input,
+                                                    size_t length, size_t start,
+                                                    bool leading, size_t *end) {
   if (!(shell_ascii_alpha((unsigned char)input[start]) || input[start] == '_'))
     return ARRAY_WORD_NONE;
   size_t limit = length;
@@ -929,7 +923,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       (state->lexical_prefix &
        (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS))) {
     size_t after = 0;
-    array_word_t array = array_assignment_probe(
+    array_word_t array = shell_tokenizer_array_assignment_probe(
         state->input, state->length, state->position,
         (state->lexical_prefix & LEXICAL_ASSIGNMENT_ALLOWED) != 0, &after);
     if (array == ARRAY_WORD_COMPOUND &&
@@ -2272,11 +2266,11 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     /* Escapes inside a subscript/body do not quote its outer assignment
      * spelling. Recognize that spelling rather than using a whole-token flag.
      */
-    array_word_t array =
-        array_candidate
-            ? array_assignment_probe(input, input_length, token.position,
-                                     state.assignment_prefix_open, &array_end)
-            : ARRAY_WORD_NONE;
+    array_word_t array = array_candidate
+                             ? shell_tokenizer_array_assignment_probe(
+                                   input, input_length, token.position,
+                                   state.assignment_prefix_open, &array_end)
+                             : ARRAY_WORD_NONE;
     if (array == ARRAY_WORD_COMPOUND ||
         (draft && array == ARRAY_WORD_UNCLASSIFIED)) {
       /* Array recovery is not modeled. An unresolved subscript cannot prove

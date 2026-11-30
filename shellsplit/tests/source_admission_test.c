@@ -1897,6 +1897,8 @@ static void source_appendable_boundary_regressions(void) {
       status_check(patterns[i], n, SHELL_SOURCE_INCOMPLETE);
     status_check(patterns[i], length, SHELL_SOURCE_COMPLETE);
   }
+  status_check("a[)", 3, SHELL_SOURCE_UNSUPPORTED);
+  status_check("a[)] x", 6, SHELL_SOURCE_COMPLETE);
   status_check("(( )", 4, SHELL_SOURCE_INCOMPLETE);
   CHECK(status_draft.need == SHELL_SOURCE_NEEDS_ARITHMETIC);
   CHECK(status_draft.header_count == 1 &&
