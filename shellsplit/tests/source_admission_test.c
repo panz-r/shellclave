@@ -166,6 +166,9 @@ static int run_status(int argc, char **argv) {
     shell_source_status_t status;
   } cases[] = {
       {"printf ok", SHELL_SOURCE_COMPLETE},
+      {": >& 2>&1", SHELL_SOURCE_COMPLETE},
+      {"( : ) <& 0>&1", SHELL_SOURCE_COMPLETE},
+      {"echo hi >& 2>file", SHELL_SOURCE_COMPLETE},
       {"echo before #comment \\\necho after", SHELL_SOURCE_COMPLETE},
       {": #comment \\\na=(x)", SHELL_SOURCE_UNSUPPORTED},
       {": #comment \\\n{ :; }", SHELL_SOURCE_COMPLETE},

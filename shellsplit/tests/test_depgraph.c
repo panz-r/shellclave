@@ -5805,6 +5805,25 @@ TEST(implicit_pipeline_duplication_validates) {
   pass_count++;
 }
 
+TEST(spaced_duplicate_followed_by_redirect) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {": >& 2>&1", "( : ) <& 0>&1",
+                                        "echo hi >& 2>file"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  int file = find_doc(&graph, SHELL_DOC_FILE);
+  ASSERT(file >= 0);
+  bool stdout_file = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    stdout_file |= graph.edges[i].type == SHELL_EDGE_WRITE &&
+                   graph.edges[i].to == (uint32_t)file &&
+                   graph.edges[i].source_fd == 1;
+  ASSERT(stdout_file);
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_here_string_word) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat <<<payload", &graph) == SHELL_DEP_OK);
@@ -8937,6 +8956,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_multiple_environment_owners);
   RUN(validation_rejects_wrappers_on_expression_commands);
   RUN(implicit_pipeline_duplication_validates);
+  RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
   RUN(validation_rejects_close_without_redirect_metadata);

@@ -544,18 +544,29 @@ static SHELL_NONNULL(1) size_t
    * in `>&123file` is a legacy combined-output pathname, so leave its operand
    * for normal word tokenization rather than splitting it into a descriptor
    * duplicate followed by argv. */
+  /* A NUMBER following >& or <& is their operand even when it touches
+   * another redirect: `>& 2>&1` duplicates 2 and then duplicates 1.
+   * Without this lookahead the next lexer call steals the 2 as an IO number.
+   * Keep the established split-token representation for ordinary spaced
+   * numeric operands; only retain a spaced operand here when needed to
+   * disambiguate an immediately following operator. */
+  size_t word_start =
+      shell_source_skip_inline_continuations(input, length, target_start);
   size_t target_end =
-      shell_source_skip_redirect_word(input, target_start, length);
-  if (target_end == target_start)
+      shell_source_skip_redirect_word(input, word_start, length);
+  if (target_end == word_start)
     return position;
   size_t parsed_end = 0;
   uint32_t descriptor = 0;
-  return shell_source_parse_io_number(input, target_start, target_end,
-                                      &parsed_end, &descriptor) ==
+  bool numeric = shell_source_parse_io_number(input, word_start, target_end,
+                                              &parsed_end, &descriptor) ==
                      SHELL_SOURCE_IO_NUMBER_VALID &&
-                 parsed_end == target_end
-             ? target_end
-             : target_start;
+                 parsed_end == target_end;
+  if (numeric && (word_start == target_start ||
+                  (target_end < length &&
+                   (input[target_end] == '<' || input[target_end] == '>'))))
+    return target_end;
+  return target_start;
 }
 
 /* start..operator_position is an already-recognized optional descriptor.
