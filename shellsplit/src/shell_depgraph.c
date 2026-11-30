@@ -19996,6 +19996,19 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            !dep_expansion_failed_document(g, e->to) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
+      if (ok) {
+        /* An empty pathname is false without observing the filesystem.
+         * Keep unresolved dynamic names conservative. */
+        const shell_dep_doc_t *doc = &g->nodes[e->to].doc;
+        size_t decoded = 0;
+        if (!(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                            SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) &&
+            doc->path && doc->path_len &&
+            shell_process_measure_word_value(doc->path, doc->path_len,
+                                             &decoded) == SHELL_PROCESS_OK &&
+            decoded == 0)
+          ok = false;
+      }
       break;
     case SHELL_EDGE_FILE_COMPARE:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FILE_COMPARISON &&

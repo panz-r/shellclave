@@ -5535,6 +5535,22 @@ TEST(validation_rejects_dup_without_redirect_metadata) {
   pass_count++;
 }
 
+TEST(validation_rejects_empty_unary_file_observation) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -e path ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int doc = find_doc(&graph, SHELL_DOC_FILE);
+  ASSERT(doc >= 0);
+  graph.nodes[doc].doc.path = "''";
+  graph.nodes[doc].doc.path_len = 2;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e '' ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e $path ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_word_expansion_into_arithmetic) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo $(printf x); ((1))", &graph) == SHELL_DEP_OK);
@@ -8577,6 +8593,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_operand_and_effect_facts);
   RUN(validation_rejects_expansion_of_literal_heredoc);
   RUN(validation_rejects_dup_without_redirect_metadata);
+  RUN(validation_rejects_empty_unary_file_observation);
   RUN(validation_rejects_word_expansion_into_arithmetic);
   RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);
