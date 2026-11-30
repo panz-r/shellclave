@@ -159,14 +159,30 @@ static void free_transformed_tokens(shell_transformed_token_t *tokens,
   free(tokens);
 }
 
-/* Remove source-only escaped physical line endings from diagnostic fragments
- * without changing literal newlines inside ordinary single quotes. */
+/* Remove outer-word escaped physical line endings from diagnostic fragments.
+ * Preserve nested expansion spelling: its own quotation context is not the
+ * outer word's quote state. In particular a child's literal backslash-LF must
+ * not disappear merely because the child is inside a double-quoted word. */
 static SHELL_NONNULL(1) size_t
     transform_fragment_display_write(const char *text, char *destination) {
   size_t length = strlen(text);
   char quote = '\0';
   size_t written = 0;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  bool opaque = memchr(text, '\n', length) && memchr(text, '\\', length) &&
+                shell_source_next_word_fragment(text, length, &scan, &fragment);
   for (size_t i = 0; i < length; i++) {
+    if (opaque && i == fragment.start) {
+      size_t count = fragment.after - i;
+      if (destination)
+        memcpy(destination + written, text + i, count);
+      written += count;
+      quote = fragment.quote;
+      i = fragment.after - 1;
+      opaque = shell_source_next_word_fragment(text, length, &scan, &fragment);
+      continue;
+    }
     char c = text[i];
     if (c == '\\' && quote != '\'' && i + 1 < length && text[i + 1] == '\n') {
       i++;

@@ -4495,6 +4495,29 @@ static void semantics_test_transform_declaration_context(void) {
   }
 }
 
+static void semantics_test_transform_nested_display(void) {
+  static const struct {
+    const char *source, *display;
+  } cases[] = {
+      {"echo \"x$(printf '%s' 'a\\\nb')\"",
+       "echo \"x$(printf '%s' 'a\\\nb')\""},
+      {"echo \"x$(printf '%s' 'a\\\nb')y\"",
+       "echo \"x$(printf '%s' 'a\\\nb')y\""},
+      {"echo 'a\\\nb'", "echo 'a\\\nb'"},
+      {"echo a\\\nb", "echo ab"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_transformed_command_t **commands = NULL;
+    size_t count = 0;
+    const char *source = cases[i].source;
+    CHECK(shell_transform_command_line(source, strlen(source), NULL, &commands,
+                                       &count) == SHELL_TRANSFORM_OK &&
+          count == 1);
+    CHECK(strcmp(commands[0]->display_text, cases[i].display) == 0);
+    shell_transformed_command_list_free(commands, count);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4504,6 +4527,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_transform_redirect_context();
   semantics_test_transform_assignment_context();
   semantics_test_transform_declaration_context();
+  semantics_test_transform_nested_display();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
   semantics_test_logical_comment_boundaries();
