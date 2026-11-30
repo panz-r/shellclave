@@ -552,17 +552,39 @@ TEST(legacy_combined_output_redirects) {
            shell_dep_graph_validate(&graph).valid);
   }
 
-  ASSERT(parse("cmd >&-file", &graph) == SHELL_DEP_OK);
-  int close_command = find_first_cmd(&graph);
-  ASSERT(close_command >= 0 &&
-         graph.nodes[close_command].cmd.token_count == 2 &&
-         graph.nodes[close_command].cmd.token_lens[0] == 3 &&
-         memcmp(graph.nodes[close_command].cmd.tokens[0], "cmd", 3) == 0 &&
-         graph.nodes[close_command].cmd.token_lens[1] == 4 &&
-         memcmp(graph.nodes[close_command].cmd.tokens[1], "file", 4) == 0 &&
-         count_doc_kind(&graph, SHELL_DOC_FILE) == 0 &&
-         has_edge_fds(&graph, SHELL_EDGE_FD_CLOSE, (uint32_t)close_command,
-                      (uint32_t)close_command, 1, SHELL_DEP_FD_NONE) &&
+  static const char *const close_suffix[] = {
+      "cmd >&-file",
+      "cmd >& -file",
+      "cmd >& \\\n-file",
+      "cmd >&\\\n-file",
+  };
+  for (size_t i = 0; i < sizeof(close_suffix) / sizeof(close_suffix[0]); i++) {
+    ASSERT(parse(close_suffix[i], &graph) == SHELL_DEP_OK);
+    int close_command = find_first_cmd(&graph);
+    ASSERT(close_command >= 0 &&
+           graph.nodes[close_command].cmd.token_count == 2 &&
+           graph.nodes[close_command].cmd.token_lens[0] == 3 &&
+           memcmp(graph.nodes[close_command].cmd.tokens[0], "cmd", 3) == 0 &&
+           graph.nodes[close_command].cmd.token_lens[1] == 4 &&
+           memcmp(graph.nodes[close_command].cmd.tokens[1], "file", 4) == 0 &&
+           count_doc_kind(&graph, SHELL_DOC_FILE) == 0 &&
+           has_edge_fds(&graph, SHELL_EDGE_FD_CLOSE, (uint32_t)close_command,
+                        (uint32_t)close_command, 1, SHELL_DEP_FD_NONE) &&
+           shell_dep_graph_validate(&graph).valid);
+  }
+  /* A suffix after a raw close marker is a word, not part of a redirection.
+   * Compound tails cannot contain such a word. Never create an ownerless
+   * execution event from it. */
+  static const char *const invalid_compound[] = {
+      "{ :; } >& -foo",
+      "{ :; } 2>& -suffix",
+      "( : ) <& -foo",
+      "{ :; } >& \\\n-foo",
+  };
+  for (size_t i = 0; i < sizeof(invalid_compound) / sizeof(invalid_compound[0]);
+       i++)
+    ASSERT(parse(invalid_compound[i], &graph) == SHELL_DEP_EPARSE);
+  ASSERT(parse("{ :; } >& -", &graph) == SHELL_DEP_OK &&
          shell_dep_graph_validate(&graph).valid);
 
   static const char long_path[] = "abcdefghijklmnopqrstuvwxyzabcdefghi";
@@ -1799,6 +1821,21 @@ TEST(global_declaration_and_export_array_options) {
 /* A named descriptor takes the clobber operator like any other: `{fd}>|out`
  * opens the file and allocates the descriptor, so the command keeps only its
  * own word and no argv word stands for the redirect. */
+/* A raw `-` after `>&` closes the descriptor even after horizontal space and
+ * even when word bytes follow it: `>& -foo` is `>& -` and argv `foo`. After a
+ * compound command that word is a syntax error, as in Bash. */
+TEST(spaced_close_marker_ends_the_redirect) {
+  shell_dep_graph_t graph = {0};
+  ASSERT(parse("{ :; } >& -foo", &graph) == SHELL_DEP_EPARSE);
+  ASSERT(parse("( : ) >& -foo", &graph) == SHELL_DEP_EPARSE);
+  ASSERT(parse("{ :; } >& -", &graph) == SHELL_DEP_OK);
+  ASSERT(parse("printf '%s\\n' hi 2>& -suffix", &graph) == SHELL_DEP_OK);
+  int command = find_cmd_tokens(&graph, "printf", NULL);
+  ASSERT(command >= 0 && graph.nodes[command].cmd.token_count == 4);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(named_descriptor_clobber_redirect) {
   static const char *const sources[] = {": {fd}>|out", ": {fd}>\\\n|out",
                                         ": {fd}>>out"};
@@ -7794,6 +7831,7 @@ int main(int argc, char **argv) {
   RUN(live_route_states_survive_journal_collection);
   RUN(named_fd_prefixed_process_substitution_is_a_word);
   RUN(global_declaration_and_export_array_options);
+  RUN(spaced_close_marker_ends_the_redirect);
   RUN(named_descriptor_clobber_redirect);
   RUN(continued_descriptor_close_marker);
   RUN(dump_shows_an_unknown_cwd);

@@ -4194,10 +4194,33 @@ static void semantics_test_shared_lexical_views(void) {
   }
 }
 
+/* Shared recognition must survive projection into every public word product. */
+static void semantics_test_lexical_projection_regressions(void) {
+  static const char *const closes[] = {
+      "cmd >&-file",
+      "cmd >& -file",
+      "cmd >& \\\n-file",
+      "cmd >&\\\n-file",
+  };
+  static const char close_argv[] = "13:3:cmd,4:file,,";
+  for (size_t i = 0; i < sizeof(closes) / sizeof(closes[0]); i++) {
+    shell_netstring_buffer_t sequence = {0};
+    size_t count = 0;
+    bool features = false;
+    CHECK(shell_build_netargv_sequence_buffer(closes[i], strlen(closes[i]),
+                                              NULL, &sequence, &count,
+                                              &features) == SHELL_PROCESS_OK &&
+          count == 1 && sequence.length == sizeof(close_argv) - 1 &&
+          memcmp(sequence.data, close_argv, sequence.length) == 0);
+    shell_netstring_buffer_free(&sequence);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
   semantics_test_shared_lexical_views();
+  semantics_test_lexical_projection_regressions();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
   semantics_test_logical_comment_boundaries();

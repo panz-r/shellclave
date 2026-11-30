@@ -618,9 +618,8 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
       redirect_end = (uint32_t)shell_source_skip_escaped_line_endings(
           cmd, end, redirect.operator_end);
       if (redirect.duplicate) {
-        size_t close = shell_source_redirect_close_end(cmd, redirect_end, end);
-        redirect_end =
-            (uint32_t)(close == redirect_end ? redirect.operator_end : close);
+        redirect_end = (uint32_t)shell_source_redirect_close_end(
+            cmd, redirect.operator_end, end);
       }
     }
 
@@ -4291,13 +4290,15 @@ static SHELL_NONNULL(
                                                          token->len, pos);
   if (pos >= token->len || token->start[pos++] != '&')
     return false;
-  pos = (uint32_t)shell_source_skip_escaped_line_endings(token->start,
-                                                         token->len, pos);
-  if (pos == token->len - 1 && token->start[pos] == '-') {
+  size_t close_end =
+      shell_source_redirect_close_end(token->start, pos, token->len);
+  if (close_end != pos && close_end == token->len) {
     *close = true;
     *target_fd = SHELL_DEP_FD_NONE;
     return true;
   }
+  pos = (uint32_t)shell_source_skip_escaped_line_endings(token->start,
+                                                         token->len, pos);
   size_t target_after = 0;
   shell_source_io_number_t target_number = shell_source_parse_io_number(
       token->start, pos, token->len, &target_after, &value);
@@ -10284,6 +10285,11 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     if (!dep_snapshot_complete_groups(context, frame->owners[index].start))
       return SHELL_DEP_ETRUNC;
     owner = dep_snapshot_event_owner(context, event);
+    /* The event stream is derived from source grammar, while construction
+     * installs retained nodes. A disagreement must stop construction here,
+     * before publishing or indexing any state for a nonexistent owner. */
+    if (owner == UINT32_MAX)
+      return SHELL_DEP_EPARSE;
     changes->diagnostic_owner = owner;
     dep_route_state_t selected;
     if (!dep_fd_begin(context, &frame->fd_stream, event, changes, &selected))

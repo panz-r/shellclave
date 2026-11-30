@@ -6168,13 +6168,15 @@ static inline SHELL_NONNULL(1, 2) shell_source_wrapper_step_t
 }
 
 /* At a preframed duplication-operand start, recognize Bash's raw close token.
- * Inline trivia/continuations have already been skipped. Quotes and escapes
- * are word spelling, whereas the immediate '-' consumes just one byte even
- * when another word follows without whitespace. position <= end. */
+ * Skip inline trivia/continuations before the marker, returning the original
+ * position if no raw marker exists. Quotes and escapes are word spelling;
+ * a raw '-' consumes just one byte even when another word follows without
+ * whitespace. position <= end. */
 static inline SHELL_NONNULL(1) size_t
     shell_source_redirect_close_end(const char *input, size_t position,
                                     size_t end) {
-  return position < end && input[position] == '-' ? position + 1 : position;
+  size_t marker = shell_source_skip_inline_continuations(input, end, position);
+  return marker < end && input[marker] == '-' ? marker + 1 : position;
 }
 
 /* Recognize one complete longest-match redirect operator. position is its

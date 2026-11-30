@@ -539,9 +539,10 @@ static SHELL_NONNULL(1) size_t
       shell_source_skip_escaped_line_endings(input, length, position);
   if (target_start == length)
     return position;
-  /* An immediate raw dash is the lexical close marker, even when a following
-   * word is adjacent: `>&-file` is `>&-` followed by argv `file`. Quoted or
-   * escaped dashes still use complete-word classification below. */
+  /* A raw dash is the lexical close marker, even when a following word is
+   * adjacent: `>&-file` and `>& -file` are `>&-` followed by argv `file`.
+   * Horizontal space may precede it, and the redirect token spans that space.
+   * Quoted or escaped dashes still use complete-word classification below. */
   size_t close_end =
       shell_source_redirect_close_end(input, target_start, length);
   if (close_end != target_start)
