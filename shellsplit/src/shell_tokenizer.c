@@ -676,9 +676,15 @@ static SHELL_NONNULL(1,
          * expansion stands, unless a `[[ ]]` operand matches it as a pattern.
          */
         if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
-            !(*features & SHELL_FEAT_GLOBS) &&
-            shell_source_parameter_value_has_glob(p + i, after - i, 0))
-          *features |= SHELL_FEAT_GLOBS;
+            (*features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) !=
+                (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) {
+          unsigned kinds =
+              shell_source_parameter_value_glob_kinds(p + i, after - i, 0);
+          if (kinds & SHELL_SOURCE_GLOB_PLAIN)
+            *features |= SHELL_FEAT_GLOBS;
+          if (kinds & SHELL_SOURCE_GLOB_EXTENDED)
+            *features |= SHELL_FEAT_EXTGLOB;
+        }
         size_t subscript_start = 0, subscript_after = 0;
         if (shell_source_find_parameter_array_subscript(
                 p, len, i, &subscript_after, &subscript_start))

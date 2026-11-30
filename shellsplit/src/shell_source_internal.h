@@ -4960,14 +4960,21 @@ static SHELL_NONNULL(2) inline bool shell_source_glob_ansi_byte(
   return true;
 }
 
-/* Recognize active glob syntax in one borrowed shell-word span. This is
- * classification, not another source-validation boundary: diagnostic callers
- * may supply an unfinished word. Quotes and expansion interiors are opaque
- * to outer pattern syntax. Bracket candidates share a bounded forward state,
- * including literal members supplied by quoted/escaped fragments. */
-static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
+/* Kinds of active pathname syntax in a word. An extended pattern group, as in
+ * `@(a|b)` or `*(a)`, is reported apart from ordinary `*`, `?` and bracket
+ * syntax, and its interior is not scanned again. */
+enum { SHELL_SOURCE_GLOB_PLAIN = 1, SHELL_SOURCE_GLOB_EXTENDED = 2 };
+
+/* Recognize active glob syntax in one borrowed shell-word span and return the
+ * union of its kinds, or zero. This is classification, not another
+ * source-validation boundary: diagnostic callers may supply an unfinished
+ * word. Quotes and expansion interiors are opaque to outer pattern syntax.
+ * Bracket candidates share a bounded forward state, including literal members
+ * supplied by quoted/escaped fragments. The span is scanned once. */
+static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds(
     const char *input, size_t length) {
   shell_source_glob_scan_t brackets = {0};
+  unsigned kinds = 0;
   char quote = 0;
   /* A word can begin with a command-word subscript, `NAME[...]`, whose blanks
    * and operators are word bytes (see shell_source_word_subscript). In that
@@ -4995,7 +5002,7 @@ static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
         continue;
       }
       if (position + 1 == length)
-        return false;
+        return kinds;
       if (quote == '"' && !strchr("$`\"\\", input[position + 1])) {
         shell_source_glob_scan_step(&brackets, byte, true);
         position++;
@@ -5015,14 +5022,14 @@ static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
         shell_source_logical_next_is(input, length, position, '\'', NULL)) {
       if (!shell_source_decode_ansi_c_word(
               input, length, &position, shell_source_glob_ansi_byte, &brackets))
-        return false;
+        return kinds;
       continue;
     }
     bool expansion = false;
     size_t after = 0;
     if (!shell_source_skip_double_quote_expansion(input, length, position,
                                                   &expansion, &after))
-      return false;
+      return kinds;
     if (!expansion && byte == '$')
       expansion =
           shell_source_skip_variable_expansion(input, length, position, &after);
@@ -5032,7 +5039,7 @@ static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
                                                &open)) {
       expansion = true;
       if (!shell_source_find_balanced_parentheses(input, length, open, &after))
-        return false;
+        return kinds;
     }
     if (expansion) {
       /* The fragment can supply bracket members, but its source punctuation
@@ -5041,18 +5048,30 @@ static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
       position = after;
       continue;
     }
-    if (!quote &&
-        (byte == '*' || byte == '?' ||
-         (strchr("+@!", byte) &&
-          shell_source_logical_next_is(input, length, position, '(', NULL))))
-      return true;
+    if (!quote && strchr("*?+@!", byte)) {
+      size_t group = 0;
+      if (shell_source_logical_next_is(input, length, position, '(', NULL)) {
+        kinds |= SHELL_SOURCE_GLOB_EXTENDED;
+        if (shell_source_skip_extglob(input, length, position, &group)) {
+          position = group;
+          continue;
+        }
+      } else if (byte == '*' || byte == '?') {
+        kinds |= SHELL_SOURCE_GLOB_PLAIN;
+      }
+    }
     bool member = shell_source_subscript_member(position, member_open,
                                                 member_after, byte);
     if (shell_source_glob_scan_step(&brackets, byte, quote != 0 || member))
-      return true;
+      kinds |= SHELL_SOURCE_GLOB_PLAIN;
     position++;
   }
-  return false;
+  return kinds;
+}
+
+static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
+    const char *input, size_t length) {
+  return shell_source_word_glob_kinds(input, length) != 0;
 }
 
 /* The operand of `${X/pattern/replacement}` after its `/` (and after the `/`,
@@ -5115,61 +5134,73 @@ static SHELL_NONNULL(1) inline size_t
  * expansion, including its closing brace. Recursion is bounded by the same
  * depth limit as the source frontend. No descendant command body is scanned
  * as part of its parent's pathname context. */
-static SHELL_NONNULL(1) inline bool shell_source_word_parameter_glob_impl(
+static SHELL_NONNULL(1) inline unsigned shell_source_word_parameter_glob_impl(
     const char *input, size_t length, unsigned depth);
 
-static SHELL_NONNULL(1) inline bool shell_source_parameter_value_has_glob(
+/* Returns the union of the SHELL_SOURCE_GLOB_* kinds that the value operand
+ * contributes, or zero. */
+static SHELL_NONNULL(1) inline unsigned shell_source_parameter_value_glob_kinds(
     const char *input, size_t length, unsigned depth) {
   size_t open;
   if (depth >= SHELL_MAX_SUBCOMMANDS ||
       !shell_source_logical_next_is(input, length, 0, '{', &open))
-    return false;
+    return 0;
   size_t cursor = open + 1;
   if (shell_source_skip_parameter_base(input, length, &cursor) !=
       SHELL_SOURCE_PARAMETER_COMPLETE)
-    return false;
+    return 0;
   cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
   bool colon = cursor < length && input[cursor] == ':';
   if (colon)
     cursor = shell_source_logical_following(input, length, cursor);
   if (cursor >= length || cursor + 1 >= length)
-    return false;
+    return 0;
   size_t operand = shell_source_logical_following(input, length, cursor);
   size_t end = length - 1;
   if (operand >= end)
-    return false;
+    return 0;
   if (!colon && input[cursor] == '/') {
     if (strchr("/#%", input[operand]))
       operand = shell_source_logical_following(input, end, operand);
     operand += shell_source_replacement_start(input + operand, end - operand);
   } else if (!strchr("-=+", input[cursor])) {
-    return false;
+    return 0;
   }
-  return operand < end &&
-         (shell_source_word_has_glob(input + operand, end - operand) ||
-          shell_source_word_parameter_glob_impl(input + operand, end - operand,
-                                                depth + 1));
+  if (operand >= end)
+    return 0;
+  return shell_source_word_glob_kinds(input + operand, end - operand) |
+         shell_source_word_parameter_glob_impl(input + operand, end - operand,
+                                               depth + 1);
 }
 
-static SHELL_NONNULL(1) inline bool shell_source_word_parameter_glob_impl(
+static SHELL_NONNULL(1) inline unsigned shell_source_word_parameter_glob_impl(
     const char *input, size_t length, unsigned depth) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
+  unsigned kinds = 0;
   while (shell_source_next_word_fragment(input, length, &scan, &fragment)) {
-    if (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER && !fragment.quote &&
-        shell_source_parameter_value_has_glob(
-            input + fragment.start, fragment.after - fragment.start, depth))
-      return true;
+    if (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER && !fragment.quote)
+      kinds |= shell_source_parameter_value_glob_kinds(
+          input + fragment.start, fragment.after - fragment.start, depth);
   }
-  return false;
+  return kinds;
 }
 
 /* The parameter-value projection is separate from outer lexical glob tokens:
  * a VARIABLE token retains that identity even when its default has a glob. */
+static SHELL_NONNULL(
+    1) inline unsigned shell_source_word_parameter_value_glob_kinds(const char
+                                                                        *input,
+                                                                    size_t
+                                                                        length) {
+  return memchr(input, '$', length)
+             ? shell_source_word_parameter_glob_impl(input, length, 0)
+             : 0;
+}
+
 static SHELL_NONNULL(1) inline bool shell_source_word_has_parameter_value_glob(
     const char *input, size_t length) {
-  return memchr(input, '$', length) &&
-         shell_source_word_parameter_glob_impl(input, length, 0);
+  return shell_source_word_parameter_value_glob_kinds(input, length) != 0;
 }
 
 /* Match a whole, unquoted scalar parameter word for a name-only callback.

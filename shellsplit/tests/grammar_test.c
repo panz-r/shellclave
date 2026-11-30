@@ -5035,6 +5035,42 @@ static void tokenizer_test_record_less_syntax_is_not_blank(void) {
  * and so is the default or replacement operand of an unquoted parameter
  * expansion. Quoted operands, the message of ${x:?word}, pattern removal and
  * a here-string or heredoc operand are not pathname patterns. */
+/* A value operand reports the kind of its pattern as the same pattern does in
+ * a word of its own: `@(a|b)` is EXTGLOB, `*` is GLOBS, and a word holding
+ * both reports both. */
+static void tokenizer_test_value_operand_glob_kinds(void) {
+  static const struct {
+    const char *source;
+    uint32_t features; /* SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB subset */
+  } cases[] = {
+      {"echo @(a|b)", SHELL_FEAT_EXTGLOB},
+      {"echo ${x:-@(a|b)}", SHELL_FEAT_EXTGLOB},
+      {"echo ${x/a/@(b|c)}", SHELL_FEAT_EXTGLOB},
+      {"echo ${x:-${y:-+(a)}}", SHELL_FEAT_EXTGLOB},
+      {"echo ${x:-*(a)}", SHELL_FEAT_EXTGLOB},
+      {"echo ${x:-@(a*)}", SHELL_FEAT_EXTGLOB},
+      {"echo ${x:-*}", SHELL_FEAT_GLOBS},
+      {"echo ${x:-a*@(b)}", SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB},
+      {"echo ${x:-\"@(a|b)\"}", 0},
+      {"echo ${x:?@(a|b)}", 0},
+  };
+  bool valid = true;
+  for (size_t i = 0; valid && i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char *source = cases[i].source;
+    shell_parse_result_t fast = {0};
+    uint32_t features = 0;
+    valid = shell_parse_fast(source, strlen(source), NULL, &fast) == SHELL_OK;
+    for (uint32_t c = 0; valid && c < fast.count; c++)
+      features |= fast.cmds[c].features;
+    features &= SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB;
+    valid = valid && features == cases[i].features;
+    if (!valid)
+      fprintf(stderr, "pattern kinds (got %#x, expected %#x): %s\n", features,
+              cases[i].features, source);
+  }
+  test("Value operand reports the kind of its pattern", valid);
+}
+
 static void tokenizer_test_glob_features_agree(void) {
   static const struct {
     const char *source;
@@ -8201,6 +8237,7 @@ static int run_tokenizer(int argc, char **argv) {
   tokenizer_test_if_group_and_negation_metadata();
   tokenizer_test_heredoc_body_features();
   tokenizer_test_glob_features_agree();
+  tokenizer_test_value_operand_glob_kinds();
   tokenizer_test_brace_group_process_substitution_contract();
   tokenizer_test_brace_group_heredoc_sequence_contract();
   tokenizer_test_brace_group_grammar_matrix();
