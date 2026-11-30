@@ -314,7 +314,8 @@ shell_transform_command(const shell_command_t *cmd,
         word.role == SHELL_LEX_ROLE_REDIRECT_OPERAND && word.first > 0 &&
         cmd->tokens[word.first - 1].type == SHELL_TOKEN_HERESTRING;
     bool assignment = word.role == SHELL_LEX_ROLE_ASSIGNMENT;
-    bool suppress_glob = here_string || assignment;
+    bool suppress_glob =
+        here_string || assignment || word.declaration_assignment;
     shell_transform_type_t type = SHELL_TRANSFORM_NONE;
     const char *replacement = NULL;
     char *word_variable_replacement = NULL;

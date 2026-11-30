@@ -24,6 +24,9 @@ typedef struct {
   uint64_t fragment_kinds;
   shell_lex_word_role_t role;
   bool elided;
+  /* An assignment-shaped declaration argument still belongs to argv, but
+   * its value does not undergo pathname expansion. */
+  bool declaration_assignment;
 } shell_lex_word_view_t;
 
 _Static_assert(SHELL_TOKEN_TYPE_COUNT <= 64, "fragment kinds fit a bitset");
@@ -72,7 +75,7 @@ static SHELL_NONNULL(1) inline shell_lex_word_view_t
 typedef struct {
   const shell_command_t *command;
   size_t token_index;
-  bool prefix_open, redirect_pending, argv_only;
+  bool prefix_open, redirect_pending, argv_only, declaration_operands;
 } shell_lex_word_iterator_t;
 
 static SHELL_NONNULL(1) inline void shell_lex_word_iterator_init(
@@ -94,6 +97,8 @@ static SHELL_NONNULL(1, 2) inline bool shell_lex_word_next(
       shell_lex_word_at(command, iterator->token_index);
   iterator->token_index = view.after;
   if (view.role == SHELL_LEX_ROLE_SYNTAX) {
+    /* Redirections do not terminate scalar declaration-assignment context.
+     * Compound array grammar has its own, narrower eligibility rules. */
     iterator->redirect_pending =
         shell_token_type_is_redirection(view.span.type) &&
         shell_source_redirection_consumes_word(view.span.start,
@@ -112,6 +117,18 @@ static SHELL_NONNULL(1, 2) inline bool shell_lex_word_next(
     } else {
       view.role = iterator->prefix_open ? SHELL_LEX_ROLE_COMMAND_POSITION
                                         : SHELL_LEX_ROLE_ARGUMENT;
+      if (iterator->prefix_open) {
+        size_t after;
+        iterator->declaration_operands =
+            !view.elided &&
+            shell_source_plain_declaration_command(
+                view.span.start, view.span.length, 0, &after) &&
+            after == view.span.length;
+      } else if (iterator->declaration_operands) {
+        size_t equals;
+        view.declaration_assignment = shell_source_assignment_equals(
+            view.span.start, view.span.length, &equals);
+      }
       iterator->prefix_open = false;
     }
   }

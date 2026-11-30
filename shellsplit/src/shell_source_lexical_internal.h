@@ -450,6 +450,23 @@ static SHELL_NONNULL(1, 4) inline bool shell_source_match_plain_word(
   return true;
 }
 
+/* The literal command spelling opens declaration-assignment operand context.
+ * Quoted/escaped names and runtime wrapper targets do not establish this
+ * lexical context. Use the same recognition in grammar and word projection. */
+static SHELL_NONNULL(1) inline bool shell_source_plain_declaration_command(
+    const char *input, size_t end, size_t position, size_t *after) {
+  return shell_source_match_plain_word(input, end, position, "declare", 7,
+                                       after) ||
+         shell_source_match_plain_word(input, end, position, "typeset", 7,
+                                       after) ||
+         shell_source_match_plain_word(input, end, position, "local", 5,
+                                       after) ||
+         shell_source_match_plain_word(input, end, position, "export", 6,
+                                       after) ||
+         shell_source_match_plain_word(input, end, position, "readonly", 8,
+                                       after);
+}
+
 /* input supplies length immutable bytes and position < length. Recognition
  * does not establish balanced or supported syntax; the declaration boundary
  * probes that separately. */

@@ -4453,6 +4453,40 @@ static void semantics_test_transform_assignment_context(void) {
   }
 }
 
+/* Declaration operands retain argv membership but suppress pathname expansion.
+ * Do not apply that lexical context to a quoted runtime builtin name. */
+static void semantics_test_transform_declaration_context(void) {
+  static const struct {
+    const char *source, *display;
+    bool replaced;
+  } cases[] = {
+      {"declare x=*", "declare x=*", false},
+      {"declare >/dev/null x=*", "declare > /dev/null x=*", false},
+      {"declare x=* >/dev/null y=*", "declare x=* > /dev/null y=*", false},
+      {"export >/dev/null x=*", "export > /dev/null x=*", false},
+      {"echo >/dev/null x=*", "echo > /dev/null FILE_PATTERN", true},
+      {"\"declare\" >/dev/null x=*", "\"declare\" > /dev/null FILE_PATTERN",
+       true},
+      {"export x=*", "export x=*", false},
+      {"typeset -p x=*", "typeset -p x=*", false},
+      {"declare x=@(a|b)", "declare x=@(a|b)", false},
+      {"declare x=*$y", "declare x=*VAR_VALUE", true},
+      {"\"declare\" x=*", "\"declare\" FILE_PATTERN", true},
+      {"echo x=*", "echo FILE_PATTERN", true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char *source = cases[i].source;
+    shell_transformed_command_t **commands = NULL;
+    size_t count = 0;
+    CHECK(shell_transform_command_line(source, strlen(source), NULL, &commands,
+                                       &count) == SHELL_TRANSFORM_OK &&
+          count == 1);
+    CHECK(strcmp(commands[0]->display_text, cases[i].display) == 0 &&
+          commands[0]->has_transformations == cases[i].replaced);
+    shell_transformed_command_list_free(commands, count);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4461,6 +4495,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_implicit_if_boundaries();
   semantics_test_transform_redirect_context();
   semantics_test_transform_assignment_context();
+  semantics_test_transform_declaration_context();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
   semantics_test_logical_comment_boundaries();

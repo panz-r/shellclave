@@ -1385,18 +1385,9 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       (token->type == SHELL_TOKEN_ARRAY_ASSIGNMENT ||
        shell_source_parse_scalar_assignment_word(
            token->start, state->length - token->position, &assignment));
-  bool declaration =
-      assignment_open && !assignment_word &&
-      (shell_source_match_plain_word(state->input, state->length,
-                                     token->position, "declare", 7, NULL) ||
-       shell_source_match_plain_word(state->input, state->length,
-                                     token->position, "typeset", 7, NULL) ||
-       shell_source_match_plain_word(state->input, state->length,
-                                     token->position, "local", 5, NULL) ||
-       shell_source_match_plain_word(state->input, state->length,
-                                     token->position, "export", 6, NULL) ||
-       shell_source_match_plain_word(state->input, state->length,
-                                     token->position, "readonly", 8, NULL));
+  bool declaration = assignment_open && !assignment_word &&
+                     shell_source_plain_declaration_command(
+                         state->input, state->length, token->position, NULL);
   state->lexical_command_position = false;
   state->lexical_prefix =
       assignment_word ? LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_ASSIGNED |
@@ -2782,12 +2773,13 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
             shell_source_parse_scalar_assignment_word(
                 input + token.position, word_end - token.position, &assignment);
         if (!assignment_word) {
+          size_t declaration_end;
           state.declaration_operands =
-              token_is_plain_word(input, input_length, &token, "declare") ||
-              token_is_plain_word(input, input_length, &token, "typeset") ||
-              token_is_plain_word(input, input_length, &token, "local") ||
-              token_is_plain_word(input, input_length, &token, "export") ||
-              token_is_plain_word(input, input_length, &token, "readonly");
+              (token.type == SHELL_TOKEN_COMMAND ||
+               token.type == SHELL_TOKEN_ARGUMENT) &&
+              shell_source_plain_declaration_command(
+                  input, input_length, token.position, &declaration_end) &&
+              declaration_end == token.position + token.length;
           state.assignment_prefix_open = false;
         }
       }
