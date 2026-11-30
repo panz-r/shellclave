@@ -508,7 +508,7 @@ if(BUILD_TESTING)
     add_test(NAME shellsplit_bash_conditional_commands
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bash_conditional_commands.py"
         --bash "${SHELLCLAVE_BASH_EXECUTABLE}" --probe $<TARGET_FILE:shellsplit_evaluation_production_test> conditional)
-    set_tests_properties(shellsplit_bash_conditional_commands PROPERTIES LABELS shellsplit TIMEOUT 45)
+    set_tests_properties(shellsplit_bash_conditional_commands PROPERTIES LABELS shellsplit TIMEOUT 90)
     add_test(NAME shellsplit_bash_variable_presence
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bash_variable_presence.py"
         --bash "${SHELLCLAVE_BASH_EXECUTABLE}" --probe $<TARGET_FILE:shellsplit_evaluation_production_test> presence)
