@@ -4231,6 +4231,40 @@ static void source_compound_pending_escapes(void) {
         SHELL_SOURCE_INCOMPLETE);
 }
 
+static void source_pending_combined_redirector(void) {
+  static const struct {
+    const char *received, *append;
+    shell_source_need_t need;
+  } cases[] = {
+      {"&", ">out", SHELL_SOURCE_NEEDS_REDIRECT},
+      {":; &", ">>out", SHELL_SOURCE_NEEDS_REDIRECT},
+      {": | &", ">out", SHELL_SOURCE_NEEDS_REDIRECT},
+      {": && &", ">out", SHELL_SOURCE_NEEDS_REDIRECT},
+      {"&\\", "\n>out", SHELL_SOURCE_NEEDS_ESCAPE},
+      {"&\\\n", ">out", SHELL_SOURCE_NEEDS_REDIRECT},
+      {"echo $( &", ">out )", SHELL_SOURCE_NEEDS_SUBSTITUTION},
+      {"if :; then &", ">out; fi", SHELL_SOURCE_NEEDS_REDIRECT},
+  };
+  char source[128];
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    size_t length = strlen(cases[i].received);
+    strcpy(source, cases[i].received);
+    CHECK(shell_parse_draft(source, length, NULL, &source_draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(source_draft.need == cases[i].need);
+    strcpy(source + length, cases[i].append);
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  static const char *const invalid[] = {"& ", "&;", ": | & ", "echo $( & )"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL,
+                            &source_draft) == SHELL_SOURCE_INVALID);
+  static const char background[] = ": &";
+  CHECK(shell_parse_draft(background, sizeof(background) - 1, NULL,
+                          &source_draft) == SHELL_SOURCE_COMPLETE);
+}
+
 static void source_pending_redirectors(void) {
   static const char prefix[] = "echo before; ";
   static const char *const compounds[] = {"{ :; } ", "( : ) ", "time { :; } ",
@@ -5112,6 +5146,7 @@ static int run_source(int argc, char **argv) {
   source_delimiter_phases();
   source_delimiter_fragments();
   source_compound_pending_escapes();
+  source_pending_combined_redirector();
   source_pending_redirectors();
   source_missing_redirect_operands();
   source_nested_redirect_recovery();

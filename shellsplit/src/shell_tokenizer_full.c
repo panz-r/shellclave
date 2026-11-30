@@ -2645,6 +2645,22 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
           (token.type == SHELL_TOKEN_SEMICOLON ||
            token.type == SHELL_TOKEN_BACKGROUND);
       if (state.needs_stage && !ends_empty_timed_pipeline) {
+        /* At received EOF a lone & can still become &> or &>>.  A
+         * committed background operator cannot supply a missing stage. */
+        if (draft && can_append && state.prefix.negation_count == 0 &&
+            token.type == SHELL_TOKEN_BACKGROUND) {
+          size_t following = shell_source_logical_following(input, input_length,
+                                                            token.position);
+          if (following == input_length ||
+              (following + 1 == input_length && input[following] == '\\')) {
+            bool escape = following != input_length;
+            draft->need = escape ? SHELL_SOURCE_NEEDS_ESCAPE
+                                 : SHELL_SOURCE_NEEDS_REDIRECT;
+            draft->incomplete_at =
+                (uint32_t)(escape ? following : token.position);
+            break;
+          }
+        }
         if (draft && state.prefix.negation_count != 0 &&
             (token.type == SHELL_TOKEN_SEMICOLON ||
              token.type == SHELL_TOKEN_BACKGROUND))
