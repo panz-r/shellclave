@@ -299,10 +299,12 @@ static bool abstract_path_shape_byte(unsigned char byte, size_t position,
 /* Visit the value of text read inside double quotes: a backslash escapes only
  * `$`, a backtick, `"` and itself, an escaped line ending vanishes, and every
  * other backslash is literal. text is a literal span between expansions, so
- * it holds no unescaped double quote. */
-static SHELL_NONNULL(1) void abstract_visit_double_quoted(
-    const char *text, size_t len, bool (*visit)(unsigned char, size_t, void *),
-    void *context) {
+ * it holds no unescaped double quote. Returns the number of bytes visited,
+ * which is at most len: each visited byte consumes at least one of text. */
+static SHELL_NONNULL(1) size_t
+    abstract_visit_double_quoted(const char *text, size_t len,
+                                 bool (*visit)(unsigned char, size_t, void *),
+                                 void *context) {
   size_t decoded = 0;
   for (size_t position = 0; position < len;) {
     size_t next = shell_source_skip_escaped_line_endings(text, len, position);
@@ -315,6 +317,7 @@ static SHELL_NONNULL(1) void abstract_visit_double_quoted(
       position++;
     visit((unsigned char)text[position++], decoded++, context);
   }
+  return decoded;
 }
 
 static SHELL_NONNULL(1) abstract_path_shape_t
@@ -612,13 +615,6 @@ static SHELL_NONNULL(2, 4) bool try_abstract_type(shell_token_type_t tok_type,
   return false;
 }
 
-static bool abstract_count_byte(unsigned char byte, size_t position,
-                                void *context) {
-  (void)byte;
-  *(size_t *)context = position + 1;
-  return true;
-}
-
 static bool abstract_store_byte(unsigned char byte, size_t position,
                                 void *context) {
   ((char *)context)[position] = (char)byte;
@@ -682,12 +678,11 @@ static SHELL_NONNULL(1, 2) bool abstract_fill_path(
   size_t decoded_length = 0;
   char *path = NULL;
   if (in_double) {
-    abstract_visit_double_quoted(text, length, abstract_count_byte,
-                                 &decoded_length);
-    path = malloc(decoded_length + 1);
+    path = malloc(length + 1);
     if (!path)
       return false;
-    abstract_visit_double_quoted(text, length, abstract_store_byte, path);
+    decoded_length =
+        abstract_visit_double_quoted(text, length, abstract_store_byte, path);
     path[decoded_length] = '\0';
   } else {
     if (!abstract_decode_value(text, length, open_quote, close_quote, &path,
