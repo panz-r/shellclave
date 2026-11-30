@@ -5306,6 +5306,57 @@ TEST(validation_rejects_mismatched_expression_and_document_roles) {
   pass_count++;
 }
 
+TEST(cwd_capacity_never_invents_identity) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  static const struct {
+    const char *source, *cwd;
+    uint32_t capacity;
+  } cases[] = {
+      {"cat ./out /absolute", "/long/base", 5},
+      {"cd /a/long/dir && cd /another/long/dir && cat ./out /absolute", "/base",
+       7},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    limits.cwd_buf_size = cases[i].capacity;
+    ASSERT(shell_dep_graph_parse(cases[i].source, strlen(cases[i].source),
+                                 cases[i].cwd, &limits,
+                                 &graph) == SHELL_DEP_ETRUNC);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int cat = find_cmd_tokens(&graph, "cat", "./out");
+    int relative = find_file_doc(&graph, "./out");
+    int absolute = find_file_doc(&graph, "/absolute");
+    ASSERT(cat >= 0 && relative >= 0 && absolute >= 0);
+    ASSERT(!graph.nodes[cat].cmd.cwd_known &&
+           !graph.nodes[cat].cmd.cwd_absolute &&
+           !graph.nodes[relative].doc.cwd_known);
+    char identity[32] = "unchanged";
+    shell_dep_file_identity_t facts = {0};
+    ASSERT(
+        !shell_dep_doc_file_identity_write(&graph, &graph.nodes[relative].doc,
+                                           identity, sizeof(identity), &facts));
+    ASSERT_STR_EQ(identity, "unchanged");
+    ASSERT(shell_dep_doc_file_identity_write(&graph, &graph.nodes[absolute].doc,
+                                             identity, sizeof(identity),
+                                             &facts));
+    ASSERT(facts.absolute && strcmp(identity, "/absolute") == 0);
+  }
+  /* A later successful insertion must still recover certainty, even when
+   * an earlier operation exhausted the pool for a longer pathname. */
+  static const char recover[] = "cd /too/long && cd / && cat ./out";
+  limits.cwd_buf_size = 8;
+  ASSERT(shell_dep_graph_parse(recover, sizeof(recover) - 1, "/base", &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
+  int relative = find_file_doc(&graph, "./out");
+  ASSERT(relative >= 0 && shell_dep_graph_validate(&graph).valid);
+  char identity[32];
+  shell_dep_file_identity_t facts = {0};
+  ASSERT(shell_dep_doc_file_identity_write(&graph, &graph.nodes[relative].doc,
+                                           identity, sizeof(identity), &facts));
+  ASSERT(facts.absolute && strcmp(identity, "/out") == 0);
+  pass_count++;
+}
+
 TEST(command_token_capacity) {
   static const unsigned counts[] = {32, 33, 47, 48, 49};
   shell_dep_graph_t *graph = malloc(sizeof(*graph));
@@ -8044,6 +8095,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_corrupt_counts_documents_and_endpoint_shapes);
   RUN(validation_rejects_inconsistent_public_metadata);
   RUN(validation_rejects_mismatched_expression_and_document_roles);
+  RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
   RUN(validation_rejects_malformed_group_metadata);
   RUN(validation_rejects_oob_topology_and_control_cycles);

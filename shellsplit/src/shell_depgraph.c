@@ -16257,6 +16257,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   if (init_len >= effective_cwd_buf_size) {
     init_len = effective_cwd_buf_size - 1;
     out->status |= SHELL_DEP_STATUS_TRUNCATED;
+    /* A clipped spelling is not an authoritative directory identity. */
+    initial_cwd_known = false;
+    initial_cwd_absolute = false;
   }
   memcpy(out->cwd_buf.data, init_cwd, init_len);
   out->cwd_buf.data[init_len] = '\0';
@@ -17017,11 +17020,12 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
             cd_next_cwd_known = true;
           if (arg_buf[0] == '/')
             cd_next_cwd_absolute = true;
-          uint32_t status_before = out->status;
+          uint32_t cwd_status = SHELL_DEP_STATUS_OK;
           cd_next_cwd_offset =
               cwd_resolve_dedup(out, cd_next_cwd_offset, arg_buf,
-                                effective_cwd_buf_size, &out->status);
-          if ((out->status & ~status_before) != 0)
+                                effective_cwd_buf_size, &cwd_status);
+          out->status |= cwd_status;
+          if (cwd_status & SHELL_DEP_STATUS_TRUNCATED)
             cd_next_cwd_known = false;
         }
       } else if (cd_target_kind == DEP_CD_HOME && !cwd_isolated) {
