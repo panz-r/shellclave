@@ -2076,8 +2076,22 @@ static SHELL_NONNULL(1) bool token_is_option_shaped(
  * syntax. A word that the lexer split into fragments, as `-$((1))*` is, still
  * holds the glob of a later fragment. */
 static SHELL_NONNULL(1) bool token_is_option(const shell_token_t *token) {
-  return token_is_option_shaped(token) &&
-         !shell_source_word_has_glob(token->start, token->length);
+  if (!token_is_option_shaped(token) ||
+      shell_source_word_has_glob(token->start, token->length))
+    return false;
+  /* Empty quoted or process-substitution fragments need not contribute a
+   * byte to argv. Keep the ordinary literal-option path allocation-free and
+   * avoid an extra decode unless such fragments might be present. */
+  if (token->is_quoted || memchr(token->start, '\'', token->length) ||
+      memchr(token->start, '"', token->length) ||
+      memchr(token->start, '<', token->length) ||
+      memchr(token->start, '>', token->length)) {
+    size_t decoded;
+    if (shell_process_measure_word_value(token->start, token->length,
+                                         &decoded) == SHELL_PROCESS_OK)
+      return decoded > 1;
+  }
+  return true;
 }
 
 static SHELL_NONNULL(1) const
