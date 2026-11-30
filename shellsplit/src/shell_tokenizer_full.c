@@ -67,10 +67,8 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
 
 /* The iterator supplies a whole-word start and its redirect role. Keyword
  * identity and counter effects belong to the shared lexical classifier. */
-static SHELL_NONNULL(1, 2) void check_keyword(shell_tokenizer_state_t *state,
-                                              const shell_token_t *token) {
-  const shell_keyword_t *keyword =
-      shell_source_keyword(state->input, state->length, token->position, NULL);
+static SHELL_NONNULL(1) void check_keyword(shell_tokenizer_state_t *state,
+                                           const shell_keyword_t *keyword) {
   if (!keyword)
     return;
   int *depth;
@@ -1256,6 +1254,7 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   case SHELL_TOKEN_GROUP_START:
   case SHELL_TOKEN_GROUP_END:
     state->lexical_command_position = true;
+    state->lexical_compound_end = token->type == SHELL_TOKEN_GROUP_END;
     state->lexical_redirect_operand = false;
     state->lexical_operand_end = 0;
     /* Bash's time_command_acceptable() excludes a plain pipe immediately
@@ -1322,15 +1321,28 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   state->lexical_operand_end = token->position + token->length;
   if (continues)
     return true;
-  check_keyword(state, token);
-  if (after_compound && !state->lexical_command_position) {
-    size_t after = 0;
-    const shell_keyword_t *introducer = shell_source_keyword(
-        state->input, state->length, token->position, &after);
-    if (introducer && after == token->position + token->length &&
-        (introducer->kind == SHELL_KEYWORD_THEN ||
-         introducer->kind == SHELL_KEYWORD_ELIF ||
-         introducer->kind == SHELL_KEYWORD_ELSE)) {
+  size_t after = 0;
+  const shell_keyword_t *keyword = shell_source_keyword(
+      state->input, state->length, token->position, &after);
+  check_keyword(state, keyword);
+  /* A reserved fi closes a compound even without a following separator.
+   * Preserve that fact so an enclosing if can immediately introduce its
+   * next list, including another conditional or arithmetic command. */
+  if ((after_compound || state->lexical_command_position) && keyword &&
+      after == token->position + token->length) {
+    if (keyword->kind == SHELL_KEYWORD_FI) {
+      state->lexical_command_position = false;
+      state->lexical_compound_end = true;
+      state->lexical_redirect_operand = false;
+      state->lexical_operand_end = 0;
+      state->lexical_prefix = 0;
+      return true;
+    }
+    if ((state->lexical_command_position &&
+         keyword->kind == SHELL_KEYWORD_IF) ||
+        keyword->kind == SHELL_KEYWORD_THEN ||
+        keyword->kind == SHELL_KEYWORD_ELIF ||
+        keyword->kind == SHELL_KEYWORD_ELSE) {
       state->lexical_command_position = true;
       state->lexical_redirect_operand = false;
       state->lexical_prefix = LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
@@ -1338,21 +1350,6 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     }
   }
   if (state->lexical_command_position) {
-    size_t after = 0;
-    /* The words that introduce another command, `if`, `then`, `elif` and
-     * `else`, leave command position open: a brace group, subshell, `!` or
-     * `time` may follow them. Only a whole word at command position counts. */
-    const shell_keyword_t *introducer = shell_source_keyword(
-        state->input, state->length, token->position, &after);
-    if (introducer && after == token->position + token->length &&
-        (introducer->kind == SHELL_KEYWORD_IF ||
-         introducer->kind == SHELL_KEYWORD_THEN ||
-         introducer->kind == SHELL_KEYWORD_ELIF ||
-         introducer->kind == SHELL_KEYWORD_ELSE)) {
-      state->lexical_redirect_operand = false;
-      state->lexical_prefix = LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
-      return true;
-    }
     after = 0;
     if (token->type == SHELL_TOKEN_PIPE_NEGATE) {
       state->lexical_prefix &=
@@ -3194,7 +3191,10 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   shell_tokenizer_state_t temp_state = state;
   shell_token_t token;
 
-  while (shell_tokenizer_next(&temp_state, &token)) {
+  for (;;) {
+    bool after_compound = temp_state.lexical_compound_end;
+    if (!shell_tokenizer_next(&temp_state, &token))
+      break;
     /* The zero-copy iterator keeps escaped physical line endings in the
      * source stream. A standalone continuation never contributes a command
      * token or list separator. */
@@ -3208,9 +3208,13 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         continue;
     }
     visible = true;
-    if (expect_command &&
-        full_if_keyword_syntax(input, input_length, &token, &temp_state))
+    if ((expect_command || after_compound) &&
+        full_if_keyword_syntax(input, input_length, &token, &temp_state)) {
+      expect_command = true;
+      pipeline_start = true;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(true);
       continue;
+    }
     if (pipeline_start) {
       shell_pipeline_prefix_step_t prefix_step = shell_pipeline_prefix_step(
           &pipeline_prefix,
@@ -3357,7 +3361,10 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   heredoc_body_features_t heredoc_notes = {.count = 0};
   size_t heredoc_notes_after = 0, heredoc_notes_used = 0;
 
-  while (shell_tokenizer_next(&state, &token)) {
+  for (;;) {
+    bool after_compound = state.lexical_compound_end;
+    if (!shell_tokenizer_next(&state, &token))
+      break;
     if (shell_source_is_escaped_line_ending(input, token.position,
                                             token.position + token.length))
       continue;
@@ -3366,9 +3373,21 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE)
         continue;
     }
-    if (expect_command &&
-        full_if_keyword_syntax(input, input_length, &token, &state))
+    if ((expect_command || after_compound) &&
+        full_if_keyword_syntax(input, input_length, &token, &state)) {
+      /* List-introducing keywords are implicit separators after compound
+       * commands. They also begin a fresh pipeline-prefix context after a
+       * closing group, whether or not its body ended with a semicolon. */
+      expect_command = true;
+      pipeline_start = true;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(true);
+      pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
+      pipeline_scope_negation_count = 0;
+      pipeline_modifier_token_count = 0;
+      group_tail_active = false;
+      closed_group_at_end = false;
       continue;
+    }
     closed_group_at_end = token.type == SHELL_TOKEN_GROUP_END;
     saw_loop = saw_loop || state.loop_depth > 0;
     saw_if = saw_if || state.if_depth > 0;

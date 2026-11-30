@@ -4216,11 +4216,77 @@ static void semantics_test_lexical_projection_regressions(void) {
   }
 }
 
+/* Compound commands can end an if list without an explicit semicolon. All
+ * canonical products must retain exactly the same stages as the explicit
+ * separator spelling, with no keyword words or unfilled payload bytes. */
+static void semantics_test_implicit_if_boundaries(void) {
+  static const struct {
+    const char *implicit, *explicit;
+  } cases[] = {
+      {"if [[ x ]] then :; fi", "if [[ x ]]; then :; fi"},
+      {"if ((1)) then ((2)) fi", "if ((1)); then ((2)); fi"},
+      {"if :; then [[ y ]] else :; fi", "if :; then [[ y ]]; else :; fi"},
+      {"if :; then [[ x ]] fi; echo x", "if :; then [[ x ]]; fi; echo x"},
+      {"if [[ x ]] \\\nthen :; fi", "if [[ x ]]; then :; fi"},
+      {"if ((1))\\\n then :; fi", "if ((1)); then :; fi"},
+      {"if if :; then :; fi then [[ x ]]; fi",
+       "if if :; then :; fi; then [[ x ]]; fi"},
+      {"if { :; } then time :; fi", "if { :; }; then time :; fi"},
+      {"if [[ x ]] then ! :; fi", "if [[ x ]]; then ! :; fi"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char *a = cases[i].implicit, *b = cases[i].explicit;
+    shell_netstring_buffer_t first = {0}, second = {0};
+    size_t ac = 0, bc = 0;
+    bool af = false, bf = false;
+    CHECK(shell_build_netargv_sequence_buffer(a, strlen(a), NULL, &first, &ac,
+                                              &af) == SHELL_PROCESS_OK);
+    CHECK(shell_build_netargv_sequence_buffer(b, strlen(b), NULL, &second, &bc,
+                                              &bf) == SHELL_PROCESS_OK);
+    CHECK(ac == bc && af == bf && first.length == second.length &&
+          !memcmp(first.data, second.data, first.length));
+    shell_netstring_buffer_free(&first);
+    shell_netstring_buffer_free(&second);
+    CHECK(shell_build_command_netseq_buffer(a, strlen(a), NULL, &first, &ac) ==
+          SHELL_PROCESS_OK);
+    CHECK(shell_build_command_netseq_buffer(b, strlen(b), NULL, &second, &bc) ==
+          SHELL_PROCESS_OK);
+    CHECK(ac == bc && first.length == second.length &&
+          !memcmp(first.data, second.data, first.length));
+    shell_netstring_buffer_free(&first);
+    shell_netstring_buffer_free(&second);
+    CHECK(shell_build_type_netseq_buffer(a, strlen(a), NULL, &first, &ac) ==
+          SHELL_PROCESS_OK);
+    CHECK(shell_build_type_netseq_buffer(b, strlen(b), NULL, &second, &bc) ==
+          SHELL_PROCESS_OK);
+    CHECK(ac == bc && first.length == second.length &&
+          !memcmp(first.data, second.data, first.length));
+    shell_netstring_buffer_free(&first);
+    shell_netstring_buffer_free(&second);
+    shell_command_t *actual = NULL, *expected = NULL;
+    CHECK(shell_tokenize_commands(a, strlen(a), &actual, &ac) ==
+          SHELL_TOKENIZE_OK);
+    CHECK(shell_tokenize_commands(b, strlen(b), &expected, &bc) ==
+          SHELL_TOKENIZE_OK);
+    CHECK(ac == bc);
+    for (size_t j = 0; j < ac; j++) {
+      CHECK(actual[j].kind == expected[j].kind &&
+            actual[j].pipeline_time_mode == expected[j].pipeline_time_mode &&
+            actual[j].pipeline_negation_count ==
+                expected[j].pipeline_negation_count &&
+            actual[j].group_depth == expected[j].group_depth);
+    }
+    shell_commands_free(actual, ac);
+    shell_commands_free(expected, bc);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
   semantics_test_shared_lexical_views();
   semantics_test_lexical_projection_regressions();
+  semantics_test_implicit_if_boundaries();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
   semantics_test_logical_comment_boundaries();

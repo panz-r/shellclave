@@ -2282,12 +2282,14 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
   size_t total = 0;
   size_t rendered_count = 0;
   for (size_t i = 0; i < count; i++) {
+    /* Sizing and emission must select the same records, independent of
+     * any diagnostic word fragments carried by non-simple commands. */
+    if (commands[i].kind != SHELL_COMMAND_SIMPLE ||
+        shell_processed_command_is_omitted(&commands[i])) {
+      *has_shell_features = true;
+      continue;
+    }
     if (shell_processed_command_word_count(&commands[i]) == 0) {
-      if (commands[i].kind != SHELL_COMMAND_SIMPLE ||
-          shell_processed_command_is_omitted(&commands[i])) {
-        *has_shell_features = true;
-        continue;
-      }
       status = SHELL_PROCESS_EPARSE;
       goto fail_sequence;
     }

@@ -279,9 +279,6 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
   context->token_keyword = SHELL_KEYWORD_NONE;
   bool was_compound_end = context->compound_end;
   context->token_after_compound = was_compound_end;
-  context->compound_end =
-      context->token.type == SHELL_TOKEN_CONDITIONAL_COMMAND ||
-      context->token.type == SHELL_TOKEN_ARITHMETIC_COMMAND;
   context->before_prefix = context->prefix;
   context->before_prefix_open = context->prefix_open;
   context->before_syntax_end = context->syntax_end;
@@ -289,6 +286,8 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
           context->state.input, context->token.position,
           context->token.position + context->token.length))
     return true;
+  context->compound_end =
+      shell_token_type_is_expression_command(context->token.type);
   context->syntax_end = context->token.position + context->token.length;
   /* Continuation LF does not start a new stage. Lexical time recognition is
    * maintained by the iterator; the list boundary rejects a reserved keyword
