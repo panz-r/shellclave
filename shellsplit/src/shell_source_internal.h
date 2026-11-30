@@ -3084,6 +3084,23 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_extglob(const char *input,
   return shell_source_find_parentheses_cached(input, length, open, after, true);
 }
 
+/* Walk left over removed line endings, but not a newline preceded by an
+ * escaped backslash. This is used to classify a dollar run before a pattern
+ * operator; its logical adjacency need not be physical adjacency. */
+static inline size_t shell_source_extglob_previous(const char *input,
+                                                   size_t position) {
+  while (position >= 2 && input[position - 1] == '\n' &&
+         input[position - 2] == '\\') {
+    size_t first = position - 2;
+    while (first && input[first - 1] == '\\')
+      --first;
+    if (((position - 1 - first) & 1u) == 0)
+      break;
+    position -= 2;
+  }
+  return position;
+}
+
 /* Whether an extglob opener (`@(`, `*(`, ...) starts at position but its
  * closing parenthesis has not arrived. The three outcomes of framing are
  * absent (neither this nor shell_source_skip_extglob holds), complete
@@ -3100,16 +3117,21 @@ static inline bool shell_source_extglob_unfinished(const char *input,
        input[position] != '!') ||
       !shell_source_logical_next_is(input, length, position, '(', NULL))
     return false;
-  if (input[position] != '+' && position && input[position - 1] == '$') {
-    size_t first = position - 1;
-    while (first && input[first - 1] == '$')
-      --first;
-    size_t escapes = first;
-    while (escapes && input[escapes - 1] == '\\')
-      --escapes;
+  if (input[position] != '+') {
+    size_t first = shell_source_extglob_previous(input, position);
+    size_t dollars = 0;
+    while (first && input[first - 1] == '$') {
+      ++dollars;
+      first = shell_source_extglob_previous(input, first - 1);
+    }
+    size_t escapes = 0;
+    while (dollars && first && input[first - 1] == '\\') {
+      ++escapes;
+      first = shell_source_extglob_previous(input, first - 1);
+    }
     /* Remove a protected first dollar, then consume $$ pairs. Only an
      * unpaired unescaped dollar can bind the punctuation as a parameter. */
-    if (((position - first) - ((first - escapes) & 1u)) & 1u)
+    if (dollars && ((dollars - (escapes & 1u)) & 1u))
       return false;
   }
   size_t after = 0;

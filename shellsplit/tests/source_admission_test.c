@@ -1923,9 +1923,8 @@ static void source_appendable_boundary_regressions(void) {
     status_check(invalid[i], strlen(invalid[i]), SHELL_SOURCE_INVALID);
 
   static const char *const patterns[] = {
-      "echo $+(foo)",
-      "echo $$!(foo)",
-      "echo \\$!(foo)",
+      "echo $+(foo)",      "echo $$!(foo)",     "echo \\$!(foo)",
+      "echo $\\\n$!(foo)", "echo $$\\\n!(foo)",
   };
   for (size_t i = 0; i < sizeof(patterns) / sizeof(patterns[0]); i++) {
     size_t length = strlen(patterns[i]);
@@ -1934,6 +1933,13 @@ static void source_appendable_boundary_regressions(void) {
       status_check(patterns[i], n, SHELL_SOURCE_INCOMPLETE);
     status_check(patterns[i], length, SHELL_SOURCE_COMPLETE);
   }
+  static const char continued_pattern[] = "echo $\\\n$!(a[)]";
+  size_t continued_open =
+      (size_t)(strchr(continued_pattern, '(') - continued_pattern);
+  for (size_t n = continued_open + 1; n <= continued_open + 3; n++)
+    status_check(continued_pattern, n, SHELL_SOURCE_INCOMPLETE);
+  status_check(continued_pattern, strlen(continued_pattern),
+               SHELL_SOURCE_COMPLETE);
   status_check("a[)", 3, SHELL_SOURCE_UNSUPPORTED);
   status_check("a[)] x", 6, SHELL_SOURCE_COMPLETE);
   status_check("(( )", 4, SHELL_SOURCE_INCOMPLETE);
