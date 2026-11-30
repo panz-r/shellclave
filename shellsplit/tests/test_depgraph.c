@@ -6095,6 +6095,33 @@ static uint32_t validation_find_edge(const shell_dep_graph_t *graph,
   return UINT32_MAX;
 }
 
+TEST(validation_rejects_orphan_environment_read) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = validation_find_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX);
+  ASSERT(graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  uint32_t doc = graph.edges[edge].from;
+  /* A read observation belongs to exactly one command. */
+  ASSERT(graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count] = graph.edges[edge];
+  graph.edge_count++;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edge_count--;
+  memmove(&graph.edges[edge], &graph.edges[edge + 1],
+          (graph.edge_count - edge - 1) * sizeof(graph.edges[0]));
+  graph.edge_count--;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* Even an incomplete graph cannot carry a malformed logical name. */
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[doc].doc.name = "1bad";
+  graph.nodes[doc].doc.name_len = 4;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_invalid_conditional_operand_spans) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ x == y ]]; [[ z ]]", &graph) == SHELL_DEP_OK);
@@ -8903,6 +8930,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_inactive_command_identity);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
+  RUN(validation_rejects_orphan_environment_read);
   RUN(validation_rejects_invalid_conditional_operand_spans);
   RUN(validation_rejects_mismatched_conditional_file_test);
   RUN(validation_rejects_mismatched_conditional_file_comparison);

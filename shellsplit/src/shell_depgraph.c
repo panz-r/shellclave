@@ -18766,6 +18766,7 @@ typedef struct {
   uint32_t comparison_left_doc[SHELL_DEP_MAX_NODES];
   uint32_t comparison_right_doc[SHELL_DEP_MAX_NODES];
   bool doc_effective[SHELL_DEP_MAX_NODES];
+  uint16_t env_read_count[SHELL_DEP_MAX_NODES];
   bool time_topology_valid[SHELL_DEP_MAX_NODES];
   bool endpoint_input_direction[SHELL_DEP_MAX_NODES];
   bool endpoint_output_direction[SHELL_DEP_MAX_NODES];
@@ -18942,6 +18943,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       /* A timer's report route is added after transience is decided. */
       index->doc_effective[edge->to] = true;
     }
+    if (edge->type == SHELL_EDGE_ENV &&
+        edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC)
+      index->env_read_count[edge->from]++;
     if (from->type == SHELL_NODE_FD && edge->type == SHELL_EDGE_READ)
       index->fd_used[edge->from] = true;
     if (to->type == SHELL_NODE_FD && edge->type == SHELL_EDGE_WRITE)
@@ -19508,9 +19513,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 assignment.append ==
                     ((doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0);
           } else if (shape_valid) {
-            /* A truncated graph may have lost the ENV_READ edge, but the
-             * retained reference still has a logical identifier. */
-            shape_valid = dep_logical_env_name_valid(doc->name, doc->name_len);
+            /* A read observation has a logical name and one ENV_READ edge,
+             * although a truncated graph may have lost the edge. */
+            shape_valid =
+                dep_logical_env_name_valid(doc->name, doc->name_len) &&
+                (index.env_read_count[i] == 1 ||
+                 (index.env_read_count[i] == 0 &&
+                  (g->status & SHELL_DEP_STATUS_TRUNCATED)));
           }
           break;
         }
