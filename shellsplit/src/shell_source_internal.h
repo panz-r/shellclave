@@ -5370,6 +5370,7 @@ typedef enum {
   SHELL_SOURCE_WORD_GENERIC,
   SHELL_SOURCE_WORD_ARGUMENT,
   SHELL_SOURCE_WORD_CONDITIONAL,
+  SHELL_SOURCE_WORD_HERESTRING,
 } shell_source_word_context_t;
 
 typedef struct {
@@ -5381,9 +5382,10 @@ typedef struct {
 /* Argument words, FILE redirect operands and conditional operands undergo
  * Bash's assignment-shaped tilde expansion. Qualify the scalar or indexed
  * assignment spelling once, then track unquoted = and : in the word walk.
- * Conditional operands suppress pathname and brace expansion; their other
- * expansions use the same classification as arguments. A tilde prefix must
- * remain unquoted through its slash/assignment-colon delimiter or word end.
+ * Conditional and here-string operands suppress pathname and brace expansion.
+ * Here-string data also suppresses assignment-shaped tilde expansion. A
+ * tilde prefix must remain unquoted through its slash/assignment-colon
+ * delimiter or word end.
  * CWD resolution models leading tilde expansion separately, but must still
  * reject any later runtime expansion. Keep scanning after its delimiter.
  * NULL or an empty span denotes an unavailable word and is dynamic; otherwise
@@ -5406,10 +5408,12 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
   bool tilde_start = true, tilde_prefix = false;
   bool leading_prefix = false;
   size_t equals;
-  bool assignment = context != SHELL_SOURCE_WORD_GENERIC &&
+  bool assignment = (context == SHELL_SOURCE_WORD_ARGUMENT ||
+                     context == SHELL_SOURCE_WORD_CONDITIONAL) &&
                     shell_source_assignment_equals(input, length, &equals);
   bool seen_equals = false;
-  bool conditional = context == SHELL_SOURCE_WORD_CONDITIONAL;
+  bool suppress_patterns = context == SHELL_SOURCE_WORD_CONDITIONAL ||
+                           context == SHELL_SOURCE_WORD_HERESTRING;
   size_t leading = shell_source_skip_escaped_line_endings(input, length, 0);
   shell_source_brace_scan_t braces = {0};
   shell_source_glob_scan_t glob = {0};
@@ -5550,7 +5554,7 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
         tilde_start = tilde_prefix = false;
         continue;
       }
-      if (!conditional) {
+      if (!suppress_patterns) {
         if ((c == '?' || c == '*' || c == '+' || c == '@' || c == '!') &&
             shell_source_logical_next_is(input, length, position, '(', NULL))
           return (shell_source_word_expansion_t){.dynamic = true};
@@ -5566,7 +5570,7 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
         tilde_prefix = true;
         leading_prefix = position == leading;
       }
-      if (!conditional &&
+      if (!suppress_patterns &&
           shell_source_brace_scan_step(&braces, (unsigned char)c))
         return (shell_source_word_expansion_t){.dynamic = true};
       tilde_start = value_start || (assignment && c == ':');

@@ -4258,6 +4258,60 @@ static void semantics_test_lexical_projection_regressions(void) {
     free(exact);
   }
 
+  static const struct {
+    const char *source;
+    bool pattern;
+  } here_strings[] = {
+      {"cat <<<*", false},        {"cat <<<[ab]", false},
+      {"cat <<<${x:-*}", false},  {"cat <<<${x/a/*}", false},
+      {"cat <<<${x:-*} *", true}, {"cat * <<<${x:-*}", true},
+      {"cat <${x:-*}", true},
+  };
+  for (size_t i = 0; i < sizeof(here_strings) / sizeof(here_strings[0]); i++) {
+    const char *source = here_strings[i].source;
+    size_t length = strlen(source), count = 0;
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_fast(source, length, NULL, &fast) == SHELL_OK);
+    bool glob = false;
+    for (size_t j = 0; j < fast.count; j++)
+      glob |= (fast.cmds[j].features & SHELL_FEAT_GLOBS) != 0;
+    CHECK(glob == here_strings[i].pattern);
+    shell_command_t *commands = NULL;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 1);
+    CHECK(commands[0].has_globs == here_strings[i].pattern);
+    if (strstr(source, "${x"))
+      CHECK(commands[0].has_variables);
+    shell_commands_free(commands, count);
+  }
+
+  static const struct {
+    const char *source;
+    bool expansion;
+  } transforms[] = {
+      {"echo ~", true},      {"echo ~/file", true},
+      {"echo {a,b}", true},  {"echo a{1..3}", true},
+      {"echo \"~\"", false}, {"echo \"{a,b}\"", false},
+      {"echo a~", false},    {"echo '{a,b}'", false},
+      {"echo \\~", false},   {"echo ~''/file", false},
+      {"echo x=~", true},    {"echo {literal}", false},
+  };
+  for (size_t i = 0; i < sizeof(transforms) / sizeof(transforms[0]); i++) {
+    const char *source = transforms[i].source;
+    shell_transformed_command_t **commands = NULL;
+    size_t count = 0;
+    CHECK(shell_transform_command_line(source, strlen(source), NULL, &commands,
+                                       &count) == SHELL_TRANSFORM_OK &&
+          count == 1);
+    CHECK(commands[0]->token_count == 2 &&
+          commands[0]->has_shell_syntax == transforms[i].expansion &&
+          commands[0]->tokens[1].is_shell_construct ==
+              transforms[i].expansion &&
+          !commands[0]->has_transformations);
+    shell_transformed_command_list_free(commands, count);
+  }
+
   static const char *const closes[] = {
       "cmd >&-file",
       "cmd >& -file",
@@ -4343,12 +4397,41 @@ static void semantics_test_implicit_if_boundaries(void) {
   }
 }
 
+static void semantics_test_transform_redirect_context(void) {
+  static const struct {
+    const char *source;
+    bool expansion, placeholder;
+  } cases[] = {
+      {"cat <<<*", false, false},      {"cat <<<[ab]", false, false},
+      {"cat <<<{a,b}", false, false},  {"cat <<<~", true, false},
+      {"cat <<<name=~", false, false}, {"cat >name=~", true, false},
+      {"cat <<<*$x", true, true},      {"cat <<<[ab]$x", true, true},
+      {"cat >~/file", true, false},    {"cat >{a,b}", true, false},
+      {"cat >*", true, true},          {"cat <<<${x:-*}", true, true},
+      {"cat >'~/file'", false, false}, {"cat >'{a,b}'", false, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_transformed_command_t **commands = NULL;
+    size_t count = 0;
+    const char *source = cases[i].source;
+    CHECK(shell_transform_command_line(source, strlen(source), NULL, &commands,
+                                       &count) == SHELL_TRANSFORM_OK &&
+          count == 1);
+    CHECK(commands[0]->token_count == 3 &&
+          commands[0]->tokens[2].is_shell_construct == cases[i].expansion &&
+          commands[0]->has_transformations == cases[i].placeholder &&
+          commands[0]->has_shell_syntax);
+    shell_transformed_command_list_free(commands, count);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
   semantics_test_shared_lexical_views();
   semantics_test_lexical_projection_regressions();
   semantics_test_implicit_if_boundaries();
+  semantics_test_transform_redirect_context();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
   semantics_test_logical_comment_boundaries();

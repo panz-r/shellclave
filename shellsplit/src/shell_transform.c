@@ -313,6 +313,10 @@ shell_transform_command(const shell_command_t *cmd,
       if (word.role == SHELL_LEX_ROLE_ASSIGNMENT)
         tcmd->has_shell_syntax = true;
     }
+    bool here_string =
+        word.role == SHELL_LEX_ROLE_REDIRECT_OPERAND && word.first > 0 &&
+        cmd->tokens[word.first - 1].type == SHELL_TOKEN_HERESTRING;
+    bool suppress_glob = here_string;
     shell_transform_type_t type = SHELL_TRANSFORM_NONE;
     const char *replacement = NULL;
     char *word_variable_replacement = NULL;
@@ -330,8 +334,10 @@ shell_transform_command(const shell_command_t *cmd,
       break;
     case SHELL_TOKEN_GLOB:
     case SHELL_TOKEN_EXTGLOB:
-      type = SHELL_TRANSFORM_GLOB;
-      replacement = GLOB_PLACEHOLDER;
+      if (!suppress_glob) {
+        type = SHELL_TRANSFORM_GLOB;
+        replacement = GLOB_PLACEHOLDER;
+      }
       break;
     case SHELL_TOKEN_SUBSHELL:
     case SHELL_TOKEN_PROCESS_SUB:
@@ -351,7 +357,9 @@ shell_transform_command(const shell_command_t *cmd,
     if (!replacement &&
         (tok->type == SHELL_TOKEN_COMMAND ||
          tok->type == SHELL_TOKEN_ARGUMENT ||
-         tok->type == SHELL_TOKEN_VARIABLE_QUOTED) &&
+         tok->type == SHELL_TOKEN_VARIABLE_QUOTED ||
+         (suppress_glob && (tok->type == SHELL_TOKEN_GLOB ||
+                            tok->type == SHELL_TOKEN_EXTGLOB))) &&
         shell_tokenizer_token_has_variable(tok)) {
       bool replaced = false;
       shell_transform_status_t replace_status =
@@ -382,8 +390,19 @@ shell_transform_command(const shell_command_t *cmd,
       free(tcmd);
       return SHELL_TRANSFORM_ENOMEM;
     }
+    /* Expansion facts belong to the complete lexical word, not to an
+     * isolated suffix fragment (which could invent a tilde prefix). Keep
+     * display text unchanged for tilde and brace expansions. */
+    bool word_construct = i == word.first &&
+                          word.role != SHELL_LEX_ROLE_SYNTAX &&
+                          (memchr(word.span.start, '~', word.span.length) ||
+                           memchr(word.span.start, '{', word.span.length)) &&
+                          shell_source_word_has_dynamic_syntax_in_context(
+                              word.span.start, word.span.length,
+                              here_string ? SHELL_SOURCE_WORD_HERESTRING
+                                          : SHELL_SOURCE_WORD_ARGUMENT);
     bool is_shell_construct =
-        transform_word_has_arithmetic(tok) || replacement ||
+        word_construct || transform_word_has_arithmetic(tok) || replacement ||
         (shell_token_type_is_syntax(tok->type) ||
          tok->type == SHELL_TOKEN_PROCESS_SUB) ||
         shell_source_word_has_executable_substitution(tok->start, tok->length);

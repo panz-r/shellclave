@@ -1712,11 +1712,10 @@ static bool full_has_redirect_prefix_group(const char *input,
   return false;
 }
 
-static bool full_tokens_need_redirect_operand(const char *input,
-                                              size_t input_length,
-                                              const shell_token_t *tokens,
-                                              size_t count,
-                                              const shell_token_t *next) {
+static bool full_tokens_need_redirect_operand(
+    const char *input, size_t input_length, const shell_token_t *tokens,
+    size_t count, const shell_token_t *next, bool *here_string) {
+  *here_string = false;
   /* The lexer can emit several adjacent tokens for one operand, notably a
    * process substitution followed by literal text. None starts a new command.
    */
@@ -1725,7 +1724,9 @@ static bool full_tokens_need_redirect_operand(const char *input,
       continue;
     size_t redirect_end =
         full_redirect_end(input, input_length, &tokens[i - 1]);
-    return redirect_end != 0 && next->position < redirect_end;
+    bool operand = redirect_end != 0 && next->position < redirect_end;
+    *here_string = operand && tokens[i - 1].type == SHELL_TOKEN_HERESTRING;
+    return operand;
   }
   return false;
 }
@@ -3085,14 +3086,14 @@ static SHELL_NONNULL(1, 2) bool note_expansions(shell_command_t *command,
   return complete;
 }
 
-static SHELL_NONNULL(1,
-                     2) void note_word_expansions(shell_command_t *command,
-                                                  const shell_token_t *token) {
+static SHELL_NONNULL(1, 2) void note_word_expansions(shell_command_t *command,
+                                                     const shell_token_t *token,
+                                                     bool pathname_context) {
   if (note_expansions(command, token->start, token->length, false)) {
     command->has_variables |= shell_tokenizer_token_has_variable(token);
     /* The value operand of an unquoted parameter expansion is globbed where
      * the expansion stands, though the token is a variable, not a pattern. */
-    if (!command->has_globs &&
+    if (pathname_context && !command->has_globs &&
         shell_source_word_has_parameter_value_glob(token->start, token->length))
       command->has_globs = true;
   }
@@ -3514,9 +3515,10 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         continue;
       }
     }
+    bool here_string;
     bool redirect_operand = full_tokens_need_redirect_operand(
         input, input_length, current_cmd->tokens, current_cmd->token_count,
-        &token);
+        &token, &here_string);
     shell_pipeline_prefix_step_t prefix_step = SHELL_PIPE_PREFIX_NOT_ACCEPTED;
     if (pipeline_start)
       prefix_step = shell_pipeline_prefix_step(
@@ -3695,10 +3697,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       current_cmd->has_variables = true;
       break;
     case SHELL_TOKEN_GLOB:
-      current_cmd->has_globs = true;
-      break;
     case SHELL_TOKEN_EXTGLOB:
-      current_cmd->has_globs = true;
+      current_cmd->has_globs |= !here_string;
       break;
     case SHELL_TOKEN_SUBSHELL:
       current_cmd->has_subshells = true;
@@ -3778,7 +3778,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       break;
     }
     if (token_is_expandable_word(token.type))
-      note_word_expansions(current_cmd, &token);
+      note_word_expansions(current_cmd, &token, !here_string);
 
     if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
         token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
