@@ -3118,7 +3118,7 @@ static inline bool shell_source_dollar_has_dynamic_syntax(const char *input,
   if (next_position >= length)
     return false;
   char next = input[next_position];
-  if (next == '(' || next == '[' || next == '"')
+  if (next == '(' || next == '[' || next == '"' || next == '{')
     return true;
 
   size_t after = 0;

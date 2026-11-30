@@ -4196,6 +4196,68 @@ static void semantics_test_shared_lexical_views(void) {
 
 /* Shared recognition must survive projection into every public word product. */
 static void semantics_test_lexical_projection_regressions(void) {
+  static const struct {
+    const char *word, *decoded;
+  } patterns[] = {
+      {"\"${x#'\"'}\"", "${x#'\"'}"},
+      {"\"${x%'\"'}\"", "${x%'\"'}"},
+      {"\"${x/'\"'/a}\"", "${x/'\"'/a}"},
+      {"\"${y:-${x#'\"'}}\"", "${y:-${x#'\"'}}"},
+      {"\"${x:-'\"'}\"", "${x:-'\"'}"},
+  };
+  for (size_t i = 0; i < sizeof(patterns) / sizeof(patterns[0]); i++) {
+    const char *word = patterns[i].word;
+    size_t length = strlen(word), measured = 0, written = 0;
+    char *exact = malloc(length);
+    CHECK(exact);
+    memcpy(exact, word, length);
+    char decoded[64];
+    CHECK(shell_measure_decoded_word(exact, length, &measured) ==
+              SHELL_PROCESS_OK &&
+          measured == strlen(patterns[i].decoded));
+    CHECK(shell_write_decoded_word(exact, length, decoded, sizeof(decoded),
+                                   &written) == SHELL_PROCESS_OK &&
+          written == measured &&
+          memcmp(decoded, patterns[i].decoded, written) == 0);
+    free(exact);
+    char source[80], expected[100];
+    int n = snprintf(source, sizeof(source), "echo %s", word);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    char argv[80];
+    int payload = snprintf(argv, sizeof(argv), "4:echo,%zu:%s,", measured,
+                           patterns[i].decoded);
+    CHECK(payload > 0 && (size_t)payload < sizeof(argv));
+    int encoded = snprintf(expected, sizeof(expected), "%d:%s,", payload, argv);
+    CHECK(encoded > 0 && (size_t)encoded < sizeof(expected));
+    shell_netstring_buffer_t sequence = {0};
+    size_t count = 0;
+    bool features = false;
+    CHECK(shell_build_netargv_sequence_buffer(source, (size_t)n, NULL,
+                                              &sequence, &count,
+                                              &features) == SHELL_PROCESS_OK &&
+          count == 1 && sequence.length == (size_t)encoded &&
+          memcmp(sequence.data, expected, sequence.length) == 0);
+    shell_netstring_buffer_free(&sequence);
+  }
+
+  static const struct {
+    const char *word;
+    bool literal;
+  } incomplete[] = {
+      {"${", false},   {"${x", false},  {"\"${x\"", false},  {"$\\\n{x", false},
+      {"\\${x", true}, {"'${x'", true}, {"\"\\${x\"", true}, {"${x}", false},
+  };
+  for (size_t i = 0; i < sizeof(incomplete) / sizeof(incomplete[0]); i++) {
+    size_t length = strlen(incomplete[i].word), measured = SIZE_MAX;
+    char *exact = malloc(length);
+    CHECK(exact);
+    memcpy(exact, incomplete[i].word, length);
+    CHECK(shell_visit_static_word(exact, length, NULL, NULL, &measured) ==
+          incomplete[i].literal);
+    CHECK(measured == (incomplete[i].literal ? 3u : 0u));
+    free(exact);
+  }
+
   static const char *const closes[] = {
       "cmd >&-file",
       "cmd >& -file",

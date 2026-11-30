@@ -58,7 +58,12 @@ static inline SHELL_NONNULL(1, 3, 4) shell_process_status_t
  * process substitution or a backtick pair) starts at text[i] outside single
  * quotes, and where it ends. Its source spelling is retained in every decoded
  * form of the word: the bytes belong to another shell's input, so quote
- * removal must not touch them. quote is the active quote character or 0. */
+ * removal must not touch them. Parameter patterns and substring expressions
+ * also have their own lexical scope: preserve their spelling rather than
+ * interpreting their internal quotes as outer-word quote delimiters. Braced
+ * expansions in double quotes also own their internal quotation context.
+ * Unquoted parameter value operands retain the quote-removal projection.
+ * quote is the active quote character or 0. */
 static inline SHELL_NONNULL(1, 5) bool shell_word_dynamic_region(
     const char *text, size_t length, size_t i, char quote, size_t *after) {
   char c = text[i];
@@ -70,6 +75,23 @@ static inline SHELL_NONNULL(1, 5) bool shell_word_dynamic_region(
     size_t open = 0;
     return shell_source_dollar_parentheses_open(text, length, i, &open) &&
            shell_source_find_balanced_parentheses(text, length, open, after);
+  }
+  if (quote != '\'' && c == '$') {
+    size_t open, op;
+    if (shell_source_logical_next_is(text, length, i, '{', &open)) {
+      if (quote == '"')
+        return shell_source_skip_parameter_expansion(text, length, i, after);
+      size_t selector =
+          shell_source_skip_escaped_line_endings(text, length, open + 1);
+      if (selector < length &&
+          shell_source_skip_parameter_selector(text, length, selector, &op)) {
+        op = shell_source_skip_escaped_line_endings(text, length, op);
+        if (op < length && text[op] != '}' &&
+            shell_source_parameter_operand(text, length, op) !=
+                SHELL_SOURCE_PARAMETER_WORD)
+          return shell_source_skip_parameter_expansion(text, length, i, after);
+      }
+    }
   }
   if (quote == '\0' && (c == '<' || c == '>')) {
     size_t open = 0;

@@ -316,7 +316,9 @@ typedef bool (*shell_decoded_word_visitor_t)(unsigned char byte,
  * The status carries no detail; shell_parse_draft() on the word names the
  * missing quote (need) and where the word began (incomplete_at). Statically
  * empty process substitutions contribute no bytes (`a<()b` decodes to `ab`);
- * nonempty substitutions retain source spelling. A zero-length decoded payload
+ * nonempty substitutions, parameter-matching patterns, substring expressions
+ * and braced parameter expansions inside double quotes retain source spelling,
+ * including their internal quotation. A zero-length decoded payload
  * does not determine argv presence: quoted empty fragments preserve an
  * argument, unlike an unquoted wholly elided process word. */
 shell_process_status_t
