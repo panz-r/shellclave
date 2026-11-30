@@ -5501,6 +5501,45 @@ TEST(validation_rejects_contradictory_conditional_summaries) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_single_primary_observations) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -e path ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t test = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_FILE_TEST)
+      test = i;
+  ASSERT(test != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count++] = graph.edges[test];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ a -nt b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t comparison = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_FILE_COMPARISON)
+      comparison = i;
+  ASSERT(comparison != UINT32_MAX && graph.node_count < SHELL_DEP_MAX_NODES &&
+         graph.edge_count <= SHELL_DEP_MAX_EDGES - 3);
+  uint32_t copy = graph.node_count++;
+  graph.nodes[copy] = graph.nodes[comparison];
+  uint32_t count = graph.edge_count;
+  for (uint32_t i = 0; i < count; i++) {
+    shell_dep_edge_t relation = graph.edges[i];
+    if (relation.from == comparison) {
+      relation.from = copy;
+      graph.edges[graph.edge_count++] = relation;
+    } else if (relation.to == comparison) {
+      relation.to = copy;
+      graph.edges[graph.edge_count++] = relation;
+    }
+  }
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e a && b -nt c ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_operand_and_effect_facts) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ '' ]]", &graph) == SHELL_DEP_OK);
@@ -8355,6 +8394,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_mismatched_expression_and_document_roles);
   RUN(validation_rejects_duplicate_group_and_expression_effects);
   RUN(validation_rejects_missing_operand_and_effect_facts);
+  RUN(validation_rejects_duplicate_single_primary_observations);
   RUN(validation_rejects_contradictory_conditional_summaries);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);

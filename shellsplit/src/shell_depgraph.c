@@ -18737,6 +18737,8 @@ typedef struct {
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
   bool command_group_conflict[SHELL_DEP_MAX_NODES];
+  /* A single-primary conditional can observe at most one file predicate. */
+  uint32_t conditional_file_observations[SHELL_DEP_MAX_NODES];
   /* The ordered FILE operands of a comparison, as node ids plus one. */
   uint32_t comparison_left_doc[SHELL_DEP_MAX_NODES];
   uint32_t comparison_right_doc[SHELL_DEP_MAX_NODES];
@@ -18891,6 +18893,11 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if ((edge->type == SHELL_EDGE_FILE_TEST ||
+         edge->type == SHELL_EDGE_FILE_COMPARE) &&
+        from->type == SHELL_NODE_CMD &&
+        from->cmd.kind == SHELL_COMMAND_CONDITIONAL)
+      index->conditional_file_observations[edge->from]++;
     if (edge->type == SHELL_EDGE_GROUP && from->type == SHELL_NODE_GROUP &&
         to->type == SHELL_NODE_CMD) {
       /* A command has one immediate container. */
@@ -19222,6 +19229,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             (n->cmd.conditional_predicate != SHELL_CONDITIONAL_PREDICATE_NONE ||
              n->cmd.conditional_negated)) ||
            n->cmd.conditional_operand_count > 2 ||
+           (n->cmd.conditional_operand_count != 0 &&
+            index.conditional_file_observations[i] > 1) ||
            (n->cmd.conditional_operand_count &&
             (!n->cmd.conditional_operands[0] ||
              !n->cmd.conditional_operand_lengths[0])) ||
