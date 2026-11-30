@@ -19512,7 +19512,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                               SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
                               SHELL_DEP_DOC_FLAG_EXPANSION_FAILED |
                               SHELL_DEP_DOC_FLAG_IMPLICIT)) == 0 &&
-              !((doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) &&
+              !((doc->flags & (SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
+                               SHELL_DEP_DOC_FLAG_TRANSIENT)) &&
                 (doc->flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)) &&
               (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)
                    ? doc->value == NULL && doc->value_len == 0

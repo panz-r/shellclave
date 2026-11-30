@@ -9042,6 +9042,20 @@ TEST(validation_rejects_mismatched_timed_group_span) {
   pass_count++;
 }
 
+TEST(validation_rejects_failed_transient_file) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("false && : >''", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "''");
+  ASSERT(file >= 0);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_TRANSIENT;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9140,6 +9154,7 @@ int main(int argc, char **argv) {
   RUN(background_metadata_covers_complete_async_list);
   RUN(validation_rejects_noncontained_group_span);
   RUN(validation_rejects_mismatched_timed_group_span);
+  RUN(validation_rejects_failed_transient_file);
   RUN(validation_rejects_non_file_argument_documents);
   RUN(validation_rejects_malformed_named_fd_metadata);
   RUN(validation_rejects_ambiguous_fd_open_forms);
