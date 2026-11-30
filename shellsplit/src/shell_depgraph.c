@@ -18756,6 +18756,8 @@ typedef struct {
    * effective bytes: a READ out of it or a WRITE/APPEND into it by a command
    * or group. */
   bool doc_setup[SHELL_DEP_MAX_NODES];
+  /* FILE operands are occurrence artifacts, not shared file identities. */
+  bool doc_opened[SHELL_DEP_MAX_NODES];
   uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
@@ -18918,6 +18920,14 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if (edge->type == SHELL_EDGE_FD_OPEN || edge->type == SHELL_EDGE_READ ||
+        edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) {
+      index->doc_opened[edge->from] |= from->type == SHELL_NODE_DOC;
+      index->doc_opened[edge->to] |= to->type == SHELL_NODE_DOC;
+    } else if (edge->type == SHELL_EDGE_SUBST && from->type == SHELL_NODE_DOC) {
+      /* Bash's file-reading command substitution opens its source FILE. */
+      index->doc_opened[edge->from] = true;
+    }
     if (edge->type == SHELL_EDGE_ENV && from->type == SHELL_NODE_DOC)
       index->env_owner_count[edge->from]++;
     if ((edge->type == SHELL_EDGE_FILE_TEST ||
@@ -19478,6 +19488,19 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                    : doc->value != NULL && doc->value_len > 0 &&
                          !(doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) &&
                          memchr(doc->value, 0, doc->value_len) == NULL);
+          /* A nonempty source spelling can decode to an empty pathname.
+           * Such an operand can be retained without opening anything, or as
+           * a comparison operand, but never as setup or content flow. */
+          if (shape_valid && index.doc_opened[i] &&
+              !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                              SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
+                              SHELL_DEP_DOC_FLAG_IMPLICIT))) {
+            size_t decoded = 0;
+            if (shell_process_measure_word_value(
+                    doc->path, doc->path_len, &decoded) == SHELL_PROCESS_OK &&
+                decoded == 0)
+              shape_valid = false;
+          }
           if (doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
             shape_valid =
                 shape_valid && doc->flags == SHELL_DEP_DOC_FLAG_IMPLICIT &&

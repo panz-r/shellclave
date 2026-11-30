@@ -5805,6 +5805,24 @@ TEST(implicit_pipeline_duplication_validates) {
   pass_count++;
 }
 
+TEST(validation_rejects_empty_file_open) {
+  static const char *const sources[] = {"cat <path", "cat >path", "exec 3<path",
+                                        "echo $(<path)"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int doc = find_doc(&graph, SHELL_DOC_FILE);
+    ASSERT(doc >= 0);
+    graph.nodes[doc].doc.path = "''";
+    graph.nodes[doc].doc.path_len = 2;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ '' -nt b ]]; false && cat <''", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(spaced_duplicate_followed_by_redirect) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {": >& 2>&1", "( : ) <& 0>&1",
@@ -8956,6 +8974,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_multiple_environment_owners);
   RUN(validation_rejects_wrappers_on_expression_commands);
   RUN(implicit_pipeline_duplication_validates);
+  RUN(validation_rejects_empty_file_open);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
