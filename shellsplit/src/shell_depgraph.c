@@ -19920,7 +19920,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) &&
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
-           e->target_fd == SHELL_DEP_FD_NONE;
+           e->target_fd == SHELL_DEP_FD_NONE &&
+           (e->type != SHELL_EDGE_BACKGROUND || ft != SHELL_NODE_CMD ||
+            (g->status & SHELL_DEP_STATUS_TRUNCATED) ||
+            g->nodes[e->from].cmd.backgrounded);
       break;
     case SHELL_EDGE_GROUP:
       ok = ft == SHELL_NODE_GROUP &&

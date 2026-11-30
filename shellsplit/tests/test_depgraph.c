@@ -5620,6 +5620,27 @@ TEST(validation_rejects_substitution_from_failed_file) {
   pass_count++;
 }
 
+TEST(validation_rejects_synchronous_background_source) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat & cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t source = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_BACKGROUND)
+      source = graph.edges[i].from;
+  ASSERT(source != UINT32_MAX && graph.nodes[source].type == SHELL_NODE_CMD &&
+         graph.nodes[source].cmd.backgrounded);
+  graph.nodes[source].cmd.backgrounded = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat | cat & cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat && cat & cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ cat; } & cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_ambiguous_conditional_primary_operator) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ -e a && -d b ]]", &graph) == SHELL_DEP_OK);
@@ -8327,13 +8348,13 @@ TEST(validation_defensive_diagnostics_matrix) {
     };
     validation = shell_dep_graph_validate(&malformed);
     /* CMD→CMD legitimately represents pipeline, substitution, and control
-     * flow; every other class must still produce a typed diagnostic. A CWD
-     * edge is only the self-edge of a cd, never a link between two commands. */
+     * flow. A CWD edge is only the self-edge of a cd, never a link between two
+     * commands. BACKGROUND additionally requires an asynchronous source, which
+     * this synchronous fixture lacks. Other classes need a typed diagnostic. */
     bool expected_valid =
         edge_types[i] == SHELL_EDGE_PIPE || edge_types[i] == SHELL_EDGE_SUBST ||
         edge_types[i] == SHELL_EDGE_SEQ || edge_types[i] == SHELL_EDGE_AND ||
-        edge_types[i] == SHELL_EDGE_OR ||
-        edge_types[i] == SHELL_EDGE_BACKGROUND;
+        edge_types[i] == SHELL_EDGE_OR;
     valid = valid && validation.valid == expected_valid;
   }
   ASSERT(valid);
@@ -8709,6 +8730,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_word_expansion_into_arithmetic);
   RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);
+  RUN(validation_rejects_synchronous_background_source);
   RUN(validation_rejects_ambiguous_conditional_primary_operator);
   RUN(validation_rejects_multiple_environment_owners);
   RUN(validation_rejects_wrappers_on_expression_commands);
