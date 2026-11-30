@@ -5614,6 +5614,9 @@ TEST(validation_rejects_substitution_from_failed_file) {
   ASSERT(flow);
   graph.nodes[doc].doc.flags |= SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* Ordinary dynamic pathname substitutions remain valid. */
+  ASSERT(parse("echo $(<\"$(echo x)\")", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 

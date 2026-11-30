@@ -470,7 +470,7 @@ typedef struct {
    * one primary retains the summary. */
   uint8_t conditional_operand_count;
   shell_conditional_predicate_t conditional_predicate;
-  bool conditional_negated; /* Parity of lexical ! operators. */
+  bool conditional_negated; /* Single-primary ! parity; false for compounds. */
   shell_conditional_truth_t conditional_truth;
   bool conditional_unresolved; /* A reached expanded operand remains unknown. */
   bool
@@ -946,7 +946,7 @@ typedef struct {
  * capability: duplicating a live read-only FD succeeds even though subsequent
  * writes, including timing reports, are unavailable. CWD tracking follows
  * execution outcomes. A statically recognized current-shell cd is an ordinary
- * CMD node with a CWD edge, including through command/builtin wrappers;
+ * CMD node with a CWD self-edge, including through command/builtin wrappers;
  * callers need not reconstruct directory changes from its argv. Its words
  * and redirects use the incoming CWD, before its transition is committed:
  * unreachable transitions leave it unchanged. A conditional brace body tracks
