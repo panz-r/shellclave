@@ -8959,6 +8959,15 @@ TEST(document_and_cwd_boundary_contract) {
 
 /* --- MAIN --- */
 
+/* Direct source regressions and malformed metadata at the public boundary. */
+static uint32_t round3_find_edge(const shell_dep_graph_t *graph,
+                                 shell_dep_edge_type_t type) {
+  for (uint32_t i = 0; i < graph->edge_count; i++)
+    if (graph->edges[i].type == type)
+      return i;
+  return UINT32_MAX;
+}
+
 TEST(background_metadata_covers_complete_async_list) {
   static const struct {
     const char *source;
@@ -8994,6 +9003,42 @@ TEST(background_metadata_covers_complete_async_list) {
              ((cases[i].background_mask & (1u << j)) != 0));
     }
   }
+  pass_count++;
+}
+
+TEST(validation_rejects_noncontained_group_span) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ { :; }; }; { :; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int outer = find_group(&graph, SHELL_GROUP_BRACE, UINT32_MAX);
+  int inner = find_group(&graph, SHELL_GROUP_BRACE, (uint32_t)outer);
+  ASSERT(outer >= 0 && inner >= 0);
+  const char *start = graph.nodes[inner].group.start;
+  graph.nodes[inner].group.start = graph.nodes[outer].group.start;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[inner].group.start = start;
+  graph.nodes[inner].group.length = graph.nodes[outer].group.length;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_mismatched_timed_group_span) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("time { :; }; { :; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int timer = find_time(&graph);
+  uint32_t edge = round3_find_edge(&graph, SHELL_EDGE_TIME);
+  ASSERT(timer >= 0 && edge != UINT32_MAX);
+  uint32_t group = graph.edges[edge].to;
+  ASSERT(graph.nodes[group].type == SHELL_NODE_GROUP);
+  const char *start = graph.nodes[timer].time.start;
+  graph.nodes[timer].time.start++;
+  graph.nodes[timer].time.length--;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[timer].time.start = start;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("time { :; } | cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -9093,6 +9138,8 @@ int main(int argc, char **argv) {
   printf("\nGraph Integrity:\n");
   RUN(validation_matrix);
   RUN(background_metadata_covers_complete_async_list);
+  RUN(validation_rejects_noncontained_group_span);
+  RUN(validation_rejects_mismatched_timed_group_span);
   RUN(validation_rejects_non_file_argument_documents);
   RUN(validation_rejects_malformed_named_fd_metadata);
   RUN(validation_rejects_ambiguous_fd_open_forms);

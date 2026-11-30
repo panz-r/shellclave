@@ -19649,10 +19649,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             n->group.parent < g->node_count && n->group.parent != i &&
             g->nodes[n->group.parent].type == SHELL_NODE_GROUP &&
             index.group_parent_edges[i] == 1;
+        if (has_parent_edge) {
+          const shell_dep_group_t *parent = &g->nodes[n->group.parent].group;
+          uintptr_t start = (uintptr_t)n->group.start;
+          uintptr_t outer = (uintptr_t)parent->start;
+          has_parent_edge = parent->start && start > outer &&
+                            start - outer < parent->length &&
+                            n->group.length < parent->length - (start - outer);
+        }
         if (!has_parent_edge) {
           dep_validation_error(
-              &r, "GROUP node %u: invalid parent %u or containment edge", i,
-              n->group.parent);
+              &r, "GROUP node %u: invalid parent %u, span or containment edge",
+              i, n->group.parent);
         }
       }
     } else if (n->type == SHELL_NODE_FILE_COMPARISON) {
@@ -19723,6 +19731,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         target_mode = g->nodes[target].group.pipeline_time_mode;
       else
         target_valid = false;
+      bool target_span_valid =
+          !target_valid || g->nodes[target].type != SHELL_NODE_GROUP ||
+          (n->time.start == g->nodes[target].group.start &&
+           n->time.length >= g->nodes[target].group.length);
       uint32_t target_timer_count =
           target_valid ? index.time_target_timer_count[target] : 0;
       bool empty_pipeline = n->time.length == 0 && target_valid &&
@@ -19824,7 +19836,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           n->time.mode > SHELL_PIPE_TIME_POSIX || n->time.report_fd != 2 ||
           !report_route_valid || !report_flags_valid || !topology_valid ||
           target_count != 1 || !target_valid || target_mode != n->time.mode ||
-          target_timer_count != 1 || target_time_id != i + 1) {
+          !target_span_valid || target_timer_count != 1 ||
+          target_time_id != i + 1) {
         dep_validation_error(
             &r, "TIME node %u: invalid mode, span, report fd, or target", i);
       }
