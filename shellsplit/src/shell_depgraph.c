@@ -19219,7 +19219,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            !n->cmd.conditional_expression ||
            !n->cmd.conditional_expression_length ||
            (n->cmd.conditional_operand_count == 0 &&
-            n->cmd.conditional_predicate != SHELL_CONDITIONAL_PREDICATE_NONE) ||
+            (n->cmd.conditional_predicate != SHELL_CONDITIONAL_PREDICATE_NONE ||
+             n->cmd.conditional_negated)) ||
            n->cmd.conditional_operand_count > 2 ||
            (n->cmd.conditional_operand_count &&
             (!n->cmd.conditional_operands[0] ||
@@ -19551,18 +19552,23 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                  "FILE_COMPARISON node %u: operand has "
                                  "an expansion-failure flag",
                                  i);
-          if (!(n->file_comparison.empty_operands & (1u << side)))
-            continue;
+          bool marked_empty =
+              (n->file_comparison.empty_operands & (1u << side)) != 0;
           size_t decoded = 0;
-          if ((doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
-              (!(doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) && doc->path &&
-               doc->path_len &&
-               (shell_process_measure_word_value(
-                    doc->path, doc->path_len, &decoded) != SHELL_PROCESS_OK ||
-                decoded != 0)))
+          bool static_path = !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                                             SHELL_DEP_DOC_FLAG_RESOLVED_PATH));
+          bool measured =
+              static_path && doc->path && doc->path_len &&
+              shell_process_measure_word_value(doc->path, doc->path_len,
+                                               &decoded) == SHELL_PROCESS_OK;
+          if ((marked_empty &&
+               ((doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
+                (static_path && doc->path && doc->path_len &&
+                 (!measured || decoded != 0)))) ||
+              (!marked_empty && measured && decoded == 0))
             dep_validation_error(&r,
                                  "FILE_COMPARISON node %u: empty operand "
-                                 "has a nonempty or invalid path",
+                                 "bit contradicts path",
                                  i);
         }
       }
@@ -19951,6 +19957,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
            g->nodes[e->from].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
+           (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+            g->nodes[e->from].cmd.conditional_operand_count == 0 ||
+            (shell_conditional_file(
+                 g->nodes[e->from].cmd.conditional_predicate) &&
+             e->flags ==
+                 ((uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
+                  << (unsigned)(g->nodes[e->from].cmd.conditional_predicate -
+                                SHELL_CONDITIONAL_FILE_EXISTS)))) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
            !dep_expansion_failed_document(g, e->to) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
@@ -19959,6 +19973,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     case SHELL_EDGE_FILE_COMPARE:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FILE_COMPARISON &&
            g->nodes[e->from].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
+           (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+            g->nodes[e->from].cmd.conditional_operand_count == 0 ||
+            (g->nodes[e->from].cmd.conditional_predicate >=
+                 SHELL_CONDITIONAL_FILE_NEWER &&
+             g->nodes[e->from].cmd.conditional_predicate <=
+                 SHELL_CONDITIONAL_FILE_SAME &&
+             g->nodes[e->to].file_comparison.predicates ==
+                 (SHELL_FILE_COMPARE_NEWER
+                  << (g->nodes[e->from].cmd.conditional_predicate -
+                      SHELL_CONDITIONAL_FILE_NEWER)))) &&
            e->flags == 0 && e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
       break;

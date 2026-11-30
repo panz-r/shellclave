@@ -5439,6 +5439,68 @@ TEST(validation_rejects_duplicate_group_and_expression_effects) {
   pass_count++;
 }
 
+TEST(validation_rejects_contradictory_conditional_summaries) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -e path ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned checked = 0;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type != SHELL_EDGE_FILE_TEST)
+      continue;
+    uint32_t saved = graph.edges[i].flags;
+    graph.edges[i].flags = SHELL_DEP_EDGE_FLAG_FILE_TEST_DIRECTORY;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.edges[i].flags = saved;
+    checked++;
+  }
+  ASSERT(checked == 1 && shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ a -nt b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  checked = 0;
+  for (uint32_t i = 0; i < graph.node_count; i++) {
+    if (graph.nodes[i].type != SHELL_NODE_FILE_COMPARISON)
+      continue;
+    graph.nodes[i].file_comparison.predicates = SHELL_FILE_COMPARE_SAME;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[i].file_comparison.predicates = SHELL_FILE_COMPARE_NEWER;
+    checked++;
+  }
+  ASSERT(checked == 1 && shell_dep_graph_validate(&graph).valid);
+
+  static const char *const empties[] = {"[[ '' -nt b ]]", "[[ a -ef '' ]]",
+                                        "test '' -ot b"};
+  for (size_t j = 0; j < sizeof(empties) / sizeof(empties[0]); j++) {
+    ASSERT(parse(empties[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    checked = 0;
+    for (uint32_t i = 0; i < graph.node_count; i++) {
+      if (graph.nodes[i].type != SHELL_NODE_FILE_COMPARISON)
+        continue;
+      uint8_t saved = graph.nodes[i].file_comparison.empty_operands;
+      ASSERT(saved != 0);
+      graph.nodes[i].file_comparison.empty_operands = 0;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      graph.nodes[i].file_comparison.empty_operands = saved;
+      checked++;
+    }
+    ASSERT(checked == 1 && shell_dep_graph_validate(&graph).valid);
+  }
+
+  ASSERT(parse("[[ x && y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.nodes[0].cmd.conditional_operand_count == 0);
+  graph.nodes[0].cmd.conditional_negated = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  /* Multi-primary expressions have no single-predicate summary. */
+  ASSERT(parse("[[ -e a && b -nt c ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ ! -e a ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_operand_and_effect_facts) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ '' ]]", &graph) == SHELL_DEP_OK);
@@ -8293,6 +8355,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_mismatched_expression_and_document_roles);
   RUN(validation_rejects_duplicate_group_and_expression_effects);
   RUN(validation_rejects_missing_operand_and_effect_facts);
+  RUN(validation_rejects_contradictory_conditional_summaries);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
   RUN(validation_rejects_malformed_group_metadata);
