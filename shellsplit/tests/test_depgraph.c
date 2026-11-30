@@ -6016,6 +6016,27 @@ TEST(validation_rejects_predicate_document_byte_flow) {
   pass_count++;
 }
 
+TEST(validation_rejects_cross_group_list_connector) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ cat; cat; }; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t outer = UINT32_MAX, child = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type == SHELL_EDGE_SEQ &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_GROUP)
+      outer = i;
+    if (graph.edges[i].type == SHELL_EDGE_GROUP)
+      child = graph.edges[i].to;
+  }
+  ASSERT(outer != UINT32_MAX && child != UINT32_MAX &&
+         child != graph.edges[outer].to);
+  graph.edges[outer].from = child;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ cat; { cat; }; }; (cat && cat)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_incorrect_empty_comparison_truth) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"[[ '' -ef b ]]", "[[ ! '' -ef b ]]",
@@ -9362,6 +9383,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_shared_argument_document);
   RUN(validation_rejects_predicate_cwd_contradiction);
   RUN(validation_rejects_predicate_document_byte_flow);
+  RUN(validation_rejects_cross_group_list_connector);
   RUN(validation_rejects_incorrect_empty_comparison_truth);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);

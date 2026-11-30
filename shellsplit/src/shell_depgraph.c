@@ -20088,6 +20088,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            index.list_predecessors[e->to] == 1 &&
+           ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
+            (ft == SHELL_NODE_GROUP ? g->nodes[e->from].group.parent + 1u
+                                    : index.command_group[e->from]) ==
+                (tt == SHELL_NODE_GROUP ? g->nodes[e->to].group.parent + 1u
+                                        : index.command_group[e->to])) &&
            (e->type != SHELL_EDGE_BACKGROUND || ft != SHELL_NODE_CMD ||
             (g->status & SHELL_DEP_STATUS_TRUNCATED) ||
             g->nodes[e->from].cmd.backgrounded);
