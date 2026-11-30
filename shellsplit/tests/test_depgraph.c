@@ -5501,6 +5501,41 @@ TEST(validation_rejects_contradictory_conditional_summaries) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_here_string_word) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <<<payload", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int doc = find_doc(&graph, SHELL_DOC_HERESTRING);
+  ASSERT(doc >= 0 && graph.nodes[doc].doc.value_len > 0);
+  graph.nodes[doc].doc.value_len = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[doc].doc.value = NULL;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <<<''", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_inconsistent_effective_command_position) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int cmd = find_first_cmd(&graph);
+  ASSERT(cmd >= 0 && graph.nodes[cmd].cmd.effective_command_known);
+  ASSERT(graph.nodes[cmd].cmd.effective_command_wrapper ==
+         SHELL_DEP_COMMAND_DIRECT);
+  graph.nodes[cmd].cmd.effective_command_token = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("command echo x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  cmd = find_first_cmd(&graph);
+  ASSERT(cmd >= 0 && graph.nodes[cmd].cmd.effective_command_known &&
+         graph.nodes[cmd].cmd.effective_command_token > 0);
+  graph.nodes[cmd].cmd.effective_command_token = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_duplicate_single_primary_observations) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ -e path ]]", &graph) == SHELL_DEP_OK);
@@ -8394,6 +8429,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_mismatched_expression_and_document_roles);
   RUN(validation_rejects_duplicate_group_and_expression_effects);
   RUN(validation_rejects_missing_operand_and_effect_facts);
+  RUN(validation_rejects_missing_here_string_word);
+  RUN(validation_rejects_inconsistent_effective_command_position);
   RUN(validation_rejects_duplicate_single_primary_observations);
   RUN(validation_rejects_contradictory_conditional_summaries);
   RUN(cwd_capacity_never_invents_identity);

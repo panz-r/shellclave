@@ -19340,7 +19340,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           ((n->cmd.effective_command_known &&
-            n->cmd.effective_command_token >= n->cmd.token_count) ||
+            (n->cmd.effective_command_token >= n->cmd.token_count ||
+             ((n->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT) !=
+              (n->cmd.effective_command_token == 0)))) ||
            n->cmd.effective_command_wrapper > SHELL_DEP_COMMAND_EXEC)) {
         dep_validation_error(&r, "CMD node %u: invalid effective command", i);
       }
@@ -19445,8 +19447,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                         SHELL_DEP_DOC_FLAG_TRANSIENT)) == 0;
           break;
         case SHELL_DOC_HERESTRING:
+          /* Even an empty expanded here-string has a nonempty source word. */
           shape_valid = doc->path == NULL && doc->path_len == 0 &&
                         doc->name == NULL && doc->name_len == 0 &&
+                        doc->value != NULL && doc->value_len > 0 &&
                         (doc->flags & ~(SHELL_DEP_DOC_FLAG_TRANSIENT)) == 0;
           break;
         case SHELL_DOC_ENVVAR:
