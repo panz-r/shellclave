@@ -60,10 +60,12 @@ const shell_keyword_t *shell_source_keyword(const char *input, size_t end,
 
 /* The received word after a compound may still complete an if-list keyword.
  * Only a keyword legal for this list qualifies; a complete fi already closes
- * the list and is not pending. Caller establishes an unquoted word start. */
+ * the list and is not pending unless a final escape is unresolved.
+ * On a match, escape identifies a final backslash awaiting LF. Caller
+ * establishes an unquoted word start. */
 bool shell_source_pending_if_keyword(const char *input, size_t end,
-                                     size_t position, uint8_t role)
-    SHELL_NONNULL(1);
+                                     size_t position, uint8_t role,
+                                     bool *escape) SHELL_NONNULL(1, 5);
 
 #ifdef __cplusplus
 }

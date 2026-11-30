@@ -4626,6 +4626,12 @@ static SHELL_NONNULL(
 static SHELL_NONNULL(1, 4) inline shell_source_fd_prefix_t
     shell_source_pending_fd_prefix(const char *input, size_t start, size_t end,
                                    size_t *diagnostic) {
+  /* A standalone received escape may disappear into a line continuation,
+   * leaving the closed compound's grammar unchanged. */
+  if (start + 1 == end && input[start] == '\\') {
+    *diagnostic = start;
+    return SHELL_SOURCE_FD_PREFIX_ESCAPE;
+  }
   size_t after;
   if (input[start] == '{') {
     shell_source_fd_prefix_t status =

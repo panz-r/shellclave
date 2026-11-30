@@ -87,7 +87,9 @@ const shell_keyword_t *shell_source_keyword(const char *input, size_t end,
 }
 
 bool shell_source_pending_if_keyword(const char *input, size_t end,
-                                     size_t position, uint8_t role) {
+                                     size_t position, uint8_t role,
+                                     bool *escape) {
+  *escape = false;
   for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
     shell_keyword_kind_t kind = keywords[i].facts.kind;
     if (!(role == SHELL_RANGE_ROLE_CONDITION ? kind == SHELL_KEYWORD_THEN
@@ -105,6 +107,10 @@ bool shell_source_pending_if_keyword(const char *input, size_t end,
       ++matched;
     }
     cursor = shell_source_skip_escaped_line_endings(input, end, cursor);
+    if (matched && cursor + 1 == end && input[cursor] == '\\') {
+      *escape = true;
+      return true;
+    }
     if (matched && cursor == end &&
         (matched < keywords[i].length || kind != SHELL_KEYWORD_FI))
       return true;

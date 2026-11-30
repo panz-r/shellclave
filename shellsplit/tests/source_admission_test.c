@@ -4191,6 +4191,46 @@ static void source_delimiter_fragments(void) {
   free(scratch);
 }
 
+static void source_compound_pending_escapes(void) {
+  static const struct {
+    const char *received, *append;
+  } cases[] = {
+      {"( : )\\", "\n"},
+      {"{ :; } >existing \\", "\n"},
+      {"((1)) \\", "\n"},
+      {"[[ x ]] \\", "\n"},
+      {"if ((1)) t\\", "\nhen :; fi"},
+      {"if ((1)) then\\", "\n :; fi"},
+      {"if [[ x ]] then [[ y ]] f\\", "\ni"},
+      {"if :; then ((1)) fi\\", "\n"},
+      {"if ( : ) then ( : ) el\\", "\nse :; fi"},
+  };
+  char source[256];
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    size_t length = strlen(cases[i].received);
+    strcpy(source, cases[i].received);
+    CHECK(shell_parse_draft(source, length, NULL, &source_draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(source_draft.need == SHELL_SOURCE_NEEDS_ESCAPE);
+    CHECK(source_draft.incomplete_at == length - 1);
+    for (uint32_t j = 0; j < source_draft.header_count; j++)
+      if (source_draft.headers[j].compound)
+        CHECK(source_draft.headers[j].word_count == 0);
+    strcpy(source + length, cases[i].append);
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  /* A closed substitution still commits its local grammar. */
+  static const char *const invalid[] = {"( : ) \\x", "if ((1)) t\\x",
+                                        "echo $( ( : ) \\x )"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL,
+                            &source_draft) == SHELL_SOURCE_INVALID);
+  static const char nested[] = "echo $( if ((1)) t\\";
+  CHECK(shell_parse_draft(nested, sizeof(nested) - 1, NULL, &source_draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+}
+
 static void source_pending_redirectors(void) {
   static const char prefix[] = "echo before; ";
   static const char *const compounds[] = {"{ :; } ", "( : ) ", "time { :; } ",
@@ -5071,6 +5111,7 @@ static int run_source(int argc, char **argv) {
   source_indexed_boundary_work();
   source_delimiter_phases();
   source_delimiter_fragments();
+  source_compound_pending_escapes();
   source_pending_redirectors();
   source_missing_redirect_operands();
   source_nested_redirect_recovery();

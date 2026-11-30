@@ -2424,12 +2424,17 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       /* Received EOF has not committed a new redirector's lexical role.
        * Closed children cannot gain an operator outside their delimiter. */
       if (draft && can_append) {
-        if (!literal_token && state.group_redirect_operator_end == 0 &&
-            group_count && control_token_is_word(&token) &&
+        bool keyword_escape;
+        if (state.group_redirect_operator_end == 0 && group_count &&
+            control_token_is_word(&token) &&
             shell_source_pending_if_keyword(input, input_length, token.position,
-                                            groups[group_count - 1].if_role)) {
-          draft->need = SHELL_SOURCE_NEEDS_GROUP;
-          draft->incomplete_at = (uint32_t)groups[0].opening_position;
+                                            groups[group_count - 1].if_role,
+                                            &keyword_escape)) {
+          draft->need = keyword_escape ? SHELL_SOURCE_NEEDS_ESCAPE
+                                       : SHELL_SOURCE_NEEDS_GROUP;
+          draft->incomplete_at =
+              (uint32_t)(keyword_escape ? input_length - 1
+                                        : groups[0].opening_position);
           break;
         }
         size_t at;
