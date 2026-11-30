@@ -1911,15 +1911,15 @@ static bool add_doc_envvar(shell_dep_graph_t *g, uint32_t max_nodes,
   }
   shell_dep_node_t *en = &g->nodes[g->node_count++];
   en->type = SHELL_NODE_DOC;
-  en->doc.kind = SHELL_DOC_ENVVAR;
-  en->doc.name = name;
-  en->doc.name_len = name_len;
-  en->doc.value = value;
-  en->doc.value_len = value_len;
-  en->doc.flags =
-      append ? SHELL_DEP_DOC_FLAG_ENVVAR_APPEND : SHELL_DEP_DOC_FLAG_NONE;
-  en->doc.path = NULL;
-  en->doc.path_len = 0;
+  en->doc = (shell_dep_doc_t){
+      .kind = SHELL_DOC_ENVVAR,
+      .name = name,
+      .name_len = name_len,
+      .value = value,
+      .value_len = value_len,
+      .flags =
+          append ? SHELL_DEP_DOC_FLAG_ENVVAR_APPEND : SHELL_DEP_DOC_FLAG_NONE,
+  };
 
   if (active) {
     shell_dep_edge_t *e = &g->edges[g->edge_count++];
@@ -1951,14 +1951,12 @@ static bool add_document_read(shell_dep_graph_t *g, uint32_t max_nodes,
     *document_index = document_idx;
   shell_dep_node_t *document = &g->nodes[document_idx];
   document->type = SHELL_NODE_DOC;
-  document->doc.kind = kind;
-  document->doc.name = name;
-  document->doc.name_len = name_len;
-  document->doc.value = value;
-  document->doc.value_len = value_len;
-  document->doc.flags = flags;
-  document->doc.path = NULL;
-  document->doc.path_len = 0;
+  document->doc = (shell_dep_doc_t){.kind = kind,
+                                    .name = name,
+                                    .name_len = name_len,
+                                    .value = value,
+                                    .value_len = value_len,
+                                    .flags = flags};
 
   if (active) {
     shell_dep_edge_t *edge = &g->edges[g->edge_count++];
@@ -19441,6 +19439,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           !shape_valid) {
         dep_validation_error(
             &r, "DOC node %u: invalid kind, flags, or payload shape", i);
+      }
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          doc->kind != SHELL_DOC_FILE &&
+          (doc->cwd_known || doc->cwd_absolute || doc->cwd_offset)) {
+        dep_validation_error(&r, "DOC node %u: non-file CWD metadata", i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           doc->kind == SHELL_DOC_FILE &&

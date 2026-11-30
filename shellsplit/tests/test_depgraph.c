@@ -5259,6 +5259,27 @@ TEST(validation_rejects_mismatched_expression_and_document_roles) {
   graph.nodes[0].cmd.conditional_operand_lengths[1] = 6;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
 
+  static const struct {
+    const char *source;
+    shell_dep_doc_kind_t kind;
+  } nonfiles[] = {{"cat <<<x", SHELL_DOC_HERESTRING},
+                  {"cat <<EOF\nx\nEOF\n", SHELL_DOC_HEREDOC},
+                  {"x=1", SHELL_DOC_ENVVAR}};
+  for (size_t i = 0; i < sizeof(nonfiles) / sizeof(nonfiles[0]); i++) {
+    /* The caller can reuse graph storage. Poison the otherwise-unused CWD
+     * fields to ensure each document constructor initializes its payload. */
+    for (uint32_t j = 0; j < SHELL_DEP_MAX_NODES; j++) {
+      graph.nodes[j].doc.cwd_known = true;
+      graph.nodes[j].doc.cwd_absolute = true;
+      graph.nodes[j].doc.cwd_offset = 123;
+    }
+    ASSERT(parse(nonfiles[i].source, &graph) == SHELL_DEP_OK);
+    int doc = find_doc(&graph, nonfiles[i].kind);
+    ASSERT(doc >= 0 && shell_dep_graph_validate(&graph).valid);
+    graph.nodes[doc].doc.cwd_known = true;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+
   ASSERT(parse("[[ -e a ]]", &graph) == SHELL_DEP_OK);
   int file = find_doc(&graph, SHELL_DOC_FILE);
   ASSERT(file >= 0 && shell_dep_graph_validate(&graph).valid);
