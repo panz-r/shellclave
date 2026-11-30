@@ -5501,6 +5501,66 @@ TEST(validation_rejects_contradictory_conditional_summaries) {
   pass_count++;
 }
 
+TEST(validation_rejects_expansion_of_literal_heredoc) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <<EOF\n$(printf x)\nEOF\n", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int doc = find_doc(&graph, SHELL_DOC_HEREDOC);
+  ASSERT(doc >= 0);
+  bool expands = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    expands |= graph.edges[i].to == (uint32_t)doc &&
+               graph.edges[i].type == SHELL_EDGE_SUBST &&
+               graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD;
+  ASSERT(expands);
+  graph.nodes[doc].doc.flags |= SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <<'EOF'\n$(printf x)\nEOF\n", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_word_expansion_into_arithmetic) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(printf x); ((1))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t arithmetic = UINT32_MAX, subst = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        graph.nodes[i].cmd.kind == SHELL_COMMAND_ARITHMETIC)
+      arithmetic = i;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD)
+      subst = i;
+  ASSERT(arithmetic != UINT32_MAX && subst != UINT32_MAX &&
+         !graph.nodes[arithmetic].cmd.has_redirections);
+  graph.edges[subst].to = arithmetic;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("((1)) >\"$(printf path)\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("((1)) <<<\"$(printf x)\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_substitution_from_failed_file) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(<path)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int doc = find_doc(&graph, SHELL_DOC_FILE);
+  ASSERT(doc >= 0);
+  bool flow = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    flow |= graph.edges[i].from == (uint32_t)doc &&
+            graph.edges[i].type == SHELL_EDGE_SUBST &&
+            graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD;
+  ASSERT(flow);
+  graph.nodes[doc].doc.flags |= SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_here_string_word) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat <<<payload", &graph) == SHELL_DEP_OK);
@@ -8475,6 +8535,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_mismatched_expression_and_document_roles);
   RUN(validation_rejects_duplicate_group_and_expression_effects);
   RUN(validation_rejects_missing_operand_and_effect_facts);
+  RUN(validation_rejects_expansion_of_literal_heredoc);
+  RUN(validation_rejects_word_expansion_into_arithmetic);
+  RUN(validation_rejects_substitution_from_failed_file);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
   RUN(validation_rejects_close_without_redirect_metadata);

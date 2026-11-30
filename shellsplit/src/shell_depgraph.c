@@ -19858,7 +19858,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
             ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_TIME ||
             (ft == SHELL_NODE_DOC &&
-             g->nodes[e->from].doc.kind == SHELL_DOC_FILE)) &&
+             g->nodes[e->from].doc.kind == SHELL_DOC_FILE &&
+             !dep_expansion_failed_document(g, e->from))) &&
            (((ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_DOC) &&
              e->source_fd == SHELL_DEP_FD_NONE) ||
             ((ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
@@ -19876,9 +19877,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              e->target_fd == SHELL_DEP_FD_NONE;
       } else if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0) {
         ok = ok &&
-             (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP ||
+             ((tt == SHELL_NODE_CMD &&
+               (g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC ||
+                g->nodes[e->to].cmd.has_redirections)) ||
+              tt == SHELL_NODE_GROUP ||
               (tt == SHELL_NODE_DOC &&
-               (g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC ||
+               ((g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC &&
+                 !(g->nodes[e->to].doc.flags &
+                   SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
                 g->nodes[e->to].doc.kind == SHELL_DOC_HERESTRING))) &&
              e->target_fd == SHELL_DEP_FD_NONE;
       } else {
