@@ -4402,13 +4402,21 @@ static void semantics_test_transform_redirect_context(void) {
     const char *source;
     bool expansion, placeholder;
   } cases[] = {
-      {"cat <<<*", false, false},      {"cat <<<[ab]", false, false},
-      {"cat <<<{a,b}", false, false},  {"cat <<<~", true, false},
-      {"cat <<<name=~", false, false}, {"cat >name=~", true, false},
-      {"cat <<<*$x", true, true},      {"cat <<<[ab]$x", true, true},
-      {"cat >~/file", true, false},    {"cat >{a,b}", true, false},
-      {"cat >*", true, true},          {"cat <<<${x:-*}", true, true},
-      {"cat >'~/file'", false, false}, {"cat >'{a,b}'", false, false},
+      {"cat <<<*", false, false},
+      {"cat <<<[ab]", false, false},
+      {"cat <<<{a,b}", false, false},
+      {"cat <<<~", true, false},
+      {"cat <<<name=~", false, false},
+      {"cat >name=~", true, false},
+      {"cat <<<*$x", true, true},
+      {"cat <<<[ab]$x", true, true},
+      {"cat <<<[ab]\"$((1))\"", true, false},
+      {"cat >~/file", true, false},
+      {"cat >{a,b}", true, false},
+      {"cat >*", true, true},
+      {"cat <<<${x:-*}", true, true},
+      {"cat >'~/file'", false, false},
+      {"cat >'{a,b}'", false, false},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
     shell_transformed_command_t **commands = NULL;
