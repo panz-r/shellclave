@@ -4498,7 +4498,59 @@ static void semantics_test_transform_declaration_context(void) {
 /* Pattern bytes in assignment values are literal, while embedded variable
  * expansions remain visible. Declaration operands still permit brace and
  * tilde expansion. */
-static void semantics_test_assignment_expansion_projections(void) {}
+static void semantics_test_assignment_expansion_projections(void) {
+  static const struct {
+    const char *source;
+    bool globs, variables;
+  } abstract_cases[] = {
+      {"A=* echo hi", false, false},
+      {"declare x=*", false, false},
+      {"declare >/dev/null x=*", false, false},
+      {"A=${x:-*} echo hi", false, true},
+      {"declare x=*$y", false, true},
+      {"echo x=*", true, false},
+      {"\"declare\" x=*", true, false},
+  };
+  for (size_t i = 0; i < sizeof(abstract_cases) / sizeof(abstract_cases[0]);
+       i++) {
+    shell_abstract_command_t *abstract = NULL;
+    const char *source = abstract_cases[i].source;
+    CHECK(shell_abstract_command_parse(source, strlen(source), &abstract) ==
+          SHELL_ABSTRACT_OK);
+    CHECK(abstract->has_globs == abstract_cases[i].globs &&
+          abstract->has_variables == abstract_cases[i].variables);
+    if (!abstract_cases[i].globs)
+      for (size_t j = 0; j < abstract->element_count; j++)
+        CHECK(abstract->elements[j]->type != SHELL_ABSTRACT_GB);
+    if (strcmp(source, "declare x=*$y") == 0) {
+      CHECK(abstract->element_count == 1 &&
+            abstract->elements[0]->type == SHELL_ABSTRACT_EV &&
+            strcmp(abstract->elements[0]->original, "$y") == 0);
+    }
+    shell_abstract_command_free(abstract);
+  }
+  static const struct {
+    const char *source;
+    bool active;
+  } transform_cases[] = {
+      {"declare x=\\{*", false}, {"declare x=*~", false},
+      {"declare x={a,*", false}, {"declare x={a,b}", true},
+      {"declare x=~", true},     {"echo x=\\{*", true},
+  };
+  for (size_t i = 0; i < sizeof(transform_cases) / sizeof(transform_cases[0]);
+       i++) {
+    shell_transformed_command_t **commands = NULL;
+    size_t count = 0;
+    const char *source = transform_cases[i].source;
+    CHECK(shell_transform_command_line(source, strlen(source), NULL, &commands,
+                                       &count) == SHELL_TRANSFORM_OK &&
+          count == 1);
+    CHECK(commands[0]->tokens[1].is_shell_construct ==
+              transform_cases[i].active &&
+          commands[0]->has_shell_syntax == transform_cases[i].active);
+    shell_transformed_command_list_free(commands, count);
+  }
+}
 
 static void semantics_test_transform_nested_display(void) {
   static const struct {

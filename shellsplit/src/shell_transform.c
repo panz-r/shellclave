@@ -411,13 +411,14 @@ shell_transform_command(const shell_command_t *cmd,
     /* Expansion facts belong to the complete lexical word, not to an
      * isolated suffix fragment (which could invent a tilde prefix). Keep
      * display text unchanged for tilde and brace expansions. */
-    bool word_construct = i == word.first &&
-                          word.role != SHELL_LEX_ROLE_SYNTAX &&
-                          (memchr(word.span.start, '~', word.span.length) ||
-                           memchr(word.span.start, '{', word.span.length)) &&
-                          shell_source_word_has_dynamic_syntax_in_context(
-                              word.span.start, word.span.length,
-                              here_string ? SHELL_SOURCE_WORD_HERESTRING
+    bool word_construct =
+        i == word.first && word.role != SHELL_LEX_ROLE_SYNTAX &&
+        (memchr(word.span.start, '~', word.span.length) ||
+         memchr(word.span.start, '{', word.span.length)) &&
+        shell_source_word_has_dynamic_syntax_in_context(
+            word.span.start, word.span.length,
+            here_string                   ? SHELL_SOURCE_WORD_HERESTRING
+            : word.declaration_assignment ? SHELL_SOURCE_WORD_DECLARATION
                                           : SHELL_SOURCE_WORD_ARGUMENT);
     bool is_shell_construct =
         (assignment && i == word.first) || word_construct || replacement ||
