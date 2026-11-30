@@ -18699,6 +18699,16 @@ static bool dep_expansion_failed_document(const shell_dep_graph_t *g,
          (g->nodes[node].doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED) != 0;
 }
 
+/* Whether node is an arithmetic or conditional command. Such a command has no
+ * argv: it reads no stdin and writes no stdout, its redirections only set
+ * descriptors up, and its only output is the diagnostics of its own shell
+ * expansion, which use source fd 2. */
+static bool dep_expression_command(const shell_dep_graph_t *g, uint32_t node) {
+  return g->nodes[node].type == SHELL_NODE_CMD &&
+         (g->nodes[node].cmd.kind == SHELL_COMMAND_ARITHMETIC ||
+          g->nodes[node].cmd.kind == SHELL_COMMAND_CONDITIONAL);
+}
+
 /* A CWD offset names an entry of the pool: it starts the pool or follows the
  * NUL that ends the previous entry. */
 static bool dep_cwd_offset_starts_entry(const shell_dep_graph_t *g,
@@ -19880,6 +19890,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              g->nodes[e->from].doc.kind != SHELL_DOC_ENVVAR) ||
             ft == SHELL_NODE_FD) &&
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
+           !dep_expression_command(g, e->to) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd != SHELL_DEP_FD_NONE &&
            !dep_expansion_failed_document(g, e->from);
@@ -19896,7 +19907,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              !dep_expansion_failed_document(g, e->to)) ||
             (tt == SHELL_NODE_FD && e->type == SHELL_EDGE_WRITE)) &&
            e->source_fd != SHELL_DEP_FD_NONE &&
-           e->target_fd == SHELL_DEP_FD_NONE;
+           e->target_fd == SHELL_DEP_FD_NONE &&
+           (!dep_expression_command(g, e->from) || e->source_fd == 2);
       break;
     case SHELL_EDGE_FD_OPEN:
       /* An opened document is a file, heredoc or here-string for input and a
@@ -19927,7 +19939,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                       dep_logical_env_name_valid(g->nodes[e->from].doc.name,
                                                  g->nodes[e->from].doc.name_len)
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
-                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE);
+                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE) &&
+           (e->flags != SHELL_DEP_EDGE_FLAG_ENV_READ ||
+            g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC);
       break;
     case SHELL_EDGE_ARG:
       ok = dep_arg_edge_endpoints_valid(g, e, ft, tt) &&
@@ -19956,7 +19970,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->target_fd == SHELL_DEP_FD_NONE;
       break;
     case SHELL_EDGE_CWD:
-      ok = (ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD) &&
+      /* The self-edge of a simple command that is a cd. */
+      ok = (ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD) && e->from == e->to &&
+           g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
       break;

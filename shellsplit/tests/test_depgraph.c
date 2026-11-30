@@ -5351,6 +5351,88 @@ TEST(validation_rejects_duplicate_group_and_expression_effects) {
     graph.edges[i] = original;
   }
   ASSERT(checked == 3 && shell_dep_graph_validate(&graph).valid);
+
+  /* An expression command reads no stdin, writes no stdout and does not change
+   * the directory: its only byte output is the stderr of its own expansion
+   * diagnostics, and its redirections only set descriptors up. */
+  ASSERT(parse("cat <input; ((1)); [[ -n x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t expressions[2] = {UINT32_MAX, UINT32_MAX};
+  for (uint32_t i = 0; i < graph.node_count; i++) {
+    if (graph.nodes[i].type != SHELL_NODE_CMD)
+      continue;
+    if (graph.nodes[i].cmd.kind == SHELL_COMMAND_ARITHMETIC)
+      expressions[0] = i;
+    if (graph.nodes[i].cmd.kind == SHELL_COMMAND_CONDITIONAL)
+      expressions[1] = i;
+  }
+  ASSERT(expressions[0] != UINT32_MAX && expressions[1] != UINT32_MAX);
+  unsigned stdin_reads = 0, stdout_writes = 0, stderr_writes = 0;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    shell_dep_edge_t original = graph.edges[i];
+    for (unsigned k = 0; k < 2; k++) {
+      if (original.type == SHELL_EDGE_READ) {
+        graph.edges[i].to = expressions[k];
+        ASSERT(!shell_dep_graph_validate(&graph).valid);
+        stdin_reads += k == 0;
+      } else if (original.type == SHELL_EDGE_WRITE && original.source_fd == 1) {
+        graph.edges[i].from = expressions[k];
+        ASSERT(!shell_dep_graph_validate(&graph).valid);
+        stdout_writes += k == 0;
+      } else if (original.type == SHELL_EDGE_WRITE && original.source_fd == 2) {
+        /* Its diagnostics remain legitimate byte output. */
+        graph.edges[i].from = expressions[k];
+        ASSERT(shell_dep_graph_validate(&graph).valid);
+        stderr_writes += k == 0;
+      }
+      graph.edges[i] = original;
+    }
+  }
+  ASSERT(stdin_reads == 1 && stdout_writes == 1 && stderr_writes == 1);
+
+  /* A CWD edge is the self-edge of a cd: neither an expression command nor a
+   * link between two commands can carry one. */
+  ASSERT(parse("cd /tmp; ((1)); [[ -n x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned cwd_edges = 0;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    shell_dep_edge_t original = graph.edges[i];
+    if (original.type != SHELL_EDGE_CWD)
+      continue;
+    ASSERT(original.from == original.to);
+    for (unsigned k = 0; k < 2; k++) {
+      graph.edges[i].from = graph.edges[i].to = expressions[k];
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      graph.edges[i] = original;
+    }
+    graph.edges[i].to = expressions[0];
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.edges[i] = original;
+    cwd_edges++;
+  }
+  ASSERT(cwd_edges == 1 && shell_dep_graph_validate(&graph).valid);
+
+  /* A literal arithmetic command cannot read a variable, whereas a conditional
+   * expression can. */
+  ASSERT(parse("[[ \"$x\" -eq 1 ]]; ((1))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned variable_reads = 0;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    shell_dep_edge_t original = graph.edges[i];
+    if (original.type != SHELL_EDGE_ENV ||
+        original.flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+      continue;
+    for (uint32_t n = 0; n < graph.node_count; n++) {
+      if (graph.nodes[n].type != SHELL_NODE_CMD)
+        continue;
+      graph.edges[i].to = n;
+      bool arithmetic = graph.nodes[n].cmd.kind == SHELL_COMMAND_ARITHMETIC;
+      ASSERT(shell_dep_graph_validate(&graph).valid == !arithmetic);
+    }
+    graph.edges[i] = original;
+    variable_reads++;
+  }
+  ASSERT(variable_reads == 1 && shell_dep_graph_validate(&graph).valid);
   /* A conditional expression may still read scalar variables. */
   ASSERT(parse("((1)); [[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -7835,11 +7917,12 @@ TEST(validation_defensive_diagnostics_matrix) {
     };
     validation = shell_dep_graph_validate(&malformed);
     /* CMD→CMD legitimately represents pipeline, substitution, and control
-     * flow; every other class must still produce a typed diagnostic. */
+     * flow; every other class must still produce a typed diagnostic. A CWD
+     * edge is only the self-edge of a cd, never a link between two commands. */
     bool expected_valid =
         edge_types[i] == SHELL_EDGE_PIPE || edge_types[i] == SHELL_EDGE_SUBST ||
         edge_types[i] == SHELL_EDGE_SEQ || edge_types[i] == SHELL_EDGE_AND ||
-        edge_types[i] == SHELL_EDGE_OR || edge_types[i] == SHELL_EDGE_CWD ||
+        edge_types[i] == SHELL_EDGE_OR ||
         edge_types[i] == SHELL_EDGE_BACKGROUND;
     valid = valid && validation.valid == expected_valid;
   }
