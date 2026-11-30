@@ -5306,6 +5306,32 @@ TEST(validation_rejects_mismatched_expression_and_document_roles) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_operand_and_effect_facts) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ '' ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[0].cmd.conditional_operand_lengths[0] = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ x == y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[0].cmd.conditional_operand_lengths[1] = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[0].cmd.conditional_expression_length = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(graph.nodes[0].cmd.conditional_arithmetic_unresolved &&
+         (graph.status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC));
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.status &= ~SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(cwd_capacity_never_invents_identity) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -8095,6 +8121,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_corrupt_counts_documents_and_endpoint_shapes);
   RUN(validation_rejects_inconsistent_public_metadata);
   RUN(validation_rejects_mismatched_expression_and_document_roles);
+  RUN(validation_rejects_missing_operand_and_effect_facts);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
   RUN(validation_rejects_malformed_group_metadata);

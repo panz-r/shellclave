@@ -19207,13 +19207,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           (n->cmd.token_count || n->cmd.effective_command_known ||
            !n->cmd.conditional_expression ||
+           !n->cmd.conditional_expression_length ||
            (n->cmd.conditional_operand_count == 0 &&
             n->cmd.conditional_predicate != SHELL_CONDITIONAL_PREDICATE_NONE) ||
            n->cmd.conditional_operand_count > 2 ||
            (n->cmd.conditional_operand_count &&
-            !n->cmd.conditional_operands[0]) ||
+            (!n->cmd.conditional_operands[0] ||
+             !n->cmd.conditional_operand_lengths[0])) ||
            (n->cmd.conditional_operand_count == 2 &&
-            !n->cmd.conditional_operands[1]) ||
+            (!n->cmd.conditional_operands[1] ||
+             !n->cmd.conditional_operand_lengths[1])) ||
            n->cmd.conditional_operand_count !=
                shell_conditional_arity(n->cmd.conditional_predicate) ||
            n->cmd.conditional_truth > SHELL_CONDITIONAL_TRUE)) {
@@ -19246,6 +19249,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                i);
           break;
         }
+      }
+      if (n->cmd.conditional_arithmetic_unresolved &&
+          !(g->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC)) {
+        dep_validation_error(
+            &r, "CMD node %u: missing arithmetic coverage status", i);
       }
       if (n->cmd.token_count > SHELL_DEP_MAX_TOKENS) {
         dep_validation_error(&r,
