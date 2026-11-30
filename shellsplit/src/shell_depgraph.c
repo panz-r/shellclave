@@ -19150,6 +19150,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     return r;
   }
 
+  /* A failed parse publishes no retained graph. The CWD pool is a sequence
+   * of complete NUL-terminated entries, even if its tail has no owner. */
+  if ((g->status & SHELL_DEP_STATUS_ERROR) &&
+      (g->status != SHELL_DEP_STATUS_ERROR || g->node_count || g->edge_count ||
+       g->cwd_buf.len))
+    dep_validation_error(
+        &r, "error status retains graph data or other status bits");
+  if (g->cwd_buf.len && g->cwd_buf.data[g->cwd_buf.len - 1] != '\0') {
+    dep_validation_error(&r, "CWD pool tail is not NUL-terminated");
+    return r;
+  }
+
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
 

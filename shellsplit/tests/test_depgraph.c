@@ -5189,6 +5189,25 @@ TEST(validation_rejects_corrupt_counts_documents_and_endpoint_shapes) {
   pass_count++;
 }
 
+TEST(validation_rejects_inconsistent_public_metadata) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.status = SHELL_DEP_STATUS_ERROR;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  memset(&graph, 0, sizeof(graph));
+  graph.status = SHELL_DEP_STATUS_ERROR;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
+  ASSERT(graph.cwd_buf.len < SHELL_DEP_CWD_BUF_SIZE);
+  graph.cwd_buf.data[graph.cwd_buf.len++] = 'x';
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(command_token_capacity) {
   static const unsigned counts[] = {32, 33, 47, 48, 49};
   shell_dep_graph_t *graph = malloc(sizeof(*graph));
@@ -7925,6 +7944,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_malformed_named_fd_metadata);
   RUN(validation_rejects_ambiguous_fd_open_forms);
   RUN(validation_rejects_corrupt_counts_documents_and_endpoint_shapes);
+  RUN(validation_rejects_inconsistent_public_metadata);
   RUN(command_token_capacity);
   RUN(validation_rejects_malformed_group_metadata);
   RUN(validation_rejects_oob_topology_and_control_cycles);
