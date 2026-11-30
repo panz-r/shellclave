@@ -18751,7 +18751,7 @@ typedef struct {
   bool endpoint_has_setup[SHELL_DEP_MAX_NODES];
   bool endpoint_has_consumer[SHELL_DEP_MAX_NODES];
   bool endpoint_topology_valid[SHELL_DEP_MAX_NODES];
-  bool word_substitution;
+  bool expansion_substitution;
   uint32_t control_head[SHELL_DEP_MAX_NODES];
   uint32_t control_next[SHELL_DEP_MAX_EDGES];
   uint16_t comparison_owner[SHELL_DEP_MAX_NODES];
@@ -18878,9 +18878,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->from >= graph->node_count || edge->to >= graph->node_count)
       continue;
     index->edge_in_bounds[edge_index] = true;
-    index->word_substitution |=
+    index->expansion_substitution |=
         edge->type == SHELL_EDGE_SUBST &&
-        (edge->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0;
+        (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                        SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0;
     if (edge->type == SHELL_EDGE_FILE_COMPARE)
       index->comparison_owner[edge->to]++;
     if (edge->type == SHELL_EDGE_FILE_LEFT) {
@@ -19085,17 +19086,19 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
   return visited == graph->node_count;
 }
 
-/* Shell-word substitutions form a separate ancestry relation. Do not mix it
- * with control or unflagged dynamic descriptor routing. Reuse the control
- * index's bounded adjacency storage after its own cycle check. */
-static SHELL_NONNULL(1, 2) bool dep_validation_word_acyclic(
+/* Substitutions supplying word content or selecting a filename form one
+ * ancestry relation. Neither can depend on its own enclosing expansion.
+ * Do not mix it with control or unflagged dynamic descriptor routing. Reuse
+ * the control index's bounded adjacency storage after its own cycle check. */
+static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
     const shell_dep_graph_t *graph, dep_validation_index_t *index) {
   bool any = false;
   for (uint32_t i = 0; i < graph->edge_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (!index->edge_in_bounds[i] || edge->type != SHELL_EDGE_SUBST ||
-        !(edge->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD))
+        !(edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)))
       continue;
     if (!any) {
       for (uint32_t node = 0; node < graph->node_count; node++) {
@@ -19876,7 +19879,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_TIME ||
             (ft == SHELL_NODE_DOC &&
              g->nodes[e->from].doc.kind == SHELL_DOC_FILE &&
-             !dep_expansion_failed_document(g, e->from))) &&
+             !dep_expansion_failed_document(g, e->from) &&
+             !(g->nodes[e->from].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT) &&
+             (e->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                          SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0)) &&
            (((ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_DOC) &&
              e->source_fd == SHELL_DEP_FD_NONE) ||
             ((ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
@@ -20098,9 +20104,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     dep_validation_error(&r, "control topology contains a cycle");
   }
   if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
-      index.word_substitution && !dep_validation_word_acyclic(g, &index))
+      index.expansion_substitution &&
+      !dep_validation_expansion_acyclic(g, &index))
     dep_validation_error(&r,
-                         "shell-word substitution ancestry contains a cycle");
+                         "expansion substitution ancestry contains a cycle");
 
   return r;
 }

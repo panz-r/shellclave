@@ -5620,6 +5620,77 @@ TEST(validation_rejects_substitution_from_failed_file) {
   pass_count++;
 }
 
+TEST(validation_rejects_file_content_as_descriptor_route) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(<path)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t subst = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+      subst = i;
+  ASSERT(subst != UINT32_MAX &&
+         graph.edges[subst].flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD);
+  graph.edges[subst].flags = SHELL_DEP_EDGE_FLAG_NONE;
+  graph.edges[subst].target_fd = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat < <(printf x)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_content_from_transient_file) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <file <other; echo $(<path)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t transient = UINT32_MAX, subst = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_FILE &&
+        (graph.nodes[i].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT))
+      transient = i;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+      subst = i;
+  ASSERT(transient != UINT32_MAX && subst != UINT32_MAX);
+  graph.edges[subst].from = transient;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* A transient redirect can still receive pathname-selection bytes. */
+  ASSERT(parse("cat >\"$(printf path)\" >other", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_filename_expansion_cycles) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(<\"$(printf x)\")", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t name_edge = UINT32_MAX, word_edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type != SHELL_EDGE_SUBST)
+      continue;
+    if (graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)
+      name_edge = i;
+    if (graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+      word_edge = i;
+  }
+  ASSERT(name_edge != UINT32_MAX && word_edge != UINT32_MAX);
+  ASSERT(graph.edges[name_edge].to == graph.edges[word_edge].from);
+  shell_dep_edge_t original = graph.edges[name_edge];
+  graph.edges[name_edge].from = original.to;
+  graph.edges[name_edge].source_fd = SHELL_DEP_FD_NONE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[name_edge] = original;
+  /* A cycle crossing the two flagged SUBST kinds is also impossible. */
+  graph.edges[name_edge].from = graph.edges[word_edge].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[name_edge] = original;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_synchronous_background_source) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat & cat", &graph) == SHELL_DEP_OK);
@@ -6139,9 +6210,8 @@ TEST(validation_rejects_oob_topology_and_control_cycles) {
   validation = shell_dep_graph_validate(&graph);
   saw_cycle = false;
   for (uint32_t error = 0; error < validation.error_count; error++)
-    saw_cycle |=
-        strstr(validation.errors[error].msg,
-               "shell-word substitution ancestry contains a cycle") != NULL;
+    saw_cycle |= strstr(validation.errors[error].msg,
+                        "substitution ancestry contains a cycle") != NULL;
   ASSERT(!validation.valid && saw_cycle);
   pass_count++;
 }
@@ -8730,6 +8800,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_word_expansion_into_arithmetic);
   RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);
+  RUN(validation_rejects_file_content_as_descriptor_route);
+  RUN(validation_rejects_content_from_transient_file);
+  RUN(validation_rejects_filename_expansion_cycles);
   RUN(validation_rejects_synchronous_background_source);
   RUN(validation_rejects_ambiguous_conditional_primary_operator);
   RUN(validation_rejects_multiple_environment_owners);

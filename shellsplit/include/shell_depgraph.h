@@ -1506,7 +1506,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
  * including in a truncated graph. SEQ, AND, OR, PIPE, BACKGROUND, and GROUP
  * edges together form an acyclic control/containment topology. Shell-word
- * SUBST edges form a separate acyclic ancestry relation. An arithmetic or
+ * and dynamic-name SUBST edges form a separate acyclic expansion ancestry
+ * relation; unflagged process-substitution routes are not ancestry edges. An
+ * arithmetic or
  * conditional command reads no stdin and writes no stdout: its only byte
  * output is the stderr diagnostics of its own expansion, and an arithmetic
  * command, which is literal-only, reads no variable. A CWD edge is the
