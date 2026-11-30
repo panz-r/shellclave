@@ -5823,6 +5823,26 @@ TEST(validation_rejects_empty_file_open) {
   pass_count++;
 }
 
+TEST(validation_rejects_shared_comparison_operand) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ a -nt b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t left = UINT32_MAX, right = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type == SHELL_EDGE_FILE_LEFT)
+      left = i;
+    if (graph.edges[i].type == SHELL_EDGE_FILE_RIGHT)
+      right = i;
+  }
+  ASSERT(left != UINT32_MAX && right != UINT32_MAX &&
+         graph.edges[left].to != graph.edges[right].to);
+  graph.edges[right].to = graph.edges[left].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ a -ef a ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_argument_cwd_contradiction) {
   shell_dep_graph_t graph;
   ASSERT(parse_cwd("cd /tmp && cat ./arg", "/base", &graph) == SHELL_DEP_OK);
@@ -5865,6 +5885,25 @@ TEST(validation_rejects_argument_document_byte_flow) {
   ASSERT(parse("cat ./file <./file", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("test -e ./file", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_claimed_filesystem_truth) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"[[ -e path ]]", "[[ ! -d path ]]",
+                                        "[[ a -nt b ]]", "[[ a -ef a ]]"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.nodes[0].cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+    graph.nodes[0].cmd.conditional_truth = SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[0].cmd.conditional_truth = SHELL_CONDITIONAL_FALSE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -e '' ]]; [[ -e path || x ]]; [[ '' -ef '' ]]", &graph) ==
+         SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
@@ -9021,8 +9060,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_wrappers_on_expression_commands);
   RUN(implicit_pipeline_duplication_validates);
   RUN(validation_rejects_empty_file_open);
+  RUN(validation_rejects_shared_comparison_operand);
   RUN(validation_rejects_argument_cwd_contradiction);
   RUN(validation_rejects_argument_document_byte_flow);
+  RUN(validation_rejects_claimed_filesystem_truth);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);

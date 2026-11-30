@@ -18769,6 +18769,7 @@ typedef struct {
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
   bool argument_document[SHELL_DEP_MAX_NODES];
+  uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
@@ -18923,10 +18924,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->type == SHELL_EDGE_FILE_LEFT) {
       index->comparison_left[edge->from]++;
       index->comparison_left_doc[edge->from] = edge->to + 1;
+      index->comparison_operand_count[edge->to]++;
     }
     if (edge->type == SHELL_EDGE_FILE_RIGHT) {
       index->comparison_right[edge->from]++;
       index->comparison_right_doc[edge->from] = edge->to + 1;
+      index->comparison_operand_count[edge->to]++;
     }
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
@@ -19516,7 +19519,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 decoded == 0)
               shape_valid = false;
           }
-          if (index.argument_document[i] && index.doc_opened[i])
+          if ((index.argument_document[i] && index.doc_opened[i]) ||
+              index.comparison_operand_count[i] > 1)
             shape_valid = false;
           if (doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
             shape_valid =
@@ -20100,6 +20104,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             g->nodes[e->from].cmd.conditional_operand_count == 0 ||
             (shell_conditional_file(
                  g->nodes[e->from].cmd.conditional_predicate) &&
+             g->nodes[e->from].cmd.conditional_truth ==
+                 SHELL_CONDITIONAL_UNKNOWN &&
              e->flags ==
                  ((uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
                   << (unsigned)(g->nodes[e->from].cmd.conditional_predicate -
@@ -20141,6 +20147,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                  SHELL_CONDITIONAL_FILE_NEWER &&
              g->nodes[e->from].cmd.conditional_predicate <=
                  SHELL_CONDITIONAL_FILE_SAME &&
+             (g->nodes[e->to].file_comparison.empty_operands != 0 ||
+              g->nodes[e->from].cmd.conditional_truth ==
+                  SHELL_CONDITIONAL_UNKNOWN) &&
              g->nodes[e->to].file_comparison.predicates ==
                  (SHELL_FILE_COMPARE_NEWER
                   << (g->nodes[e->from].cmd.conditional_predicate -
