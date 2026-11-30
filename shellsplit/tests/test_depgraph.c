@@ -5889,6 +5889,23 @@ TEST(validation_rejects_argument_document_byte_flow) {
   pass_count++;
 }
 
+TEST(validation_rejects_competing_list_connectors) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat && cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t connector = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_AND)
+      connector = i;
+  ASSERT(connector != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count] = graph.edges[connector];
+  graph.edges[graph.edge_count++].type = SHELL_EDGE_OR;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat && cat || cat; { cat; } & cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_claimed_filesystem_truth) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"[[ -e path ]]", "[[ ! -d path ]]",
@@ -9063,6 +9080,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_shared_comparison_operand);
   RUN(validation_rejects_argument_cwd_contradiction);
   RUN(validation_rejects_argument_document_byte_flow);
+  RUN(validation_rejects_competing_list_connectors);
   RUN(validation_rejects_claimed_filesystem_truth);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);

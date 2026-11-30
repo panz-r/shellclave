@@ -1518,7 +1518,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * truncated may retain timed metadata without its owner or report route.
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
  * including in a truncated graph. SEQ, AND, OR, PIPE, BACKGROUND, and GROUP
- * edges together form an acyclic control/containment topology. Shell-word
+ * edges together form an acyclic control/containment topology. A retained
+ * execution endpoint has at most one incoming SEQ/AND/OR/BACKGROUND list
+ * connector (routed PIPE edges do not count toward that limit). Shell-word
  * and dynamic-name SUBST edges form a separate acyclic expansion ancestry
  * relation; unflagged process-substitution routes are not ancestry edges. An
  * arithmetic or

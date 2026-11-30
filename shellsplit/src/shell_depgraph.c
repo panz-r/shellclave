@@ -18770,6 +18770,7 @@ typedef struct {
   bool doc_opened[SHELL_DEP_MAX_NODES];
   bool argument_document[SHELL_DEP_MAX_NODES];
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
+  uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
   uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
@@ -18946,6 +18947,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       /* Bash's file-reading command substitution opens its source FILE. */
       index->doc_opened[edge->from] = true;
     }
+    if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
+        edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND)
+      index->list_predecessors[edge->to]++;
     if (edge->type == SHELL_EDGE_ENV && from->type == SHELL_NODE_DOC)
       index->env_owner_count[edge->from]++;
     if ((edge->type == SHELL_EDGE_FILE_TEST ||
@@ -20008,6 +20012,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
+           index.list_predecessors[e->to] == 1 &&
            (e->type != SHELL_EDGE_BACKGROUND || ft != SHELL_NODE_CMD ||
             (g->status & SHELL_DEP_STATUS_TRUNCATED) ||
             g->nodes[e->from].cmd.backgrounded);
