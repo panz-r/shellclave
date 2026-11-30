@@ -5236,6 +5236,55 @@ TEST(validation_rejects_inconsistent_public_metadata) {
   pass_count++;
 }
 
+TEST(validation_rejects_mismatched_expression_and_document_roles) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[0].cmd.arithmetic_expression = "1";
+  graph.nodes[0].cmd.arithmetic_expression_length = 1;
+  graph.nodes[0].cmd.arithmetic_truth = SHELL_ARITHMETIC_NONZERO;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("((1))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[0].cmd.conditional_expression = "x";
+  graph.nodes[0].cmd.conditional_expression_length = 1;
+  graph.nodes[0].cmd.conditional_truth = SHELL_CONDITIONAL_TRUE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.nodes[0].cmd.conditional_operand_count == 1);
+  graph.nodes[0].cmd.conditional_operands[1] = "unused";
+  graph.nodes[0].cmd.conditional_operand_lengths[1] = 6;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ -e a ]]", &graph) == SHELL_DEP_OK);
+  int file = find_doc(&graph, SHELL_DOC_FILE);
+  ASSERT(file >= 0 && shell_dep_graph_validate(&graph).valid);
+  graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[file].doc.flags &= ~SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t relation = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_FILE_TEST) {
+      relation = i;
+      break;
+    }
+  ASSERT(relation != UINT32_MAX);
+  shell_dep_edge_t *edge = &graph.edges[relation];
+  edge->type = SHELL_EDGE_ARG;
+  edge->dir = SHELL_DIR_UNDIR;
+  edge->flags = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  uint32_t from = edge->from;
+  edge->from = edge->to;
+  edge->to = from;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(command_token_capacity) {
   static const unsigned counts[] = {32, 33, 47, 48, 49};
   shell_dep_graph_t *graph = malloc(sizeof(*graph));
@@ -7973,6 +8022,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_ambiguous_fd_open_forms);
   RUN(validation_rejects_corrupt_counts_documents_and_endpoint_shapes);
   RUN(validation_rejects_inconsistent_public_metadata);
+  RUN(validation_rejects_mismatched_expression_and_document_roles);
   RUN(command_token_capacity);
   RUN(validation_rejects_malformed_group_metadata);
   RUN(validation_rejects_oob_topology_and_control_cycles);

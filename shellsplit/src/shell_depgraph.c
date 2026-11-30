@@ -18629,9 +18629,11 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
     shell_dep_node_type_t from, shell_dep_node_type_t to) {
   if (from == SHELL_NODE_CMD && to == SHELL_NODE_DOC)
-    return graph->nodes[edge->to].doc.kind == SHELL_DOC_FILE;
+    return graph->nodes[edge->from].cmd.kind == SHELL_COMMAND_SIMPLE &&
+           graph->nodes[edge->to].doc.kind == SHELL_DOC_FILE;
   if (from == SHELL_NODE_DOC && to == SHELL_NODE_CMD)
-    return graph->nodes[edge->from].doc.kind == SHELL_DOC_FILE;
+    return graph->nodes[edge->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
+           graph->nodes[edge->from].doc.kind == SHELL_DOC_FILE;
   return false;
 }
 
@@ -19216,6 +19218,32 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: invalid conditional metadata",
                              i);
         continue;
+      }
+      /* Expression metadata is separate from argv and belongs only to its
+       * declared command kind. Unused operand slots must remain empty. */
+      if ((n->cmd.kind != SHELL_COMMAND_ARITHMETIC &&
+           (n->cmd.arithmetic_expression ||
+            n->cmd.arithmetic_expression_length ||
+            n->cmd.arithmetic_truth != SHELL_ARITHMETIC_UNKNOWN)) ||
+          (n->cmd.kind != SHELL_COMMAND_CONDITIONAL &&
+           (n->cmd.conditional_expression ||
+            n->cmd.conditional_expression_length ||
+            n->cmd.conditional_operand_count || n->cmd.conditional_negated ||
+            n->cmd.conditional_predicate != SHELL_CONDITIONAL_PREDICATE_NONE ||
+            n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
+            n->cmd.conditional_unresolved ||
+            n->cmd.conditional_arithmetic_unresolved))) {
+        dep_validation_error(&r, "CMD node %u: inactive expression metadata",
+                             i);
+      }
+      for (unsigned operand = n->cmd.conditional_operand_count; operand < 2;
+           operand++) {
+        if (n->cmd.conditional_operands[operand] ||
+            n->cmd.conditional_operand_lengths[operand]) {
+          dep_validation_error(&r, "CMD node %u: unused conditional operand",
+                               i);
+          break;
+        }
       }
       if (n->cmd.token_count > SHELL_DEP_MAX_TOKENS) {
         dep_validation_error(&r,
@@ -19884,6 +19912,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
+           !dep_expansion_failed_document(g, e->to) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
       break;
