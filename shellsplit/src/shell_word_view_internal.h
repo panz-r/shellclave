@@ -29,6 +29,13 @@ typedef struct {
   bool declaration_assignment;
 } shell_lex_word_view_t;
 
+/* Grammar context, not the legacy fragment kind, decides pathname expansion. */
+static SHELL_NONNULL(1) inline bool shell_lex_word_suppresses_pathname(
+    const shell_lex_word_view_t *word) {
+  return word->role == SHELL_LEX_ROLE_ASSIGNMENT ||
+         word->declaration_assignment;
+}
+
 _Static_assert(SHELL_TOKEN_TYPE_COUNT <= 64, "fragment kinds fit a bitset");
 
 /* A diagnostic token is a complete readable span in the command's immutable

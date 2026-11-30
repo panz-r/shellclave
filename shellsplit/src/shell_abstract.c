@@ -871,6 +871,22 @@ static SHELL_NONNULL(1) bool token_needs_compound_abstraction(
                                               &start, &after);
 }
 
+/* A diagnostic pattern token in assignment context contains literal pattern
+ * bytes. Let ordinary fragment inspection expose its active expansions. Both
+ * the sizing and emission passes must use this same projection. */
+static const shell_token_t *
+abstract_assignment_token(const shell_token_t *token,
+                          const shell_lex_word_view_t *word,
+                          shell_token_t *projected) {
+  if (shell_lex_word_suppresses_pathname(word) &&
+      (token->type == SHELL_TOKEN_GLOB || token->type == SHELL_TOKEN_EXTGLOB)) {
+    *projected = *token;
+    projected->type = SHELL_TOKEN_ARGUMENT;
+    return projected;
+  }
+  return token;
+}
+
 /* The count pass reserves a free element slot. type is a variable or path
  * kind in [SHELL_ABSTRACT_EV, SHELL_ABSTRACT_HP], with a matching source span.
  * in_double marks a path span read inside double quotes; open_quote and
@@ -1005,7 +1021,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 8) bool compound_abstract_append_fragment(
  * type. Each executable child remains a separate shell inspection. */
 static SHELL_NONNULL(1, 2) void abstract_word_features(
     shell_abstract_command_t *command, const shell_token_t *token,
-    bool redirect_operand) {
+    bool redirect_operand, bool suppress_glob) {
   shell_token_regions_t regions;
   if (!redirect_operand && token->type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
     shell_conditional_t condition =
@@ -1019,10 +1035,11 @@ static SHELL_NONNULL(1, 2) void abstract_word_features(
         .regions = {{token->start, token->length, SHELL_TOKEN_REGION_WORD}},
         .count = 1};
   }
-  if (!redirect_operand && (token->type == SHELL_TOKEN_COMMAND ||
-                            token->type == SHELL_TOKEN_ARGUMENT ||
-                            token->type == SHELL_TOKEN_VARIABLE ||
-                            token->type == SHELL_TOKEN_VARIABLE_QUOTED))
+  if (!redirect_operand && !suppress_glob &&
+      (token->type == SHELL_TOKEN_COMMAND ||
+       token->type == SHELL_TOKEN_ARGUMENT ||
+       token->type == SHELL_TOKEN_VARIABLE ||
+       token->type == SHELL_TOKEN_VARIABLE_QUOTED))
     command->has_globs |=
         shell_source_word_has_parameter_value_glob(token->start, token->length);
   for (unsigned i = 0; i < regions.count; ++i) {
@@ -1270,8 +1287,15 @@ abstract_command_parse_impl(const char *command, size_t command_length,
     /* An expandable heredoc body is not a token of its command; the
      * tokenizer reports its executable substitutions. */
     abst->has_cmd_subst |= cmds[c].has_subshells;
+    shell_lex_word_iterator_t words;
+    shell_lex_word_iterator_init(&words, &cmds[c]);
+    shell_lex_word_view_t word = {0};
     for (size_t i = 0; i < cmds[c].token_count; i++) {
-      const shell_token_t *token = &cmds[c].tokens[i];
+      if (i == word.after)
+        (void)shell_lex_word_next(&words, &word);
+      shell_token_t projected;
+      const shell_token_t *token =
+          abstract_assignment_token(&cmds[c].tokens[i], &word, &projected);
       /* Use the emission predicate, including multi-expansion quoted words.
        * Filtering only COMMAND/ARGUMENT undercounts VARIABLE_QUOTED tokens. */
       if (!token_needs_compound_abstraction(token))
@@ -1349,11 +1373,15 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         i = word.after - 1;
       }
 
+      shell_token_t projected;
+      tok = abstract_assignment_token(tok, &word, &projected);
+      bool suppress_glob = shell_lex_word_suppresses_pathname(&word);
+
       /* A simple word may combine a literal path prefix with one or more
        * parameters. Extract those spans independently without turning the
        * containing argv word into separate shell tokens. */
       if (!redirect_operand && token_needs_compound_abstraction(tok)) {
-        abstract_word_features(abst, tok, false);
+        abstract_word_features(abst, tok, false, suppress_glob);
         compound_indices[SHELL_ABSTRACT_EV] = idx_ev;
         compound_indices[SHELL_ABSTRACT_PV] = idx_pv;
         compound_indices[SHELL_ABSTRACT_SV] = idx_sv;
@@ -1432,7 +1460,9 @@ abstract_command_parse_impl(const char *command, size_t command_length,
           redirect_operand ||
           try_abstract_type(tok->type, tok->start, tok->length, &ab_type);
       if (abstractable)
-        abstract_word_features(abst, tok, redirect_operand);
+        abstract_word_features(abst, tok, redirect_operand, suppress_glob);
+      if (suppress_glob && ab_type == SHELL_ABSTRACT_GB)
+        abstractable = false;
       redirect_operand = false;
 
       if (!abstractable)
@@ -2053,8 +2083,10 @@ static SHELL_NONNULL(1) bool token_is_option(const shell_token_t *token) {
 static SHELL_NONNULL(1) const
     char *token_abbreviation(const shell_lex_word_view_t *word) {
   const shell_token_t *token = &word->span;
-  if (word->fragment_kinds & ((UINT64_C(1) << SHELL_TOKEN_GLOB) |
-                              (UINT64_C(1) << SHELL_TOKEN_EXTGLOB)))
+  bool suppress_glob = shell_lex_word_suppresses_pathname(word);
+  if (!suppress_glob &&
+      (word->fragment_kinds & ((UINT64_C(1) << SHELL_TOKEN_GLOB) |
+                               (UINT64_C(1) << SHELL_TOKEN_EXTGLOB))))
     return "GB";
   /* Active glob syntax takes precedence over option spelling, as in
    * shell_classify_raw_token(): only an ordinary option-shaped word is an
@@ -2082,7 +2114,7 @@ static SHELL_NONNULL(1) const
   case SHELL_ABSTRACT_HP:
     return "HP";
   case SHELL_ABSTRACT_GB:
-    return "GB";
+    return suppress_glob ? "STR" : "GB";
   case SHELL_ABSTRACT_CS:
     return "CS";
   case SHELL_ABSTRACT_AR:

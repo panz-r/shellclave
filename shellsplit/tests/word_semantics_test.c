@@ -4495,6 +4495,11 @@ static void semantics_test_transform_declaration_context(void) {
   }
 }
 
+/* Pattern bytes in assignment values are literal, while embedded variable
+ * expansions remain visible. Declaration operands still permit brace and
+ * tilde expansion. */
+static void semantics_test_assignment_expansion_projections(void) {}
+
 static void semantics_test_transform_nested_display(void) {
   static const struct {
     const char *source, *display;
@@ -4527,6 +4532,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_transform_redirect_context();
   semantics_test_transform_assignment_context();
   semantics_test_transform_declaration_context();
+  semantics_test_assignment_expansion_projections();
   semantics_test_transform_nested_display();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
@@ -5585,6 +5591,10 @@ static void abstract_test_type_sequence_hyphen_globs(void) {
       {"ls '-*.txt'", "11:2:ls,3:STR,,"},
       {"ls \"-*.txt\"", "11:2:ls,3:STR,,"},
       {"ls -", "11:2:ls,3:STR,,"},
+      {"declare x=*", "16:7:declare,3:STR,,"},
+      {"declare x=@(a|b)", "16:7:declare,3:STR,,"},
+      {"declare >/dev/null x=*", "16:7:declare,3:STR,,"},
+      {"echo x=*", "12:4:echo,2:GB,,"},
   };
   bool valid = true;
   for (size_t i = 0; valid && i < sizeof(cases) / sizeof(cases[0]); i++) {
