@@ -5520,6 +5520,21 @@ TEST(validation_rejects_expansion_of_literal_heredoc) {
   pass_count++;
 }
 
+TEST(validation_rejects_dup_without_redirect_metadata) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3>&1", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t owner = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_FD_OPEN &&
+        graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP)
+      owner = graph.edges[i].from;
+  ASSERT(owner != UINT32_MAX && graph.nodes[owner].cmd.has_redirections);
+  graph.nodes[owner].cmd.has_redirections = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_word_expansion_into_arithmetic) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo $(printf x); ((1))", &graph) == SHELL_DEP_OK);
@@ -8561,6 +8576,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_group_and_expression_effects);
   RUN(validation_rejects_missing_operand_and_effect_facts);
   RUN(validation_rejects_expansion_of_literal_heredoc);
+  RUN(validation_rejects_dup_without_redirect_metadata);
   RUN(validation_rejects_word_expansion_into_arithmetic);
   RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);

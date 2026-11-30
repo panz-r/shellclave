@@ -19946,6 +19946,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       /* An opened document is a file, heredoc or here-string for input and a
        * file for output; an environment assignment is not a byte stream. */
       ok = dep_fd_open_edge_form_valid(e, ft, tt) &&
+           (!(e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP) ||
+            ft != SHELL_NODE_CMD || g->nodes[e->from].cmd.has_redirections) &&
            (ft != SHELL_NODE_DOC ||
             g->nodes[e->from].doc.kind != SHELL_DOC_ENVVAR) &&
            (tt != SHELL_NODE_DOC ||
