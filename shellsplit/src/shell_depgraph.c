@@ -20003,6 +20003,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
            g->nodes[e->from].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+            (e->flags & (e->flags - 1u)) == 0) &&
+           (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             g->nodes[e->from].cmd.conditional_operand_count == 0 ||
             (shell_conditional_file(
                  g->nodes[e->from].cmd.conditional_predicate) &&
@@ -20031,6 +20033,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     case SHELL_EDGE_FILE_COMPARE:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FILE_COMPARISON &&
            g->nodes[e->from].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
+           (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+            (g->nodes[e->to].file_comparison.predicates &
+             (g->nodes[e->to].file_comparison.predicates - 1u)) == 0) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             g->nodes[e->from].cmd.conditional_operand_count == 0 ||
             (g->nodes[e->from].cmd.conditional_predicate >=

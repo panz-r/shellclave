@@ -5620,6 +5620,36 @@ TEST(validation_rejects_substitution_from_failed_file) {
   pass_count++;
 }
 
+TEST(validation_rejects_ambiguous_conditional_primary_operator) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -e a && -d b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t unary = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_FILE_TEST)
+      unary = i;
+  ASSERT(unary != UINT32_MAX);
+  ASSERT(graph.nodes[graph.edges[unary].from].cmd.conditional_operand_count ==
+         0);
+  graph.edges[unary].flags |= SHELL_DEP_EDGE_FLAG_FILE_TEST_EXECUTABLE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ a -nt b && c -ot d ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t comparison = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_FILE_COMPARISON)
+      comparison = i;
+  ASSERT(comparison != UINT32_MAX);
+  graph.nodes[comparison].file_comparison.predicates |= SHELL_FILE_COMPARE_SAME;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* The operator can actually be ambiguous in an argv-based test. */
+  ASSERT(parse("test \"$op\" path", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test a \"$op\" b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_multiple_environment_owners) {
   shell_dep_graph_t graph;
   ASSERT(parse("x=1; cat", &graph) == SHELL_DEP_OK);
@@ -8679,6 +8709,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_word_expansion_into_arithmetic);
   RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);
+  RUN(validation_rejects_ambiguous_conditional_primary_operator);
   RUN(validation_rejects_multiple_environment_owners);
   RUN(validation_rejects_wrappers_on_expression_commands);
   RUN(implicit_pipeline_duplication_validates);
