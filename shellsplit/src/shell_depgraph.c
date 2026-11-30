@@ -19613,6 +19613,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           target_valid ? index.time_target_timer_count[target] : 0;
       bool empty_pipeline = n->time.length == 0 && target_valid &&
                             g->nodes[target].type == SHELL_NODE_CMD &&
+                            g->nodes[target].cmd.kind == SHELL_COMMAND_SIMPLE &&
+                            !g->nodes[target].cmd.has_redirections &&
                             g->nodes[target].cmd.token_count == 0;
       uint32_t target_time_id = 0;
       if (target_valid && g->nodes[target].type == SHELL_NODE_CMD)
@@ -19846,8 +19848,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
             ft == SHELL_NODE_TIME) &&
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP ||
-            (tt == SHELL_NODE_ENDPOINT && g->nodes[e->to].endpoint.reserved ==
-                                              DEP_ENDPOINT_TERMINAL_PIPE)) &&
+            (tt == SHELL_NODE_ENDPOINT &&
+             g->nodes[e->to].endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE &&
+             e->target_fd == 0)) &&
            e->source_fd != SHELL_DEP_FD_NONE &&
            e->target_fd != SHELL_DEP_FD_NONE;
       break;
@@ -19943,6 +19946,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FD_CLOSE:
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) && ft == tt &&
+           (ft != SHELL_NODE_CMD || g->nodes[e->from].cmd.has_redirections) &&
            e->from == e->to && e->source_fd != SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            e->flags == SHELL_DEP_EDGE_FLAG_NONE && e->dir == SHELL_DIR_FORWARD;

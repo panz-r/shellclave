@@ -5516,6 +5516,37 @@ TEST(validation_rejects_missing_here_string_word) {
   pass_count++;
 }
 
+TEST(validation_rejects_empty_measured_command_span) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"time ((1))", "time [[ x ]]",
+                                        "time >out"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int timer = find_time(&graph);
+    ASSERT(timer >= 0 && graph.nodes[timer].time.length > 0);
+    graph.nodes[timer].time.length = 0;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("time", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_close_without_redirect_metadata) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3>&-", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t owner = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_FD_CLOSE)
+      owner = graph.edges[i].from;
+  ASSERT(owner != UINT32_MAX && graph.nodes[owner].cmd.has_redirections);
+  graph.nodes[owner].cmd.has_redirections = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_inconsistent_effective_command_position) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
@@ -5572,6 +5603,21 @@ TEST(validation_rejects_duplicate_single_primary_observations) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("[[ -e a && b -nt c ]]", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_invalid_terminal_pipe_reader) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat <in", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t pipe = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_PIPE &&
+        graph.nodes[graph.edges[i].to].type == SHELL_NODE_ENDPOINT)
+      pipe = i;
+  ASSERT(pipe != UINT32_MAX && graph.edges[pipe].target_fd == 0);
+  graph.edges[pipe].target_fd = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -8430,8 +8476,11 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_group_and_expression_effects);
   RUN(validation_rejects_missing_operand_and_effect_facts);
   RUN(validation_rejects_missing_here_string_word);
+  RUN(validation_rejects_empty_measured_command_span);
+  RUN(validation_rejects_close_without_redirect_metadata);
   RUN(validation_rejects_inconsistent_effective_command_position);
   RUN(validation_rejects_duplicate_single_primary_observations);
+  RUN(validation_rejects_invalid_terminal_pipe_reader);
   RUN(validation_rejects_contradictory_conditional_summaries);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
