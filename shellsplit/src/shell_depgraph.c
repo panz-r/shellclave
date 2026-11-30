@@ -19433,6 +19433,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           shape_valid = doc->path == NULL && doc->path_len == 0 &&
                         doc->name != NULL && doc->name_len > 0 &&
                         (doc->flags & ~SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) == 0;
+          if (shape_valid && doc->value) {
+            shell_source_decoded_assignment_t assignment;
+            shape_valid =
+                dep_doc_env_assignment(doc, NULL, NULL, &assignment) &&
+                assignment.append ==
+                    ((doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0);
+          }
           break;
         }
       }
@@ -19922,7 +19929,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL);
       break;
     case SHELL_EDGE_ARG:
-      ok = dep_arg_edge_endpoints_valid(g, e, ft, tt);
+      ok = dep_arg_edge_endpoints_valid(g, e, ft, tt) &&
+           !dep_expansion_failed_document(g, e->from) &&
+           !dep_expansion_failed_document(g, e->to);
       break;
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&

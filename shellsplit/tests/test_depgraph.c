@@ -5329,6 +5329,42 @@ TEST(validation_rejects_missing_operand_and_effect_facts) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   graph.status &= ~SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("echo /file", &graph) == SHELL_DEP_OK);
+  int file = find_file_doc(&graph, "/file");
+  ASSERT(file >= 0 && shell_dep_graph_validate(&graph).valid);
+  graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type == SHELL_EDGE_ARG) {
+      uint32_t from = graph.edges[i].from;
+      graph.edges[i].from = graph.edges[i].to;
+      graph.edges[i].to = from;
+    }
+  }
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("x+=1", &graph) == SHELL_DEP_OK);
+  int env = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(env >= 0 && shell_dep_graph_validate(&graph).valid);
+  graph.nodes[env].doc.flags &= ~SHELL_DEP_DOC_FLAG_ENVVAR_APPEND;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("x=1", &graph) == SHELL_DEP_OK);
+  env = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(env >= 0 && shell_dep_graph_validate(&graph).valid);
+  graph.nodes[env].doc.flags |= SHELL_DEP_DOC_FLAG_ENVVAR_APPEND;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[env].doc.flags &= ~SHELL_DEP_DOC_FLAG_ENVVAR_APPEND;
+  static const char malformed[] = "bad-name=1";
+  shell_dep_doc_t *doc = &graph.nodes[env].doc;
+  doc->name = malformed;
+  doc->name_len = 8;
+  doc->value = malformed + 9;
+  doc->value_len = 1;
+  size_t name_length = 0;
+  ASSERT(!shell_dep_doc_env_name_length(doc, &name_length));
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
