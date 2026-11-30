@@ -18630,13 +18630,23 @@ static SHELL_NONNULL(1) bool dep_fd_open_edge_form_valid(
 static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
     shell_dep_node_type_t from, shell_dep_node_type_t to) {
-  if (from == SHELL_NODE_CMD && to == SHELL_NODE_DOC)
-    return graph->nodes[edge->from].cmd.kind == SHELL_COMMAND_SIMPLE &&
-           graph->nodes[edge->to].doc.kind == SHELL_DOC_FILE;
-  if (from == SHELL_NODE_DOC && to == SHELL_NODE_CMD)
-    return graph->nodes[edge->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
-           graph->nodes[edge->from].doc.kind == SHELL_DOC_FILE;
-  return false;
+  const shell_dep_cmd_t *cmd;
+  const shell_dep_doc_t *doc;
+  if (from == SHELL_NODE_CMD && to == SHELL_NODE_DOC) {
+    cmd = &graph->nodes[edge->from].cmd;
+    doc = &graph->nodes[edge->to].doc;
+  } else if (from == SHELL_NODE_DOC && to == SHELL_NODE_CMD) {
+    cmd = &graph->nodes[edge->to].cmd;
+    doc = &graph->nodes[edge->from].doc;
+  } else {
+    return false;
+  }
+  /* Argument documents use the owning command's expansion CWD, not an
+   * unrelated entry from the same pool. */
+  return cmd->kind == SHELL_COMMAND_SIMPLE && doc->kind == SHELL_DOC_FILE &&
+         cmd->cwd_known == doc->cwd_known &&
+         cmd->cwd_absolute == doc->cwd_absolute &&
+         (!cmd->cwd_known || cmd->cwd_offset == doc->cwd_offset);
 }
 
 static bool dep_time_owner_valid(const shell_dep_graph_t *graph,
@@ -18758,6 +18768,7 @@ typedef struct {
   bool doc_setup[SHELL_DEP_MAX_NODES];
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
+  bool argument_document[SHELL_DEP_MAX_NODES];
   uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
@@ -18920,6 +18931,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if (edge->type == SHELL_EDGE_ARG) {
+      index->argument_document[edge->from] |= from->type == SHELL_NODE_DOC;
+      index->argument_document[edge->to] |= to->type == SHELL_NODE_DOC;
+    }
     if (edge->type == SHELL_EDGE_FD_OPEN || edge->type == SHELL_EDGE_READ ||
         edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) {
       index->doc_opened[edge->from] |= from->type == SHELL_NODE_DOC;
@@ -19501,6 +19516,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 decoded == 0)
               shape_valid = false;
           }
+          if (index.argument_document[i] && index.doc_opened[i])
+            shape_valid = false;
           if (doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
             shape_valid =
                 shape_valid && doc->flags == SHELL_DEP_DOC_FLAG_IMPLICIT &&

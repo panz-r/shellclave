@@ -1490,8 +1490,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * Each FILE_COMPARISON has exactly one incoming FILE_COMPARE from a CMD and
  * one outgoing FILE_LEFT and FILE_RIGHT to FILE documents. These relations
  * have no descriptors or flags; kind and empty-operand bits belong to the node.
- * A statically empty FILE pathname cannot supply setup or content flow; it may
- * be retained as an unreached or comparison operand.
+ * An ARG document uses its command's CWD facts and cannot also be a file-open
+ * or content-flow resource. A statically empty FILE pathname cannot supply
+ * setup or content flow; it may be retained as an unreached or comparison
+ * operand.
  * Single-primary conditional summaries must agree with their FILE_TEST or
  * FILE_COMPARISON relations, including the borrowed operand spans. Conditional
  * operand spans are ordered and contained in the borrowed expression; only

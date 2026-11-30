@@ -5823,6 +5823,52 @@ TEST(validation_rejects_empty_file_open) {
   pass_count++;
 }
 
+TEST(validation_rejects_argument_cwd_contradiction) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cd /tmp && cat ./arg", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t owner = UINT32_MAX, document = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_ARG &&
+        graph.nodes[edge->to].doc.path_len == 5 &&
+        memcmp(graph.nodes[edge->to].doc.path, "./arg", 5) == 0) {
+      owner = edge->from;
+      document = edge->to;
+    }
+  }
+  ASSERT(owner != UINT32_MAX && document != UINT32_MAX);
+  ASSERT(graph.nodes[owner].cmd.cwd_known &&
+         graph.nodes[document].doc.cwd_known &&
+         graph.nodes[document].doc.cwd_offset != graph.nodes[0].cmd.cwd_offset);
+  graph.nodes[document].doc.cwd_offset = graph.nodes[0].cmd.cwd_offset;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_argument_document_byte_flow) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat ./arg <input", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t arg = UINT32_MAX, read = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type == SHELL_EDGE_ARG)
+      arg = i;
+    if (graph.edges[i].type == SHELL_EDGE_READ &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+      read = i;
+  }
+  ASSERT(arg != UINT32_MAX && read != UINT32_MAX &&
+         graph.edges[arg].to != graph.edges[read].from);
+  graph.edges[read].from = graph.edges[arg].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat ./file <./file", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test -e ./file", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(spaced_duplicate_followed_by_redirect) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {": >& 2>&1", "( : ) <& 0>&1",
@@ -8975,6 +9021,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_wrappers_on_expression_commands);
   RUN(implicit_pipeline_duplication_validates);
   RUN(validation_rejects_empty_file_open);
+  RUN(validation_rejects_argument_cwd_contradiction);
+  RUN(validation_rejects_argument_document_byte_flow);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
