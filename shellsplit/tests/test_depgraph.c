@@ -9006,6 +9006,46 @@ TEST(background_metadata_covers_complete_async_list) {
   pass_count++;
 }
 
+TEST(validation_rejects_static_empty_file_use) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("test -e x; [[ a -nt '' ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int empty = find_file_doc(&graph, "''");
+  uint32_t test = round3_find_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(empty >= 0 && test != UINT32_MAX);
+  graph.edges[test].to = (uint32_t)empty;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo x >out; [[ a -nt '' ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  empty = find_file_doc(&graph, "''");
+  int out = find_file_doc(&graph, "out");
+  ASSERT(empty >= 0 && out >= 0);
+  bool found = false;
+  for (uint32_t edge = 0; edge < graph.edge_count; edge++) {
+    if (graph.edges[edge].type != SHELL_EDGE_WRITE ||
+        graph.edges[edge].to != (uint32_t)out)
+      continue;
+    graph.edges[edge].to = (uint32_t)empty;
+    found = true;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    break;
+  }
+  ASSERT(found);
+  /* An argument document is a path use as well. */
+  ASSERT(parse("cat ./arg", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int argument = find_file_doc(&graph, "./arg");
+  ASSERT(argument >= 0);
+  graph.nodes[argument].doc.path = "''";
+  graph.nodes[argument].doc.path_len = 2;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* An unreached empty redirection is retained without claiming file use. */
+  ASSERT(parse("false && : >''", &graph) == SHELL_DEP_OK);
+  ASSERT(find_file_doc(&graph, "''") >= 0);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_noncontained_group_span) {
   shell_dep_graph_t graph;
   ASSERT(parse("{ { :; }; }; { :; }", &graph) == SHELL_DEP_OK);
@@ -9152,6 +9192,7 @@ int main(int argc, char **argv) {
   printf("\nGraph Integrity:\n");
   RUN(validation_matrix);
   RUN(background_metadata_covers_complete_async_list);
+  RUN(validation_rejects_static_empty_file_use);
   RUN(validation_rejects_noncontained_group_span);
   RUN(validation_rejects_mismatched_timed_group_span);
   RUN(validation_rejects_failed_transient_file);

@@ -19523,7 +19523,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           /* A nonempty source spelling can decode to an empty pathname.
            * Such an operand can be retained without opening anything, or as
            * a comparison operand, but never as setup or content flow. */
-          if (shape_valid && index.doc_opened[i] &&
+          if (shape_valid &&
+              (index.doc_opened[i] || index.argument_document[i]) &&
               !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                               SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
                               SHELL_DEP_DOC_FLAG_IMPLICIT))) {
