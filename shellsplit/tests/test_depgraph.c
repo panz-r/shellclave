@@ -6086,6 +6086,30 @@ TEST(command_token_capacity) {
   pass_count++;
 }
 
+TEST(validation_rejects_invalid_conditional_operand_spans) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ x == y ]]; [[ z ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int first = find_nth_cmd(&graph, 0), second = find_nth_cmd(&graph, 1);
+  ASSERT(first >= 0 && second >= 0);
+  shell_dep_cmd_t *cmd = &graph.nodes[first].cmd;
+  ASSERT(cmd->conditional_operand_count == 2);
+  const char *left = cmd->conditional_operands[0];
+  const char *right = cmd->conditional_operands[1];
+  ASSERT(cmd->conditional_operand_lengths[0] == 1 &&
+         cmd->conditional_operand_lengths[1] == 1);
+  cmd->conditional_operands[0] = right;
+  cmd->conditional_operands[1] = left;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  cmd->conditional_operands[1] = right;
+  cmd->conditional_operands[0] =
+      graph.nodes[second].cmd.conditional_operands[0];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  cmd->conditional_operands[0] = left;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_malformed_group_metadata) {
   shell_dep_graph_t graph = {0};
   ASSERT(parse("{ { echo inner; }; }", &graph) == SHELL_DEP_OK);
@@ -8818,6 +8842,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_inactive_command_identity);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
+  RUN(validation_rejects_invalid_conditional_operand_spans);
   RUN(validation_rejects_malformed_group_metadata);
   RUN(validation_rejects_oob_topology_and_control_cycles);
   RUN(validation_defensive_diagnostics_matrix);

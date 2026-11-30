@@ -18689,6 +18689,28 @@ static bool dep_logical_env_name_valid(const char *name, uint32_t length) {
   return true;
 }
 
+/* Conditional operand spans are borrowed from the expression, in source
+ * order. Compare integer addresses without subtracting unrelated pointers or
+ * forming an out-of-range end pointer. Readability remains a caller contract.
+ */
+static SHELL_NONNULL(1) bool dep_conditional_spans_valid(
+    const shell_dep_cmd_t *cmd) {
+  uintptr_t base = (uintptr_t)cmd->conditional_expression;
+  uintptr_t previous_end = 0;
+  for (unsigned i = 0; i < cmd->conditional_operand_count; ++i) {
+    uintptr_t address = (uintptr_t)cmd->conditional_operands[i];
+    if (address < base)
+      return false;
+    uintptr_t offset = address - base;
+    if (offset < previous_end || offset > cmd->conditional_expression_length ||
+        cmd->conditional_operand_lengths[i] >
+            cmd->conditional_expression_length - offset)
+      return false;
+    previous_end = offset + cmd->conditional_operand_lengths[i];
+  }
+  return true;
+}
+
 /* Whether node is a FILE document whose name failed to expand: no file was
  * opened for it, so no setup or byte flow may touch it. A dynamic-name SUBST
  * edge still describes the expansion that was attempted. */
@@ -19245,7 +19267,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              !n->cmd.conditional_operand_lengths[1])) ||
            n->cmd.conditional_operand_count !=
                shell_conditional_arity(n->cmd.conditional_predicate) ||
-           n->cmd.conditional_truth > SHELL_CONDITIONAL_TRUE)) {
+           n->cmd.conditional_truth > SHELL_CONDITIONAL_TRUE ||
+           !dep_conditional_spans_valid(&n->cmd))) {
         dep_validation_error(&r, "CMD node %u: invalid conditional metadata",
                              i);
         continue;
