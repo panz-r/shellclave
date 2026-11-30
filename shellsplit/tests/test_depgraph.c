@@ -6095,6 +6095,23 @@ static uint32_t validation_find_edge(const shell_dep_graph_t *graph,
   return UINT32_MAX;
 }
 
+TEST(validation_rejects_open_without_redirect_metadata) {
+  static const char *const sources[] = {"exec 3>out", "exec 3<input",
+                                        "exec 3>&1"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = validation_find_edge(&graph, SHELL_EDGE_FD_OPEN);
+    ASSERT(edge != UINT32_MAX);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && graph.nodes[owner].cmd.has_redirections);
+    graph.nodes[owner].cmd.has_redirections = false;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_orphan_environment_read) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
@@ -8930,6 +8947,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_inactive_command_identity);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
+  RUN(validation_rejects_open_without_redirect_metadata);
   RUN(validation_rejects_orphan_environment_read);
   RUN(validation_rejects_invalid_conditional_operand_spans);
   RUN(validation_rejects_mismatched_conditional_file_test);

@@ -20019,6 +20019,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->dir == SHELL_DIR_FORWARD &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
+      /* Opening a document originates in redirection syntax, unlike an
+       * inherited route. Duplication is checked above. */
+      if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC)
+        ok = g->nodes[e->from].cmd.has_redirections;
+      if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD)
+        ok = g->nodes[e->to].cmd.has_redirections;
       break;
     case SHELL_EDGE_FD_CLOSE:
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) && ft == tt &&

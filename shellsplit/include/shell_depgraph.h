@@ -1495,7 +1495,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * operand spans are ordered and contained in the borrowed expression; only
  * numeric or compound conditions may carry an arithmetic coverage barrier.
  * ENV_READ documents have logical identifiers and one ENV_READ edge (a
- * truncated graph may lack it).
+ * truncated graph may lack it). A command that opens a document requires
+ * explicit redirection metadata.
  * FD_OPEN is a forward setup binding: execution→DOC for output, DOC→execution
  * for input, execution→ENDPOINT for process-substitution output, or
  * execution/ENDPOINT→execution for descriptor routing. An internal retained
