@@ -4663,6 +4663,13 @@ TEST(validation_matrix) {
       left = g.edges[e].to;
   ASSERT(comparison != UINT32_MAX && left != UINT32_MAX &&
          shell_dep_graph_validate(&g).valid);
+  g.nodes[comparison].file_comparison.empty_operands = 1;
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+  g.nodes[comparison].file_comparison.empty_operands = 0;
+  g.nodes[left].doc.flags |= SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(!shell_dep_graph_validate(&g).valid);
+  g.nodes[left].doc.flags &= ~SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(shell_dep_graph_validate(&g).valid);
   g.nodes[left].doc.flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
   g.nodes[left].doc.value = "a";
   g.nodes[left].doc.value_len = 1;
@@ -4671,6 +4678,9 @@ TEST(validation_matrix) {
   validation = shell_dep_graph_validate(&g);
   ASSERT(!validation.valid &&
          strstr(validation.errors[0].msg, "empty operand") != NULL);
+
+  ASSERT(parse("[[ '' -ef b ]]", &g) == SHELL_DEP_OK &&
+         shell_dep_graph_validate(&g).valid);
 
   /* An absolute CWD classification needs an absolute entry. */
   ASSERT(parse_cwd("echo >out", "relative", &g) == SHELL_DEP_OK);
@@ -5317,6 +5327,28 @@ TEST(validation_rejects_oob_topology_and_control_cycles) {
     saw_cycle =
         saw_cycle || strstr(validation.errors[error].msg, "cycle") != NULL;
   ASSERT(!validation.valid && saw_cycle);
+
+  ASSERT(parse("echo $(echo x)", &graph) == SHELL_DEP_OK &&
+         shell_dep_graph_validate(&graph).valid);
+  uint32_t subst = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        (graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD)) {
+      subst = i;
+      break;
+    }
+  ASSERT(subst != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  shell_dep_edge_t reverse = graph.edges[subst];
+  reverse.from = graph.edges[subst].to;
+  reverse.to = graph.edges[subst].from;
+  graph.edges[graph.edge_count++] = reverse;
+  validation = shell_dep_graph_validate(&graph);
+  saw_cycle = false;
+  for (uint32_t error = 0; error < validation.error_count; error++)
+    saw_cycle |=
+        strstr(validation.errors[error].msg,
+               "shell-word substitution ancestry contains a cycle") != NULL;
+  ASSERT(!validation.valid && saw_cycle);
   pass_count++;
 }
 
@@ -5913,7 +5945,14 @@ TEST(validation_rejects_duplicate_time_report_routes) {
           graph.nodes[graph.edges[e].to].type == SHELL_NODE_DOC)
         report = e;
     ASSERT(report != UINT32_MAX);
+    graph.edges[report].source_fd_name = "x";
+    graph.edges[report].source_fd_name_len = 1;
     graph.edges[graph.edge_count++] = graph.edges[report];
+    graph.edges[graph.edge_count - 1].source_fd_name = NULL;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.edges[report].source_fd_name = NULL;
+    graph.edges[report].source_fd_name_len = 0;
+    graph.edges[graph.edge_count - 1].source_fd_name_len = 0;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
     /* Without the repeat, the route classification is what it was. */
     graph.edge_count--;

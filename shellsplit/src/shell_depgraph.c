@@ -18720,6 +18720,7 @@ typedef struct {
   bool endpoint_has_setup[SHELL_DEP_MAX_NODES];
   bool endpoint_has_consumer[SHELL_DEP_MAX_NODES];
   bool endpoint_topology_valid[SHELL_DEP_MAX_NODES];
+  bool word_substitution;
   uint32_t control_head[SHELL_DEP_MAX_NODES];
   uint32_t control_next[SHELL_DEP_MAX_EDGES];
   uint16_t comparison_owner[SHELL_DEP_MAX_NODES];
@@ -18846,6 +18847,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->from >= graph->node_count || edge->to >= graph->node_count)
       continue;
     index->edge_in_bounds[edge_index] = true;
+    index->word_substitution |=
+        edge->type == SHELL_EDGE_SUBST &&
+        (edge->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0;
     if (edge->type == SHELL_EDGE_FILE_COMPARE)
       index->comparison_owner[edge->to]++;
     if (edge->type == SHELL_EDGE_FILE_LEFT) {
@@ -18924,6 +18928,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
                 break;
               }
           index->time_external_match[edge->from] &= declared;
+        } else if (report_flow &&
+                   ((edge->source_fd_name_len && !edge->source_fd_name) ||
+                    (edge->target_fd_name_len && !edge->target_fd_name))) {
+          /* The edge diagnostic below rejects missing names. Do not compare
+           * a missing span while building the route identity index. */
+          index->time_topology_valid[edge->from] = false;
         } else if (report_flow) {
           /* Each internal route counts once, so that SHELL_TIME_REPORT_MULTIPLE
            * implies two destinations; a repeated edge contradicts the
@@ -19035,6 +19045,32 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
     }
   }
   return visited == graph->node_count;
+}
+
+/* Shell-word substitutions form a separate ancestry relation. Do not mix it
+ * with control or unflagged dynamic descriptor routing. Reuse the control
+ * index's bounded adjacency storage after its own cycle check. */
+static SHELL_NONNULL(1, 2) bool dep_validation_word_acyclic(
+    const shell_dep_graph_t *graph, dep_validation_index_t *index) {
+  bool any = false;
+  for (uint32_t i = 0; i < graph->edge_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (!index->edge_in_bounds[i] || edge->type != SHELL_EDGE_SUBST ||
+        !(edge->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD))
+      continue;
+    if (!any) {
+      for (uint32_t node = 0; node < graph->node_count; node++) {
+        index->control_head[node] = UINT32_MAX;
+        index->control_indegree[node] = 0;
+      }
+      any = true;
+    }
+    index->control_next[i] = index->control_head[edge->from];
+    index->control_head[edge->from] = i;
+    index->control_indegree[edge->to]++;
+  }
+  return !any || dep_validation_control_acyclic(graph, index);
 }
 
 /* Every validation failure goes through these helpers, so the result keeps
@@ -19403,18 +19439,33 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(
             &r, "FILE_COMPARISON node %u: invalid kind, operands or owner", i);
       } else {
-        /* A known-empty operand has no file identity, so its document holds
-         * no resolved nonempty path. */
+        /* Comparisons record known-empty paths on the comparison, never as
+         * redirection expansion failures. Dynamic empty operands retain their
+         * source spelling; static ones must decode to zero bytes. */
         for (unsigned side = 0; side < 2; side++) {
           uint32_t operand = side ? index.comparison_right_doc[i]
                                   : index.comparison_left_doc[i];
-          if ((n->file_comparison.empty_operands & (1u << side)) &&
-              operand != 0 && g->nodes[operand - 1].type == SHELL_NODE_DOC &&
-              (g->nodes[operand - 1].doc.flags &
-               SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
+          if (operand == 0 || g->nodes[operand - 1].type != SHELL_NODE_DOC ||
+              g->nodes[operand - 1].doc.kind != SHELL_DOC_FILE)
+            continue; /* Invalid endpoint types are reported below. */
+          const shell_dep_doc_t *doc = &g->nodes[operand - 1].doc;
+          if (doc->flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)
+            dep_validation_error(&r,
+                                 "FILE_COMPARISON node %u: operand has "
+                                 "an expansion-failure flag",
+                                 i);
+          if (!(n->file_comparison.empty_operands & (1u << side)))
+            continue;
+          size_t decoded = 0;
+          if ((doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
+              (!(doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) && doc->path &&
+               doc->path_len &&
+               (shell_process_measure_word_value(
+                    doc->path, doc->path_len, &decoded) != SHELL_PROCESS_OK ||
+                decoded != 0)))
             dep_validation_error(&r,
                                  "FILE_COMPARISON node %u: empty operand "
-                                 "has a resolved path",
+                                 "has a nonempty or invalid path",
                                  i);
         }
       }
@@ -19845,6 +19896,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       !dep_validation_control_acyclic(g, &index)) {
     dep_validation_error(&r, "control topology contains a cycle");
   }
+  if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+      index.word_substitution && !dep_validation_word_acyclic(g, &index))
+    dep_validation_error(&r,
+                         "shell-word substitution ancestry contains a cycle");
 
   return r;
 }

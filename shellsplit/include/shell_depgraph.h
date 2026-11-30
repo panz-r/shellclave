@@ -89,7 +89,9 @@ typedef enum {
    *
    * The executor contract: the input starts with descriptors 0, 1 and 2 open
    * as the conventional stdin (readable), stdout and stderr, and every other
-   * descriptor closed. Every descriptor a redirection copies or moves from, or
+   * descriptor closed. These conventional stream roles do not exclude other
+   * access capabilities of inherited resources after explicit duplication.
+   * Every descriptor a redirection copies or moves from, or
    * `read -u` reads, must exist on every path reaching that use. Where only a
    * failed redirection open can leave it missing, that open becomes a
    * requirement (SHELL_DEP_EDGE_FLAG_REQUIRED on its edges); a failure the
@@ -1502,7 +1504,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * truncated may retain timed metadata without its owner or report route.
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
  * including in a truncated graph. SEQ, AND, OR, PIPE, BACKGROUND, and GROUP
- * edges together form an acyclic control/containment topology.
+ * edges together form an acyclic control/containment topology. Shell-word
+ * SUBST edges form a separate acyclic ancestry relation.
  * This is the validation boundary for malformed numeric graph metadata; the
  * graph itself must address valid shell_dep_graph_t storage. It does not prove
  * that retained source pointers address readable spans: source-storage sizes
