@@ -19926,7 +19926,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                       g->nodes[e->from].doc.flags == 0 &&
                       dep_logical_env_name_valid(g->nodes[e->from].doc.name,
                                                  g->nodes[e->from].doc.name_len)
-                : e->flags == 0 && g->nodes[e->from].doc.value != NULL);
+                : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
+                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE);
       break;
     case SHELL_EDGE_ARG:
       ok = dep_arg_edge_endpoints_valid(g, e, ft, tt) &&
@@ -19935,6 +19936,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
+           g->nodes[e->from].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
            !dep_expansion_failed_document(g, e->to) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
@@ -19942,6 +19944,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FILE_COMPARE:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FILE_COMPARISON &&
+           g->nodes[e->from].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
            e->flags == 0 && e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
       break;

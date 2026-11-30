@@ -5319,6 +5319,41 @@ TEST(validation_rejects_duplicate_group_and_expression_effects) {
   graph.edges[graph.edge_count++] = graph.edges[containment];
   ASSERT(!shell_dep_graph_validate(&graph).valid);
 
+  ASSERT(parse("x=1; ((1)); [[ -e a ]]; [[ a -ef b ]]", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t arithmetic = UINT32_MAX, conditional = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; i++) {
+    if (graph.nodes[i].type != SHELL_NODE_CMD)
+      continue;
+    if (graph.nodes[i].cmd.kind == SHELL_COMMAND_ARITHMETIC)
+      arithmetic = i;
+    if (graph.nodes[i].cmd.kind == SHELL_COMMAND_CONDITIONAL)
+      conditional = i;
+  }
+  ASSERT(arithmetic != UINT32_MAX && conditional != UINT32_MAX);
+  unsigned checked = 0;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    shell_dep_edge_t original = graph.edges[i];
+    if (original.type == SHELL_EDGE_FILE_TEST ||
+        original.type == SHELL_EDGE_FILE_COMPARE) {
+      graph.edges[i].from = arithmetic;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    } else if (original.type == SHELL_EDGE_ENV && original.flags == 0) {
+      graph.edges[i].to = arithmetic;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      graph.edges[i].to = conditional;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    } else {
+      continue;
+    }
+    checked++;
+    graph.edges[i] = original;
+  }
+  ASSERT(checked == 3 && shell_dep_graph_validate(&graph).valid);
+  /* A conditional expression may still read scalar variables. */
+  ASSERT(parse("((1)); [[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
