@@ -18708,7 +18708,7 @@ static bool dep_cwd_offset_starts_entry(const shell_dep_graph_t *g,
 
 typedef struct {
   bool edge_in_bounds[SHELL_DEP_MAX_EDGES];
-  bool group_parent_edge[SHELL_DEP_MAX_NODES];
+  uint32_t group_parent_edges[SHELL_DEP_MAX_NODES];
   uint32_t time_target[SHELL_DEP_MAX_NODES];
   uint32_t time_target_count[SHELL_DEP_MAX_NODES];
   uint32_t time_target_timer_count[SHELL_DEP_MAX_NODES];
@@ -18916,7 +18916,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
         edge->source_fd == SHELL_DEP_FD_NONE &&
         edge->target_fd == SHELL_DEP_FD_NONE)
-      index->group_parent_edge[edge->to] = true;
+      index->group_parent_edges[edge->to]++;
 
     if (from->type == SHELL_NODE_TIME) {
       if (edge->type == SHELL_EDGE_TIME) {
@@ -19510,7 +19510,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         bool has_parent_edge =
             n->group.parent < g->node_count && n->group.parent != i &&
             g->nodes[n->group.parent].type == SHELL_NODE_GROUP &&
-            index.group_parent_edge[i];
+            index.group_parent_edges[i] == 1;
         if (!has_parent_edge) {
           dep_validation_error(
               &r, "GROUP node %u: invalid parent %u or containment edge", i,

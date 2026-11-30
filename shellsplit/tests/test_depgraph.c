@@ -5306,6 +5306,22 @@ TEST(validation_rejects_mismatched_expression_and_document_roles) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_group_and_expression_effects) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ { :; }; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t containment = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_GROUP &&
+        graph.nodes[graph.edges[i].to].type == SHELL_NODE_GROUP)
+      containment = i;
+  ASSERT(containment != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count++] = graph.edges[containment];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_operand_and_effect_facts) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ '' ]]", &graph) == SHELL_DEP_OK);
@@ -8157,6 +8173,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_corrupt_counts_documents_and_endpoint_shapes);
   RUN(validation_rejects_inconsistent_public_metadata);
   RUN(validation_rejects_mismatched_expression_and_document_roles);
+  RUN(validation_rejects_duplicate_group_and_expression_effects);
   RUN(validation_rejects_missing_operand_and_effect_facts);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
