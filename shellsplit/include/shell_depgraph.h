@@ -1492,7 +1492,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * have no descriptors or flags; kind and empty-operand bits belong to the node.
  * Single-primary conditional summaries must agree with their FILE_TEST or
  * FILE_COMPARISON relations, including the borrowed operand spans. Conditional
- * operand spans are ordered and contained in the borrowed expression.
+ * operand spans are ordered and contained in the borrowed expression; only
+ * numeric or compound conditions may carry an arithmetic coverage barrier.
  * FD_OPEN is a forward setup binding: execution→DOC for output, DOC→execution
  * for input, execution→ENDPOINT for process-substitution output, or
  * execution/ENDPOINT→execution for descriptor routing. An internal retained

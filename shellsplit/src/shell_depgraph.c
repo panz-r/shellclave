@@ -19299,10 +19299,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
-      if (n->cmd.conditional_arithmetic_unresolved &&
-          !(g->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC)) {
-        dep_validation_error(
-            &r, "CMD node %u: missing arithmetic coverage status", i);
+      if (n->cmd.conditional_arithmetic_unresolved) {
+        if (!(g->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
+          dep_validation_error(
+              &r, "CMD node %u: missing arithmetic coverage status", i);
+        if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+            n->cmd.conditional_operand_count &&
+            !shell_conditional_numeric(n->cmd.conditional_predicate))
+          dep_validation_error(
+              &r, "CMD node %u: nonnumeric primary has arithmetic barrier", i);
       }
       if (n->cmd.token_count > SHELL_DEP_MAX_TOKENS) {
         dep_validation_error(&r,

@@ -6158,6 +6158,19 @@ TEST(validation_rejects_mismatched_conditional_file_comparison) {
   pass_count++;
 }
 
+TEST(validation_rejects_nonnumeric_conditional_arithmetic_status) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ x ]]; [[ y -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC);
+  int first = find_first_cmd(&graph);
+  ASSERT(first >= 0 &&
+         !graph.nodes[first].cmd.conditional_arithmetic_unresolved);
+  graph.nodes[first].cmd.conditional_arithmetic_unresolved = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_malformed_group_metadata) {
   shell_dep_graph_t graph = {0};
   ASSERT(parse("{ { echo inner; }; }", &graph) == SHELL_DEP_OK);
@@ -8893,6 +8906,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_invalid_conditional_operand_spans);
   RUN(validation_rejects_mismatched_conditional_file_test);
   RUN(validation_rejects_mismatched_conditional_file_comparison);
+  RUN(validation_rejects_nonnumeric_conditional_arithmetic_status);
   RUN(validation_rejects_malformed_group_metadata);
   RUN(validation_rejects_oob_topology_and_control_cycles);
   RUN(validation_defensive_diagnostics_matrix);
