@@ -18671,6 +18671,20 @@ static bool dep_named_fd_spelling_valid(const char *name, uint32_t length) {
   return logical != 0;
 }
 
+/* ENV_READ carries a logical identifier, not source spelling. Unlike a
+ * named descriptor, it cannot contain erased physical continuations. */
+static bool dep_logical_env_name_valid(const char *name, uint32_t length) {
+  if (!name || !length)
+    return false;
+  for (uint32_t i = 0; i < length; i++) {
+    unsigned char byte = (unsigned char)name[i];
+    if (!(shell_ascii_alpha(byte) || byte == '_' ||
+          (i && shell_ascii_digit(byte))))
+      return false;
+  }
+  return true;
+}
+
 /* Whether node is a FILE document whose name failed to expand: no file was
  * opened for it, so no setup or byte flow may touch it. A dynamic-name SUBST
  * edge still describes the expansion that was attempted. */
@@ -19209,6 +19223,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                              i, n->cmd.token_count, SHELL_DEP_MAX_TOKENS);
         continue;
       }
+      for (uint32_t j = 0; j < n->cmd.token_count; j++) {
+        if (!n->cmd.tokens[j] || !n->cmd.token_lens[j]) {
+          dep_validation_error(&r, "CMD node %u: missing or empty argv span",
+                               i);
+          break;
+        }
+      }
+      if (n->cmd.kind != SHELL_COMMAND_SIMPLE &&
+          n->cmd.stdin_code != SHELL_DEP_STDIN_CODE_NONE)
+        dep_validation_error(&r, "CMD node %u: expression reads stdin as code",
+                             i);
       if (n->cmd.pipeline_negated !=
           ((n->cmd.pipeline_negation_count & 1u) != 0)) {
         dep_validation_error(&r, "CMD node %u: inconsistent pipeline negation",
@@ -19848,7 +19873,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->target_fd == SHELL_DEP_FD_NONE &&
            (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
                 ? g->nodes[e->from].doc.value == NULL &&
-                      g->nodes[e->from].doc.flags == 0
+                      g->nodes[e->from].doc.flags == 0 &&
+                      dep_logical_env_name_valid(g->nodes[e->from].doc.name,
+                                                 g->nodes[e->from].doc.name_len)
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL);
       break;
     case SHELL_EDGE_ARG:

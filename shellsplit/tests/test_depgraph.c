@@ -5205,6 +5205,34 @@ TEST(validation_rejects_inconsistent_public_metadata) {
   ASSERT(graph.cwd_buf.len < SHELL_DEP_CWD_BUF_SIZE);
   graph.cwd_buf.data[graph.cwd_buf.len++] = 'x';
   ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
+  const char *original = graph.nodes[0].cmd.tokens[0];
+  graph.nodes[0].cmd.tokens[0] = NULL;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[0].cmd.tokens[0] = original;
+  graph.nodes[0].cmd.token_lens[0] = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo ''", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  static const char *const expressions[] = {"((1))", "[[ x ]]"};
+  for (size_t i = 0; i < sizeof(expressions) / sizeof(expressions[0]); i++) {
+    ASSERT(parse(expressions[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    graph.nodes[0].cmd.stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+
+  ASSERT(parse("[[ 'x+1' -eq 0 ]]", &graph) == SHELL_DEP_OK);
+  int env = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(env >= 0 && shell_dep_graph_validate(&graph).valid);
+  static const char *const names[] = {"bad-name", "1name", "x\\\ny"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    graph.nodes[env].doc.name = names[i];
+    graph.nodes[env].doc.name_len = (uint32_t)strlen(names[i]);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
   pass_count++;
 }
 
