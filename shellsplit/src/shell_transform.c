@@ -308,15 +308,13 @@ shell_transform_command(const shell_command_t *cmd,
   shell_lex_word_view_t word = {0};
   for (size_t i = 0; i < cmd->token_count; i++) {
     const shell_token_t *tok = &cmd->tokens[i];
-    if (i == word.after) {
+    if (i == word.after)
       (void)shell_lex_word_next(&words, &word);
-      if (word.role == SHELL_LEX_ROLE_ASSIGNMENT)
-        tcmd->has_shell_syntax = true;
-    }
     bool here_string =
         word.role == SHELL_LEX_ROLE_REDIRECT_OPERAND && word.first > 0 &&
         cmd->tokens[word.first - 1].type == SHELL_TOKEN_HERESTRING;
-    bool suppress_glob = here_string;
+    bool assignment = word.role == SHELL_LEX_ROLE_ASSIGNMENT;
+    bool suppress_glob = here_string || assignment;
     shell_transform_type_t type = SHELL_TRANSFORM_NONE;
     const char *replacement = NULL;
     char *word_variable_replacement = NULL;
@@ -402,7 +400,8 @@ shell_transform_command(const shell_command_t *cmd,
                               here_string ? SHELL_SOURCE_WORD_HERESTRING
                                           : SHELL_SOURCE_WORD_ARGUMENT);
     bool is_shell_construct =
-        word_construct || transform_word_has_arithmetic(tok) || replacement ||
+        (assignment && i == word.first) || word_construct ||
+        transform_word_has_arithmetic(tok) || replacement ||
         (shell_token_type_is_syntax(tok->type) ||
          tok->type == SHELL_TOKEN_PROCESS_SUB) ||
         shell_source_word_has_executable_substitution(tok->start, tok->length);

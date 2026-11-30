@@ -4425,6 +4425,34 @@ static void semantics_test_transform_redirect_context(void) {
   }
 }
 
+static void semantics_test_transform_assignment_context(void) {
+  static const struct {
+    const char *source;
+    size_t index;
+    bool construct, transformed;
+  } cases[] = {
+      {"A=1 echo hi", 0, true, false}, {"A=* echo hi", 0, true, false},
+      {"A=*", 0, true, false},         {"echo A=1", 1, false, false},
+      {"echo A=*", 1, true, true},     {"A=$x* echo hi", 0, true, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_transformed_command_t **commands = NULL;
+    size_t count = 0;
+    const char *source = cases[i].source;
+    CHECK(shell_transform_command_line(source, strlen(source), NULL, &commands,
+                                       &count) == SHELL_TRANSFORM_OK &&
+          count == 1);
+    CHECK(commands[0]->token_count > cases[i].index);
+    const shell_transformed_token_t *token =
+        &commands[0]->tokens[cases[i].index];
+    CHECK(token->is_shell_construct == cases[i].construct &&
+          commands[0]->has_transformations == cases[i].transformed);
+    if (!cases[i].transformed)
+      CHECK(strcmp(token->transformed, token->original) == 0);
+    shell_transformed_command_list_free(commands, count);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4432,6 +4460,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_lexical_projection_regressions();
   semantics_test_implicit_if_boundaries();
   semantics_test_transform_redirect_context();
+  semantics_test_transform_assignment_context();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
   semantics_test_logical_comment_boundaries();
