@@ -18783,7 +18783,8 @@ typedef struct {
   bool doc_setup[SHELL_DEP_MAX_NODES];
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
-  bool argument_document[SHELL_DEP_MAX_NODES];
+  uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
+  bool file_test_document[SHELL_DEP_MAX_NODES];
   uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
@@ -18955,9 +18956,11 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
     if (edge->type == SHELL_EDGE_ARG) {
-      index->argument_document[edge->from] |= from->type == SHELL_NODE_DOC;
-      index->argument_document[edge->to] |= to->type == SHELL_NODE_DOC;
+      index->argument_owner_count[edge->from] += from->type == SHELL_NODE_DOC;
+      index->argument_owner_count[edge->to] += to->type == SHELL_NODE_DOC;
     }
+    if (edge->type == SHELL_EDGE_FILE_TEST && to->type == SHELL_NODE_DOC)
+      index->file_test_document[edge->to] = true;
     if (edge->type == SHELL_EDGE_SUBST &&
         (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0 &&
@@ -19546,7 +19549,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            * Such an operand can be retained without opening anything, or as
            * a comparison operand, but never as setup or content flow. */
           if (shape_valid &&
-              (index.doc_opened[i] || index.argument_document[i]) &&
+              (index.doc_opened[i] || index.argument_owner_count[i]) &&
               !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                               SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
                               SHELL_DEP_DOC_FLAG_IMPLICIT))) {
@@ -19556,8 +19559,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 decoded == 0)
               shape_valid = false;
           }
-          if ((index.argument_document[i] && index.doc_opened[i]) ||
-              index.comparison_operand_count[i] > 1)
+          if (index.argument_owner_count[i] > 1 ||
+              index.comparison_operand_count[i] > 1 ||
+              (index.doc_opened[i] &&
+               (index.argument_owner_count[i] || index.file_test_document[i] ||
+                index.comparison_operand_count[i])))
             shape_valid = false;
           if (doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
             shape_valid =

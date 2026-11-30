@@ -5947,6 +5947,28 @@ TEST(validation_rejects_collected_expansion_cycle) {
   pass_count++;
 }
 
+TEST(validation_rejects_shared_argument_document) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat ./arg; cat ./other", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t first = UINT32_MAX, second = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type != SHELL_EDGE_ARG)
+      continue;
+    if (first == UINT32_MAX)
+      first = i;
+    else
+      second = i;
+  }
+  ASSERT(first != UINT32_MAX && second != UINT32_MAX &&
+         graph.edges[first].to != graph.edges[second].to);
+  graph.edges[second].to = graph.edges[first].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat ./arg ./arg; cat ./arg", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_predicate_cwd_contradiction) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"cd /tmp && [[ -e path ]]",
@@ -5965,6 +5987,32 @@ TEST(validation_rejects_predicate_cwd_contradiction) {
     graph.nodes[doc].doc.cwd_offset = graph.nodes[0].cmd.cwd_offset;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
+  pass_count++;
+}
+
+TEST(validation_rejects_predicate_document_byte_flow) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"[[ -e probe ]]; cat <input",
+                                        "[[ a -nt b ]]; cat <input"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t doc = UINT32_MAX, read = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; i++) {
+      if (graph.edges[i].type == SHELL_EDGE_FILE_TEST ||
+          graph.edges[i].type == SHELL_EDGE_FILE_RIGHT)
+        doc = graph.edges[i].to;
+      if (graph.edges[i].type == SHELL_EDGE_READ &&
+          graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+        read = i;
+    }
+    ASSERT(doc != UINT32_MAX && read != UINT32_MAX &&
+           doc != graph.edges[read].from);
+    graph.edges[read].from = doc;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -e path ]]; cat <path", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -9287,7 +9335,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_competing_list_connectors);
   RUN(validation_rejects_claimed_filesystem_truth);
   RUN(validation_rejects_collected_expansion_cycle);
+  RUN(validation_rejects_shared_argument_document);
   RUN(validation_rejects_predicate_cwd_contradiction);
+  RUN(validation_rejects_predicate_document_byte_flow);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
