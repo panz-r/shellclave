@@ -5620,6 +5620,32 @@ TEST(validation_rejects_substitution_from_failed_file) {
   pass_count++;
 }
 
+TEST(validation_rejects_multiple_environment_owners) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("x=1; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t env = UINT32_MAX, other = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_ENV)
+      env = i;
+  ASSERT(env != UINT32_MAX && graph.nodes[graph.edges[env].from].doc.value);
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_CMD && i != graph.edges[env].to)
+      other = i;
+  ASSERT(other != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count] = graph.edges[env];
+  graph.edges[graph.edge_count++].to = other;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edge_count--;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false && x=1; x=2; x=3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ \"$x\" -eq 1 ]]; [[ \"$x\" -eq 2 ]]", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_wrappers_on_expression_commands) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"((1))", "[[ x ]]"};
@@ -8653,6 +8679,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_word_expansion_into_arithmetic);
   RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);
+  RUN(validation_rejects_multiple_environment_owners);
   RUN(validation_rejects_wrappers_on_expression_commands);
   RUN(implicit_pipeline_duplication_validates);
   RUN(validation_rejects_missing_here_string_word);

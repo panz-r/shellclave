@@ -18734,6 +18734,7 @@ typedef struct {
    * effective bytes: a READ out of it or a WRITE/APPEND into it by a command
    * or group. */
   bool doc_setup[SHELL_DEP_MAX_NODES];
+  uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
   bool command_group_conflict[SHELL_DEP_MAX_NODES];
@@ -18893,6 +18894,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 
     const shell_dep_node_t *from = &graph->nodes[edge->from];
     const shell_dep_node_t *to = &graph->nodes[edge->to];
+    if (edge->type == SHELL_EDGE_ENV && from->type == SHELL_NODE_DOC)
+      index->env_owner_count[edge->from]++;
     if ((edge->type == SHELL_EDGE_FILE_TEST ||
          edge->type == SHELL_EDGE_FILE_COMPARE) &&
         from->type == SHELL_NODE_CMD &&
@@ -19461,8 +19464,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                         (doc->flags & ~(SHELL_DEP_DOC_FLAG_TRANSIENT)) == 0;
           break;
         case SHELL_DOC_ENVVAR:
-          shape_valid = doc->path == NULL && doc->path_len == 0 &&
-                        doc->name != NULL && doc->name_len > 0 &&
+          /* Unreached assignments or truncated graphs may omit the edge,
+           * but one retained source occurrence has at most one owner. */
+          shape_valid = index.env_owner_count[i] <= 1 && doc->path == NULL &&
+                        doc->path_len == 0 && doc->name != NULL &&
+                        doc->name_len > 0 &&
                         (doc->flags & ~SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) == 0;
           if (shape_valid && doc->value) {
             shell_source_decoded_assignment_t assignment;
