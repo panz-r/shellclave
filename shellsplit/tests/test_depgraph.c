@@ -4460,6 +4460,13 @@ TEST(limit_matrix) {
     uint32_t command_tokens;
   } cases[] = {
       {"cmd1 ; cmd2", {1, 8, 8, 0, NULL, 0}, SHELL_DEP_ETRUNC, 1, 0, 1},
+      {"((1)) >out; cmd2", {2, 4, 2, 0, NULL, 0}, SHELL_DEP_ETRUNC, 2, 1, 0},
+      {"[[ -n x ]] <in >>out; cmd2",
+       {3, 4, 2, 0, NULL, 0},
+       SHELL_DEP_ETRUNC,
+       3,
+       2,
+       0},
       {"echo hi > out.txt", {8, 0, 8, 0, NULL, 0}, SHELL_DEP_ETRUNC, 1, 0, 2},
       {"echo hello", {8, 8, 1, 0, NULL, 0}, SHELL_DEP_ETRUNC, 1, 0, 1},
       {"cd /tmp && ls", {8, 8, 8, 4, NULL, 0}, SHELL_DEP_ETRUNC, 3, 3, 2},

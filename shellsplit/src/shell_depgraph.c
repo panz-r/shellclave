@@ -3960,6 +3960,38 @@ static bool dep_is_execution_node(const shell_dep_graph_t *graph,
           graph->nodes[node].type == SHELL_NODE_GROUP);
 }
 
+/* Whether node is an arithmetic or conditional command. Such a command has no
+ * argv: it reads no stdin and writes no stdout, its redirections only set
+ * descriptors up, and its only output is the diagnostics of its own shell
+ * expansion, which use source fd 2. */
+static bool dep_expression_command(const shell_dep_graph_t *g, uint32_t node) {
+  return g->nodes[node].type == SHELL_NODE_CMD &&
+         (g->nodes[node].cmd.kind == SHELL_COMMAND_ARITHMETIC ||
+          g->nodes[node].cmd.kind == SHELL_COMMAND_CONDITIONAL);
+}
+
+/* An arithmetic or conditional command has no argv and cannot perform generic
+ * READ/WRITE/APPEND byte flow; when capacity truncation exits before
+ * descriptor routing runs, convert any raw syntactic redirect edges on such
+ * commands into FD_OPEN setup edges so the partial graph satisfies the public
+ * contract. */
+static SHELL_NONNULL(1) void dep_convert_expression_io_to_fd_open(
+    shell_dep_graph_t *out) {
+  for (uint32_t edge = 0; edge < out->edge_count; edge++) {
+    shell_dep_edge_t *e = &out->edges[edge];
+    if (e->type == SHELL_EDGE_READ && dep_expression_command(out, e->to)) {
+      e->type = SHELL_EDGE_FD_OPEN;
+      e->flags = SHELL_DEP_EDGE_FLAG_NONE;
+    } else if ((e->type == SHELL_EDGE_WRITE || e->type == SHELL_EDGE_APPEND) &&
+               dep_expression_command(out, e->from)) {
+      e->flags = e->type == SHELL_EDGE_APPEND
+                     ? SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND
+                     : SHELL_DEP_EDGE_FLAG_NONE;
+      e->type = SHELL_EDGE_FD_OPEN;
+    }
+  }
+}
+
 static SHELL_NONNULL(1, 3) int dep_fd_import_use_compare(const void *context,
                                                          uint32_t index,
                                                          const void *key) {
@@ -17060,6 +17092,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
        * final resolution. An incomplete construction cannot expose them. */
       if (process_routes.private_edges)
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+      dep_convert_expression_io_to_fd_open(out);
       out->status |= SHELL_DEP_STATUS_TRUNCATED;
       return SHELL_DEP_ETRUNC;
     }
@@ -18761,16 +18794,6 @@ static bool dep_expansion_failed_document(const shell_dep_graph_t *g,
   return g->nodes[node].type == SHELL_NODE_DOC &&
          g->nodes[node].doc.kind == SHELL_DOC_FILE &&
          (g->nodes[node].doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED) != 0;
-}
-
-/* Whether node is an arithmetic or conditional command. Such a command has no
- * argv: it reads no stdin and writes no stdout, its redirections only set
- * descriptors up, and its only output is the diagnostics of its own shell
- * expansion, which use source fd 2. */
-static bool dep_expression_command(const shell_dep_graph_t *g, uint32_t node) {
-  return g->nodes[node].type == SHELL_NODE_CMD &&
-         (g->nodes[node].cmd.kind == SHELL_COMMAND_ARITHMETIC ||
-          g->nodes[node].cmd.kind == SHELL_COMMAND_CONDITIONAL);
 }
 
 /* A CWD offset names an entry of the pool: it starts the pool or follows the
