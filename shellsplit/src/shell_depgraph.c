@@ -18799,6 +18799,7 @@ typedef struct {
   bool endpoint_has_consumer[SHELL_DEP_MAX_NODES];
   bool endpoint_topology_valid[SHELL_DEP_MAX_NODES];
   bool expansion_substitution;
+  bool expansion_collector[SHELL_DEP_MAX_NODES];
   uint32_t control_head[SHELL_DEP_MAX_NODES];
   uint32_t control_next[SHELL_DEP_MAX_EDGES];
   uint16_t comparison_owner[SHELL_DEP_MAX_NODES];
@@ -18948,6 +18949,11 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->argument_document[edge->from] |= from->type == SHELL_NODE_DOC;
       index->argument_document[edge->to] |= to->type == SHELL_NODE_DOC;
     }
+    if (edge->type == SHELL_EDGE_SUBST &&
+        (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                        SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0 &&
+        from->type == SHELL_NODE_ENDPOINT && from->endpoint.reserved == 0)
+      index->expansion_collector[edge->from] = true;
     if (edge->type == SHELL_EDGE_FD_OPEN || edge->type == SHELL_EDGE_READ ||
         edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) {
       index->doc_opened[edge->from] |= from->type == SHELL_NODE_DOC;
@@ -19164,9 +19170,16 @@ static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
   for (uint32_t i = 0; i < graph->edge_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
     const shell_dep_edge_t *edge = &graph->edges[i];
-    if (!index->edge_in_bounds[i] || edge->type != SHELL_EDGE_SUBST ||
-        !(edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)))
+    if (!index->edge_in_bounds[i])
+      continue;
+    bool expansion = edge->type == SHELL_EDGE_SUBST &&
+                     (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                                     SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME));
+    /* A multi-producer command substitution uses an intermediate collector.
+     * Its producer links are part of the expansion ancestry too. */
+    bool producer =
+        edge->type == SHELL_EDGE_WRITE && index->expansion_collector[edge->to];
+    if (!expansion && !producer)
       continue;
     if (!any) {
       for (uint32_t node = 0; node < graph->node_count; node++) {

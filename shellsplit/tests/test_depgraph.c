@@ -5925,6 +5925,28 @@ TEST(validation_rejects_claimed_filesystem_truth) {
   pass_count++;
 }
 
+TEST(validation_rejects_collected_expansion_cycle) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(cat; cat)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t subst = UINT32_MAX, producer = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_ENDPOINT)
+      subst = i;
+  ASSERT(subst != UINT32_MAX);
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].to == graph.edges[subst].from)
+      producer = graph.edges[i].from;
+  ASSERT(producer != UINT32_MAX && producer != graph.edges[subst].to);
+  graph.edges[subst].to = producer;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo $(cat; cat $(cat; cat))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(spaced_duplicate_followed_by_redirect) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {": >& 2>&1", "( : ) <& 0>&1",
@@ -9243,6 +9265,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_argument_document_byte_flow);
   RUN(validation_rejects_competing_list_connectors);
   RUN(validation_rejects_claimed_filesystem_truth);
+  RUN(validation_rejects_collected_expansion_cycle);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
