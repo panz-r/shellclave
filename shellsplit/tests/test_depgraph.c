@@ -5799,6 +5799,22 @@ TEST(validation_rejects_missing_operand_and_effect_facts) {
   pass_count++;
 }
 
+TEST(validation_rejects_inactive_command_identity) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("((1))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int cmd = find_first_cmd(&graph);
+  ASSERT(cmd >= 0 && !graph.nodes[cmd].cmd.effective_command_known);
+  graph.nodes[cmd].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_EXEC;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[cmd].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+  graph.nodes[cmd].cmd.effective_command_token = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("command -v echo", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(cwd_capacity_never_invents_identity) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -8604,6 +8620,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_single_primary_observations);
   RUN(validation_rejects_invalid_terminal_pipe_reader);
   RUN(validation_rejects_contradictory_conditional_summaries);
+  RUN(validation_rejects_inactive_command_identity);
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
   RUN(validation_rejects_malformed_group_metadata);

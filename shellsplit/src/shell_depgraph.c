@@ -19339,10 +19339,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                              (unsigned)n->cmd.group_kinds);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
-          ((n->cmd.effective_command_known &&
-            (n->cmd.effective_command_token >= n->cmd.token_count ||
-             ((n->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT) !=
-              (n->cmd.effective_command_token == 0)))) ||
+          ((n->cmd.effective_command_known
+                ? n->cmd.effective_command_token >= n->cmd.token_count ||
+                      ((n->cmd.effective_command_wrapper ==
+                        SHELL_DEP_COMMAND_DIRECT) !=
+                       (n->cmd.effective_command_token == 0))
+                : n->cmd.effective_command_token != 0 ||
+                      n->cmd.effective_command_wrapper !=
+                          SHELL_DEP_COMMAND_DIRECT) ||
            n->cmd.effective_command_wrapper > SHELL_DEP_COMMAND_EXEC)) {
         dep_validation_error(&r, "CMD node %u: invalid effective command", i);
       }

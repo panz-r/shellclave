@@ -489,7 +489,8 @@ typedef struct {
    * command, after `command`/`builtin` wrappers and any static `exec` target.
    * `effective_command_known` is false for dynamic, absent, or inspection-only
    * `command -v/-V` targets, and for an unresolved `exec` target.
-   * The wrapper kind describes only the final wrapper before that target. */
+   * The wrapper kind describes only the final wrapper before that target.
+   * When unknown, the token index is zero and the wrapper is DIRECT. */
   uint32_t effective_command_token;
   bool effective_command_known;
   shell_dep_command_wrapper_t effective_command_wrapper;
