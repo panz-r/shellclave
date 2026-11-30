@@ -1882,6 +1882,18 @@ static void source_unfinished_extglob_is_appendable(void) {
   }
 }
 
+/* A received prefix must not commit an if keyword to argv or expose
+ * punctuation inside an unfinished word as a separate group. */
+static void source_appendable_boundary_regressions(void) {
+  status_check("(( )", 4, SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.need == SHELL_SOURCE_NEEDS_ARITHMETIC);
+  CHECK(status_draft.header_count == 1 &&
+        status_draft.headers[0].kind == SHELL_COMMAND_ARITHMETIC &&
+        !status_draft.headers[0].complete);
+  status_check("(( ))", 5, SHELL_SOURCE_COMPLETE);
+  status_check("(( ) ", 5, SHELL_SOURCE_INVALID);
+}
+
 /* An escaped line ending inside the redirection operand of a compound command
  * joins its fragments into one word, as removing it would: the draft, the
  * strict parser and the same source without the line ending agree. */
@@ -4991,6 +5003,7 @@ static int run_source(int argc, char **argv) {
   source_failed_headers_contain_their_words();
   source_compound_redirect_continuations();
   source_unfinished_extglob_is_appendable();
+  source_appendable_boundary_regressions();
   source_compound_command_before_if_keyword();
   source_extglob_heredoc_delimiters();
   source_unfinished_parameter_colon();

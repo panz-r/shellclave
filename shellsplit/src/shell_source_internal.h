@@ -1576,7 +1576,8 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
       *after = end + 1;
       return SHELL_ARITHMETIC_FRAME_COMPLETE;
     }
-    return SHELL_ARITHMETIC_FRAME_NONE;
+    return end == length ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
+                         : SHELL_ARITHMETIC_FRAME_NONE;
   }
   if (shell_source_index_get(input, length, second,
                              SHELL_SOURCE_INDEX_UNCLOSED_ARITHMETIC_BODY, &end,
@@ -1654,7 +1655,8 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
           *after = position + 2;
           return SHELL_ARITHMETIC_FRAME_COMPLETE;
         }
-        return SHELL_ARITHMETIC_FRAME_NONE;
+        return position + 1 == length ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
+                                      : SHELL_ARITHMETIC_FRAME_NONE;
       }
     }
     ++position;
