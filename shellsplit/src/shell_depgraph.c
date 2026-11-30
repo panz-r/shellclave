@@ -16425,6 +16425,14 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       .unresolved_paths = streams->unresolved_paths,
   };
   dep_async_plan_build(&parse_context, &async);
+  /* An asynchronous list includes every stage of its pipelines and AND/OR
+   * chain. Propagate that membership into compound bodies in parent order. */
+  for (uint32_t group = 0; group < fast_result.group_count; group++) {
+    uint16_t parent = fast_result.groups[group].parent;
+    group_exec[group].inherited_background =
+        async.unit[group] != 0 || group_exec[group].backgrounded ||
+        (parent != UINT16_MAX && group_exec[parent].inherited_background);
+  }
 
   /* A compound command's trailing redirects are installed before its body
    * runs, although their source spelling follows the closing delimiter.
@@ -16882,6 +16890,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       range_cwd_absolute = &group_exec[cwd_group].cwd_absolute;
     }
     bool range_backgrounded =
+        async.unit[SHELL_MAX_GROUPS + execution.owner[si]] != 0 ||
         dep_range_is_backgrounded(&execution.pipeline, group_exec, si);
 
     /* The fast parser may end this range at the backslash of an escaped

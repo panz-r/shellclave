@@ -8959,6 +8959,44 @@ TEST(document_and_cwd_boundary_contract) {
 
 /* --- MAIN --- */
 
+TEST(background_metadata_covers_complete_async_list) {
+  static const struct {
+    const char *source;
+    unsigned count, background_mask;
+  } cases[] = {
+      {"a | b &", 2, 3},
+      {"a && b &", 2, 3},
+      {"a || b | c & d", 4, 7},
+      {"a; b && c & d", 4, 6},
+      {"{ a; b; } | c & d", 4, 7},
+      {"a | { b; c; } & d", 4, 7},
+      {"if :; then a && b & else c; fi", 4, 6},
+      {"{ a; b; } && c & d", 4, 7},
+      {"echo $(a &) ; b", 3, 2},
+      {"a && b; c | d", 4, 0},
+      {"a | b >/out &", 2, 3},
+      {"a |\n b &", 2, 3},
+      {"a &&\n b &", 2, 3},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(count_type(&graph, SHELL_NODE_CMD) == cases[i].count);
+    for (unsigned j = 0; j < cases[i].count; j++) {
+      int command = find_nth_cmd(&graph, j);
+      ASSERT(command >= 0);
+      if (graph.nodes[command].cmd.backgrounded !=
+          ((cases[i].background_mask & (1u << j)) != 0))
+        fprintf(stderr, "background metadata: %s, command %u\n",
+                cases[i].source, j);
+      ASSERT(graph.nodes[command].cmd.backgrounded ==
+             ((cases[i].background_mask & (1u << j)) != 0));
+    }
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9054,6 +9092,7 @@ int main(int argc, char **argv) {
 
   printf("\nGraph Integrity:\n");
   RUN(validation_matrix);
+  RUN(background_metadata_covers_complete_async_list);
   RUN(validation_rejects_non_file_argument_documents);
   RUN(validation_rejects_malformed_named_fd_metadata);
   RUN(validation_rejects_ambiguous_fd_open_forms);

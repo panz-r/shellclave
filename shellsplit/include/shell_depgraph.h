@@ -497,7 +497,7 @@ typedef struct {
   uint32_t cwd_offset;  /* Offset into graph->cwd_buf.data */
   uint16_t group_depth; /* Enclosing command-group nesting depth */
   uint8_t group_kinds;  /* shell_group_kind_t bitset of enclosing groups */
-  bool backgrounded;    /* Command runs asynchronously */
+  bool backgrounded;    /* Stage of an async list or its compound body */
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */
   uint32_t pipeline_negation_count;
