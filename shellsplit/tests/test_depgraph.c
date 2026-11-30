@@ -5620,6 +5620,23 @@ TEST(validation_rejects_substitution_from_failed_file) {
   pass_count++;
 }
 
+TEST(implicit_pipeline_duplication_validates) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"exec |& cat", "command exec |& cat",
+                                        "exec |& (cat)", "exec 1>out |& cat"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    bool found = false;
+    for (uint32_t i = 0; i < graph.edge_count; i++)
+      found |= graph.edges[i].type == SHELL_EDGE_FD_OPEN &&
+               graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
+               graph.edges[i].source_fd == 1 && graph.edges[i].target_fd == 2;
+    ASSERT(found);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_here_string_word) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat <<<payload", &graph) == SHELL_DEP_OK);
@@ -8616,6 +8633,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_word_expansion_into_arithmetic);
   RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);
+  RUN(implicit_pipeline_duplication_validates);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
   RUN(validation_rejects_close_without_redirect_metadata);
