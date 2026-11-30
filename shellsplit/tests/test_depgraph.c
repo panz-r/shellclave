@@ -6086,6 +6086,15 @@ TEST(command_token_capacity) {
   pass_count++;
 }
 
+/* Each mutation starts with a graph accepted from supported source syntax. */
+static uint32_t validation_find_edge(const shell_dep_graph_t *graph,
+                                     shell_dep_edge_type_t type) {
+  for (uint32_t i = 0; i < graph->edge_count; ++i)
+    if (graph->edges[i].type == type)
+      return i;
+  return UINT32_MAX;
+}
+
 TEST(validation_rejects_invalid_conditional_operand_spans) {
   shell_dep_graph_t graph;
   ASSERT(parse("[[ x == y ]]; [[ z ]]", &graph) == SHELL_DEP_OK);
@@ -6107,6 +6116,45 @@ TEST(validation_rejects_invalid_conditional_operand_spans) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   cmd->conditional_operands[0] = left;
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_mismatched_conditional_file_test) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -e a ]]; [[ -n b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = validation_find_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(edge != UINT32_MAX);
+  ASSERT(graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS);
+  graph.edges[edge].flags = SHELL_DEP_EDGE_FLAG_FILE_TEST_DIRECTORY;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[edge].flags = SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS;
+  int second = find_nth_cmd(&graph, 1);
+  ASSERT(second >= 0);
+  graph.edges[edge].from = (uint32_t)second;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_mismatched_conditional_file_comparison) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ a -nt b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = validation_find_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  ASSERT(edge != UINT32_MAX);
+  uint32_t node = graph.edges[edge].to;
+  ASSERT(graph.nodes[node].file_comparison.predicates ==
+         SHELL_FILE_COMPARE_NEWER);
+  graph.nodes[node].file_comparison.predicates = SHELL_FILE_COMPARE_OLDER;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[node].file_comparison.predicates = SHELL_FILE_COMPARE_NEWER;
+  uint32_t left = validation_find_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  uint32_t right = validation_find_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(left != UINT32_MAX && right != UINT32_MAX);
+  uint32_t left_doc = graph.edges[left].to;
+  graph.edges[left].to = graph.edges[right].to;
+  graph.edges[right].to = left_doc;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -8843,6 +8891,8 @@ int main(int argc, char **argv) {
   RUN(cwd_capacity_never_invents_identity);
   RUN(command_token_capacity);
   RUN(validation_rejects_invalid_conditional_operand_spans);
+  RUN(validation_rejects_mismatched_conditional_file_test);
+  RUN(validation_rejects_mismatched_conditional_file_comparison);
   RUN(validation_rejects_malformed_group_metadata);
   RUN(validation_rejects_oob_topology_and_control_cycles);
   RUN(validation_defensive_diagnostics_matrix);

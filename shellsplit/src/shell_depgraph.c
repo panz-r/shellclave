@@ -20048,6 +20048,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            !dep_expansion_failed_document(g, e->to) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
+      if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          g->nodes[e->from].cmd.conditional_operand_count) {
+        const shell_dep_cmd_t *cmd = &g->nodes[e->from].cmd;
+        const shell_dep_doc_t *doc = &g->nodes[e->to].doc;
+        ok = doc->path == cmd->conditional_operands[0] &&
+             doc->path_len == cmd->conditional_operand_lengths[0];
+      }
       if (ok) {
         /* An empty pathname is false without observing the filesystem.
          * Keep unresolved dynamic names conservative. */
@@ -20080,6 +20087,22 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                       SHELL_CONDITIONAL_FILE_NEWER)))) &&
            e->flags == 0 && e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
+      if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          g->nodes[e->from].cmd.conditional_operand_count) {
+        const shell_dep_cmd_t *cmd = &g->nodes[e->from].cmd;
+        for (unsigned side = 0; ok && side < 2; ++side) {
+          uint32_t operand = side ? index.comparison_right_doc[e->to]
+                                  : index.comparison_left_doc[e->to];
+          if (!operand || g->nodes[operand - 1].type != SHELL_NODE_DOC ||
+              g->nodes[operand - 1].doc.kind != SHELL_DOC_FILE) {
+            ok = false;
+            break;
+          }
+          const shell_dep_doc_t *doc = &g->nodes[operand - 1].doc;
+          ok = doc->path == cmd->conditional_operands[side] &&
+               doc->path_len == cmd->conditional_operand_lengths[side];
+        }
+      }
       break;
     case SHELL_EDGE_FILE_LEFT:
     case SHELL_EDGE_FILE_RIGHT:
