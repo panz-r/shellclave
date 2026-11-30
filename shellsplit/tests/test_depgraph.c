@@ -5947,6 +5947,27 @@ TEST(validation_rejects_collected_expansion_cycle) {
   pass_count++;
 }
 
+TEST(validation_rejects_predicate_cwd_contradiction) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"cd /tmp && [[ -e path ]]",
+                                        "cd /tmp && [[ a -nt b ]]",
+                                        "cd /tmp && test -e path"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse_cwd(sources[j], "/base", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t doc = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; i++)
+      if (graph.edges[i].type == SHELL_EDGE_FILE_TEST ||
+          graph.edges[i].type == SHELL_EDGE_FILE_LEFT)
+        doc = graph.edges[i].to;
+    ASSERT(doc != UINT32_MAX && graph.nodes[doc].doc.cwd_known &&
+           graph.nodes[doc].doc.cwd_offset != graph.nodes[0].cmd.cwd_offset);
+    graph.nodes[doc].doc.cwd_offset = graph.nodes[0].cmd.cwd_offset;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(spaced_duplicate_followed_by_redirect) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {": >& 2>&1", "( : ) <& 0>&1",
@@ -9266,6 +9287,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_competing_list_connectors);
   RUN(validation_rejects_claimed_filesystem_truth);
   RUN(validation_rejects_collected_expansion_cycle);
+  RUN(validation_rejects_predicate_cwd_contradiction);
   RUN(spaced_duplicate_followed_by_redirect);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);

@@ -18633,6 +18633,14 @@ static SHELL_NONNULL(1) bool dep_fd_open_edge_form_valid(
           edge->target_fd != SHELL_DEP_FD_NONE);
 }
 
+/* Predicate and argument operands borrow the owning command's expansion CWD. */
+static bool dep_file_cwd_matches_command(const shell_dep_cmd_t *cmd,
+                                         const shell_dep_doc_t *doc) {
+  return cmd->cwd_known == doc->cwd_known &&
+         cmd->cwd_absolute == doc->cwd_absolute &&
+         (!cmd->cwd_known || cmd->cwd_offset == doc->cwd_offset);
+}
+
 /* ARG is the command-to-path association. Other document kinds have distinct
  * shell semantics and must not acquire pathname meaning merely because ARG is
  * undirected. Endpoint bounds are established before this helper is called. */
@@ -18653,9 +18661,7 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
   /* Argument documents use the owning command's expansion CWD, not an
    * unrelated entry from the same pool. */
   return cmd->kind == SHELL_COMMAND_SIMPLE && doc->kind == SHELL_DOC_FILE &&
-         cmd->cwd_known == doc->cwd_known &&
-         cmd->cwd_absolute == doc->cwd_absolute &&
-         (!cmd->cwd_known || cmd->cwd_offset == doc->cwd_offset);
+         dep_file_cwd_matches_command(cmd, doc);
 }
 
 static bool dep_time_owner_valid(const shell_dep_graph_t *graph,
@@ -18778,6 +18784,7 @@ typedef struct {
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
   bool argument_document[SHELL_DEP_MAX_NODES];
+  uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
   uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
@@ -18930,8 +18937,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         edge->type == SHELL_EDGE_SUBST &&
         (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0;
-    if (edge->type == SHELL_EDGE_FILE_COMPARE)
+    if (edge->type == SHELL_EDGE_FILE_COMPARE) {
       index->comparison_owner[edge->to]++;
+      index->comparison_owner_cmd[edge->to] = edge->from + 1;
+    }
     if (edge->type == SHELL_EDGE_FILE_LEFT) {
       index->comparison_left[edge->from]++;
       index->comparison_left_doc[edge->from] = edge->to + 1;
@@ -19697,6 +19706,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               g->nodes[operand - 1].doc.kind != SHELL_DOC_FILE)
             continue; /* Invalid endpoint types are reported below. */
           const shell_dep_doc_t *doc = &g->nodes[operand - 1].doc;
+          uint32_t owner = index.comparison_owner_cmd[i] - 1;
+          if (owner < g->node_count && g->nodes[owner].type == SHELL_NODE_CMD &&
+              !dep_file_cwd_matches_command(&g->nodes[owner].cmd, doc))
+            dep_validation_error(&r,
+                                 "FILE_COMPARISON node %u: operand CWD "
+                                 "contradicts owner",
+                                 i);
           if (doc->flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)
             dep_validation_error(&r,
                                  "FILE_COMPARISON node %u: operand has "
@@ -20152,6 +20168,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                   << (unsigned)(g->nodes[e->from].cmd.conditional_predicate -
                                 SHELL_CONDITIONAL_FILE_EXISTS)))) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
+           dep_file_cwd_matches_command(&g->nodes[e->from].cmd,
+                                        &g->nodes[e->to].doc) &&
            !dep_expansion_failed_document(g, e->to) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
