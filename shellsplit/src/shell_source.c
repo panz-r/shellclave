@@ -420,6 +420,22 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     if (structure && current != UINT32_MAX &&
         structure->kind == SHELL_KEYWORD_IF)
       structure = NULL;
+    if (structural && current != UINT32_MAX && out->headers[current].compound &&
+        out->headers[current].redirect_count == 0 && group_count &&
+        group_is_if[group_count - 1] &&
+        (token.type == SHELL_TOKEN_COMMAND ||
+         token.type == SHELL_TOKEN_ARGUMENT) &&
+        shell_source_pending_if_keyword(source, length, start,
+                                        group_role[group_count - 1])) {
+      /* The unfinished keyword belongs to the enclosing if, not to the
+       * completed compound's argv or trailing redirection list. */
+      if (!out->headers[current].source.length)
+        header_finish(collector, current, base + start);
+      current = UINT32_MAX;
+      need(body, SHELL_SOURCE_NEEDS_GROUP,
+           out->headers[groups[0]].source.start);
+      break;
+    }
     if (structure &&
         (structure->kind == SHELL_KEYWORD_FI ||
          (keyword_end != length && (structure->kind == SHELL_KEYWORD_IF ||

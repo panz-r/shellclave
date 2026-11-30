@@ -1885,6 +1885,40 @@ static void source_unfinished_extglob_is_appendable(void) {
 /* A received prefix must not commit an if keyword to argv or expose
  * punctuation inside an unfinished word as a separate group. */
 static void source_appendable_boundary_regressions(void) {
+  static const struct {
+    const char *prefix, *suffix;
+  } keywords[] = {
+      {"if ((1)) t", "hen :; fi"},
+      {"if [[ x ]] th", "en :; fi"},
+      {"if { :; } the", "n :; fi"},
+      {"if ( : ) then", " :; fi"},
+      {"if :; then ((1)) f", "i"},
+      {"if :; then [[ x ]] e", "lse :; fi"},
+      {"if :; then { :; } el", "if :; then :; fi"},
+      {"if :; then :; else ( : ) f", "i"},
+      {"if ((1)) t\\\n", "hen :; fi"},
+  };
+  for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
+    const char *prefix = keywords[i].prefix;
+    status_check(prefix, strlen(prefix), SHELL_SOURCE_INCOMPLETE);
+    CHECK(status_draft.header_count >= 2 && !status_draft.headers[0].complete);
+    for (uint32_t h = 1; h < status_draft.header_count; h++) {
+      CHECK(status_draft.headers[h].complete);
+      if (status_draft.headers[h].compound)
+        CHECK(status_draft.headers[h].word_count == 0);
+    }
+    char complete[128];
+    snprintf(complete, sizeof(complete), "%s%s", prefix, keywords[i].suffix);
+    status_check(complete, strlen(complete), SHELL_SOURCE_COMPLETE);
+  }
+  static const char *const invalid[] = {
+      "if ((1)) t ",        "if ((1)) f",
+      "if :; then ((1)) t", "if :; then :; else ( : ) e",
+      "echo $(if ((1)) t)", ")",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+    status_check(invalid[i], strlen(invalid[i]), SHELL_SOURCE_INVALID);
+
   static const char *const patterns[] = {
       "echo $+(foo)",
       "echo $$!(foo)",
