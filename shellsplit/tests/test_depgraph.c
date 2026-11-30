@@ -5620,6 +5620,26 @@ TEST(validation_rejects_substitution_from_failed_file) {
   pass_count++;
 }
 
+TEST(validation_rejects_wrappers_on_expression_commands) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"((1))", "[[ x ]]"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.nodes[0].type == SHELL_NODE_CMD &&
+           graph.nodes[0].cmd.kind != SHELL_COMMAND_SIMPLE);
+    ASSERT(!graph.nodes[0].cmd.effective_command_known);
+    graph.nodes[0].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_EXEC;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[0].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+    graph.nodes[0].cmd.effective_command_token = 1;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("command echo x; builtin :; exec cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(implicit_pipeline_duplication_validates) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"exec |& cat", "command exec |& cat",
@@ -8633,6 +8653,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_word_expansion_into_arithmetic);
   RUN(validation_rejects_malformed_unlinked_env_reference);
   RUN(validation_rejects_substitution_from_failed_file);
+  RUN(validation_rejects_wrappers_on_expression_commands);
   RUN(implicit_pipeline_duplication_validates);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
