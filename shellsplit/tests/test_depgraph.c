@@ -9748,6 +9748,39 @@ TEST(validation_rejects_filename_dependency_without_substitution) {
   pass_count++;
 }
 
+TEST(validation_rejects_non_shell_stdin_code) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"cat", "command cat", "exec cat"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && graph.nodes[owner].cmd.effective_command_known);
+    ASSERT(graph.nodes[owner].cmd.stdin_code == SHELL_DEP_STDIN_CODE_NONE);
+    graph.nodes[owner].cmd.stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_incorrect_arithmetic_truth) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("((1))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 &&
+         graph.nodes[owner].cmd.arithmetic_truth == SHELL_ARITHMETIC_NONZERO);
+  graph.nodes[owner].cmd.arithmetic_truth = SHELL_ARITHMETIC_ZERO;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("((0))", &graph) == SHELL_DEP_OK);
+  owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 &&
+         graph.nodes[owner].cmd.arithmetic_truth == SHELL_ARITHMETIC_ZERO);
+  graph.nodes[owner].cmd.arithmetic_truth = SHELL_ARITHMETIC_NONZERO;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9929,6 +9962,8 @@ int main(int argc, char **argv) {
   RUN(compound_process_redirect_trailing_continuation);
   RUN(validation_rejects_resolved_literal_redirect);
   RUN(validation_rejects_filename_dependency_without_substitution);
+  RUN(validation_rejects_non_shell_stdin_code);
+  RUN(validation_rejects_incorrect_arithmetic_truth);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

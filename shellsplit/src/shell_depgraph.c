@@ -19435,6 +19435,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             &r, "CMD node %u: invalid arithmetic command metadata", i);
         continue;
       }
+      if (n->cmd.kind == SHELL_COMMAND_ARITHMETIC) {
+        shell_arithmetic_result_t arithmetic = shell_arithmetic_analyze(
+            n->cmd.arithmetic_expression, n->cmd.arithmetic_expression_length);
+        if (arithmetic.supported && arithmetic.known &&
+            n->cmd.arithmetic_truth != (arithmetic.value
+                                            ? SHELL_ARITHMETIC_NONZERO
+                                            : SHELL_ARITHMETIC_ZERO))
+          dep_validation_error(&r, "CMD node %u: inconsistent arithmetic truth",
+                               i);
+      }
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           (n->cmd.token_count || n->cmd.effective_command_known ||
            !n->cmd.conditional_expression ||
@@ -19584,6 +19594,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                     ? SHELL_SOURCE_WORD_GENERIC
                     : SHELL_SOURCE_WORD_ARGUMENT))
           dep_validation_error(&r, "CMD node %u: dynamic effective command", i);
+        if (n->cmd.tokens[token] &&
+            (n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_EXECUTES ||
+             n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_PARSES)) {
+          dep_token_t target = {n->cmd.tokens[token], n->cmd.token_lens[token]};
+          dep_static_word_t name;
+          if (dep_static_word(&target, &name) &&
+              !dep_static_word_names(&name, "bash") &&
+              !dep_static_word_names(&name, "rbash"))
+            dep_validation_error(&r, "CMD node %u: non-Bash stdin code", i);
+        }
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.cwd_absolute && !n->cmd.cwd_known) {
