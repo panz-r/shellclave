@@ -1644,9 +1644,13 @@ static uint32_t prescan_heredocs(const char *cmd, size_t cmd_len,
     /* Preserve the existing concise public delimiter span for the common
      * fully quoted spelling. Mixed quoted words still borrow their raw span;
      * the shared source scanner supplies their semantic comparison. */
+    size_t quoted_after = 0;
     if (hd->delimiter_len >= 2 &&
         (hd->delimiter[0] == '\'' || hd->delimiter[0] == '"') &&
-        hd->delimiter[hd->delimiter_len - 1] == hd->delimiter[0]) {
+        shell_source_skip_complete_quoted_text(hd->delimiter, hd->delimiter_len,
+                                               0, hd->delimiter[0],
+                                               &quoted_after) &&
+        quoted_after == hd->delimiter_len) {
       hd->delimiter++;
       hd->delimiter_len -= 2;
     }

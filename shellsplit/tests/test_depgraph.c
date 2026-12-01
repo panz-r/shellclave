@@ -10044,6 +10044,28 @@ TEST(validation_rejects_expandable_quoted_delimiter) {
   pass_count++;
 }
 
+TEST(mixed_heredoc_delimiter_preserves_source) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat <<'A'B'C'\nbody\nABC\n",
+                           "cat <<\"A\"B\"C\"\nbody\nABC\n",
+                           "cat <<'A''B'\nbody\nAB\n",
+                           "cat <<\"A\\\"B\"\nbody\nA\"B\n",
+                           "cat <<'ABC'\nbody\nABC\n"};
+  const char *names[] = {"'A'B'C'", "\"A\"B\"C\"", "'A''B'", "A\\\"B", "ABC"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int doc = find_doc(&graph, SHELL_DOC_HEREDOC);
+    ASSERT(doc >= 0);
+    ASSERT(graph.nodes[doc].doc.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL);
+    ASSERT_STRN_EQ(graph.nodes[doc].doc.name, graph.nodes[doc].doc.name_len,
+                   names[i]);
+    ASSERT_STRN_EQ(graph.nodes[doc].doc.value, graph.nodes[doc].doc.value_len,
+                   "body\n");
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10239,6 +10261,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_wrong_wrapper_identity);
   RUN(validation_rejects_nonpredicate_file_observer);
   RUN(validation_rejects_expandable_quoted_delimiter);
+  RUN(mixed_heredoc_delimiter_preserves_source);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
