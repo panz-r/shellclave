@@ -10784,6 +10784,56 @@ TEST(validation_rejects_non_if_branching_list_successors) {
   pass_count++;
 }
 
+TEST(validation_effective_command_and_exec_target) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("\"$cmd\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_cmd_t *cmd = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      cmd = &graph.nodes[i].cmd;
+      break;
+    }
+  ASSERT(cmd && !cmd->effective_command_known);
+  cmd->effective_command_known = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("command \"$cmd\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  cmd = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      cmd = &graph.nodes[i].cmd;
+      break;
+    }
+  ASSERT(cmd && !cmd->effective_command_known);
+  cmd->effective_command_known = true;
+  cmd->effective_command_token = 1;
+  cmd->effective_command_wrapper = SHELL_DEP_COMMAND_SEARCH;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("exec \"$cmd\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  cmd = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      cmd = &graph.nodes[i].cmd;
+      break;
+    }
+  ASSERT(cmd && !cmd->effective_command_known);
+  cmd->effective_command_known = true;
+  cmd->effective_command_token = 1;
+  cmd->effective_command_wrapper = SHELL_DEP_COMMAND_EXEC;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("'ec'ho x; command echo x; exec /bin/echo x", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec /bin/echo\\", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11010,6 +11060,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_numeric_self_dup);
   RUN(validation_rejects_duplicate_cwd_transition);
   RUN(validation_rejects_non_if_branching_list_successors);
+  RUN(validation_effective_command_and_exec_target);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

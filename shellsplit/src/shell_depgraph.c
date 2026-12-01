@@ -19983,12 +19983,27 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           n->cmd.effective_command_known &&
           n->cmd.effective_command_token < n->cmd.token_count) {
         uint32_t token = n->cmd.effective_command_token;
-        if (n->cmd.tokens[token] &&
-            shell_source_word_has_dynamic_syntax_in_context(
+        bool dynamic_target = false;
+        if (n->cmd.tokens[token]) {
+          if (n->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
+            /* exec target analysis uses complete-word scalar projection rather
+             * than the ordinary wrapper's lexical test (e.g. a final literal
+             * backslash). */
+            dep_exec_option_t option = {0};
+            dynamic_target =
+                !shell_builtin_visit_single_word(
+                    n->cmd.tokens[token], n->cmd.token_lens[token],
+                    dep_exec_option_byte, dep_exec_option_dynamic, &option) ||
+                option.dynamic;
+          } else {
+            dynamic_target = shell_source_word_has_dynamic_syntax_in_context(
                 n->cmd.tokens[token], n->cmd.token_lens[token],
                 n->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT
                     ? SHELL_SOURCE_WORD_GENERIC
-                    : SHELL_SOURCE_WORD_ARGUMENT))
+                    : SHELL_SOURCE_WORD_ARGUMENT);
+          }
+        }
+        if (dynamic_target)
           dep_validation_error(&r, "CMD node %u: dynamic effective command", i);
         if (n->cmd.tokens[token] &&
             (n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_EXECUTES ||
