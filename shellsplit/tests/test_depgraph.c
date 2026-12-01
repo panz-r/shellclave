@@ -9449,6 +9449,25 @@ TEST(raw_process_pipe_named_reader_validates) {
   pass_count++;
 }
 
+TEST(resolved_input_error_clears_previous_status) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_edges = 1;
+  ASSERT(shell_dep_graph_parse("cat", 3, ".", &limits, &graph) ==
+         SHELL_DEP_ETRUNC);
+  ASSERT(graph.status & SHELL_DEP_STATUS_TRUNCATED);
+  ASSERT(shellsplit_test_dep_limits(&limits, &limits));
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  memset(unresolved, 1, sizeof(unresolved));
+  ASSERT(shell_dep_graph_parse_resolved("", 0, ".", &limits, &graph, NULL, NULL,
+                                        unresolved) == SHELL_DEP_EINPUT);
+  ASSERT(graph.node_count == 0 && graph.edge_count == 0 &&
+         graph.cwd_buf.len == 0 && graph.status == SHELL_DEP_STATUS_ERROR);
+  for (size_t i = 0; i < sizeof(unresolved); i++)
+    ASSERT(unresolved[i] == 0);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9615,6 +9634,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unmarked_transient_input_documents);
   RUN(overwritten_process_input_retains_raw_pipe);
   RUN(raw_process_pipe_named_reader_validates);
+  RUN(resolved_input_error_clears_previous_status);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

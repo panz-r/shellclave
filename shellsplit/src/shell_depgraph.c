@@ -18369,7 +18369,12 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
   size_t required;
   if (cmd_len == 0 || cmd_len > UINT32_MAX ||
       !shell_dep_resolved_workspace_size(cmd_len, limits, &required)) {
-    dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+    /* This is an entry-point error, not a failure of an initialized
+     * construction. The caller's previous status is not relevant. */
+    out->node_count = 0;
+    out->edge_count = 0;
+    out->cwd_buf.len = 0;
+    out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EINPUT;
   }
   if (!limits || !limits->workspace || limits->workspace_size < required ||
