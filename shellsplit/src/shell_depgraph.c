@@ -1056,10 +1056,10 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
     dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command) {
   static const char *const long_options[] = {
-      "debug",      "debugger", "dump-po-strings", "dump-strings",
-      "init-file",  "login",    "noediting",       "noprofile",
-      "norc",       "posix",    "pretty-print",    "rcfile",
-      "restricted", "verbose"};
+      "debug",     "debugger",   "dump-po-strings", "dump-strings",
+      "help",      "init-file",  "login",           "noediting",
+      "noprofile", "norc",       "posix",           "pretty-print",
+      "rcfile",    "restricted", "verbose",         "version"};
   bool longs = true, command_string = false, stdin_flag = false, noexec = false,
        dump_strings = false, pretty_print = false, interactive = false;
   uint32_t i = command + 1;
@@ -1091,6 +1091,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       }
       if (match != SIZE_MAX) {
         const char *name = long_options[match];
+        if (!strcmp(name, "help") || !strcmp(name, "version"))
+          return SHELL_DEP_STDIN_CODE_NONE;
         if (!strcmp(name, "dump-strings") || !strcmp(name, "dump-po-strings"))
           dump_strings = true;
         else if (!strcmp(name, "pretty-print"))
@@ -1111,8 +1113,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
         }
         continue;
       }
-      /* --help, --version and any other double-hyphen word exit; a
-       * single-hyphen word that names no long option is a short bundle. */
+      /* An unknown double-hyphen word exits; a single-hyphen word that
+       * names no long option is a short bundle. */
       if (double_hyphen)
         return SHELL_DEP_STDIN_CODE_NONE;
     }

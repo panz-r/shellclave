@@ -9541,6 +9541,22 @@ TEST(validation_rejects_setup_only_expansion_collector) {
   pass_count++;
 }
 
+TEST(bash_single_hyphen_information_options) {
+  static const char *const sources[] = {"bash -help",       "bash -version",
+                                        "bash -norc -help", "bash --help",
+                                        "bash --version",   "bash -x -help"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    ASSERT(
+        graph.nodes[owner].cmd.stdin_code ==
+        (i == 5 ? SHELL_DEP_STDIN_CODE_EXECUTES : SHELL_DEP_STDIN_CODE_NONE));
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9711,6 +9727,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_document_setup_directions);
   RUN(validation_rejects_direct_process_setup_without_redirect);
   RUN(validation_rejects_setup_only_expansion_collector);
+  RUN(bash_single_hyphen_information_options);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

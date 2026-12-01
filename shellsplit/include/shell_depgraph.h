@@ -432,8 +432,9 @@ typedef enum {
  * the reference Bash's invocation grammar for an executed `bash` (or `rbash`,
  * by name or path): no `-c` command string, and either `-s` or no script-file
  * operand once option processing ends. Option errors, `--help` and
- * `--version` exit before reading. Only the reference Bash is modeled: any
- * other shell interpreter name, a dynamic command name, or a dynamic word
+ * `--version` (also `-help` and `-version` during long-option scanning) exit
+ * before reading. Only the reference Bash is modeled: any other shell
+ * interpreter name, a dynamic command name, or a dynamic word
  * while Bash still scans options is UNKNOWN, as is a static option word longer
  * than the 32 bytes examined, although such a word may in fact be an option
  * error. Other commands are NONE; this fact does not follow external wrappers
