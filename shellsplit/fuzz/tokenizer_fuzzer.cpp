@@ -1440,6 +1440,11 @@ static int test_fixed_oracles(void) {
   for (const char *source : malformed_control_pipelines)
     if (test_tokenizer_state(source, strlen(source)))
       return fixed_oracle_failure(__LINE__);
+  static const char *const elided_policy_words[] = {
+      "x=y <()", "x=y >()", "x=y <() ''", "x=y <(); echo x"};
+  for (const char *source : elided_policy_words)
+    if (test_processor(source, strlen(source)))
+      return fixed_oracle_failure(__LINE__);
   static const char *const iterator_document_lists[] = {
       " <<OLDPvcat <<OLDPvalue0EOF\n",
       "<<A <<B\nA\nB\n",
@@ -6297,14 +6302,21 @@ static int test_processor(const char *input, size_t input_length) {
     return 0;
   }
 
-  /* The flat view keeps a simple record with no argv words, such as a bare
-   * `time` or a command of only assignments; the canonical sequence has no
-   * entry for it. */
+  /* The flat view keeps simple records with no canonical argv, including
+   * assignments followed by entirely elided process-substitution words.
+   * A lexical word count cannot distinguish those from empty arguments. */
   size_t policy_count = 0;
-  for (size_t i = 0; i < command_count; ++i)
-    policy_count +=
-        infos[i].kind == SHELL_COMMAND_SIMPLE &&
-        infos[i].command_token_count > infos[i].assignment_prefix_count;
+  for (size_t i = 0; i < command_count; ++i) {
+    if (infos[i].kind != SHELL_COMMAND_SIMPLE)
+      continue;
+    size_t encoded = 0;
+    if (shell_measure_netargv(&infos[i], &encoded) != SHELL_PROCESS_OK) {
+      shell_command_infos_free(infos, command_count);
+      shell_netstring_buffer_free(&sequence);
+      return 1;
+    }
+    policy_count += encoded != 0;
+  }
   if ((infos == NULL) != (command_count == 0) || (sequence.data == NULL) ||
       sequence_count != policy_count) {
     if (g_verbose)
