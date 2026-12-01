@@ -4788,6 +4788,36 @@ static void semantics_test_raw_composite_expansions(void) {
         SHELL_ABSTRACT_OK);
   CHECK(a->element_count == 1 && a->elements[0]->type == SHELL_ABSTRACT_STR);
   shell_abstract_command_free(a);
+
+  static const char *const ansi_cases[] = {
+      "$'abc'", "$'a\\'b'", "$'*'", "$''", "$\\\n'abc'", "\\\n$'a'\\\n"};
+  for (size_t i = 0; i < sizeof(ansi_cases) / sizeof(ansi_cases[0]); ++i)
+    CHECK(shell_classify_raw_token(ansi_cases[i], strlen(ansi_cases[i])) ==
+          SHELL_TOKEN_ANSI_C_QUOTED);
+  CHECK(shell_classify_raw_token("$'a'$'b'", 8) == SHELL_TOKEN_ARGUMENT);
+  CHECK(shell_classify_raw_token("$'a", 3) == SHELL_TOKEN_ARGUMENT);
+
+  source = "echo ~ ~/child";
+  CHECK(shell_abstract_command_parse(source, strlen(source), &a) ==
+        SHELL_ABSTRACT_OK);
+  const char *const empty_home_env[] = {"HOME=", NULL};
+  shell_runtime_context_t ctx = {.env = empty_home_env, .cwd = "/base"};
+  CHECK(a->element_count == 2 && a->elements[0]->type == SHELL_ABSTRACT_HP);
+  char *bare = shell_abstract_element_expand(a->elements[0], &ctx);
+  CHECK(bare && strcmp(bare, "") == 0);
+  free(bare);
+  char *child = shell_abstract_element_expand(a->elements[1], &ctx);
+  CHECK(child && strcmp(child, "/child") == 0);
+  free(child);
+  ctx.resolve_symlinks = true;
+  CHECK(!shell_abstract_element_expand(a->elements[0], &ctx));
+  ctx.resolve_symlinks = false;
+  const char *const rel_home_env[] = {"HOME=home", NULL};
+  ctx.env = rel_home_env;
+  bare = shell_abstract_element_expand(a->elements[0], &ctx);
+  CHECK(bare && strcmp(bare, "/base/home") == 0);
+  free(bare);
+  shell_abstract_command_free(a);
 }
 
 static int run_semantics(int argc, char **argv) {

@@ -467,6 +467,12 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
   if (shell_source_word_is_process_substitution(text, len))
     return SHELL_TOKEN_PROCESS_SUB;
 
+  /* Match one complete ANSI-C quoted fragment, not just its delimiters. */
+  size_t ansi_after;
+  if (shell_source_skip_complete_ansi_c_quote(text, len, 0, &ansi_after) &&
+      shell_source_skip_escaped_line_endings(text, len, ansi_after) == len)
+    return SHELL_TOKEN_ANSI_C_QUOTED;
+
   /* A word can start/end with quoted fragments and still contain active
    * pattern syntax between them. Classify the whole word, not its endpoints. */
   bool has_glob = shell_source_word_has_glob(text, len);
@@ -1987,8 +1993,9 @@ char *shell_abstract_element_expand(shell_abstract_element_t *elem,
         return NULL;
 
       char *expanded = expand_home_prefix(home, path + 1);
-      /* A relative HOME names a directory below the context's CWD. */
-      if (expanded && expanded[0] != '/' && ctx->cwd) {
+      /* A nonempty relative result names a path below the context's CWD.
+       * An empty result is not a pathname identifying that directory. */
+      if (expanded && expanded[0] && expanded[0] != '/' && ctx->cwd) {
         char *joined = join_path(ctx->cwd, expanded);
         free(expanded);
         expanded = joined;

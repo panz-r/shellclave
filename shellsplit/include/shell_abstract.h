@@ -283,7 +283,8 @@ typedef struct {
  * removed. A path word with an active brace expansion (`/tmp/{a,b}`) is
  * several words, not one path, so it returns NULL; an escaped or quoted brace
  * is literal. A home path resolves only for `~` and `~/…`, from HOME in the
- * context; a relative HOME is taken below the context's cwd. With
+ * context; a nonempty relative result is taken below the context's cwd.
+ * Bare `~` with empty HOME has an empty value, not the CWD. With
  * resolve_symlinks, a path that is still relative (no cwd supplied) stays
  * unresolved, as it would otherwise resolve against the analyzing process's
  * directory. A `~name` form names another user's home directory, which the
