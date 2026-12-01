@@ -160,7 +160,9 @@ typedef struct {
 
 /**
  * Classify a raw token string (no tokenization needed)
- * Uses tokenizer types for basic classification
+ * Uses tokenizer types for basic classification. An expansion type denotes
+ * one complete expansion; composite words are classified by their whole-word
+ * shape (e.g. $12 is $1 followed by literal 2, not a single parameter).
  * A complete direct process substitution returns PROCESS_SUB.
  * Path-shaped words return ARGUMENT for downstream path abstraction. Otherwise
  * active glob syntax takes precedence over option spelling; quoted and escaped

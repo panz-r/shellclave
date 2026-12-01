@@ -490,24 +490,24 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
                                              &substitution_after) &&
       substitution_after == len;
 
-  // Arithmetic must be checked before command substitution because $((...))
-  // also has the outer $(...) shape.
-  if (logical_arithmetic ||
-      (len >= 5 && text[0] == '$' && text[1] == '(' && text[2] == '(' &&
-       text[len - 1] == ')' && text[len - 2] == ')')) {
+  // A raw expansion token must cover the entire word, not just match its
+  // first and last delimiters. Adjacent expansions are composite words.
+  if (logical_arithmetic)
     return SHELL_TOKEN_ARITHMETIC;
-  }
 
-  // Command substitutions can have an empty payload.
   if (logical_substitution ||
-      (len >= 3 && text[0] == '$' && text[1] == '(' && text[len - 1] == ')') ||
-      (len >= 2 && text[0] == '`' && text[len - 1] == '`'))
+      (text[0] == '`' &&
+       shell_source_skip_complete_backtick(text, len, 0, &substitution_after) &&
+       substitution_after == len))
     return SHELL_TOKEN_SUBSHELL;
 
   // Variables
   if (text[0] == '$' && !has_glob) {
     shell_abstract_variable_info_t variable = {0};
-    if (abstract_parse_variable(text, len, &variable))
+    size_t after;
+    if (shell_source_skip_variable_expansion(text, len, 0, &after) &&
+        shell_source_skip_escaped_line_endings(text, len, after) == len &&
+        abstract_parse_variable(text, after, &variable))
       return variable.type == SHELL_ABSTRACT_EV ? SHELL_TOKEN_VARIABLE
                                                 : SHELL_TOKEN_SPECIAL_VAR;
     return SHELL_TOKEN_ARGUMENT;

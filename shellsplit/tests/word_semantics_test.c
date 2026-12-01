@@ -4743,6 +4743,31 @@ static void semantics_test_raw_process_substitution(void) {
           SHELL_TOKEN_ARGUMENT);
 }
 
+static void semantics_test_raw_composite_expansions(void) {
+  static const struct {
+    const char *word;
+    shell_token_type_t expected;
+  } cases[] = {
+      {"$(a)$(b)", SHELL_TOKEN_ARGUMENT},
+      {"$((1))$((2))", SHELL_TOKEN_ARGUMENT},
+      {"`a``b`", SHELL_TOKEN_ARGUMENT},
+      {"$(a)", SHELL_TOKEN_SUBSHELL},
+      {"$(a $(b))", SHELL_TOKEN_SUBSHELL},
+      {"$((1+2))", SHELL_TOKEN_ARITHMETIC},
+      {"`a`", SHELL_TOKEN_SUBSHELL},
+      {"$12", SHELL_TOKEN_ARGUMENT},
+      {"${x}${y}", SHELL_TOKEN_ARGUMENT},
+      {"${x}suffix${y}", SHELL_TOKEN_ARGUMENT},
+      {"${12}", SHELL_TOKEN_SPECIAL_VAR},
+      {"$1", SHELL_TOKEN_SPECIAL_VAR},
+      {"${x:-${y}}", SHELL_TOKEN_VARIABLE},
+      {"$name", SHELL_TOKEN_VARIABLE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    CHECK(shell_classify_raw_token(cases[i].word, strlen(cases[i].word)) ==
+          cases[i].expected);
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4782,6 +4807,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_anomaly_heredoc_fifo();
   semantics_test_tilde_prefix();
   semantics_test_raw_process_substitution();
+  semantics_test_raw_composite_expansions();
   semantics_test_logical_spelling_signatures();
   semantics_test_canonical_sequences();
   semantics_test_netstring_error_boundaries();
@@ -5397,7 +5423,7 @@ static void abstract_test_classification_matrix(void) {
                {"$HOME", SHELL_TOKEN_VARIABLE},
                {"${HOME}", SHELL_TOKEN_VARIABLE},
                {"$1", SHELL_TOKEN_SPECIAL_VAR},
-               {"$10", SHELL_TOKEN_SPECIAL_VAR},
+               {"$10", SHELL_TOKEN_ARGUMENT},
                {"${10}", SHELL_TOKEN_SPECIAL_VAR},
                {"$?", SHELL_TOKEN_SPECIAL_VAR},
                {"$$", SHELL_TOKEN_SPECIAL_VAR},
