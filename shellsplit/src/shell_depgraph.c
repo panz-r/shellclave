@@ -19636,6 +19636,18 @@ static bool dep_validation_span_contains(const char *outer, size_t outer_len,
          inner_len <= outer_len - (b - a);
 }
 
+/* Return the retained effective token only when its numeric metadata and
+ * span presence are valid. Source readability remains a caller precondition. */
+static bool dep_validation_effective_token(const shell_dep_cmd_t *cmd,
+                                           dep_token_t *token) {
+  uint32_t i = cmd->effective_command_token;
+  if (!cmd->effective_command_known || i >= cmd->token_count ||
+      i >= SHELL_DEP_MAX_TOKENS || !cmd->tokens[i] || !cmd->token_lens[i])
+    return false;
+  *token = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
+  return true;
+}
+
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -20981,6 +20993,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE;
+      if (ok) {
+        const shell_dep_cmd_t *cmd = &g->nodes[e->from].cmd;
+        dep_token_t token;
+        if (dep_validation_effective_token(cmd, &token))
+          ok = cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC &&
+               dep_token_static_equals(&token, "cd");
+      }
       break;
     case SHELL_EDGE_TIME:
       ok = ft == SHELL_NODE_TIME &&

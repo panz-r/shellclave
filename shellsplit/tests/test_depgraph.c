@@ -10673,6 +10673,31 @@ TEST(recursive_cwd_pool_dedup) {
   pass_count++;
 }
 
+TEST(validation_rejects_non_cd_cwd_edge) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cd /tmp; echo x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t cwd = round4_edge(&graph, SHELL_EDGE_CWD);
+  int echo_cmd = find_cmd_tokens(&graph, "echo", NULL);
+  ASSERT(cwd != UINT32_MAX && echo_cmd >= 0);
+  graph.edges[cwd].from = graph.edges[cwd].to = (uint32_t)echo_cmd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cd /tmp; exec cd /tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  cwd = round4_edge(&graph, SHELL_EDGE_CWD);
+  int exec_cmd = find_cmd_tokens(&graph, "exec", NULL);
+  ASSERT(cwd != UINT32_MAX && exec_cmd >= 0);
+  graph.edges[cwd].from = graph.edges[cwd].to = (uint32_t)exec_cmd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("command cd /tmp && pwd", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("builtin cd /tmp && pwd", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("'c'd /tmp && pwd", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10894,6 +10919,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unordered_argv_spans);
   RUN(validation_rejects_required_implicit_read);
   RUN(recursive_cwd_pool_dedup);
+  RUN(validation_rejects_non_cd_cwd_edge);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

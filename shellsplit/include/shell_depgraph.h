@@ -1588,7 +1588,7 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * conditional command reads no stdin and writes no stdout: its only byte
  * output is the stderr diagnostics of its own expansion, and an arithmetic
  * command, which is literal-only, reads no variable. A CWD edge is the
- * self-edge of a simple cd.
+ * self-edge of a simple cd (not an exec target).
  * This is the validation boundary for malformed numeric graph metadata; the
  * graph itself must address valid shell_dep_graph_t storage. It does not prove
  * that retained source pointers address readable spans: source-storage sizes
