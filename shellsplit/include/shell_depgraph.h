@@ -491,6 +491,8 @@ typedef struct {
    * `effective_command_known` is false for dynamic, absent, or inspection-only
    * `command -v/-V` targets, and for an unresolved `exec` target.
    * The wrapper kind describes only the final wrapper before that target.
+   * For a known target, DIRECT denotes token zero; a wrapper denotes a
+   * later token.
    * When unknown, the token index is zero and the wrapper is DIRECT. */
   uint32_t effective_command_token;
   bool effective_command_known;
@@ -1420,8 +1422,8 @@ bool shell_dep_doc_write_content(const shell_dep_doc_t *doc, char *destination,
 /** Measure or write an ENVVAR document's logical identifier. Assignment names
  * are quote-removed; ENV_READ names are already logical bytes. The write
  * API is failure-atomic and does not add a NUL terminator. Other document
- * kinds, malformed assignment spans, and malformed logical reference
- * identifiers are rejected. The destination must not
+ * kinds, malformed assignment spans, and invalid ENV_READ identifiers or
+ * absent-value metadata are rejected. The destination must not
  * overlap borrowed name/assignment storage, including its value; this caller
  * precondition is not checked at runtime. */
 bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,

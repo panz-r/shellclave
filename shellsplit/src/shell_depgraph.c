@@ -196,12 +196,20 @@ static bool dep_logical_env_name_valid(const char *name, uint32_t length) {
   return true;
 }
 
+/* An ENV_READ has a logical identifier, not an assignment RHS. Do not
+ * publish a malformed absent-value document as a successful name lookup. */
+static SHELL_NONNULL(1) bool dep_doc_env_read_valid(
+    const shell_dep_doc_t *doc) {
+  return doc->kind == SHELL_DOC_ENVVAR && !doc->value && !doc->value_len &&
+         !doc->flags && dep_logical_env_name_valid(doc->name, doc->name_len);
+}
+
 bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,
                                    size_t *name_length) {
   *name_length = 0;
 
   if (doc->kind == SHELL_DOC_ENVVAR && !doc->value) {
-    if (doc->value_len || !dep_logical_env_name_valid(doc->name, doc->name_len))
+    if (!dep_doc_env_read_valid(doc))
       return false;
     *name_length = doc->name_len;
     return true;
@@ -262,9 +270,7 @@ static bool dep_decoded_span_match_byte(unsigned char byte, void *context) {
 bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
                                    size_t name_length) {
   if (doc->kind == SHELL_DOC_ENVVAR && !doc->value)
-    return !doc->value_len &&
-           dep_logical_env_name_valid(doc->name, doc->name_len) &&
-           doc->name_len == name_length &&
+    return dep_doc_env_read_valid(doc) && doc->name_len == name_length &&
            !memcmp(doc->name, name, name_length);
   dep_decoded_span_match_t match = {
       .name = name,
@@ -18786,11 +18792,15 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
   /* Argument documents use the owning command's expansion CWD and retain
    * the spelling of one of its argument words, even after resolution. */
   if (cmd->kind != SHELL_COMMAND_SIMPLE || doc->kind != SHELL_DOC_FILE ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS ||
       !dep_file_cwd_matches_command(cmd, doc))
+    return false;
+  if (cmd->token_count && doc->path == cmd->tokens[0] &&
+      doc->path_len == cmd->token_lens[0])
     return false;
   if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
     return true;
-  if (cmd->token_count > SHELL_DEP_MAX_TOKENS || !doc->path)
+  if (!doc->path)
     return false;
   /* A static word produces at most one pathname argument. A resolved
    * dynamic word may supply multiple pathname fields, so do not consume
@@ -18900,6 +18910,34 @@ static bool dep_expansion_failed_document(const shell_dep_graph_t *g,
 static bool dep_cwd_offset_starts_entry(const shell_dep_graph_t *g,
                                         uint32_t offset) {
   return offset == 0 || g->cwd_buf.data[offset - 1] == '\0';
+}
+
+/* Source storage is borrowed, so compare address values and bounded
+ * lengths without subtracting unrelated C pointers. */
+static bool dep_time_contains_span(const shell_dep_time_t *time,
+                                   const char *start, uint32_t length) {
+  uintptr_t outer = (uintptr_t)(const void *)time->start;
+  uintptr_t inner = (uintptr_t)(const void *)start;
+  return time->start && start && inner >= outer &&
+         inner - outer <= time->length &&
+         length <= time->length - (inner - outer);
+}
+
+static SHELL_NONNULL(1, 2) bool dep_time_contains_command(
+    const shell_dep_time_t *time, const shell_dep_cmd_t *command) {
+  if (command->kind == SHELL_COMMAND_ARITHMETIC)
+    return dep_time_contains_span(time, command->arithmetic_expression,
+                                  command->arithmetic_expression_length);
+  if (command->kind == SHELL_COMMAND_CONDITIONAL)
+    return dep_time_contains_span(time, command->conditional_expression,
+                                  command->conditional_expression_length);
+  if (command->token_count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  for (uint32_t i = 0; i < command->token_count; ++i)
+    if (!dep_time_contains_span(time, command->tokens[i],
+                                command->token_lens[i]))
+      return false;
+  return true;
 }
 
 typedef struct {
@@ -20447,7 +20485,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           !report_route_valid || !report_flags_valid || !topology_valid ||
           target_count != 1 || !target_valid || target_mode != n->time.mode ||
           !target_span_valid || target_timer_count != 1 ||
-          target_time_id != i + 1) {
+          target_time_id != i + 1 ||
+          (target_valid && g->nodes[target].type == SHELL_NODE_CMD &&
+           !dep_time_contains_command(&n->time, &g->nodes[target].cmd))) {
         dep_validation_error(
             &r, "TIME node %u: invalid mode, span, report fd, or target", i);
       }

@@ -10457,6 +10457,93 @@ TEST(validation_rejects_split_document_open_owners) {
   pass_count++;
 }
 
+static uint32_t round4_edge(const shell_dep_graph_t *graph,
+                            shell_dep_edge_type_t type) {
+  for (uint32_t i = 0; i < graph->edge_count; ++i)
+    if (graph->edges[i].type == type)
+      return i;
+  return UINT32_MAX;
+}
+
+TEST(env_name_api_rejects_malformed_read) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  int env = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(env >= 0 && shell_dep_graph_validate(&graph).valid);
+  shell_dep_doc_t doc = graph.nodes[env].doc;
+  size_t length = 0, written = 0;
+  char destination[16];
+  ASSERT(shell_dep_doc_env_name_length(&doc, &length) && length == 1);
+  ASSERT(shell_dep_doc_env_name_equals(&doc, "x", 1));
+  ASSERT(shell_dep_doc_write_env_name(&doc, destination, sizeof(destination),
+                                      &written) &&
+         written == 1);
+  static const char *const bad[] = {"1bad", "bad-name", "x\\\ny", ""};
+  for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+    shell_dep_doc_t malformed = doc;
+    malformed.name = bad[i];
+    malformed.name_len = (uint32_t)strlen(bad[i]);
+    length = written = 99;
+    memset(destination, '#', sizeof(destination));
+    ASSERT(!shell_dep_doc_env_name_length(&malformed, &length) && !length);
+    ASSERT(!shell_dep_doc_env_name_equals(&malformed, bad[i], strlen(bad[i])));
+    ASSERT(!shell_dep_doc_write_env_name(&malformed, destination,
+                                         sizeof(destination), &written) &&
+           !written && destination[0] == '#');
+  }
+  doc.value_len = 1;
+  ASSERT(!shell_dep_doc_env_name_length(&doc, &length));
+  doc.value_len = 0;
+  doc.flags = SHELL_DEP_DOC_FLAG_ENVVAR_APPEND;
+  ASSERT(!shell_dep_doc_env_name_length(&doc, &length));
+  pass_count++;
+}
+
+TEST(validation_rejects_argument_source_role) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("/bin/echo /a; echo /b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(edge != UINT32_MAX);
+  shell_dep_doc_t *doc = &graph.nodes[graph.edges[edge].to].doc;
+  shell_dep_cmd_t *command = &graph.nodes[graph.edges[edge].from].cmd;
+  shell_dep_doc_t saved = *doc;
+  doc->path = command->tokens[0];
+  doc->path_len = command->token_lens[0];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status &= ~SHELL_DEP_STATUS_TRUNCATED;
+  *doc = saved;
+  int second = find_nth_cmd(&graph, 1);
+  ASSERT(second >= 0);
+  graph.edges[edge].from = (uint32_t)second;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* A wrapper's target is an argument of the outer command. */
+  ASSERT(parse("command /bin/echo /a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_incomplete_timed_command_span) {
+  static const char *const cases[] = {"time echo payload", "time ((123))",
+                                      "time [[ xyz ]]"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    ASSERT(parse(cases[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int timer = find_time(&graph);
+    ASSERT(timer >= 0 && graph.nodes[timer].time.length > 1);
+    graph.nodes[timer].time.length = 1;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("time echo a | cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("time", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10671,6 +10758,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_mixed_append_modes);
   RUN(validation_rejects_inconsistent_required_open);
   RUN(validation_rejects_split_document_open_owners);
+  RUN(env_name_api_rejects_malformed_read);
+  RUN(validation_rejects_argument_source_role);
+  RUN(validation_rejects_incomplete_timed_command_span);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
