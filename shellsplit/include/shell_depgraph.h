@@ -474,11 +474,14 @@ typedef struct {
   shell_conditional_predicate_t conditional_predicate;
   bool conditional_negated; /* Single-primary ! parity; false for compounds. */
   shell_conditional_truth_t conditional_truth;
-  bool conditional_unresolved; /* A reached expanded operand remains unknown. */
-  bool
-      conditional_arithmetic_unresolved; /* Arithmetic interpretation lacks
-                                          * a dependency-resolved pure value. */
-  const char *arithmetic_expression;     /* Borrowed content for ARITHMETIC. */
+  /* A reached expanded operand remains unknown. A single static -v primary
+   * does not expand its name. */
+  bool conditional_unresolved;
+  /* Arithmetic interpretation lacks a dependency-resolved pure value.
+   * A single numeric primary with this flag has unknown truth; a compound
+   * condition can have a known aggregate result. */
+  bool conditional_arithmetic_unresolved;
+  const char *arithmetic_expression; /* Borrowed content for ARITHMETIC. */
   uint32_t arithmetic_expression_length;
   shell_arithmetic_truth_t arithmetic_truth;
   bool

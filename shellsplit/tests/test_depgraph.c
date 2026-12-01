@@ -10834,6 +10834,101 @@ TEST(validation_effective_command_and_exec_target) {
   pass_count++;
 }
 
+TEST(validation_rejects_predicate_dynamic_path_and_false_wrapper) {
+  shell_dep_graph_t graph;
+  static const char *const cases[] = {"[[ -e \"$x\" ]]", "[[ \"$x\" -nt b ]]",
+                                      "test -e \"$x\"", "test \"$x\" -nt b"};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    ASSERT(parse(cases[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_doc_t *doc = NULL;
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      if (graph.nodes[n].type == SHELL_NODE_DOC &&
+          graph.nodes[n].doc.kind == SHELL_DOC_FILE &&
+          (graph.nodes[n].doc.flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME))
+        doc = &graph.nodes[n].doc;
+    ASSERT(doc != NULL);
+    doc->flags &= ~SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -e a/* ]]; [[ a/{b,c} -nt b ]]; test -e 'a/*'", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
+  shell_dep_cmd_t *cmd = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      cmd = &graph.nodes[i].cmd;
+      break;
+    }
+  ASSERT(cmd != NULL);
+  cmd->effective_command_token = 1;
+  cmd->effective_command_wrapper = SHELL_DEP_COMMAND_SEARCH;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("command -v echo", &graph) == SHELL_DEP_OK);
+  cmd = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      cmd = &graph.nodes[i].cmd;
+      break;
+    }
+  ASSERT(cmd && !cmd->effective_command_known);
+  cmd->effective_command_known = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("command echo x", &graph) == SHELL_DEP_OK);
+  cmd = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      cmd = &graph.nodes[i].cmd;
+      break;
+    }
+  ASSERT(cmd != NULL);
+  cmd->effective_command_wrapper = SHELL_DEP_COMMAND_BUILTIN;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("command -p echo x; builtin printf x; command builtin printf "
+               "x; command -v echo; exec echo x",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_inconsistent_conditional_coverage) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_cmd_t *cmd = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      cmd = &graph.nodes[i].cmd;
+      break;
+    }
+  ASSERT(cmd && cmd->conditional_arithmetic_unresolved &&
+         cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+  cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ 1 -eq 1 ]]; [[ x -eq 1 || yes ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ -v x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  cmd = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      cmd = &graph.nodes[i].cmd;
+      break;
+    }
+  ASSERT(cmd && !cmd->conditional_unresolved);
+  cmd->conditional_unresolved = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("x=1; [[ -v x ]]; [[ -v x || $y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11061,6 +11156,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_cwd_transition);
   RUN(validation_rejects_non_if_branching_list_successors);
   RUN(validation_effective_command_and_exec_target);
+  RUN(validation_rejects_predicate_dynamic_path_and_false_wrapper);
+  RUN(validation_rejects_inconsistent_conditional_coverage);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

@@ -18814,6 +18814,59 @@ static bool dep_file_observer_valid(const shell_dep_graph_t *graph,
          kind == SHELL_SOURCE_BUILTIN_BRACKET;
 }
 
+/* The retained argv omits prefixes, redirects and elided words, just as the
+ * wrapper scanner does. A known command/builtin target must agree with the
+ * wrapper steps that actually reach it. Exec has a separate option grammar. */
+static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
+  if (!cmd->effective_command_known ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC)
+    return true;
+  if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
+      cmd->effective_command_token >= cmd->token_count || !cmd->tokens[0] ||
+      !cmd->token_lens[0])
+    return false;
+  shell_source_wrapper_state_t state = {0};
+  shell_source_wrapper_step_t step =
+      shell_source_wrapper_start(&state, cmd->tokens[0], cmd->token_lens[0]);
+  if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
+    return step != SHELL_SOURCE_WRAPPER_MORE;
+  if (step != SHELL_SOURCE_WRAPPER_MORE)
+    return false;
+  for (uint32_t token = 1; token <= cmd->effective_command_token; ++token) {
+    if (!cmd->tokens[token] || !cmd->token_lens[token])
+      return false;
+    shell_source_wrapper_kind_t wrapper = state.kind;
+    step = shell_source_wrapper_consume(&state, cmd->tokens[token],
+                                        cmd->token_lens[token]);
+    if (step == SHELL_SOURCE_WRAPPER_STATIC_TARGET)
+      return token == cmd->effective_command_token &&
+             cmd->effective_command_wrapper ==
+                 (wrapper == SHELL_SOURCE_WRAPPER_BUILTIN
+                      ? SHELL_DEP_COMMAND_BUILTIN
+                      : SHELL_DEP_COMMAND_SEARCH);
+    if (step != SHELL_SOURCE_WRAPPER_MORE)
+      return false;
+  }
+  return false;
+}
+
+/* A predicate observation keeps source spelling, so use the owner's word
+ * context rather than treating a conditional literal glob as an argv glob.
+ * Resolved records and conservative dynamic classifications are allowed. */
+static bool
+dep_predicate_path_classification_valid(const shell_dep_cmd_t *owner,
+                                        const shell_dep_doc_t *doc) {
+  if (doc->flags &
+      (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
+    return true;
+  if (!doc->path || !doc->path_len)
+    return false;
+  return owner->kind == SHELL_COMMAND_CONDITIONAL
+             ? !shell_conditional_word_dynamic(doc->path, doc->path_len)
+             : !shell_source_argument_has_dynamic_syntax(doc->path,
+                                                         doc->path_len);
+}
+
 /* ARG is the command-to-path association. Other document kinds have distinct
  * shell semantics and must not acquire pathname meaning merely because ARG is
  * undirected. Endpoint bounds are established before this helper is called. */
@@ -19862,6 +19915,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
+      if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_operand_count != 0 &&
+          ((n->cmd.conditional_arithmetic_unresolved &&
+            shell_conditional_numeric(n->cmd.conditional_predicate) &&
+            n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) ||
+           (n->cmd.conditional_predicate == SHELL_CONDITIONAL_VARIABLE_SET &&
+            n->cmd.conditional_unresolved))) {
+        dep_validation_error(
+            &r, "CMD node %u: inconsistent conditional coverage", i);
+      }
       if (n->cmd.conditional_arithmetic_unresolved) {
         if (!(g->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
           dep_validation_error(
@@ -20005,6 +20068,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         }
         if (dynamic_target)
           dep_validation_error(&r, "CMD node %u: dynamic effective command", i);
+        if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+            !dep_validation_wrapper_matches(&n->cmd))
+          dep_validation_error(&r, "CMD node %u: inconsistent command wrapper",
+                               i);
         if (n->cmd.tokens[token] &&
             (n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_EXECUTES ||
              n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_PARSES)) {
@@ -20443,8 +20510,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                  "contradicts owner",
                                  i);
           if (owner < g->node_count && g->nodes[owner].type == SHELL_NODE_CMD &&
-              g->nodes[owner].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
-              !dep_conditional_file_name_valid(doc))
+              (g->nodes[owner].cmd.kind == SHELL_COMMAND_CONDITIONAL
+                   ? !dep_conditional_file_name_valid(doc)
+                   : !dep_predicate_path_classification_valid(
+                         &g->nodes[owner].cmd, doc)))
             dep_validation_error(&r,
                                  "FILE_COMPARISON node %u: inconsistent "
                                  "operand expansion",
@@ -20955,8 +21024,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                   << (unsigned)(g->nodes[e->from].cmd.conditional_predicate -
                                 SHELL_CONDITIONAL_FILE_EXISTS)))) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
-           (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
-            dep_conditional_file_name_valid(&g->nodes[e->to].doc)) &&
+           (g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL
+                ? dep_conditional_file_name_valid(&g->nodes[e->to].doc)
+                : dep_predicate_path_classification_valid(
+                      &g->nodes[e->from].cmd, &g->nodes[e->to].doc)) &&
            dep_file_cwd_matches_command(&g->nodes[e->from].cmd,
                                         &g->nodes[e->to].doc) &&
            !dep_expansion_failed_document(g, e->to) &&
