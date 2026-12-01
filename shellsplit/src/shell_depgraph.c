@@ -18934,6 +18934,7 @@ typedef struct {
   uint32_t doc_setup_owner[SHELL_DEP_MAX_NODES];
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
+  bool doc_descriptor_use[SHELL_DEP_MAX_NODES];
   uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
   uint32_t file_test_count[SHELL_DEP_MAX_NODES];
   uint32_t file_capture_consumers[SHELL_DEP_MAX_NODES];
@@ -19127,6 +19128,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) {
       index->doc_opened[edge->from] |= from->type == SHELL_NODE_DOC;
       index->doc_opened[edge->to] |= to->type == SHELL_NODE_DOC;
+      uint32_t document = dep_edge_document_index(graph, edge);
+      if (document != UINT32_MAX)
+        index->doc_descriptor_use[document] = true;
     } else if (edge->type == SHELL_EDGE_SUBST && from->type == SHELL_NODE_DOC) {
       /* Bash's file-reading command substitution opens its source FILE. */
       index->doc_opened[edge->from] = true;
@@ -20033,6 +20037,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                   index.comparison_operand_count[i];
           if (operand_uses > 1 || (operand_uses && index.doc_opened[i]) ||
               index.file_capture_consumers[i] > 1 ||
+              (index.file_capture_consumers[i] && index.doc_descriptor_use[i]) ||
               (index.doc_append_output[i] &&
                (index.doc_nonappend_output[i] || index.doc_input_access[i])))
             shape_valid = false;

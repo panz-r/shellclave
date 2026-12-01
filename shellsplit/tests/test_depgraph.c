@@ -10320,6 +10320,50 @@ TEST(validation_rejects_null_command_stdin_code) {
   pass_count++;
 }
 
+TEST(validation_rejects_capture_as_redirect_resource) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(<a); cat <b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t capture = UINT32_MAX, read = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_SUBST &&
+        graph.nodes[edge->from].type == SHELL_NODE_DOC)
+      capture = edge->from;
+    if (edge->type == SHELL_EDGE_READ &&
+        graph.nodes[edge->from].type == SHELL_NODE_DOC)
+      read = i;
+  }
+  ASSERT(capture != UINT32_MAX && read != UINT32_MAX);
+  graph.edges[read].from = capture;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo $(<a); cat <a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_shared_expansion_collector) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(cat; cat); cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t capture = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_ENDPOINT)
+      capture = i;
+  int other = find_nth_cmd(&graph, 3);
+  ASSERT(capture != UINT32_MAX && other >= 0 &&
+         graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count] = graph.edges[capture];
+  graph.edges[graph.edge_count++].to = (uint32_t)other;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo $(cat; cat) $(cat; cat)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat > >(cat; cat)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10528,6 +10572,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_multiple_list_successors);
   RUN(validation_rejects_argument_without_argument_word);
   RUN(validation_rejects_null_command_stdin_code);
+  RUN(validation_rejects_capture_as_redirect_resource);
+  RUN(validation_rejects_shared_expansion_collector);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

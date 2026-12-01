@@ -1497,8 +1497,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * have no descriptors or flags; kind and empty-operand bits belong to the node.
  * Each argument, unary filesystem observation, and comparison operand has its
  * own FILE document, even for equal path spellings. A file-reading command
- * substitution occurrence has at most one outgoing SUBST edge. A single-primary
- * conditional with a filesystem observation has
+ * substitution occurrence has at most one outgoing SUBST edge and no separate
+ * descriptor setup or byte-flow route. A single-primary conditional with a
+ * filesystem observation has
  * unknown truth unless a binary operand is known empty. An ARG document uses
  * its command's CWD facts, cannot also be a file-open or content-flow
  * resource, and in a nontruncated graph its pathname spelling matches a
