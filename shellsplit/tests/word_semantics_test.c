@@ -4762,10 +4762,32 @@ static void semantics_test_raw_composite_expansions(void) {
       {"$1", SHELL_TOKEN_SPECIAL_VAR},
       {"${x:-${y}}", SHELL_TOKEN_VARIABLE},
       {"$name", SHELL_TOKEN_VARIABLE},
+      {"$(a)\\\n", SHELL_TOKEN_SUBSHELL},
+      {"$((1))\\\n", SHELL_TOKEN_ARITHMETIC},
+      {"`a`\\\n", SHELL_TOKEN_SUBSHELL},
+      {"\\\n$(a)", SHELL_TOKEN_SUBSHELL},
+      {"\\\n$((1))", SHELL_TOKEN_ARITHMETIC},
+      {"$(a)\\\nother", SHELL_TOKEN_ARGUMENT},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
     CHECK(shell_classify_raw_token(cases[i].word, strlen(cases[i].word)) ==
           cases[i].expected);
+
+  const char *source = "echo prefix\"$(a)\"suffix";
+  shell_abstract_command_t *a = NULL;
+  CHECK(shell_abstract_command_parse(source, strlen(source), &a) ==
+        SHELL_ABSTRACT_OK);
+  CHECK(a->has_cmd_subst && a->element_count == 1);
+  CHECK(a->elements[0]->type == SHELL_ABSTRACT_CS);
+  CHECK(strcmp(a->elements[0]->original, "$(a)") == 0);
+  CHECK(strcmp(a->display_text, "echo prefix\"$CS_1\"suffix") == 0);
+  shell_abstract_command_free(a);
+
+  source = "echo \"$(a)\"";
+  CHECK(shell_abstract_command_parse(source, strlen(source), &a) ==
+        SHELL_ABSTRACT_OK);
+  CHECK(a->element_count == 1 && a->elements[0]->type == SHELL_ABSTRACT_STR);
+  shell_abstract_command_free(a);
 }
 
 static int run_semantics(int argc, char **argv) {

@@ -164,6 +164,7 @@ typedef struct {
  * one complete expansion; composite words are classified by their whole-word
  * shape (e.g. $12 is $1 followed by literal 2, not a single parameter).
  * A complete direct process substitution returns PROCESS_SUB.
+ * Unquoted line continuations at expansion boundaries are not word bytes.
  * Path-shaped words return ARGUMENT for downstream path abstraction. Otherwise
  * active glob syntax takes precedence over option spelling; quoted and escaped
  * glob punctuation is literal.

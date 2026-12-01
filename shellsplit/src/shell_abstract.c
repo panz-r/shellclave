@@ -456,6 +456,9 @@ static bool redirection_consumes_operand(const shell_token_t *token) {
  * Classify a raw token string
  */
 shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
+  size_t leading = shell_source_skip_escaped_line_endings(text, len, 0);
+  text += leading;
+  len -= leading;
   if (len == 0)
     return SHELL_TOKEN_END;
 
@@ -481,14 +484,16 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
       shell_source_dollar_arithmetic_open(text, len, 0, NULL) &&
       shell_source_skip_arithmetic_expansion(text, len, 0,
                                              &substitution_after) &&
-      substitution_after == len;
+      shell_source_skip_escaped_line_endings(text, len, substitution_after) ==
+          len;
   bool logical_substitution =
       !logical_arithmetic &&
       shell_source_dollar_parentheses_open(text, len, 0, &open) &&
       !shell_source_dollar_arithmetic_open(text, len, 0, NULL) &&
       shell_source_find_balanced_parentheses(text, len, open,
                                              &substitution_after) &&
-      substitution_after == len;
+      shell_source_skip_escaped_line_endings(text, len, substitution_after) ==
+          len;
 
   // A raw expansion token must cover the entire word, not just match its
   // first and last delimiters. Adjacent expansions are composite words.
@@ -498,7 +503,8 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
   if (logical_substitution ||
       (text[0] == '`' &&
        shell_source_skip_complete_backtick(text, len, 0, &substitution_after) &&
-       substitution_after == len))
+       shell_source_skip_escaped_line_endings(text, len, substitution_after) ==
+           len))
     return SHELL_TOKEN_SUBSHELL;
 
   // Variables
@@ -855,8 +861,13 @@ static SHELL_NONNULL(1) bool token_needs_compound_abstraction(
     shell_word_fragment_view_t span;
     while (shell_source_next_word_fragment(tok->start, tok->length, &iterator,
                                            &span))
-      if (span.kind != SHELL_WORD_FRAGMENT_COMMAND &&
-          span.kind != SHELL_WORD_FRAGMENT_PROCESS)
+      if ((span.kind != SHELL_WORD_FRAGMENT_COMMAND &&
+           span.kind != SHELL_WORD_FRAGMENT_PROCESS) ||
+          /* Quoted executable fragments can remain embedded in a mixed
+           * lexical token. A whole quoted display string keeps its existing
+           * enclosing STR element; other words expose the substitution. */
+          (span.kind == SHELL_WORD_FRAGMENT_COMMAND && span.quote == '"' &&
+           !(tok->start[0] == '"' && tok->start[tok->length - 1] == '"')))
         return true;
     return false;
   }
