@@ -91,6 +91,10 @@ typedef struct {
       /* A literal span of a double-quoted word: `original` lacks the quotes,
        * and tilde, brace and pattern syntax in it is literal. */
       bool in_double_quotes;
+      /* Mixed-quote fragments may begin or end inside a quote opened in
+       * another fragment. These virtual delimiters frame original for
+       * expansion classification; zero means no delimiter is needed. */
+      char open_quote, close_quote;
     } path;
 
     struct {

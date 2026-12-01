@@ -4575,6 +4575,89 @@ static void semantics_test_transform_nested_display(void) {
   }
 }
 
+/* Composite path elements retain the quote context of their source. */
+static void semantics_test_composite_path_classification(void) {
+  static const struct {
+    const char *source;
+    size_t index;
+    shell_abstract_type_t type;
+    const char *path;
+  } cases[] = {
+      {"echo \"/a/$x\"/b", 0, SHELL_ABSTRACT_AP, "/a/"},
+      {"echo a/$x\"/b\"", 2, SHELL_ABSTRACT_AP, "/b"},
+      {"echo a/$x'./b'", 2, SHELL_ABSTRACT_RP, "./b"},
+      {"echo /a/\"b/$x\"/c", 0, SHELL_ABSTRACT_AP, "/a/b/"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_abstract_command_t *command =
+        semantics_parse_abstract(cases[i].source);
+    CHECK(command && command->element_count == 3);
+    shell_abstract_element_t *element = command->elements[cases[i].index];
+    CHECK(element->type == cases[i].type);
+    CHECK(!strcmp(element->data.path.path, cases[i].path));
+    CHECK(element->data.path.is_absolute ==
+          (cases[i].type == SHELL_ABSTRACT_AP));
+    shell_abstract_command_free(command);
+  }
+}
+
+static void semantics_test_composite_escaped_quote_value(void) {
+  shell_abstract_command_t *command =
+      semantics_parse_abstract("echo \"$x/a\\\"/b\"");
+  CHECK(command && command->element_count == 2);
+  shell_abstract_element_t *path = command->elements[1];
+  CHECK(path->type == SHELL_ABSTRACT_AP && path->data.path.in_double_quotes);
+  CHECK(!strcmp(path->data.path.path, "/a\"/b"));
+  CHECK(!strcmp(path->original, "/a\\\"/b"));
+  shell_abstract_command_free(command);
+}
+
+static void semantics_test_mixed_quote_fragment_expansion(void) {
+  static const struct {
+    const char *source;
+    size_t index;
+    const char *expected;
+  } cases[] = {
+      {"echo a/\"b/$x\"/c", 0, "/base/a/b/"},
+      {"echo \"$x/b\"/c", 1, "/b/c"},
+      {"echo a/\"{b,c}/$x\"/d", 0, "/base/a/{b,c}/"},
+      {"echo a/{b,c}/\"d/$x\"/e", 0, NULL},
+  };
+  const char *const env[] = {"x=value", NULL};
+  const shell_runtime_context_t context = {.env = env, .cwd = "/base"};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_abstract_command_t *command =
+        semantics_parse_abstract(cases[i].source);
+    CHECK(command && command->element_count > cases[i].index);
+    shell_abstract_element_t *path = command->elements[cases[i].index];
+    CHECK(path->type == SHELL_ABSTRACT_AP || path->type == SHELL_ABSTRACT_RP);
+    char *expanded = shell_abstract_element_expand(path, &context);
+    CHECK(cases[i].expected ? expanded && !strcmp(expanded, cases[i].expected)
+                            : !expanded);
+    free(expanded);
+    shell_abstract_command_free(command);
+  }
+}
+
+static void semantics_test_complete_path_final_backslash(void) {
+  static const struct {
+    const char *source, *expected;
+  } cases[] = {
+      {"echo /tmp/\\", "/tmp/\\"},
+      {"echo ./\\", "/base/./\\"},
+      {"echo /tmp/\\\\", "/tmp/\\"},
+  };
+  const shell_runtime_context_t context = {.cwd = "/base"};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_abstract_command_t *command =
+        semantics_parse_abstract(cases[i].source);
+    CHECK(command && command->element_count == 1);
+    CHECK(shell_abstract_command_expand(command, &context));
+    CHECK(!strcmp(command->elements[0]->expanded, cases[i].expected));
+    shell_abstract_command_free(command);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4607,6 +4690,10 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_raw_token_classification();
   semantics_test_abstraction_expansion();
   semantics_test_word_fragments();
+  semantics_test_composite_path_classification();
+  semantics_test_composite_escaped_quote_value();
+  semantics_test_mixed_quote_fragment_expansion();
+  semantics_test_complete_path_final_backslash();
   semantics_test_logical_spelling_signatures();
   semantics_test_canonical_sequences();
   semantics_test_netstring_error_boundaries();

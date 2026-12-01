@@ -697,6 +697,8 @@ static SHELL_NONNULL(1, 2) bool abstract_fill_path(
   }
   element->data.path.path = path;
   element->data.path.in_double_quotes = in_double;
+  element->data.path.open_quote = open_quote;
+  element->data.path.close_quote = close_quote;
   element->data.path.is_absolute = decoded_length != 0 && path[0] == '/';
   element->data.path.ends_with_slash =
       decoded_length != 0 && path[decoded_length - 1] == '/';
@@ -835,11 +837,6 @@ static void compound_abstract_set_flag(shell_abstract_command_t *command,
   } else {
     command->has_home_paths = true;
   }
-}
-
-static bool compound_abstract_type_is_path(shell_abstract_type_t type) {
-  return type == SHELL_ABSTRACT_AP || type == SHELL_ABSTRACT_RP ||
-         type == SHELL_ABSTRACT_HP;
 }
 
 /* The tokenizer supplies a live token with an immutable source span. A fully
@@ -1064,30 +1061,6 @@ static SHELL_NONNULL(1, 2) void abstract_word_features(
   }
 }
 
-/* Literal regions of a whole double-quoted word exclude its outer quote
- * delimiters. Keep this contraction shared by sizing and emission so quotes
- * stay in diagnostic source rather than in path metadata. The iterator
- * supplies 0 <= start <= end <= token->length, including empty regions. */
-static SHELL_NONNULL(1, 2, 3) void compound_abstract_literal_bounds(
-    const shell_token_t *token, size_t *start, size_t *end) {
-  if (token->type != SHELL_TOKEN_VARIABLE_QUOTED)
-    return;
-  if (*start < *end && *start == 0)
-    (*start)++;
-  if (*start < *end && *end == token->length)
-    (*end)--;
-}
-
-/* A literal span is read inside double quotes when the quote state at its
- * neighboring expansion is `"` and the span itself holds no quote character,
- * which would change that state. Quoting is lexical context: the span's bytes
- * alone do not say whether `~` expands or `\q` loses its backslash. The span
- * lies within the token, as the iterator supplies it. */
-static SHELL_NONNULL(1) bool compound_abstract_literal_in_double(
-    const shell_token_t *token, size_t start, size_t end, char quote) {
-  return quote == '"' && !memchr(token->start + start, '"', end - start);
-}
-
 /* One literal span of a composite word, as a path element reads it. */
 typedef struct {
   size_t start, end;
@@ -1124,38 +1097,88 @@ static SHELL_NONNULL(1, 6) bool compound_abstract_literal_view(
     const shell_token_t *token, size_t start, size_t end, char begin_quote,
     char end_quote, compound_abstract_literal_t *literal) {
   size_t word_offset = start;
-  /* Double quotes govern a span through its neighboring expansion: the next
-   * one, or for the last span the one before it. */
-  char neighbor_quote = end == token->length ? begin_quote : end_quote;
-  compound_abstract_literal_bounds(token, &start, &end);
   if (start == end)
     return false;
-  *literal = (compound_abstract_literal_t){.start = start, .end = end};
-  literal->in_double =
-      compound_abstract_literal_in_double(token, start, end, neighbor_quote);
-  if (literal->in_double)
-    return abstract_double_quoted_path_type(token->start + start, end - start,
-                                            &literal->type);
-  literal->open_quote = begin_quote;
-  literal->close_quote = end_quote;
-  if (literal->open_quote && token->start[start] == literal->open_quote) {
-    literal->start++;
-    literal->open_quote = '\0';
+
+  /* A quote adjacent to an expansion can merely close or open the
+   * neighboring fragment. Leave those delimiters in diagnostic text. */
+  if (begin_quote && token->start[start] == begin_quote) {
+    start++;
+    begin_quote = 0;
   }
-  if (literal->close_quote && literal->start < end &&
-      token->start[end - 1] == literal->close_quote &&
-      (literal->close_quote != '"' ||
-       !abstract_delimiter_is_escaped(token->start, literal->start, end - 1))) {
-    literal->end--;
-    literal->close_quote = '\0';
+  if (end_quote && start < end && token->start[end - 1] == end_quote &&
+      !abstract_delimiter_is_escaped(token->start, start, end - 1)) {
+    end--;
+    end_quote = 0;
   }
-  if (literal->start == literal->end ||
-      !try_abstract_type(SHELL_TOKEN_ARGUMENT, token->start + literal->start,
-                         literal->end - literal->start, &literal->type) ||
-      !compound_abstract_type_is_path(literal->type))
+  if (start == end)
     return false;
-  if (literal->type == SHELL_ABSTRACT_HP && word_offset != 0)
+
+  /* An escaped double quote does not change quotation state. Identify a
+   * homogeneous double-quoted fragment, even when the complete token has
+   * mixed quotation. Strip only its actual surrounding delimiters. */
+  size_t inner_start = start, inner_end = end;
+  char inner_begin = begin_quote, inner_finish = end_quote;
+  if (!inner_begin && token->start[inner_start] == '"') {
+    inner_start++;
+    inner_begin = '"';
+  }
+  if (!inner_finish && inner_start < inner_end &&
+      token->start[inner_end - 1] == '"' &&
+      !abstract_delimiter_is_escaped(token->start, inner_start,
+                                     inner_end - 1)) {
+    inner_end--;
+    inner_finish = '"';
+  }
+  bool in_double = inner_begin == '"' && inner_finish == '"';
+  for (size_t i = inner_start; in_double && i < inner_end; ++i)
+    if (token->start[i] == '"' &&
+        !abstract_delimiter_is_escaped(token->start, inner_start, i))
+      in_double = false;
+  if (in_double) {
+    *literal = (compound_abstract_literal_t){
+        .start = inner_start, .end = inner_end, .in_double = true};
+    return inner_start < inner_end &&
+           abstract_double_quoted_path_type(token->start + inner_start,
+                                            inner_end - inner_start,
+                                            &literal->type);
+  }
+
+  /* Classify by decoded bytes in the original quote context, not by an
+   * unterminated raw fragment's fallback spelling. These literal intervals
+   * contain no expansion fragments; the shared literal step also retains
+   * quote protection for pattern punctuation. */
+  *literal = (compound_abstract_literal_t){.start = start,
+                                           .end = end,
+                                           .open_quote = begin_quote,
+                                           .close_quote = end_quote};
+  const char *text = token->start + start;
+  size_t length = end - start;
+  if (!begin_quote && !end_quote && shell_source_word_has_glob(text, length))
+    return false;
+  abstract_path_shape_t shape = {0};
+  shell_source_glob_scan_t glob = {0};
+  char quote = begin_quote;
+  for (size_t i = 0; i < length;) {
+    unsigned char byte;
+    bool protected_byte;
+    if (shell_word_literal_step(text, length, &i, &quote, &byte,
+                                &protected_byte)) {
+      if ((!protected_byte && (byte == '*' || byte == '?')) ||
+          shell_source_glob_scan_step(&glob, byte, protected_byte))
+        return false;
+      abstract_path_shape_byte(byte, shape.length, &shape);
+    }
+  }
+  if (is_absolute_path(&shape))
+    literal->type = SHELL_ABSTRACT_AP;
+  else if (!begin_quote && is_home_path(text, length))
+    literal->type = word_offset == 0 ? SHELL_ABSTRACT_HP : SHELL_ABSTRACT_RP;
+  else if (is_relative_path(&shape, begin_quote ? NULL : text,
+                            begin_quote ? 0 : length))
     literal->type = SHELL_ABSTRACT_RP;
+  else
+    return false;
   return true;
 }
 
@@ -1849,10 +1872,30 @@ static SHELL_NONNULL(1, 2) char *abstract_expand_parameter(
  * element keeps its source spelling in original. */
 static SHELL_NONNULL(1) bool abstract_path_is_dynamic(
     const shell_abstract_element_t *elem) {
-  return !elem->data.path.in_double_quotes &&
-         shell_source_word_expansion(elem->original, strlen(elem->original),
-                                     SHELL_SOURCE_WORD_ARGUMENT)
-             .dynamic;
+  if (elem->data.path.in_double_quotes)
+    return false;
+  const char *text = elem->original;
+  size_t length = strlen(text);
+  char *framed = NULL;
+  if (elem->data.path.open_quote || elem->data.path.close_quote) {
+    if (length > SIZE_MAX - 2 || !(framed = malloc(length + 2)))
+      return true;
+    size_t written = 0;
+    if (elem->data.path.open_quote)
+      framed[written++] = elem->data.path.open_quote;
+    memcpy(framed + written, text, length);
+    written += length;
+    if (elem->data.path.close_quote)
+      framed[written++] = elem->data.path.close_quote;
+    text = framed;
+    length = written;
+  }
+  bool dynamic =
+      shell_source_word_expansion_scan(text, length, SHELL_SOURCE_WORD_ARGUMENT,
+                                       false, false, true)
+          .dynamic;
+  free(framed);
+  return dynamic;
 }
 
 char *shell_abstract_element_expand(shell_abstract_element_t *elem,
