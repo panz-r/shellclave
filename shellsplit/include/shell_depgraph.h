@@ -190,7 +190,8 @@ typedef enum {
   /* Bash-supplied resource, not an explicit source redirection. For FILE,
    * path/path_len borrow a library-owned immutable canonical pathname for
    * the graph lifetime; do not expand or quote-remove it. Other spans and
-   * CWD fields are empty. Currently used for asynchronous stdin /dev/null. */
+   * CWD fields are empty. Currently used for asynchronous stdin /dev/null;
+   * its READ edges do not describe an explicit required redirection open. */
   SHELL_DEP_DOC_FLAG_IMPLICIT = 1 << 7,
 } shell_dep_doc_flags_t;
 
@@ -483,6 +484,8 @@ typedef struct {
   bool
       has_redirections; /* Explicit setup for any kind, including unused copies.
                          */
+  /* Borrowed surviving source-word occurrences in nonoverlapping source order.
+   */
   const char *tokens[SHELL_DEP_MAX_TOKENS];
   uint32_t token_lens[SHELL_DEP_MAX_TOKENS];
   uint32_t token_count;
@@ -670,8 +673,10 @@ typedef struct {
  *              a library-owned immutable canonical path, not shell source
  *   HEREDOC:   name/name_len (borrowed delimiter display span),
  *              value/value_len (source content)
- *   HERESTRING: value/value_len (content; an expandable word can receive
- *               incoming SUBST edges before its READ edge supplies owner)
+ *   HERESTRING: value/value_len (nonempty source spelling of the operand;
+ *               a quoted empty word still has a nonempty spelling; an
+ *               expandable word can receive incoming SUBST edges before
+ *               its READ edge supplies owner)
  *   ENVVAR:    name/name_len, value/value_len (borrowed assignment spelling;
  *              ENVVAR_APPEND distinguishes `+=` from `=`); ENV_READ uses a
  *              logical name and NULL/zero value instead of an assignment
@@ -724,7 +729,8 @@ typedef enum {
 } shell_dep_file_comparison_kind_t;
 
 /* One possible binary metadata observation. FILE_COMPARE connects its CMD
- * owner; FILE_LEFT and FILE_RIGHT connect ordered FILE operands. Empty operand
+ * owner; FILE_LEFT and FILE_RIGHT connect distinct FILE operand occurrences
+ * in order, even when both path spellings are equal. Empty operand
  * documents retain their spelling, even when no filesystem lookup is needed.
  * Known empty paths set empty_operands, not the FILE document's
  * SHELL_DEP_DOC_FLAG_EXPANSION_FAILED flag.

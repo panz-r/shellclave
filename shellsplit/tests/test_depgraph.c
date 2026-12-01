@@ -10544,6 +10544,93 @@ TEST(validation_rejects_incomplete_timed_command_span) {
   pass_count++;
 }
 
+TEST(validation_rejects_command_outside_group_span) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ :; }; echo", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int inside_id = find_nth_cmd(&graph, 0);
+  int outside_id = find_nth_cmd(&graph, 1);
+  ASSERT(inside_id >= 0 && outside_id >= 0);
+  shell_dep_cmd_t *inside = &graph.nodes[inside_id].cmd;
+  shell_dep_cmd_t *outside = &graph.nodes[outside_id].cmd;
+  ASSERT(inside->token_count == 1 && outside->token_count == 1);
+  inside->tokens[0] = outside->tokens[0];
+  inside->token_lens[0] = outside->token_lens[0];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ ((1)); }; ((2))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  inside_id = find_nth_cmd(&graph, 0);
+  outside_id = find_nth_cmd(&graph, 1);
+  ASSERT(inside_id >= 0 && outside_id >= 0);
+  inside = &graph.nodes[inside_id].cmd;
+  outside = &graph.nodes[outside_id].cmd;
+  ASSERT(inside->kind == SHELL_COMMAND_ARITHMETIC);
+  inside->arithmetic_expression = outside->arithmetic_expression;
+  inside->arithmetic_expression_length = outside->arithmetic_expression_length;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ [[ x ]]; }; [[ y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  inside_id = find_nth_cmd(&graph, 0);
+  outside_id = find_nth_cmd(&graph, 1);
+  ASSERT(inside_id >= 0 && outside_id >= 0);
+  inside = &graph.nodes[inside_id].cmd;
+  outside = &graph.nodes[outside_id].cmd;
+  ASSERT(inside->kind == SHELL_COMMAND_CONDITIONAL);
+  inside->conditional_expression = outside->conditional_expression;
+  inside->conditional_expression_length =
+      outside->conditional_expression_length;
+  inside->conditional_operands[0] = outside->conditional_operands[0];
+  inside->conditional_operand_lengths[0] =
+      outside->conditional_operand_lengths[0];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unordered_argv_spans) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo alpha beta", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int cmd_id = find_first_cmd(&graph);
+  ASSERT(cmd_id >= 0);
+  shell_dep_cmd_t *cmd = &graph.nodes[cmd_id].cmd;
+  ASSERT(cmd->token_count == 3);
+  const char *saved = cmd->tokens[1];
+  uint32_t length = cmd->token_lens[1];
+  cmd->tokens[1] = cmd->tokens[2];
+  cmd->token_lens[1] = cmd->token_lens[2];
+  cmd->tokens[2] = saved;
+  cmd->token_lens[2] = length;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo alpha beta", &graph) == SHELL_DEP_OK);
+  cmd_id = find_first_cmd(&graph);
+  ASSERT(cmd_id >= 0);
+  cmd = &graph.nodes[cmd_id].cmd;
+  cmd->tokens[2] = cmd->tokens[1];
+  cmd->token_lens[2] = cmd->token_lens[1];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_required_implicit_read) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int doc = find_doc(&graph, SHELL_DOC_FILE);
+  ASSERT(doc >= 0 && graph.nodes[doc].doc.flags == SHELL_DEP_DOC_FLAG_IMPLICIT);
+  bool found = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].from == (uint32_t)doc &&
+        graph.edges[i].type == SHELL_EDGE_READ) {
+      ASSERT(graph.edges[i].flags == 0);
+      graph.edges[i].flags = SHELL_DEP_EDGE_FLAG_REQUIRED;
+      found = true;
+      break;
+    }
+  ASSERT(found);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10761,6 +10848,9 @@ int main(int argc, char **argv) {
   RUN(env_name_api_rejects_malformed_read);
   RUN(validation_rejects_argument_source_role);
   RUN(validation_rejects_incomplete_timed_command_span);
+  RUN(validation_rejects_command_outside_group_span);
+  RUN(validation_rejects_unordered_argv_spans);
+  RUN(validation_rejects_required_implicit_read);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

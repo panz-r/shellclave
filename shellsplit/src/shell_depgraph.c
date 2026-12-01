@@ -19265,7 +19265,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (from->type == SHELL_NODE_DOC &&
         (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
       index->implicit_used[edge->from] = true;
-      index->implicit_invalid[edge->from] |= edge->type != SHELL_EDGE_READ;
+      /* The inherited asynchronous resource is not a fallible explicit
+       * redirection open; the boundary publisher emits unflagged reads. */
+      index->implicit_invalid[edge->from] |=
+          edge->type != SHELL_EDGE_READ || edge->flags != 0;
     }
     if (to->type == SHELL_NODE_DOC &&
         (to->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT))
@@ -19589,6 +19592,16 @@ static SHELL_NONNULL(1, 3)
   ((uint32_t)(SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_ERROR |            \
               SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
 
+/* Compare only borrowed span addresses and lengths. Readability and the
+ * lifetime of those spans remain caller preconditions. */
+static bool dep_validation_span_contains(const char *outer, size_t outer_len,
+                                         const char *inner, size_t inner_len) {
+  uintptr_t a = (uintptr_t)(const void *)outer;
+  uintptr_t b = (uintptr_t)(const void *)inner;
+  return outer && inner && b >= a && b - a <= outer_len &&
+         inner_len <= outer_len - (b - a);
+}
+
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -19811,6 +19824,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
+      /* Retained argv words are borrowed occurrences, in source order. */
+      for (uint32_t j = 1; j < n->cmd.token_count; j++) {
+        uintptr_t prior = (uintptr_t)(const void *)n->cmd.tokens[j - 1];
+        uintptr_t next = (uintptr_t)(const void *)n->cmd.tokens[j];
+        if (next < prior || next - prior < n->cmd.token_lens[j - 1]) {
+          dep_validation_error(&r, "CMD node %u: unordered argv spans", i);
+          break;
+        }
+      }
       if (n->cmd.kind != SHELL_COMMAND_SIMPLE &&
           n->cmd.stdin_code != SHELL_DEP_STDIN_CODE_NONE)
         dep_validation_error(&r, "CMD node %u: expression reads stdin as code",
@@ -19840,6 +19862,26 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           index.command_group_conflict[i]) {
         dep_validation_error(&r, "CMD node %u: more than one containing group",
                              i);
+      }
+      if (index.command_group[i]) {
+        const shell_dep_group_t *group =
+            &g->nodes[index.command_group[i] - 1].group;
+        bool contained = true;
+        for (uint32_t j = 0; j < n->cmd.token_count; j++)
+          contained &= dep_validation_span_contains(group->start, group->length,
+                                                    n->cmd.tokens[j],
+                                                    n->cmd.token_lens[j]);
+        if (n->cmd.kind == SHELL_COMMAND_ARITHMETIC)
+          contained &= dep_validation_span_contains(
+              group->start, group->length, n->cmd.arithmetic_expression,
+              n->cmd.arithmetic_expression_length);
+        if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL)
+          contained &= dep_validation_span_contains(
+              group->start, group->length, n->cmd.conditional_expression,
+              n->cmd.conditional_expression_length);
+        if (!contained)
+          dep_validation_error(&r, "CMD node %u: span outside containing group",
+                               i);
       }
       /* A truncated graph may have dropped the groups of its commands. */
       uint32_t expected_depth = 0;
@@ -20302,7 +20344,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           (n->file_comparison.predicates & ~DEP_FILE_COMPARE_KINDS) ||
           (n->file_comparison.empty_operands & ~3u) ||
           index.comparison_owner[i] != 1 || index.comparison_left[i] != 1 ||
-          index.comparison_right[i] != 1) {
+          index.comparison_right[i] != 1 ||
+          index.comparison_left_doc[i] == index.comparison_right_doc[i]) {
         dep_validation_error(
             &r, "FILE_COMPARISON node %u: invalid kind, operands or owner", i);
       } else {
