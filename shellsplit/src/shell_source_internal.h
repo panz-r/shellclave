@@ -4800,9 +4800,11 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
   if (!input || !name_start || !name_end || start >= end)
     return false;
 
-  /* A physical redirect-word span may include removed line endings after
-   * its closing quote or brace. Do not treat those bytes as concatenation. */
-  while (end - start >= 2 && input[end - 2] == '\\' && input[end - 1] == '\n')
+  /* A physical redirect-word span may include removed line endings at either
+   * boundary. Do not treat those bytes as concatenation. */
+  start = shell_source_skip_escaped_line_endings(input, end, start);
+  while (end >= 2 && end - 2 >= start && input[end - 2] == '\\' &&
+         input[end - 1] == '\n')
     end -= 2;
   if (start >= end)
     return false;
@@ -4815,7 +4817,8 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
      * In particular, ${name} need not immediately precede the quote in
      * the physical source. Preserve internal spelling in the name span. */
     start = shell_source_skip_escaped_line_endings(input, end, start);
-    while (end - start >= 2 && input[end - 2] == '\\' && input[end - 1] == '\n')
+    while (end >= 2 && end - 2 >= start && input[end - 2] == '\\' &&
+           input[end - 1] == '\n')
       end -= 2;
   }
   if (start >= end || input[start++] != '$')
