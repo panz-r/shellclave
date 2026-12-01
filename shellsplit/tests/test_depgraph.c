@@ -9257,6 +9257,28 @@ TEST(validation_rejects_arithmetic_shell_word_substitution) {
   pass_count++;
 }
 
+/* A two-edge combined redirect must fail as a capacity truncation, not
+ * publish success without its FILE or reject otherwise valid source. */
+TEST(combined_redirect_capacity_status) {
+  static const char *const sources[] = {"&>a",        "&>>a",        "exec &>a",
+                                        "((1)) &>a",  "[[ x ]] &>a", ">&a",
+                                        "{ :; } &>a", "{ :; } &>>a"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_file_doc(&graph, "a") >= 0);
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.max_edges = 1;
+    ASSERT(shell_dep_graph_parse(sources[j], strlen(sources[j]), ".", &limits,
+                                 &graph) == SHELL_DEP_ETRUNC);
+    ASSERT(graph.status & SHELL_DEP_STATUS_TRUNCATED);
+    ASSERT(graph.edge_count <= limits.max_edges);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9415,6 +9437,7 @@ int main(int argc, char **argv) {
   RUN(resource_limit_cross_product_matrix);
   RUN(document_and_cwd_boundary_contract);
   RUN(unreached_documents_are_not_transient);
+  RUN(combined_redirect_capacity_status);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

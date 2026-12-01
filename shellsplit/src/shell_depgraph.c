@@ -1811,8 +1811,11 @@ static bool add_doc_file_both_output(shell_dep_graph_t *g, uint32_t max_nodes,
                                      uint32_t *status,
                                      uint32_t *document_index) {
   uint32_t document = UINT32_MAX;
-  if (max_edges < 2 || g->edge_count > max_edges - 2 ||
-      !add_doc_file(g, max_nodes, max_edges, path, path_len, cmd_idx, etype,
+  if (max_edges < 2 || g->edge_count > max_edges - 2) {
+    *status |= SHELL_DEP_STATUS_TRUNCATED;
+    return false;
+  }
+  if (!add_doc_file(g, max_nodes, max_edges, path, path_len, cmd_idx, etype,
                     SHELL_DIR_FORWARD, DEP_REDIRECT_OUT, 1, status, &document))
     return false;
   shell_dep_edge_t *edge = &g->edges[g->edge_count++];
