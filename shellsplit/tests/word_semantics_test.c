@@ -4658,6 +4658,53 @@ static void semantics_test_complete_path_final_backslash(void) {
   }
 }
 
+static void semantics_test_anomaly_heredoc_fifo(void) {
+  static const struct {
+    const char *source, *raw;
+    size_t count;
+  } cases[] = {
+      {"cat <<A; cat <<B\n$(one)\nA\n$(two)\nB\n", "3:one,3:cat,3:two,3:cat,",
+       4},
+      {"cat <<A $(mid) <<B\n$(one)\nA\n$(two)\nB\n", "3:one,3:mid,3:two,3:cat,",
+       4},
+      {"cat <<'A' | cat <<B\n$(one)\nA\n$(two)\nB\n", "3:cat,3:two,3:cat,", 3},
+      {"cat <<A; cat <<'B'\n$(one)\nA\n$(two)\nB\n", "3:one,3:cat,3:cat,", 3},
+      {"cat <<A\n$(one)\nA\ncat <<B\n$(two)\nB\n", "3:one,3:cat,3:two,3:cat,",
+       4},
+      {"cat <<A; cat <<B\n$(echo $(one))\nA\n$(two)\nB\n",
+       "3:one,4:echo,3:cat,3:two,3:cat,", 5},
+      {"{ cat <<A; cat <<B; }\n$(one)\nA\n$(two)\nB\n",
+       "3:one,3:cat,3:two,3:cat,", 4},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_netstring_buffer_t raw = {0}, typed = {0}, independent = {0};
+    size_t count = 0, typed_count = 0, independent_count = 0;
+    const char *source = cases[i].source;
+    CHECK(shell_build_anomaly_netseqs_buffer(source, strlen(source), NULL, &raw,
+                                             &typed,
+                                             &count) == SHELL_PROCESS_OK);
+    CHECK(count == cases[i].count && raw.length == strlen(cases[i].raw) &&
+          memcmp(raw.data, cases[i].raw, raw.length) == 0);
+    CHECK(shell_netstring_validate(typed.data, typed.length, &typed_count) ==
+              SHELL_NETSTRING_OK &&
+          typed_count == count);
+    CHECK(shell_build_command_netseq_buffer(source, strlen(source), NULL,
+                                            &independent, &independent_count) ==
+              SHELL_PROCESS_OK &&
+          independent_count == count && independent.length == raw.length &&
+          memcmp(independent.data, raw.data, raw.length) == 0);
+    shell_netstring_buffer_free(&independent);
+    CHECK(shell_build_type_netseq_buffer(source, strlen(source), NULL,
+                                         &independent, &independent_count) ==
+              SHELL_PROCESS_OK &&
+          independent_count == count && independent.length == typed.length &&
+          memcmp(independent.data, typed.data, typed.length) == 0);
+    shell_netstring_buffer_free(&independent);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4694,6 +4741,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_composite_escaped_quote_value();
   semantics_test_mixed_quote_fragment_expansion();
   semantics_test_complete_path_final_backslash();
+  semantics_test_anomaly_heredoc_fifo();
   semantics_test_logical_spelling_signatures();
   semantics_test_canonical_sequences();
   semantics_test_netstring_error_boundaries();

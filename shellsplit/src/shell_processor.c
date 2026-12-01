@@ -795,14 +795,28 @@ static SHELL_NONNULL(1, 3) bool anomaly_collect_heredoc_substitutions(
                                     collect);
 }
 
-static SHELL_NONNULL(1, 5) bool anomaly_collect_heredoc_body(
-    const char *input, size_t body_start, size_t body_length,
-    bool delimiter_quoted, void *context) {
-  shell_anomaly_stage_collect_t *collect = context;
-  if (delimiter_quoted)
-    return true;
-  return anomaly_collect_heredoc_substitutions(input + body_start, body_length,
-                                               collect);
+/* One declaration line can contain redirects belonging to several stages.
+ * Frame all of its bodies once, then consume them in declaration order. */
+typedef struct {
+  struct {
+    size_t start, length;
+    bool quoted;
+  } bodies[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
+  size_t after, count, used;
+} anomaly_heredoc_queue_t;
+
+static SHELL_NONNULL(1, 5) bool anomaly_note_heredoc_body(const char *input,
+                                                          size_t body_start,
+                                                          size_t body_length,
+                                                          bool delimiter_quoted,
+                                                          void *context) {
+  (void)input;
+  anomaly_heredoc_queue_t *queue = context;
+  size_t i = queue->count++;
+  queue->bodies[i].start = body_start;
+  queue->bodies[i].length = body_length;
+  queue->bodies[i].quoted = delimiter_quoted;
+  return true;
 }
 
 /* token is a heredoc from the current body's borrowed lexical records. */
@@ -823,31 +837,35 @@ static SHELL_NONNULL(1, 2) bool anomaly_heredoc_operator_position(
 }
 
 /* command's tokens borrow this immutable source; collect owns live stages. */
-static SHELL_NONNULL(1, 3, 4) bool anomaly_collect_command_substitutions(
+static SHELL_NONNULL(1, 3, 4, 5) bool anomaly_collect_command_substitutions(
     const char *source, size_t source_length, const shell_command_t *command,
-    shell_anomaly_stage_collect_t *collect) {
-  size_t heredoc_after = 0;
+    shell_anomaly_stage_collect_t *collect, anomaly_heredoc_queue_t *queue) {
   for (size_t i = 0; i < command->token_count; i++) {
     const shell_token_t *token = &command->tokens[i];
     if (token->type == SHELL_TOKEN_HEREDOC) {
-      if (token->position < heredoc_after)
-        continue;
-      size_t operator_position = 0;
-      size_t after = 0;
-      bool complete = false;
-      if (!anomaly_heredoc_operator_position(token, &operator_position) ||
-          !shell_source_visit_heredoc_sequence(
-              source, source_length, operator_position,
-              anomaly_collect_heredoc_body, collect, &after, &complete) ||
-          !complete) {
-        /* A visitor can fail because nested collection exhausted resources.
-         * Preserve that operational result instead of relabelling it as bad
-         * heredoc syntax. No callback failure leaves a successful result. */
-        if (collect->status == SHELL_PROCESS_OK)
+      if (token->position >= queue->after) {
+        size_t operator_position = 0;
+        bool complete = false;
+        queue->count = queue->used = 0;
+        if (!anomaly_heredoc_operator_position(token, &operator_position) ||
+            !shell_source_visit_heredoc_sequence(
+                source, source_length, operator_position,
+                anomaly_note_heredoc_body, queue, &queue->after, &complete) ||
+            !complete) {
           collect->status = SHELL_PROCESS_EPARSE;
+          return false;
+        }
+      }
+      if (queue->used == queue->count) {
+        collect->status = SHELL_PROCESS_EPARSE;
         return false;
       }
-      heredoc_after = after;
+      size_t body = queue->used++;
+      if (!queue->bodies[body].quoted &&
+          !anomaly_collect_heredoc_substitutions(
+              source + queue->bodies[body].start, queue->bodies[body].length,
+              collect))
+        return false;
       continue;
     }
     shell_token_regions_t regions = shell_token_regions(token, true);
@@ -878,9 +896,10 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
       &commands, &count, true, true);
   if (status != SHELL_PROCESS_OK)
     goto done;
+  anomaly_heredoc_queue_t heredocs = {0};
   for (size_t i = 0; i < count; i++) {
-    if (!anomaly_collect_command_substitutions(source, source_length,
-                                               &commands[i], collect)) {
+    if (!anomaly_collect_command_substitutions(
+            source, source_length, &commands[i], collect, &heredocs)) {
       status = collect->status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE
                                                    : collect->status;
       goto done;
