@@ -1316,7 +1316,8 @@ typedef struct {
  * `limits` must provide the caller-owned workspace described by
  * shell_dep_limits_t; otherwise this returns SHELL_DEP_EWORKSPACE with `out`
  * cleared. `initial_cwd` is a borrowed NUL-terminated path; NULL selects
- * `"."`. Borrowed inputs and limits must remain alive and unchanged throughout
+ * `"."`, and an empty string denotes an empty relative base, not `/`.
+ * Borrowed inputs and limits must remain alive and unchanged throughout
  * the call. They must not overlap `out` or the workspace, and those two
  * writable objects must not overlap each other. Violating these storage
  * preconditions is invalid API use and is not checked at runtime.

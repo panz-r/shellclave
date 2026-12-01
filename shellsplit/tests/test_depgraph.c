@@ -10170,6 +10170,43 @@ TEST(validation_rejects_static_command_expansion_consumer) {
   pass_count++;
 }
 
+TEST(empty_initial_cwd_preserves_relative_identity) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source, *operand, *expected;
+    bool directory;
+  } cases[] = {{"cat ./arg", "./arg", "arg", false},
+               {"cat <.", ".", ".", true},
+               {"cd ./sub && cat ./arg", "./arg", "sub/arg", false},
+               {"echo $(cat ./arg)", "./arg", "arg", false},
+               {"cd .. && cat ./arg", "./arg", "../arg", false},
+               {"cat </arg", "/arg", "/arg", false}};
+  for (size_t j = 0; j < sizeof(cases) / sizeof(*cases); j++) {
+    ASSERT(parse_cwd(cases[j].source, "", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int doc = find_file_doc(&graph, cases[j].operand);
+    ASSERT(doc >= 0);
+    char identity[128];
+    shell_dep_file_identity_t facts;
+    ASSERT(shell_dep_doc_file_identity_write(&graph, &graph.nodes[doc].doc,
+                                             identity, sizeof(identity),
+                                             &facts));
+    ASSERT_STR_EQ(identity, cases[j].expected);
+    ASSERT(facts.absolute == (cases[j].expected[0] == '/'));
+    ASSERT(facts.requires_directory == cases[j].directory);
+    ASSERT(facts.length == strlen(cases[j].expected));
+    /* The predecoded path helper uses the same relative-base layout. */
+    strcpy(identity, cases[j].operand);
+    ASSERT(shell_dep_doc_file_identity_from_decoded(
+        &graph, &graph.nodes[doc].doc, identity, strlen(identity), identity,
+        sizeof(identity), &facts));
+    ASSERT_STR_EQ(identity, cases[j].expected);
+    ASSERT(facts.absolute == (cases[j].expected[0] == '/'));
+    ASSERT(facts.requires_directory == cases[j].directory);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10372,6 +10409,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_impossible_empty_file_truth);
   RUN(validation_rejects_cross_scope_time_owner);
   RUN(validation_rejects_static_command_expansion_consumer);
+  RUN(empty_initial_cwd_preserves_relative_identity);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

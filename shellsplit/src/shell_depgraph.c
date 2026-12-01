@@ -366,7 +366,7 @@ static SHELL_NONNULL(1, 2, 6) bool dep_file_identity_plan(
   const char *cwd =
       path_absolute ? NULL : graph->cwd_buf.data + doc->cwd_offset;
   size_t cwd_len = path_absolute ? 0 : strlen(cwd);
-  size_t prefix_len = path_absolute ? 0 : cwd_len + 1;
+  size_t prefix_len = path_absolute || cwd_len == 0 ? 0 : cwd_len + 1;
   if (prefix_len > SIZE_MAX - path_len - 1)
     return false;
   size_t combined_len = prefix_len + path_len;
@@ -380,7 +380,7 @@ static SHELL_NONNULL(1, 2, 6) bool dep_file_identity_plan(
 static SHELL_NONNULL(1, 2, 3, 4) void dep_file_identity_finish(
     const shell_dep_doc_t *doc, const dep_file_identity_layout_t *layout,
     char *destination, shell_dep_file_identity_t *identity) {
-  if (!layout->path_absolute) {
+  if (layout->prefix_len != 0) {
     memcpy(destination, layout->cwd, layout->cwd_len);
     destination[layout->cwd_len] = '/';
   }
@@ -394,7 +394,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_file_identity_finish(
           ? (unsigned char)destination[layout->combined_len - 2]
           : 0;
   identity->requires_directory =
-      last == '/' || (last == '.' && previous == '/');
+      last == '/' ||
+      (last == '.' && (layout->combined_len == 1 || previous == '/'));
   identity->length =
       dep_normalize_path(destination, (uint32_t)layout->combined_len, false);
   identity->absolute = layout->path_absolute || doc->cwd_absolute;
@@ -486,15 +487,18 @@ static SHELL_NONNULL(1, 3, 5) uint32_t
   } else {
     const char *current_cwd = g->cwd_buf.data + current_offset;
     size_t cur_len = strlen(current_cwd);
-    if (cur_len + 1 + rel_len >= effective_size) {
+    size_t prefix_len = cur_len ? cur_len + 1 : 0;
+    if (prefix_len + rel_len >= effective_size) {
       *status |= SHELL_DEP_STATUS_TRUNCATED;
       return current_offset;
     }
 
-    memcpy(temp_path, current_cwd, cur_len);
-    temp_path[cur_len] = '/';
-    memcpy(temp_path + cur_len + 1, rel, rel_len);
-    temp_path[cur_len + 1 + rel_len] = '\0';
+    if (cur_len) {
+      memcpy(temp_path, current_cwd, cur_len);
+      temp_path[cur_len] = '/';
+    }
+    memcpy(temp_path + prefix_len, rel, rel_len);
+    temp_path[prefix_len + rel_len] = '\0';
   }
 
   dep_normalize_path(temp_path, (uint32_t)strlen(temp_path), true);
