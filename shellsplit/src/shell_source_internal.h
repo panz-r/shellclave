@@ -1571,13 +1571,14 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
   if (shell_source_index_get(input, length, second,
                              SHELL_SOURCE_INDEX_ARITHMETIC_BODY, &end,
                              &height)) {
-    if (end < length && input[end] == ')') {
+    size_t close = shell_source_skip_escaped_line_endings(input, length, end);
+    if (close < length && input[close] == ')') {
       *content_end = end - 1;
-      *after = end + 1;
+      *after = close + 1;
       return SHELL_ARITHMETIC_FRAME_COMPLETE;
     }
-    return end == length ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
-                         : SHELL_ARITHMETIC_FRAME_NONE;
+    return close == length ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
+                           : SHELL_ARITHMETIC_FRAME_NONE;
   }
   if (shell_source_index_get(input, length, second,
                              SHELL_SOURCE_INDEX_UNCLOSED_ARITHMETIC_BODY, &end,
@@ -1650,13 +1651,15 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
                                SHELL_SOURCE_INDEX_ARITHMETIC_BODY, position + 1,
                                1);
       if (!depth) {
-        if (position + 1 < length && input[position + 1] == ')') {
+        size_t close =
+            shell_source_skip_escaped_line_endings(input, length, position + 1);
+        if (close < length && input[close] == ')') {
           *content_end = position;
-          *after = position + 2;
+          *after = close + 1;
           return SHELL_ARITHMETIC_FRAME_COMPLETE;
         }
-        return position + 1 == length ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
-                                      : SHELL_ARITHMETIC_FRAME_NONE;
+        return close == length ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
+                               : SHELL_ARITHMETIC_FRAME_NONE;
       }
     }
     ++position;

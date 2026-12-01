@@ -25,11 +25,9 @@ void shell_tokenizer_arithmetic_content(const shell_token_t *token,
     open = shell_source_logical_following(token->start, token->length, open);
   size_t end = token->length;
   if (complete)
-    end = token->type == SHELL_TOKEN_ARITHMETIC_COMMAND
-              ? end - 2
-              : shell_source_skip_inline_continuations_backward(token->start,
-                                                                end - 1) -
-                    1;
+    end =
+        shell_source_skip_inline_continuations_backward(token->start, end - 1) -
+        1;
   *content = token->start + open + 1;
   *content_length = end - open - 1;
 }
@@ -3819,8 +3817,13 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       current_cmd->kind = SHELL_COMMAND_ARITHMETIC;
       current_cmd->ends_group = true;
       /* The body between the parentheses is an arithmetic expression. */
-      if (token.length >= 4 && token.start[token.length - 1] == ')')
-        note_expansions(current_cmd, token.start + 2, token.length - 4, true);
+      if (!state.in_arithmetic) {
+        const char *content;
+        size_t content_length;
+        shell_tokenizer_arithmetic_content(&token, true, &content,
+                                           &content_length);
+        note_expansions(current_cmd, content, content_length, true);
+      }
       /* fall through */
     case SHELL_TOKEN_ARITHMETIC:
       current_cmd->has_arithmetic = true;

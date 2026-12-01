@@ -11139,6 +11139,25 @@ TEST(validation_rejects_extra_primary_obs_reversed_compare_and_plain_arg) {
   pass_count++;
 }
 
+TEST(arithmetic_frame_continuations) {
+  shell_dep_graph_t graph;
+  static const char *const cases[] = {"((1+2))", "((1+2)\\\n)",
+                                      "(\\\n(1+2)\\\n\\\n)"};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    ASSERT(parse(cases[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.node_count == 1 && graph.nodes[0].type == SHELL_NODE_CMD);
+    ASSERT(graph.nodes[0].cmd.kind == SHELL_COMMAND_ARITHMETIC);
+    ASSERT(graph.nodes[0].cmd.arithmetic_truth == SHELL_ARITHMETIC_NONZERO);
+    ASSERT(graph.nodes[0].cmd.arithmetic_expression_length == 3);
+    ASSERT(memcmp(graph.nodes[0].cmd.arithmetic_expression, "1+2", 3) == 0);
+  }
+  ASSERT(parse("((a) 3>&1)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.node_count > 1);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11373,6 +11392,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_flow_and_mismatched_time_negation);
   RUN(validation_rejects_non_predicate_env_read_owner);
   RUN(validation_rejects_extra_primary_obs_reversed_compare_and_plain_arg);
+  RUN(arithmetic_frame_continuations);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
