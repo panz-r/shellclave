@@ -19687,8 +19687,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
           n->cmd.effective_command_known &&
-          n->cmd.effective_command_token < n->cmd.token_count &&
-          n->cmd.stdin_code != SHELL_DEP_STDIN_CODE_UNKNOWN) {
+          n->cmd.effective_command_token < n->cmd.token_count) {
         dep_token_list_t argv = {.count = n->cmd.token_count};
         bool complete = true;
         for (uint32_t token = 0; token < argv.count; token++) {
@@ -19697,8 +19696,35 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           complete &= argv.tokens[token].start && argv.tokens[token].len;
         }
         uint32_t target = n->cmd.effective_command_token;
+        if (complete) {
+          uint32_t effective = 0;
+          bool dynamic = false, persistent = false;
+          shell_dep_command_wrapper_t wrapper = SHELL_DEP_COMMAND_DIRECT;
+          const dep_token_t *word = dep_effective_static_builtin(
+              &argv, 0, &effective, &dynamic, &persistent, &wrapper, NULL);
+          if (word && dep_token_static_equals(word, "exec")) {
+            dep_exec_analysis_t exec =
+                dep_analyze_exec(&argv, effective, persistent);
+            if (exec.kind == DEP_EXEC_REPLACE) {
+              wrapper = SHELL_DEP_COMMAND_EXEC;
+              for (uint32_t token = effective + 1; token < argv.count; token++)
+                if (argv.tokens[token].start == exec.target.start &&
+                    argv.tokens[token].len == exec.target.len) {
+                  effective = token;
+                  break;
+                }
+            } else if (exec.kind == DEP_EXEC_RUNTIME) {
+              word = NULL;
+            }
+          }
+          if (word && (effective != target ||
+                       wrapper != n->cmd.effective_command_wrapper))
+            dep_validation_error(&r, "CMD node %u: inconsistent wrapper target",
+                                 i);
+        }
         dep_static_word_t name;
-        if (complete && dep_static_word(&argv.tokens[target], &name) &&
+        if (complete && n->cmd.stdin_code != SHELL_DEP_STDIN_CODE_UNKNOWN &&
+            dep_static_word(&argv.tokens[target], &name) &&
             (dep_static_word_names(&name, "bash") ||
              dep_static_word_names(&name, "rbash")) &&
             dep_bash_stdin_code(&argv, target) != n->cmd.stdin_code)
@@ -19722,6 +19748,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: invalid stdin code %u", i,
                              (unsigned)n->cmd.stdin_code);
       }
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          !n->cmd.effective_command_known &&
+          (n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_EXECUTES ||
+           n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_PARSES))
+        dep_validation_error(&r, "CMD node %u: stdin code without known target",
+                             i);
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.pipeline_time_mode > SHELL_PIPE_TIME_POSIX) {
         dep_validation_error(&r, "CMD node %u: invalid pipeline time mode %u",

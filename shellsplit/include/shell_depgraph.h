@@ -1507,26 +1507,25 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * a static operand must equal its decoded spelling. FILE documents receiving
  * dynamic-name substitution bytes and here-strings receiving shell-word
  * substitution bytes contain executable substitutions. A known effective
- * command has no dynamic expansion syntax, and definite stdin shell-code
- * consumption requires a Bash target when the target is known. With complete
- * retained argv, a definite Bash stdin-code classification agrees with the
- * invocation grammar. A provable literal arithmetic result, unary string truth,
- * or checked numeric comparison agrees with its retained expression facts. A
- * statically empty
- * FILE pathname cannot supply setup or content
- * flow; it may be retained as an unreached or comparison operand.
- * Single-primary conditional summaries must agree with their FILE_TEST or
- * FILE_COMPARISON relations, including the borrowed operand spans. Conditional
- * operand spans are ordered and contained in the borrowed expression; only
- * numeric or compound conditions may carry an arithmetic coverage barrier.
- * ENV_READ documents have logical identifiers and one ENV_READ edge (a
- * truncated graph may lack it). A command that opens a document requires
- * explicit redirection metadata, and FILE setup agrees with that command's CWD
- * facts. Read-write setup binds the same descriptor in both directions, with
- * at most one setup per direction; combined output setup instead binds fd 1
- * and fd 2 and has no input setup. An append-only opening has neither
- * non-append output nor read access. For descriptor-only exec with complete
- * setup, effective access agrees with the retained open directions.
+ * command has no dynamic expansion syntax. With complete retained argv, its
+ * wrapper and index agree with a statically established target. Definite stdin
+ * shell-code consumption requires a known Bash target in a nontruncated graph,
+ * and agrees with the Bash invocation grammar. A provable literal arithmetic
+ * result, unary string truth, or checked numeric comparison agrees with its
+ * retained expression facts. A statically empty FILE pathname cannot supply
+ * setup or content flow; it may be retained as an unreached or comparison
+ * operand. Single-primary conditional summaries must agree with their FILE_TEST
+ * or FILE_COMPARISON relations, including the borrowed operand spans.
+ * Conditional operand spans are ordered and contained in the borrowed
+ * expression; only numeric or compound conditions may carry an arithmetic
+ * coverage barrier. ENV_READ documents have logical identifiers and one
+ * ENV_READ edge (a truncated graph may lack it). A command that opens a
+ * document requires explicit redirection metadata, and FILE setup agrees with
+ * that command's CWD facts. Read-write setup binds the same descriptor in both
+ * directions, with at most one setup per direction; combined output setup
+ * instead binds fd 1 and fd 2 and has no input setup. An append-only opening
+ * has neither non-append output nor read access. For descriptor-only exec with
+ * complete setup, effective access agrees with the retained open directions.
  * Process-substitution setup, including a
  * direct producer-to-execution binding, requires redirection metadata on its
  * CMD owner. Numeric FILE, HEREDOC, and HERESTRING setup without effective

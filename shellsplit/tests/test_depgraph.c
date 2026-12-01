@@ -2364,12 +2364,14 @@ TEST(exec_prepared_outcome_contract) {
                                (uint32_t)file, 1, SHELL_DEP_FD_NONE);
     if (writes != shellsplit_test_exec_continuations[i].writes)
       printf("    exec source: %s (writes %d)\n", source, writes);
-    ASSERT(writes == shellsplit_test_exec_continuations[i].writes &&
-           shell_dep_graph_validate(&graph).valid);
+    ASSERT(writes == shellsplit_test_exec_continuations[i].writes);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    /* Construction prepares the exec roles once. Validation of the public
+     * result is a separate operation and can independently check the roles. */
     ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_EXEC_ANALYSIS) ==
            1);
 #endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
   }
   static const struct {
     const char *source;
@@ -9967,6 +9969,46 @@ TEST(validation_rejects_incorrect_numeric_truth) {
   pass_count++;
 }
 
+TEST(validation_rejects_definite_unknown_stdin_target) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"\"$cmd\" arg", "command \"$cmd\" arg",
+                           "exec \"$cmd\""};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && !graph.nodes[owner].cmd.effective_command_known);
+    ASSERT(graph.nodes[owner].cmd.stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    graph.nodes[owner].cmd.stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[owner].cmd.stdin_code = SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_wrong_wrapper_identity) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("command cat arg", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && graph.nodes[owner].cmd.effective_command_known &&
+         graph.nodes[owner].cmd.effective_command_token == 1);
+  graph.nodes[owner].cmd.effective_command_token = 2;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[owner].cmd.effective_command_token = 1;
+  graph.nodes[owner].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_BUILTIN;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec -a alias cat arg", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && graph.nodes[owner].cmd.effective_command_known &&
+         graph.nodes[owner].cmd.effective_command_token == 3);
+  graph.nodes[owner].cmd.effective_command_token = 2;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10158,6 +10200,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_persistent_file_access_direction);
   RUN(validation_rejects_resolved_literal_conditional);
   RUN(validation_rejects_incorrect_numeric_truth);
+  RUN(validation_rejects_definite_unknown_stdin_target);
+  RUN(validation_rejects_wrong_wrapper_identity);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
