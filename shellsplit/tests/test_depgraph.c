@@ -9653,6 +9653,27 @@ TEST(validation_rejects_dynamic_effective_target_claim) {
   pass_count++;
 }
 
+TEST(validation_rejects_incompatible_list_successor_kinds) {
+  shell_dep_graph_t graph;
+  ASSERT(parse(":; :; :", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t first = UINT32_MAX, second = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SEQ) {
+      if (first == UINT32_MAX)
+        first = i;
+      else
+        second = i;
+    }
+  ASSERT(first != UINT32_MAX && second != UINT32_MAX);
+  graph.edges[second].from = graph.edges[first].from;
+  graph.edges[second].type = SHELL_EDGE_AND;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("if :; then :; else :; fi", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9829,6 +9850,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_argument_spelling_mismatch);
   RUN(validation_rejects_unresolved_file_claiming_static_name);
   RUN(validation_rejects_dynamic_effective_target_claim);
+  RUN(validation_rejects_incompatible_list_successor_kinds);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

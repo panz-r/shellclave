@@ -18868,6 +18868,8 @@ typedef struct {
   uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
+  uint8_t list_successors[SHELL_DEP_MAX_NODES];
+  bool duplicate_list_successor[SHELL_DEP_MAX_NODES];
   uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
@@ -19056,8 +19058,13 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->doc_opened[edge->from] = true;
     }
     if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
-        edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND)
+        edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND) {
       index->list_predecessors[edge->to]++;
+      uint8_t bit = (uint8_t)(1u << (edge->type - SHELL_EDGE_SEQ));
+      if (index->list_successors[edge->from] & bit)
+        index->duplicate_list_successor[edge->from] = true;
+      index->list_successors[edge->from] |= bit;
+    }
     if (edge->type == SHELL_EDGE_ENV && from->type == SHELL_NODE_DOC)
       index->env_owner_count[edge->from]++;
     if ((edge->type == SHELL_EDGE_FILE_TEST ||
@@ -20244,6 +20251,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            index.list_predecessors[e->to] == 1 &&
+           ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
+            (!index.duplicate_list_successor[e->from] &&
+             /* Only success/failure alternatives can have two list
+              * successors. An unconditional or background connector
+              * cannot coexist with another connector. */
+             (index.list_successors[e->from] ==
+                  ((1u << (SHELL_EDGE_AND - SHELL_EDGE_SEQ)) |
+                   (1u << (SHELL_EDGE_OR - SHELL_EDGE_SEQ))) ||
+              (index.list_successors[e->from] &
+               (index.list_successors[e->from] - 1u)) == 0))) &&
            ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
             (ft == SHELL_NODE_GROUP ? g->nodes[e->from].group.parent + 1u
                                     : index.command_group[e->from]) ==

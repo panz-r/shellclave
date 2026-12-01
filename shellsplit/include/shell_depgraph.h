@@ -1539,7 +1539,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * including in a truncated graph. SEQ, AND, OR, PIPE, BACKGROUND, and GROUP
  * edges together form an acyclic control/containment topology. A retained
  * execution endpoint has at most one incoming SEQ/AND/OR/BACKGROUND list
- * connector (routed PIPE edges do not count toward that limit). Shell-word
+ * connector (routed PIPE edges do not count toward that limit). In a
+ * nontruncated graph it also has at most one outgoing list connector, except
+ * that distinct AND and OR successors can represent an if condition's
+ * alternatives. Shell-word
  * and dynamic-name SUBST edges form a separate acyclic expansion ancestry
  * relation; unflagged process-substitution routes are not ancestry edges. An
  * arithmetic or
