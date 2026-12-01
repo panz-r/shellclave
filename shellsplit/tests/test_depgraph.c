@@ -9781,6 +9781,27 @@ TEST(validation_rejects_incorrect_arithmetic_truth) {
   pass_count++;
 }
 
+TEST(compound_named_redirect_inner_continuations) {
+  static const char *const sources[] = {
+      "{ :; } >& \"\\\n$fd\"", "( : ) 2>& \"${fd}\\\n\"",
+      "if :; then :; fi >& \"\\\n${f\\\nd}\\\n\"", "{ :; } >& \"\\\n$fd\"-"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_processed_commands_t processed = {0};
+    const char *source = sources[i];
+    ASSERT(shell_process_commands(source, strlen(source), NULL, &processed) ==
+           SHELL_PROCESS_OK);
+    ASSERT(processed.group_count == 1 && processed.group_io_op_count == 1);
+    shell_processed_commands_free(&processed);
+    shell_command_info_t *infos = NULL;
+    size_t count = 0;
+    ASSERT(shell_process_command(source, strlen(source), NULL, &infos,
+                                 &count) == SHELL_PROCESS_OK);
+    ASSERT(count > 0);
+    shell_command_infos_free(infos, count);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9964,6 +9985,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_filename_dependency_without_substitution);
   RUN(validation_rejects_non_shell_stdin_code);
   RUN(validation_rejects_incorrect_arithmetic_truth);
+  RUN(compound_named_redirect_inner_continuations);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

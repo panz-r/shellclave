@@ -4811,6 +4811,12 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
       return false;
     start++;
     end--;
+    /* Continuations at either end of the quoted contents disappear too.
+     * In particular, ${name} need not immediately precede the quote in
+     * the physical source. Preserve internal spelling in the name span. */
+    start = shell_source_skip_escaped_line_endings(input, end, start);
+    while (end - start >= 2 && input[end - 2] == '\\' && input[end - 1] == '\n')
+      end -= 2;
   }
   if (start >= end || input[start++] != '$')
     return false;
