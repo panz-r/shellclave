@@ -18935,7 +18935,8 @@ typedef struct {
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
   uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
-  bool file_test_document[SHELL_DEP_MAX_NODES];
+  uint32_t file_test_count[SHELL_DEP_MAX_NODES];
+  uint32_t file_capture_consumers[SHELL_DEP_MAX_NODES];
   uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
@@ -19116,7 +19117,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->argument_owner_count[edge->to] += to->type == SHELL_NODE_DOC;
     }
     if (edge->type == SHELL_EDGE_FILE_TEST && to->type == SHELL_NODE_DOC)
-      index->file_test_document[edge->to] = true;
+      index->file_test_count[edge->to]++;
     if (edge->type == SHELL_EDGE_SUBST &&
         (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0 &&
@@ -19129,6 +19130,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     } else if (edge->type == SHELL_EDGE_SUBST && from->type == SHELL_NODE_DOC) {
       /* Bash's file-reading command substitution opens its source FILE. */
       index->doc_opened[edge->from] = true;
+      index->file_capture_consumers[edge->from]++;
     }
     if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
         edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND) {
@@ -20021,11 +20023,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                  (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)))
               shape_valid = false;
           }
-          if (index.argument_owner_count[i] > 1 ||
-              index.comparison_operand_count[i] > 1 ||
-              (index.doc_opened[i] &&
-               (index.argument_owner_count[i] || index.file_test_document[i] ||
-                index.comparison_operand_count[i])) ||
+          uint32_t operand_uses = index.argument_owner_count[i] +
+                                  index.file_test_count[i] +
+                                  index.comparison_operand_count[i];
+          if (operand_uses > 1 || (operand_uses && index.doc_opened[i]) ||
+              index.file_capture_consumers[i] > 1 ||
               (index.doc_append_output[i] &&
                (index.doc_nonappend_output[i] || index.doc_input_access[i])))
             shape_valid = false;

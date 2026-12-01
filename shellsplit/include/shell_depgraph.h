@@ -1495,8 +1495,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * Each FILE_COMPARISON has exactly one incoming FILE_COMPARE from a CMD and
  * one outgoing FILE_LEFT and FILE_RIGHT to FILE documents. These relations
  * have no descriptors or flags; kind and empty-operand bits belong to the node.
- * Each comparison operand has its own FILE document, even for equal path
- * spellings. A single-primary conditional with a filesystem observation has
+ * Each argument, unary filesystem observation, and comparison operand has its
+ * own FILE document, even for equal path spellings. A file-reading command
+ * substitution occurrence has at most one outgoing SUBST edge. A single-primary
+ * conditional with a filesystem observation has
  * unknown truth unless a binary operand is known empty. An ARG document uses
  * its command's CWD facts, cannot also be a file-open or content-flow
  * resource, and in a nontruncated graph its pathname spelling matches a

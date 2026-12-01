@@ -10207,6 +10207,64 @@ TEST(empty_initial_cwd_preserves_relative_identity) {
   pass_count++;
 }
 
+TEST(validation_rejects_reused_unary_operand) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -e a ]]; [[ -e b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t first = UINT32_MAX, second = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type != SHELL_EDGE_FILE_TEST)
+      continue;
+    if (first == UINT32_MAX)
+      first = i;
+    else
+      second = i;
+  }
+  ASSERT(first != UINT32_MAX && second != UINT32_MAX &&
+         graph.edges[first].to != graph.edges[second].to);
+  graph.edges[second].to = graph.edges[first].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test -e ./a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  first = second = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type == SHELL_EDGE_ARG)
+      first = i;
+    if (graph.edges[i].type == SHELL_EDGE_FILE_TEST)
+      second = i;
+  }
+  ASSERT(first != UINT32_MAX && second != UINT32_MAX &&
+         graph.edges[first].to != graph.edges[second].to);
+  graph.edges[second].to = graph.edges[first].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e a && -d a ]]; [[ a -nt a ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_shared_file_capture) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(<a); cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int consumer = find_nth_cmd(&graph, 1);
+  ASSERT(consumer >= 0);
+  uint32_t edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+      edge = i;
+  ASSERT(edge != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES &&
+         graph.edges[edge].to != (uint32_t)consumer);
+  graph.edges[graph.edge_count] = graph.edges[edge];
+  graph.edges[graph.edge_count++].to = (uint32_t)consumer;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo $(<a) $(<a)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo $(<\"$(<a)\")", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10410,6 +10468,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_cross_scope_time_owner);
   RUN(validation_rejects_static_command_expansion_consumer);
   RUN(empty_initial_cwd_preserves_relative_identity);
+  RUN(validation_rejects_reused_unary_operand);
+  RUN(validation_rejects_shared_file_capture);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
