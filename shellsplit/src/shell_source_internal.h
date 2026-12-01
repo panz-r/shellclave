@@ -4941,10 +4941,37 @@ static SHELL_NONNULL(1) inline size_t
 typedef struct {
   size_t depth, comma_depth, sequence_depth;
   size_t lengths[3];
+  uintmax_t magnitude[3];
+  unsigned char letter[2];
   unsigned part;
   bool numeric[3], digits[3], letters[3];
+  bool negative[3], overflow[3];
   bool sequence_valid, pending_dot, root_comma, expands, root_expands;
+  bool multiple;
 } shell_source_brace_scan_t;
+
+/* A sequence can expand to exactly one word. Prove multiplicity only for
+ * representable bounds and increments; a larger spelling remains dynamic
+ * rather than establishing a certain ambiguous redirect. */
+static SHELL_NONNULL(1) inline bool shell_source_brace_sequence_multiple(
+    const shell_source_brace_scan_t *scan) {
+  if (scan->overflow[0] || scan->overflow[1] ||
+      (scan->part == 2 && scan->overflow[2]))
+    return false;
+  uintmax_t distance;
+  if (scan->letters[0] && scan->letters[1]) {
+    unsigned a = scan->letter[0], b = scan->letter[1];
+    distance = a < b ? b - a : a - b;
+  } else {
+    uintmax_t a = scan->magnitude[0], b = scan->magnitude[1];
+    distance = scan->negative[0] != scan->negative[1] ? a + b
+                                                      : (a < b ? b - a : a - b);
+    if (distance > INTMAX_MAX)
+      return false;
+  }
+  uintmax_t step = scan->part == 2 ? scan->magnitude[2] : 1;
+  return distance >= (step ? step : 1);
+}
 
 static SHELL_NONNULL(1) inline void shell_source_brace_scan_literal(
     shell_source_brace_scan_t *scan) {
@@ -4962,8 +4989,10 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
     scan->sequence_valid = true;
     for (unsigned i = 0; i < 3; i++) {
       scan->lengths[i] = 0;
+      scan->magnitude[i] = 0;
       scan->numeric[i] = scan->letters[i] = true;
       scan->digits[i] = false;
+      scan->negative[i] = scan->overflow[i] = false;
     }
     return false;
   }
@@ -4987,6 +5016,8 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
     if (scan->depth == 1)
       scan->root_expands = scan->root_comma || sequence;
     scan->expands = scan->expands || expands;
+    scan->multiple = scan->multiple || scan->comma_depth == scan->depth ||
+                     (sequence && shell_source_brace_sequence_multiple(scan));
     scan->depth--;
     scan->sequence_valid = false; /* Never restore or rescan a parent's text. */
     return expands;
@@ -5012,6 +5043,18 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
       scan->numeric[part] &&
       (digit || (scan->lengths[part] == 0 && (byte == '+' || byte == '-')));
   scan->digits[part] = scan->digits[part] || digit;
+  if (scan->numeric[part] && !scan->overflow[part]) {
+    if (digit) {
+      unsigned value = byte - '0';
+      if (scan->magnitude[part] > ((uintmax_t)INTMAX_MAX - value) / 10)
+        scan->overflow[part] = true;
+      else
+        scan->magnitude[part] = scan->magnitude[part] * 10 + value;
+    } else
+      scan->negative[part] = byte == '-';
+  }
+  if (part < 2 && scan->lengths[part] == 0)
+    scan->letter[part] = byte;
   scan->letters[part] =
       scan->letters[part] && scan->lengths[part] == 0 &&
       ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z'));
@@ -5021,7 +5064,8 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
 
 typedef struct {
   size_t after;
-  bool complete, expands, own_expands, dynamic, valid;
+  bool complete, expands, own_expands, dynamic, valid, multiple;
+  bool empty_alternative;
 } shell_source_brace_fragment_t;
 
 static SHELL_NONNULL(2) inline bool shell_source_glob_ansi_byte(
@@ -5317,6 +5361,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
   shell_source_brace_scan_t braces = {0};
   shell_source_glob_scan_t glob = {0};
   char quote = 0;
+  unsigned char previous = 0;
   for (size_t position = open; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
     unsigned char c = (unsigned char)input[position];
@@ -5339,6 +5384,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
         result.valid = false;
         return result;
       }
+      previous = 'x'; /* An escaped byte is not a brace separator. */
       shell_source_brace_scan_literal(&braces);
       shell_source_glob_scan_step(&glob, (unsigned char)input[position + 1],
                                   true);
@@ -5346,6 +5392,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
       continue;
     }
     if ((!quote && c == '\'') || c == '"') {
+      previous = 'x'; /* Even an empty quoted word is retained. */
       shell_source_brace_scan_literal(&braces);
       quote = quote ? 0 : (char)c;
       position++;
@@ -5353,6 +5400,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
     }
     if (!quote && c == '$' &&
         shell_source_logical_next_is(input, length, position, '\'', NULL)) {
+      previous = 'x';
       shell_source_brace_scan_literal(&braces);
       if (!shell_source_decode_ansi_c_word(
               input, length, &position, shell_source_glob_ansi_byte, &glob)) {
@@ -5396,6 +5444,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
           input, length, substitution_open, &after);
     }
     if (dynamic) {
+      previous = 'x';
       result.dynamic = true;
       shell_source_brace_scan_literal(&braces);
       if (!complete) {
@@ -5415,6 +5464,11 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
       result.dynamic = true;
     result.dynamic =
         shell_source_glob_scan_step(&glob, c, false) || result.dynamic;
+    /* Empty unquoted alternatives can disappear during later expansion.
+     * Retain a conservative hint without restoring nested sequence state. */
+    if ((c == ',' || c == '}') && (previous == '{' || previous == ','))
+      result.empty_alternative = true;
+    previous = c;
     shell_source_brace_scan_step(&braces, c);
     position++;
     if (!braces.depth) {
@@ -5426,6 +5480,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
   result.valid = result.valid && quote == 0;
   result.expands = braces.expands;
   result.own_expands = braces.root_expands;
+  result.multiple = braces.multiple;
   return result;
 }
 

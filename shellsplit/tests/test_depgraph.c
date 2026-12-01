@@ -11258,6 +11258,80 @@ TEST(validation_rejects_structural_ancestry_cycles_and_process_self) {
   pass_count++;
 }
 
+TEST(brace_redirect_and_capture_multiplicity) {
+  shell_dep_graph_t graph;
+  /* Braces inside process substitutions and ANSI-C quotes are opaque. */
+  ASSERT(parse("cat >prefix<(echo {a,b})suffix", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat >x>(echo {a,b})", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ :; } >prefix<(echo {a,b})suffix", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat >prefix<(echo a){b,c}", &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("cat >x$(echo {a,b})", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  static const char ansi_word[] = "$'a\\'{b,c}'";
+  static const char ansi_src[] = "cat >$'a\\'{b,c}'";
+  ASSERT(shell_dep_graph_parse(ansi_src, sizeof(ansi_src) - 1, "/base", NULL,
+                               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool found = false;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *n = &graph.nodes[i];
+    if (n->type == SHELL_NODE_DOC && n->doc.kind == SHELL_DOC_FILE &&
+        n->doc.path_len == sizeof(ansi_word) - 1 &&
+        memcmp(n->doc.path, ansi_word, n->doc.path_len) == 0) {
+      char identity[32];
+      shell_dep_file_identity_t facts;
+      ASSERT(shell_dep_doc_file_identity_write(&graph, &n->doc, identity,
+                                               sizeof(identity), &facts));
+      ASSERT(strcmp(identity, "/base/a'{b,c}") == 0);
+      found = true;
+    }
+  }
+  ASSERT(found);
+  ASSERT(parse("cat >$'a\\'b'{c,d}", &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("cat >$'a{b,c}'", &graph) == SHELL_DEP_OK);
+
+  /* Singleton sequences remain dynamic; multi-element sequences fail. */
+  static const char *const single[] = {"cat >{1..1}",     "cat >{01..01}",
+                                       "cat >{a..a}",     "cat >{1..3..9}",
+                                       "cat >{-2..-3..-9}", "cat >{z..a..99}",
+                                       "cat >{{2..2}}"};
+  for (size_t i = 0; i < sizeof(single) / sizeof(single[0]); ++i) {
+    ASSERT(parse(single[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    bool dynamic_file = false;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      const shell_dep_node_t *n = &graph.nodes[j];
+      if (n->type == SHELL_NODE_DOC && n->doc.kind == SHELL_DOC_FILE) {
+        ASSERT(n->doc.flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME);
+        ASSERT(!(n->doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED));
+        dynamic_file = true;
+      }
+    }
+    ASSERT(dynamic_file);
+  }
+  static const char *const multiple[] = {
+      "cat >{1..3}",     "cat >{-2..2..-4}", "cat >{3..1..0}",
+      "cat >{a..z..25}", "cat >{a,a}",       "cat >{{1..2}}",
+      "cat >{1..1}{a,b}"};
+  for (size_t i = 0; i < sizeof(multiple) / sizeof(multiple[0]); ++i)
+    ASSERT(parse(multiple[i], &graph) == SHELL_DEP_EUNMODELED);
+
+  /* File-command substitution braces with non-eliding vs eliding alternatives. */
+  ASSERT(parse("echo $(<{a,b})", &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("echo $(<{1..3})", &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("echo $(<{1..1})", &graph) == SHELL_DEP_OK);
+  ASSERT(parse("echo $(<'{a,b}')", &graph) == SHELL_DEP_OK);
+  ASSERT(parse("echo $(<{a,})", &graph) == SHELL_DEP_OK);
+  ASSERT(parse("echo $(<{a,$unset})", &graph) == SHELL_DEP_OK);
+  ASSERT(parse("echo $(<{a,\\\n})", &graph) == SHELL_DEP_OK);
+  ASSERT(parse("false && echo $(<{a,b})", &graph) == SHELL_DEP_OK);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11495,6 +11569,7 @@ int main(int argc, char **argv) {
   RUN(arithmetic_frame_continuations);
   RUN(normalized_file_identity_output_capacity);
   RUN(validation_rejects_structural_ancestry_cycles_and_process_self);
+  RUN(brace_redirect_and_capture_multiplicity);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

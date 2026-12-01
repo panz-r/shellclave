@@ -10848,19 +10848,34 @@ static SHELL_NONNULL(1, 2, 3) void dep_record_file_failure(
  * use the call to populate the shared cache. FILE words additionally retain
  * one decoded pathname, or record the shell's known ambiguous/empty redirect
  * failure so descriptor replay can stop at that operation. */
-/* Whether a word has an unquoted brace expansion. Bash expands braces in a
- * redirection operand before any other expansion, and more than one
- * resulting word is an "ambiguous redirect"; a degenerate one-element
- * sequence such as {1..1} is counted as well. Expansions are skipped whole:
- * a brace inside them is not a brace expansion of this word. */
-static SHELL_NONNULL(1) bool dep_word_brace_expands(const char *word,
-                                                    size_t length) {
+/* Whether a word has a multi-element unquoted brace expansion. Singleton
+ * and unrepresentable sequences remain dynamic. Quotes and nested
+ * substitutions are opaque to outer braces. When checking file-command
+ * substitution, only establish ambiguity from alternatives that cannot
+ * disappear through later expansion; ordinary redirect handling retains
+ * its existing brace-alternative policy. */
+static SHELL_NONNULL(1) bool dep_word_brace_multiple(const char *word,
+                                                     size_t length,
+                                                     bool noneliding_only) {
   char quote = 0;
   for (size_t position = 0; position < length;) {
     char byte = word[position];
     size_t after = 0, open = 0;
     if (quote != '\'' && byte == '`' &&
         shell_source_skip_complete_backtick(word, length, position, &after)) {
+      position = after;
+      continue;
+    }
+    if (!quote && byte == '$' &&
+        shell_source_logical_next_is(word, length, position, '\'', NULL) &&
+        shell_source_skip_complete_ansi_c_quote(word, length, position,
+                                                &after)) {
+      position = after;
+      continue;
+    }
+    if (!quote && (byte == '<' || byte == '>') &&
+        shell_source_process_substitution_open(word, length, position, &open) &&
+        shell_source_find_balanced_parentheses(word, length, open, &after)) {
       position = after;
       continue;
     }
@@ -10898,7 +10913,9 @@ static SHELL_NONNULL(1) bool dep_word_brace_expands(const char *word,
     if (byte == '{') {
       shell_source_brace_fragment_t fragment =
           shell_source_scan_brace_fragment(word, length, position);
-      if (fragment.expands)
+      if (fragment.multiple &&
+          (!noneliding_only ||
+           (!fragment.empty_alternative && !fragment.dynamic)))
         return true;
       position = fragment.after > position ? fragment.after : position + 1;
       continue;
@@ -10921,8 +10938,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
    * prebuilt group documents must not advertise failure to descriptor replay
    * before their operand executes. Static paths need no callback/cache entry.
    */
-  if (eligible && purpose == SHELL_EXPAND_WORD_REDIRECT_PATH &&
-      dep_word_brace_expands(word->start, word->len)) {
+  if (eligible && shell_expand_purpose_is_path(purpose) &&
+      dep_word_brace_multiple(
+          word->start, word->len,
+          purpose == SHELL_EXPAND_WORD_FILE_SUBSTITUTION_PATH)) {
     dep_record_file_failure(graph, context, word, owner, purpose, document);
     return SHELL_DEP_OK;
   }
