@@ -19913,6 +19913,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: stdin code without known target",
                              i);
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          n->cmd.kind == SHELL_COMMAND_SIMPLE && n->cmd.token_count == 0 &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          n->cmd.stdin_code != SHELL_DEP_STDIN_CODE_NONE)
+        dep_validation_error(&r, "CMD node %u: stdin code without argv", i);
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.pipeline_time_mode > SHELL_PIPE_TIME_POSIX) {
         dep_validation_error(&r, "CMD node %u: invalid pipeline time mode %u",
                              i, (unsigned)n->cmd.pipeline_time_mode);

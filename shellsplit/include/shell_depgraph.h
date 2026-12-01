@@ -1524,9 +1524,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * and agrees with the Bash invocation grammar. A provable literal arithmetic
  * result, unary or binary string truth, static pattern match, known-empty
  * unary filesystem operand, or checked numeric comparison agrees with its
- * retained expression facts. A statically empty FILE pathname cannot supply
- * setup or content flow; it may be retained as an unreached or comparison
- * operand. A nonempty literal pathname cannot claim EXPANSION_FAILED.
+ * retained expression facts. In a nontruncated graph a simple command with no
+ * argv words has stdin_code NONE. A statically empty FILE pathname cannot
+ * supply setup or content flow; it may be retained as an unreached or
+ * comparison operand. A nonempty literal pathname cannot claim
+ * EXPANSION_FAILED.
  * Single-primary conditional summaries must agree with their FILE_TEST
  * or FILE_COMPARISON relations, including the borrowed operand spans.
  * Conditional operand spans are ordered and contained in the borrowed

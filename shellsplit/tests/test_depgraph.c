@@ -10188,9 +10188,8 @@ TEST(empty_initial_cwd_preserves_relative_identity) {
     ASSERT(doc >= 0);
     char identity[128];
     shell_dep_file_identity_t facts;
-    ASSERT(shell_dep_doc_file_identity_write(&graph, &graph.nodes[doc].doc,
-                                             identity, sizeof(identity),
-                                             &facts));
+    ASSERT(shell_dep_doc_file_identity_write(
+        &graph, &graph.nodes[doc].doc, identity, sizeof(identity), &facts));
     ASSERT_STR_EQ(identity, cases[j].expected);
     ASSERT(facts.absolute == (cases[j].expected[0] == '/'));
     ASSERT(facts.requires_directory == cases[j].directory);
@@ -10262,6 +10261,62 @@ TEST(validation_rejects_shared_file_capture) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("echo $(<\"$(<a)\")", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_multiple_list_successors) {
+  shell_dep_graph_t graph;
+  ASSERT(parse(":; :; :", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t first = UINT32_MAX, second = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type != SHELL_EDGE_SEQ)
+      continue;
+    if (first == UINT32_MAX)
+      first = i;
+    else
+      second = i;
+  }
+  ASSERT(first != UINT32_MAX && second != UINT32_MAX &&
+         graph.edges[first].to == graph.edges[second].from);
+  graph.edges[second].from = graph.edges[first].from;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("if a; then b; elif c; then d; else e; fi", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_argument_without_argument_word) {
+  shell_dep_graph_t graph;
+  ASSERT(parse(":; cat ./arg", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_nth_cmd(&graph, 0);
+  ASSERT(command >= 0 && graph.nodes[command].cmd.token_count == 1);
+  uint32_t edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_ARG)
+      edge = i;
+  ASSERT(edge != UINT32_MAX && graph.edges[edge].from != (uint32_t)command);
+  graph.edges[edge].from = (uint32_t)command;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_null_command_stdin_code) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"x=1", ">out", "time"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int command = find_nth_cmd(&graph, 0);
+    ASSERT(command >= 0 && graph.nodes[command].cmd.token_count == 0 &&
+           graph.nodes[command].cmd.stdin_code == SHELL_DEP_STDIN_CODE_NONE);
+    graph.nodes[command].cmd.stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[command].cmd.stdin_code = SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
   pass_count++;
 }
 
@@ -10470,6 +10525,9 @@ int main(int argc, char **argv) {
   RUN(empty_initial_cwd_preserves_relative_identity);
   RUN(validation_rejects_reused_unary_operand);
   RUN(validation_rejects_shared_file_capture);
+  RUN(validation_rejects_multiple_list_successors);
+  RUN(validation_rejects_argument_without_argument_word);
+  RUN(validation_rejects_null_command_stdin_code);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
