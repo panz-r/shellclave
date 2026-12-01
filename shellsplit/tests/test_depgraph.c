@@ -11065,6 +11065,80 @@ TEST(validation_rejects_non_predicate_env_read_owner) {
   pass_count++;
 }
 
+TEST(validation_rejects_extra_primary_obs_reversed_compare_and_plain_arg) {
+  shell_dep_graph_t graph;
+  /* Named fd with leading/trailing continuations. */
+  static const char *const named_cases[] = {
+      "exec {fd}>out; { :; } >&\\\n\"$fd\"",
+      "exec {fd}>out; { :; } >&\"$fd\"\\\n",
+      "exec {fd}>out; { :; } >&${fd}\\\n",
+      "exec {fd}>out; { :; } >&\"${fd}\\\n\"",
+      "exec {fd}>out; { :; } >&\"\\\n$fd\"",
+  };
+  for (size_t i = 0; i < sizeof(named_cases) / sizeof(named_cases[0]); ++i) {
+    ASSERT(parse(named_cases[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+
+  /* Single conditional primary cannot have multiple observations. */
+  ASSERT(parse("[[ -e a ]]", &graph) == SHELL_DEP_OK);
+  uint32_t ft = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(ft != UINT32_MAX && graph.node_count < SHELL_DEP_MAX_NODES &&
+         graph.edge_count < SHELL_DEP_MAX_EDGES);
+  shell_dep_edge_t copy = graph.edges[ft];
+  graph.nodes[graph.node_count] = graph.nodes[copy.to];
+  copy.to = graph.node_count++;
+  graph.edges[graph.edge_count++] = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ a -nt b ]]", &graph) == SHELL_DEP_OK);
+  uint32_t fc = round4_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  uint32_t fl = round4_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  uint32_t fr = round4_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(fc != UINT32_MAX && fl != UINT32_MAX && fr != UINT32_MAX);
+  shell_dep_edge_t owner = graph.edges[fc];
+  shell_dep_edge_t left = graph.edges[fl];
+  shell_dep_edge_t right = graph.edges[fr];
+  graph.nodes[graph.node_count] = graph.nodes[owner.to];
+  owner.to = graph.node_count++;
+  left.from = right.from = owner.to;
+  graph.nodes[graph.node_count] = graph.nodes[left.to];
+  left.to = graph.node_count++;
+  graph.nodes[graph.node_count] = graph.nodes[right.to];
+  right.to = graph.node_count++;
+  graph.edges[graph.edge_count++] = owner;
+  graph.edges[graph.edge_count++] = left;
+  graph.edges[graph.edge_count++] = right;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e a && -d b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Reversed static FILE_COMPARISON operands are rejected. */
+  ASSERT(parse("test a -nt b", &graph) == SHELL_DEP_OK);
+  fl = round4_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  fr = round4_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(fl != UINT32_MAX && fr != UINT32_MAX);
+  uint32_t tmp = graph.edges[fl].to;
+  graph.edges[fl].to = graph.edges[fr].to;
+  graph.edges[fr].to = tmp;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test a -ef a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Non-path ARG document spelling is rejected. */
+  ASSERT(parse("echo /a plain", &graph) == SHELL_DEP_OK);
+  uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(arg != UINT32_MAX);
+  shell_dep_doc_t *doc = &graph.nodes[graph.edges[arg].to].doc;
+  shell_dep_cmd_t *cmd = &graph.nodes[graph.edges[arg].from].cmd;
+  doc->path = cmd->tokens[2];
+  doc->path_len = cmd->token_lens[2];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo 'a/b' ./x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11298,6 +11372,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unresolved_string_and_orphan_arithmetic);
   RUN(validation_rejects_duplicate_flow_and_mismatched_time_negation);
   RUN(validation_rejects_non_predicate_env_read_owner);
+  RUN(validation_rejects_extra_primary_obs_reversed_compare_and_plain_arg);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

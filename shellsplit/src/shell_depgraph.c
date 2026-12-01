@@ -19081,6 +19081,8 @@ typedef struct {
   bool doc_optional_use[SHELL_DEP_MAX_NODES];
   uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
   uint32_t file_test_count[SHELL_DEP_MAX_NODES];
+  /* Each single conditional primary has at most one filesystem observation. */
+  uint16_t conditional_observations[SHELL_DEP_MAX_NODES];
   uint32_t file_capture_consumers[SHELL_DEP_MAX_NODES];
   uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
@@ -19287,6 +19289,9 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     }
     if (edge->type == SHELL_EDGE_CWD)
       index->cwd_transitions[edge->from]++;
+    if (from->type == SHELL_NODE_CMD && (edge->type == SHELL_EDGE_FILE_TEST ||
+                                         edge->type == SHELL_EDGE_FILE_COMPARE))
+      index->conditional_observations[edge->from]++;
     if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
         edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND) {
       index->list_predecessors[edge->to]++;
@@ -19782,6 +19787,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       continue;
     }
     if (n->type == SHELL_NODE_CMD) {
+      if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_operand_count &&
+          index.conditional_observations[i] > 1)
+        dep_validation_error(&r,
+                             "CMD node %u: multiple filesystem observations "
+                             "for one conditional primary",
+                             i);
       if ((n->cmd.kind != SHELL_COMMAND_SIMPLE &&
            n->cmd.kind != SHELL_COMMAND_ARITHMETIC &&
            n->cmd.kind != SHELL_COMMAND_CONDITIONAL) ||
@@ -20513,6 +20525,24 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(
             &r, "FILE_COMPARISON node %u: invalid kind, operands or owner", i);
       } else {
+        uint32_t ordered_left = index.comparison_left_doc[i];
+        uint32_t ordered_right = index.comparison_right_doc[i];
+        if (ordered_left && ordered_right &&
+            g->nodes[ordered_left - 1].type == SHELL_NODE_DOC &&
+            g->nodes[ordered_right - 1].type == SHELL_NODE_DOC) {
+          const shell_dep_doc_t *left = &g->nodes[ordered_left - 1].doc;
+          const shell_dep_doc_t *right = &g->nodes[ordered_right - 1].doc;
+          if (left->kind == SHELL_DOC_FILE && right->kind == SHELL_DOC_FILE &&
+              left->path && right->path &&
+              !((left->flags | right->flags) &
+                (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                 SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) &&
+              (uintptr_t)left->path > (uintptr_t)right->path)
+            dep_validation_error(&r,
+                                 "FILE_COMPARISON node %u: reversed static "
+                                 "source operands",
+                                 i);
+        }
         /* Comparisons record known-empty paths on the comparison, never as
          * redirection expansion failures. Dynamic empty operands retain their
          * source spelling; static ones must decode to zero bytes. */
@@ -21038,6 +21068,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       ok = dep_arg_edge_endpoints_valid(g, e, ft, tt, used_argument_tokens) &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
+      if (ok) {
+        const shell_dep_doc_t *doc =
+            &g->nodes[ft == SHELL_NODE_DOC ? e->from : e->to].doc;
+        if (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+          const dep_token_t word = {doc->path, doc->path_len};
+          ok = doc->path && doc->path_len && token_looks_like_path(&word);
+        }
+      }
       break;
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
