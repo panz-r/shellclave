@@ -5790,12 +5790,11 @@ static int test_tokenizer_state(const char *input, size_t length) {
   /* List grammar alone is not complete lexical validity: the iterator keeps
    * an unfinished quote/document for diagnostics, while the allocating API
    * rejects these specific unfinished lexical states. */
-  bool lexical_complete = !state.in_quotes && !state.in_arithmetic &&
-                          !state.in_conditional && !state.conditional_invalid &&
-
-                          state.brace_depth == 0 && state.paren_depth == 0 &&
-                          state.if_depth == 0 && state.brace_group_depth == 0 &&
-                          !state.heredoc_error;
+  bool lexical_complete =
+      !state.in_quotes && !state.unfinished_pattern && !state.in_arithmetic &&
+      !state.in_conditional && !state.conditional_invalid &&
+      state.brace_depth == 0 && state.paren_depth == 0 && state.if_depth == 0 &&
+      state.brace_group_depth == 0 && !state.heredoc_error;
   shell_tokenize_status_t full_status =
       shell_tokenize_commands(input, length, &commands, &command_count);
   if (full_status != SHELL_TOKENIZE_OK) {
