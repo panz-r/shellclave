@@ -1093,9 +1093,9 @@ static SHELL_NONNULL(1) bool abstract_delimiter_is_escaped(const char *text,
  * start of the word, never after another fragment of it. The count and
  * emission passes share this function, so a final path suffix cannot be
  * displayed without a matching abstraction element. */
-static SHELL_NONNULL(1, 6) bool compound_abstract_literal_view(
+static SHELL_NONNULL(1, 7) bool compound_abstract_literal_view(
     const shell_token_t *token, size_t start, size_t end, char begin_quote,
-    char end_quote, compound_abstract_literal_t *literal) {
+    char end_quote, bool home_prefix, compound_abstract_literal_t *literal) {
   size_t word_offset = start;
   if (start == end)
     return false;
@@ -1179,19 +1179,27 @@ static SHELL_NONNULL(1, 6) bool compound_abstract_literal_view(
     literal->type = SHELL_ABSTRACT_RP;
   else
     return false;
+  if (literal->type == SHELL_ABSTRACT_HP && !home_prefix) {
+    /* The isolated prefix may look like ~ or ~user even when a later
+     * fragment cancels tilde expansion in the complete word. */
+    if (!shape.has_slash)
+      return false;
+    literal->type = SHELL_ABSTRACT_RP;
+  }
   return true;
 }
 
 /* Emit the path element of a literal span of a composite word, if it has one.
  * start <= end <= token->length; begin_quote and end_quote are the quote
  * states at the span's ends. The count pass reserves any entry. */
-static SHELL_NONNULL(1, 2, 3, 4, 9) bool compound_abstract_append_literal(
+static SHELL_NONNULL(1, 2, 3, 4, 10) bool compound_abstract_append_literal(
     shell_abstract_command_t *command, shell_abstract_element_t **elements,
     size_t *count, const shell_token_t *token, size_t start, size_t end,
-    char begin_quote, char end_quote, size_t indices[SHELL_ABSTRACT_HP + 1]) {
+    char begin_quote, char end_quote, bool home_prefix,
+    size_t indices[SHELL_ABSTRACT_HP + 1]) {
   compound_abstract_literal_t literal;
   return !compound_abstract_literal_view(token, start, end, begin_quote,
-                                         end_quote, &literal) ||
+                                         end_quote, home_prefix, &literal) ||
          compound_abstract_append(
              command, elements, count, literal.type,
              token->start + literal.start, literal.end - literal.start,
@@ -1202,12 +1210,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 9) bool compound_abstract_append_literal(
 
 /* start <= end <= token->length and the quotes, as supplied by the span
  * iterator. */
-static SHELL_NONNULL(1, 6) bool compound_abstract_count_literal(
+static SHELL_NONNULL(1, 7) bool compound_abstract_count_literal(
     const shell_token_t *token, size_t start, size_t end, char begin_quote,
-    char end_quote, size_t *count) {
+    char end_quote, bool home_prefix, size_t *count) {
   compound_abstract_literal_t literal;
   if (!compound_abstract_literal_view(token, start, end, begin_quote, end_quote,
-                                      &literal))
+                                      home_prefix, &literal))
     return true;
   if (*count == SIZE_MAX)
     return false;
@@ -1219,8 +1227,8 @@ static SHELL_NONNULL(1, 6) bool compound_abstract_count_literal(
  * allocation pass must follow the same fragment rules as emission: a single
  * word such as `/a/$X/b/$Y/c` produces three path fragments and two variables,
  * not merely one token plus two expansions. */
-static SHELL_NONNULL(1, 2) bool compound_abstract_element_count(
-    const shell_token_t *token, size_t *count) {
+static SHELL_NONNULL(1, 3) bool compound_abstract_element_count(
+    const shell_token_t *token, bool home_prefix, size_t *count) {
 
   size_t total = 0;
   size_t literal_start = 0;
@@ -1232,7 +1240,8 @@ static SHELL_NONNULL(1, 2) bool compound_abstract_element_count(
                                          &span)) {
     quote = iterator.quote;
     if (!compound_abstract_count_literal(token, literal_start, span.start,
-                                         literal_quote, quote, &total))
+                                         literal_quote, quote, home_prefix,
+                                         &total))
       return false;
     if (total == SIZE_MAX)
       return false;
@@ -1241,12 +1250,21 @@ static SHELL_NONNULL(1, 2) bool compound_abstract_element_count(
     literal_start = span.after;
     literal_quote = quote;
   }
-  if (found_span &&
-      !compound_abstract_count_literal(token, literal_start, token->length,
-                                       literal_quote, iterator.quote, &total))
+  if (found_span && !compound_abstract_count_literal(
+                        token, literal_start, token->length, literal_quote,
+                        iterator.quote, home_prefix, &total))
     return false;
   *count = total;
   return true;
+}
+
+/* The lexical token may end at a nested expansion. A home prefix is a
+ * property of the entire containing word, not that token's temporary end. */
+static SHELL_NONNULL(1, 2) bool abstract_token_home_prefix(
+    const shell_token_t *token, const shell_lex_word_view_t *word) {
+  return token->length && token->start[0] == '~' &&
+         token->position == word->span.position &&
+         has_expanding_tilde_prefix(word->span.start, word->span.length);
 }
 
 /* --- MAIN ABSTRACTION FUNCTION --- */
@@ -1324,7 +1342,9 @@ abstract_command_parse_impl(const char *command, size_t command_length,
       if (!token_needs_compound_abstraction(token))
         continue;
       size_t compound_elements = 0;
-      if (!compound_abstract_element_count(token, &compound_elements) ||
+      if (!compound_abstract_element_count(
+              token, abstract_token_home_prefix(token, &word),
+              &compound_elements) ||
           compound_elements == 0 ||
           compound_elements - 1 > SIZE_MAX - max_elements) {
         shell_commands_free(cmds, cmd_count);
@@ -1405,6 +1425,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
        * containing argv word into separate shell tokens. */
       if (!redirect_operand && token_needs_compound_abstraction(tok)) {
         abstract_word_features(abst, tok, false, suppress_glob);
+        bool home_prefix = abstract_token_home_prefix(tok, &word);
         compound_indices[SHELL_ABSTRACT_EV] = idx_ev;
         compound_indices[SHELL_ABSTRACT_PV] = idx_pv;
         compound_indices[SHELL_ABSTRACT_SV] = idx_sv;
@@ -1421,7 +1442,8 @@ abstract_command_parse_impl(const char *command, size_t command_length,
           quote = iterator.quote;
           if (!compound_abstract_append_literal(
                   abst, elements, &element_count, tok, literal_start,
-                  span.start, literal_quote, quote, compound_indices)) {
+                  span.start, literal_quote, quote, home_prefix,
+                  compound_indices)) {
             allocation_failed = true;
             break;
           }
@@ -1461,7 +1483,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         if (compound && !allocation_failed &&
             !compound_abstract_append_literal(
                 abst, elements, &element_count, tok, literal_start, tok->length,
-                literal_quote, iterator.quote, compound_indices))
+                literal_quote, iterator.quote, home_prefix, compound_indices))
           allocation_failed = true;
         if (allocation_failed)
           break;
@@ -1492,8 +1514,15 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         continue; // Not abstractable
 
       /* A tilde expands only at the start of a word. */
-      if (ab_type == SHELL_ABSTRACT_HP && !redirect_operand && i != word.first)
-        ab_type = SHELL_ABSTRACT_RP;
+      if (ab_type == SHELL_ABSTRACT_HP && !redirect_operand) {
+        if (i != word.first)
+          ab_type = SHELL_ABSTRACT_RP;
+        else if (!abstract_token_home_prefix(tok, &word)) {
+          if (!abstract_path_shape(tok->start, tok->length).has_slash)
+            continue;
+          ab_type = SHELL_ABSTRACT_RP;
+        }
+      }
 
       // Determine index
       size_t idx = 0;

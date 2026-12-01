@@ -4705,6 +4705,31 @@ static void semantics_test_anomaly_heredoc_fifo(void) {
   }
 }
 
+static void semantics_test_tilde_prefix(void) {
+  static const char *const literal[] = {"echo ~\"$x\"",  "echo ~${x}/p",
+                                        "echo ~$(one)",  "echo ~user\"$x\"/p",
+                                        "echo ~+\"$x\"", "echo ~-\"$x\""};
+  for (size_t i = 0; i < sizeof(literal) / sizeof(literal[0]); ++i) {
+    shell_abstract_command_t *result = NULL;
+    CHECK(shell_abstract_command_parse(literal[i], strlen(literal[i]),
+                                       &result) == SHELL_ABSTRACT_OK);
+    CHECK(!result->has_home_paths);
+    for (size_t j = 0; j < result->element_count; ++j)
+      CHECK(result->elements[j]->type != SHELL_ABSTRACT_HP);
+    shell_abstract_command_free(result);
+  }
+  static const char *const active[] = {"echo ~/$x", "echo ~/\"$x\"",
+                                       "echo ~/$(one)"};
+  for (size_t i = 0; i < sizeof(active) / sizeof(active[0]); ++i) {
+    shell_abstract_command_t *result = NULL;
+    CHECK(shell_abstract_command_parse(active[i], strlen(active[i]), &result) ==
+          SHELL_ABSTRACT_OK);
+    CHECK(result->has_home_paths);
+    CHECK(result->elements[0]->type == SHELL_ABSTRACT_HP);
+    shell_abstract_command_free(result);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4742,6 +4767,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_mixed_quote_fragment_expansion();
   semantics_test_complete_path_final_backslash();
   semantics_test_anomaly_heredoc_fifo();
+  semantics_test_tilde_prefix();
   semantics_test_logical_spelling_signatures();
   semantics_test_canonical_sequences();
   semantics_test_netstring_error_boundaries();
