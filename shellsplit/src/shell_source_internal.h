@@ -3163,7 +3163,7 @@ static inline bool shell_source_dollar_has_dynamic_syntax(const char *input,
 }
 
 /* Recognize a direct process-substitution operand, not a concatenated word.
- * The matching close must consume the whole bounded source span. */
+ * Only removed physical line endings may follow the matching close. */
 static inline bool shell_source_word_is_process_substitution(const char *input,
                                                              size_t length) {
   size_t after = 0;
@@ -3171,7 +3171,7 @@ static inline bool shell_source_word_is_process_substitution(const char *input,
   return input &&
          shell_source_process_substitution_open(input, length, 0, &open) &&
          shell_source_find_balanced_parentheses(input, length, open, &after) &&
-         after == length;
+         shell_source_skip_escaped_line_endings(input, length, after) == length;
 }
 
 /* Detect an unquoted process substitution in one raw shell word. A redirect
@@ -4800,6 +4800,12 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
   if (!input || !name_start || !name_end || start >= end)
     return false;
 
+  /* A physical redirect-word span may include removed line endings after
+   * its closing quote or brace. Do not treat those bytes as concatenation. */
+  while (end - start >= 2 && input[end - 2] == '\\' && input[end - 1] == '\n')
+    end -= 2;
+  if (start >= end)
+    return false;
   if (input[start] == '"') {
     if (end - start < 4 || input[end - 1] != '"')
       return false;

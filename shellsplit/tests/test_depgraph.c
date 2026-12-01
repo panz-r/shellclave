@@ -9674,6 +9674,38 @@ TEST(validation_rejects_incompatible_list_successor_kinds) {
   pass_count++;
 }
 
+TEST(compound_named_redirect_trailing_continuation) {
+  static const char *const sources[] = {
+      "{ :; } >& \"$fd\"\\\n", "( : ) >& ${fd}\\\n",
+      "if :; then :; fi >& \"${fd}\"\\\n\\\n"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_command_info_t *infos = NULL;
+    size_t count = 0;
+    const char *source = sources[i];
+    ASSERT(shell_process_command(source, strlen(source), NULL, &infos,
+                                 &count) == SHELL_PROCESS_OK);
+    ASSERT(count > 0);
+    shell_command_infos_free(infos, count);
+  }
+  pass_count++;
+}
+
+TEST(compound_process_redirect_trailing_continuation) {
+  static const char *const sources[] = {"{ :; } >& >(:)\\\n",
+                                        "( : ) >& >(:)\\\n\\\n",
+                                        "if :; then :; fi >& >(:)\\\n"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_command_info_t *infos = NULL;
+    size_t count = 0;
+    const char *source = sources[i];
+    ASSERT(shell_process_command(source, strlen(source), NULL, &infos,
+                                 &count) == SHELL_PROCESS_OK);
+    ASSERT(count > 0);
+    shell_command_infos_free(infos, count);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9851,6 +9883,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unresolved_file_claiming_static_name);
   RUN(validation_rejects_dynamic_effective_target_claim);
   RUN(validation_rejects_incompatible_list_successor_kinds);
+  RUN(compound_named_redirect_trailing_continuation);
+  RUN(compound_process_redirect_trailing_continuation);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
