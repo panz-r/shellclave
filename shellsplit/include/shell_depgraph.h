@@ -1419,7 +1419,8 @@ bool shell_dep_doc_write_content(const shell_dep_doc_t *doc, char *destination,
 /** Measure or write an ENVVAR document's logical identifier. Assignment names
  * are quote-removed; ENV_READ names are already logical bytes. The write
  * API is failure-atomic and does not add a NUL terminator. Other document
- * kinds and malformed assignment spans are rejected. The destination must not
+ * kinds, malformed assignment spans, and malformed logical reference
+ * identifiers are rejected. The destination must not
  * overlap borrowed name/assignment storage, including its value; this caller
  * precondition is not checked at runtime. */
 bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,

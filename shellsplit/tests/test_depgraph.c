@@ -9802,6 +9802,38 @@ TEST(compound_named_redirect_inner_continuations) {
   pass_count++;
 }
 
+TEST(env_reference_accessors_reject_malformed_names) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ \"$x\" -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  int env = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(env >= 0 && shell_dep_graph_validate(&graph).valid);
+  shell_dep_doc_t doc = graph.nodes[env].doc;
+  char name[16] = "unchanged";
+  size_t written = 0, length = 0;
+  ASSERT(shell_dep_doc_env_name_length(&doc, &length) && length == 1);
+  ASSERT(shell_dep_doc_write_env_name(&doc, name, sizeof(name), &written) &&
+         written == 1 && name[0] == 'x');
+  ASSERT(shell_dep_doc_env_name_equals(&doc, "x", 1));
+  static const char *const bad[] = {"bad-name", "1name", "", "x\\\ny"};
+  for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+    doc.name = bad[i];
+    doc.name_len = strlen(bad[i]);
+    length = written = SIZE_MAX;
+    memcpy(name, "unchanged", 10);
+    ASSERT(!shell_dep_doc_env_name_length(&doc, &length) && length == 0);
+    ASSERT(!shell_dep_doc_write_env_name(&doc, name, sizeof(name), &written) &&
+           written == 0);
+    ASSERT(!memcmp(name, "unchanged", 10));
+    ASSERT(!shell_dep_doc_env_name_equals(&doc, bad[i], strlen(bad[i])));
+  }
+  doc.name = NULL;
+  doc.name_len = 1;
+  ASSERT(!shell_dep_doc_env_name_length(&doc, &length));
+  ASSERT(!shell_dep_doc_write_env_name(&doc, name, sizeof(name), &written));
+  ASSERT(!shell_dep_doc_env_name_equals(&doc, "x", 1));
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9986,6 +10018,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_non_shell_stdin_code);
   RUN(validation_rejects_incorrect_arithmetic_truth);
   RUN(compound_named_redirect_inner_continuations);
+  RUN(env_reference_accessors_reject_malformed_names);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

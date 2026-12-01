@@ -182,11 +182,27 @@ static SHELL_NONNULL(1, 4) bool dep_doc_env_assignment(
          out->name_end == doc->name_len;
 }
 
+/* ENV_READ carries a logical identifier, not source spelling. Unlike a
+ * named descriptor, it cannot contain erased physical continuations. */
+static bool dep_logical_env_name_valid(const char *name, uint32_t length) {
+  if (!name || !length)
+    return false;
+  for (uint32_t i = 0; i < length; i++) {
+    unsigned char byte = (unsigned char)name[i];
+    if (!(shell_ascii_alpha(byte) || byte == '_' ||
+          (i && shell_ascii_digit(byte))))
+      return false;
+  }
+  return true;
+}
+
 bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,
                                    size_t *name_length) {
   *name_length = 0;
 
   if (doc->kind == SHELL_DOC_ENVVAR && !doc->value) {
+    if (doc->value_len || !dep_logical_env_name_valid(doc->name, doc->name_len))
+      return false;
     *name_length = doc->name_len;
     return true;
   }
@@ -246,8 +262,10 @@ static bool dep_doc_env_name_match_byte(unsigned char byte, void *context) {
 bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
                                    size_t name_length) {
   if (doc->kind == SHELL_DOC_ENVVAR && !doc->value)
-    return doc->name_len == name_length &&
-           (!name_length || !memcmp(doc->name, name, name_length));
+    return !doc->value_len &&
+           dep_logical_env_name_valid(doc->name, doc->name_len) &&
+           doc->name_len == name_length &&
+           !memcmp(doc->name, name, name_length);
   dep_doc_env_name_match_t match = {
       .name = name,
       .length = name_length,
@@ -18777,20 +18795,6 @@ static bool dep_named_fd_spelling_valid(const char *name, uint32_t length) {
       return false;
   }
   return logical != 0;
-}
-
-/* ENV_READ carries a logical identifier, not source spelling. Unlike a
- * named descriptor, it cannot contain erased physical continuations. */
-static bool dep_logical_env_name_valid(const char *name, uint32_t length) {
-  if (!name || !length)
-    return false;
-  for (uint32_t i = 0; i < length; i++) {
-    unsigned char byte = (unsigned char)name[i];
-    if (!(shell_ascii_alpha(byte) || byte == '_' ||
-          (i && shell_ascii_digit(byte))))
-      return false;
-  }
-  return true;
 }
 
 /* Conditional operand spans are borrowed from the expression, in source
