@@ -18938,6 +18938,8 @@ typedef struct {
   uint8_t list_successors[SHELL_DEP_MAX_NODES];
   bool duplicate_list_successor[SHELL_DEP_MAX_NODES];
   uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
+  bool command_assignment[SHELL_DEP_MAX_NODES];
+  bool unowned_assignment;
   /* The group of a GROUP containment edge into a command, plus one. */
   uint32_t command_group[SHELL_DEP_MAX_NODES];
   bool command_group_conflict[SHELL_DEP_MAX_NODES];
@@ -19132,8 +19134,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         index->duplicate_list_successor[edge->from] = true;
       index->list_successors[edge->from] |= bit;
     }
-    if (edge->type == SHELL_EDGE_ENV && from->type == SHELL_NODE_DOC)
+    if (edge->type == SHELL_EDGE_ENV && from->type == SHELL_NODE_DOC) {
       index->env_owner_count[edge->from]++;
+      if (from->doc.kind == SHELL_DOC_ENVVAR && from->doc.value &&
+          to->type == SHELL_NODE_CMD)
+        index->command_assignment[edge->to] = true;
+    }
     if ((edge->type == SHELL_EDGE_FILE_TEST ||
          edge->type == SHELL_EDGE_FILE_COMPARE) &&
         from->type == SHELL_NODE_CMD &&
@@ -19326,6 +19332,54 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->control_indegree[edge->to]++;
     }
   }
+  /* A failed or unreachable assignment may retain its source without an
+   * owner edge. Do not infer the absence of an assignment expansion then. */
+  for (uint32_t node = 0; node < graph->node_count; node++)
+    if (graph->nodes[node].type == SHELL_NODE_DOC &&
+        graph->nodes[node].doc.kind == SHELL_DOC_ENVVAR &&
+        graph->nodes[node].doc.value && !index->env_owner_count[node])
+      index->unowned_assignment = true;
+}
+
+/* A timing operation belongs to one local syntactic pipeline. Byte routes
+ * cannot reconstruct its membership, but its stages must at least share
+ * the directly measured endpoint's immediate lexical container. */
+static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
+                                 const dep_validation_index_t *index,
+                                 uint32_t owner, uint32_t time_id) {
+  if (!time_id || (graph->status & SHELL_DEP_STATUS_TRUNCATED))
+    return true;
+  uint32_t target = index->time_target[time_id - 1];
+  if (target >= graph->node_count || !dep_is_execution_node(graph, target))
+    return false;
+  uint32_t owner_parent = graph->nodes[owner].type == SHELL_NODE_GROUP
+                              ? graph->nodes[owner].group.parent + 1u
+                              : index->command_group[owner];
+  uint32_t target_parent = graph->nodes[target].type == SHELL_NODE_GROUP
+                               ? graph->nodes[target].group.parent + 1u
+                               : index->command_group[target];
+  return owner_parent == target_parent;
+}
+
+/* A redirect-free simple command with no possible assignment expansion
+ * needs an expansion-bearing argv spelling to receive substitution bytes.
+ * Assignment ownership is deliberately conservative; missing token metadata
+ * under truncation cannot prove the absence of an expansion. */
+static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
+                                            const dep_validation_index_t *index,
+                                            uint32_t owner) {
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || cmd->has_redirections ||
+      (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
+      index->command_assignment[owner] || index->unowned_assignment)
+    return true;
+  if (cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  for (uint32_t i = 0; i < cmd->token_count; i++)
+    if (cmd->tokens[i] && shell_source_word_has_executable_substitution(
+                              cmd->tokens[i], cmd->token_lens[i]))
+      return true;
+  return false;
 }
 
 /* The single-primary binary string evaluator uses offsets into one source.
@@ -19341,13 +19395,13 @@ static bool dep_binary_string_truth_valid(const shell_dep_cmd_t *cmd) {
     return true;
   memcpy(source, cmd->conditional_operands[0], left);
   memcpy(source + left, cmd->conditional_operands[1], right);
-  shell_conditional_primary_t primary = {
-      .frame = SHELL_CONDITIONAL_COMPLETE,
-      .operands = {0, left},
-      .operand_lengths = {left, right},
-      .operand_count = 2,
-      .predicate = cmd->conditional_predicate,
-      .negated = cmd->conditional_negated};
+  shell_conditional_primary_t primary = {.frame = SHELL_CONDITIONAL_COMPLETE,
+                                         .operands = {0, left},
+                                         .operand_lengths = {left, right},
+                                         .operand_count = 2,
+                                         .predicate =
+                                             cmd->conditional_predicate,
+                                         .negated = cmd->conditional_negated};
   shell_conditional_value_t values[2] = {{0}, {0}};
   bool truth = false;
   shell_source_operation_t previous = shell_source_operation_suspend();
@@ -19355,9 +19409,8 @@ static bool dep_binary_string_truth_valid(const shell_dep_cmd_t *cmd) {
   bool known = shell_conditional_evaluate(source, &primary, values, &truth);
   shell_source_operation_end();
   shell_source_operation_restore(previous);
-  return !known ||
-         cmd->conditional_truth ==
-             (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE);
+  return !known || cmd->conditional_truth == (truth ? SHELL_CONDITIONAL_TRUE
+                                                    : SHELL_CONDITIONAL_FALSE);
 }
 
 static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
@@ -19860,8 +19913,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.pipeline_time_mode <= SHELL_PIPE_TIME_POSIX &&
-          !dep_time_owner_valid(g, n->cmd.pipeline_time_mode,
-                                n->cmd.pipeline_time_id)) {
+          (!dep_time_owner_valid(g, n->cmd.pipeline_time_mode,
+                                 n->cmd.pipeline_time_id) ||
+           !dep_time_scope_valid(g, &index, i, n->cmd.pipeline_time_id))) {
         dep_validation_error(&r, "CMD node %u: invalid pipeline time owner %u",
                              i, n->cmd.pipeline_time_id);
       }
@@ -20131,7 +20185,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         continue;
       }
       if (!dep_time_owner_valid(g, n->group.pipeline_time_mode,
-                                n->group.pipeline_time_id)) {
+                                n->group.pipeline_time_id) ||
+          !dep_time_scope_valid(g, &index, i, n->group.pipeline_time_id)) {
         dep_validation_error(&r,
                              "GROUP node %u: invalid pipeline time owner %u", i,
                              n->group.pipeline_time_id);
@@ -20532,7 +20587,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       } else if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0) {
         ok = ok &&
              ((tt == SHELL_NODE_CMD &&
-               g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC) ||
+               g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
+               dep_command_word_consumer_valid(g, &index, e->to)) ||
               tt == SHELL_NODE_GROUP ||
               (tt == SHELL_NODE_DOC &&
                ((g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC &&

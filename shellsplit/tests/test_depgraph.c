@@ -10046,11 +10046,10 @@ TEST(validation_rejects_expandable_quoted_delimiter) {
 
 TEST(mixed_heredoc_delimiter_preserves_source) {
   shell_dep_graph_t graph;
-  const char *sources[] = {"cat <<'A'B'C'\nbody\nABC\n",
-                           "cat <<\"A\"B\"C\"\nbody\nABC\n",
-                           "cat <<'A''B'\nbody\nAB\n",
-                           "cat <<\"A\\\"B\"\nbody\nA\"B\n",
-                           "cat <<'ABC'\nbody\nABC\n"};
+  const char *sources[] = {
+      "cat <<'A'B'C'\nbody\nABC\n", "cat <<\"A\"B\"C\"\nbody\nABC\n",
+      "cat <<'A''B'\nbody\nAB\n", "cat <<\"A\\\"B\"\nbody\nA\"B\n",
+      "cat <<'ABC'\nbody\nABC\n"};
   const char *names[] = {"'A'B'C'", "\"A\"B\"C\"", "'A''B'", "A\\\"B", "ABC"};
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
     ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
@@ -10128,6 +10127,46 @@ TEST(validation_rejects_impossible_empty_file_truth) {
                                  : SHELL_CONDITIONAL_TRUE;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
+  pass_count++;
+}
+
+TEST(validation_rejects_cross_scope_time_owner) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("time { cat; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_first_cmd(&graph);
+  int timer = -1;
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_TIME)
+      timer = (int)i;
+  ASSERT(command >= 0 && timer >= 0);
+  ASSERT(graph.nodes[command].cmd.pipeline_time_id == 0);
+  graph.nodes[command].cmd.pipeline_time_id = (uint32_t)timer + 1;
+  graph.nodes[command].cmd.pipeline_time_mode = graph.nodes[timer].time.mode;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("time cat | { time cat; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_static_command_expansion_consumer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(cat); echo literal", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int target = find_cmd_tokens(&graph, "echo", "literal");
+  ASSERT(target >= 0);
+  uint32_t edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD)
+      edge = i;
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge].to = (uint32_t)target;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("x=$(cat) echo literal", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo literal >\"$(cat)\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -10331,6 +10370,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_impossible_static_expansion_failure);
   RUN(validation_rejects_incorrect_binary_string_truth);
   RUN(validation_rejects_impossible_empty_file_truth);
+  RUN(validation_rejects_cross_scope_time_owner);
+  RUN(validation_rejects_static_command_expansion_consumer);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

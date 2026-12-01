@@ -1511,7 +1511,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * delimiter spellings that establish quoting (including an empty delimiter)
  * require a literal HEREDOC body. FILE documents receiving
  * dynamic-name substitution bytes and here-strings receiving shell-word
- * substitution bytes contain executable substitutions. A known effective
+ * substitution bytes contain executable substitutions. A complete simple
+ * command without redirections or possible assignment expansions needs an
+ * executable substitution in its retained argv to receive shell-word
+ * substitution bytes. A known effective
  * command has no dynamic expansion syntax. With complete retained argv, its
  * wrapper and index agree with a statically established target. Definite stdin
  * shell-code consumption requires a known Bash target in a nontruncated graph,
@@ -1551,8 +1554,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * CMD/GROUP endpoint. A TIME node may additionally originate WRITE/APPEND to a
  * DOC/ENDPOINT, PIPE to a CMD/GROUP/ENDPOINT, or SUBST to a substitution
  * consumer for its shell-owned report.
- * Effective timing owners must identify that TIME node; only a graph marked
- * truncated may retain timed metadata without its owner or report route.
+ * Effective timing owners must identify that TIME node. In a nontruncated
+ * graph the local pipeline members share its direct target's immediate lexical
+ * container; only a graph marked truncated may retain timed metadata without
+ * its owner or report route.
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
  * including in a truncated graph. SEQ, AND, OR, PIPE, BACKGROUND, and GROUP
  * edges together form an acyclic control/containment topology. A retained
