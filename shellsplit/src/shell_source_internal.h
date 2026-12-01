@@ -4293,9 +4293,18 @@ shell_source_word_has_executable_substitution(const char *input,
   shell_source_substitution_scan_t scan = {0};
   size_t start = 0, after = 0;
   shell_source_substitution_kind_t kind;
-  return shell_source_next_executable_substitution(input, length, &scan, &start,
+  while (shell_source_next_executable_substitution(input, length, &scan, &start,
                                                    &after, &kind) ==
-         SHELL_SOURCE_SCAN_FOUND;
+         SHELL_SOURCE_SCAN_FOUND) {
+    /* The traversal retains empty process fragments for source consumers,
+     * but those fragments supply no pathname and execute no nested stage. */
+    if ((kind == SHELL_SOURCE_SUBST_PROCESS_INPUT ||
+         kind == SHELL_SOURCE_SUBST_PROCESS_OUTPUT) &&
+        shell_source_empty_process_word(input + start, after - start))
+      continue;
+    return true;
+  }
+  return false;
 }
 
 /* Recognize scalar or indexed assignment spelling, including += and logical

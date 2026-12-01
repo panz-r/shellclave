@@ -20188,7 +20188,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                ((g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC &&
                  !(g->nodes[e->to].doc.flags &
                    SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
-                g->nodes[e->to].doc.kind == SHELL_DOC_HERESTRING))) &&
+                (g->nodes[e->to].doc.kind == SHELL_DOC_HERESTRING &&
+                 g->nodes[e->to].doc.value &&
+                 shell_source_word_has_executable_substitution(
+                     g->nodes[e->to].doc.value,
+                     g->nodes[e->to].doc.value_len))))) &&
              e->target_fd == SHELL_DEP_FD_NONE;
       } else {
         /* Unflagged SUBST represents process-substitution descriptor routing.

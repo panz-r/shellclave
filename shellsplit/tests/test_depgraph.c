@@ -4,6 +4,7 @@
 #include "depgraph_test_workspace.h"
 #include "shell_depgraph.h"
 #include "shell_processor.h"
+#include "shell_sequence.h"
 #include "shell_source.h"
 #include "shell_tokenizer.h"
 #include "syntax_boundary_cases.h"
@@ -9557,6 +9558,54 @@ TEST(bash_single_hyphen_information_options) {
   pass_count++;
 }
 
+TEST(empty_process_substitution_feature_consistency) {
+  static const struct {
+    const char *source;
+    bool features;
+  } cases[] = {{"cat <()", false},           {"cat >()", false},
+               {"cat <( )", false},          {"cat a<()b", false},
+               {"cat <()>( )", false},       {"cat <()$(printf x)", true},
+               {"cat <(cat)", true},         {"cat \"<()\"", false},
+               {"cat <(# comment\n)", false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    const char *source = cases[i].source;
+    shell_command_info_t *infos = NULL;
+    size_t count = 0;
+    ASSERT(shell_process_command(source, strlen(source), NULL, &infos,
+                                 &count) == SHELL_PROCESS_OK);
+    ASSERT(count == 1);
+    bool flat = shell_command_info_has_dangerous_features(&infos[0]);
+    shell_command_infos_free(infos, count);
+    shell_netstring_buffer_t sequence = {0};
+    bool features = false;
+    ASSERT(shell_build_netargv_sequence_buffer(source, strlen(source), NULL,
+                                               &sequence, &count,
+                                               &features) == SHELL_PROCESS_OK);
+    shell_netstring_buffer_free(&sequence);
+    ASSERT(count == 1 && flat == cases[i].features && features == flat);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_substitution_into_static_here_string) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <<<text; echo $(cat)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int document = find_doc(&graph, SHELL_DOC_HERESTRING);
+  ASSERT(document >= 0);
+  uint32_t substitution = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        (graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD))
+      substitution = i;
+  ASSERT(substitution != UINT32_MAX);
+  graph.edges[substitution].to = (uint32_t)document;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <<<\"$(printf x)\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9728,6 +9777,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_direct_process_setup_without_redirect);
   RUN(validation_rejects_setup_only_expansion_collector);
   RUN(bash_single_hyphen_information_options);
+  RUN(empty_process_substitution_feature_consistency);
+  RUN(validation_rejects_substitution_into_static_here_string);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
