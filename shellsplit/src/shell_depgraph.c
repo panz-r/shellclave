@@ -484,7 +484,7 @@ static SHELL_NONNULL(1, 3, 5) uint32_t
   size_t rel_len = strlen(rel);
 
   if (rel[0] == '/') {
-    if (rel_len >= effective_size) {
+    if (rel_len >= sizeof(temp_path)) {
       *status |= SHELL_DEP_STATUS_TRUNCATED;
       return current_offset;
     }
@@ -494,7 +494,7 @@ static SHELL_NONNULL(1, 3, 5) uint32_t
     const char *current_cwd = g->cwd_buf.data + current_offset;
     size_t cur_len = strlen(current_cwd);
     size_t prefix_len = cur_len ? cur_len + 1 : 0;
-    if (prefix_len + rel_len >= effective_size) {
+    if (prefix_len + rel_len >= sizeof(temp_path)) {
       *status |= SHELL_DEP_STATUS_TRUNCATED;
       return current_offset;
     }
@@ -16366,19 +16366,29 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   /* Initialize CWD buffer - copy initial_cwd as first entry */
   memset(&out->cwd_buf, 0, sizeof(out->cwd_buf));
   size_t init_len = init_cwd_length;
-  if (init_len >= effective_cwd_buf_size) {
-    init_len = effective_cwd_buf_size - 1;
-    out->status |= SHELL_DEP_STATUS_TRUNCATED;
-    /* A clipped spelling is not an authoritative directory identity. */
-    initial_cwd_known = false;
-    initial_cwd_absolute = false;
-  }
+  /* The configured limit bounds retained normalized identities, not the
+   * spelling used to compute them. The physical buffer also serves as the
+   * temporary normalization buffer. */
+  bool init_clipped = init_len >= sizeof(out->cwd_buf.data);
+  if (init_clipped)
+    init_len = sizeof(out->cwd_buf.data) - 1;
   memcpy(out->cwd_buf.data, init_cwd, init_len);
   out->cwd_buf.data[init_len] = '\0';
   if (strcmp(init_cwd, ".") != 0) {
     dep_normalize_path(out->cwd_buf.data, init_len, true);
   }
   init_len = strlen(out->cwd_buf.data);
+  if (init_len >= effective_cwd_buf_size) {
+    init_len = effective_cwd_buf_size - 1;
+    out->cwd_buf.data[init_len] = '\0';
+    init_clipped = true;
+  }
+  if (init_clipped) {
+    out->status |= SHELL_DEP_STATUS_TRUNCATED;
+    /* A clipped spelling is not an authoritative directory identity. */
+    initial_cwd_known = false;
+    initial_cwd_absolute = false;
+  }
   out->cwd_buf.len = init_len + 1;
   uint32_t cwd_offset = 0;
   bool cwd_known = initial_cwd_known;

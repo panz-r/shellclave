@@ -314,7 +314,7 @@ typedef enum {
  * Limits for depgraph parsing.
  * Set cwd_buf_size to 0 to use the default SHELL_DEP_CWD_BUF_SIZE (16384).
  * The actual buffer in shell_dep_graph_t is always SHELL_DEP_CWD_BUF_SIZE
- * bytes; cwd_buf_size in limits is the effective bound checked during parsing.
+ * bytes; cwd_buf_size in limits bounds the retained normalized CWD pool.
  * Values from 2 through the buffer maximum are valid, and a larger value is
  * clamped to the maximum. A value of 1 is rejected because even the
  * NUL-terminated root path cannot fit; 0 selects the default. `workspace` is

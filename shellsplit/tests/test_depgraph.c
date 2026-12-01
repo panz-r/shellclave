@@ -10698,6 +10698,46 @@ TEST(validation_rejects_non_cd_cwd_edge) {
   pass_count++;
 }
 
+TEST(normalized_cwd_capacity) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "cd . && cat ./x", "cd /base/. && cat ./x", "cd /base// && cat ./x",
+      "cd ./child/.. && cat ./x"};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.cwd_buf_size = sizeof("/base");
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(shell_dep_graph_parse(sources[i], strlen(sources[i]), "/base",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.cwd_buf.len == sizeof("/base"));
+    shell_dep_doc_t *doc = NULL;
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      if (graph.nodes[n].type == SHELL_NODE_DOC &&
+          graph.nodes[n].doc.kind == SHELL_DOC_FILE &&
+          graph.nodes[n].doc.path_len == 3 &&
+          memcmp(graph.nodes[n].doc.path, "./x", 3) == 0)
+        doc = &graph.nodes[n].doc;
+    ASSERT(doc && doc->cwd_known && doc->cwd_absolute);
+    char identity[32];
+    shell_dep_file_identity_t facts;
+    ASSERT(shell_dep_doc_file_identity_write(&graph, doc, identity,
+                                             sizeof(identity), &facts));
+    ASSERT(strcmp(identity, "/base/x") == 0 && facts.absolute);
+  }
+  ASSERT(shell_dep_graph_parse("cat ./x", 7, "/base/.", &limits, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.cwd_buf.len == sizeof("/base"));
+  uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(arg != UINT32_MAX && graph.nodes[graph.edges[arg].from].cmd.cwd_known);
+  /* A genuinely new, non-fitting directory still loses certainty. */
+  static const char different[] = "cd /other && cat ./x";
+  ASSERT(shell_dep_graph_parse(different, sizeof(different) - 1, "/base",
+                               &limits, &graph) == SHELL_DEP_ETRUNC);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10920,6 +10960,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_required_implicit_read);
   RUN(recursive_cwd_pool_dedup);
   RUN(validation_rejects_non_cd_cwd_edge);
+  RUN(normalized_cwd_capacity);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
