@@ -1516,7 +1516,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * wrapper and index agree with a statically established target. Definite stdin
  * shell-code consumption requires a known Bash target in a nontruncated graph,
  * and agrees with the Bash invocation grammar. A provable literal arithmetic
- * result, unary string truth, or checked numeric comparison agrees with its
+ * result, unary or binary string truth, static pattern match, known-empty
+ * unary filesystem operand, or checked numeric comparison agrees with its
  * retained expression facts. A statically empty FILE pathname cannot supply
  * setup or content flow; it may be retained as an unreached or comparison
  * operand. A nonempty literal pathname cannot claim EXPANSION_FAILED.

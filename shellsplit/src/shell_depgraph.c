@@ -19328,6 +19328,38 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
   }
 }
 
+/* The single-primary binary string evaluator uses offsets into one source.
+ * Retained operand spans need not be adjacent in externally supplied graphs.
+ * Copy a bounded pair into private source storage and suspend any active
+ * analysis operation, so validation neither allocates nor borrows its scratch.
+ * A proof beyond this small verification budget remains conservative. */
+static bool dep_binary_string_truth_valid(const shell_dep_cmd_t *cmd) {
+  char source[4096];
+  size_t left = cmd->conditional_operand_lengths[0];
+  size_t right = cmd->conditional_operand_lengths[1];
+  if (left > sizeof(source) || right > sizeof(source) - left)
+    return true;
+  memcpy(source, cmd->conditional_operands[0], left);
+  memcpy(source + left, cmd->conditional_operands[1], right);
+  shell_conditional_primary_t primary = {
+      .frame = SHELL_CONDITIONAL_COMPLETE,
+      .operands = {0, left},
+      .operand_lengths = {left, right},
+      .operand_count = 2,
+      .predicate = cmd->conditional_predicate,
+      .negated = cmd->conditional_negated};
+  shell_conditional_value_t values[2] = {{0}, {0}};
+  bool truth = false;
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(source, left + right);
+  bool known = shell_conditional_evaluate(source, &primary, values, &truth);
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return !known ||
+         cmd->conditional_truth ==
+             (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE);
+}
+
 static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
     const shell_dep_graph_t *graph, const dep_validation_index_t *index) {
   uint32_t indegree[SHELL_DEP_MAX_NODES];
@@ -19588,6 +19620,30 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE))
             dep_validation_error(&r, "CMD node %u: inconsistent numeric truth",
                                  i);
+        }
+      }
+      if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) {
+        shell_conditional_predicate_t predicate = n->cmd.conditional_predicate;
+        if (n->cmd.conditional_operand_count == 2 &&
+            (predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
+             predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
+             shell_conditional_pattern(predicate)) &&
+            !dep_binary_string_truth_valid(&n->cmd))
+          dep_validation_error(
+              &r, "CMD node %u: inconsistent binary string truth", i);
+        if (n->cmd.conditional_operand_count == 1 &&
+            shell_conditional_file(predicate)) {
+          bool empty = false;
+          if (shell_conditional_static_empty(
+                  n->cmd.conditional_operands[0],
+                  n->cmd.conditional_operand_lengths[0], &empty) &&
+              empty &&
+              n->cmd.conditional_truth != (n->cmd.conditional_negated
+                                               ? SHELL_CONDITIONAL_TRUE
+                                               : SHELL_CONDITIONAL_FALSE))
+            dep_validation_error(
+                &r, "CMD node %u: inconsistent empty-path truth", i);
         }
       }
       /* Expression metadata is separate from argv and belongs only to its

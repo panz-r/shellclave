@@ -10094,6 +10094,43 @@ TEST(validation_rejects_impossible_static_expansion_failure) {
   pass_count++;
 }
 
+TEST(validation_rejects_incorrect_binary_string_truth) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x == y ]]", "[[ x != x ]]", "[[ abc == a* ]]",
+                           "[[ ! abc != a* ]]", "[[ abc == 'a*' ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = cmd->conditional_truth == SHELL_CONDITIONAL_TRUE
+                                 ? SHELL_CONDITIONAL_FALSE
+                                 : SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_impossible_empty_file_truth) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ -e '' ]]", "[[ ! -d '' ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = cmd->conditional_truth == SHELL_CONDITIONAL_TRUE
+                                 ? SHELL_CONDITIONAL_FALSE
+                                 : SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10292,6 +10329,8 @@ int main(int argc, char **argv) {
   RUN(mixed_heredoc_delimiter_preserves_source);
   RUN(validation_rejects_excess_static_argument_occurrences);
   RUN(validation_rejects_impossible_static_expansion_failure);
+  RUN(validation_rejects_incorrect_binary_string_truth);
+  RUN(validation_rejects_impossible_empty_file_truth);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
