@@ -18711,6 +18711,15 @@ static bool dep_file_cwd_matches_command(const shell_dep_cmd_t *cmd,
          (!cmd->cwd_known || cmd->cwd_offset == doc->cwd_offset);
 }
 
+/* Conditional words have their own expansion grammar (unquoted glob
+ * characters, for example, do not by themselves imply a dynamic pathname). */
+static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
+  return doc->path && doc->path_len &&
+         (!shell_conditional_word_dynamic(doc->path, doc->path_len) ||
+          (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                         SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) != 0);
+}
+
 /* ARG is the command-to-path association. Other document kinds have distinct
  * shell semantics and must not acquire pathname meaning merely because ARG is
  * undirected. Endpoint bounds are established before this helper is called. */
@@ -19473,6 +19482,24 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                              i);
         continue;
       }
+      if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_operand_count == 1 &&
+          (n->cmd.conditional_predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
+           n->cmd.conditional_predicate == SHELL_CONDITIONAL_STRING_NONEMPTY) &&
+          n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) {
+        bool empty = false;
+        if (shell_conditional_static_empty(
+                n->cmd.conditional_operands[0],
+                n->cmd.conditional_operand_lengths[0], &empty)) {
+          bool truth = (empty == (n->cmd.conditional_predicate ==
+                                  SHELL_CONDITIONAL_STRING_EMPTY)) !=
+                       n->cmd.conditional_negated;
+          if (n->cmd.conditional_truth !=
+              (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE))
+            dep_validation_error(&r, "CMD node %u: inconsistent string truth",
+                                 i);
+        }
+      }
       /* Expression metadata is separate from argv and belongs only to its
        * declared command kind. Unused operand slots must remain empty. */
       if ((n->cmd.kind != SHELL_COMMAND_ARITHMETIC &&
@@ -19608,6 +19635,27 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               !dep_static_word_names(&name, "rbash"))
             dep_validation_error(&r, "CMD node %u: non-Bash stdin code", i);
         }
+      }
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          n->cmd.effective_command_known &&
+          n->cmd.effective_command_token < n->cmd.token_count &&
+          n->cmd.stdin_code != SHELL_DEP_STDIN_CODE_UNKNOWN) {
+        dep_token_list_t argv = {.count = n->cmd.token_count};
+        bool complete = true;
+        for (uint32_t token = 0; token < argv.count; token++) {
+          argv.tokens[token] =
+              (dep_token_t){n->cmd.tokens[token], n->cmd.token_lens[token]};
+          complete &= argv.tokens[token].start && argv.tokens[token].len;
+        }
+        uint32_t target = n->cmd.effective_command_token;
+        dep_static_word_t name;
+        if (complete && dep_static_word(&argv.tokens[target], &name) &&
+            (dep_static_word_names(&name, "bash") ||
+             dep_static_word_names(&name, "rbash")) &&
+            dep_bash_stdin_code(&argv, target) != n->cmd.stdin_code)
+          dep_validation_error(&r, "CMD node %u: inconsistent Bash stdin code",
+                               i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.cwd_absolute && !n->cmd.cwd_known) {
@@ -19920,6 +19968,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             dep_validation_error(&r,
                                  "FILE_COMPARISON node %u: operand CWD "
                                  "contradicts owner",
+                                 i);
+          if (owner < g->node_count && g->nodes[owner].type == SHELL_NODE_CMD &&
+              g->nodes[owner].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+              !dep_conditional_file_name_valid(doc))
+            dep_validation_error(&r,
+                                 "FILE_COMPARISON node %u: inconsistent "
+                                 "operand expansion",
                                  i);
           if (doc->flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)
             dep_validation_error(&r,
@@ -20414,6 +20469,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                   << (unsigned)(g->nodes[e->from].cmd.conditional_predicate -
                                 SHELL_CONDITIONAL_FILE_EXISTS)))) &&
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
+           (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+            dep_conditional_file_name_valid(&g->nodes[e->to].doc)) &&
            dep_file_cwd_matches_command(&g->nodes[e->from].cmd,
                                         &g->nodes[e->to].doc) &&
            !dep_expansion_failed_document(g, e->to) &&

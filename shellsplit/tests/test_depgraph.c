@@ -9834,6 +9834,72 @@ TEST(env_reference_accessors_reject_malformed_names) {
   pass_count++;
 }
 
+TEST(validation_rejects_bash_invocation_truth_mismatch) {
+  static const struct {
+    const char *source;
+    shell_dep_stdin_code_t expected, wrong;
+  } cases[] = {
+      {"bash -c 'echo x'", SHELL_DEP_STDIN_CODE_NONE,
+       SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -n", SHELL_DEP_STDIN_CODE_PARSES, SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"exec bash -s", SHELL_DEP_STDIN_CODE_EXECUTES,
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"command bash $opts", SHELL_DEP_STDIN_CODE_UNKNOWN,
+       SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -s <input", SHELL_DEP_STDIN_CODE_EXECUTES,
+       SHELL_DEP_STDIN_CODE_PARSES}};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 &&
+           graph.nodes[owner].cmd.stdin_code == cases[i].expected);
+    graph.nodes[owner].cmd.stdin_code = cases[i].wrong;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_incorrect_literal_string_truth) {
+  static const char *const sources[] = {"[[ x ]]", "[[ -z '' ]]",
+                                        "[[ ! -n x ]]", "[[ -n '' ]]"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = cmd->conditional_truth == SHELL_CONDITIONAL_TRUE
+                                 ? SHELL_CONDITIONAL_FALSE
+                                 : SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -n \"$p\" ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_conditional_dynamic_name) {
+  static const char *const sources[] = {"[[ -e \"$p\" ]]", "[[ \"$p\" -nt a ]]",
+                                        "[[ -e \"$p\" && -d a ]]"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, "\"$p\"");
+    ASSERT(file >= 0 &&
+           (graph.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME));
+    graph.nodes[file].doc.flags &= ~SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -e a* ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10019,6 +10085,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_incorrect_arithmetic_truth);
   RUN(compound_named_redirect_inner_continuations);
   RUN(env_reference_accessors_reject_malformed_names);
+  RUN(validation_rejects_bash_invocation_truth_mismatch);
+  RUN(validation_rejects_incorrect_literal_string_truth);
+  RUN(validation_rejects_missing_conditional_dynamic_name);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
