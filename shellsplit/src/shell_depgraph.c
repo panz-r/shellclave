@@ -11077,6 +11077,7 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
                                       dep_subgraph_streams_t *streams) {
   bool discard[SHELL_DEP_MAX_NODES] = {false};
   bool fed[SHELL_DEP_MAX_NODES] = {false};
+  bool consumed[SHELL_DEP_MAX_NODES] = {false};
   bool retained[SHELL_DEP_MAX_NODES] = {false};
   bool setup[SHELL_DEP_MAX_NODES] = {false};
   bool any_discarded = false;
@@ -11085,16 +11086,24 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
     if (current->type == SHELL_EDGE_WRITE)
       fed[current->to] = retained[current->to] = true;
     if (current->type == SHELL_EDGE_SUBST)
-      retained[current->from] = true;
+      consumed[current->from] = retained[current->from] = true;
     if (current->type == SHELL_EDGE_FD_OPEN) {
       retained[current->from] = retained[current->to] = true;
       setup[current->from] = setup[current->to] = true;
+      consumed[current->from] = true;
     }
   }
   for (uint32_t node = 0; node < graph->node_count; node++) {
     if (graph->nodes[node].type != SHELL_NODE_ENDPOINT ||
         graph->nodes[node].endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE)
       continue;
+    /* Replacing a process-input redirect can remove its last consumer
+     * without removing the child producers. Retain the one-sided pipe
+     * instead of a collector with no consumer. This also handles partial
+     * graphs that have lost the consumer at the edge limit. */
+    if (graph->nodes[node].endpoint.reserved == 0 && fed[node] &&
+        !consumed[node])
+      graph->nodes[node].endpoint.reserved = DEP_ENDPOINT_PROCESS_PIPE;
     /* A collector needs input or setup; an unconnected raw pipe needs any
      * surviving descriptor use. Retire overwritten numeric raw pipes too. */
     discard[node] =
@@ -19158,7 +19167,6 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
                      dep_is_execution_node(graph, edge->to);
         bool flow = edge->type == SHELL_EDGE_SUBST &&
                     edge->source_fd == SHELL_DEP_FD_NONE &&
-                    edge->target_fd != SHELL_DEP_FD_NAMED &&
                     edge->target_fd != SHELL_DEP_FD_NONE &&
                     dep_is_execution_node(graph, edge->to);
         index->endpoint_topology_valid[endpoint] =

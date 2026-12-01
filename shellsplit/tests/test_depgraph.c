@@ -9399,6 +9399,56 @@ TEST(validation_rejects_unmarked_transient_input_documents) {
   pass_count++;
 }
 
+TEST(overwritten_process_input_retains_raw_pipe) {
+  static const char *const sources[] = {"cat < <(cat;cat) <a",
+                                        "cat < <(cat 2>&1) 0<&-",
+                                        "{ cat; } < <(cat;cat) <a"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned writes = 0;
+    for (uint32_t i = 0; i < graph.edge_count; i++) {
+      const shell_dep_edge_t *edge = &graph.edges[i];
+      if (edge->type == SHELL_EDGE_WRITE &&
+          graph.nodes[edge->to].type == SHELL_NODE_ENDPOINT)
+        writes++;
+      ASSERT(edge->type != SHELL_EDGE_SUBST);
+    }
+    ASSERT(writes == 2);
+  }
+  static const char limited[] = "cat < <(cat;cat); exec 3>&-";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_edges = 5;
+  ASSERT(shell_dep_graph_parse(limited, strlen(limited), ".", &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(raw_process_pipe_named_reader_validates) {
+  static const char *const sources[] = {
+      "exec {fd}<> <(cat); read -u \"$fd\" x",
+      "exec {fd}< <(cat </dev/null >/dev/null); read -u \"$fd\" x"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    bool named = false;
+    for (uint32_t i = 0; i < graph.edge_count; i++) {
+      const shell_dep_edge_t *edge = &graph.edges[i];
+      if (edge->type == SHELL_EDGE_SUBST &&
+          graph.nodes[edge->from].type == SHELL_NODE_ENDPOINT &&
+          edge->target_fd == SHELL_DEP_FD_NAMED) {
+        ASSERT_STRN_EQ(edge->target_fd_name, edge->target_fd_name_len, "fd");
+        named = true;
+      }
+    }
+    ASSERT(named);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9563,6 +9613,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_append_read_access);
   RUN(validation_rejects_split_setup_descriptor);
   RUN(validation_rejects_unmarked_transient_input_documents);
+  RUN(overwritten_process_input_retains_raw_pipe);
+  RUN(raw_process_pipe_named_reader_validates);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

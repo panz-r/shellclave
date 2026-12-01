@@ -1038,7 +1038,9 @@ typedef struct {
  * If a named-FD process substitution's nested command redirects away that
  * inherited stream, its internal ENDPOINT retains the FD_OPEN setup without
  * inventing byte flow; a later exact `$name` descriptor use materializes the
- * actual SUBST or WRITE edge.
+ * actual SUBST or WRITE edge. If a replacement redirect removes the last
+ * consumer of a process-input collector, its remaining producers retain a
+ * one-sided process-pipe ENDPOINT, not a transfer to the replaced descriptor.
  * Composite operands such as `prefix<(producer)` retain a dynamic FILE document
  * and the nested commands, without inventing a stream route or treating their
  * stdout as pathname bytes. Command substitutions within that filename still
@@ -1512,7 +1514,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * for input, execution→ENDPOINT for process-substitution output, or
  * execution/ENDPOINT→execution for descriptor routing. An internal retained
  * process-substitution endpoint may have only FD_OPEN setup, or one-sided
- * numeric SUBST/WRITE uses, without a connected child stream. It also permits a
+ * SUBST/WRITE uses, without a connected peer stream; SUBST reads can use
+ * numeric or named descriptors. FD_OPEN also permits a
  * same-owner execution descriptor duplication. FD_CLOSE is a same-owner
  * CMD/GROUP setup transition with a source descriptor and no target; TIME is
  * a descriptor-free structural edge from one TIME node to the directly timed
