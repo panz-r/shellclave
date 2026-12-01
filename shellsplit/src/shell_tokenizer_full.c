@@ -3265,13 +3265,16 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
      * they must not be counted as a new redirect-only command. */
     if (token.type == SHELL_TOKEN_GROUP_END) {
       expect_command = false;
+      pipeline_start = false;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(false);
       continue;
     }
     if (token.type == SHELL_TOKEN_GROUP_START) {
-      /* A leading redirection list is structural syntax, not the first
-       * simple command in its group. The following word starts the command
-       * that is enclosed by this group. */
+      /* The outer modifier sequence belongs to the compound, not to an
+       * empty timed pipeline inside it. Count the body in its own context. */
       expect_command = true;
+      pipeline_start = true;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(true);
       continue;
     }
     if (expect_command && (shell_token_type_is_redirection(token.type) ||
@@ -3403,6 +3406,16 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
                                             token.position + token.length))
       continue;
     if (expect_command && shell_list_token_is_newline(&token)) {
+      if (group_tail_active) {
+        /* The body may already own a separator, so this outer LF need not
+         * become a second token. It nevertheless ends the compound pipeline
+         * and restores the reserved-word roles of a new list. */
+        pipeline_start = true;
+        pipeline_prefix = shell_pipeline_prefix_state_initial(true);
+        pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
+        pipeline_scope_negation_count = 0;
+        pipeline_modifier_token_count = 0;
+      }
       group_tail_active = false;
       if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE)
         continue;
@@ -3618,6 +3631,11 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       current_cmd->pipeline_negated =
           (pipeline_prefix.negation_count & UINT32_C(1)) != 0;
     }
+    /* A group-owned redirect is not a new flattened record, but it does
+     * make the current outer stage nonempty. In particular a declaration's
+     * physical LF must remain visible after a compound-tail heredoc. */
+    if (group_tail_active && shell_token_type_is_redirection(token.type))
+      expect_command = false;
     if (expect_command &&
         ((shell_token_type_is_redirection(token.type) && !group_tail_active) ||
          token.type == SHELL_TOKEN_COMMAND ||
@@ -3881,6 +3899,11 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     }
   }
 
+  if (count == 0) {
+    free(*commands);
+    *commands = NULL;
+    return SHELL_TOKENIZE_EPARSE;
+  }
   *command_count = count;
   return SHELL_TOKENIZE_OK;
 }

@@ -5113,6 +5113,68 @@ static void cwd(void) {
   }
 }
 
+/* A complete group ends its outer pipeline even when the flattened
+ * body record already owns a separator. */
+static void source_group_tail_tokenizer_context(void) {
+  static const struct {
+    const char *source;
+    shell_token_type_t type;
+    uint32_t negations;
+    shell_pipeline_time_mode_t time_mode;
+  } cases[] = {
+      {"{ :; }\n! :", SHELL_TOKEN_PIPE_NEGATE, 1, SHELL_PIPE_TIME_NONE},
+      {"{ :; }\ntime :", SHELL_TOKEN_PIPE_TIME, 0, SHELL_PIPE_TIME_DEFAULT},
+      {"time { :; }\n! :", SHELL_TOKEN_PIPE_NEGATE, 1, SHELL_PIPE_TIME_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(cases[i].source, strlen(cases[i].source),
+                                  &commands, &count) == SHELL_TOKENIZE_OK);
+    CHECK(count == 2 && commands[1].token_count == 2);
+    CHECK(commands[1].tokens[0].type == cases[i].type &&
+          commands[1].pipeline_negation_count == cases[i].negations &&
+          commands[1].pipeline_time_mode == cases[i].time_mode);
+    shell_commands_free(commands, count);
+  }
+  static const char *const heredocs[] = {
+      "{ :; } <<EOF\nEOF\n",
+      "( : ) <<EOF\nEOF\n",
+  };
+  for (size_t i = 0; i < sizeof(heredocs) / sizeof(heredocs[0]); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(heredocs[i], strlen(heredocs[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    CHECK(count == 1 && commands[0].token_count >= 3);
+    const shell_token_t *last =
+        &commands[0].tokens[commands[0].token_count - 1];
+    CHECK(last->type == SHELL_TOKEN_SEMICOLON && last->length == 1 &&
+          last->start[0] == '\n');
+    shell_commands_free(commands, count);
+  }
+}
+
+static void source_empty_compound_tokenizer_result(void) {
+  static const char *const unfinished[] = {"time(", "time if", "! time ("};
+  for (size_t i = 0; i < sizeof(unfinished) / sizeof(unfinished[0]); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(unfinished[i], strlen(unfinished[i]),
+                                  &commands, &count) == SHELL_TOKENIZE_EPARSE);
+    CHECK(commands == NULL && count == 0);
+  }
+  static const char *const complete[] = {"time", "time ( : )"};
+  for (size_t i = 0; i < sizeof(complete) / sizeof(complete[0]); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(complete[i], strlen(complete[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    CHECK(count == 1 && commands[0].token_count != 0);
+    shell_commands_free(commands, count);
+  }
+}
+
 static int run_source(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -5131,6 +5193,8 @@ static int run_source(int argc, char **argv) {
   source_if_headers();
   source_heredoc_substitution_depths();
   source_empty_timed_headers();
+  source_empty_compound_tokenizer_result();
+  source_group_tail_tokenizer_context();
   source_failed_headers_contain_their_words();
   source_compound_redirect_continuations();
   source_unfinished_extglob_is_appendable();
