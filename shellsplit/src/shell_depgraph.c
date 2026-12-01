@@ -13993,20 +13993,54 @@ static SHELL_NONNULL(1) void dep_add_subst_edge(shell_dep_graph_t *graph,
                  : SHELL_DEP_EDGE_FLAG_NONE);
 }
 
-static SHELL_NONNULL(1, 2, 5, 6) void dep_append_subgraph(
+/* Join the child's unique CWD entries before publishing any nodes or
+ * edges. New bytes beyond len remain private until the entire merge fits.
+ * The map is indexed only at entry starts in the parser-produced child pool. */
+_Static_assert(SHELL_DEP_CWD_BUF_SIZE <= UINT16_MAX,
+               "CWD entry offsets fit the import map");
+static SHELL_NONNULL(1, 2, 4) bool dep_merge_cwd_pool(
+    shell_dep_cwd_buf_t *parent, const shell_dep_cwd_buf_t *child,
+    uint32_t capacity, uint16_t *offsets) {
+  size_t used = parent->len;
+  for (size_t source = 0; source < child->len;) {
+    const char *path = child->data + source;
+    size_t bytes = strlen(path) + 1;
+    size_t target = 0;
+    while (target < used) {
+      size_t existing = strlen(parent->data + target) + 1;
+      if (existing == bytes && !memcmp(parent->data + target, path, bytes))
+        break;
+      target += existing;
+    }
+    if (target == used) {
+      if (bytes > capacity - used)
+        return false;
+      memcpy(parent->data + used, path, bytes);
+      used += bytes;
+    }
+    offsets[source] = (uint16_t)target;
+    source += bytes;
+  }
+  parent->len = used;
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     shell_dep_graph_t *out, const shell_dep_graph_t *subgraph,
-    uint32_t node_offset, uint32_t cwd_offset_shift,
+    uint32_t node_offset, uint32_t cwd_capacity,
     dep_subgraph_streams_t *out_streams,
     const dep_subgraph_streams_t *subgraph_streams) {
-  memcpy(out->cwd_buf.data + out->cwd_buf.len, subgraph->cwd_buf.data,
-         subgraph->cwd_buf.len);
-  out->cwd_buf.len += subgraph->cwd_buf.len;
+  uint16_t cwd_offsets[SHELL_DEP_CWD_BUF_SIZE];
+  if (!dep_merge_cwd_pool(&out->cwd_buf, &subgraph->cwd_buf, cwd_capacity,
+                          cwd_offsets))
+    return false;
   for (uint32_t i = 0; i < subgraph->node_count; i++) {
     out_streams->unresolved_paths[node_offset + i] =
         subgraph_streams->unresolved_paths[i];
     out->nodes[out->node_count] = subgraph->nodes[i];
     if (out->nodes[out->node_count].type == SHELL_NODE_CMD) {
-      out->nodes[out->node_count].cmd.cwd_offset += cwd_offset_shift;
+      out->nodes[out->node_count].cmd.cwd_offset =
+          cwd_offsets[out->nodes[out->node_count].cmd.cwd_offset];
       if (out->nodes[out->node_count].cmd.pipeline_time_id != 0)
         out->nodes[out->node_count].cmd.pipeline_time_id += node_offset;
       if (out->nodes[out->node_count].cmd.pipe_stdin_source != UINT32_MAX)
@@ -14020,7 +14054,8 @@ static SHELL_NONNULL(1, 2, 5, 6) void dep_append_subgraph(
     } else if (out->nodes[out->node_count].type == SHELL_NODE_DOC &&
                out->nodes[out->node_count].doc.kind == SHELL_DOC_FILE &&
                out->nodes[out->node_count].doc.cwd_known)
-      out->nodes[out->node_count].doc.cwd_offset += cwd_offset_shift;
+      out->nodes[out->node_count].doc.cwd_offset =
+          cwd_offsets[out->nodes[out->node_count].doc.cwd_offset];
     else if (out->nodes[out->node_count].type == SHELL_NODE_GROUP) {
       if (out->nodes[out->node_count].group.pipeline_time_id != 0)
         out->nodes[out->node_count].group.pipeline_time_id += node_offset;
@@ -14041,6 +14076,7 @@ static SHELL_NONNULL(1, 2, 5, 6) void dep_append_subgraph(
                             dep_stream_fd(use), (dep_fd_access_t)use->access,
                             use->anchor);
   }
+  return true;
 }
 
 /* Import edges are part of the recursive join's capacity contract, not a
@@ -14205,13 +14241,12 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_disconnected_substitution(
                                 &import_edges) ||
       subgraph->node_count > max_nodes - out->node_count ||
       subgraph->edge_count > max_edges - out->edge_count ||
-      import_edges > max_edges - out->edge_count - subgraph->edge_count ||
-      subgraph->cwd_buf.len > effective_cwd_buf_size - out->cwd_buf.len)
+      import_edges > max_edges - out->edge_count - subgraph->edge_count)
     return false;
   uint32_t node_offset = out->node_count;
-  uint32_t cwd_offset_shift = (uint32_t)out->cwd_buf.len;
-  dep_append_subgraph(out, subgraph, node_offset, cwd_offset_shift, out_streams,
-                      subgraph_streams);
+  if (!dep_append_subgraph(out, subgraph, node_offset, effective_cwd_buf_size,
+                           out_streams, subgraph_streams))
+    return false;
   return dep_materialize_fd_import_uses(out, max_edges, node_offset,
                                         out_streams, subgraph_streams);
 }
@@ -14265,14 +14300,13 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_connect_substitution(
       extra_nodes > max_nodes - out->node_count - subgraph->node_count ||
       extra_edges > max_edges - out->edge_count - subgraph->edge_count ||
       import_edges >
-          max_edges - out->edge_count - subgraph->edge_count - extra_edges ||
-      subgraph->cwd_buf.len > effective_cwd_buf_size - out->cwd_buf.len)
+          max_edges - out->edge_count - subgraph->edge_count - extra_edges)
     return false;
 
   uint32_t node_offset = out->node_count;
-  uint32_t cwd_offset_shift = (uint32_t)out->cwd_buf.len;
-  dep_append_subgraph(out, subgraph, node_offset, cwd_offset_shift, out_streams,
-                      subgraph_streams);
+  if (!dep_append_subgraph(out, subgraph, node_offset, effective_cwd_buf_size,
+                           out_streams, subgraph_streams))
+    return false;
   if (!dep_materialize_fd_import_uses(out, max_edges, node_offset, out_streams,
                                       subgraph_streams))
     return false;
@@ -14418,12 +14452,12 @@ static SHELL_NONNULL(1, 5, 6, 7, 10, 11) bool dep_install_process_pipe(
       endpoints.count + parent_count >
           max_edges - out->edge_count - child->edge_count ||
       import_edges > max_edges - out->edge_count - child->edge_count -
-                         endpoints.count - parent_count ||
-      child->cwd_buf.len > cwd_capacity - out->cwd_buf.len)
+                         endpoints.count - parent_count)
     return false;
   uint32_t offset = out->node_count;
-  dep_append_subgraph(out, child, offset, (uint32_t)out->cwd_buf.len,
-                      out_streams, streams);
+  if (!dep_append_subgraph(out, child, offset, cwd_capacity, out_streams,
+                           streams))
+    return false;
   if (!dep_materialize_fd_import_uses(out, max_edges, offset, out_streams,
                                       streams))
     return false;

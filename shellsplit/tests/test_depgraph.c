@@ -10631,6 +10631,48 @@ TEST(validation_rejects_required_implicit_read) {
   pass_count++;
 }
 
+TEST(recursive_cwd_pool_dedup) {
+  shell_dep_graph_t graph;
+  static const char *const cases[] = {"echo $(a) $(b)", "echo >(a)",
+                                      "cat <> <(a)", "echo $(echo $(a))"};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    ASSERT(parse_cwd(cases[i], "/base", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.cwd_buf.len == sizeof("/base"));
+    limits.cwd_buf_size = sizeof("/base");
+    ASSERT(shell_dep_graph_parse(cases[i], strlen(cases[i]), "/base", &limits,
+                                 &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.cwd_buf.len == sizeof("/base"));
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      if (graph.nodes[n].type == SHELL_NODE_CMD)
+        ASSERT(graph.nodes[n].cmd.cwd_offset == 0);
+  }
+  limits.cwd_buf_size = sizeof("/base") + sizeof("/child");
+  const char *two_children =
+      "echo $(cd /child && echo ./x) $(cd /child && echo ./y)";
+  ASSERT(shell_dep_graph_parse(two_children, strlen(two_children), "/base",
+                               &limits, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.cwd_buf.len == limits.cwd_buf_size);
+  unsigned checked = 0;
+  for (uint32_t n = 0; n < graph.node_count; ++n) {
+    const shell_dep_node_t *node = &graph.nodes[n];
+    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE ||
+        node->doc.path_len != 3 || memcmp(node->doc.path, "./", 2))
+      continue;
+    char path[64];
+    shell_dep_file_identity_t identity;
+    ASSERT(shell_dep_doc_file_identity_write(&graph, &node->doc, path,
+                                             sizeof(path), &identity));
+    ASSERT(identity.absolute && !strncmp(path, "/child/", 7));
+    ++checked;
+  }
+  ASSERT(checked == 2);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10851,6 +10893,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_command_outside_group_span);
   RUN(validation_rejects_unordered_argv_spans);
   RUN(validation_rejects_required_implicit_read);
+  RUN(recursive_cwd_pool_dedup);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
