@@ -18824,6 +18824,7 @@ typedef struct {
    * effective bytes: a READ out of it or a WRITE/APPEND into it by a command
    * or group. */
   bool doc_setup[SHELL_DEP_MAX_NODES];
+  bool doc_numeric_setup[SHELL_DEP_MAX_NODES];
   bool doc_append_output[SHELL_DEP_MAX_NODES];
   bool doc_nonappend_output[SHELL_DEP_MAX_NODES];
   bool doc_input_access[SHELL_DEP_MAX_NODES];
@@ -19044,11 +19045,15 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->type == SHELL_EDGE_FD_OPEN) {
       if (from->type == SHELL_NODE_DOC) {
         index->doc_setup[edge->from] = true;
+        index->doc_numeric_setup[edge->from] |=
+            edge->target_fd != SHELL_DEP_FD_NAMED;
         index->doc_input_setup[edge->from] = edge_index + 1;
         index->doc_input_access[edge->from] = true;
       }
       if (to->type == SHELL_NODE_DOC) {
         index->doc_setup[edge->to] = true;
+        index->doc_numeric_setup[edge->to] |=
+            edge->source_fd != SHELL_DEP_FD_NAMED;
         index->doc_output_setup[edge->to] = edge_index + 1;
         if (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND)
           index->doc_append_output[edge->to] = true;
@@ -19696,6 +19701,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
+      /* A numeric setup without effective command-byte use is transient for
+       * all three redirection document kinds. Named setup can survive as a
+       * persistent descriptor; a truncated graph may have lost byte routes. */
+      if (!(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          (doc->kind == SHELL_DOC_FILE || doc->kind == SHELL_DOC_HEREDOC ||
+           doc->kind == SHELL_DOC_HERESTRING) &&
+          index.doc_numeric_setup[i] && !index.doc_effective[i] &&
+          !(doc->flags & SHELL_DEP_DOC_FLAG_TRANSIENT))
+        shape_valid = false;
       /* Transient redirection documents retain setup and no effective bytes.
        * A truncated graph may have lost the setup edge. */
       if ((doc->flags & SHELL_DEP_DOC_FLAG_TRANSIENT) &&

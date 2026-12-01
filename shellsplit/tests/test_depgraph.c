@@ -9378,6 +9378,27 @@ TEST(validation_rejects_split_setup_descriptor) {
   pass_count++;
 }
 
+TEST(validation_rejects_unmarked_transient_input_documents) {
+  static const struct {
+    const char *source;
+    shell_dep_doc_kind_t kind;
+  } cases[] = {{"cat <<<x <<<y", SHELL_DOC_HERESTRING},
+               {"cat <<EOF <other\nx\nEOF\n", SHELL_DOC_HEREDOC}};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(cases) / sizeof(*cases); j++) {
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int document = find_doc(&graph, cases[j].kind);
+    ASSERT(document >= 0 &&
+           (graph.nodes[document].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT));
+    graph.nodes[document].doc.flags &= ~SHELL_DEP_DOC_FLAG_TRANSIENT;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9541,6 +9562,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_endpoint_setup_without_redirect);
   RUN(validation_rejects_append_read_access);
   RUN(validation_rejects_split_setup_descriptor);
+  RUN(validation_rejects_unmarked_transient_input_documents);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

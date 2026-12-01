@@ -1506,7 +1506,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * facts. Read-write setup binds the same descriptor in both directions, and an
  * append-only opening has neither non-append output nor read access.
  * Process-substitution endpoint setup also requires redirection metadata on
- * its CMD owner.
+ * its CMD owner. Numeric FILE, HEREDOC, and HERESTRING setup without effective
+ * command-byte use is marked TRANSIENT in a nontruncated graph.
  * FD_OPEN is a forward setup binding: execution→DOC for output, DOC→execution
  * for input, execution→ENDPOINT for process-substitution output, or
  * execution/ENDPOINT→execution for descriptor routing. An internal retained
