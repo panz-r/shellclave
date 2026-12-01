@@ -372,7 +372,11 @@ static SHELL_NONNULL(1, 2, 6) bool dep_file_identity_plan(
   const char *cwd =
       path_absolute ? NULL : graph->cwd_buf.data + doc->cwd_offset;
   size_t cwd_len = path_absolute ? 0 : strlen(cwd);
-  size_t prefix_len = path_absolute || cwd_len == 0 ? 0 : cwd_len + 1;
+  /* A normalized root already supplies the separator. Do not require
+   * capacity for a second slash that normalization would discard. */
+  size_t prefix_len = path_absolute || cwd_len == 0
+                          ? 0
+                          : cwd_len + (cwd[cwd_len - 1] != '/');
   if (prefix_len > SIZE_MAX - path_len - 1)
     return false;
   size_t combined_len = prefix_len + path_len;
@@ -388,7 +392,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_file_identity_finish(
     char *destination, shell_dep_file_identity_t *identity) {
   if (layout->prefix_len != 0) {
     memcpy(destination, layout->cwd, layout->cwd_len);
-    destination[layout->cwd_len] = '/';
+    if (layout->prefix_len > layout->cwd_len)
+      destination[layout->cwd_len] = '/';
   }
   destination[layout->combined_len] = '\0';
   /* Normalization drops a trailing separator and a terminal `.` component,

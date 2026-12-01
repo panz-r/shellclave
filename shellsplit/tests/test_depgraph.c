@@ -10929,6 +10929,39 @@ TEST(validation_rejects_inconsistent_conditional_coverage) {
   pass_count++;
 }
 
+TEST(root_identity_exact_capacity) {
+  shell_dep_graph_t graph;
+  ASSERT(shell_dep_graph_parse("cat <x", 6, "/", NULL, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_doc_t *doc = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_FILE)
+      doc = &graph.nodes[i].doc;
+  ASSERT(doc != NULL);
+  shell_dep_file_identity_t id;
+  char out[3] = "xx";
+  ASSERT(!shell_dep_doc_file_identity_write(&graph, doc, out, 2, &id));
+  ASSERT(strcmp(out, "xx") == 0 && id.length == 0);
+  ASSERT(shell_dep_doc_file_identity_write(&graph, doc, out, sizeof(out), &id));
+  ASSERT(strcmp(out, "/x") == 0 && id.length == 2 && id.absolute &&
+         !id.requires_directory);
+
+  ASSERT(shell_dep_graph_parse("cat <x", 6, "/base", NULL, &graph) ==
+         SHELL_DEP_OK);
+  doc = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_FILE)
+      doc = &graph.nodes[i].doc;
+  ASSERT(doc != NULL);
+  char relative[sizeof("/base/x")];
+  ASSERT(shell_dep_doc_file_identity_write(&graph, doc, relative,
+                                           sizeof(relative), &id));
+  ASSERT(strcmp(relative, "/base/x") == 0);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11158,6 +11191,7 @@ int main(int argc, char **argv) {
   RUN(validation_effective_command_and_exec_target);
   RUN(validation_rejects_predicate_dynamic_path_and_false_wrapper);
   RUN(validation_rejects_inconsistent_conditional_coverage);
+  RUN(root_identity_exact_capacity);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
