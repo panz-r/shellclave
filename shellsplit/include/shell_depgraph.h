@@ -569,6 +569,10 @@ typedef struct {
  * Dynamic substitution-stream collector.
  *
  * An ENDPOINT normally has incoming WRITE edges and outgoing SUBST edges.
+ * A collector supplying an ordinary process-substitution word (unflagged
+ * SUBST with no target descriptor) has a WRITE producer and exactly one
+ * consumer, distinct from each producer. Numeric descriptor fan-out and
+ * disconnected raw process pipes follow their separate topology below.
  * The parser may also use internal endpoint forms: a terminal pipe whose
  * reader was replaced by a later redirect has only incoming PIPE edges, and
  * a process-substitution pipe can retain only readers or only writers.

@@ -11295,10 +11295,9 @@ TEST(brace_redirect_and_capture_multiplicity) {
   ASSERT(parse("cat >$'a{b,c}'", &graph) == SHELL_DEP_OK);
 
   /* Singleton sequences remain dynamic; multi-element sequences fail. */
-  static const char *const single[] = {"cat >{1..1}",     "cat >{01..01}",
-                                       "cat >{a..a}",     "cat >{1..3..9}",
-                                       "cat >{-2..-3..-9}", "cat >{z..a..99}",
-                                       "cat >{{2..2}}"};
+  static const char *const single[] = {
+      "cat >{1..1}",       "cat >{01..01}",   "cat >{a..a}",  "cat >{1..3..9}",
+      "cat >{-2..-3..-9}", "cat >{z..a..99}", "cat >{{2..2}}"};
   for (size_t i = 0; i < sizeof(single) / sizeof(single[0]); ++i) {
     ASSERT(parse(single[i], &graph) == SHELL_DEP_OK);
     ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -11314,13 +11313,13 @@ TEST(brace_redirect_and_capture_multiplicity) {
     ASSERT(dynamic_file);
   }
   static const char *const multiple[] = {
-      "cat >{1..3}",     "cat >{-2..2..-4}", "cat >{3..1..0}",
-      "cat >{a..z..25}", "cat >{a,a}",       "cat >{{1..2}}",
-      "cat >{1..1}{a,b}"};
+      "cat >{1..3}", "cat >{-2..2..-4}", "cat >{3..1..0}",  "cat >{a..z..25}",
+      "cat >{a,a}",  "cat >{{1..2}}",    "cat >{1..1}{a,b}"};
   for (size_t i = 0; i < sizeof(multiple) / sizeof(multiple[0]); ++i)
     ASSERT(parse(multiple[i], &graph) == SHELL_DEP_EUNMODELED);
 
-  /* File-command substitution braces with non-eliding vs eliding alternatives. */
+  /* File-command substitution braces with non-eliding vs eliding alternatives.
+   */
   ASSERT(parse("echo $(<{a,b})", &graph) == SHELL_DEP_EUNMODELED);
   ASSERT(parse("echo $(<{1..3})", &graph) == SHELL_DEP_EUNMODELED);
   ASSERT(parse("echo $(<{1..1})", &graph) == SHELL_DEP_OK);
@@ -11329,6 +11328,88 @@ TEST(brace_redirect_and_capture_multiplicity) {
   ASSERT(parse("echo $(<{a,$unset})", &graph) == SHELL_DEP_OK);
   ASSERT(parse("echo $(<{a,\\\n})", &graph) == SHELL_DEP_OK);
   ASSERT(parse("false && echo $(<{a,b})", &graph) == SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(validation_rejects_invalid_process_word_collector) {
+  shell_dep_graph_t graph;
+  /* Setup-only process word collector without WRITE producer. */
+  ASSERT(parse("echo <(a; b); :", &graph) == SHELL_DEP_OK);
+  uint32_t word_idx = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    shell_dep_edge_t *e = &graph.edges[i];
+    if (e->type == SHELL_EDGE_SUBST && e->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+        e->target_fd == SHELL_DEP_FD_NONE &&
+        graph.nodes[e->from].type == SHELL_NODE_ENDPOINT)
+      word_idx = i;
+  }
+  ASSERT(word_idx != UINT32_MAX);
+  uint32_t collector = graph.edges[word_idx].from;
+  unsigned changed = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].to == collector) {
+      graph.edges[i].type = SHELL_EDGE_FD_OPEN;
+      changed++;
+    }
+  ASSERT(changed == 2 && !shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo <(a >&-)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat < <(a >&-)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Multiple consumers on one process word collector. */
+  ASSERT(parse("echo <(a; b); :", &graph) == SHELL_DEP_OK);
+  word_idx = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    shell_dep_edge_t *e = &graph.edges[i];
+    if (e->type == SHELL_EDGE_SUBST && e->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+        e->target_fd == SHELL_DEP_FD_NONE &&
+        graph.nodes[e->from].type == SHELL_NODE_ENDPOINT)
+      word_idx = i;
+  }
+  ASSERT(word_idx != UINT32_MAX);
+  shell_dep_edge_t copy = graph.edges[word_idx];
+  bool found = false;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *n = &graph.nodes[i];
+    if (n->type == SHELL_NODE_CMD && n->cmd.token_count == 1 &&
+        n->cmd.token_lens[0] == 1 && n->cmd.tokens[0][0] == ':') {
+      copy.to = i;
+      found = true;
+    }
+  }
+  ASSERT(found && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count++] = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo <(a; b) <(c; d)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat < <(a; b) 3<&0", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Producer cannot also own the process word supplied by its collector. */
+  ASSERT(parse("echo <(a; b); :", &graph) == SHELL_DEP_OK);
+  word_idx = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    shell_dep_edge_t *e = &graph.edges[i];
+    if (e->type == SHELL_EDGE_SUBST && e->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+        e->target_fd == SHELL_DEP_FD_NONE &&
+        graph.nodes[e->from].type == SHELL_NODE_ENDPOINT)
+      word_idx = i;
+  }
+  ASSERT(word_idx != UINT32_MAX);
+  found = false;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].to == graph.edges[word_idx].from) {
+      graph.edges[word_idx].to = graph.edges[i].from;
+      found = true;
+      break;
+    }
+  }
+  ASSERT(found && !shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo <(a; echo <(b; c))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -11570,6 +11651,7 @@ int main(int argc, char **argv) {
   RUN(normalized_file_identity_output_capacity);
   RUN(validation_rejects_structural_ancestry_cycles_and_process_self);
   RUN(brace_redirect_and_capture_multiplicity);
+  RUN(validation_rejects_invalid_process_word_collector);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

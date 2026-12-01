@@ -10939,9 +10939,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
    * before their operand executes. Static paths need no callback/cache entry.
    */
   if (eligible && shell_expand_purpose_is_path(purpose) &&
-      dep_word_brace_multiple(
-          word->start, word->len,
-          purpose == SHELL_EXPAND_WORD_FILE_SUBSTITUTION_PATH)) {
+      dep_word_brace_multiple(word->start, word->len,
+                              purpose ==
+                                  SHELL_EXPAND_WORD_FILE_SUBSTITUTION_PATH)) {
     dep_record_file_failure(graph, context, word, owner, purpose, document);
     return SHELL_DEP_OK;
   }
@@ -19237,6 +19237,8 @@ typedef struct {
   bool endpoint_has_setup[SHELL_DEP_MAX_NODES];
   bool endpoint_has_consumer[SHELL_DEP_MAX_NODES];
   uint32_t endpoint_consumer_count[SHELL_DEP_MAX_NODES];
+  /* Descriptor-free process word ownership, stored as consumer id plus one. */
+  uint32_t process_word_owner[SHELL_DEP_MAX_NODES];
   bool endpoint_topology_valid[SHELL_DEP_MAX_NODES];
   bool expansion_substitution;
   bool expansion_collector[SHELL_DEP_MAX_NODES];
@@ -19593,6 +19595,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
             index->endpoint_topology_valid[endpoint] && consumer;
         index->endpoint_has_consumer[endpoint] =
             index->endpoint_has_consumer[endpoint] || consumer;
+        if (consumer && edge->type == SHELL_EDGE_SUBST &&
+            edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+            edge->target_fd == SHELL_DEP_FD_NONE)
+          index->process_word_owner[endpoint] = edge->to + 1;
         if (consumer)
           index->endpoint_consumer_count[endpoint]++;
       }
@@ -20890,6 +20896,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       bool has_setup = index.endpoint_has_setup[i];
       bool has_consumer = index.endpoint_has_consumer[i];
       bool topology_valid = index.endpoint_topology_valid[i];
+      if (index.process_word_owner[i] &&
+          (!has_producer || index.endpoint_consumer_count[i] != 1))
+        topology_valid = false;
       if (!topology_valid || (!has_producer && !has_setup) ||
           (n->endpoint.reserved != DEP_ENDPOINT_TERMINAL_PIPE &&
            !has_consumer) ||
@@ -21143,6 +21152,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd != SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            (!dep_expression_command(g, e->from) || e->source_fd == 2);
+      /* A nested process producer cannot also own the process word supplied
+       * by its collector. Numeric pipe routing has different semantics. */
+      if (ok && tt == SHELL_NODE_ENDPOINT &&
+          index.process_word_owner[e->to] == e->from + 1)
+        ok = false;
       break;
     case SHELL_EDGE_FD_OPEN:
       /* An opened document is a file, heredoc or here-string for input and a
