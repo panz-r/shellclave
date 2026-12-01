@@ -18932,9 +18932,12 @@ typedef struct {
   uint32_t doc_output_setup_count[SHELL_DEP_MAX_NODES];
   uint8_t doc_combined_output_mask[SHELL_DEP_MAX_NODES];
   uint32_t doc_setup_owner[SHELL_DEP_MAX_NODES];
+  bool doc_setup_owner_conflict[SHELL_DEP_MAX_NODES];
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
   bool doc_descriptor_use[SHELL_DEP_MAX_NODES];
+  bool doc_required_use[SHELL_DEP_MAX_NODES];
+  bool doc_optional_use[SHELL_DEP_MAX_NODES];
   uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
   uint32_t file_test_count[SHELL_DEP_MAX_NODES];
   uint32_t file_capture_consumers[SHELL_DEP_MAX_NODES];
@@ -19129,8 +19132,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->doc_opened[edge->from] |= from->type == SHELL_NODE_DOC;
       index->doc_opened[edge->to] |= to->type == SHELL_NODE_DOC;
       uint32_t document = dep_edge_document_index(graph, edge);
-      if (document != UINT32_MAX)
+      if (document != UINT32_MAX) {
         index->doc_descriptor_use[document] = true;
+        bool required = (edge->flags & SHELL_DEP_EDGE_FLAG_REQUIRED) != 0;
+        index->doc_required_use[document] |= required;
+        index->doc_optional_use[document] |= !required;
+      }
     } else if (edge->type == SHELL_EDGE_SUBST && from->type == SHELL_NODE_DOC) {
       /* Bash's file-reading command substitution opens its source FILE. */
       index->doc_opened[edge->from] = true;
@@ -19164,8 +19171,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     }
     if (edge->type == SHELL_EDGE_FD_OPEN) {
       if (from->type == SHELL_NODE_DOC) {
+        uint32_t owner = edge->to + 1;
         index->doc_setup[edge->from] = true;
-        index->doc_setup_owner[edge->from] = edge->to + 1;
+        index->doc_setup_owner_conflict[edge->from] |=
+            index->doc_setup_owner[edge->from] != 0 &&
+            index->doc_setup_owner[edge->from] != owner;
+        index->doc_setup_owner[edge->from] = owner;
         index->doc_numeric_setup[edge->from] |=
             edge->target_fd != SHELL_DEP_FD_NAMED;
         index->doc_input_setup[edge->from] = edge_index + 1;
@@ -19173,8 +19184,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         index->doc_input_access[edge->from] = true;
       }
       if (to->type == SHELL_NODE_DOC) {
+        uint32_t owner = edge->from + 1;
         index->doc_setup[edge->to] = true;
-        index->doc_setup_owner[edge->to] = edge->from + 1;
+        index->doc_setup_owner_conflict[edge->to] |=
+            index->doc_setup_owner[edge->to] != 0 &&
+            index->doc_setup_owner[edge->to] != owner;
+        index->doc_setup_owner[edge->to] = owner;
         index->doc_numeric_setup[edge->to] |=
             edge->source_fd != SHELL_DEP_FD_NAMED;
         index->doc_output_setup[edge->to] = edge_index + 1;
@@ -20037,7 +20052,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                   index.comparison_operand_count[i];
           if (operand_uses > 1 || (operand_uses && index.doc_opened[i]) ||
               index.file_capture_consumers[i] > 1 ||
-              (index.file_capture_consumers[i] && index.doc_descriptor_use[i]) ||
+              (index.file_capture_consumers[i] &&
+               index.doc_descriptor_use[i]) ||
               (index.doc_append_output[i] &&
                (index.doc_nonappend_output[i] || index.doc_input_access[i])))
             shape_valid = false;
@@ -20137,6 +20153,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
+      /* One source open has one setup owner and one requirement fact, even
+       * when descriptor copies expose several byte routes. */
+      if (index.doc_setup_owner_conflict[i] ||
+          (index.doc_required_use[i] && index.doc_optional_use[i]))
+        shape_valid = false;
       /* An occurrence opens at most one input and one output descriptor.
        * The combined-output form instead opens fd 1 and fd 2, with no
        * input setup. Missing edges under truncation cannot add bindings. */

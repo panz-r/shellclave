@@ -10364,6 +10364,99 @@ TEST(validation_rejects_shared_expansion_collector) {
   pass_count++;
 }
 
+TEST(validation_rejects_unmarked_numeric_setup) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <a <b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int doc = find_doc(&graph, SHELL_DOC_FILE);
+  ASSERT(doc >= 0 &&
+         (graph.nodes[doc].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT));
+  graph.nodes[doc].doc.flags &= ~SHELL_DEP_DOC_FLAG_TRANSIENT;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec {fd}<a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_mixed_append_modes) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3>>out; cat >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t append = UINT32_MAX, setup = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type == SHELL_EDGE_APPEND)
+      append = i;
+    if (graph.edges[i].type == SHELL_EDGE_FD_OPEN &&
+        (graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND))
+      setup = i;
+  }
+  ASSERT(append != UINT32_MAX && setup != UINT32_MAX &&
+         graph.edges[append].to == graph.edges[setup].to);
+  graph.edges[append].type = SHELL_EDGE_WRITE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[append].type = SHELL_EDGE_APPEND;
+  graph.edges[setup].flags &= ~SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat >>out; cat >out", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3<>out; cat <&3 >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_inconsistent_required_open) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3>out; cat >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t use = UINT32_MAX, setup = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type == SHELL_EDGE_FD_OPEN &&
+        (graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_REQUIRED))
+      setup = i;
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        (graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_REQUIRED))
+      use = i;
+  }
+  ASSERT(use != UINT32_MAX && setup != UINT32_MAX &&
+         graph.edges[use].to == graph.edges[setup].to);
+  graph.edges[setup].flags &= ~SHELL_DEP_EDGE_FLAG_REQUIRED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[setup].flags |= SHELL_DEP_EDGE_FLAG_REQUIRED;
+  graph.edges[use].flags &= ~SHELL_DEP_EDGE_FLAG_REQUIRED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3>out || exit; cat >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3>out; echo $(cat >&3)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_split_document_open_owners) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3<>a; cat <&3 >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t input = UINT32_MAX, output = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    if (graph.edges[i].type != SHELL_EDGE_FD_OPEN)
+      continue;
+    if (graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+      input = i;
+    if (graph.nodes[graph.edges[i].to].type == SHELL_NODE_DOC)
+      output = i;
+  }
+  int other = find_nth_cmd(&graph, 1);
+  ASSERT(input != UINT32_MAX && output != UINT32_MAX && other >= 0 &&
+         graph.nodes[other].cmd.has_redirections &&
+         graph.edges[input].from == graph.edges[output].to);
+  graph.edges[output].from = (uint32_t)other;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec {fd}<>a; cat <&$fd >&$fd", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10574,6 +10667,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_null_command_stdin_code);
   RUN(validation_rejects_capture_as_redirect_resource);
   RUN(validation_rejects_shared_expansion_collector);
+  RUN(validation_rejects_unmarked_numeric_setup);
+  RUN(validation_rejects_mixed_append_modes);
+  RUN(validation_rejects_inconsistent_required_open);
+  RUN(validation_rejects_split_document_open_owners);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

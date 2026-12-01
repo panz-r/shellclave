@@ -1537,7 +1537,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * coverage barrier. ENV_READ documents have logical identifiers and one
  * ENV_READ edge (a truncated graph may lack it). A command that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
- * that command's CWD facts. Read-write setup binds the same descriptor in both
+ * that command's CWD facts. Document setup edges belong to a single execution
+ * owner, and a document's setup and byte-use edges agree on REQUIRED.
+ * Read-write setup binds the same descriptor in both
  * directions, with at most one setup per direction; combined output setup
  * instead binds fd 1 and fd 2 and has no input setup. An append-only opening
  * has neither non-append output nor read access. For descriptor-only exec with
