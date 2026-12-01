@@ -271,7 +271,8 @@ typedef enum {
    * opening a document. Its source and target can be numeric or Bash named
    * descriptors. Numeric self-duplication is a no-op, not a setup edge. */
   SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP = 1 << 3,
-  /* ENVVAR -> CMD scalar read, including shell-local variables. The document
+  /* ENVVAR -> CMD scalar read, including shell-local variables, currently
+   * modeled for conditional expressions and the test/[ builtins. The document
    * has a logical name and NULL/zero value, never an assignment. This records
    * a conservative direct dependency, including scalar reads in positional/
    * special parameter operands; it does not establish export, presence,

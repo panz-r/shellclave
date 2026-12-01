@@ -11049,6 +11049,22 @@ TEST(validation_rejects_duplicate_flow_and_mismatched_time_negation) {
   pass_count++;
 }
 
+TEST(validation_rejects_non_predicate_env_read_owner) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("test \"$x\" = y; echo z", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t env_edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  uint32_t seq_edge = round4_edge(&graph, SHELL_EDGE_SEQ);
+  ASSERT(env_edge != UINT32_MAX && seq_edge != UINT32_MAX);
+  ASSERT(graph.edges[env_edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  graph.edges[env_edge].to = graph.edges[seq_edge].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("command test \"$x\" = y; builtin [ \"$y\" ]; [[ z -eq 1 ]]",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11281,6 +11297,7 @@ int main(int argc, char **argv) {
   RUN(root_identity_exact_capacity);
   RUN(validation_rejects_unresolved_string_and_orphan_arithmetic);
   RUN(validation_rejects_duplicate_flow_and_mismatched_time_negation);
+  RUN(validation_rejects_non_predicate_env_read_owner);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

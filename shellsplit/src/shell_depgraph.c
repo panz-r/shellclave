@@ -21028,12 +21028,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-                ? g->nodes[e->from].doc.value == NULL &&
+                ? dep_file_observer_valid(g, &g->nodes[e->to].cmd) &&
+                      g->nodes[e->from].doc.value == NULL &&
                       g->nodes[e->from].doc.flags == 0
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
-                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE) &&
-           (e->flags != SHELL_DEP_EDGE_FLAG_ENV_READ ||
-            g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC);
+                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE);
       break;
     case SHELL_EDGE_ARG:
       ok = dep_arg_edge_endpoints_valid(g, e, ft, tt, used_argument_tokens) &&
