@@ -19691,11 +19691,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            * so do not apply this classification to predicate operands. */
           if (shape_valid &&
               (index.doc_opened[i] || index.argument_owner_count[i]) &&
-              !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
-                              SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
-                              SHELL_DEP_DOC_FLAG_IMPLICIT)) &&
-              dep_file_name_flags(doc->path, doc->path_len) != 0)
-            shape_valid = false;
+              !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
+            bool dynamic_source =
+                dep_file_name_flags(doc->path, doc->path_len) != 0;
+            if ((dynamic_source &&
+                 !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                                 SHELL_DEP_DOC_FLAG_RESOLVED_PATH))) ||
+                (!dynamic_source &&
+                 (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)))
+              shape_valid = false;
+          }
           if (index.argument_owner_count[i] > 1 ||
               index.comparison_operand_count[i] > 1 ||
               (index.doc_opened[i] &&
@@ -20217,6 +20222,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
                SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)) != 0 &&
+             g->nodes[e->to].doc.path &&
+             shell_source_word_has_executable_substitution(
+                 g->nodes[e->to].doc.path, g->nodes[e->to].doc.path_len) &&
              e->target_fd == SHELL_DEP_FD_NONE;
       } else if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0) {
         ok = ok &&

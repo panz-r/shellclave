@@ -1500,10 +1500,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * resource, and in a nontruncated graph its pathname spelling matches a
  * retained argv word after the first. Ordinary FILE documents used by ARG,
  * descriptor routes, or file-reading substitutions retain unresolved
- * dynamic-name classification unless resolved. A known effective command has
- * no dynamic expansion syntax. A here-string receiving shell-word substitution
- * bytes contains an executable substitution. A statically empty FILE pathname
- * cannot supply setup or content
+ * dynamic-name classification unless resolved; resolved ordinary FILE paths
+ * have dynamic source spellings. FILE documents receiving dynamic-name
+ * substitution bytes and here-strings receiving shell-word substitution bytes
+ * contain executable substitutions. A known effective command has no dynamic
+ * expansion syntax. A statically empty FILE pathname cannot supply setup or
+ * content
  * flow; it may be retained as an unreached or comparison operand.
  * Single-primary conditional summaries must agree with their FILE_TEST or
  * FILE_COMPARISON relations, including the borrowed operand spans. Conditional

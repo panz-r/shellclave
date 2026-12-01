@@ -9706,6 +9706,48 @@ TEST(compound_process_redirect_trailing_continuation) {
   pass_count++;
 }
 
+TEST(validation_rejects_resolved_literal_redirect) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "a");
+  ASSERT(file >= 0);
+  graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+  graph.nodes[file].doc.value = "b";
+  graph.nodes[file].doc.value_len = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat ./arg", &graph) == SHELL_DEP_OK);
+  file = find_file_doc(&graph, "./arg");
+  ASSERT(file >= 0 && shell_dep_graph_validate(&graph).valid);
+  graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+  graph.nodes[file].doc.value = "./bad";
+  graph.nodes[file].doc.value_len = 5;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_filename_dependency_without_substitution) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(cat); cat <\"$p\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "\"$p\"");
+  ASSERT(file >= 0);
+  uint32_t substitution = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        (graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD))
+      substitution = i;
+  ASSERT(substitution != UINT32_MAX);
+  graph.edges[substitution].to = (uint32_t)file;
+  graph.edges[substitution].flags = SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <\"$(printf x)\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo $(<\"$(printf x)\")", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9885,6 +9927,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_incompatible_list_successor_kinds);
   RUN(compound_named_redirect_trailing_continuation);
   RUN(compound_process_redirect_trailing_continuation);
+  RUN(validation_rejects_resolved_literal_redirect);
+  RUN(validation_rejects_filename_dependency_without_substitution);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
