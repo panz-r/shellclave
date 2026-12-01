@@ -180,15 +180,11 @@ static bool tokenizer_token_is_structural_prefix(
 static bool tokenizer_iterated_matches_structured(
     const char *input, size_t length,
     const std::vector<shell_token_t> &iterated, const shell_command_t *commands,
-    size_t command_count) {
+    size_t command_count,
+    const std::vector<tokenizer_structural_prefix_span> &structural_prefixes =
+        {}) {
   if (!input || !commands || command_count == 0)
     return false;
-  std::vector<tokenizer_structural_prefix_span> structural_prefixes;
-  for (const shell_token_t &token : iterated) {
-    tokenizer_structural_prefix_span prefix = {};
-    if (tokenizer_structural_prefix_starts_at(input, length, token, &prefix))
-      structural_prefixes.push_back(prefix);
-  }
 
   std::vector<const shell_token_t *> structured;
   for (size_t i = 0; i < command_count; i++) {
@@ -1492,6 +1488,28 @@ static int test_fixed_oracles(void) {
     }
   static const char *const time_context_cases[] = {
       "time printf x\n",
+      "time(",
+      "time if",
+      "time if :; then :; fi",
+      "! if :; then :; fi",
+      "if ((1)) then :; fi",
+      "if :; then ((1)) fi",
+      "if { :; } then :; fi",
+      "{ :; }\n! :",
+      "{ :; }\ntime :",
+      "{ :; } <<EOF\nEOF\n",
+      "echo time {",
+      "time {literal",
+      "! a() { :; } ! :",
+      "time a() { :; } ! >out",
+      "@(",
+      "?(",
+      "*(",
+      "+(",
+      "!(",
+      "echo @(x",
+      "echo @\\\n(",
+      "echo @(x)",
       "time -p -- ! printf x\n",
       "! time ! printf x | cat\n",
       "time { printf x; } | cat\n",
@@ -1602,14 +1620,17 @@ static int test_fixed_oracles(void) {
       return fixed_oracle_failure(__LINE__);
 
   /* Deliberately corrupt diagnostic records before, within, and after an
-   * unsupported construct. Neither ordinary words nor operators may be
-   * omitted, invented, or reordered. These sources have no structural
-   * delimiters or prefixes to elide, so every lexical token must match. */
-  static const char *const unsupported_loss_cases[] = {
+   * unsupported construct, and ordinary words resembling compound prefixes.
+   * Neither ordinary words nor operators may be omitted, invented, or
+   * reordered. No compound-owned prefix exists in these sources. */
+  static const char *const token_loss_cases[] = {
       "echo before; for item in one; do echo inside; done; echo after | cat",
       "echo before; eval echo inside; echo after | cat",
+      "echo time {",
+      "echo time if",
+      "time {literal",
   };
-  for (const char *source : unsupported_loss_cases) {
+  for (const char *source : token_loss_cases) {
     size_t length = strlen(source);
     shell_tokenizer_state_t state = {};
     shell_tokenizer_init(&state, source, length, NULL);
@@ -5701,7 +5722,9 @@ static int test_tokenizer_state(const char *input, size_t length) {
   size_t steps = 0;
   size_t previous_end = 0;
   std::vector<shell_token_t> iterated;
+  std::vector<tokenizer_structural_prefix_span> structural_prefixes;
   bool expect_command = true;
+  bool prefix_allowed = true;
   size_t stage_token = 0;
   bool document_only = true;
   bool has_heredoc = false;
@@ -5733,6 +5756,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
     if (has_heredoc && document_only && tokenizer_token_is_newline(token)) {
       has_heredoc = false;
       expect_command = true;
+      prefix_allowed = true;
       stage_token = iterated.size();
       previous_end = token.position + token.length;
       continue;
@@ -5740,11 +5764,20 @@ static int test_tokenizer_state(const char *input, size_t length) {
     /* The iterator reports a standalone `!` lexically. The allocating
      * tokenizer resolves its context: after a command has begun it is argv,
      * not a pipeline negator. Compare the same contextual token stream. */
-    if (token.type == SHELL_TOKEN_PIPE_NEGATE && !expect_command)
+    if (token.type == SHELL_TOKEN_PIPE_NEGATE &&
+        (!expect_command || after_compound))
       token.type = SHELL_TOKEN_ARGUMENT;
-    shell_keyword_kind_t keyword = tokenizer_if_keyword(input, length, token);
+    /* The lexical API exposes reserved words, while the allocating API
+     * converts them into group delimiters or separators. Use the received
+     * context (including a completed compound) rather than the presence of
+     * an ordinary token in the flattened record. */
+    shell_keyword_kind_t keyword = SHELL_KEYWORD_NONE;
+    if (expect_command || after_compound || group_command_position)
+      keyword = tokenizer_if_keyword(input, length, token);
     tokenizer_structural_prefix_span prefix = {};
-    bool modifier_only = group_command_position && !expect_command &&
+    bool modifier_only = (token.type == SHELL_TOKEN_GROUP_START ||
+                          keyword == SHELL_KEYWORD_IF) &&
+                         prefix_allowed && group_command_position &&
                          stage_token < iterated.size() &&
                          tokenizer_structural_prefix_starts_at(
                              input, length, iterated[stage_token], &prefix) &&
@@ -5753,7 +5786,11 @@ static int test_tokenizer_state(const char *input, size_t length) {
       keyword = SHELL_KEYWORD_NONE;
     if (keyword == SHELL_KEYWORD_IF)
       token.type = SHELL_TOKEN_GROUP_START;
+    else if (keyword == SHELL_KEYWORD_FI)
+      token.type = SHELL_TOKEN_GROUP_END;
     if (token.type == SHELL_TOKEN_GROUP_START) {
+      if (modifier_only)
+        structural_prefixes.push_back(prefix);
       /* The allocating tokenizer treats only command-position openers as
        * structural. An opener appended to an ordinary word or redirect
        * pathname is diagnostic input and must not hide the retained newline
@@ -5765,6 +5802,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
        * fresh empty inner record here. Track its first token directly, not by
        * rescanning all preceding lexical tokens at each opener. */
       if (group_command_position && (expect_command || modifier_only)) {
+        prefix_allowed = true;
         expect_command = true;
         stage_token = iterated.size();
         document_only = true;
@@ -5772,18 +5810,16 @@ static int test_tokenizer_state(const char *input, size_t length) {
       }
     } else if (token.type == SHELL_TOKEN_GROUP_END) {
       /* A trailing group redirect remains owned by its compound record. */
+      prefix_allowed = false;
       document_only = false;
     } else if (keyword != SHELL_KEYWORD_NONE) {
-      /* Like the delimiters they stand for, these leave the command-position
-       * state alone, and a trailing group redirect stays with its record. */
-      if (keyword == SHELL_KEYWORD_FI) {
-        document_only = false;
-      } else {
-        expect_command = true;
-        stage_token = iterated.size();
-        document_only = true;
-        has_heredoc = false;
-      }
+      /* then/elif/else introduce a new list even when the previous compound
+       * did not end in a physical list separator. */
+      expect_command = true;
+      prefix_allowed = true;
+      stage_token = iterated.size();
+      document_only = true;
+      has_heredoc = false;
     } else {
       if (!(expect_command && tokenizer_token_is_newline(token)))
         iterated.push_back(token);
@@ -5791,6 +5827,8 @@ static int test_tokenizer_state(const char *input, size_t length) {
         expect_command = false;
       if (tokenizer_token_is_list_operator(token)) {
         expect_command = true;
+        prefix_allowed = token.type != SHELL_TOKEN_PIPE &&
+                         token.type != SHELL_TOKEN_PIPE_BOTH;
         stage_token = iterated.size();
         document_only = true;
         has_heredoc = false;
@@ -5852,7 +5890,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
   /* Unsupported semantics do not excuse a disappearing diagnostic token.
    * Reconcile both streams with the same source-proven structural omissions. */
   bool streams_match = tokenizer_iterated_matches_structured(
-      input, length, iterated, commands, command_count);
+      input, length, iterated, commands, command_count, structural_prefixes);
   if (!streams_match && g_verbose) {
     for (const shell_token_t &token : iterated)
       fprintf(stderr, "lexical token: type=%d span=%zu+%zu\n", token.type,
