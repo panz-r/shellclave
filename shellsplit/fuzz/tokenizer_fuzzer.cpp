@@ -5710,6 +5710,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
     shell_token_t token = {};
     const bool group_command_position =
         state.lexical_command_position && !state.lexical_redirect_operand;
+    const bool after_compound = state.lexical_compound_end;
     bool produced = shell_tokenizer_next(&state, &token);
     if (!produced || token.type == SHELL_TOKEN_END) {
       terminated = true;
@@ -5741,19 +5742,24 @@ static int test_tokenizer_state(const char *input, size_t length) {
      * not a pipeline negator. Compare the same contextual token stream. */
     if (token.type == SHELL_TOKEN_PIPE_NEGATE && !expect_command)
       token.type = SHELL_TOKEN_ARGUMENT;
+    shell_keyword_kind_t keyword = tokenizer_if_keyword(input, length, token);
+    tokenizer_structural_prefix_span prefix = {};
+    bool modifier_only = group_command_position && !expect_command &&
+                         stage_token < iterated.size() &&
+                         tokenizer_structural_prefix_starts_at(
+                             input, length, iterated[stage_token], &prefix) &&
+                         prefix.end == token.position;
+    if (!(expect_command || after_compound || modifier_only))
+      keyword = SHELL_KEYWORD_NONE;
+    if (keyword == SHELL_KEYWORD_IF)
+      token.type = SHELL_TOKEN_GROUP_START;
     if (token.type == SHELL_TOKEN_GROUP_START) {
       /* The allocating tokenizer treats only command-position openers as
        * structural. An opener appended to an ordinary word or redirect
        * pathname is diagnostic input and must not hide the retained newline
        * that terminates the preceding record. Capture the lexical state
-       * before advancing because the iterator updates it for the opener. */
-      tokenizer_structural_prefix_span prefix = {};
-      bool modifier_only = group_command_position && !expect_command &&
-                           stage_token < iterated.size() &&
-                           tokenizer_structural_prefix_starts_at(
-                               input, length, iterated[stage_token], &prefix) &&
-                           prefix.end == token.position;
-      /* The allocating API flattens group punctuation without discarding an
+       * before advancing because the iterator updates it for the opener.
+       * The allocating API flattens group punctuation without discarding an
        * ordinary diagnostic word already in this stage (for example foo in
        * `foo() { }`). Only a proved compound-owned modifier prefix starts a
        * fresh empty inner record here. Track its first token directly, not by
@@ -5767,12 +5773,17 @@ static int test_tokenizer_state(const char *input, size_t length) {
     } else if (token.type == SHELL_TOKEN_GROUP_END) {
       /* A trailing group redirect remains owned by its compound record. */
       document_only = false;
-    } else if (expect_command && tokenizer_if_keyword(input, length, token) !=
-                                     SHELL_KEYWORD_NONE) {
+    } else if (keyword != SHELL_KEYWORD_NONE) {
       /* Like the delimiters they stand for, these leave the command-position
        * state alone, and a trailing group redirect stays with its record. */
-      if (tokenizer_if_keyword(input, length, token) == SHELL_KEYWORD_FI)
+      if (keyword == SHELL_KEYWORD_FI) {
         document_only = false;
+      } else {
+        expect_command = true;
+        stage_token = iterated.size();
+        document_only = true;
+        has_heredoc = false;
+      }
     } else {
       if (!(expect_command && tokenizer_token_is_newline(token)))
         iterated.push_back(token);
@@ -8205,6 +8216,18 @@ static void run_fixed_oracles() {
       abort();
     }
   }
+  /* Diagnostic openers must not reopen an ordinary command's reserved-word
+   * position just because the lexical iterator reports a group boundary. */
+  static const char *const diagnostic_if_words[] = {
+      "a()\\\n(then\\\n",        "a() & x>()(\\\nthen ",
+      "a() ! then x<(:) ;\\\n}", "time if :; then :; fi",
+      "if ((1)) then :; fi",
+  };
+  for (const char *source : diagnostic_if_words)
+    if (test_tokenizer_state(source, strlen(source))) {
+      fputs("diagnostic reserved-word oracle failed\n", stderr);
+      abort();
+    }
   static const char *const timed_group_lines[] = {
       "time (\nwc\n)",
       "time {\nwc;\n}",

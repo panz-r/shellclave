@@ -130,9 +130,9 @@ shell_error_t shell_tokenizer_syntax_status(const char *input,
                                             bool require_complete);
 
 /* Identify a leading pipeline-modifier span that belongs to a directly timed
- * or negated compound command. The returned half-open span excludes the `{`
- * or `(` opener. This internal bridge lets C++ differential tests use the
- * same source grammar without including C-only scanner helpers. */
+ * or negated compound command. The returned half-open span excludes the `{`,
+ * `(`, or `if` opener. This internal bridge lets C++ differential tests use
+ * the same source grammar without including C-only scanner helpers. */
 bool shell_tokenizer_compound_prefix_span(const char *input,
                                           size_t input_length, size_t start,
                                           size_t *prefix_end);
