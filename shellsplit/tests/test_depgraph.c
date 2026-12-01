@@ -9900,6 +9900,38 @@ TEST(validation_rejects_missing_conditional_dynamic_name) {
   pass_count++;
 }
 
+TEST(validation_rejects_persistent_file_access_direction) {
+  static const char *const sources[] = {"exec 3<a; cat <&3",
+                                        "exec 3>a; cat >&3"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, "a");
+    int consumer = find_cmd_tokens(&graph, "cat", NULL);
+    ASSERT(file >= 0 && consumer >= 0);
+    uint32_t flow = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; i++)
+      if ((j == 0 && graph.edges[i].type == SHELL_EDGE_READ &&
+           graph.edges[i].from == (uint32_t)file) ||
+          (j == 1 && graph.edges[i].type == SHELL_EDGE_WRITE &&
+           graph.edges[i].to == (uint32_t)file))
+        flow = i;
+    ASSERT(flow != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+    shell_dep_edge_t wrong = graph.edges[flow];
+    wrong.type = j == 0 ? SHELL_EDGE_WRITE : SHELL_EDGE_READ;
+    wrong.from = j == 0 ? (uint32_t)consumer : (uint32_t)file;
+    wrong.to = j == 0 ? (uint32_t)file : (uint32_t)consumer;
+    wrong.source_fd = j == 0 ? 1 : SHELL_DEP_FD_NONE;
+    wrong.target_fd = j == 0 ? SHELL_DEP_FD_NONE : 0;
+    graph.edges[graph.edge_count++] = wrong;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("exec 3<>a; cat <&3 >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10088,6 +10120,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_bash_invocation_truth_mismatch);
   RUN(validation_rejects_incorrect_literal_string_truth);
   RUN(validation_rejects_missing_conditional_dynamic_name);
+  RUN(validation_rejects_persistent_file_access_direction);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

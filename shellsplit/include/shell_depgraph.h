@@ -1523,7 +1523,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * facts. Read-write setup binds the same descriptor in both directions, with
  * at most one setup per direction; combined output setup instead binds fd 1
  * and fd 2 and has no input setup. An append-only opening has neither
- * non-append output nor read access. Process-substitution setup, including a
+ * non-append output nor read access. For descriptor-only exec with complete
+ * setup, effective access agrees with the retained open directions.
+ * Process-substitution setup, including a
  * direct producer-to-execution binding, requires redirection metadata on its
  * CMD owner. Numeric FILE, HEREDOC, and HERESTRING setup without effective
  * command-byte use is marked TRANSIENT in a nontruncated graph.

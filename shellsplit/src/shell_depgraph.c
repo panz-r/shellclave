@@ -18874,6 +18874,7 @@ typedef struct {
   uint32_t doc_input_setup_count[SHELL_DEP_MAX_NODES];
   uint32_t doc_output_setup_count[SHELL_DEP_MAX_NODES];
   uint8_t doc_combined_output_mask[SHELL_DEP_MAX_NODES];
+  uint32_t doc_setup_owner[SHELL_DEP_MAX_NODES];
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
   uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
@@ -19095,6 +19096,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->type == SHELL_EDGE_FD_OPEN) {
       if (from->type == SHELL_NODE_DOC) {
         index->doc_setup[edge->from] = true;
+        index->doc_setup_owner[edge->from] = edge->to + 1;
         index->doc_numeric_setup[edge->from] |=
             edge->target_fd != SHELL_DEP_FD_NAMED;
         index->doc_input_setup[edge->from] = edge_index + 1;
@@ -19103,6 +19105,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       }
       if (to->type == SHELL_NODE_DOC) {
         index->doc_setup[edge->to] = true;
+        index->doc_setup_owner[edge->to] = edge->from + 1;
         index->doc_numeric_setup[edge->to] |=
             edge->source_fd != SHELL_DEP_FD_NAMED;
         index->doc_output_setup[edge->to] = edge_index + 1;
@@ -19781,6 +19784,29 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               (index.doc_append_output[i] &&
                (index.doc_nonappend_output[i] || index.doc_input_access[i])))
             shape_valid = false;
+          if (!(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+              index.doc_setup_owner[i] != 0) {
+            const shell_dep_node_t *owner =
+                &g->nodes[index.doc_setup_owner[i] - 1];
+            /* Descriptor-only exec retains the setup in every opened
+             * direction. Ordinary command redirects may instead represent
+             * one direction by direct byte flow, so do not infer their
+             * access mode from the absence of an FD_OPEN edge. */
+            if (owner->type == SHELL_NODE_CMD &&
+                owner->cmd.kind == SHELL_COMMAND_SIMPLE &&
+                owner->cmd.token_count == 1 && owner->cmd.tokens[0]) {
+              dep_token_t target = {owner->cmd.tokens[0],
+                                    owner->cmd.token_lens[0]};
+              dep_static_word_t name;
+              if (dep_static_word(&target, &name) &&
+                  dep_static_word_is(&name, "exec") &&
+                  ((index.doc_input_access[i] && !index.doc_input_setup[i]) ||
+                   ((index.doc_append_output[i] ||
+                     index.doc_nonappend_output[i]) &&
+                    !index.doc_output_setup[i])))
+                shape_valid = false;
+            }
+          }
           if (index.doc_input_setup[i] && index.doc_output_setup[i]) {
             const shell_dep_edge_t *input =
                 &g->edges[index.doc_input_setup[i] - 1];
