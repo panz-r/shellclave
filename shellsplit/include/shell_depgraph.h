@@ -1517,7 +1517,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * execution/ENDPOINT→execution for descriptor routing. An internal retained
  * process-substitution endpoint may have only FD_OPEN setup, or one-sided
  * SUBST/WRITE uses, without a connected peer stream; SUBST reads can use
- * numeric or named descriptors. FD_OPEN also permits a
+ * numeric or named descriptors. An expansion collector supplying word content
+ * or a filename has at least one byte producer, no FD_OPEN setup edges, and
+ * exactly one consumer. FD_OPEN also permits a
  * same-owner execution descriptor duplication. FD_CLOSE is a same-owner
  * CMD/GROUP setup transition with a source descriptor and no target; TIME is
  * a descriptor-free structural edge from one TIME node to the directly timed

@@ -9516,6 +9516,31 @@ TEST(validation_rejects_direct_process_setup_without_redirect) {
   pass_count++;
 }
 
+TEST(validation_rejects_setup_only_expansion_collector) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(cat <a;cat <b)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t collector = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_ENDPOINT &&
+        (graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD))
+      collector = graph.edges[i].from;
+  ASSERT(collector != UINT32_MAX);
+  unsigned replaced = 0;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_WRITE && edge->to == collector) {
+      edge->type = SHELL_EDGE_FD_OPEN;
+      ASSERT(graph.nodes[edge->from].cmd.has_redirections);
+      replaced++;
+    }
+  }
+  ASSERT(replaced == 2);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9685,6 +9710,7 @@ int main(int argc, char **argv) {
   RUN(resolved_input_error_clears_previous_status);
   RUN(validation_rejects_duplicate_document_setup_directions);
   RUN(validation_rejects_direct_process_setup_without_redirect);
+  RUN(validation_rejects_setup_only_expansion_collector);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

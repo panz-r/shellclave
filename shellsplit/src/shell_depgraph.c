@@ -18873,6 +18873,7 @@ typedef struct {
   bool endpoint_has_producer[SHELL_DEP_MAX_NODES];
   bool endpoint_has_setup[SHELL_DEP_MAX_NODES];
   bool endpoint_has_consumer[SHELL_DEP_MAX_NODES];
+  uint32_t endpoint_consumer_count[SHELL_DEP_MAX_NODES];
   bool endpoint_topology_valid[SHELL_DEP_MAX_NODES];
   bool expansion_substitution;
   bool expansion_collector[SHELL_DEP_MAX_NODES];
@@ -19194,6 +19195,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
             index->endpoint_topology_valid[endpoint] && consumer;
         index->endpoint_has_consumer[endpoint] =
             index->endpoint_has_consumer[endpoint] || consumer;
+        if (consumer)
+          index->endpoint_consumer_count[endpoint]++;
       }
     }
     if (to->type == SHELL_NODE_ENDPOINT) {
@@ -20033,7 +20036,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       bool topology_valid = index.endpoint_topology_valid[i];
       if (!topology_valid || (!has_producer && !has_setup) ||
           (n->endpoint.reserved != DEP_ENDPOINT_TERMINAL_PIPE &&
-           !has_consumer)) {
+           !has_consumer) ||
+          (index.expansion_collector[i] &&
+           (!has_producer || has_setup ||
+            index.endpoint_consumer_count[i] != 1))) {
         dep_validation_error(
             &r, "ENDPOINT node %u: valid=%d producers=%d consumers=%d", i,
             topology_valid, has_producer, has_consumer);
