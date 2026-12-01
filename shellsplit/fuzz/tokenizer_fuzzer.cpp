@@ -1445,6 +1445,12 @@ static int test_fixed_oracles(void) {
   for (const char *source : elided_policy_words)
     if (test_processor(source, strlen(source)))
       return fixed_oracle_failure(__LINE__);
+  static const char *const group_io_boundaries[] = {
+      "{ :; } 2>&${v:-$(cat)}", "{ :; } 2>&2147483648", "{ :; } 2>&$(cat)",
+      "{ :; } 2>&1"};
+  for (const char *source : group_io_boundaries)
+    if (test_processor(source, strlen(source)))
+      return fixed_oracle_failure(__LINE__);
   static const char *const iterator_document_lists[] = {
       " <<OLDPvcat <<OLDPvalue0EOF\n",
       "<<A <<B\nA\nB\n",
@@ -6275,6 +6281,39 @@ static int test_processor(const char *input, size_t input_length) {
     shell_command_infos_free(infos, command_count);
     shell_netstring_buffer_free(&sequence);
     return canonical_capacity ? 0 : 1;
+  }
+
+  /* The unbounded sequence API need not parse group I/O metadata at all.
+   * Confirm a group-metadata rejection through both structured output and a
+   * sequence call that explicitly requests group-I/O checking. Do not mask
+   * unrelated flat-processor failures. */
+  if (status == SHELL_PROCESS_EPARSE && extracted) {
+    shell_processed_commands_t processed = {};
+    shell_process_status_t structured =
+        shell_process_commands(input, input_length, &limits, &processed);
+    shell_process_limits_t checked_limits = limits;
+    checked_limits.max_group_io_ops = SIZE_MAX;
+    shell_netstring_buffer_t checked_sequence = {};
+    size_t checked_count = 0;
+    bool checked_features = false;
+    shell_process_status_t checked = shell_build_netargv_sequence_buffer(
+        input, input_length, &checked_limits, &checked_sequence, &checked_count,
+        &checked_features);
+    bool group_boundary =
+        infos == NULL && command_count == 0 && sequence.data != NULL &&
+        structured == SHELL_PROCESS_EPARSE && processed.commands == NULL &&
+        processed.command_count == 0 && processed.groups == NULL &&
+        processed.group_count == 0 && processed.group_io_ops == NULL &&
+        processed.group_io_op_count == 0 && checked == SHELL_PROCESS_EPARSE &&
+        checked_sequence.data == NULL && checked_count == 0 &&
+        !checked_features;
+    shell_processed_commands_free(&processed);
+    shell_netstring_buffer_free(&checked_sequence);
+    if (group_boundary) {
+      shell_command_infos_free(infos, command_count);
+      shell_netstring_buffer_free(&sequence);
+      return 0;
+    }
   }
 
   if (success != extracted) {
