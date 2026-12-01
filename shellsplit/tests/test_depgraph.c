@@ -9323,6 +9323,61 @@ TEST(validation_rejects_endpoint_setup_without_redirect) {
   pass_count++;
 }
 
+TEST(validation_rejects_append_read_access) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3>>a; cat >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "a"), command = find_nth_cmd(&graph, 1);
+  ASSERT(file >= 0 && command >= 0 && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  uint32_t flags = 0;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_APPEND &&
+        graph.edges[i].to == (uint32_t)file)
+      flags = graph.edges[i].flags;
+  graph.edges[graph.edge_count++] =
+      (shell_dep_edge_t){.type = SHELL_EDGE_READ,
+                         .dir = SHELL_DIR_FORWARD,
+                         .from = (uint32_t)file,
+                         .to = (uint32_t)command,
+                         .source_fd = SHELL_DEP_FD_NONE,
+                         .target_fd = 0,
+                         .flags = flags};
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3<>a; cat <&3 >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <a >>a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_split_setup_descriptor) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"exec 3<>a; cat <&3 >&3",
+                                        "exec {fd}<>a; cat <&$fd >&$fd"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, "a");
+    ASSERT(file >= 0);
+    uint32_t input = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; i++)
+      if (graph.edges[i].type == SHELL_EDGE_FD_OPEN &&
+          graph.edges[i].from == (uint32_t)file)
+        input = i;
+    ASSERT(input != UINT32_MAX);
+    if (j == 0)
+      graph.edges[input].target_fd = 4;
+    else {
+      graph.edges[input].target_fd_name = "other";
+      graph.edges[input].target_fd_name_len = 5;
+    }
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("exec &>a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9484,6 +9539,8 @@ int main(int argc, char **argv) {
   RUN(combined_redirect_capacity_status);
   RUN(validation_rejects_redirect_setup_cwd_contradiction);
   RUN(validation_rejects_endpoint_setup_without_redirect);
+  RUN(validation_rejects_append_read_access);
+  RUN(validation_rejects_split_setup_descriptor);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

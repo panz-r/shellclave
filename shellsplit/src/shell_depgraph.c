@@ -18824,6 +18824,13 @@ typedef struct {
    * effective bytes: a READ out of it or a WRITE/APPEND into it by a command
    * or group. */
   bool doc_setup[SHELL_DEP_MAX_NODES];
+  bool doc_append_output[SHELL_DEP_MAX_NODES];
+  bool doc_nonappend_output[SHELL_DEP_MAX_NODES];
+  bool doc_input_access[SHELL_DEP_MAX_NODES];
+  /* Setup edge indices plus one. Read-write opens bind both directions of
+   * the same descriptor; combined output opens may bind fd 1 and fd 2. */
+  uint32_t doc_input_setup[SHELL_DEP_MAX_NODES];
+  uint32_t doc_output_setup[SHELL_DEP_MAX_NODES];
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
   uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
@@ -19035,15 +19042,32 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->command_group[edge->to] = edge->from + 1;
     }
     if (edge->type == SHELL_EDGE_FD_OPEN) {
-      index->doc_setup[edge->from] |= from->type == SHELL_NODE_DOC;
-      index->doc_setup[edge->to] |= to->type == SHELL_NODE_DOC;
+      if (from->type == SHELL_NODE_DOC) {
+        index->doc_setup[edge->from] = true;
+        index->doc_input_setup[edge->from] = edge_index + 1;
+        index->doc_input_access[edge->from] = true;
+      }
+      if (to->type == SHELL_NODE_DOC) {
+        index->doc_setup[edge->to] = true;
+        index->doc_output_setup[edge->to] = edge_index + 1;
+        if (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND)
+          index->doc_append_output[edge->to] = true;
+        else
+          index->doc_nonappend_output[edge->to] = true;
+      }
     } else if (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC) {
       index->doc_effective[edge->from] = true;
+      index->doc_input_access[edge->from] = true;
     } else if ((edge->type == SHELL_EDGE_WRITE ||
                 edge->type == SHELL_EDGE_APPEND) &&
-               to->type == SHELL_NODE_DOC && from->type != SHELL_NODE_TIME) {
+               to->type == SHELL_NODE_DOC) {
       /* A timer's report route is added after transience is decided. */
-      index->doc_effective[edge->to] = true;
+      if (from->type != SHELL_NODE_TIME)
+        index->doc_effective[edge->to] = true;
+      if (edge->type == SHELL_EDGE_APPEND)
+        index->doc_append_output[edge->to] = true;
+      else
+        index->doc_nonappend_output[edge->to] = true;
     }
     if (edge->type == SHELL_EDGE_ENV &&
         edge->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
@@ -19606,8 +19630,26 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               index.comparison_operand_count[i] > 1 ||
               (index.doc_opened[i] &&
                (index.argument_owner_count[i] || index.file_test_document[i] ||
-                index.comparison_operand_count[i])))
+                index.comparison_operand_count[i])) ||
+              (index.doc_append_output[i] &&
+               (index.doc_nonappend_output[i] || index.doc_input_access[i])))
             shape_valid = false;
+          if (index.doc_input_setup[i] && index.doc_output_setup[i]) {
+            const shell_dep_edge_t *input =
+                &g->edges[index.doc_input_setup[i] - 1];
+            const shell_dep_edge_t *output =
+                &g->edges[index.doc_output_setup[i] - 1];
+            /* <> opens one descriptor for both directions, including named
+             * descriptors whose physical spelling can contain continuations. */
+            if (!dep_fd_ref_equal(
+                    (dep_fd_ref_t){.value = input->target_fd,
+                                   .name = input->target_fd_name,
+                                   .name_len = input->target_fd_name_len},
+                    (dep_fd_ref_t){.value = output->source_fd,
+                                   .name = output->source_fd_name,
+                                   .name_len = output->source_fd_name_len}))
+              shape_valid = false;
+          }
           if (doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
             shape_valid =
                 shape_valid && doc->flags == SHELL_DEP_DOC_FLAG_IMPLICIT &&
