@@ -1879,13 +1879,15 @@ bool shell_tokenizer_compound_prefix_span(const char *input,
   if (!prefix.valid || !prefix.has_modifier || prefix.prefix_start != start ||
       prefix.stage_start >= input_length)
     return false;
-  if (input[prefix.stage_start] != '{' && input[prefix.stage_start] != '(') {
-    const shell_keyword_t *keyword =
-        shell_source_keyword(input, input_length, prefix.stage_start, NULL);
-    if (!keyword || keyword->kind != SHELL_KEYWORD_IF)
-      return false;
-  }
-  *prefix_end = prefix.stage_start;
+  size_t stage = prefix.stage_start;
+  const shell_keyword_t *keyword =
+      shell_source_keyword(input, input_length, stage, NULL);
+  if (input[stage] != '(' &&
+      !(input[stage] == '{' &&
+        shell_source_brace_word_ends(input, input_length, stage)) &&
+      !(keyword && keyword->kind == SHELL_KEYWORD_IF))
+    return false;
+  *prefix_end = stage;
   return true;
 }
 

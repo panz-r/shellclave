@@ -608,6 +608,13 @@ static void tokenizer_test_source_scanner_boundaries(void) {
                                                strlen("! time -p { echo x; }"),
                                                0, &compound_prefix_end) &&
           compound_prefix_end == strlen("! time -p ") &&
+          shell_tokenizer_compound_prefix_span("time if :; then :; fi",
+                                               strlen("time if :; then :; fi"),
+                                               0, &compound_prefix_end) &&
+          compound_prefix_end == strlen("time ") &&
+          !shell_tokenizer_compound_prefix_span("time {literal",
+                                                strlen("time {literal"), 0,
+                                                &compound_prefix_end) &&
           !shell_tokenizer_compound_prefix_span(
               "time echo x", strlen("time echo x"), 0, &compound_prefix_end) &&
           !shell_tokenizer_compound_prefix_span("echo time { x; }",
