@@ -501,9 +501,8 @@ static void dep_identity_compact_pass(const dep_file_identity_layout_t *layout,
       dep_identity_compact_byte((unsigned char)path[i], i, sink);
   } else {
     size_t written;
-    (void)shell_process_visit_word_value(path, length,
-                                         dep_identity_compact_byte, sink,
-                                         &written);
+    (void)shell_process_visit_word_value(
+        path, length, dep_identity_compact_byte, sink, &written);
   }
   if (sink->length == 0)
     dep_identity_compact_emit(sink, '.');
@@ -556,9 +555,8 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
       return dep_identity_compact_write(doc, &layout, path, length, true,
                                         destination, destination_size,
                                         identity);
-    return shell_dep_doc_file_identity_from_decoded(graph, doc, path, length,
-                                                    destination,
-                                                    destination_size, identity);
+    return shell_dep_doc_file_identity_from_decoded(
+        graph, doc, path, length, destination, destination_size, identity);
   }
   if (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME)
     return false;
@@ -19709,7 +19707,8 @@ static bool dep_binary_string_truth_valid(const shell_dep_cmd_t *cmd) {
 }
 
 static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
-    const shell_dep_graph_t *graph, const dep_validation_index_t *index) {
+    const shell_dep_graph_t *graph, const dep_validation_index_t *index,
+    bool reverse_structural) {
   uint32_t indegree[SHELL_DEP_MAX_NODES];
   uint32_t queue[SHELL_DEP_MAX_NODES];
   memcpy(indegree, index->control_indegree,
@@ -19728,7 +19727,12 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
     for (uint32_t edge = index->control_head[node]; edge != UINT32_MAX;
          edge = index->control_next[edge]) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
-      uint32_t target = graph->edges[edge].to;
+      const shell_dep_edge_t *relation = &graph->edges[edge];
+      uint32_t target =
+          reverse_structural && (relation->type == SHELL_EDGE_GROUP ||
+                                 relation->type == SHELL_EDGE_TIME)
+              ? relation->from
+              : relation->to;
       if (--indegree[target] == 0)
         queue[tail++] = target;
     }
@@ -19742,7 +19746,10 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
  * the control index's bounded adjacency storage after its own cycle check. */
 static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
     const shell_dep_graph_t *graph, dep_validation_index_t *index) {
-  bool any = false;
+  for (uint32_t node = 0; node < graph->node_count; node++) {
+    index->control_head[node] = UINT32_MAX;
+    index->control_indegree[node] = 0;
+  }
   for (uint32_t i = 0; i < graph->edge_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
     const shell_dep_edge_t *edge = &graph->edges[i];
@@ -19755,20 +19762,20 @@ static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
      * Its producer links are part of the expansion ancestry too. */
     bool producer =
         edge->type == SHELL_EDGE_WRITE && index->expansion_collector[edge->to];
-    if (!expansion && !producer)
+    bool structural =
+        edge->type == SHELL_EDGE_GROUP || edge->type == SHELL_EDGE_TIME;
+    if (!expansion && !producer && !structural)
       continue;
-    if (!any) {
-      for (uint32_t node = 0; node < graph->node_count; node++) {
-        index->control_head[node] = UINT32_MAX;
-        index->control_indegree[node] = 0;
-      }
-      any = true;
-    }
-    index->control_next[i] = index->control_head[edge->from];
-    index->control_head[edge->from] = i;
-    index->control_indegree[edge->to]++;
+    /* A collector depends on its byte producers, a group on its body, and
+     * a timing report on its measured command. Structural edges point in
+     * the opposite direction to that ancestry. */
+    uint32_t from = structural ? edge->to : edge->from;
+    uint32_t to = structural ? edge->from : edge->to;
+    index->control_next[i] = index->control_head[from];
+    index->control_head[from] = i;
+    index->control_indegree[to]++;
   }
-  return !any || dep_validation_control_acyclic(graph, index);
+  return dep_validation_control_acyclic(graph, index, true);
 }
 
 /* Every validation failure goes through these helpers, so the result keeps
@@ -21040,7 +21047,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       } else {
         /* Unflagged SUBST represents process-substitution descriptor routing.
          * It reaches an execution endpoint and may carry that target fd. */
-        ok = ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP);
+        ok = ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
+             (e->target_fd != SHELL_DEP_FD_NONE || e->from != e->to);
       }
       break;
     case SHELL_EDGE_SEQ:
@@ -21332,7 +21340,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   }
 
   if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
-      !dep_validation_control_acyclic(g, &index)) {
+      !dep_validation_control_acyclic(g, &index, false)) {
     dep_validation_error(&r, "control topology contains a cycle");
   }
   if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&

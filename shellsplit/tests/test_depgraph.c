@@ -11193,8 +11193,8 @@ TEST(normalized_file_identity_output_capacity) {
            facts.absolute && facts.requires_directory == cases[i].directory &&
            buf[length + 1] == '!');
     memset(buf, '!', sizeof(buf));
-    ASSERT(!shell_dep_doc_file_identity_write(&graph, doc, buf, length,
-                                              &facts));
+    ASSERT(
+        !shell_dep_doc_file_identity_write(&graph, doc, buf, length, &facts));
     ASSERT(!facts.length && !facts.absolute && !facts.requires_directory);
     for (size_t j = 0; j < sizeof(buf); ++j)
       ASSERT(buf[j] == '!');
@@ -11216,6 +11216,45 @@ TEST(normalized_file_identity_output_capacity) {
   ASSERT(shell_dep_doc_file_identity_write(&graph, &resolved, buf, 5, &facts));
   ASSERT(strcmp(buf, "/a/b") == 0 && facts.length == 4 &&
          facts.requires_directory && buf[5] == '!');
+  pass_count++;
+}
+
+TEST(validation_rejects_structural_ancestry_cycles_and_process_self) {
+  shell_dep_graph_t graph;
+  /* Timing report ancestry cycle. */
+  ASSERT(parse("echo $(exec 2>&1; time : >&- 2>&-)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t capture = round4_edge(&graph, SHELL_EDGE_SUBST);
+  uint32_t timed = round4_edge(&graph, SHELL_EDGE_TIME);
+  ASSERT(capture != UINT32_MAX && timed != UINT32_MAX);
+  ASSERT(graph.edges[capture].from == graph.edges[timed].from);
+  graph.edges[capture].to = graph.edges[timed].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  /* Group containment ancestry cycle. */
+  ASSERT(parse("echo $({ a; })", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t s = round4_edge(&graph, SHELL_EDGE_SUBST);
+  uint32_t g = round4_edge(&graph, SHELL_EDGE_GROUP);
+  ASSERT(s != UINT32_MAX && g != UINT32_MAX);
+  ASSERT(graph.edges[s].from == graph.edges[g].from);
+  graph.edges[s].to = graph.edges[g].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ echo $(a); }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Unflagged process-substitution self-edge without target_fd. */
+  ASSERT(parse("echo <(a)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  s = round4_edge(&graph, SHELL_EDGE_SUBST);
+  ASSERT(s != UINT32_MAX && graph.edges[s].flags == 0 &&
+         graph.edges[s].target_fd == SHELL_DEP_FD_NONE);
+  graph.edges[s].to = graph.edges[s].from;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat < <(a)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3< <(a); cat <&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -11455,6 +11494,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_extra_primary_obs_reversed_compare_and_plain_arg);
   RUN(arithmetic_frame_continuations);
   RUN(normalized_file_identity_output_capacity);
+  RUN(validation_rejects_structural_ancestry_cycles_and_process_self);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

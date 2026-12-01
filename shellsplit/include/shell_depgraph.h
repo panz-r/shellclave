@@ -1586,9 +1586,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * connector (routed PIPE edges do not count toward that limit). In a
  * nontruncated graph it also has at most one outgoing list connector, except
  * that distinct AND and OR successors can represent an if condition's
- * alternatives. Shell-word
- * and dynamic-name SUBST edges form a separate acyclic expansion ancestry
- * relation; unflagged process-substitution routes are not ancestry edges. An
+ * alternatives. Shell-word and dynamic-name SUBST edges form a separate
+ * acyclic expansion ancestry relation, including capture producers, group
+ * containment, and directly timed targets; unflagged process-substitution
+ * routes are not ancestry edges. An
  * arithmetic or
  * conditional command reads no stdin and writes no stdout: its only byte
  * output is the stderr diagnostics of its own expansion, and an arithmetic
