@@ -18710,10 +18710,20 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
   } else {
     return false;
   }
-  /* Argument documents use the owning command's expansion CWD, not an
-   * unrelated entry from the same pool. */
-  return cmd->kind == SHELL_COMMAND_SIMPLE && doc->kind == SHELL_DOC_FILE &&
-         dep_file_cwd_matches_command(cmd, doc);
+  /* Argument documents use the owning command's expansion CWD and retain
+   * the spelling of one of its argument words, even after resolution. */
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || doc->kind != SHELL_DOC_FILE ||
+      !dep_file_cwd_matches_command(cmd, doc))
+    return false;
+  if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
+    return true;
+  if (cmd->token_count > SHELL_DEP_MAX_TOKENS || !doc->path)
+    return false;
+  for (uint32_t token = 1; token < cmd->token_count; token++)
+    if (cmd->tokens[token] && cmd->token_lens[token] == doc->path_len &&
+        memcmp(cmd->tokens[token], doc->path, doc->path_len) == 0)
+      return true;
+  return false;
 }
 
 /* The empty operand facts decide only the false cases of these predicates.
@@ -19557,6 +19567,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: invalid effective command", i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          n->cmd.effective_command_known &&
+          n->cmd.effective_command_token < n->cmd.token_count) {
+        uint32_t token = n->cmd.effective_command_token;
+        if (n->cmd.tokens[token] &&
+            shell_source_word_has_dynamic_syntax_in_context(
+                n->cmd.tokens[token], n->cmd.token_lens[token],
+                n->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT
+                    ? SHELL_SOURCE_WORD_GENERIC
+                    : SHELL_SOURCE_WORD_ARGUMENT))
+          dep_validation_error(&r, "CMD node %u: dynamic effective command", i);
+      }
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.cwd_absolute && !n->cmd.cwd_known) {
         dep_validation_error(&r, "CMD node %u: absolute CWD is not known", i);
       } else if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
@@ -19657,6 +19679,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 decoded == 0)
               shape_valid = false;
           }
+          /* Ordinary FILE names use argument expansion rules. Conditional
+           * predicate words have their own rules (e.g. literal glob syntax),
+           * so do not apply this classification to predicate operands. */
+          if (shape_valid &&
+              (index.doc_opened[i] || index.argument_owner_count[i]) &&
+              !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                              SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
+                              SHELL_DEP_DOC_FLAG_IMPLICIT)) &&
+              dep_file_name_flags(doc->path, doc->path_len) != 0)
+            shape_valid = false;
           if (index.argument_owner_count[i] > 1 ||
               index.comparison_operand_count[i] > 1 ||
               (index.doc_opened[i] &&

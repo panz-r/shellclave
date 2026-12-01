@@ -1496,10 +1496,14 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * Each comparison operand has its own FILE document, even for equal path
  * spellings. A single-primary conditional with a filesystem observation has
  * unknown truth unless a binary operand is known empty. An ARG document uses
- * its command's CWD facts and cannot also be a file-open or content-flow
- * resource. A here-string receiving shell-word substitution bytes contains an
- * executable substitution. A statically empty FILE pathname cannot supply
- * setup or content
+ * its command's CWD facts, cannot also be a file-open or content-flow
+ * resource, and in a nontruncated graph its pathname spelling matches a
+ * retained argv word after the first. Ordinary FILE documents used by ARG,
+ * descriptor routes, or file-reading substitutions retain unresolved
+ * dynamic-name classification unless resolved. A known effective command has
+ * no dynamic expansion syntax. A here-string receiving shell-word substitution
+ * bytes contains an executable substitution. A statically empty FILE pathname
+ * cannot supply setup or content
  * flow; it may be retained as an unreached or comparison operand.
  * Single-primary conditional summaries must agree with their FILE_TEST or
  * FILE_COMPARISON relations, including the borrowed operand spans. Conditional

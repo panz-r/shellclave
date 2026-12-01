@@ -9606,6 +9606,53 @@ TEST(validation_rejects_substitution_into_static_here_string) {
   pass_count++;
 }
 
+TEST(validation_rejects_argument_spelling_mismatch) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat ./arg", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "./arg");
+  ASSERT(file >= 0);
+  graph.nodes[file].doc.path = "./bad";
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat './arg' ./other", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unresolved_file_claiming_static_name) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <\"$p\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "\"$p\"");
+  ASSERT(file >= 0 &&
+         (graph.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME));
+  graph.nodes[file].doc.flags &= ~SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <'$p'", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_dynamic_effective_target_claim) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("\"$cmd\" arg", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && !graph.nodes[owner].cmd.effective_command_known);
+  graph.nodes[owner].cmd.effective_command_known = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("command \"$cmd\" arg", &graph) == SHELL_DEP_OK);
+  owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && !graph.nodes[owner].cmd.effective_command_known);
+  graph.nodes[owner].cmd.effective_command_known = true;
+  graph.nodes[owner].cmd.effective_command_token = 1;
+  graph.nodes[owner].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_SEARCH;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("command 'cat' ./arg", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9779,6 +9826,9 @@ int main(int argc, char **argv) {
   RUN(bash_single_hyphen_information_options);
   RUN(empty_process_substitution_feature_consistency);
   RUN(validation_rejects_substitution_into_static_here_string);
+  RUN(validation_rejects_argument_spelling_mismatch);
+  RUN(validation_rejects_unresolved_file_claiming_static_name);
+  RUN(validation_rejects_dynamic_effective_target_claim);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
