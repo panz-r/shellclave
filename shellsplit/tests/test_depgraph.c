@@ -11158,6 +11158,67 @@ TEST(arithmetic_frame_continuations) {
   pass_count++;
 }
 
+TEST(normalized_file_identity_output_capacity) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source, *word, *expected;
+    bool directory;
+  } cases[] = {
+      {"cat </a//./b/.", "/a//./b/.", "/a/b", true},
+      {"cat <././x//", "././x//", "/base/x", true},
+      {"cat <'/a//../b'", "'/a//../b'", "/a/../b", false},
+      {"cat <///./", "///./", "/", true},
+      {"cat <$'/a//b'", "$'/a//b'", "/a/b", false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    ASSERT(shell_dep_graph_parse(cases[i].source, strlen(cases[i].source),
+                                 "/base", NULL, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    const shell_dep_doc_t *doc = NULL;
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      if (graph.nodes[n].type == SHELL_NODE_DOC &&
+          graph.nodes[n].doc.kind == SHELL_DOC_FILE &&
+          graph.nodes[n].doc.path_len == strlen(cases[i].word) &&
+          memcmp(graph.nodes[n].doc.path, cases[i].word,
+                 graph.nodes[n].doc.path_len) == 0)
+        doc = &graph.nodes[n].doc;
+    ASSERT(doc != NULL);
+    shell_dep_file_identity_t facts = {0};
+    char buf[64];
+    size_t length = strlen(cases[i].expected);
+    memset(buf, '!', sizeof(buf));
+    ASSERT(shell_dep_doc_file_identity_write(&graph, doc, buf, length + 1,
+                                             &facts));
+    ASSERT(strcmp(buf, cases[i].expected) == 0 && facts.length == length &&
+           facts.absolute && facts.requires_directory == cases[i].directory &&
+           buf[length + 1] == '!');
+    memset(buf, '!', sizeof(buf));
+    ASSERT(!shell_dep_doc_file_identity_write(&graph, doc, buf, length,
+                                              &facts));
+    ASSERT(!facts.length && !facts.absolute && !facts.requires_directory);
+    for (size_t j = 0; j < sizeof(buf); ++j)
+      ASSERT(buf[j] == '!');
+  }
+
+  ASSERT(shell_dep_graph_parse("cat </a", 7, "/base", NULL, &graph) ==
+         SHELL_DEP_OK);
+  shell_dep_doc_t resolved = {0};
+  for (uint32_t n = 0; n < graph.node_count; ++n)
+    if (graph.nodes[n].type == SHELL_NODE_DOC &&
+        graph.nodes[n].doc.kind == SHELL_DOC_FILE)
+      resolved = graph.nodes[n].doc;
+  resolved.flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+  resolved.value = "/a//./b/.";
+  resolved.value_len = strlen(resolved.value);
+  shell_dep_file_identity_t facts = {0};
+  char buf[8];
+  memset(buf, '!', sizeof(buf));
+  ASSERT(shell_dep_doc_file_identity_write(&graph, &resolved, buf, 5, &facts));
+  ASSERT(strcmp(buf, "/a/b") == 0 && facts.length == 4 &&
+         facts.requires_directory && buf[5] == '!');
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11393,6 +11454,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_non_predicate_env_read_owner);
   RUN(validation_rejects_extra_primary_obs_reversed_compare_and_plain_arg);
   RUN(arithmetic_frame_continuations);
+  RUN(normalized_file_identity_output_capacity);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

@@ -435,6 +435,102 @@ static SHELL_NONNULL(3) bool dep_file_identity_write_byte(unsigned char byte,
   return true;
 }
 
+/* The ordinary writer normalizes in place. If only the final identity fits,
+ * measure and then emit its components directly from immutable source bytes.
+ * Retain parent components and the raw terminal directory requirement. */
+typedef struct {
+  char *destination;
+  size_t length;
+  unsigned char previous, last;
+  bool seen_byte, root, active_component, pending_dot;
+} dep_identity_compact_t;
+
+static void dep_identity_compact_emit(dep_identity_compact_t *sink,
+                                      unsigned char byte) {
+  if (sink->destination)
+    sink->destination[sink->length] = (char)byte;
+  sink->length++;
+}
+
+static void dep_identity_compact_component(dep_identity_compact_t *sink) {
+  if (sink->length && !(sink->root && sink->length == 1))
+    dep_identity_compact_emit(sink, '/');
+  sink->active_component = true;
+}
+
+static bool dep_identity_compact_byte(unsigned char byte, size_t position,
+                                      void *context) {
+  (void)position;
+  dep_identity_compact_t *sink = context;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+  sink->previous = sink->last;
+  sink->last = byte;
+  if (byte == '/') {
+    if (!sink->seen_byte) {
+      dep_identity_compact_emit(sink, '/');
+      sink->root = true;
+    }
+    sink->active_component = sink->pending_dot = false;
+  } else if (sink->active_component) {
+    dep_identity_compact_emit(sink, byte);
+  } else if (sink->pending_dot) {
+    dep_identity_compact_component(sink);
+    dep_identity_compact_emit(sink, '.');
+    dep_identity_compact_emit(sink, byte);
+    sink->pending_dot = false;
+  } else if (byte == '.') {
+    sink->pending_dot = true;
+  } else {
+    dep_identity_compact_component(sink);
+    dep_identity_compact_emit(sink, byte);
+  }
+  sink->seen_byte = true;
+  return true;
+}
+
+static void dep_identity_compact_pass(const dep_file_identity_layout_t *layout,
+                                      const char *path, size_t length,
+                                      bool decoded,
+                                      dep_identity_compact_t *sink) {
+  for (size_t i = 0; i < layout->cwd_len; i++)
+    dep_identity_compact_byte((unsigned char)layout->cwd[i], i, sink);
+  if (layout->prefix_len > layout->cwd_len)
+    dep_identity_compact_byte('/', 0, sink);
+  if (decoded) {
+    for (size_t i = 0; i < length; i++)
+      dep_identity_compact_byte((unsigned char)path[i], i, sink);
+  } else {
+    size_t written;
+    (void)shell_process_visit_word_value(path, length,
+                                         dep_identity_compact_byte, sink,
+                                         &written);
+  }
+  if (sink->length == 0)
+    dep_identity_compact_emit(sink, '.');
+}
+
+static bool dep_identity_compact_write(const shell_dep_doc_t *doc,
+                                       const dep_file_identity_layout_t *layout,
+                                       const char *path, size_t length,
+                                       bool decoded, char *destination,
+                                       size_t capacity,
+                                       shell_dep_file_identity_t *identity) {
+  dep_identity_compact_t measure = {0};
+  dep_identity_compact_pass(layout, path, length, decoded, &measure);
+  if (measure.length >= capacity)
+    return false;
+  dep_identity_compact_t sink = {.destination = destination};
+  dep_identity_compact_pass(layout, path, length, decoded, &sink);
+  destination[sink.length] = '\0';
+  identity->length = sink.length;
+  identity->absolute = layout->path_absolute || doc->cwd_absolute;
+  identity->requires_directory =
+      measure.last == '/' ||
+      (measure.last == '.' &&
+       (measure.previous == '/' || layout->combined_len == 1));
+  return true;
+}
+
 bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
                                        const shell_dep_doc_t *doc,
                                        char *destination,
@@ -445,13 +541,23 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
     return false;
   if (doc->flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)
     return false;
-  if (doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
-    return shell_dep_doc_file_identity_from_decoded(graph, doc, doc->path,
-                                                    doc->path_len, destination,
-                                                    destination_size, identity);
-  if (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) {
-    return shell_dep_doc_file_identity_from_decoded(graph, doc, doc->value,
-                                                    doc->value_len, destination,
+  if (doc->flags &
+      (SHELL_DEP_DOC_FLAG_IMPLICIT | SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+    bool implicit = (doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT) != 0;
+    const char *path = implicit ? doc->path : doc->value;
+    size_t length = implicit ? doc->path_len : doc->value_len;
+    if (!path || length == 0)
+      return false;
+    dep_file_identity_layout_t layout;
+    if (!dep_file_identity_plan(graph, doc, (unsigned char)path[0], length,
+                                SIZE_MAX, &layout))
+      return false;
+    if (layout.combined_len >= destination_size)
+      return dep_identity_compact_write(doc, &layout, path, length, true,
+                                        destination, destination_size,
+                                        identity);
+    return shell_dep_doc_file_identity_from_decoded(graph, doc, path, length,
+                                                    destination,
                                                     destination_size, identity);
   }
   if (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME)
@@ -464,9 +570,13 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
       path_len == 0)
     return false;
   dep_file_identity_layout_t layout;
-  if (!dep_file_identity_plan(graph, doc, measure.first, path_len,
-                              destination_size, &layout))
+  if (!dep_file_identity_plan(graph, doc, measure.first, path_len, SIZE_MAX,
+                              &layout))
     return false;
+  if (layout.combined_len >= destination_size)
+    return dep_identity_compact_write(doc, &layout, doc->path, doc->path_len,
+                                      false, destination, destination_size,
+                                      identity);
   /* The measure pass validated the immutable word. Write it without another
    * measure pass, preserving destination atomicity on every failure above. */
   size_t decoded_len = 0;
