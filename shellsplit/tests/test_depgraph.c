@@ -10738,6 +10738,52 @@ TEST(normalized_cwd_capacity) {
   pass_count++;
 }
 
+TEST(validation_rejects_numeric_self_dup) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3>out; exec 4>&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_edge_t *dup = NULL;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_FD_OPEN &&
+        (graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
+      dup = &graph.edges[i];
+  ASSERT(dup && dup->source_fd == 3 && dup->target_fd == 4);
+  dup->target_fd = dup->source_fd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3>out; exec 3>&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  /* Named allocation with the same spelling is not a numeric self-copy. */
+  ASSERT(parse("exec {fd}>out; exec {fd}>&$fd", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_cwd_transition) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cd /tmp; cd /tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t cwd = round4_edge(&graph, SHELL_EDGE_CWD);
+  ASSERT(cwd != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count++] = graph.edges[cwd];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_non_if_branching_list_successors) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a && b || c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t and_edge = round4_edge(&graph, SHELL_EDGE_AND);
+  uint32_t or_edge = round4_edge(&graph, SHELL_EDGE_OR);
+  ASSERT(and_edge != UINT32_MAX && or_edge != UINT32_MAX);
+  graph.edges[or_edge].from = graph.edges[and_edge].from;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("if a; then b; elif c; then d; else e; fi; f", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10961,6 +11007,9 @@ int main(int argc, char **argv) {
   RUN(recursive_cwd_pool_dedup);
   RUN(validation_rejects_non_cd_cwd_edge);
   RUN(normalized_cwd_capacity);
+  RUN(validation_rejects_numeric_self_dup);
+  RUN(validation_rejects_duplicate_cwd_transition);
+  RUN(validation_rejects_non_if_branching_list_successors);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

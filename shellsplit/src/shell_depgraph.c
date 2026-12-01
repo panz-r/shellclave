@@ -18736,7 +18736,9 @@ static SHELL_NONNULL(1) bool dep_fd_open_edge_form_valid(
     return edge->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP && from_execution &&
            to_execution && edge->from == edge->to &&
            edge->source_fd != SHELL_DEP_FD_NONE &&
-           edge->target_fd != SHELL_DEP_FD_NONE;
+           edge->target_fd != SHELL_DEP_FD_NONE &&
+           (edge->source_fd != edge->target_fd ||
+            edge->source_fd == SHELL_DEP_FD_NAMED);
 
   bool document_output = from_execution && to == SHELL_NODE_DOC &&
                          edge->source_fd != SHELL_DEP_FD_NONE &&
@@ -19028,6 +19030,7 @@ typedef struct {
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
   uint8_t list_successors[SHELL_DEP_MAX_NODES];
   bool duplicate_list_successor[SHELL_DEP_MAX_NODES];
+  uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
   uint32_t env_owner_count[SHELL_DEP_MAX_NODES];
   bool command_assignment[SHELL_DEP_MAX_NODES];
   bool unowned_assignment;
@@ -19225,6 +19228,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->doc_opened[edge->from] = true;
       index->file_capture_consumers[edge->from]++;
     }
+    if (edge->type == SHELL_EDGE_CWD)
+      index->cwd_transitions[edge->from]++;
     if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
         edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND) {
       index->list_predecessors[edge->to]++;
@@ -20796,14 +20801,24 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            index.list_predecessors[e->to] == 1 &&
            ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
             (!index.duplicate_list_successor[e->from] &&
-             /* Only success/failure alternatives can have two list
-              * successors. An unconditional or background connector
-              * cannot coexist with another connector. */
-             (index.list_successors[e->from] ==
-                  ((1u << (SHELL_EDGE_AND - SHELL_EDGE_SEQ)) |
-                   (1u << (SHELL_EDGE_OR - SHELL_EDGE_SEQ))) ||
-              (index.list_successors[e->from] &
-               (index.list_successors[e->from] - 1u)) == 0))) &&
+             /* Only an if/elif condition can have two list successors (both
+              * AND and OR). An unconditional or background connector cannot
+              * coexist with another connector. */
+             ((index.list_successors[e->from] &
+               (index.list_successors[e->from] - 1u)) == 0 ||
+              (index.list_successors[e->from] ==
+                   ((1u << (SHELL_EDGE_AND - SHELL_EDGE_SEQ)) |
+                    (1u << (SHELL_EDGE_OR - SHELL_EDGE_SEQ))) &&
+               (ft == SHELL_NODE_GROUP ? g->nodes[e->from].group.parent + 1u
+                                       : index.command_group[e->from]) != 0 &&
+               g->nodes[(ft == SHELL_NODE_GROUP
+                             ? g->nodes[e->from].group.parent
+                             : index.command_group[e->from] - 1u)]
+                       .type == SHELL_NODE_GROUP &&
+               g->nodes[(ft == SHELL_NODE_GROUP
+                             ? g->nodes[e->from].group.parent
+                             : index.command_group[e->from] - 1u)]
+                       .group.kind == SHELL_GROUP_IF)))) &&
            ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
             (ft == SHELL_NODE_GROUP ? g->nodes[e->from].group.parent + 1u
                                     : index.command_group[e->from]) ==
@@ -21002,7 +21017,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       ok = (ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD) && e->from == e->to &&
            g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE &&
            e->source_fd == SHELL_DEP_FD_NONE &&
-           e->target_fd == SHELL_DEP_FD_NONE;
+           e->target_fd == SHELL_DEP_FD_NONE &&
+           index.cwd_transitions[e->from] == 1;
       if (ok) {
         const shell_dep_cmd_t *cmd = &g->nodes[e->from].cmd;
         dep_token_t token;

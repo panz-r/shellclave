@@ -269,7 +269,7 @@ typedef enum {
   SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND = 1 << 2,
   /* A setup-only FD_OPEN binding duplicates another descriptor rather than
    * opening a document. Its source and target can be numeric or Bash named
-   * descriptors. */
+   * descriptors. Numeric self-duplication is a no-op, not a setup edge. */
   SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP = 1 << 3,
   /* ENVVAR -> CMD scalar read, including shell-local variables. The document
    * has a logical name and NULL/zero value, never an assignment. This records
