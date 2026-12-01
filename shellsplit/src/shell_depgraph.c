@@ -20174,11 +20174,21 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->dir == SHELL_DIR_FORWARD &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
-      /* Opening a document originates in redirection syntax, unlike an
-       * inherited route. Duplication is checked above. */
+      /* Opening a document or process-substitution endpoint originates in
+       * redirection syntax, unlike an inherited route. FILE setup also agrees
+       * with its owning command's CWD facts. Duplication is checked above. */
       if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC)
-        ok = g->nodes[e->from].cmd.has_redirections;
+        ok = g->nodes[e->from].cmd.has_redirections &&
+             dep_file_cwd_matches_command(&g->nodes[e->from].cmd,
+                                          &g->nodes[e->to].doc);
       if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD)
+        ok = g->nodes[e->to].cmd.has_redirections &&
+             (g->nodes[e->from].doc.kind != SHELL_DOC_FILE ||
+              dep_file_cwd_matches_command(&g->nodes[e->to].cmd,
+                                           &g->nodes[e->from].doc));
+      if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_ENDPOINT)
+        ok = g->nodes[e->from].cmd.has_redirections;
+      if (ok && ft == SHELL_NODE_ENDPOINT && tt == SHELL_NODE_CMD)
         ok = g->nodes[e->to].cmd.has_redirections;
       break;
     case SHELL_EDGE_FD_CLOSE:

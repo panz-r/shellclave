@@ -9279,6 +9279,50 @@ TEST(combined_redirect_capacity_status) {
   pass_count++;
 }
 
+TEST(validation_rejects_redirect_setup_cwd_contradiction) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cd /tmp && exec 3>a", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "a");
+  int command = find_nth_cmd(&graph, 1);
+  ASSERT(file >= 0 && command >= 0 && graph.nodes[file].doc.cwd_known &&
+         graph.nodes[file].doc.cwd_offset != 0 &&
+         graph.nodes[file].doc.cwd_offset ==
+             graph.nodes[command].cmd.cwd_offset);
+  graph.nodes[file].doc.cwd_offset = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* Later use need not occur in the CWD of the original open. */
+  ASSERT(parse_cwd("exec 3>a; cd /tmp && cat >&3", "/base", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_endpoint_setup_without_redirect) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"exec 3> >(cat)",
+                                        "exec 3< <(cat; cat)"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && graph.nodes[owner].cmd.has_redirections);
+    bool setup = false;
+    for (uint32_t i = 0; i < graph.edge_count; i++) {
+      const shell_dep_edge_t *edge = &graph.edges[i];
+      setup |= edge->type == SHELL_EDGE_FD_OPEN &&
+               ((edge->from == (uint32_t)owner &&
+                 graph.nodes[edge->to].type == SHELL_NODE_ENDPOINT) ||
+                (edge->to == (uint32_t)owner &&
+                 graph.nodes[edge->from].type == SHELL_NODE_ENDPOINT));
+    }
+    ASSERT(setup);
+    graph.nodes[owner].cmd.has_redirections = false;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9438,6 +9482,8 @@ int main(int argc, char **argv) {
   RUN(document_and_cwd_boundary_contract);
   RUN(unreached_documents_are_not_transient);
   RUN(combined_redirect_capacity_status);
+  RUN(validation_rejects_redirect_setup_cwd_contradiction);
+  RUN(validation_rejects_endpoint_setup_without_redirect);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
