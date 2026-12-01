@@ -10962,6 +10962,93 @@ TEST(root_identity_exact_capacity) {
   pass_count++;
 }
 
+TEST(validation_rejects_unresolved_string_and_orphan_arithmetic) {
+  shell_dep_graph_t graph;
+  static const char *const cases[] = {"[[ -n \"$x\" ]]", "[[ -z \"$x\" ]]",
+                                      "[[ \"$x\" == y ]]",
+                                      "[[ \"$x\" == a* ]]"};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    ASSERT(parse(cases[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = NULL;
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      if (graph.nodes[n].type == SHELL_NODE_CMD) {
+        cmd = &graph.nodes[n].cmd;
+        break;
+      }
+    ASSERT(cmd && cmd->conditional_unresolved &&
+           cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ \"$x\" || yes ]]; [[ x == x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("[[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(graph.status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC);
+  for (uint32_t n = 0; n < graph.node_count; ++n)
+    if (graph.nodes[n].type == SHELL_NODE_CMD) {
+      graph.nodes[n].cmd.conditional_arithmetic_unresolved = false;
+      break;
+    }
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo $( [[ x -eq 1 ]] )", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_flow_and_mismatched_time_negation) {
+  shell_dep_graph_t graph;
+  static const char *const flow_cases[] = {
+      "cat <in", "echo x >out", "echo x >>out", "a | b", "echo $(a)"};
+  static const shell_dep_edge_type_t kinds[] = {
+      SHELL_EDGE_READ, SHELL_EDGE_WRITE, SHELL_EDGE_APPEND, SHELL_EDGE_PIPE,
+      SHELL_EDGE_SUBST};
+  for (size_t i = 0; i < sizeof(flow_cases) / sizeof(flow_cases[0]); ++i) {
+    ASSERT(parse(flow_cases[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, kinds[i]);
+    ASSERT(edge != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+    graph.edges[graph.edge_count++] = graph.edges[edge];
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("exec 3>out; echo x >&3; echo y >&3; a 2>&1 |& b; : 3>&- 3>&-",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("time ! a | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t time_edge = round4_edge(&graph, SHELL_EDGE_TIME);
+  ASSERT(time_edge != UINT32_MAX);
+  uint32_t target = graph.edges[time_edge].to;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    if (i == target || graph.nodes[i].type != SHELL_NODE_CMD)
+      continue;
+    shell_dep_cmd_t *cmd = &graph.nodes[i].cmd;
+    ASSERT(cmd->pipeline_negation_count == 1);
+    cmd->pipeline_negation_count = 0;
+    cmd->pipeline_negated = false;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("time ! a | { b; }", &graph) == SHELL_DEP_OK);
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_GROUP) {
+      ASSERT(graph.nodes[i].group.pipeline_negation_count == 1);
+      graph.nodes[i].group.pipeline_negation_count = 3;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      break;
+    }
+  ASSERT(parse("! time { a; } | b; time c | d", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11192,6 +11279,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_predicate_dynamic_path_and_false_wrapper);
   RUN(validation_rejects_inconsistent_conditional_coverage);
   RUN(root_identity_exact_capacity);
+  RUN(validation_rejects_unresolved_string_and_orphan_arithmetic);
+  RUN(validation_rejects_duplicate_flow_and_mismatched_time_negation);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

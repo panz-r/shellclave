@@ -1591,7 +1591,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * conditional command reads no stdin and writes no stdout: its only byte
  * output is the stderr diagnostics of its own expansion, and an arithmetic
  * command, which is literal-only, reads no variable. A CWD edge is the
- * self-edge of a simple cd (not an exec target).
+ * self-edge of a simple cd (not an exec target). Effective READ, WRITE,
+ * APPEND, PIPE, and SUBST routes are unique by edge identity; repeated setup
+ * transitions need not be unique. Retained local timing members share the
+ * direct target's immediate containment scope and pipeline negation count in
+ * complete graphs. Complete arithmetic-coverage status has a retained CMD
+ * owner, and unresolved string/pattern primaries have unknown truth.
  * This is the validation boundary for malformed numeric graph metadata; the
  * graph itself must address valid shell_dep_graph_t storage. It does not prove
  * that retained source pointers address readable spans: source-storage sizes

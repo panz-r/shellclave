@@ -374,9 +374,8 @@ static SHELL_NONNULL(1, 2, 6) bool dep_file_identity_plan(
   size_t cwd_len = path_absolute ? 0 : strlen(cwd);
   /* A normalized root already supplies the separator. Do not require
    * capacity for a second slash that normalization would discard. */
-  size_t prefix_len = path_absolute || cwd_len == 0
-                          ? 0
-                          : cwd_len + (cwd[cwd_len - 1] != '/');
+  size_t prefix_len =
+      path_absolute || cwd_len == 0 ? 0 : cwd_len + (cwd[cwd_len - 1] != '/');
   if (prefix_len > SIZE_MAX - path_len - 1)
     return false;
   size_t combined_len = prefix_len + path_len;
@@ -19531,7 +19530,15 @@ static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
   uint32_t target_parent = graph->nodes[target].type == SHELL_NODE_GROUP
                                ? graph->nodes[target].group.parent + 1u
                                : index->command_group[target];
-  return owner_parent == target_parent;
+  uint32_t owner_negations =
+      graph->nodes[owner].type == SHELL_NODE_GROUP
+          ? graph->nodes[owner].group.pipeline_negation_count
+          : graph->nodes[owner].cmd.pipeline_negation_count;
+  uint32_t target_negations =
+      graph->nodes[target].type == SHELL_NODE_GROUP
+          ? graph->nodes[target].group.pipeline_negation_count
+          : graph->nodes[target].cmd.pipeline_negation_count;
+  return owner_parent == target_parent && owner_negations == target_negations;
 }
 
 /* A redirect-free simple command with no possible assignment expansion
@@ -19763,6 +19770,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
   uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
+  bool arithmetic_barrier = false;
 
   for (uint32_t i = 0;
        i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
@@ -19819,6 +19827,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                              i);
         continue;
       }
+      if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_unresolved &&
+          n->cmd.conditional_predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
+          n->cmd.conditional_predicate <= SHELL_CONDITIONAL_PATTERN_NOT_MATCH &&
+          n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
+        dep_validation_error(
+            &r, "CMD node %u: unresolved string has definite truth", i);
+      arithmetic_barrier |= n->cmd.conditional_arithmetic_unresolved;
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_operand_count == 1 &&
           (n->cmd.conditional_predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
@@ -20721,6 +20737,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     }
   }
 
+  if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS && !arithmetic_barrier &&
+      (g->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC) &&
+      !(g->status & SHELL_DEP_STATUS_TRUNCATED))
+    dep_validation_error(&r,
+                         "arithmetic coverage status has no retained owner");
+
+  /* Effective byte routes are a set, not a history of setup transitions.
+   * Compare only validated descriptor spellings. Repeated FD_OPEN/FD_CLOSE
+   * operations are intentionally not included. */
+  shell_avl_node_t flow_routes[SHELL_DEP_MAX_EDGES];
+  uint32_t flow_root = 0;
   for (uint32_t i = 0;
        i < g->edge_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
        i++) {
@@ -21130,6 +21157,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     }
 
+    if (ok && (e->type == SHELL_EDGE_READ || e->type == SHELL_EDGE_WRITE ||
+               e->type == SHELL_EDGE_APPEND || e->type == SHELL_EDGE_PIPE ||
+               e->type == SHELL_EDGE_SUBST)) {
+      uint32_t match = 0;
+      flow_root =
+          shell_avl_insert(flow_routes, flow_root, i + 1, SHELL_DEP_MAX_EDGES,
+                           dep_edge_identity_compare, g, e, &match);
+      if (match != i + 1) {
+        dep_validation_edge_error(&r, i, "duplicate effective byte route");
+        continue;
+      }
+    }
     if (!ok) {
       dep_validation_edge_error(
           &r, i, "type mismatch: %s(%s)->%s(%s) for %s edge",
