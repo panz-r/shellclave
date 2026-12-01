@@ -322,7 +322,8 @@ bool shell_abstract_command_expand(shell_abstract_command_t *cmd,
 /* --- UTILITY FUNCTIONS --- */
 
 /**
- * Get path category from resolved path
+ * Get the lexical first-directory category of an absolute path, ignoring
+ * leading separators and single-dot components. Does not resolve symlinks.
  */
 shell_path_category_t shell_path_category_from_path(const char *resolved_path)
     SHELL_NONNULL(1);

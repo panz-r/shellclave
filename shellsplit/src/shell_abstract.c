@@ -2066,9 +2066,10 @@ shell_path_category_t shell_path_category_from_path(const char *resolved_path) {
     return SHELL_PATH_OTHER;
   }
 
-  /* Redundant leading separators name the same location. */
+  /* Leading separators and dot components at the root do not change
+   * the first directory. Do not fold parent components through symlinks. */
   const char *p = resolved_path;
-  while (*p == '/')
+  while (*p == '/' || (*p == '.' && (p[1] == '/' || p[1] == '\0')))
     p++;
   if (*p == '\0')
     return SHELL_PATH_ROOT;

@@ -4818,6 +4818,22 @@ static void semantics_test_raw_composite_expansions(void) {
   CHECK(bare && strcmp(bare, "/base/home") == 0);
   free(bare);
   shell_abstract_command_free(a);
+
+  source = "echo /./etc/passwd";
+  CHECK(shell_abstract_command_parse(source, strlen(source), &a) ==
+        SHELL_ABSTRACT_OK);
+  CHECK(a->element_count == 1);
+  shell_runtime_context_t dot_ctx = {.cwd = "/base"};
+  CHECK(shell_abstract_command_expand(a, &dot_ctx));
+  CHECK(strcmp(a->elements[0]->expanded, "/./etc/passwd") == 0);
+  CHECK(shell_path_category_from_path(a->elements[0]->expanded) ==
+        SHELL_PATH_ETC);
+  shell_abstract_command_free(a);
+  CHECK(shell_path_category_from_path("/./etc/passwd") == SHELL_PATH_ETC);
+  CHECK(shell_path_category_from_path("///.//./tmp/x") == SHELL_PATH_TMP);
+  CHECK(shell_path_category_from_path("/.") == SHELL_PATH_ROOT);
+  CHECK(shell_path_category_from_path("/.snapshots/x") == SHELL_PATH_SNAPSHOT);
+  CHECK(shell_path_category_from_path("/etc/../tmp") == SHELL_PATH_ETC);
 }
 
 static int run_semantics(int argc, char **argv) {
