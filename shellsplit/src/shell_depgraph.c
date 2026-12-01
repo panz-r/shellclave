@@ -18846,6 +18846,9 @@ typedef struct {
    * the same descriptor; combined output opens may bind fd 1 and fd 2. */
   uint32_t doc_input_setup[SHELL_DEP_MAX_NODES];
   uint32_t doc_output_setup[SHELL_DEP_MAX_NODES];
+  uint32_t doc_input_setup_count[SHELL_DEP_MAX_NODES];
+  uint32_t doc_output_setup_count[SHELL_DEP_MAX_NODES];
+  uint8_t doc_combined_output_mask[SHELL_DEP_MAX_NODES];
   /* FILE operands are occurrence artifacts, not shared file identities. */
   bool doc_opened[SHELL_DEP_MAX_NODES];
   uint32_t argument_owner_count[SHELL_DEP_MAX_NODES];
@@ -19062,6 +19065,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         index->doc_numeric_setup[edge->from] |=
             edge->target_fd != SHELL_DEP_FD_NAMED;
         index->doc_input_setup[edge->from] = edge_index + 1;
+        index->doc_input_setup_count[edge->from]++;
         index->doc_input_access[edge->from] = true;
       }
       if (to->type == SHELL_NODE_DOC) {
@@ -19069,6 +19073,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
         index->doc_numeric_setup[edge->to] |=
             edge->source_fd != SHELL_DEP_FD_NAMED;
         index->doc_output_setup[edge->to] = edge_index + 1;
+        index->doc_output_setup_count[edge->to]++;
+        if (edge->source_fd == 1 || edge->source_fd == 2)
+          index->doc_combined_output_mask[edge->to] |= 1u
+                                                       << (edge->source_fd - 1);
         if (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND)
           index->doc_append_output[edge->to] = true;
         else
@@ -19714,6 +19722,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
+      /* An occurrence opens at most one input and one output descriptor.
+       * The combined-output form instead opens fd 1 and fd 2, with no
+       * input setup. Missing edges under truncation cannot add bindings. */
+      if (index.doc_input_setup_count[i] > 1 ||
+          index.doc_output_setup_count[i] > 2 ||
+          (index.doc_output_setup_count[i] == 2 &&
+           (index.doc_input_setup_count[i] != 0 ||
+            index.doc_combined_output_mask[i] != 3)))
+        shape_valid = false;
       /* A numeric setup without effective command-byte use is transient for
        * all three redirection document kinds. Named setup can survive as a
        * persistent descriptor; a truncated graph may have lost byte routes. */
@@ -20257,7 +20274,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                            &g->nodes[e->from].doc));
       if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_ENDPOINT)
         ok = g->nodes[e->from].cmd.has_redirections;
-      if (ok && ft == SHELL_NODE_ENDPOINT && tt == SHELL_NODE_CMD)
+      if (ok &&
+          (ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_CMD ||
+           ft == SHELL_NODE_GROUP) &&
+          tt == SHELL_NODE_CMD && e->from != e->to)
         ok = g->nodes[e->to].cmd.has_redirections;
       break;
     case SHELL_EDGE_FD_CLOSE:

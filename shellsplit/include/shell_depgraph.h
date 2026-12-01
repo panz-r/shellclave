@@ -1505,10 +1505,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * ENV_READ documents have logical identifiers and one ENV_READ edge (a
  * truncated graph may lack it). A command that opens a document requires
  * explicit redirection metadata, and FILE setup agrees with that command's CWD
- * facts. Read-write setup binds the same descriptor in both directions, and an
- * append-only opening has neither non-append output nor read access.
- * Process-substitution endpoint setup also requires redirection metadata on
- * its CMD owner. Numeric FILE, HEREDOC, and HERESTRING setup without effective
+ * facts. Read-write setup binds the same descriptor in both directions, with
+ * at most one setup per direction; combined output setup instead binds fd 1
+ * and fd 2 and has no input setup. An append-only opening has neither
+ * non-append output nor read access. Process-substitution setup, including a
+ * direct producer-to-execution binding, requires redirection metadata on its
+ * CMD owner. Numeric FILE, HEREDOC, and HERESTRING setup without effective
  * command-byte use is marked TRANSIENT in a nontruncated graph.
  * FD_OPEN is a forward setup binding: execution→DOC for output, DOC→execution
  * for input, execution→ENDPOINT for process-substitution output, or

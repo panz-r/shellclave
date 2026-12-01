@@ -9468,6 +9468,54 @@ TEST(resolved_input_error_clears_previous_status) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_document_setup_directions) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3<>a; cat <&3 >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "a");
+  ASSERT(file >= 0 && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  uint32_t input = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_FD_OPEN &&
+        graph.edges[i].from == (uint32_t)file)
+      input = i;
+  ASSERT(input != UINT32_MAX);
+  graph.edges[graph.edge_count++] = graph.edges[input];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec &>a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  file = find_file_doc(&graph, "a");
+  ASSERT(file >= 0);
+  uint32_t output = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; i++)
+    if (graph.edges[i].type == SHELL_EDGE_FD_OPEN &&
+        graph.edges[i].to == (uint32_t)file && graph.edges[i].source_fd == 2)
+      output = i;
+  ASSERT(output != UINT32_MAX);
+  graph.edges[output].source_fd = 3;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_direct_process_setup_without_redirect) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3< <(cat)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && graph.nodes[owner].cmd.has_redirections);
+  bool direct = false;
+  for (uint32_t i = 0; i < graph.edge_count; i++) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    direct |= edge->type == SHELL_EDGE_FD_OPEN && edge->to == (uint32_t)owner &&
+              edge->from != edge->to &&
+              graph.nodes[edge->from].type == SHELL_NODE_CMD;
+  }
+  ASSERT(direct);
+  graph.nodes[owner].cmd.has_redirections = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -9635,6 +9683,8 @@ int main(int argc, char **argv) {
   RUN(overwritten_process_input_retains_raw_pipe);
   RUN(raw_process_pipe_named_reader_validates);
   RUN(resolved_input_error_clears_previous_status);
+  RUN(validation_rejects_duplicate_document_setup_directions);
+  RUN(validation_rejects_direct_process_setup_without_redirect);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
