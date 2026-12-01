@@ -10066,6 +10066,34 @@ TEST(mixed_heredoc_delimiter_preserves_source) {
   pass_count++;
 }
 
+TEST(validation_rejects_excess_static_argument_occurrences) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat ./a ./b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_file_doc(&graph, "./a");
+  int b = find_file_doc(&graph, "./b");
+  ASSERT(a >= 0 && b >= 0 && a != b);
+  graph.nodes[b].doc.path = graph.nodes[a].doc.path;
+  graph.nodes[b].doc.path_len = graph.nodes[a].doc.path_len;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat ./a ./a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_impossible_static_expansion_failure) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("false && cat <a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_file_doc(&graph, "a");
+  ASSERT(a >= 0 && graph.nodes[a].doc.flags == 0);
+  graph.nodes[a].doc.flags |= SHELL_DEP_DOC_FLAG_EXPANSION_FAILED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false && cat <''", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10262,6 +10290,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_nonpredicate_file_observer);
   RUN(validation_rejects_expandable_quoted_delimiter);
   RUN(mixed_heredoc_delimiter_preserves_source);
+  RUN(validation_rejects_excess_static_argument_occurrences);
+  RUN(validation_rejects_impossible_static_expansion_failure);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

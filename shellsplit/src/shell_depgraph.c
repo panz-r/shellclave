@@ -18763,14 +18763,18 @@ static bool dep_file_observer_valid(const shell_dep_graph_t *graph,
  * undirected. Endpoint bounds are established before this helper is called. */
 static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
-    shell_dep_node_type_t from, shell_dep_node_type_t to) {
+    shell_dep_node_type_t from, shell_dep_node_type_t to,
+    uint64_t used_tokens[SHELL_DEP_MAX_NODES]) {
   const shell_dep_cmd_t *cmd;
   const shell_dep_doc_t *doc;
+  uint32_t owner;
   if (from == SHELL_NODE_CMD && to == SHELL_NODE_DOC) {
-    cmd = &graph->nodes[edge->from].cmd;
+    owner = edge->from;
+    cmd = &graph->nodes[owner].cmd;
     doc = &graph->nodes[edge->to].doc;
   } else if (from == SHELL_NODE_DOC && to == SHELL_NODE_CMD) {
-    cmd = &graph->nodes[edge->to].cmd;
+    owner = edge->to;
+    cmd = &graph->nodes[owner].cmd;
     doc = &graph->nodes[edge->from].doc;
   } else {
     return false;
@@ -18784,10 +18788,21 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
     return true;
   if (cmd->token_count > SHELL_DEP_MAX_TOKENS || !doc->path)
     return false;
-  for (uint32_t token = 1; token < cmd->token_count; token++)
+  /* A static word produces at most one pathname argument. A resolved
+   * dynamic word may supply multiple pathname fields, so do not consume
+   * a static occurrence slot for such documents. Match equal spellings as
+   * a multiset rather than requiring identical borrowed pointer addresses. */
+  bool static_word = !dep_file_name_flags(doc->path, doc->path_len);
+  for (uint32_t token = 1; token < cmd->token_count; token++) {
+    uint64_t bit = UINT64_C(1) << token;
     if (cmd->tokens[token] && cmd->token_lens[token] == doc->path_len &&
-        memcmp(cmd->tokens[token], doc->path, doc->path_len) == 0)
+        memcmp(cmd->tokens[token], doc->path, doc->path_len) == 0 &&
+        (!static_word || !(used_tokens[owner] & bit))) {
+      if (static_word)
+        used_tokens[owner] |= bit;
       return true;
+    }
+  }
   return false;
 }
 
@@ -19467,6 +19482,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
 
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
+  uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
 
   for (uint32_t i = 0;
        i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
@@ -19851,6 +19867,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                    : doc->value != NULL && doc->value_len > 0 &&
                          !(doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) &&
                          memchr(doc->value, 0, doc->value_len) == NULL);
+          /* A literal nonempty pathname cannot fail filename expansion.
+           * Opening that pathname can fail, but that is a different fact. */
+          if (shape_valid &&
+              (doc->flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED) &&
+              !dep_file_name_flags(doc->path, doc->path_len)) {
+            size_t decoded = 0;
+            if (shell_process_measure_word_value(
+                    doc->path, doc->path_len, &decoded) == SHELL_PROCESS_OK &&
+                decoded != 0)
+              shape_valid = false;
+          }
           /* A nonempty source spelling can decode to an empty pathname.
            * Such an operand can be retained without opening anything, or as
            * a comparison operand, but never as setup or content flow. */
@@ -20590,7 +20617,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC);
       break;
     case SHELL_EDGE_ARG:
-      ok = dep_arg_edge_endpoints_valid(g, e, ft, tt) &&
+      ok = dep_arg_edge_endpoints_valid(g, e, ft, tt, used_argument_tokens) &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
       break;

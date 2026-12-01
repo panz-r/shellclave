@@ -1499,7 +1499,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * unknown truth unless a binary operand is known empty. An ARG document uses
  * its command's CWD facts, cannot also be a file-open or content-flow
  * resource, and in a nontruncated graph its pathname spelling matches a
- * retained argv word after the first. Ordinary FILE documents used by ARG,
+ * retained argv word after the first. Static ARG documents consume distinct
+ * retained argument occurrences; a resolved dynamic word may supply multiple
+ * pathname fields. Ordinary FILE documents used by ARG,
  * descriptor routes, or file-reading substitutions retain unresolved
  * dynamic-name classification unless resolved; resolved ordinary FILE paths
  * have dynamic source spellings. Conditional filesystem operands preserve
@@ -1517,7 +1519,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * result, unary string truth, or checked numeric comparison agrees with its
  * retained expression facts. A statically empty FILE pathname cannot supply
  * setup or content flow; it may be retained as an unreached or comparison
- * operand. Single-primary conditional summaries must agree with their FILE_TEST
+ * operand. A nonempty literal pathname cannot claim EXPANSION_FAILED.
+ * Single-primary conditional summaries must agree with their FILE_TEST
  * or FILE_COMPARISON relations, including the borrowed operand spans.
  * Conditional operand spans are ordered and contained in the borrowed
  * expression; only numeric or compound conditions may carry an arithmetic
