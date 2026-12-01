@@ -459,6 +459,11 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
   if (len == 0)
     return SHELL_TOKEN_END;
 
+  /* A direct process substitution is one token, including when its body
+   * contains path or pattern syntax. */
+  if (shell_source_word_is_process_substitution(text, len))
+    return SHELL_TOKEN_PROCESS_SUB;
+
   /* A word can start/end with quoted fragments and still contain active
    * pattern syntax between them. Classify the whole word, not its endpoints. */
   bool has_glob = shell_source_word_has_glob(text, len);

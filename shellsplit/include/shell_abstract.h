@@ -161,6 +161,7 @@ typedef struct {
 /**
  * Classify a raw token string (no tokenization needed)
  * Uses tokenizer types for basic classification
+ * A complete direct process substitution returns PROCESS_SUB.
  * Path-shaped words return ARGUMENT for downstream path abstraction. Otherwise
  * active glob syntax takes precedence over option spelling; quoted and escaped
  * glob punctuation is literal.

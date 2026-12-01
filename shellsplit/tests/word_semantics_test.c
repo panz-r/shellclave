@@ -4730,6 +4730,19 @@ static void semantics_test_tilde_prefix(void) {
   }
 }
 
+static void semantics_test_raw_process_substitution(void) {
+  static const char *const direct[] = {"<(printf x)", ">(cat)", "<(echo *.txt)",
+                                       "<(echo /tmp/x)", "<\\\n(cat)"};
+  for (size_t i = 0; i < sizeof(direct) / sizeof(direct[0]); ++i)
+    CHECK(shell_classify_raw_token(direct[i], strlen(direct[i])) ==
+          SHELL_TOKEN_PROCESS_SUB);
+  static const char *const literal[] = {"'<(cat)'", "\\<(cat\\)",
+                                        "<(cat)suffix", "<(cat"};
+  for (size_t i = 0; i < sizeof(literal) / sizeof(literal[0]); ++i)
+    CHECK(shell_classify_raw_token(literal[i], strlen(literal[i])) ==
+          SHELL_TOKEN_ARGUMENT);
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -4768,6 +4781,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_complete_path_final_backslash();
   semantics_test_anomaly_heredoc_fifo();
   semantics_test_tilde_prefix();
+  semantics_test_raw_process_substitution();
   semantics_test_logical_spelling_signatures();
   semantics_test_canonical_sequences();
   semantics_test_netstring_error_boundaries();
