@@ -9932,6 +9932,41 @@ TEST(validation_rejects_persistent_file_access_direction) {
   pass_count++;
 }
 
+TEST(validation_rejects_resolved_literal_conditional) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ -e a ]]", "[[ a -nt b ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, "a");
+    ASSERT(file >= 0);
+    graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+    graph.nodes[file].doc.value = "z";
+    graph.nodes[file].doc.value_len = 1;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_incorrect_numeric_truth) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ 1 -eq 1 ]]", "[[ ! 1 -lt 2 ]]",
+                           "[[ '2+3' -ge 5 ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = cmd->conditional_truth == SHELL_CONDITIONAL_TRUE
+                                 ? SHELL_CONDITIONAL_FALSE
+                                 : SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10121,6 +10156,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_incorrect_literal_string_truth);
   RUN(validation_rejects_missing_conditional_dynamic_name);
   RUN(validation_rejects_persistent_file_access_direction);
+  RUN(validation_rejects_resolved_literal_conditional);
+  RUN(validation_rejects_incorrect_numeric_truth);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

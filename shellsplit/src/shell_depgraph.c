@@ -248,10 +248,10 @@ typedef struct {
   size_t length;
   size_t position;
   bool matches;
-} dep_doc_env_name_match_t;
+} dep_decoded_span_match_t;
 
-static bool dep_doc_env_name_match_byte(unsigned char byte, void *context) {
-  dep_doc_env_name_match_t *match = context;
+static bool dep_decoded_span_match_byte(unsigned char byte, void *context) {
+  dep_decoded_span_match_t *match = context;
   if (match->position >= match->length ||
       byte != (unsigned char)match->name[match->position])
     match->matches = false;
@@ -266,13 +266,13 @@ bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
            dep_logical_env_name_valid(doc->name, doc->name_len) &&
            doc->name_len == name_length &&
            !memcmp(doc->name, name, name_length);
-  dep_doc_env_name_match_t match = {
+  dep_decoded_span_match_t match = {
       .name = name,
       .length = name_length,
       .matches = true,
   };
   shell_source_decoded_assignment_t assignment;
-  return dep_doc_env_assignment(doc, dep_doc_env_name_match_byte, &match,
+  return dep_doc_env_assignment(doc, dep_decoded_span_match_byte, &match,
                                 &assignment) &&
          match.matches && match.position == name_length;
 }
@@ -18714,10 +18714,22 @@ static bool dep_file_cwd_matches_command(const shell_dep_cmd_t *cmd,
 /* Conditional words have their own expansion grammar (unquoted glob
  * characters, for example, do not by themselves imply a dynamic pathname). */
 static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
-  return doc->path && doc->path_len &&
-         (!shell_conditional_word_dynamic(doc->path, doc->path_len) ||
-          (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
-                         SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) != 0);
+  if (!doc->path || !doc->path_len)
+    return false;
+  if (shell_conditional_word_dynamic(doc->path, doc->path_len))
+    return (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                          SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) != 0;
+  /* A redundant resolved value is harmless only if it agrees with the
+   * decoded static operand. The resolver cannot rename a literal path. */
+  if (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
+    return true;
+  if (!doc->value || !doc->value_len)
+    return false;
+  dep_decoded_span_match_t match = {
+      .name = doc->value, .length = doc->value_len, .matches = true};
+  return shell_source_visit_decoded_word(doc->path, doc->path_len,
+                                         dep_decoded_span_match_byte, &match) &&
+         match.matches && match.position == match.length;
 }
 
 /* ARG is the command-to-path association. Other document kinds have distinct
@@ -19500,6 +19512,39 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           if (n->cmd.conditional_truth !=
               (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE))
             dep_validation_error(&r, "CMD node %u: inconsistent string truth",
+                                 i);
+        }
+      }
+      if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_operand_count == 2 &&
+          shell_conditional_numeric(n->cmd.conditional_predicate) &&
+          n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) {
+        /* Reuse the checked scalar analyzer, without borrowing or changing
+         * any active parse's scratch state. A proof that exceeds the bounded
+         * private scratch space remains unknown here. */
+        shell_source_operation_t previous = shell_source_operation_suspend();
+        shell_arithmetic_scalar_result_t operands[2];
+        for (unsigned side = 0; side < 2; side++) {
+          const char *word = n->cmd.conditional_operands[side];
+          uint32_t length = n->cmd.conditional_operand_lengths[side];
+          shell_source_operation_begin(word, length);
+          operands[side] = shell_conditional_arithmetic_operand(
+              word, length, NULL, 0, false, NULL, NULL);
+          shell_source_operation_end();
+        }
+        shell_source_operation_restore(previous);
+        if (operands[0].result.known && operands[1].result.known) {
+          shell_numeric_comparison_t comparison =
+              (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL +
+                                           n->cmd.conditional_predicate -
+                                           SHELL_CONDITIONAL_NUMERIC_EQUAL);
+          bool truth =
+              shell_numeric_compare(comparison, operands[0].result.value,
+                                    operands[1].result.value) !=
+              n->cmd.conditional_negated;
+          if (n->cmd.conditional_truth !=
+              (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE))
+            dep_validation_error(&r, "CMD node %u: inconsistent numeric truth",
                                  i);
         }
       }
