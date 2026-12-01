@@ -18732,6 +18732,28 @@ static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
          match.matches && match.position == match.length;
 }
 
+/* Filesystem observations belong to [[ ]] or the modeled test/[ builtin.
+ * An incomplete retained command cannot establish a different owner. */
+static bool dep_file_observer_valid(const shell_dep_graph_t *graph,
+                                    const shell_dep_cmd_t *cmd) {
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
+    return true;
+  if (cmd->kind != SHELL_COMMAND_SIMPLE)
+    return false;
+  if ((graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
+      !cmd->effective_command_known)
+    return true;
+  uint32_t target = cmd->effective_command_token;
+  if (target >= cmd->token_count || target >= SHELL_DEP_MAX_TOKENS ||
+      !cmd->tokens[target] || !cmd->token_lens[target] ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC)
+    return false;
+  shell_source_builtin_kind_t kind = shell_source_static_builtin_kind(
+      cmd->tokens[target], cmd->token_lens[target]);
+  return kind == SHELL_SOURCE_BUILTIN_TEST ||
+         kind == SHELL_SOURCE_BUILTIN_BRACKET;
+}
+
 /* ARG is the command-to-path association. Other document kinds have distinct
  * shell semantics and must not acquire pathname meaning merely because ARG is
  * undirected. Endpoint bounds are established before this helper is called. */
@@ -19914,6 +19936,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                         (doc->flags & ~(SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS |
                                         SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL |
                                         SHELL_DEP_DOC_FLAG_TRANSIENT)) == 0;
+          if (shape_valid &&
+              !(doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) {
+            /* Homogeneous outer quotes may be omitted from name, so only
+             * enforce the direction still provable from the retained span.
+             * An empty delimiter requires quoting as well. */
+            shell_source_pending_heredoc_t delimiter = {
+                .word = doc->name, .word_length = doc->name_len};
+            if (!doc->name_len ||
+                shell_source_heredoc_delimiter_is_quoted(&delimiter))
+              shape_valid = false;
+          }
           break;
         case SHELL_DOC_HERESTRING:
           /* Even an empty expanded here-string has a nonempty source word. */
@@ -20559,7 +20592,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
-           g->nodes[e->from].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
+           dep_file_observer_valid(g, &g->nodes[e->from].cmd) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             (e->flags & (e->flags - 1u)) == 0) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
@@ -20603,7 +20636,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FILE_COMPARE:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FILE_COMPARISON &&
-           g->nodes[e->from].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
+           dep_file_observer_valid(g, &g->nodes[e->from].cmd) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             (g->nodes[e->to].file_comparison.predicates &
              (g->nodes[e->to].file_comparison.predicates - 1u)) == 0) &&

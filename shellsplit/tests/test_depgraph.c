@@ -10009,6 +10009,41 @@ TEST(validation_rejects_wrong_wrapper_identity) {
   pass_count++;
 }
 
+TEST(validation_rejects_nonpredicate_file_observer) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"test -e a; cat", "test a -nt b; cat"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int cat = find_cmd_tokens(&graph, "cat", NULL);
+    ASSERT(cat >= 0);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; i++)
+      if (graph.edges[i].type ==
+          (j ? SHELL_EDGE_FILE_COMPARE : SHELL_EDGE_FILE_TEST))
+        edge = i;
+    ASSERT(edge != UINT32_MAX);
+    graph.edges[edge].from = cat;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_expandable_quoted_delimiter) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat <<E\\OF\nbody\nEOF\n", "cat <<''\nbody\n\n"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int doc = find_doc(&graph, SHELL_DOC_HEREDOC);
+    ASSERT(doc >= 0 &&
+           (graph.nodes[doc].doc.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL));
+    graph.nodes[doc].doc.flags &= ~SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -10202,6 +10237,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_incorrect_numeric_truth);
   RUN(validation_rejects_definite_unknown_stdin_target);
   RUN(validation_rejects_wrong_wrapper_identity);
+  RUN(validation_rejects_nonpredicate_file_observer);
+  RUN(validation_rejects_expandable_quoted_delimiter);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

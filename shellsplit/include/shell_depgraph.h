@@ -1504,7 +1504,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * dynamic-name classification unless resolved; resolved ordinary FILE paths
  * have dynamic source spellings. Conditional filesystem operands preserve
  * their own dynamic expansion classification; any redundant resolved value of
- * a static operand must equal its decoded spelling. FILE documents receiving
+ * a static operand must equal its decoded spelling. A known simple-command
+ * filesystem observation belongs to a modeled test/[ builtin. Retained
+ * delimiter spellings that establish quoting (including an empty delimiter)
+ * require a literal HEREDOC body. FILE documents receiving
  * dynamic-name substitution bytes and here-strings receiving shell-word
  * substitution bytes contain executable substitutions. A known effective
  * command has no dynamic expansion syntax. With complete retained argv, its
