@@ -1575,15 +1575,17 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * agree with their FILE_TEST or FILE_COMPARISON relations, including the
  * borrowed operand spans. Conditional operand spans are ordered and contained
  * in the borrowed expression; only numeric or compound conditions may carry an
- * arithmetic coverage barrier. ENV_READ documents have logical identifiers and
- * one ENV_READ edge (a truncated graph may lack it). A single-primary
- * conditional ENV_READ owner has a numeric or terminal predicate. Direct
- * scalar reads of fully static numeric operands agree with those operands when
- * the bounded analyzer establishes their reference names. Complete retained
- * test/[ arguments and single terminal operands establish direct parameter
- * reads within the bounded verification budget. A retained assignment precedes
- * its owner's argv or belongs to a modeled export argument. A command
- * that opens a
+ * arithmetic coverage barrier. Static nonnumeric single-primary operands cannot
+ * claim unresolved expansion, and fully proved literal numeric operands cannot
+ * claim an arithmetic coverage barrier. ENV_READ documents have logical
+ * identifiers and one ENV_READ edge (a truncated graph may lack it). A
+ * single-primary conditional ENV_READ owner has a numeric or terminal
+ * predicate. Direct scalar reads of fully static numeric operands agree with
+ * those operands when the bounded analyzer establishes their reference names.
+ * Complete retained test/[ arguments and single terminal operands establish
+ * direct parameter reads within the bounded verification budget. A retained
+ * assignment precedes its owner's argv or belongs to a modeled export argument.
+ * A command that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
  * that command's CWD facts. Document setup edges belong to a single execution
  * owner, and a document's setup and byte-use edges agree on REQUIRED.
@@ -1621,7 +1623,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * truncation; depth zero has no kind bits, positive depth has at least one,
  * and the number of distinct kinds cannot exceed the depth. SEQ, AND, OR, PIPE,
  * BACKGROUND, and GROUP edges together form an acyclic control/containment
- * topology. A retained execution endpoint has at most one incoming
+ * topology. A retained BACKGROUND edge from a CMD requires that CMD to be
+ * backgrounded even under truncation. A retained execution endpoint has at most
+ * one incoming
  * SEQ/AND/OR/BACKGROUND list connector (routed PIPE edges do not count toward
  * that limit). In a nontruncated graph it also has at most one outgoing list
  * connector, except that distinct AND and OR successors can represent an if

@@ -12310,7 +12310,6 @@ TEST(validation_rejects_duplicate_static_test_observation) {
   pass_count++;
 }
 
-
 TEST(validation_rejects_foreign_test_parameter_read) {
   shell_dep_graph_t graph;
   const char *source = "test \"$x\" = y; test -e z";
@@ -12354,6 +12353,47 @@ TEST(validation_rejects_assignment_after_unrelated_argv) {
   pass_count++;
 }
 
+TEST(validation_rejects_static_expansion_uncertainty) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x ]]", "[[ -e a ]]", "[[ -t 1 ]]",
+                           "[[ a == a* ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+    ASSERT(!cmd->conditional_unresolved);
+    cmd->conditional_unresolved = true;
+    cmd->conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_proved_numeric_coverage_barrier) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ 1 -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+  ASSERT(!cmd->conditional_arithmetic_unresolved);
+  cmd->conditional_arithmetic_unresolved = true;
+  cmd->conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
+  graph.status |= SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_foreground_background_connector) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a & b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_BACKGROUND);
+  ASSERT(edge != UINT32_MAX &&
+         graph.nodes[graph.edges[edge].from].cmd.backgrounded);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  graph.nodes[graph.edges[edge].from].cmd.backgrounded = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
 
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
@@ -12637,6 +12677,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_foreign_test_parameter_read);
   RUN(validation_rejects_foreign_terminal_parameter_read);
   RUN(validation_rejects_assignment_after_unrelated_argv);
+  RUN(validation_rejects_static_expansion_uncertainty);
+  RUN(validation_rejects_proved_numeric_coverage_barrier);
+  RUN(validation_rejects_truncated_foreground_background_connector);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

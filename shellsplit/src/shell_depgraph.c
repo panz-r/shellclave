@@ -20408,6 +20408,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
         dep_validation_error(
             &r, "CMD node %u: unresolved string has definite truth", i);
+      if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_operand_count && n->cmd.conditional_unresolved &&
+          !shell_conditional_numeric(n->cmd.conditional_predicate)) {
+        bool dynamic = false;
+        for (unsigned side = 0; side < n->cmd.conditional_operand_count; ++side)
+          dynamic |= shell_conditional_word_dynamic(
+              n->cmd.conditional_operands[side],
+              n->cmd.conditional_operand_lengths[side]);
+        if (!dynamic)
+          dep_validation_error(
+              &r, "CMD node %u: static operand marked unresolved", i);
+      }
       arithmetic_barrier |= n->cmd.conditional_arithmetic_unresolved;
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_operand_count == 1 &&
@@ -20430,18 +20442,21 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_operand_count == 2 &&
           shell_conditional_numeric(n->cmd.conditional_predicate) &&
-          n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) {
+          (n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
+           n->cmd.conditional_arithmetic_unresolved)) {
         /* Reuse the checked scalar analyzer, without borrowing or changing
          * any active parse's scratch state. A proof that exceeds the bounded
          * private scratch space remains unknown here. */
         shell_source_operation_t previous = shell_source_operation_suspend();
         shell_arithmetic_scalar_result_t operands[2];
+        bool proved = true;
         for (unsigned side = 0; side < 2; side++) {
           const char *word = n->cmd.conditional_operands[side];
           uint32_t length = n->cmd.conditional_operand_lengths[side];
           shell_source_operation_begin(word, length);
           operands[side] = shell_conditional_arithmetic_operand(
               word, length, NULL, 0, false, NULL, NULL);
+          proved &= !shell_source_scratch_exhausted();
           shell_source_operation_end();
         }
         shell_source_operation_restore(previous);
@@ -20457,7 +20472,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                   n->cmd.conditional_operands[side],
                   n->cmd.conditional_operand_lengths[side]))
             unprovable_literal = true;
-        if (unprovable_literal) {
+        if (n->cmd.conditional_arithmetic_unresolved) {
+          if (proved && operands[0].result.known && operands[1].result.known &&
+              !operands[0].references && !operands[1].references &&
+              !operands[0].unresolved && !operands[1].unresolved)
+            dep_validation_error(&r, "CMD node %u: proved arithmetic barrier",
+                                 i);
+        } else if (unprovable_literal) {
           dep_validation_error(&r, "CMD node %u: unproven numeric truth", i);
         } else if (operands[0].result.known && operands[1].result.known) {
           shell_numeric_comparison_t comparison =
@@ -21581,7 +21602,6 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
             from_group == to_group) &&
            (e->type != SHELL_EDGE_BACKGROUND || ft != SHELL_NODE_CMD ||
-            (g->status & SHELL_DEP_STATUS_TRUNCATED) ||
             g->nodes[e->from].cmd.backgrounded);
       break;
     }
