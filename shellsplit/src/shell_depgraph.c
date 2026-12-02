@@ -4123,18 +4123,20 @@ static bool dep_expression_command(const shell_dep_graph_t *g, uint32_t node) {
  * READ/WRITE/APPEND or redirected SUBST byte flow; when capacity truncation
  * exits before descriptor routing runs, convert raw syntactic redirect edges
  * on such commands into FD_OPEN setup edges so the partial graph satisfies
- * the public contract. */
-static SHELL_NONNULL(1) void dep_convert_expression_io_to_fd_open(
-    shell_dep_graph_t *out) {
+ * the public contract. Copied child nodes have no local range and their
+ * effective diagnostic routes have already been resolved. */
+static SHELL_NONNULL(1, 2) void dep_convert_expression_io_to_fd_open(
+    shell_dep_graph_t *out, const uint32_t *node_range) {
   for (uint32_t edge = 0; edge < out->edge_count; edge++) {
     shell_dep_edge_t *e = &out->edges[edge];
     if ((e->type == SHELL_EDGE_READ ||
          (e->type == SHELL_EDGE_SUBST && e->flags == SHELL_DEP_EDGE_FLAG_NONE &&
           e->target_fd != SHELL_DEP_FD_NONE)) &&
-        dep_expression_command(out, e->to)) {
+        node_range[e->to] != UINT32_MAX && dep_expression_command(out, e->to)) {
       e->type = SHELL_EDGE_FD_OPEN;
       e->flags = SHELL_DEP_EDGE_FLAG_NONE;
     } else if ((e->type == SHELL_EDGE_WRITE || e->type == SHELL_EDGE_APPEND) &&
+               node_range[e->from] != UINT32_MAX &&
                dep_expression_command(out, e->from)) {
       e->flags = e->type == SHELL_EDGE_APPEND
                      ? SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND
@@ -17353,7 +17355,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
        * final resolution. An incomplete construction cannot expose them. */
       if (process_routes.private_edges)
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-      dep_convert_expression_io_to_fd_open(out);
+      dep_convert_expression_io_to_fd_open(out, node_range);
       out->status |= SHELL_DEP_STATUS_TRUNCATED;
       return SHELL_DEP_ETRUNC;
     }

@@ -12547,6 +12547,36 @@ TEST(validation_rejects_process_word_collector_setup) {
   pass_count++;
 }
 
+TEST(truncated_recursive_expression_diagnostics_are_flow) {
+  static const struct {
+    const char *source;
+    uint32_t nodes;
+    shell_dep_edge_type_t flow;
+  } cases[] = {
+      {"echo $([[ co$((1)) -eq 1 ]] 2>>f); a", 4, SHELL_EDGE_APPEND},
+      {"echo $(a; [[ co$((1)) -eq 1 ]] 2>&1; a); b", 6, SHELL_EDGE_WRITE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.max_nodes = cases[i].nodes;
+    limits.max_edges = 32;
+    shell_dep_graph_t graph = {0};
+    ASSERT(shell_dep_graph_parse(cases[i].source, strlen(cases[i].source), ".",
+                                 &limits, &graph) == SHELL_DEP_ETRUNC);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    bool diagnostic = false;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      const shell_dep_edge_t *edge = &graph.edges[j];
+      diagnostic |=
+          edge->type == cases[i].flow && edge->source_fd == 2 &&
+          graph.nodes[edge->from].type == SHELL_NODE_CMD &&
+          graph.nodes[edge->from].cmd.kind == SHELL_COMMAND_CONDITIONAL;
+    }
+    ASSERT(diagnostic);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12840,6 +12870,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unowned_static_dynamic_name);
   RUN(validation_rejects_wrong_group_opener_kind);
   RUN(validation_rejects_process_word_collector_setup);
+  RUN(truncated_recursive_expression_diagnostics_are_flow);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
