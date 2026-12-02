@@ -20583,6 +20583,11 @@ static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
                        : dep_time_contains_command(time, &member->cmd);
   if (!contained)
     return false;
+  /* A measured span cannot reach a retained list successor, even if that
+   * successor does not claim the same timer. The indexed successor start
+   * supplies evidence without relying on effective pipe routes. */
+  if (dep_time_contains_span(time, index->list_successor_start[owner], 1))
+    return false;
   uint32_t target = index->time_target[time_id - 1];
   if (target >= graph->node_count || !dep_is_execution_node(graph, target))
     return truncated;

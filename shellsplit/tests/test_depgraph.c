@@ -13671,7 +13671,22 @@ TEST(validation_rejects_timing_crossing_list_connector) {
     b->pipeline_time_id = a->pipeline_time_id;
     b->pipeline_time_mode = a->pipeline_time_mode;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
+  /* The successor bounds the TIME span even without claiming membership. */
+  ASSERT(parse("time a; b", &graph) == SHELL_DEP_OK);
+  int successor = find_nth_cmd(&graph, 1);
+  int timer = find_time(&graph);
+  ASSERT(successor >= 0 && timer >= 0);
+  shell_dep_time_t *time = &graph.nodes[timer].time;
+  time->length = (uint32_t)(graph.nodes[successor].cmd.tokens[0] - time->start);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ++time->length;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
   ASSERT(parse("time a | b; time c", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
