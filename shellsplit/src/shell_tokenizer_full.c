@@ -1761,6 +1761,7 @@ typedef struct {
    * Declaration syntax requires a literal unquoted command spelling, not a
    * runtime or quote-removed builtin identity. Each word is classified once. */
   bool assignment_prefix_open, declaration_operands;
+  bool assignment_word_seen;
   size_t word_end;
   /* True only after a real list terminator completed the preceding stage.
    * An otherwise empty `time` prefix may end at top-level EOF, but it may not
@@ -1770,6 +1771,9 @@ typedef struct {
    * escaped physical line ending may intervene; an ordinary newline or
    * comment starts a new list context instead of supplying that word. */
   bool redirect_operand;
+  /* Bash's lexer preserves assignment-word recognition for the operand of a
+   * later &>> while a redirect-only command still has no command word. */
+  bool redirect_both_append_after_leading_redirect;
   size_t redirect_operator_end;
   /* A compound command is a complete pipeline stage, but POSIX permits a
    * trailing redirect list before the next list operator.  Keep that narrow
@@ -2360,6 +2364,24 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       }
     }
     if (state.redirect_operand) {
+      if (state.redirect_both_append_after_leading_redirect && !literal_token) {
+        shell_source_assignment_word_t assignment;
+        size_t array_end = 0;
+        array_word_t redirect_array = shell_tokenizer_array_assignment_probe(
+            input, input_length, token.position, true, &array_end);
+        size_t subscript_open = 0, subscript_after = 0;
+        bool complete_subscript =
+            shell_source_word_subscript(input, input_length, token.position,
+                                        &subscript_open, &subscript_after);
+        if ((redirect_array == ARRAY_WORD_UNCLASSIFIED &&
+             !complete_subscript) ||
+            redirect_array == ARRAY_WORD_INDEXED ||
+            redirect_array == ARRAY_WORD_COMPOUND ||
+            shell_source_parse_scalar_assignment_word(
+                input + token.position, token.length, &assignment))
+          return list_invalid_at(draft, token.position);
+      }
+      state.redirect_both_append_after_leading_redirect = false;
       /* The next lexer token begins exactly at the operator end for a raw
        * line break, so a gap-only check cannot distinguish it from an
        * adjacent operand.  A physical line ending terminates the command; it
@@ -2821,6 +2843,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
                   input, input_length, token.position, &declaration_end) &&
               declaration_end == token.position + token.length;
           state.assignment_prefix_open = false;
+        } else {
+          state.assignment_word_seen = true;
         }
       }
     }
@@ -2828,12 +2852,17 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
      * A leading redirect still leaves the first command word pending. */
     if (shell_token_type_is_redirection(token.type))
       state.declaration_operands = false;
+    bool was_needs_stage = state.needs_stage;
     state.needs_stage = false;
     state.pipeline_start = false;
     state.prefix = shell_pipeline_prefix_state_initial(false);
     state.may_end = false;
     if (!literal_token && shell_token_type_is_redirection(token.type)) {
+      bool later_both_append =
+          token.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND && !was_needs_stage &&
+          state.assignment_prefix_open && !state.assignment_word_seen;
       state.redirect_operand = full_redirection_consumes_next(&token);
+      state.redirect_both_append_after_leading_redirect = later_both_append;
       state.redirect_operator_end = token.position + token.length;
     }
     state.after_group = false;
