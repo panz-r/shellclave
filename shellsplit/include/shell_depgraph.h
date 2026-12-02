@@ -1554,6 +1554,7 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * ordinary and conditional word contexts. A redundant resolved value of
  * such a spelling must match its decoded value. A spelling dynamic in both
  * contexts requires dynamic or resolved metadata even without an owner.
+ * Unowned explicit FILE spans in complete graphs represent one shell word.
  * Conditional filesystem
  * operands preserve their own dynamic expansion classification; any redundant
  * resolved value of a static operand must equal its decoded spelling, including

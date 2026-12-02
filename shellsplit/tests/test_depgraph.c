@@ -13583,6 +13583,33 @@ TEST(validation_rejects_duplicate_cwd_pool_entries) {
   pass_count++;
 }
 
+TEST(test_path_continuation_matches_retained_argv) {
+  static const char *const sources[] = {
+      "test -e a\\\n",         "test a -nt b\\\n", "test -e \"$x\"\\\n",
+      "echo $(test -e a\\\n)", "[ -e a ]\\\n",     "command test a -ot b\\\n",
+      "test -e a\\\n; b",      "test -e a\\\nlong"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(find_doc(&graph, SHELL_DOC_FILE) >= 0);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_unowned_multiword_file) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("false && cat <f g", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "f");
+  ASSERT(file >= 0);
+  graph.nodes[file].doc.path_len = 3;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false && cat <'f g'", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13922,6 +13949,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_unopened_literal_file);
   RUN(validation_rejects_unowned_dynamic_path_claiming_static);
   RUN(validation_rejects_duplicate_cwd_pool_entries);
+  RUN(test_path_continuation_matches_retained_argv);
+  RUN(validation_rejects_unowned_multiword_file);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

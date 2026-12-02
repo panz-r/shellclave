@@ -17984,9 +17984,13 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       if (!conditional_command &&
           dep_owner_phase_active(&parse_context, cmd_node_idx,
                                  DEP_SNAPSHOT_BODY_WORD, UINT32_MAX)) {
-        dep_test_file_context_t context = {
-            out,          max_nodes,       max_edges,
-            cmd_node_idx, argument_values, parse_context.unresolved_paths};
+        dep_test_file_context_t context = {out,
+                                           max_nodes,
+                                           max_edges,
+                                           cmd_node_idx,
+                                           argument_values,
+                                           &tokens,
+                                           parse_context.unresolved_paths};
         shell_test_observe_files(test_source->test, dep_observe_test_file,
                                  &context);
         shell_test_observe_comparisons(test_source->test,
@@ -21662,6 +21666,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                   index.comparison_operand_count[i];
           if (shape_valid && !operand_uses && !index.doc_opened[i] &&
               !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
+            if (!(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+                !dep_source_word_span_valid(doc->path, doc->path_len))
+              shape_valid = false;
             bool ordinary_dynamic =
                 dep_file_name_flags(doc->path, doc->path_len);
             bool conditional_dynamic =

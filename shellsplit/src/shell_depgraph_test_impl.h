@@ -75,6 +75,7 @@ typedef struct {
   shell_dep_graph_t *graph;
   uint32_t max_nodes, max_edges, owner;
   const shell_dep_word_value_t *const *values;
+  const dep_token_list_t *tokens;
   uint8_t *unresolved_paths;
 } dep_test_file_context_t;
 
@@ -158,12 +159,15 @@ static SHELL_NONNULL(1, 2, 4) void dep_observe_test_comparison(
   for (unsigned i = 0; i < 2; ++i) {
     const shell_test_value_t *word = words[i];
     const shell_dep_word_value_t *value = ctx->values[word->token];
+    /* The test projection may retain erased trailing continuations that
+     * the graph argv range excludes. Publish the canonical argv occurrence. */
+    dep_token_t source = ctx->tokens->tokens[word->token];
     operands[i] = (dep_file_comparison_operand_t){
-        .source = {word->source, (uint32_t)word->length},
+        .source = source,
         .value = value,
         .dynamic = value ? value->dynamic
                          : shell_source_argument_has_dynamic_syntax(
-                               word->source, word->length),
+                               source.start, source.len),
         .empty = word->known && !word->value_length};
   }
   dep_add_file_comparison(ctx->graph, ctx->max_nodes, ctx->max_edges,
@@ -176,10 +180,10 @@ static SHELL_NONNULL(1, 3) void dep_observe_test_file(
   dep_test_file_context_t *ctx = context;
   if (word->known && !word->value_length)
     return;
-  dep_token_t source = {word->source, (uint32_t)word->length};
+  dep_token_t source = ctx->tokens->tokens[word->token];
   const shell_dep_word_value_t *value = ctx->values[word->token];
   bool dynamic =
-      shell_source_argument_has_dynamic_syntax(word->source, word->length);
+      shell_source_argument_has_dynamic_syntax(source.start, source.len);
   dep_add_file_test(ctx->graph, ctx->max_nodes, ctx->max_edges, ctx->owner,
                     &source, value, dynamic, tests, ctx->unresolved_paths);
 }
