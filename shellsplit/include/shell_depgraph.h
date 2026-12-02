@@ -1564,7 +1564,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * literal arithmetic result, unary or binary string truth, static pattern
  * match, known-empty unary filesystem operand, invalid literal terminal
  * descriptor, or checked numeric comparison agrees with its retained expression
- * facts. A supported
+ * facts. A decoded literal terminal descriptor with unknown runtime state
+ * cannot establish definite truth. A supported
  * literal numeric operand outside the checked proof domain cannot establish
  * definite comparison truth. Literal nonempty filesystem operands do not
  * establish definite truth without the decisive empty-operand facts. In a
@@ -1573,11 +1574,14 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * retained as an unreached or comparison operand. A nonempty literal pathname
  * cannot claim EXPANSION_FAILED. Single-primary conditional summaries must
  * agree with their FILE_TEST or FILE_COMPARISON relations, including the
- * borrowed operand spans. Conditional operand spans are ordered and contained
+ * borrowed operand spans. Within the bounded verification budget, conditional
+ * summaries agree with the grammar of the retained expression, including
+ * negation and operands. Conditional operand spans are ordered and contained
  * in the borrowed expression; only numeric or compound conditions may carry an
  * arithmetic coverage barrier. Static nonnumeric single-primary operands cannot
  * claim unresolved expansion, and fully proved literal numeric operands cannot
- * claim an arithmetic coverage barrier. ENV_READ documents have logical
+ * claim an arithmetic coverage barrier or unresolved expansion. ENV_READ
+ * documents have logical
  * identifiers and one ENV_READ edge (a truncated graph may lack it). A
  * single-primary conditional ENV_READ owner has a numeric or terminal
  * predicate. Direct scalar reads of fully static numeric operands agree with

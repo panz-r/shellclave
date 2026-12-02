@@ -19454,6 +19454,48 @@ static SHELL_NONNULL(1) bool dep_conditional_spans_valid(
   return true;
 }
 
+/* The external validation boundary may receive a forged summary even when
+ * its operand spans are ordered and individually readable. Replay just the
+ * bounded retained expression, not the submitted command or its fast parse.
+ * Whitespace framing supplies the delimiters omitted by the public span. */
+static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
+    const shell_dep_cmd_t *cmd) {
+  char source[4096];
+  size_t length = cmd->conditional_expression_length;
+  if (length > sizeof(source) - 6)
+    return true; /* Beyond the private verification budget. */
+  memcpy(source, "[[ ", 3);
+  memcpy(source + 3, cmd->conditional_expression, length);
+  memcpy(source + 3 + length, " ]]", 3);
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(source, length + 6);
+  shell_conditional_t condition =
+      shell_conditional_parse(source, length + 6, 0);
+  bool limited = shell_source_scratch_exhausted() ||
+                 condition.frame == SHELL_CONDITIONAL_LIMIT;
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  if (limited)
+    return true;
+  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition.after != length + 6 ||
+      condition.operand_count != cmd->conditional_operand_count ||
+      condition.predicate != cmd->conditional_predicate ||
+      condition.negated != cmd->conditional_negated)
+    return false;
+  for (unsigned side = 0; side < condition.operand_count; ++side) {
+    if (condition.operands[side] < 3 || condition.operands[side] - 3 > length ||
+        condition.operand_lengths[side] >
+            length - (condition.operands[side] - 3) ||
+        cmd->conditional_operands[side] !=
+            cmd->conditional_expression + (condition.operands[side] - 3) ||
+        cmd->conditional_operand_lengths[side] !=
+            condition.operand_lengths[side])
+      return false;
+  }
+  return true;
+}
+
 /* Whether node is a FILE document whose name failed to expand: no file was
  * opened for it, so no setup or byte flow may touch it. A dynamic-name SUBST
  * edge still describes the expansion that was attempted. */
@@ -20114,10 +20156,22 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
   shell_source_operation_t previous = shell_source_operation_suspend();
   shell_source_operation_begin(source, left + right);
   bool known = shell_conditional_evaluate(source, &primary, values, &truth);
+  /* A decoded literal terminal descriptor can be unknown only because its
+   * terminal state belongs to the executor. A definite result in that case
+   * is not a proof from the retained expression. Dynamic operands may have
+   * been resolved by the callback; a scratch-limited proof is conservative. */
+  size_t decoded = 0;
+  bool runtime_terminal =
+      !known && cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL &&
+      !shell_conditional_word_dynamic(source, left) &&
+      shell_process_measure_word_value(source, left, &decoded) ==
+          SHELL_PROCESS_OK &&
+      !shell_source_scratch_exhausted();
   shell_source_operation_end();
   shell_source_operation_restore(previous);
-  return !known || cmd->conditional_truth == (truth ? SHELL_CONDITIONAL_TRUE
-                                                    : SHELL_CONDITIONAL_FALSE);
+  return !runtime_terminal && (!known || cmd->conditional_truth ==
+                                             (truth ? SHELL_CONDITIONAL_TRUE
+                                                    : SHELL_CONDITIONAL_FALSE));
 }
 
 static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
@@ -20396,7 +20450,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            n->cmd.conditional_operand_count !=
                shell_conditional_arity(n->cmd.conditional_predicate) ||
            n->cmd.conditional_truth > SHELL_CONDITIONAL_TRUE ||
-           !dep_conditional_spans_valid(&n->cmd))) {
+           !dep_conditional_spans_valid(&n->cmd) ||
+           !dep_conditional_summary_valid(&n->cmd))) {
         dep_validation_error(&r, "CMD node %u: invalid conditional metadata",
                              i);
         continue;
@@ -20443,7 +20498,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           n->cmd.conditional_operand_count == 2 &&
           shell_conditional_numeric(n->cmd.conditional_predicate) &&
           (n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
-           n->cmd.conditional_arithmetic_unresolved)) {
+           n->cmd.conditional_arithmetic_unresolved ||
+           n->cmd.conditional_unresolved)) {
         /* Reuse the checked scalar analyzer, without borrowing or changing
          * any active parse's scratch state. A proof that exceeds the bounded
          * private scratch space remains unknown here. */
@@ -20472,12 +20528,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                   n->cmd.conditional_operands[side],
                   n->cmd.conditional_operand_lengths[side]))
             unprovable_literal = true;
+        bool literal_proof =
+            proved && operands[0].result.known && operands[1].result.known &&
+            !operands[0].references && !operands[1].references &&
+            !operands[0].unresolved && !operands[1].unresolved;
+        if (literal_proof && n->cmd.conditional_unresolved)
+          dep_validation_error(&r, "CMD node %u: proved numeric expansion", i);
         if (n->cmd.conditional_arithmetic_unresolved) {
-          if (proved && operands[0].result.known && operands[1].result.known &&
-              !operands[0].references && !operands[1].references &&
-              !operands[0].unresolved && !operands[1].unresolved)
+          if (literal_proof)
             dep_validation_error(&r, "CMD node %u: proved arithmetic barrier",
                                  i);
+        } else if (n->cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN) {
+          /* An unreached primary need not retain a definite result. */
         } else if (unprovable_literal) {
           dep_validation_error(&r, "CMD node %u: unproven numeric truth", i);
         } else if (operands[0].result.known && operands[1].result.known) {

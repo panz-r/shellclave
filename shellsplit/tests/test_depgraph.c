@@ -12395,6 +12395,65 @@ TEST(validation_rejects_truncated_foreground_background_connector) {
   pass_count++;
 }
 
+TEST(validation_rejects_forged_conditional_summary) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -n x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+  cmd->conditional_predicate = SHELL_CONDITIONAL_STRING_EMPTY;
+  cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -n x ]]", &graph) == SHELL_DEP_OK);
+  cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+  cmd->conditional_negated = true;
+  cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ ( ! -n x ) ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ x && y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+  cmd->conditional_operand_count = 1;
+  cmd->conditional_predicate = SHELL_CONDITIONAL_STRING_NONEMPTY;
+  cmd->conditional_operands[0] = cmd->conditional_expression + 1;
+  cmd->conditional_operand_lengths[0] = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_definite_literal_terminal_state) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"[[ -t 1 ]]", "[[ ! -t ' +01 ' ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+    ASSERT(cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -t bad ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_proved_numeric_expansion_uncertainty) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ 1 -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+  ASSERT(!cmd->conditional_unresolved);
+  cmd->conditional_unresolved = true;
+  cmd->conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ $x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12680,6 +12739,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_static_expansion_uncertainty);
   RUN(validation_rejects_proved_numeric_coverage_barrier);
   RUN(validation_rejects_truncated_foreground_background_connector);
+  RUN(validation_rejects_forged_conditional_summary);
+  RUN(validation_rejects_definite_literal_terminal_state);
+  RUN(validation_rejects_proved_numeric_expansion_uncertainty);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
