@@ -1440,9 +1440,10 @@ bool shell_dep_doc_write_content(const shell_dep_doc_t *doc, char *destination,
  * are quote-removed; ENV_READ names are already logical bytes. The write
  * API is failure-atomic and does not add a NUL terminator. Other document
  * kinds, malformed assignment spans, and invalid ENV_READ identifiers or
- * absent-value metadata are rejected. The destination must not
- * overlap borrowed name/assignment storage, including its value; this caller
- * precondition is not checked at runtime. */
+ * absent-value metadata are rejected. Assignment spans are checked for a
+ * single source word within the bounded word-verification budget. The
+ * destination must not overlap borrowed name/assignment storage, including
+ * its value; this caller precondition is not checked at runtime. */
 bool shell_dep_doc_env_name_length(const shell_dep_doc_t *doc,
                                    size_t *name_length) SHELL_NONNULL(1, 2);
 bool shell_dep_doc_write_env_name(const shell_dep_doc_t *doc, char *destination,
@@ -1523,8 +1524,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * of each of its filesystem observations. A retained ARG pathname follows
  * the first argv word and a retained test operand follows the effective
  * command word when available, including under truncation.
- * Explicit opened FILE, HEREDOC, and HERESTRING documents and valued
- * assignments represent distinct source starts.
+ * Explicit opened FILE documents, all HEREDOC and HERESTRING documents,
+ * and valued assignments represent distinct source starts.
  * Nonempty simple commands, expression commands,
  * and groups have distinct first argv, expression, or opener occurrences.
  * Within the bounded word-verification budget, each retained argv, opened

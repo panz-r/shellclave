@@ -13311,6 +13311,27 @@ TEST(validation_rejects_reversed_effective_pipe_pair) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_unopened_here_input) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"false && cat <<<x", "false && cat <<EOF\nx\nEOF\n"};
+  const shell_dep_doc_kind_t kinds[] = {SHELL_DOC_HERESTRING,
+                                        SHELL_DOC_HEREDOC};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int doc = find_doc(&graph, kinds[i]);
+    ASSERT(doc >= 0);
+    for (uint32_t edge = 0; edge < graph.edge_count; ++edge)
+      ASSERT(graph.edges[edge].from != (uint32_t)doc &&
+             graph.edges[edge].to != (uint32_t)doc);
+    graph.nodes[graph.node_count++] = graph.nodes[doc];
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("false && cat <<<x; false && cat <<<x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_truncated_operand_preceding_owner) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo ./a; b", &graph) == SHELL_DEP_OK);
@@ -13339,6 +13360,37 @@ TEST(validation_rejects_truncated_operand_preceding_owner) {
   ASSERT(parse("command test -e a; echo ./b", &graph) == SHELL_DEP_OK);
   graph.status |= SHELL_DEP_STATUS_TRUNCATED;
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(env_name_api_rejects_multiword_assignment_span) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("x=1 y", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int index = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(index >= 0);
+  shell_dep_doc_t doc = graph.nodes[index].doc;
+  size_t length = 99, written = 99;
+  char name[16];
+  ASSERT(shell_dep_doc_env_name_length(&doc, &length) && length == 1);
+  ASSERT(shell_dep_doc_env_name_equals(&doc, "x", 1));
+  doc.value_len = 3;
+  length = 99;
+  memset(name, '#', sizeof(name));
+  ASSERT(!shell_dep_doc_env_name_length(&doc, &length) && length == 0);
+  ASSERT(!shell_dep_doc_env_name_equals(&doc, "x", 1));
+  ASSERT(!shell_dep_doc_write_env_name(&doc, name, sizeof(name), &written) &&
+         written == 0);
+  for (size_t i = 0; i < sizeof(name); ++i)
+    ASSERT(name[i] == '#');
+  ASSERT(parse("x='one two' y", &graph) == SHELL_DEP_OK);
+  index = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(index >= 0 && shell_dep_graph_validate(&graph).valid);
+  ASSERT(shell_dep_doc_env_name_equals(&graph.nodes[index].doc, "x", 1));
+  ASSERT(parse("export 'x=one two'", &graph) == SHELL_DEP_OK);
+  index = find_doc(&graph, SHELL_DOC_ENVVAR);
+  ASSERT(index >= 0 && shell_dep_graph_validate(&graph).valid);
+  ASSERT(shell_dep_doc_env_name_equals(&graph.nodes[index].doc, "x", 1));
   pass_count++;
 }
 
@@ -13671,7 +13723,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_compound_numeric_coverage);
   RUN(validation_rejects_reversed_list_source_order);
   RUN(validation_rejects_reversed_effective_pipe_pair);
+  RUN(validation_rejects_duplicate_unopened_here_input);
   RUN(validation_rejects_truncated_operand_preceding_owner);
+  RUN(env_name_api_rejects_multiword_assignment_span);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

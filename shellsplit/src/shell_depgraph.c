@@ -165,6 +165,9 @@ bool shell_dep_doc_write_content(const shell_dep_doc_t *doc, char *destination,
   return true;
 }
 
+static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
+                                                        size_t length);
+
 static SHELL_NONNULL(1, 4) bool dep_doc_env_assignment(
     const shell_dep_doc_t *doc, shell_source_byte_visitor_t visitor,
     void *context, shell_source_decoded_assignment_t *out) {
@@ -176,7 +179,8 @@ static SHELL_NONNULL(1, 4) bool dep_doc_env_assignment(
       doc->value_len > UINT32_MAX - (value - start))
     return false;
   size_t word_length = (size_t)(value - start) + doc->value_len;
-  return shell_source_scan_decoded_assignment(doc->name, word_length, visitor,
+  return dep_source_word_span_valid(doc->name, word_length) &&
+         shell_source_scan_decoded_assignment(doc->name, word_length, visitor,
                                               context, out) &&
          out->source_delimiter && out->equals + 1 == value - start &&
          out->name_end == doc->name_len;
@@ -21684,11 +21688,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         shape_valid = false;
       if (shape_valid && spans_valid &&
           ((doc->kind == SHELL_DOC_ENVVAR && doc->value) ||
-           (index.doc_opened[i] &&
-            ((doc->kind == SHELL_DOC_FILE &&
-              !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) ||
-             doc->kind == SHELL_DOC_HEREDOC ||
-             doc->kind == SHELL_DOC_HERESTRING)))) {
+           doc->kind == SHELL_DOC_HEREDOC ||
+           doc->kind == SHELL_DOC_HERESTRING ||
+           (index.doc_opened[i] && doc->kind == SHELL_DOC_FILE &&
+            !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)))) {
         uint32_t match = 0;
         document_root = shell_avl_insert(
             document_occurrences, document_root, i + 1, SHELL_DEP_MAX_NODES,
