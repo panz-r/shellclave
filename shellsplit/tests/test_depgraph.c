@@ -12696,6 +12696,47 @@ TEST(validation_rejects_wrong_compound_file_predicate) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_truncated_list_successors) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a; b; c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t first = round4_edge(&graph, SHELL_EDGE_SEQ);
+  ASSERT(first != UINT32_MAX);
+  uint32_t second = UINT32_MAX;
+  for (uint32_t i = first + 1; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_SEQ)
+      second = i;
+  ASSERT(second != UINT32_MAX);
+  graph.edges[second].from = graph.edges[first].from;
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[second].type = SHELL_EDGE_OR;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("if a; then b; else c; fi", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_fictitious_exec_target) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"a b", "builtin echo x"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    graph.nodes[owner].cmd.effective_command_token = 1;
+    graph.nodes[owner].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_EXEC;
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("builtin exec -a alias /bin/bash -s", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12996,6 +13037,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unresolved_terminal_truth);
   RUN(validation_rejects_static_compound_substitution_consumer);
   RUN(validation_rejects_wrong_compound_file_predicate);
+  RUN(validation_rejects_duplicate_truncated_list_successors);
+  RUN(validation_rejects_truncated_fictitious_exec_target);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

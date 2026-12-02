@@ -1561,9 +1561,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * command has no dynamic expansion syntax. With complete retained argv, its
  * wrapper and index agree with a statically established target; complete
  * retained argv cannot conceal a statically established execution target.
- * Definite stdin shell-code consumption requires a known Bash target in a
- * nontruncated graph and agrees with the Bash invocation grammar. Definite
- * absence of stdin shell-code consumption also agrees with the modeled
+ * A claimed exec target must agree with the retained wrapper/option prefix
+ * even under truncation. Definite stdin shell-code consumption requires a
+ * known Bash target in a nontruncated graph and agrees with the Bash
+ * invocation grammar. Definite absence of stdin shell-code consumption also
+ * agrees with the modeled
  * classifier; a dynamic target or an unmodeled shell interpreter cannot
  * establish NONE. A provable
  * literal arithmetic result, unary or binary string truth, static pattern
@@ -1641,9 +1643,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * most one incoming SEQ/AND/OR/BACKGROUND list connector (routed PIPE edges do
  * not count toward the limit). A list connector stays within one lexical
  * container. Even under truncation it cannot connect endpoints with two
- * different retained immediate containers. In a nontruncated graph an endpoint
- * also has at most one outgoing list connector, except that distinct AND and
- * OR successors can represent an if condition's alternatives.
+ * different retained immediate containers. An endpoint also has at most one
+ * outgoing list connector, except that distinct AND and OR successors can
+ * represent an if condition's alternatives. Truncation permits missing if
+ * containment for that pair.
  * Shell-word and dynamic-name SUBST edges form a
  * separate acyclic expansion ancestry relation, including capture producers,
  * group containment, and directly timed targets; unflagged process-substitution

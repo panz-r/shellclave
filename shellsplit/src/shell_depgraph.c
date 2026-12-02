@@ -19017,13 +19017,32 @@ static bool dep_env_observer_valid(const shell_dep_cmd_t *cmd, bool truncated) {
  * wrapper scanner does. A known command/builtin target must agree with the
  * wrapper steps that actually reach it. Exec has a separate option grammar. */
 static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
-  if (!cmd->effective_command_known ||
-      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC)
+  if (!cmd->effective_command_known)
     return true;
   if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
       cmd->effective_command_token >= cmd->token_count || !cmd->tokens[0] ||
       !cmd->token_lens[0])
     return false;
+  if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
+    /* The retained prefix must actually reach exec and its claimed target.
+     * Truncation may remove later arguments, not change that prefix. */
+    dep_token_list_t argv = {.count = cmd->effective_command_token + 1};
+    for (uint32_t i = 0; i < argv.count; ++i) {
+      if (!cmd->tokens[i] || !cmd->token_lens[i])
+        return false;
+      argv.tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
+    }
+    uint32_t effective = 0;
+    bool dynamic = false, persistent = false;
+    const dep_token_t *word = dep_effective_static_builtin(
+        &argv, 0, &effective, &dynamic, &persistent, NULL, NULL);
+    if (!word || !dep_token_static_equals(word, "exec"))
+      return false;
+    dep_exec_analysis_t exec = dep_analyze_exec(&argv, effective, persistent);
+    return exec.kind == DEP_EXEC_REPLACE &&
+           exec.target.start == cmd->tokens[cmd->effective_command_token] &&
+           exec.target.len == cmd->token_lens[cmd->effective_command_token];
+  }
   shell_source_wrapper_state_t state = {0};
   shell_source_wrapper_step_t step =
       shell_source_wrapper_start(&state, cmd->tokens[0], cmd->token_lens[0]);
@@ -21808,17 +21827,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            index.list_predecessors[e->to] == 1 &&
-           ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
-            (!index.duplicate_list_successor[e->from] &&
-             /* Only an if/elif condition can have two list successors (both
-              * AND and OR). An unconditional or background connector cannot
-              * coexist with another connector. */
-             ((index.list_successors[e->from] &
-               (index.list_successors[e->from] - 1u)) == 0 ||
-              (index.list_successors[e->from] ==
-                   ((1u << (SHELL_EDGE_AND - SHELL_EDGE_SEQ)) |
-                    (1u << (SHELL_EDGE_OR - SHELL_EDGE_SEQ))) &&
-               from_group != 0 && from_group <= g->node_count &&
+           !index.duplicate_list_successor[e->from] &&
+           /* Truncation can hide an enclosing if, not add list connectors.
+            * AND/OR are the only possible two-successor combination. */
+           ((index.list_successors[e->from] &
+             (index.list_successors[e->from] - 1u)) == 0 ||
+            (index.list_successors[e->from] ==
+                 ((1u << (SHELL_EDGE_AND - SHELL_EDGE_SEQ)) |
+                  (1u << (SHELL_EDGE_OR - SHELL_EDGE_SEQ))) &&
+             ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
+              (from_group != 0 && from_group <= g->node_count &&
                g->nodes[from_group - 1u].type == SHELL_NODE_GROUP &&
                g->nodes[from_group - 1u].group.kind == SHELL_GROUP_IF)))) &&
            (from_group == to_group ||
