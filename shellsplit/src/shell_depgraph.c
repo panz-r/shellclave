@@ -19058,6 +19058,9 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
                                         cmd->token_lens[token]);
     if (step == SHELL_SOURCE_WRAPPER_STATIC_TARGET)
       return token == cmd->effective_command_token &&
+             (wrapper != SHELL_SOURCE_WRAPPER_BUILTIN ||
+              shell_source_word_is_builtin(cmd->tokens[token],
+                                           cmd->token_lens[token])) &&
              cmd->effective_command_wrapper ==
                  (wrapper == SHELL_SOURCE_WRAPPER_BUILTIN
                       ? SHELL_DEP_COMMAND_BUILTIN
@@ -20305,11 +20308,20 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
                                  const dep_validation_index_t *index,
                                  uint32_t owner, uint32_t time_id) {
-  if (!time_id || (graph->status & SHELL_DEP_STATUS_TRUNCATED))
+  if (!time_id)
     return true;
+  bool truncated = (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+  const shell_dep_time_t *time = &graph->nodes[time_id - 1].time;
+  const shell_dep_node_t *member = &graph->nodes[owner];
+  bool contained = member->type == SHELL_NODE_GROUP
+                       ? dep_time_contains_span(time, member->group.start,
+                                                member->group.length)
+                       : dep_time_contains_command(time, &member->cmd);
+  if (!contained)
+    return false;
   uint32_t target = index->time_target[time_id - 1];
   if (target >= graph->node_count || !dep_is_execution_node(graph, target))
-    return false;
+    return truncated;
   uint32_t owner_parent = graph->nodes[owner].type == SHELL_NODE_GROUP
                               ? graph->nodes[owner].group.parent + 1u
                               : index->command_group[owner];
@@ -20324,14 +20336,9 @@ static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
       graph->nodes[target].type == SHELL_NODE_GROUP
           ? graph->nodes[target].group.pipeline_negation_count
           : graph->nodes[target].cmd.pipeline_negation_count;
-  const shell_dep_time_t *time = &graph->nodes[time_id - 1].time;
-  const shell_dep_node_t *member = &graph->nodes[owner];
-  bool contained = member->type == SHELL_NODE_GROUP
-                       ? dep_time_contains_span(time, member->group.start,
-                                                member->group.length)
-                       : dep_time_contains_command(time, &member->cmd);
-  return owner_parent == target_parent && owner_negations == target_negations &&
-         contained;
+  return owner_negations == target_negations &&
+         (owner_parent == target_parent ||
+          (truncated && (!owner_parent || !target_parent)));
 }
 
 /* Use the expansion scanner rather than the top-level process-redirect
@@ -22011,7 +22018,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             (index.list_successors[e->from] ==
                  ((1u << (SHELL_EDGE_AND - SHELL_EDGE_SEQ)) |
                   (1u << (SHELL_EDGE_OR - SHELL_EDGE_SEQ))) &&
-             ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
+             (((g->status & SHELL_DEP_STATUS_TRUNCATED) && !from_group) ||
               (from_group != 0 && from_group <= g->node_count &&
                g->nodes[from_group - 1u].type == SHELL_NODE_GROUP &&
                g->nodes[from_group - 1u].group.kind == SHELL_GROUP_IF)))) &&

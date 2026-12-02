@@ -1566,7 +1566,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * wrapper and index agree with a statically established target; complete
  * retained argv cannot conceal a statically established execution target.
  * A claimed exec target must agree with the retained wrapper/option prefix
- * even under truncation. Definite stdin shell-code consumption requires a
+ * even under truncation, and a builtin-only target must be a modeled builtin.
+ * Definite stdin shell-code consumption requires a
  * known Bash target in a nontruncated graph and agrees with the Bash
  * invocation grammar. Definite absence of stdin shell-code consumption also
  * agrees with the modeled
@@ -1635,11 +1636,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * CMD/GROUP endpoint. A TIME node may additionally originate WRITE/APPEND to a
  * DOC/ENDPOINT, PIPE to a CMD/GROUP/ENDPOINT, or SUBST to a substitution
  * consumer for its shell-owned report.
- * Effective timing owners must identify that TIME node. In a nontruncated
- * graph the local pipeline members share its direct target's immediate lexical
- * container and their retained source spans lie within the TIME span; only a
- * graph marked truncated may retain timed metadata without
- * its owner or report route.
+ * Effective timing owners must identify that TIME node. Retained source spans
+ * of local pipeline members lie within their retained TIME span, including
+ * under truncation. Only a graph marked truncated may retain timed metadata
+ * without its owner or report route.
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
  * including in a truncated graph. A GROUP span retains opening and closing
  * delimiters matching its kind. Retained command group depth and kinds
@@ -1654,8 +1654,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * container. Even under truncation it cannot connect endpoints with two
  * different retained immediate containers. An endpoint also has at most one
  * outgoing list connector, except that distinct AND and OR successors can
- * represent an if condition's alternatives. Truncation permits missing if
- * containment for that pair.
+ * represent an if condition's alternatives. An AND/OR pair requires a
+ * retained if container or missing containment under truncation.
  * Shell-word and dynamic-name SUBST edges form a
  * separate acyclic expansion ancestry relation, including capture producers,
  * group containment, and directly timed targets; unflagged process-substitution
@@ -1668,8 +1668,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * self-edge of a simple cd (not an exec target). Effective READ, WRITE,
  * APPEND, PIPE, and SUBST routes are unique by edge identity; repeated setup
  * transitions need not be unique. Retained local timing members share the
- * direct target's immediate containment scope and pipeline negation count in
- * complete graphs. Complete arithmetic-coverage status has a retained CMD
+ * direct target's immediate containment scope and pipeline negation count.
+ * Under truncation, scope or target metadata may be missing, and retained
+ * metadata must agree. Complete arithmetic-coverage status has a retained CMD
  * owner, and unresolved string/pattern or terminal primaries have unknown
  * truth.
  * This is the validation boundary for malformed numeric graph metadata; the

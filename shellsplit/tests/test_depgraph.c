@@ -12873,6 +12873,70 @@ TEST(validation_rejects_duplicate_expression_occurrence) {
   pass_count++;
 }
 
+TEST(validation_rejects_truncated_non_if_alternatives) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"{ a; b; c; }", "( a; b; c )"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t first = round4_edge(&graph, SHELL_EDGE_SEQ);
+    ASSERT(first != UINT32_MAX);
+    uint32_t second = UINT32_MAX;
+    for (uint32_t j = first + 1; j < graph.edge_count; ++j)
+      if (graph.edges[j].type == SHELL_EDGE_SEQ)
+        second = j;
+    ASSERT(second != UINT32_MAX);
+    graph.edges[second].from = graph.edges[first].from;
+    graph.edges[first].type = SHELL_EDGE_AND;
+    graph.edges[second].type = SHELL_EDGE_OR;
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("if a; then b; else c; fi", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_nonbuiltin_target) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("builtin bash", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && !graph.nodes[owner].cmd.effective_command_known);
+  graph.nodes[owner].cmd.effective_command_known = true;
+  graph.nodes[owner].cmd.effective_command_token = 1;
+  graph.nodes[owner].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_BUILTIN;
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("builtin echo x", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_outside_timer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("time a; b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_first_cmd(&graph), b = find_nth_cmd(&graph, 1);
+  ASSERT(a >= 0 && b >= 0 && graph.nodes[a].cmd.pipeline_time_id);
+  graph.nodes[b].cmd.pipeline_time_id = graph.nodes[a].cmd.pipeline_time_id;
+  graph.nodes[b].cmd.pipeline_time_mode = graph.nodes[a].cmd.pipeline_time_mode;
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("time ! a | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  b = find_nth_cmd(&graph, 1);
+  ASSERT(b >= 0);
+  graph.nodes[b].cmd.pipeline_negation_count ^= 1;
+  graph.nodes[b].cmd.pipeline_negated = !graph.nodes[b].cmd.pipeline_negated;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13181,6 +13245,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_foreign_compound_env_read);
   RUN(validation_rejects_duplicate_compound_observation);
   RUN(validation_rejects_duplicate_expression_occurrence);
+  RUN(validation_rejects_truncated_non_if_alternatives);
+  RUN(validation_rejects_truncated_nonbuiltin_target);
+  RUN(validation_rejects_truncated_outside_timer);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
