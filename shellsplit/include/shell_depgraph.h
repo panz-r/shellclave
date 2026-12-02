@@ -1504,7 +1504,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
 
 /**
  * Validate graph integrity:
- * - Node, edge, command-token, and CWD-pool counts fit their fixed storage
+ * - Node, edge, command-token, and CWD-pool counts fit their fixed storage;
+ *   CWD pool entries are unique, even when unreferenced or truncated.
  * - All edge from/to within node_count bounds
  * - Node and edge types, containment parentage, directions, and descriptor
  *   fields consistent with their documented graph roles
@@ -1525,8 +1526,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * the first argv word and a retained test operand follows the effective
  * command word when available, including under truncation. A retained
  * operand also ends before or at the first retained list successor.
- * Explicit opened FILE documents, all HEREDOC and HERESTRING documents,
- * and valued assignments represent distinct source starts.
+ * Explicit opened FILE documents, unowned literal FILE documents in complete
+ * graphs, all HEREDOC and HERESTRING documents, and valued assignments
+ * represent distinct source starts.
  * Nonempty simple commands, expression commands,
  * and groups have distinct first argv, expression, or opener occurrences.
  * Within the bounded word-verification budget, each retained argv, opened
@@ -1550,7 +1552,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * dynamic or resolved have dynamic source spellings. An unowned FILE
  * document cannot claim a dynamic name when its spelling is static in both
  * ordinary and conditional word contexts. A redundant resolved value of
- * such a spelling must match its decoded value. Conditional filesystem
+ * such a spelling must match its decoded value. A spelling dynamic in both
+ * contexts requires dynamic or resolved metadata even without an owner.
+ * Conditional filesystem
  * operands preserve their own dynamic expansion classification; any redundant
  * resolved value of a static operand must equal its decoded spelling, including
  * modeled test/[ operands. A static predicate operand cannot claim

@@ -20905,6 +20905,31 @@ static bool dep_validation_effective_token(const shell_dep_cmd_t *cmd,
   return true;
 }
 
+/* CWD identities are interned strings, not just terminated slices. The
+ * caller has checked the fixed pool bound and its terminating NUL. */
+static SHELL_NONNULL(1, 3) int dep_cwd_entry_compare(const void *context,
+                                                     uint32_t offset,
+                                                     const void *key) {
+  const shell_dep_cwd_buf_t *pool = context;
+  return strcmp(pool->data + offset, key);
+}
+
+static SHELL_NONNULL(1) bool dep_cwd_pool_unique(
+    const shell_dep_cwd_buf_t *pool) {
+  shell_avl_node_t entries[SHELL_DEP_CWD_BUF_SIZE];
+  uint32_t root = 0;
+  for (uint32_t offset = 0; offset < pool->len;) {
+    uint32_t match = 0;
+    const char *entry = pool->data + offset;
+    root = shell_avl_insert(entries, root, offset + 1, SHELL_DEP_CWD_BUF_SIZE,
+                            dep_cwd_entry_compare, pool, entry, &match);
+    if (match != offset + 1)
+      return false;
+    offset += (uint32_t)strlen(entry) + 1;
+  }
+  return true;
+}
+
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -20943,6 +20968,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     dep_validation_error(&r, "CWD pool tail is not NUL-terminated");
     return r;
   }
+
+  if (!dep_cwd_pool_unique(&g->cwd_buf))
+    dep_validation_error(&r, "CWD pool contains duplicate entries");
 
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
@@ -21555,6 +21583,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       bool kind_valid =
           doc->kind >= SHELL_DOC_FILE && doc->kind <= SHELL_DOC_ENVVAR;
       bool shape_valid = false;
+      bool static_unowned_file = false;
       if (kind_valid) {
         switch (doc->kind) {
         case SHELL_DOC_FILE:
@@ -21631,6 +21660,23 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           uint32_t operand_uses = index.argument_owner_count[i] +
                                   index.file_test_count[i] +
                                   index.comparison_operand_count[i];
+          if (shape_valid && !operand_uses && !index.doc_opened[i] &&
+              !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
+            bool ordinary_dynamic =
+                dep_file_name_flags(doc->path, doc->path_len);
+            bool conditional_dynamic =
+                shell_conditional_word_dynamic(doc->path, doc->path_len);
+            if (ordinary_dynamic && conditional_dynamic &&
+                !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                                SHELL_DEP_DOC_FLAG_RESOLVED_PATH)))
+              shape_valid = false;
+            /* In a complete graph an unowned literal path cannot be one
+             * of several callback fields from the same expanded source. */
+            static_unowned_file =
+                !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+                !ordinary_dynamic && !conditional_dynamic &&
+                !(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
+          }
           if (operand_uses > 1 ||
               (operand_uses && (index.doc_opened[i] ||
                                 (doc->flags & SHELL_DEP_DOC_FLAG_TRANSIENT))) ||
@@ -21768,7 +21814,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ((doc->kind == SHELL_DOC_ENVVAR && doc->value) ||
            doc->kind == SHELL_DOC_HEREDOC ||
            doc->kind == SHELL_DOC_HERESTRING ||
-           (index.doc_opened[i] && doc->kind == SHELL_DOC_FILE &&
+           ((index.doc_opened[i] || static_unowned_file) &&
+            doc->kind == SHELL_DOC_FILE &&
             !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)))) {
         uint32_t match = 0;
         document_root = shell_avl_insert(

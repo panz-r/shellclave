@@ -13522,6 +13522,67 @@ TEST(validation_rejects_truncated_duplicate_retained_argument) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_unopened_literal_file) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"false && cat <f", "false && cat >'f'"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int doc = find_doc(&graph, SHELL_DOC_FILE);
+    ASSERT(doc >= 0 && graph.node_count < SHELL_DEP_MAX_NODES);
+    for (uint32_t edge = 0; edge < graph.edge_count; ++edge)
+      ASSERT(graph.edges[edge].from != (uint32_t)doc &&
+             graph.edges[edge].to != (uint32_t)doc);
+    graph.nodes[graph.node_count++] = graph.nodes[doc];
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("false && cat <f <f; cat <f", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unowned_dynamic_path_claiming_static) {
+  static const char *const sources[] = {"false && cat <$x",
+                                        "false && cat >\"${x}\""};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int doc = find_doc(&graph, SHELL_DOC_FILE);
+    ASSERT(doc >= 0 &&
+           (graph.nodes[doc].doc.flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME));
+    graph.nodes[doc].doc.flags &= ~SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("false && cat <'$x'", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e a* ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_cwd_pool_entries) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("a; b", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int second = find_nth_cmd(&graph, 1);
+  ASSERT(second >= 0 && graph.cwd_buf.len == sizeof("/base"));
+  size_t duplicate = graph.cwd_buf.len;
+  memcpy(graph.cwd_buf.data + duplicate, graph.cwd_buf.data, duplicate);
+  graph.cwd_buf.len += duplicate;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[second].cmd.cwd_offset = (uint32_t)duplicate;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse_cwd("cd /child && a; cd /base && b", "/base", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13858,6 +13919,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_hidden_contradictory_builtin_owner);
   RUN(validation_rejects_truncated_operand_crossing_successor);
   RUN(validation_rejects_truncated_duplicate_retained_argument);
+  RUN(validation_rejects_duplicate_unopened_literal_file);
+  RUN(validation_rejects_unowned_dynamic_path_claiming_static);
+  RUN(validation_rejects_duplicate_cwd_pool_entries);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
