@@ -12453,7 +12453,6 @@ TEST(validation_rejects_proved_numeric_expansion_uncertainty) {
   pass_count++;
 }
 
-
 TEST(validation_rejects_duplicate_assignment_occurrence) {
   shell_dep_graph_t graph;
   ASSERT(parse("x=1 a", &graph) == SHELL_DEP_OK);
@@ -12508,6 +12507,45 @@ TEST(validation_rejects_unowned_static_dynamic_name) {
   pass_count++;
 }
 
+TEST(validation_rejects_wrong_group_opener_kind) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ a; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_GROUP);
+  ASSERT(edge != UINT32_MAX);
+  graph.nodes[graph.edges[edge].from].group.kind = SHELL_GROUP_SUBSHELL;
+  graph.nodes[graph.edges[edge].to].cmd.group_kinds = SHELL_GROUP_SUBSHELL;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("i\\\nf a; then ( b ); fi", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_process_word_collector_setup) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo <(a; b) >out", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t word = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_SUBST && !edge->flags &&
+        edge->target_fd == SHELL_DEP_FD_NONE &&
+        graph.nodes[edge->from].type == SHELL_NODE_ENDPOINT)
+      word = i;
+  }
+  ASSERT(word != UINT32_MAX);
+  graph.edges[graph.edge_count++] =
+      (shell_dep_edge_t){.type = SHELL_EDGE_FD_OPEN,
+                         .dir = SHELL_DIR_FORWARD,
+                         .from = graph.edges[word].to,
+                         .to = graph.edges[word].from,
+                         .source_fd = 3,
+                         .target_fd = SHELL_DEP_FD_NONE};
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3< <(a; b); cat 0<&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
 
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
@@ -12800,6 +12838,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_assignment_occurrence);
   RUN(validation_rejects_duplicate_open_occurrence);
   RUN(validation_rejects_unowned_static_dynamic_name);
+  RUN(validation_rejects_wrong_group_opener_kind);
+  RUN(validation_rejects_process_word_collector_setup);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

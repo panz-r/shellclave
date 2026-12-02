@@ -19496,6 +19496,27 @@ static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
   return true;
 }
 
+/* A group span starts at its opening delimiter, not at a pipeline prefix.
+ * Check its retained kind against that delimiter without reparsing its body. */
+static SHELL_NONNULL(1) bool dep_group_opener_valid(
+    const shell_dep_group_t *group) {
+  switch (group->kind) {
+  case SHELL_GROUP_BRACE:
+    return shell_source_match_plain_word(group->start, group->length, 0, "{", 1,
+                                         NULL);
+  case SHELL_GROUP_SUBSHELL: {
+    size_t start =
+        shell_source_skip_escaped_line_endings(group->start, group->length, 0);
+    return start < group->length && group->start[start] == '(';
+  }
+  case SHELL_GROUP_IF:
+    return shell_source_match_plain_word(group->start, group->length, 0, "if",
+                                         2, NULL);
+  default:
+    return false;
+  }
+}
+
 /* Whether node is a FILE document whose name failed to expand: no file was
  * opened for it, so no setup or byte flow may touch it. A dynamic-name SUBST
  * edge still describes the expansion that was attempted. */
@@ -21160,6 +21181,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (doc->kind == SHELL_DOC_ENVVAR &&
           (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) && !doc->value)
         shape_valid = false;
+      if (shape_valid && spans_valid &&
+          ((doc->kind == SHELL_DOC_ENVVAR && doc->value) ||
+           (doc->kind == SHELL_DOC_FILE && index.doc_opened[i] &&
+            !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)))) {
+        uint32_t match = 0;
+        document_root = shell_avl_insert(
+            document_occurrences, document_root, i + 1, SHELL_DEP_MAX_NODES,
+            dep_document_occurrence_compare, g, doc, &match);
+        if (match != i + 1)
+          dep_validation_error(&r, "DOC node %u: duplicate source occurrence",
+                               i);
+      }
       if (!kind_valid || !spans_valid || (doc->flags & ~known_flags) != 0 ||
           !shape_valid) {
         dep_validation_error(
@@ -21209,8 +21242,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                              n->group.kind);
         continue;
       }
-      if (!n->group.start || n->group.length == 0) {
-        dep_validation_error(&r, "GROUP node %u: empty source span", i);
+      if (!n->group.start || n->group.length == 0 ||
+          !dep_group_opener_valid(&n->group)) {
+        dep_validation_error(&r, "GROUP node %u: invalid source opener", i);
         continue;
       }
       if (n->group.parent != UINT32_MAX) {
@@ -21473,7 +21507,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       bool has_consumer = index.endpoint_has_consumer[i];
       bool topology_valid = index.endpoint_topology_valid[i];
       if (index.process_word_owner[i] &&
-          (!has_producer || index.endpoint_consumer_count[i] != 1))
+          (!has_producer || has_setup || index.endpoint_consumer_count[i] != 1))
         topology_valid = false;
       if (!topology_valid || (!has_producer && !has_setup) ||
           (n->endpoint.reserved != DEP_ENDPOINT_TERMINAL_PIPE &&
