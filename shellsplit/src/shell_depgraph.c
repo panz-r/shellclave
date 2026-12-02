@@ -19149,13 +19149,24 @@ dep_predicate_path_classification_valid(const shell_dep_cmd_t *owner,
   return dep_static_predicate_path_valid(doc);
 }
 
+/* A retained successor's first source occurrence bounds an earlier owner's
+ * operand. Missing intermediate source boundaries do not weaken that bound. */
+static SHELL_NONNULL(1) bool dep_operand_before_successor(
+    const shell_dep_doc_t *doc, const char *successor_start) {
+  if (!successor_start || !doc->path)
+    return true;
+  uintptr_t start = (uintptr_t)doc->path, end = (uintptr_t)successor_start;
+  return start < end && doc->path_len <= end - start;
+}
+
 /* The modeled test/[ projection keeps the complete original argv spelling
  * for each operand, even when one expanded word supplies multiple fields.
  * Complete retained argv therefore establishes the operand's source owner
  * without reinterpreting the builtin's grammar or expansion results. */
 static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
                                         const shell_dep_cmd_t *owner,
-                                        const shell_dep_doc_t *doc) {
+                                        const shell_dep_doc_t *doc,
+                                        const char *successor_start) {
   if (owner->kind != SHELL_COMMAND_SIMPLE)
     return true;
   bool truncated = (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
@@ -19167,6 +19178,8 @@ static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
       ((uintptr_t)doc->path <= (uintptr_t)owner->tokens[target] ||
        (uintptr_t)doc->path - (uintptr_t)owner->tokens[target] <
            owner->token_lens[target]))
+    return false;
+  if (!dep_operand_before_successor(doc, successor_start))
     return false;
   if (truncated)
     return true;
@@ -19433,7 +19446,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_assignment_owner_span_valid(
 static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
     shell_dep_node_type_t from, shell_dep_node_type_t to,
-    uint64_t used_tokens[SHELL_DEP_MAX_NODES]) {
+    uint64_t used_tokens[SHELL_DEP_MAX_NODES], const char *successor_start) {
   const shell_dep_cmd_t *cmd;
   const shell_dep_doc_t *doc;
   uint32_t owner;
@@ -19460,8 +19473,8 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
       ((uintptr_t)doc->path <= (uintptr_t)cmd->tokens[0] ||
        (uintptr_t)doc->path - (uintptr_t)cmd->tokens[0] < cmd->token_lens[0]))
     return false;
-  if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
-    return true;
+  if (!dep_operand_before_successor(doc, successor_start))
+    return false;
   if (!doc->path)
     return false;
   /* A retained unresolved spelling represents one argument occurrence.
@@ -19469,6 +19482,23 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
    * equal spellings as a multiset rather than requiring identical borrowed
    * pointer addresses. */
   bool single_field = !(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
+  if (graph->status & SHELL_DEP_STATUS_TRUNCATED) {
+    /* Only account for an established physical occurrence here: a missing
+     * suffix can contain other equal spellings, but cannot duplicate this
+     * retained word. Resolved words may still yield multiple fields. */
+    if (single_field)
+      for (uint32_t token = 1; token < cmd->token_count; ++token) {
+        if (doc->path != cmd->tokens[token] ||
+            doc->path_len != cmd->token_lens[token])
+          continue;
+        uint64_t bit = UINT64_C(1) << token;
+        if (used_tokens[owner] & bit)
+          return false;
+        used_tokens[owner] |= bit;
+        break;
+      }
+    return true;
+  }
   for (uint32_t token = 1; token < cmd->token_count; token++) {
     uint64_t bit = UINT64_C(1) << token;
     if (cmd->tokens[token] && cmd->token_lens[token] == doc->path_len &&
@@ -19999,6 +20029,7 @@ typedef struct {
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
+  const char *list_successor_start[SHELL_DEP_MAX_NODES];
   uint8_t list_successors[SHELL_DEP_MAX_NODES];
   bool duplicate_list_successor[SHELL_DEP_MAX_NODES];
   uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
@@ -20278,6 +20309,12 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->list_predecessors[edge->to]++;
       if (dep_is_execution_node(graph, edge->from))
         index->list_predecessor_node[edge->to] = edge->from + 1;
+      if (dep_is_execution_node(graph, edge->to)) {
+        const char *start = dep_execution_occurrence(to);
+        const char **bound = &index->list_successor_start[edge->from];
+        if (start && (!*bound || (uintptr_t)start < (uintptr_t)*bound))
+          *bound = start;
+      }
       uint8_t bit = (uint8_t)(1u << (edge->type - SHELL_EDGE_SEQ));
       if (index->list_successors[edge->from] & bit)
         index->duplicate_list_successor[edge->from] = true;
@@ -21870,8 +21907,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                    ? !dep_conditional_file_name_valid(doc)
                    : (!dep_predicate_path_classification_valid(
                           &g->nodes[owner].cmd, doc) ||
-                      !dep_test_operand_span_valid(g, &g->nodes[owner].cmd,
-                                                   doc))))
+                      !dep_test_operand_span_valid(
+                          g, &g->nodes[owner].cmd, doc,
+                          index.list_successor_start[owner]))))
             dep_validation_error(&r,
                                  "FILE_COMPARISON node %u: inconsistent "
                                  "operand expansion",
@@ -22412,7 +22450,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                              : NULL));
       break;
     case SHELL_EDGE_ARG:
-      ok = dep_arg_edge_endpoints_valid(g, e, ft, tt, used_argument_tokens) &&
+      ok = dep_arg_edge_endpoints_valid(
+               g, e, ft, tt, used_argument_tokens,
+               index.list_successor_start[ft == SHELL_NODE_CMD ? e->from
+                                                               : e->to]) &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
       if (ok) {
@@ -22449,8 +22490,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 ? dep_conditional_file_name_valid(&g->nodes[e->to].doc)
                 : (dep_predicate_path_classification_valid(
                        &g->nodes[e->from].cmd, &g->nodes[e->to].doc) &&
-                   dep_test_operand_span_valid(g, &g->nodes[e->from].cmd,
-                                               &g->nodes[e->to].doc))) &&
+                   dep_test_operand_span_valid(
+                       g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc,
+                       index.list_successor_start[e->from]))) &&
            dep_file_cwd_matches_command(&g->nodes[e->from].cmd,
                                         &g->nodes[e->to].doc) &&
            !dep_expansion_failed_document(g, e->to) &&

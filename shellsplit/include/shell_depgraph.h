@@ -1523,7 +1523,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * both operands). Complete retained test/[ argv establishes the source span
  * of each of its filesystem observations. A retained ARG pathname follows
  * the first argv word and a retained test operand follows the effective
- * command word when available, including under truncation.
+ * command word when available, including under truncation. A retained
+ * operand also ends before or at the first retained list successor.
  * Explicit opened FILE documents, all HEREDOC and HERESTRING documents,
  * and valued assignments represent distinct source starts.
  * Nonempty simple commands, expression commands,
@@ -1538,8 +1539,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * its command's CWD facts, cannot also be a file-open or content-flow
  * resource, and in a nontruncated graph its pathname spelling matches a
  * retained argv word after the first. Static ARG documents consume distinct
- * retained argument occurrences; a resolved dynamic word may supply multiple
- * pathname fields. Resolved ARG values satisfy the same decoded pathname
+ * retained argument occurrences; even under truncation an unresolved ARG
+ * cannot duplicate a retained physical argv occurrence. A resolved dynamic
+ * word may supply multiple pathname fields. Resolved ARG values satisfy the
+ * same decoded pathname
  * heuristic as retained unresolved argument spellings. Ordinary FILE
  * documents used by ARG,
  * descriptor routes, or file-reading substitutions retain unresolved
