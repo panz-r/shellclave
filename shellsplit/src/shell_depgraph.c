@@ -20014,10 +20014,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (n->cmd.kind == SHELL_COMMAND_ARITHMETIC) {
         shell_arithmetic_result_t arithmetic = shell_arithmetic_analyze(
             n->cmd.arithmetic_expression, n->cmd.arithmetic_expression_length);
-        if (arithmetic.supported && arithmetic.known &&
-            n->cmd.arithmetic_truth != (arithmetic.value
-                                            ? SHELL_ARITHMETIC_NONZERO
-                                            : SHELL_ARITHMETIC_ZERO))
+        if (!arithmetic.supported ||
+            n->cmd.arithmetic_truth !=
+                (!arithmetic.known  ? SHELL_ARITHMETIC_UNKNOWN
+                 : arithmetic.value ? SHELL_ARITHMETIC_NONZERO
+                                    : SHELL_ARITHMETIC_ZERO))
           dep_validation_error(&r, "CMD node %u: inconsistent arithmetic truth",
                                i);
       }
@@ -21074,7 +21075,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              g->nodes[e->to].endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE &&
              e->target_fd == 0)) &&
            e->source_fd != SHELL_DEP_FD_NONE &&
-           e->target_fd != SHELL_DEP_FD_NONE;
+           e->target_fd != SHELL_DEP_FD_NONE &&
+           !dep_expression_command(g, e->to) &&
+           (!dep_expression_command(g, e->from) || e->source_fd == 2);
       break;
     case SHELL_EDGE_SUBST:
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
@@ -21089,7 +21092,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              e->source_fd == SHELL_DEP_FD_NONE) ||
             ((ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
               ft == SHELL_NODE_TIME) &&
-             e->source_fd != SHELL_DEP_FD_NONE));
+             e->source_fd != SHELL_DEP_FD_NONE)) &&
+           (!dep_expression_command(g, e->from) || e->source_fd == 2);
       if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME) != 0) {
         /* Resolution removes name uncertainty, not the filename-selection
          * dependency. A failed open also retains expansions reached first. */
@@ -21123,7 +21127,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         /* Unflagged SUBST represents process-substitution descriptor routing.
          * It reaches an execution endpoint and may carry that target fd. */
         ok = ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
-             (e->target_fd != SHELL_DEP_FD_NONE || e->from != e->to);
+             (e->target_fd != SHELL_DEP_FD_NONE || e->from != e->to) &&
+             (!dep_expression_command(g, e->to) ||
+              e->target_fd == SHELL_DEP_FD_NONE);
       }
       break;
     case SHELL_EDGE_SEQ:

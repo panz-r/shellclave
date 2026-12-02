@@ -11491,6 +11491,47 @@ TEST(validation_rejects_duplicate_logical_named_route) {
 }
 
 
+TEST(validation_rejects_expression_pipe_and_subst_bytes) {
+  static const char *const sources[] = {"a; ((1))", "a; [[ x ]]", "((1)); a",
+                                        "[[ x ]]; a"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    for (unsigned pipe = 0; pipe < 2; pipe++) {
+      ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      uint32_t seq = round4_edge(&graph, SHELL_EDGE_SEQ);
+      ASSERT(seq != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+      shell_dep_edge_t edge = graph.edges[seq];
+      edge.type = pipe ? SHELL_EDGE_PIPE : SHELL_EDGE_SUBST;
+      edge.source_fd = 1;
+      edge.target_fd = 0;
+      graph.edges[graph.edge_count++] = edge;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    }
+  }
+  pass_count++;
+}
+
+
+TEST(validation_rejects_unproven_arithmetic_truth) {
+  static const char *const sources[] = {"((1/0))",
+                                        "((9223372036854775807 + 1))"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 &&
+           graph.nodes[owner].cmd.arithmetic_truth == SHELL_ARITHMETIC_UNKNOWN);
+    graph.nodes[owner].cmd.arithmetic_truth = SHELL_ARITHMETIC_NONZERO;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[owner].cmd.arithmetic_truth = SHELL_ARITHMETIC_ZERO;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+
 TEST(redirect_brace_elision) {
   shell_dep_graph_t graph;
   /* Redirect braces with empty or dynamic alternatives stay dynamic. */
@@ -11806,6 +11847,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_oob_branching_group_parent);
   RUN(merged_descriptor_routes_are_unique);
   RUN(validation_rejects_duplicate_logical_named_route);
+  RUN(validation_rejects_expression_pipe_and_subst_bytes);
+  RUN(validation_rejects_unproven_arithmetic_truth);
   RUN(validation_rejects_oob_topology_and_control_cycles);
   RUN(validation_defensive_diagnostics_matrix);
   RUN(resource_limit_cross_product_matrix);
