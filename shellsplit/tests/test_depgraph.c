@@ -13656,16 +13656,20 @@ TEST(validation_rejects_duplicate_timing_occurrence) {
 
 TEST(validation_rejects_timing_crossing_list_connector) {
   shell_dep_graph_t graph;
-  static const char *const sources[] = {"time a; b", "time a && b",
-                                        "time a || b", "time a & b"};
-  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+  static const char *const sources[] = {
+      "time a; b",     "time a && b",      "time a || b",
+      "time a & b",    "time a; b; c",     "time a && b || c",
+      "time a & b; c", "time a; x=1; c",   "time a; >out; c",
+      "time a; b | c", "{ time a; b; c; }"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
     ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
     ASSERT(shell_dep_graph_validate(&graph).valid);
-    int first = find_first_cmd(&graph), second = find_nth_cmd(&graph, 1);
+    int first = find_first_cmd(&graph);
+    int last = find_nth_cmd(&graph, count_type(&graph, SHELL_NODE_CMD) - 1);
     int timer = find_time(&graph);
-    ASSERT(first >= 0 && second >= 0 && timer >= 0);
+    ASSERT(first >= 0 && last >= 0 && timer >= 0 && first != last);
     const shell_dep_cmd_t *a = &graph.nodes[first].cmd;
-    shell_dep_cmd_t *b = &graph.nodes[second].cmd;
+    shell_dep_cmd_t *b = &graph.nodes[last].cmd;
     shell_dep_time_t *t = &graph.nodes[timer].time;
     t->length = (uint32_t)(b->tokens[0] - t->start) + b->token_lens[0];
     b->pipeline_time_id = a->pipeline_time_id;
@@ -13689,6 +13693,47 @@ TEST(validation_rejects_timing_crossing_list_connector) {
 
   ASSERT(parse("time a | b; time c", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_late_timing_target) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "time a | b",     "time a >out | b <in", "time { a; } | b",
+      "time ((1)) | b", "{ time a | b; }",     "time a | b | c",
+      "time a | >out",  "time a | x=1",        "time x=1 | b",
+      "time >out | b"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int last = find_nth_cmd(&graph, count_type(&graph, SHELL_NODE_CMD) - 1);
+    int timer = find_time(&graph);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_TIME);
+    ASSERT(last >= 0 && timer >= 0 && edge != UINT32_MAX);
+    ASSERT(graph.edges[edge].from == (uint32_t)timer &&
+           graph.edges[edge].to != (uint32_t)last &&
+           graph.nodes[last].cmd.pipeline_time_id == (uint32_t)timer + 1);
+    graph.edges[edge].to = (uint32_t)last;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* Valid pipelines can lack argv at the direct target or lose their byte
+   * route between stages. Inner commands have independent timing scopes. */
+  static const char *const valid[] = {"time >out | b",
+                                      "time x=1 | b",
+                                      "time a | >out",
+                                      "time a | x=1",
+                                      "time a >out | b <in; c",
+                                      "time { time a; } | b; c",
+                                      "time; b",
+                                      "time cat <<EOF; b\nbody\nEOF\n"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    ASSERT(parse(valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
   pass_count++;
 }
 
@@ -14090,6 +14135,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_overlapping_list_groups);
   RUN(validation_rejects_duplicate_timing_occurrence);
   RUN(validation_rejects_timing_crossing_list_connector);
+  RUN(validation_rejects_late_timing_target);
   RUN(validation_rejects_conflicting_pipeline_negation);
   RUN(validation_rejects_conflicting_pipeline_background);
   RUN(validation_rejects_fabricated_implicit_duplication);

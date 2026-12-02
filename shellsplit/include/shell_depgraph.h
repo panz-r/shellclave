@@ -1671,7 +1671,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * under truncation. TIME nodes represent distinct measured source occurrences;
  * a retained list connector cannot join members of the same timing operation.
  * A measured span cannot extend into a retained list successor's source
- * occurrence.
+ * occurrence. Only the direct target may receive a list connector, and no
+ * retained member may precede the direct target in source order or in a
+ * retained syntactic pipe endpoint pair.
  * Only a graph marked truncated may retain timed metadata
  * without its owner or report route.
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,

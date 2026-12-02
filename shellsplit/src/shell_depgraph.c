@@ -20567,8 +20567,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
 }
 
 /* A timing operation belongs to one local syntactic pipeline. Byte routes
- * cannot reconstruct its membership, but its stages must at least share
- * the directly measured endpoint's immediate lexical container. */
+ * cannot reconstruct its membership, but retained source order, list
+ * boundaries and containment must agree with the direct target. */
 static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
                                  const dep_validation_index_t *index,
                                  uint32_t owner, uint32_t time_id) {
@@ -20591,6 +20591,13 @@ static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
   uint32_t target = index->time_target[time_id - 1];
   if (target >= graph->node_count || !dep_is_execution_node(graph, target))
     return truncated;
+  /* The direct target begins the pipeline. A later member cannot receive
+   * a list connector, nor precede the target in retained source order.
+   * Source order alone cannot distinguish stages without occurrences. */
+  if (owner != target &&
+      (index->list_predecessors[owner] ||
+       !dep_execution_source_order_valid(&graph->nodes[target], member)))
+    return false;
   uint32_t owner_parent = graph->nodes[owner].type == SHELL_NODE_GROUP
                               ? graph->nodes[owner].group.parent + 1u
                               : index->command_group[owner];
@@ -20846,6 +20853,13 @@ static bool dep_validation_pipe_pair_valid(const shell_dep_graph_t *g,
     return false;
   const shell_dep_node_t *a = &g->nodes[from], *b = &g->nodes[to];
   if (!dep_execution_source_order_valid(a, b))
+    return false;
+  /* The retained pair also establishes stage order when either stage has
+   * no argv or expression occurrence. A direct timing target cannot follow
+   * another retained member of the same timing operation. */
+  uint32_t time_id = dep_execution_time_id(a);
+  if (time_id && time_id == dep_execution_time_id(b) &&
+      index->time_target_timer_count[to])
     return false;
   uint32_t a_negation = a->type == SHELL_NODE_GROUP
                             ? a->group.pipeline_negation_count
