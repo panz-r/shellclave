@@ -1520,10 +1520,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * be transient redirection documents, even when the graph is truncated.
  * Comparison operand source spans are ordered (one dynamic word may supply
  * both operands). Complete retained test/[ argv establishes the source span
- * of each of its filesystem observations. Explicit opened-file documents and
- * valued assignment documents represent distinct source occurrences. A
- * file-reading command
- * substitution occurrence has at most one outgoing SUBST edge and no separate
+ * of each of its filesystem observations. Explicit opened FILE, HEREDOC,
+ * and HERESTRING documents and valued assignment documents represent
+ * distinct source occurrences. A file-reading command substitution
+ * occurrence has at most one outgoing SUBST edge and no separate
  * descriptor setup or byte-flow route. A single-primary conditional with a
  * filesystem observation has
  * unknown truth unless a binary operand is known empty. An ARG document uses
@@ -1627,19 +1627,21 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * graph marked truncated may retain timed metadata without
  * its owner or report route.
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
- * including in a truncated graph. A GROUP kind agrees with its retained
- * source opener. Retained command group depth and kinds
+ * including in a truncated graph. A GROUP span retains opening and closing
+ * delimiters matching its kind. Retained command group depth and kinds
  * include the ancestry established by retained containment even under
  * truncation; depth zero has no kind bits, positive depth has at least one,
  * and the number of distinct kinds cannot exceed the depth. SEQ, AND, OR, PIPE,
  * BACKGROUND, and GROUP edges together form an acyclic control/containment
  * topology. A retained BACKGROUND edge from a CMD requires that CMD to be
- * backgrounded even under truncation. A retained execution endpoint has at most
- * one incoming
- * SEQ/AND/OR/BACKGROUND list connector (routed PIPE edges do not count toward
- * that limit). In a nontruncated graph it also has at most one outgoing list
- * connector, except that distinct AND and OR successors can represent an if
- * condition's alternatives. Shell-word and dynamic-name SUBST edges form a
+ * backgrounded even under truncation. A retained execution endpoint has at
+ * most one incoming SEQ/AND/OR/BACKGROUND list connector (routed PIPE edges do
+ * not count toward the limit). A list connector stays within one lexical
+ * container. Even under truncation it cannot connect endpoints with two
+ * different retained immediate containers. In a nontruncated graph an endpoint
+ * also has at most one outgoing list connector, except that distinct AND and
+ * OR successors can represent an if condition's alternatives.
+ * Shell-word and dynamic-name SUBST edges form a
  * separate acyclic expansion ancestry relation, including capture producers,
  * group containment, and directly timed targets; unflagged process-substitution
  * routes are not ancestry edges but cannot connect an execution endpoint

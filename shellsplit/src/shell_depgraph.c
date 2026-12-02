@@ -19498,22 +19498,31 @@ static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
   return true;
 }
 
-/* A group span starts at its opening delimiter, not at a pipeline prefix.
- * Check its retained kind against that delimiter without reparsing its body. */
-static SHELL_NONNULL(1) bool dep_group_opener_valid(
+/* Check the boundary spellings of a nonempty group span. */
+static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
     const shell_dep_group_t *group) {
   switch (group->kind) {
   case SHELL_GROUP_BRACE:
-    return shell_source_match_plain_word(group->start, group->length, 0, "{", 1,
+    return group->start[group->length - 1] == '}' &&
+           shell_source_match_plain_word(group->start, group->length, 0, "{", 1,
                                          NULL);
   case SHELL_GROUP_SUBSHELL: {
     size_t start =
         shell_source_skip_escaped_line_endings(group->start, group->length, 0);
-    return start < group->length && group->start[start] == '(';
+    return start < group->length && group->start[start] == '(' &&
+           group->start[group->length - 1] == ')';
   }
-  case SHELL_GROUP_IF:
-    return shell_source_match_plain_word(group->start, group->length, 0, "if",
+  case SHELL_GROUP_IF: {
+    size_t end = shell_source_skip_inline_continuations_backward(group->start,
+                                                                 group->length);
+    if (!end || group->start[end - 1] != 'i')
+      return false;
+    size_t before_i =
+        shell_source_skip_inline_continuations_backward(group->start, end - 1);
+    return before_i && group->start[before_i - 1] == 'f' &&
+           shell_source_match_plain_word(group->start, group->length, 0, "if",
                                          2, NULL);
+  }
   default:
     return false;
   }
@@ -19684,9 +19693,9 @@ static SHELL_NONNULL(1, 3) int dep_boundary_number_compare(const void *context,
   return number < other ? -1 : number != other;
 }
 
-/* Assignment and opened-file documents represent individual physical source
- * occurrences. Distinct resource/assignment nodes must not alias the same
- * occurrence; descriptor fan-out is represented by edges to one document.
+/* Assignment and explicit redirection documents represent individual
+ * physical source occurrences. Distinct resource/assignment nodes must not
+ * alias the same occurrence; descriptor fan-out uses edges to one document.
  * Argument and predicate fields are not indexed here because one expanded
  * word can yield several fields. */
 static SHELL_NONNULL(1,
@@ -19697,13 +19706,22 @@ static SHELL_NONNULL(1,
   const shell_dep_doc_t *a = &graph->nodes[node].doc, *b = key;
   if (a->kind != b->kind)
     return a->kind < b->kind ? -1 : 1;
-  bool assignment = a->kind == SHELL_DOC_ENVVAR;
-  uintptr_t start = (uintptr_t)(assignment ? a->name : a->path);
-  uintptr_t other = (uintptr_t)(assignment ? b->name : b->path);
+  bool name_span = a->kind == SHELL_DOC_ENVVAR || a->kind == SHELL_DOC_HEREDOC;
+  bool value_span = a->kind == SHELL_DOC_HERESTRING;
+  uintptr_t start = (uintptr_t)(name_span    ? a->name
+                                : value_span ? a->value
+                                             : a->path);
+  uintptr_t other = (uintptr_t)(name_span    ? b->name
+                                : value_span ? b->value
+                                             : b->path);
   if (start != other)
     return start < other ? -1 : 1;
-  uint32_t length = assignment ? a->name_len : a->path_len;
-  uint32_t other_length = assignment ? b->name_len : b->path_len;
+  uint32_t length = name_span    ? a->name_len
+                    : value_span ? a->value_len
+                                 : a->path_len;
+  uint32_t other_length = name_span    ? b->name_len
+                          : value_span ? b->value_len
+                                       : b->path_len;
   return length < other_length ? -1 : length != other_length;
 }
 
@@ -21185,8 +21203,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         shape_valid = false;
       if (shape_valid && spans_valid &&
           ((doc->kind == SHELL_DOC_ENVVAR && doc->value) ||
-           (doc->kind == SHELL_DOC_FILE && index.doc_opened[i] &&
-            !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)))) {
+           (index.doc_opened[i] &&
+            ((doc->kind == SHELL_DOC_FILE &&
+              !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) ||
+             doc->kind == SHELL_DOC_HEREDOC ||
+             doc->kind == SHELL_DOC_HERESTRING)))) {
         uint32_t match = 0;
         document_root = shell_avl_insert(
             document_occurrences, document_root, i + 1, SHELL_DEP_MAX_NODES,
@@ -21245,8 +21266,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         continue;
       }
       if (!n->group.start || n->group.length == 0 ||
-          !dep_group_opener_valid(&n->group)) {
-        dep_validation_error(&r, "GROUP node %u: invalid source opener", i);
+          !dep_group_delimiters_valid(&n->group)) {
+        dep_validation_error(&r, "GROUP node %u: invalid source delimiters", i);
         continue;
       }
       if (n->group.parent != UINT32_MAX) {
@@ -21730,8 +21751,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                from_group != 0 && from_group <= g->node_count &&
                g->nodes[from_group - 1u].type == SHELL_NODE_GROUP &&
                g->nodes[from_group - 1u].group.kind == SHELL_GROUP_IF)))) &&
-           ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
-            from_group == to_group) &&
+           (from_group == to_group ||
+            ((g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+             (!from_group || !to_group))) &&
            (e->type != SHELL_EDGE_BACKGROUND || ft != SHELL_NODE_CMD ||
             g->nodes[e->from].cmd.backgrounded);
       break;

@@ -12577,6 +12577,71 @@ TEST(truncated_recursive_expression_diagnostics_are_flow) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_group_closer) {
+  static const char *const sources[] = {"{ a; }", "( a )", "if a; then b; fi",
+                                        "i\\\nf a; then b; f\\\ni"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_GROUP);
+    ASSERT(edge != UINT32_MAX);
+    --graph.nodes[graph.edges[edge].from].group.length;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  shell_dep_graph_t graph;
+  ASSERT(parse("if a; then b; fi\\\n", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_here_input_occurrence) {
+  static const char *const sources[] = {"cat <<<x", "cat <<EOF\nx\nEOF\n"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t j = 0; j < graph.edge_count; ++j)
+      if (graph.edges[j].type == SHELL_EDGE_READ &&
+          graph.nodes[graph.edges[j].from].type == SHELL_NODE_DOC)
+        edge = j;
+    ASSERT(edge != UINT32_MAX);
+    uint32_t duplicate = graph.node_count++;
+    graph.nodes[duplicate] = graph.nodes[graph.edges[edge].from];
+    graph.edges[graph.edge_count] = graph.edges[edge];
+    graph.edges[graph.edge_count++].from = duplicate;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <<<x; cat <<<x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <<EOF\nx\nEOF\ncat <<EOF\nx\nEOF\n", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_cross_group_list_connector) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ a; }; { b; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t seq = round4_edge(&graph, SHELL_EDGE_SEQ);
+  ASSERT(seq != UINT32_MAX);
+  uint32_t from = graph.edges[seq].from, to = graph.edges[seq].to;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    if (graph.edges[i].type != SHELL_EDGE_GROUP)
+      continue;
+    if (graph.edges[i].from == from)
+      graph.edges[seq].from = graph.edges[i].to;
+    if (graph.edges[i].from == to)
+      graph.edges[seq].to = graph.edges[i].to;
+  }
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12871,6 +12936,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_wrong_group_opener_kind);
   RUN(validation_rejects_process_word_collector_setup);
   RUN(truncated_recursive_expression_diagnostics_are_flow);
+  RUN(validation_rejects_missing_group_closer);
+  RUN(validation_rejects_duplicate_here_input_occurrence);
+  RUN(validation_rejects_truncated_cross_group_list_connector);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
