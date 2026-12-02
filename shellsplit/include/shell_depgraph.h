@@ -1522,10 +1522,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * both operands). Complete retained test/[ argv establishes the source span
  * of each of its filesystem observations. Explicit opened FILE, HEREDOC,
  * and HERESTRING documents and valued assignment documents represent
- * distinct source occurrences. Nonempty simple commands, expression commands,
+ * distinct source starts. Nonempty simple commands, expression commands,
  * and groups have distinct first argv, expression, or opener occurrences.
- * A HERESTRING span contains one complete source
- * word within the bounded word-verification budget.
+ * Within the bounded word-verification budget, each retained argv, opened
+ * FILE, ARG pathname, and HERESTRING span contains one complete source word.
  * A file-reading command substitution
  * occurrence has at most one outgoing SUBST edge and no separate
  * descriptor setup or byte-flow route. A single-primary conditional with a
@@ -1612,10 +1612,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * terminal operands remain subject to this check under truncation. Compound
  * conditional ENV_READ observations match references in potentially reached
  * numeric or terminal operands when bounded replay establishes those names.
- * A retained assignment precedes its owner's argv or belongs to a
- * modeled export argument. Under truncation, target or assignment metadata
- * may be missing, and retained placement must agree with a known non-export
- * target.
+ * A retained assignment precedes its owner's argv or belongs to a modeled
+ * export argument. A retained list predecessor cannot intervene between a
+ * prefix assignment and its owner. Under truncation, target or assignment
+ * metadata may be missing, and retained placement must agree with a known
+ * non-export target.
  * A command that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
  * that command's CWD facts. Document setup edges belong to a single execution

@@ -13151,6 +13151,64 @@ TEST(validation_rejects_missing_numeric_expansion_coverage) {
   pass_count++;
 }
 
+TEST(validation_rejects_multiword_argument_and_file_spans) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <f g", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int doc = find_doc(&graph, SHELL_DOC_FILE);
+  ASSERT(doc >= 0 && graph.nodes[doc].doc.path_len == 1);
+  graph.nodes[doc].doc.path_len = 3;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo a b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && graph.nodes[owner].cmd.token_count == 3);
+  graph.nodes[owner].cmd.token_lens[1] = 3;
+  --graph.nodes[owner].cmd.token_count;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <'f g' \"a b\" x\\ y; echo $(a) <(b)", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_open_with_changed_length) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <foo", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_READ &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+      edge = i;
+  ASSERT(edge != UINT32_MAX);
+  uint32_t duplicate = graph.node_count++;
+  graph.nodes[duplicate] = graph.nodes[graph.edges[edge].from];
+  graph.nodes[duplicate].doc.path_len = 1;
+  graph.edges[graph.edge_count] = graph.edges[edge];
+  graph.edges[graph.edge_count++].from = duplicate;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <foo; cat <foo", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_assignment_crossing_predecessor) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("x=1 a; b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX);
+  int owner = find_nth_cmd(&graph, 1);
+  ASSERT(owner >= 0);
+  graph.edges[edge].to = (uint32_t)owner;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a; x=1 b; x=$(a) c; command export y=2", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_truncated_foreign_terminal_read) {
   shell_dep_graph_t graph;
   const char *source = "[[ -t $x ]]; echo z";
@@ -13487,6 +13545,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_skipped_conditional_dependencies);
   RUN(validation_rejects_unresolved_unary_file_truth);
   RUN(validation_rejects_missing_numeric_expansion_coverage);
+  RUN(validation_rejects_multiword_argument_and_file_spans);
+  RUN(validation_rejects_duplicate_open_with_changed_length);
+  RUN(validation_rejects_assignment_crossing_predecessor);
   RUN(validation_rejects_truncated_foreign_terminal_read);
 
   printf("\nComplex:\n");

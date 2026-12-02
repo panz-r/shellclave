@@ -19348,19 +19348,24 @@ static bool dep_direct_parameter_read_valid(const shell_dep_graph_t *graph,
 }
 
 /* Prefix assignments precede the surviving argv. The modeled export builtin
- * additionally retains its assignment arguments in argv itself. Reject a
- * later unrelated assignment without inferring an exact missing source range.
- */
-static bool dep_assignment_owner_span_valid(const shell_dep_graph_t *graph,
-                                            const shell_dep_cmd_t *cmd,
-                                            const shell_dep_doc_t *doc) {
+ * additionally retains its assignment arguments in argv itself. Reject
+ * unrelated assignments on either side when the retained argv and list
+ * predecessor establish the contradiction. */
+static SHELL_NONNULL(1, 2, 3) bool dep_assignment_owner_span_valid(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const shell_dep_doc_t *doc, const char *predecessor_start) {
   if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
       !cmd->tokens[0] || !doc->name || !doc->value)
     return true;
   uintptr_t start = (uintptr_t)doc->name, value = (uintptr_t)doc->value;
   uintptr_t first = (uintptr_t)cmd->tokens[0];
-  if (value > start && value <= first && doc->value_len <= first - value)
-    return true;
+  if (value > start && value <= first && doc->value_len <= first - value) {
+    /* A retained list predecessor separates its own prefix from this one.
+     * Do not infer the missing boundaries of either command. */
+    uintptr_t predecessor = (uintptr_t)predecessor_start;
+    return !predecessor_start || predecessor < value + doc->value_len ||
+           predecessor >= first;
+  }
   uint32_t target = cmd->effective_command_token;
   if (!cmd->effective_command_known || target >= cmd->token_count ||
       !cmd->tokens[target])
@@ -19938,6 +19943,7 @@ typedef struct {
   uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
+  uint32_t list_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
   uint8_t list_successors[SHELL_DEP_MAX_NODES];
   bool duplicate_list_successor[SHELL_DEP_MAX_NODES];
   uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
@@ -20057,15 +20063,8 @@ static SHELL_NONNULL(1,
   uintptr_t other = (uintptr_t)(name_span    ? b->name
                                 : value_span ? b->value
                                              : b->path);
-  if (start != other)
-    return start < other ? -1 : 1;
-  uint32_t length = name_span    ? a->name_len
-                    : value_span ? a->value_len
-                                 : a->path_len;
-  uint32_t other_length = name_span    ? b->name_len
-                          : value_span ? b->value_len
-                                       : b->path_len;
-  return length < other_length ? -1 : length != other_length;
+  /* Changing the claimed length cannot create another source occurrence. */
+  return start < other ? -1 : start != other;
 }
 
 /* Order edges by every field that distinguishes one route from another: the
@@ -20209,6 +20208,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
         edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND) {
       index->list_predecessors[edge->to]++;
+      if (dep_is_execution_node(graph, edge->from))
+        index->list_predecessor_node[edge->to] = edge->from + 1;
       uint8_t bit = (uint8_t)(1u << (edge->type - SHELL_EDGE_SEQ));
       if (index->list_successors[edge->from] & bit)
         index->duplicate_list_successor[edge->from] = true;
@@ -20551,22 +20552,20 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
   return false;
 }
 
-/* A HERESTRING value is exactly one complete source word, not a decoded
- * value or an arbitrary list of argv words. Keep the bounded verification
- * conservative on scanner scratch exhaustion. */
-static SHELL_NONNULL(1) bool dep_herestring_word_valid(
-    const shell_dep_doc_t *doc) {
-  if (doc->value_len > 4096)
+/* Validate one nonempty ordinary word span within a bounded scanner budget. */
+static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
+                                                        size_t length) {
+  if (length > 4096)
     return true;
   shell_source_operation_t previous = shell_source_operation_suspend();
-  shell_source_operation_begin(doc->value, doc->value_len);
+  shell_source_operation_begin(word, length);
   size_t after = 0;
-  bool complete = shell_source_skip_complete_shell_word(
-      doc->value, doc->value_len, 0, &after);
+  bool complete =
+      shell_source_skip_complete_shell_word(word, length, 0, &after);
   bool limited = shell_source_scratch_exhausted();
   shell_source_operation_end();
   shell_source_operation_restore(previous);
-  return limited || (complete && after == doc->value_len);
+  return limited || (complete && after == length);
 }
 
 /* Expandable heredocs are not ordinary shell words: quotes are literal,
@@ -21142,6 +21141,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                i);
           break;
         }
+        if (!dep_source_word_span_valid(n->cmd.tokens[j], n->cmd.token_lens[j]))
+          dep_validation_error(&r, "CMD node %u: invalid argv word span", i);
       }
       const char *occurrence = dep_execution_occurrence(n);
       if (occurrence) {
@@ -21491,6 +21492,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           if (shape_valid &&
               (index.doc_opened[i] || index.argument_owner_count[i]) &&
               !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
+            if (!dep_source_word_span_valid(doc->path, doc->path_len))
+              shape_valid = false;
             bool dynamic_source =
                 dep_file_name_flags(doc->path, doc->path_len) != 0;
             if ((dynamic_source &&
@@ -21587,7 +21590,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                         doc->name == NULL && doc->name_len == 0 &&
                         doc->value != NULL && doc->value_len > 0 &&
                         (doc->flags & ~(SHELL_DEP_DOC_FLAG_TRANSIENT)) == 0 &&
-                        dep_herestring_word_valid(doc);
+                        dep_source_word_span_valid(doc->value, doc->value_len);
           break;
         case SHELL_DOC_ENVVAR:
           /* Unreached assignments or truncated graphs may omit the edge,
@@ -22302,26 +22305,34 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->flags == SHELL_DEP_EDGE_FLAG_NONE && e->dir == SHELL_DIR_FORWARD;
       break;
     case SHELL_EDGE_ENV:
-      ok = ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
-           g->nodes[e->from].doc.kind == SHELL_DOC_ENVVAR &&
-           e->source_fd == SHELL_DEP_FD_NONE &&
-           e->target_fd == SHELL_DEP_FD_NONE &&
-           (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-                ? dep_env_observer_valid(
-                      &g->nodes[e->to].cmd,
-                      (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
-                      g->nodes[e->from].doc.value == NULL &&
-                      g->nodes[e->from].doc.flags == 0 &&
-                      dep_static_arithmetic_read_valid(
-                          &g->nodes[e->to].cmd, &g->nodes[e->from].doc) &&
-                      dep_direct_parameter_read_valid(g, &g->nodes[e->to].cmd,
+      ok =
+          ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
+          g->nodes[e->from].doc.kind == SHELL_DOC_ENVVAR &&
+          e->source_fd == SHELL_DEP_FD_NONE &&
+          e->target_fd == SHELL_DEP_FD_NONE &&
+          (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
+               ? dep_env_observer_valid(
+                     &g->nodes[e->to].cmd,
+                     (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
+                     g->nodes[e->from].doc.value == NULL &&
+                     g->nodes[e->from].doc.flags == 0 &&
+                     dep_static_arithmetic_read_valid(&g->nodes[e->to].cmd,
                                                       &g->nodes[e->from].doc) &&
-                      dep_compound_env_read_valid(&g->nodes[e->to].cmd,
-                                                  &g->nodes[e->from].doc)
-                : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
-                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
-                      dep_assignment_owner_span_valid(g, &g->nodes[e->to].cmd,
-                                                      &g->nodes[e->from].doc));
+                     dep_direct_parameter_read_valid(g, &g->nodes[e->to].cmd,
+                                                     &g->nodes[e->from].doc) &&
+                     dep_compound_env_read_valid(&g->nodes[e->to].cmd,
+                                                 &g->nodes[e->from].doc)
+               : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
+                     g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
+                     dep_assignment_owner_span_valid(
+                         g, &g->nodes[e->to].cmd, &g->nodes[e->from].doc,
+                         index.list_predecessors[e->to] == 1 &&
+                                 index.list_predecessor_node[e->to]
+                             ? dep_execution_occurrence(
+                                   &g->nodes[index
+                                                 .list_predecessor_node[e->to] -
+                                             1])
+                             : NULL));
       break;
     case SHELL_EDGE_ARG:
       ok = dep_arg_edge_endpoints_valid(g, e, ft, tt, used_argument_tokens) &&
