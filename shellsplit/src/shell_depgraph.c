@@ -21089,10 +21089,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     case SHELL_EDGE_SEQ:
     case SHELL_EDGE_AND:
     case SHELL_EDGE_OR:
-    case SHELL_EDGE_BACKGROUND:
+    case SHELL_EDGE_BACKGROUND: {
       /* Compound groups are aggregate command nodes at composition
        * boundaries, so a control edge may enter or leave either a simple
-       * command or a group. */
+       * command or a group. The one-based parent indices use zero for no
+       * container. A malformed group parent may have already been diagnosed
+       * by the node walk, so check the bound before looking up its kind. */
+      uint32_t from_group = ft == SHELL_NODE_GROUP
+                                ? g->nodes[e->from].group.parent + 1u
+                                : index.command_group[e->from];
+      uint32_t to_group = tt == SHELL_NODE_GROUP
+                              ? g->nodes[e->to].group.parent + 1u
+                              : index.command_group[e->to];
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) &&
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
@@ -21108,25 +21116,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               (index.list_successors[e->from] ==
                    ((1u << (SHELL_EDGE_AND - SHELL_EDGE_SEQ)) |
                     (1u << (SHELL_EDGE_OR - SHELL_EDGE_SEQ))) &&
-               (ft == SHELL_NODE_GROUP ? g->nodes[e->from].group.parent + 1u
-                                       : index.command_group[e->from]) != 0 &&
-               g->nodes[(ft == SHELL_NODE_GROUP
-                             ? g->nodes[e->from].group.parent
-                             : index.command_group[e->from] - 1u)]
-                       .type == SHELL_NODE_GROUP &&
-               g->nodes[(ft == SHELL_NODE_GROUP
-                             ? g->nodes[e->from].group.parent
-                             : index.command_group[e->from] - 1u)]
-                       .group.kind == SHELL_GROUP_IF)))) &&
+               from_group != 0 && from_group <= g->node_count &&
+               g->nodes[from_group - 1u].type == SHELL_NODE_GROUP &&
+               g->nodes[from_group - 1u].group.kind == SHELL_GROUP_IF)))) &&
            ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
-            (ft == SHELL_NODE_GROUP ? g->nodes[e->from].group.parent + 1u
-                                    : index.command_group[e->from]) ==
-                (tt == SHELL_NODE_GROUP ? g->nodes[e->to].group.parent + 1u
-                                        : index.command_group[e->to])) &&
+            from_group == to_group) &&
            (e->type != SHELL_EDGE_BACKGROUND || ft != SHELL_NODE_CMD ||
             (g->status & SHELL_DEP_STATUS_TRUNCATED) ||
             g->nodes[e->from].cmd.backgrounded);
       break;
+    }
     case SHELL_EDGE_GROUP:
       ok = ft == SHELL_NODE_GROUP &&
            (tt == SHELL_NODE_GROUP || tt == SHELL_NODE_CMD) &&

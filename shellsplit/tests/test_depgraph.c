@@ -6562,6 +6562,52 @@ TEST(validation_rejects_malformed_group_metadata) {
   pass_count++;
 }
 
+TEST(validation_rejects_oob_branching_group_parent) {
+  static const struct {
+    const char *source;
+    uint8_t kind;
+  } cases[] = {
+      {"if { a; }; then b; else c; fi", SHELL_GROUP_BRACE},
+      {"if (a); then b; else c; fi", SHELL_GROUP_SUBSHELL},
+  };
+  shell_dep_graph_t graph = {0};
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+    ASSERT(parse(cases[c].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int parent = find_group(&graph, SHELL_GROUP_IF, UINT32_MAX);
+    ASSERT(parent >= 0);
+    int group = find_group(&graph, cases[c].kind, (uint32_t)parent);
+    ASSERT(group >= 0);
+    bool has_and = false, has_or = false;
+    for (uint32_t e = 0; e < graph.edge_count; e++) {
+      if (graph.edges[e].from == (uint32_t)group) {
+        has_and |= graph.edges[e].type == SHELL_EDGE_AND;
+        has_or |= graph.edges[e].type == SHELL_EDGE_OR;
+      }
+    }
+    ASSERT(has_and && has_or);
+
+    const uint32_t invalid_parents[] = {
+        graph.node_count, SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_NODES + 1u,
+        0x7fffffffu,      UINT32_MAX - 1u,
+    };
+    for (size_t i = 0; i < sizeof(invalid_parents) / sizeof(invalid_parents[0]);
+         i++) {
+      graph.nodes[group].group.parent = invalid_parents[i];
+      shell_dep_graph_validation_t validation =
+          shell_dep_graph_validate(&graph);
+      bool saw_parent = false;
+      for (uint32_t e = 0; e < validation.error_count; e++)
+        saw_parent |=
+            strstr(validation.errors[e].msg, "invalid parent") != NULL;
+      ASSERT(!validation.valid && saw_parent);
+    }
+    graph.nodes[group].group.parent = (uint32_t)parent;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 /* Validation accepts caller-populated fixed graph storage specifically so it
  * can reject corruption safely. Endpoint topology must never dereference an
  * edge until both endpoints have passed the bounds boundary, and the control
@@ -11725,6 +11771,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_mismatched_conditional_file_comparison);
   RUN(validation_rejects_nonnumeric_conditional_arithmetic_status);
   RUN(validation_rejects_malformed_group_metadata);
+  RUN(validation_rejects_oob_branching_group_parent);
   RUN(validation_rejects_oob_topology_and_control_cycles);
   RUN(validation_defensive_diagnostics_matrix);
   RUN(resource_limit_cross_product_matrix);
