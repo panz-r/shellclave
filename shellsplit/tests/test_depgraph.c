@@ -12768,6 +12768,86 @@ TEST(validation_rejects_truncated_fictitious_exec_target) {
   pass_count++;
 }
 
+TEST(validation_rejects_wrong_compound_truth) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x && y ]]", "[[ ! ( x && y ) ]]",
+                           "[[ '' || 2 -gt 1 ]]", "[[ x || -t 1 ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->conditional_operand_count == 0);
+    ASSERT(cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = cmd->conditional_truth == SHELL_CONDITIONAL_TRUE
+                                 ? SHELL_CONDITIONAL_FALSE
+                                 : SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -e a && x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false && [[ x && y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_foreign_compound_env_read) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x -eq 1 && y ]]", "[[ -t $x || y ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t e = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(e != UINT32_MAX &&
+           graph.edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+    shell_dep_doc_t *doc = &graph.nodes[graph.edges[e].from].doc;
+    ASSERT(doc->name_len == 1 && doc->name[0] == 'x');
+    doc->name = strrchr(sources[i], 'y');
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -t $x && y -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_compound_observation) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -e a && x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(edge != UINT32_MAX);
+  uint32_t doc = graph.node_count++;
+  graph.nodes[doc] = graph.nodes[graph.edges[edge].to];
+  graph.edges[graph.edge_count] = graph.edges[edge];
+  graph.edges[graph.edge_count++].to = doc;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ a -nt b && x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t cmpedge = round4_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  uint32_t left = round4_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  uint32_t right = round4_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(cmpedge != UINT32_MAX && left != UINT32_MAX && right != UINT32_MAX);
+  uint32_t cmp = graph.node_count++;
+  graph.nodes[cmp] = graph.nodes[graph.edges[cmpedge].to];
+  graph.edges[graph.edge_count] = graph.edges[cmpedge];
+  graph.edges[graph.edge_count++].to = cmp;
+  uint32_t ldoc = graph.node_count++, rdoc = graph.node_count++;
+  graph.nodes[ldoc] = graph.nodes[graph.edges[left].to];
+  graph.nodes[rdoc] = graph.nodes[graph.edges[right].to];
+  graph.edges[graph.edge_count] = graph.edges[left];
+  graph.edges[graph.edge_count].from = cmp;
+  graph.edges[graph.edge_count++].to = ldoc;
+  graph.edges[graph.edge_count] = graph.edges[right];
+  graph.edges[graph.edge_count].from = cmp;
+  graph.edges[graph.edge_count++].to = rdoc;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e a && -e a || a -nt b || a -nt b ]]", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13072,6 +13152,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_command_occurrence);
   RUN(validation_rejects_multiword_herestring_span);
   RUN(validation_rejects_truncated_fictitious_exec_target);
+  RUN(validation_rejects_wrong_compound_truth);
+  RUN(validation_rejects_foreign_compound_env_read);
+  RUN(validation_rejects_duplicate_compound_observation);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

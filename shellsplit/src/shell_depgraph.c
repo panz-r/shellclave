@@ -19498,6 +19498,118 @@ static SHELL_NONNULL(1, 2) bool dep_conditional_replay(
   return !limited;
 }
 
+/* Replay static compound truth without an executor or callback. A primary
+ * that needs runtime information cannot establish a definite result here;
+ * a proved short-circuit may skip it. The offsets are from the verified
+ * synthetic [[ frame; translate them back into the original expression. */
+static SHELL_NONNULL(1, 3, 5) bool dep_compound_literal_truth(
+    const char *source, size_t length, const shell_conditional_t *condition,
+    unsigned index, bool *truth) {
+  const shell_condition_node_t *node = &condition->nodes[index];
+  if (node->operation == SHELL_CONDITION_PRIMARY) {
+    shell_conditional_primary_t primary = node->primary;
+    for (unsigned side = 0; side < primary.operand_count; ++side) {
+      if (primary.operands[side] < 3 || primary.operands[side] - 3 > length ||
+          primary.operand_lengths[side] > length - (primary.operands[side] - 3))
+        return false;
+      primary.operands[side] -= 3;
+      if (shell_conditional_word_dynamic(source + primary.operands[side],
+                                         primary.operand_lengths[side]))
+        return false;
+    }
+    shell_conditional_value_t values[2] = {{0}, {0}};
+    return shell_conditional_evaluate(source, &primary, values, truth);
+  }
+  if (!dep_compound_literal_truth(source, length, condition, node->left, truth))
+    return false;
+  if (node->operation == SHELL_CONDITION_NOT) {
+    *truth = !*truth;
+    return true;
+  }
+  if ((node->operation == SHELL_CONDITION_AND && !*truth) ||
+      (node->operation == SHELL_CONDITION_OR && *truth))
+    return true;
+  return dep_compound_literal_truth(source, length, condition, node->right,
+                                    truth);
+}
+
+static SHELL_NONNULL(1) bool dep_compound_truth_valid(
+    const shell_dep_cmd_t *cmd) {
+  shell_conditional_t condition;
+  if (!dep_conditional_replay(cmd, &condition))
+    return true;
+  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition.after != cmd->conditional_expression_length + 6)
+    return false;
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(cmd->conditional_expression,
+                               cmd->conditional_expression_length);
+  bool truth = false;
+  bool known = dep_compound_literal_truth(cmd->conditional_expression,
+                                          cmd->conditional_expression_length,
+                                          &condition, condition.root, &truth);
+  known &= !shell_source_scratch_exhausted();
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return !known || cmd->conditional_truth == (truth ? SHELL_CONDITIONAL_TRUE
+                                                    : SHELL_CONDITIONAL_FALSE);
+}
+
+/* Compound conditionals retain the full grammar even though they omit the
+ * single-primary summary. Only numeric and terminal operands emit ENV_READ
+ * records. Reuse the same source visitors as graph construction; a limited
+ * replay or unresolved arithmetic operand remains conservative. */
+static SHELL_NONNULL(1, 2) bool dep_compound_env_read_valid(
+    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc) {
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_operand_count || !doc->name)
+    return true;
+  shell_conditional_t condition;
+  if (!dep_conditional_replay(cmd, &condition))
+    return true;
+  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition.after != cmd->conditional_expression_length + 6)
+    return false;
+  dep_arithmetic_read_match_t match = {doc, false};
+  bool proved = true;
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  for (unsigned i = 0; i < condition.count; ++i) {
+    const shell_condition_node_t *node = &condition.nodes[i];
+    if (node->operation != SHELL_CONDITION_PRIMARY)
+      continue;
+    const shell_conditional_primary_t *primary = &node->primary;
+    bool numeric = shell_conditional_numeric(primary->predicate);
+    if (!numeric && primary->predicate != SHELL_CONDITIONAL_TERMINAL)
+      continue;
+    for (unsigned side = 0; side < primary->operand_count; ++side) {
+      if (primary->operands[side] < 3 ||
+          primary->operands[side] - 3 > cmd->conditional_expression_length ||
+          primary->operand_lengths[side] > cmd->conditional_expression_length -
+                                               (primary->operands[side] - 3)) {
+        shell_source_operation_restore(previous);
+        return false;
+      }
+      const char *word =
+          cmd->conditional_expression + (primary->operands[side] - 3);
+      size_t length = primary->operand_lengths[side];
+      shell_source_operation_begin(word, length);
+      proved &= shell_conditional_visit_parameters(
+          word, length, dep_match_arithmetic_read, &match);
+      if (numeric) {
+        shell_arithmetic_scalar_result_t facts =
+            shell_conditional_arithmetic_operand(word, length, NULL, 0, false,
+                                                 dep_match_arithmetic_read,
+                                                 &match);
+        proved &= facts.result.supported && !facts.unresolved;
+      }
+      proved &= !shell_source_scratch_exhausted();
+      shell_source_operation_end();
+    }
+  }
+  shell_source_operation_restore(previous);
+  return !proved || match.matched;
+}
+
 /* A forged summary can have ordered, readable operand spans while still
  * disagreeing with the retained expression's grammar. */
 static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
@@ -19528,9 +19640,9 @@ static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
 /* Every retained compound observation must correspond to a primary of the
  * appropriate kind and to its source operands. Short-circuiting can omit
  * observations; it cannot invent a different primary. */
-static SHELL_NONNULL(1, 2) bool dep_compound_file_observation_valid(
+static SHELL_NONNULL(1, 2, 5) bool dep_compound_file_observation_valid(
     const shell_dep_cmd_t *cmd, const shell_dep_doc_t *left,
-    const shell_dep_doc_t *right, uint32_t predicates) {
+    const shell_dep_doc_t *right, uint32_t predicates, uint64_t *used) {
   shell_conditional_t condition;
   if (!dep_conditional_replay(cmd, &condition))
     return true;
@@ -19560,8 +19672,13 @@ static SHELL_NONNULL(1, 2) bool dep_compound_file_observation_valid(
         (!right || (primary->operands[1] >= 3 &&
                     right->path == cmd->conditional_expression +
                                        (primary->operands[1] - 3) &&
-                    right->path_len == primary->operand_lengths[1])))
+                    right->path_len == primary->operand_lengths[1]))) {
+      uint64_t bit = UINT64_C(1) << (i % 64);
+      if (used[i / 64] & bit)
+        return false;
+      used[i / 64] |= bit;
       return true;
+    }
   }
   return false;
 }
@@ -20571,6 +20688,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_compare_operands[SHELL_DEP_MAX_NODES] = {0};
+  uint64_t used_conditional_observations[SHELL_DEP_MAX_NODES]
+                                        [(SHELL_CONDITIONAL_MAX_NODES + 63) /
+                                         64] = {{0}};
   bool arithmetic_barrier = false;
   shell_avl_node_t document_occurrences[SHELL_DEP_MAX_NODES];
   uint32_t document_root = 0;
@@ -20747,6 +20867,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) {
         shell_conditional_predicate_t predicate = n->cmd.conditional_predicate;
+        if (!n->cmd.conditional_operand_count &&
+            !dep_compound_truth_valid(&n->cmd))
+          dep_validation_error(&r, "CMD node %u: inconsistent compound truth",
+                               i);
         if (n->cmd.conditional_operand_count == 2 &&
             (predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
              predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
@@ -21993,7 +22117,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                       dep_static_arithmetic_read_valid(
                           &g->nodes[e->to].cmd, &g->nodes[e->from].doc) &&
                       dep_direct_parameter_read_valid(g, &g->nodes[e->to].cmd,
-                                                      &g->nodes[e->from].doc)
+                                                      &g->nodes[e->from].doc) &&
+                      dep_compound_env_read_valid(&g->nodes[e->to].cmd,
+                                                  &g->nodes[e->from].doc)
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
                       g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
                       dep_assignment_owner_span_valid(g, &g->nodes[e->to].cmd,
@@ -22054,7 +22180,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           !g->nodes[e->from].cmd.conditional_operand_count)
         ok = dep_compound_file_observation_valid(
-            &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags);
+            &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
+            used_conditional_observations[e->from]);
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE)
         ok = dep_static_test_observation_valid(
             g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
@@ -22120,7 +22247,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              dep_compound_file_observation_valid(
                  &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
                  &g->nodes[right - 1].doc,
-                 g->nodes[e->to].file_comparison.predicates);
+                 g->nodes[e->to].file_comparison.predicates,
+                 used_conditional_observations[e->from]);
       }
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE) {
         uint32_t left = index.comparison_left_doc[e->to];

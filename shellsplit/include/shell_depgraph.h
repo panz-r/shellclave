@@ -1574,7 +1574,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * literal arithmetic result, unary or binary string truth, static pattern
  * match, known-empty unary filesystem operand, invalid literal terminal
  * descriptor, or checked numeric comparison agrees with its retained expression
- * facts. A decoded literal terminal descriptor with unknown runtime state
+ * facts. A definite compound truth agrees with any bounded static proof
+ * respecting short-circuit evaluation. A decoded literal terminal descriptor
+ * with unknown runtime state
  * cannot establish definite truth. A supported
  * literal numeric operand outside the checked proof domain cannot establish
  * definite comparison truth. Literal nonempty filesystem operands do not
@@ -1585,8 +1587,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * cannot claim EXPANSION_FAILED. Single-primary conditional summaries must
  * agree with their FILE_TEST or FILE_COMPARISON relations, including the
  * borrowed operand spans. Within the bounded verification budget, compound
- * filesystem observations also match their retained predicates and operand
- * spans, and conditional summaries agree with the retained expression's
+ * filesystem observations match distinct retained primaries by predicate and
+ * operand span, and conditional summaries agree with the retained expression's
  * grammar, including negation and operands. Conditional operand spans are
  * ordered and contained in the borrowed expression; only numeric or compound
  * conditions may carry an
@@ -1599,8 +1601,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * predicate. Direct scalar reads of fully static numeric operands agree with
  * those operands when the bounded analyzer establishes their reference names.
  * Complete retained test/[ arguments and single terminal operands establish
- * direct parameter reads within the bounded verification budget. A retained
- * assignment precedes its owner's argv or belongs to a modeled export argument.
+ * direct parameter reads within the bounded verification budget. Compound
+ * conditional ENV_READ observations match references in numeric or terminal
+ * operands when bounded grammar replay and reference analysis establish those
+ * names. A retained assignment precedes its owner's argv or belongs to a
+ * modeled export argument.
  * A command that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
  * that command's CWD facts. Document setup edges belong to a single execution
