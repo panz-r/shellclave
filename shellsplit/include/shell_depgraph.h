@@ -1589,15 +1589,17 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * cannot claim EXPANSION_FAILED. Single-primary conditional summaries must
  * agree with their FILE_TEST or FILE_COMPARISON relations, including the
  * borrowed operand spans. Within the bounded verification budget, compound
- * filesystem observations match distinct retained primaries by predicate and
- * operand span, and conditional summaries agree with the retained expression's
+ * filesystem observations match distinct, potentially reached primaries by
+ * predicate and operand span. Conditional summaries agree with the expression's
  * grammar, including negation and operands. Conditional operand spans are
  * ordered and contained in the borrowed expression; only numeric or compound
  * conditions may carry an
  * arithmetic coverage barrier. Static nonnumeric single-primary operands cannot
  * claim unresolved expansion, and fully proved literal numeric operands cannot
- * claim an arithmetic coverage barrier or unresolved expansion. ENV_READ
- * documents have logical
+ * claim an arithmetic coverage barrier or unresolved expansion. Compound
+ * coverage barriers require potentially reached operands that can establish
+ * the corresponding uncertainty within the bounded verification budget.
+ * ENV_READ documents have logical
  * identifiers and one ENV_READ edge (a truncated graph may lack it). A
  * single-primary conditional ENV_READ owner has a numeric or terminal
  * predicate. Direct scalar reads of fully static numeric operands agree with

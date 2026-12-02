@@ -12937,6 +12937,55 @@ TEST(validation_rejects_truncated_outside_timer) {
   pass_count++;
 }
 
+TEST(validation_rejects_short_circuited_filesystem_observation) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x || -e a ]]; [[ -e b ]]",
+                           "[[ '' && -e a ]]; [[ -e b ]]",
+                           "[[ ! ( '' || '' ) || -e a ]]; [[ -e b ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t observation = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+    int owner = find_first_cmd(&graph), other = find_nth_cmd(&graph, 1);
+    ASSERT(observation != UINT32_MAX && owner >= 0 && other >= 0);
+    ASSERT(graph.edges[observation].from == (uint32_t)other);
+    shell_dep_doc_t *doc = &graph.nodes[graph.edges[observation].to].doc;
+    doc->path = strstr(sources[i], "-e a") + 3;
+    doc->path_len = 1;
+    graph.edges[observation].from = (uint32_t)owner;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ $x || -e a ]]; [[ '' || a -nt b ]]", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_fabricated_compound_coverage) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x && y ]]", "[[ 1 -eq 1 && x ]]",
+                           "[[ x || $x -eq 1 ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(!cmd->conditional_unresolved &&
+           !cmd->conditional_arithmetic_unresolved);
+    cmd->conditional_unresolved = true;
+    cmd->conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->conditional_unresolved = false;
+    cmd->conditional_arithmetic_unresolved = true;
+    graph.status |= SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ $x && y ]]; [[ x -eq 1 && y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13248,6 +13297,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_truncated_non_if_alternatives);
   RUN(validation_rejects_truncated_nonbuiltin_target);
   RUN(validation_rejects_truncated_outside_timer);
+  RUN(validation_rejects_short_circuited_filesystem_observation);
+  RUN(validation_rejects_fabricated_compound_coverage);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
