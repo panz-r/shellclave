@@ -4120,15 +4120,18 @@ static bool dep_expression_command(const shell_dep_graph_t *g, uint32_t node) {
 }
 
 /* An arithmetic or conditional command has no argv and cannot perform generic
- * READ/WRITE/APPEND byte flow; when capacity truncation exits before
- * descriptor routing runs, convert any raw syntactic redirect edges on such
- * commands into FD_OPEN setup edges so the partial graph satisfies the public
- * contract. */
+ * READ/WRITE/APPEND or redirected SUBST byte flow; when capacity truncation
+ * exits before descriptor routing runs, convert raw syntactic redirect edges
+ * on such commands into FD_OPEN setup edges so the partial graph satisfies
+ * the public contract. */
 static SHELL_NONNULL(1) void dep_convert_expression_io_to_fd_open(
     shell_dep_graph_t *out) {
   for (uint32_t edge = 0; edge < out->edge_count; edge++) {
     shell_dep_edge_t *e = &out->edges[edge];
-    if (e->type == SHELL_EDGE_READ && dep_expression_command(out, e->to)) {
+    if ((e->type == SHELL_EDGE_READ ||
+         (e->type == SHELL_EDGE_SUBST && e->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+          e->target_fd != SHELL_DEP_FD_NONE)) &&
+        dep_expression_command(out, e->to)) {
       e->type = SHELL_EDGE_FD_OPEN;
       e->flags = SHELL_DEP_EDGE_FLAG_NONE;
     } else if ((e->type == SHELL_EDGE_WRITE || e->type == SHELL_EDGE_APPEND) &&

@@ -12037,6 +12037,25 @@ TEST(validation_rejects_static_process_word_consumer) {
   pass_count++;
 }
 
+TEST(truncated_expression_process_redirects_are_setup) {
+  static const char *const sources[] = {
+      "((1)) < <(a); b",
+      "[[ x ]] 3< <(a); b",
+      "((1)) > >(a); b",
+      "[[ x ]] <> <(a); b",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.max_nodes = 2;
+    shell_dep_graph_t graph = {0};
+    ASSERT(shell_dep_graph_parse(sources[i], strlen(sources[i]), ".", &limits,
+                                 &graph) == SHELL_DEP_ETRUNC);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12301,6 +12320,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unproven_numeric_comparison);
   RUN(validation_rejects_nonnumeric_conditional_env_read);
   RUN(validation_rejects_static_process_word_consumer);
+  RUN(truncated_expression_process_redirects_are_setup);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
