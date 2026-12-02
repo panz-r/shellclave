@@ -11459,6 +11459,38 @@ TEST(validation_rejects_invalid_process_word_collector) {
   pass_count++;
 }
 
+TEST(merged_descriptor_routes_are_unique) {
+  static const char *const sources[] = {"{ exec 2>&1 3>f; a 4>&2; } &>out",
+                                        "{ time exec 2>&1 3>f; } &>out"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(!(graph.status & SHELL_DEP_STATUS_TRUNCATED));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+
+TEST(validation_rejects_duplicate_logical_named_route) {
+  static const char source[] =
+      "exec {fd}<> <(cat); read -u \"$fd\" x; echo f\\\nd";
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t subst = round4_edge(&graph, SHELL_EDGE_SUBST);
+  ASSERT(subst != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  shell_dep_edge_t copy = graph.edges[subst];
+  ASSERT(copy.target_fd == SHELL_DEP_FD_NAMED);
+  copy.target_fd_name = strstr(source, "f\\\nd");
+  copy.target_fd_name_len = 4;
+  ASSERT(copy.target_fd_name != NULL);
+  graph.edges[graph.edge_count++] = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+
 TEST(redirect_brace_elision) {
   shell_dep_graph_t graph;
   /* Redirect braces with empty or dynamic alternatives stay dynamic. */
@@ -11772,6 +11804,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_nonnumeric_conditional_arithmetic_status);
   RUN(validation_rejects_malformed_group_metadata);
   RUN(validation_rejects_oob_branching_group_parent);
+  RUN(merged_descriptor_routes_are_unique);
+  RUN(validation_rejects_duplicate_logical_named_route);
   RUN(validation_rejects_oob_topology_and_control_cycles);
   RUN(validation_defensive_diagnostics_matrix);
   RUN(resource_limit_cross_product_matrix);

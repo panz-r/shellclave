@@ -11225,6 +11225,34 @@ static bool dep_add_resolved_edge_refs(shell_dep_graph_t *graph,
   return true;
 }
 
+/* Distinct descriptor-state alternatives can project to the same effective
+ * resource (for example the two opens of a combined output redirect). Only
+ * compare edges emitted for earlier alternatives of this owner/descriptor or
+ * timing report. Targets within one pipe alternative are already unique.
+ * Setup transitions remain separate, even when their endpoints coincide. */
+static SHELL_NONNULL(1) bool dep_add_unique_resolved_edge_refs(
+    shell_dep_graph_t *graph, uint32_t max_edges, uint32_t first_edge,
+    uint32_t prior_end, uint32_t from, uint32_t to, shell_dep_edge_type_t type,
+    dep_fd_ref_t source_fd, dep_fd_ref_t target_fd, uint8_t flags) {
+  for (uint32_t i = first_edge; i < prior_end; i++) {
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (edge->from != from || edge->to != to || edge->type != type ||
+        edge->flags != flags)
+      continue;
+    dep_fd_ref_t prior_source = {.value = edge->source_fd,
+                                 .name = edge->source_fd_name,
+                                 .name_len = edge->source_fd_name_len};
+    dep_fd_ref_t prior_target = {.value = edge->target_fd,
+                                 .name = edge->target_fd_name,
+                                 .name_len = edge->target_fd_name_len};
+    if (dep_fd_ref_equal(source_fd, prior_source) &&
+        dep_fd_ref_equal(target_fd, prior_target))
+      return true;
+  }
+  return dep_add_resolved_edge_refs(graph, max_edges, from, to, type, source_fd,
+                                    target_fd, flags);
+}
+
 /* An output process substitution creates its collector before source-order
  * descriptor routing is resolved. If a later redirect or close replaces that
  * descriptor, the nested command still executes but receives no payload from
@@ -13659,6 +13687,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
             &owner_state, &workspace->journal, fd, direction);
         if (alternatives.truncated)
           graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+        uint32_t first_edge = graph->edge_count;
         for (uint32_t alternative = 0; alternative < alternatives.count;
              alternative++) {
           dep_fd_route_t route = alternatives.routes[alternative];
@@ -13713,9 +13742,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
               (original->type == SHELL_EDGE_READ ||
                (original->type == SHELL_EDGE_FD_OPEN &&
                 original->target_fd == SHELL_DEP_FD_NAMED))) {
-            dep_add_resolved_edge_refs(
-                graph, max_edges, original->from, owner, SHELL_EDGE_READ,
-                dep_fd_numeric(SHELL_DEP_FD_NONE), fd, resolved_flags);
+            dep_add_unique_resolved_edge_refs(
+                graph, max_edges, first_edge, graph->edge_count, original->from,
+                owner, SHELL_EDGE_READ, dep_fd_numeric(SHELL_DEP_FD_NONE), fd,
+                resolved_flags);
           } else if (route.kind == DEP_ROUTE_DOC) {
             shell_dep_edge_type_t type = original->type;
             if (type == SHELL_EDGE_FD_OPEN) {
@@ -13726,22 +13756,25 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                              : SHELL_EDGE_WRITE)
                       : SHELL_EDGE_READ;
             }
-            dep_add_resolved_edge_refs(
-                graph, max_edges, owner, original->to, type, fd,
-                dep_fd_numeric(SHELL_DEP_FD_NONE), resolved_flags);
+            dep_add_unique_resolved_edge_refs(
+                graph, max_edges, first_edge, graph->edge_count, owner,
+                original->to, type, fd, dep_fd_numeric(SHELL_DEP_FD_NONE),
+                resolved_flags);
           } else if (original->type == SHELL_EDGE_SUBST ||
                      (original->type == SHELL_EDGE_FD_OPEN &&
                       original->target_fd == SHELL_DEP_FD_NAMED)) {
-            dep_add_resolved_edge_refs(
-                graph, max_edges, original->from, owner, SHELL_EDGE_SUBST,
-                dep_fd_numeric(original->source_fd), fd, resolved_flags);
+            dep_add_unique_resolved_edge_refs(
+                graph, max_edges, first_edge, graph->edge_count, original->from,
+                owner, SHELL_EDGE_SUBST, dep_fd_numeric(original->source_fd),
+                fd, resolved_flags);
           } else {
             shell_dep_edge_type_t type = original->type == SHELL_EDGE_FD_OPEN
                                              ? SHELL_EDGE_WRITE
                                              : original->type;
-            dep_add_resolved_edge_refs(
-                graph, max_edges, owner, original->to, type, fd,
-                dep_fd_numeric(SHELL_DEP_FD_NONE), resolved_flags);
+            dep_add_unique_resolved_edge_refs(
+                graph, max_edges, first_edge, graph->edge_count, owner,
+                original->to, type, fd, dep_fd_numeric(SHELL_DEP_FD_NONE),
+                resolved_flags);
           }
         }
       }
@@ -16022,7 +16055,8 @@ static SHELL_NONNULL(1) bool dep_time_record_external_fd(shell_dep_time_t *time,
 static SHELL_NONNULL(1, 4, 5) bool dep_materialize_one_time_report_route(
     shell_dep_graph_t *graph, uint32_t timer, uint32_t max_edges,
     dep_route_workspace_t *workspace, dep_subgraph_streams_t *streams,
-    dep_fd_route_t route) {
+    dep_fd_route_t route, uint32_t first_edge) {
+  uint32_t prior_end = graph->edge_count;
   shell_dep_time_t *time = &graph->nodes[timer].time;
   if (dep_route_foreign(route, streams->depth)) {
     if (!dep_record_fd_import_use(streams, timer,
@@ -16066,10 +16100,10 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_one_time_report_route(
     for (uint32_t i = 0; i < count; i++) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_PIPE_TARGETS);
       const dep_stream_use_t *target = &workspace->time_pipe_targets[start + i];
-      if (!dep_add_resolved_edge_refs(
-              graph, max_edges, timer, target->owner, SHELL_EDGE_PIPE,
-              dep_fd_numeric(time->report_fd), dep_stream_fd(target),
-              SHELL_DEP_EDGE_FLAG_NONE))
+      if (!dep_add_unique_resolved_edge_refs(
+              graph, max_edges, first_edge, prior_end, timer, target->owner,
+              SHELL_EDGE_PIPE, dep_fd_numeric(time->report_fd),
+              dep_stream_fd(target), SHELL_DEP_EDGE_FLAG_NONE))
         return false;
       time->report_route_flags |= SHELL_TIME_REPORT_ROUTE_GRAPH;
     }
@@ -16088,10 +16122,10 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_one_time_report_route(
                : SHELL_EDGE_WRITE;
   if ((type != SHELL_EDGE_WRITE && type != SHELL_EDGE_APPEND) ||
       original->to >= graph->node_count ||
-      !dep_add_resolved_edge_refs(graph, max_edges, timer, original->to, type,
-                                  dep_fd_numeric(time->report_fd),
-                                  dep_fd_numeric(SHELL_DEP_FD_NONE),
-                                  SHELL_DEP_EDGE_FLAG_NONE))
+      !dep_add_unique_resolved_edge_refs(
+          graph, max_edges, first_edge, prior_end, timer, original->to, type,
+          dep_fd_numeric(time->report_fd), dep_fd_numeric(SHELL_DEP_FD_NONE),
+          SHELL_DEP_EDGE_FLAG_NONE))
     return false;
   time->report_route_flags |= SHELL_TIME_REPORT_ROUTE_GRAPH;
   return true;
@@ -16152,13 +16186,14 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_time_report_route(
 
   bool complete = !snapshot.truncated;
   uint32_t retained_graph_routes = 0;
+  uint32_t first_edge = graph->edge_count;
   for (uint32_t i = 0; i < snapshot.count; i++) {
     dep_fd_route_t route = snapshot.routes[i];
     uint32_t before_edges = graph->edge_count;
     uint32_t before_imports = streams->fd_import_use_count;
     uint32_t before_captures = streams->capture_use_count;
-    if (!dep_materialize_one_time_report_route(graph, timer, max_edges,
-                                               workspace, streams, route)) {
+    if (!dep_materialize_one_time_report_route(
+            graph, timer, max_edges, workspace, streams, route, first_edge)) {
       complete = false;
     }
     retained_graph_routes += graph->edge_count - before_edges;
@@ -19302,17 +19337,22 @@ static SHELL_NONNULL(1, 3) int dep_edge_identity_compare(const void *context,
   DEP_EDGE_COMPARE(target_fd);
   DEP_EDGE_COMPARE(flags);
   DEP_EDGE_COMPARE(dir);
-  DEP_EDGE_COMPARE(source_fd_name_len);
-  DEP_EDGE_COMPARE(target_fd_name_len);
 #undef DEP_EDGE_COMPARE
   int order =
-      a->source_fd_name_len == 0
-          ? 0
-          : memcmp(a->source_fd_name, b->source_fd_name, a->source_fd_name_len);
-  return order != 0 || a->target_fd_name_len == 0
-             ? order
-             : memcmp(a->target_fd_name, b->target_fd_name,
-                      a->target_fd_name_len);
+      dep_fd_ref_compare((dep_fd_ref_t){.value = a->source_fd,
+                                        .name = a->source_fd_name,
+                                        .name_len = a->source_fd_name_len},
+                         (dep_fd_ref_t){.value = b->source_fd,
+                                        .name = b->source_fd_name,
+                                        .name_len = b->source_fd_name_len});
+  return order != 0 ? order
+                    : dep_fd_ref_compare(
+                          (dep_fd_ref_t){.value = a->target_fd,
+                                         .name = a->target_fd_name,
+                                         .name_len = a->target_fd_name_len},
+                          (dep_fd_ref_t){.value = b->target_fd,
+                                         .name = b->target_fd_name,
+                                         .name_len = b->target_fd_name_len});
 }
 
 static bool dep_validation_control_edge(shell_dep_edge_type_t type) {
