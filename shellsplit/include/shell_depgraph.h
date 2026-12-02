@@ -1580,8 +1580,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * match, known-empty unary filesystem operand, invalid literal terminal
  * descriptor, or checked numeric comparison agrees with its retained expression
  * facts. A definite compound truth agrees with any bounded static proof
- * respecting short-circuit evaluation. A decoded literal terminal descriptor
- * with unknown runtime state
+ * respecting short-circuit evaluation, including decisive right operands
+ * after a literal runtime-dependent Boolean predicate. A decoded literal
+ * terminal descriptor with unknown runtime state
  * cannot establish definite truth. A supported
  * literal numeric operand outside the checked proof domain cannot establish
  * definite comparison truth. Literal nonempty filesystem operands do not
@@ -1602,6 +1603,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * claim an arithmetic coverage barrier or unresolved expansion. Compound
  * coverage barriers require potentially reached operands that can establish
  * the corresponding uncertainty within the bounded verification budget.
+ * In a complete compound expression, unresolved expansion requires an
+ * arithmetic barrier if every potentially reached unresolved expansion is
+ * numeric.
  * ENV_READ documents have logical
  * identifiers and one ENV_READ edge (a truncated graph may lack it). A
  * single-primary conditional ENV_READ owner has a numeric or terminal

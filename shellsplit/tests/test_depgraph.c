@@ -13224,6 +13224,46 @@ TEST(validation_rejects_truncated_foreign_terminal_read) {
   pass_count++;
 }
 
+TEST(validation_rejects_wrong_decisive_compound_truth) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ -e a && '' ]]", "[[ -e a || x ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->conditional_truth ==
+           (i ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE));
+    cmd->conditional_truth =
+        i ? SHELL_CONDITIONAL_FALSE : SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -e a && x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_compound_numeric_coverage) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ $x -eq 1 || y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0);
+  shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+  ASSERT(cmd->conditional_unresolved && cmd->conditional_arithmetic_unresolved);
+  cmd->conditional_arithmetic_unresolved = false;
+  graph.status &= ~SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* A nonnumeric unresolved operand does not require arithmetic coverage,
+   * nor does an unreachable numeric primary. */
+  ASSERT(parse("[[ $x && y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ x || $x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13549,6 +13589,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_open_with_changed_length);
   RUN(validation_rejects_assignment_crossing_predecessor);
   RUN(validation_rejects_truncated_foreign_terminal_read);
+  RUN(validation_rejects_wrong_decisive_compound_truth);
+  RUN(validation_rejects_missing_compound_numeric_coverage);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

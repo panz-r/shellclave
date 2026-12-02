@@ -19533,68 +19533,68 @@ static SHELL_NONNULL(1, 2) bool dep_conditional_replay(
   return !limited;
 }
 
-/* Replay static compound truth without an executor or callback. A primary
- * that needs runtime information cannot establish a definite result here;
- * a proved short-circuit may skip it. The offsets are from the verified
- * synthetic [[ frame; translate them back into the original expression. */
-static SHELL_NONNULL(1, 3, 5) bool dep_compound_literal_truth(
-    const char *source, size_t length, const shell_conditional_t *condition,
-    unsigned index, bool *truth) {
-  const shell_condition_node_t *node = &condition->nodes[index];
-  if (node->operation == SHELL_CONDITION_PRIMARY) {
-    shell_conditional_primary_t primary = node->primary;
-    for (unsigned side = 0; side < primary.operand_count; ++side) {
-      if (primary.operands[side] < 3 || primary.operands[side] - 3 > length ||
-          primary.operand_lengths[side] > length - (primary.operands[side] - 3))
-        return false;
-      primary.operands[side] -= 3;
-      if (shell_conditional_word_dynamic(source + primary.operands[side],
-                                         primary.operand_lengths[side]))
-        return false;
-    }
-    shell_conditional_value_t values[2] = {{0}, {0}};
-    return shell_conditional_evaluate(source, &primary, values, truth);
+/* A literal primary with unknown filesystem, variable-presence or terminal
+ * state still has a Boolean outcome. Unknown arithmetic or an active word
+ * expansion can instead fail before the right subtree is reached. Only the
+ * former may justify a proof from a decisive right operand. */
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
+    const shell_dep_cmd_t *cmd, const shell_condition_node_t *node, bool *truth,
+    bool *total) {
+  shell_conditional_primary_t primary = node->primary;
+  const char *source = cmd->conditional_expression;
+  size_t length = cmd->conditional_expression_length;
+  *total = false;
+  for (unsigned side = 0; side < primary.operand_count; ++side) {
+    if (primary.operands[side] < 3 || primary.operands[side] - 3 > length ||
+        primary.operand_lengths[side] > length - (primary.operands[side] - 3))
+      return false;
+    primary.operands[side] -= 3;
+    if (shell_conditional_word_dynamic(source + primary.operands[side],
+                                       primary.operand_lengths[side]))
+      return false;
   }
-  if (!dep_compound_literal_truth(source, length, condition, node->left, truth))
-    return false;
-  if (node->operation == SHELL_CONDITION_NOT) {
-    *truth = !*truth;
-    return true;
-  }
-  if ((node->operation == SHELL_CONDITION_AND && !*truth) ||
-      (node->operation == SHELL_CONDITION_OR && *truth))
-    return true;
-  return dep_compound_literal_truth(source, length, condition, node->right,
-                                    truth);
+  shell_conditional_value_t values[2] = {{0}, {0}};
+  bool known = shell_conditional_evaluate(source, &primary, values, truth);
+  *total = known || shell_conditional_file(primary.predicate) ||
+           (primary.predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+            primary.predicate <= SHELL_CONDITIONAL_FILE_SAME) ||
+           primary.predicate == SHELL_CONDITIONAL_TERMINAL ||
+           primary.predicate == SHELL_CONDITIONAL_VARIABLE_SET;
+  return known;
 }
 
-/* Mark primaries that may be reached. A literal decisive left subtree
- * skips the right one; unknown outcomes leave both possibilities open. */
-static SHELL_NONNULL(1, 2, 4, 5) bool dep_compound_reach_walk(
+/* Mark primaries that may be reached while carrying partial Boolean facts.
+ * For example, an unknown literal file test OR a true literal is true on
+ * either outcome; the next OR operand is therefore unreachable. */
+static SHELL_NONNULL(1, 2, 5, 6) bool dep_compound_reach_walk(
     const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
-    unsigned index, bool *reachable, bool *truth) {
+    unsigned index, bool *reachable, bool *truth, bool *total) {
   const shell_condition_node_t *node = &condition->nodes[index];
   if (node->operation == SHELL_CONDITION_PRIMARY) {
-    reachable[index] = true;
-    return dep_compound_literal_truth(cmd->conditional_expression,
-                                      cmd->conditional_expression_length,
-                                      condition, index, truth);
+    if (reachable)
+      reachable[index] = true;
+    return dep_compound_literal_primary(cmd, node, truth, total);
   }
-  bool left = false;
-  bool known =
-      dep_compound_reach_walk(cmd, condition, node->left, reachable, &left);
+  bool left = false, left_total = false;
+  bool known = dep_compound_reach_walk(cmd, condition, node->left, reachable,
+                                       &left, &left_total);
   if (node->operation == SHELL_CONDITION_NOT) {
     *truth = !left;
+    *total = left_total;
     return known;
   }
-  if (known && ((node->operation == SHELL_CONDITION_AND && !left) ||
-                (node->operation == SHELL_CONDITION_OR && left))) {
+  bool conjunction = node->operation == SHELL_CONDITION_AND;
+  if (known && (conjunction ? !left : left)) {
     *truth = left;
+    *total = left_total;
     return true;
   }
-  bool right_known =
-      dep_compound_reach_walk(cmd, condition, node->right, reachable, truth);
-  return known && right_known;
+  bool right_total = false;
+  bool right_known = dep_compound_reach_walk(cmd, condition, node->right,
+                                             reachable, truth, &right_total);
+  *total = left_total && right_total;
+  return right_known &&
+         (known || (left_total && (conjunction ? !*truth : *truth)));
 }
 
 /* If private scratch runs out while evaluating a primary, decline to rule
@@ -19606,9 +19606,9 @@ static SHELL_NONNULL(1, 2, 3) void dep_compound_reachable(
   shell_source_operation_t previous = shell_source_operation_suspend();
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
-  bool truth = false;
+  bool truth = false, total = false;
   (void)dep_compound_reach_walk(cmd, condition, condition->root, reachable,
-                                &truth);
+                                &truth, &total);
   if (shell_source_scratch_exhausted())
     for (unsigned i = 0; i < condition->count; ++i)
       reachable[i] = true;
@@ -19620,7 +19620,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_compound_reachable(
  * Use the producer's distinction between dynamic expansion and arithmetic
  * references. Static literals cannot establish these barriers. */
 static SHELL_NONNULL(1) bool dep_compound_coverage_valid(
-    const shell_dep_cmd_t *cmd) {
+    const shell_dep_cmd_t *cmd, bool truncated) {
   if (!cmd->conditional_unresolved && !cmd->conditional_arithmetic_unresolved)
     return true;
   shell_conditional_t condition;
@@ -19631,7 +19631,7 @@ static SHELL_NONNULL(1) bool dep_compound_coverage_valid(
     return false;
   bool reachable[SHELL_CONDITIONAL_MAX_NODES];
   dep_compound_reachable(cmd, &condition, reachable);
-  bool expansion = false, arithmetic = false;
+  bool expansion = false, arithmetic = false, nonnumeric_expansion = false;
   bool limited = false;
   shell_source_operation_t previous = shell_source_operation_suspend();
   for (unsigned i = 0; i < condition.count; ++i) {
@@ -19658,15 +19658,24 @@ static SHELL_NONNULL(1) bool dep_compound_coverage_valid(
         expansion |= facts.unresolved;
         limited |= !facts.result.supported;
       } else {
-        expansion |= shell_conditional_word_dynamic(word, length);
+        bool dynamic = shell_conditional_word_dynamic(word, length);
+        nonnumeric_expansion |= dynamic;
+        expansion |= dynamic;
       }
       limited |= shell_source_scratch_exhausted();
       shell_source_operation_end();
     }
   }
   shell_source_operation_restore(previous);
-  return limited || ((!cmd->conditional_unresolved || expansion) &&
-                     (!cmd->conditional_arithmetic_unresolved || arithmetic));
+  /* When every possible unresolved expansion belongs to a numeric
+   * primary, the producer also records an arithmetic coverage barrier.
+   * A nonnumeric expansion can explain the same aggregate expansion flag
+   * without such a barrier. Truncation may interrupt its recording. */
+  return limited ||
+         ((!cmd->conditional_unresolved ||
+           (expansion && (nonnumeric_expansion || truncated ||
+                          cmd->conditional_arithmetic_unresolved))) &&
+          (!cmd->conditional_arithmetic_unresolved || arithmetic));
 }
 
 static SHELL_NONNULL(1) bool dep_compound_truth_valid(
@@ -19680,10 +19689,9 @@ static SHELL_NONNULL(1) bool dep_compound_truth_valid(
   shell_source_operation_t previous = shell_source_operation_suspend();
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
-  bool truth = false;
-  bool known = dep_compound_literal_truth(cmd->conditional_expression,
-                                          cmd->conditional_expression_length,
-                                          &condition, condition.root, &truth);
+  bool truth = false, total = false;
+  bool known = dep_compound_reach_walk(cmd, &condition, condition.root, NULL,
+                                       &truth, &total);
   known &= !shell_source_scratch_exhausted();
   shell_source_operation_end();
   shell_source_operation_restore(previous);
@@ -20947,7 +20955,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           !n->cmd.conditional_operand_count &&
-          !dep_compound_coverage_valid(&n->cmd))
+          !dep_compound_coverage_valid(
+              &n->cmd, (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0))
         dep_validation_error(&r, "CMD node %u: inconsistent compound coverage",
                              i);
       arithmetic_barrier |= n->cmd.conditional_arithmetic_unresolved;
