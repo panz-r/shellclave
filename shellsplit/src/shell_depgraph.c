@@ -18961,14 +18961,15 @@ static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
 }
 
 /* Filesystem observations belong to [[ ]] or the modeled test/[ builtin.
- * An incomplete retained command cannot establish a different owner. */
-static bool dep_file_observer_valid(const shell_dep_cmd_t *cmd) {
+ * Only truncation permits a missing statically established builtin target. */
+static bool dep_file_observer_valid(const shell_dep_cmd_t *cmd,
+                                    bool truncated) {
   if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
     return true;
   if (cmd->kind != SHELL_COMMAND_SIMPLE)
     return false;
   if (!cmd->effective_command_known)
-    return true;
+    return truncated;
   uint32_t target = cmd->effective_command_token;
   if (target >= cmd->token_count || target >= SHELL_DEP_MAX_TOKENS ||
       !cmd->tokens[target] || !cmd->token_lens[target] ||
@@ -20407,8 +20408,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               word = NULL;
             }
           }
-          if (word && (effective != target ||
-                       wrapper != n->cmd.effective_command_wrapper))
+          if (!word || effective != target ||
+              wrapper != n->cmd.effective_command_wrapper ||
+              (wrapper == SHELL_DEP_COMMAND_BUILTIN &&
+               !shell_source_word_is_builtin(word->start, word->len)))
             dep_validation_error(&r, "CMD node %u: inconsistent wrapper target",
                                  i);
         }
@@ -21318,7 +21321,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-                ? dep_file_observer_valid(&g->nodes[e->to].cmd) &&
+                ? dep_file_observer_valid(
+                      &g->nodes[e->to].cmd,
+                      (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
                       g->nodes[e->from].doc.value == NULL &&
                       g->nodes[e->from].doc.flags == 0
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
@@ -21331,7 +21336,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (ok) {
         const shell_dep_doc_t *doc =
             &g->nodes[ft == SHELL_NODE_DOC ? e->from : e->to].doc;
-        if (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+        if (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) {
+          ok = doc->value && doc->value_len &&
+               dep_bytes_look_like_path(doc->value, doc->value_len);
+        } else {
           const dep_token_t word = {doc->path, doc->path_len};
           ok = doc->path && doc->path_len && token_looks_like_path(&word);
         }
@@ -21339,7 +21347,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
-           dep_file_observer_valid(&g->nodes[e->from].cmd) &&
+           dep_file_observer_valid(&g->nodes[e->from].cmd,
+                                   (g->status & SHELL_DEP_STATUS_TRUNCATED) !=
+                                       0) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             (e->flags & (e->flags - 1u)) == 0) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
@@ -21385,7 +21395,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     case SHELL_EDGE_FILE_COMPARE:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FILE_COMPARISON &&
-           dep_file_observer_valid(&g->nodes[e->from].cmd) &&
+           dep_file_observer_valid(&g->nodes[e->from].cmd,
+                                   (g->status & SHELL_DEP_STATUS_TRUNCATED) !=
+                                       0) &&
            (g->nodes[e->from].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
             (g->nodes[e->to].file_comparison.predicates &
              (g->nodes[e->to].file_comparison.predicates - 1u)) == 0) &&

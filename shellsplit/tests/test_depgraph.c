@@ -11753,7 +11753,6 @@ TEST(imported_descriptor_routes_are_unique) {
   pass_count++;
 }
 
-
 TEST(validation_rejects_unobserved_literal_filesystem_truth) {
   static const char *const sources[] = {
       "false && [[ -e a ]]", "false && [[ a -ef b ]]", "false && [[ a -nt b ]]",
@@ -11831,6 +11830,72 @@ TEST(validation_rejects_static_heredoc_expansion_consumer) {
   pass_count++;
 }
 
+TEST(validation_rejects_unestablished_exec_target) {
+  static const char *const sources[] = {"\"$X\" echo", "command -v echo"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(!cmd->effective_command_known && cmd->token_count >= 2);
+    cmd->effective_command_known = true;
+    cmd->effective_command_token = cmd->token_count - 1;
+    cmd->effective_command_wrapper = SHELL_DEP_COMMAND_EXEC;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("builtin bash", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && !graph.nodes[owner].cmd.effective_command_known);
+  graph.nodes[owner].cmd.effective_command_known = true;
+  graph.nodes[owner].cmd.effective_command_token = 1;
+  graph.nodes[owner].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_BUILTIN;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_resolved_nonpath_argument) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo ./$X", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(arg != UINT32_MAX);
+  shell_dep_doc_t *doc = &graph.nodes[graph.edges[arg].to].doc;
+  doc->flags &= ~SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+  doc->flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+  doc->value = "./path";
+  doc->value_len = 6;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  doc->value = "plain";
+  doc->value_len = 5;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unknown_complete_predicate_owner) {
+  static const char *const sources[] = {
+      "test -e a; \"$X\"", "test a -nt b; \"$X\"", "test \"$x\" = y; \"$X\""};
+  const shell_dep_edge_type_t types[] = {
+      SHELL_EDGE_FILE_TEST, SHELL_EDGE_FILE_COMPARE, SHELL_EDGE_ENV};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t seq = round4_edge(&graph, SHELL_EDGE_SEQ);
+    uint32_t obs = round4_edge(&graph, types[i]);
+    ASSERT(seq != UINT32_MAX && obs != UINT32_MAX);
+    uint32_t owner = graph.edges[seq].to;
+    ASSERT(!graph.nodes[owner].cmd.effective_command_known);
+    if (types[i] == SHELL_EDGE_ENV)
+      graph.edges[obs].to = owner;
+    else
+      graph.edges[obs].from = owner;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
 
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
@@ -12086,6 +12151,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unobserved_literal_filesystem_truth);
   RUN(validation_rejects_static_conditional_expansion_consumer);
   RUN(validation_rejects_static_heredoc_expansion_consumer);
+  RUN(validation_rejects_unestablished_exec_target);
+  RUN(validation_rejects_resolved_nonpath_argument);
+  RUN(validation_rejects_unknown_complete_predicate_owner);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

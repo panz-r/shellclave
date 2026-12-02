@@ -1525,13 +1525,16 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * resource, and in a nontruncated graph its pathname spelling matches a
  * retained argv word after the first. Static ARG documents consume distinct
  * retained argument occurrences; a resolved dynamic word may supply multiple
- * pathname fields. Ordinary FILE documents used by ARG,
+ * pathname fields. Resolved ARG values satisfy the same decoded pathname
+ * heuristic as retained unresolved argument spellings. Ordinary FILE
+ * documents used by ARG,
  * descriptor routes, or file-reading substitutions retain unresolved
  * dynamic-name classification unless resolved; resolved ordinary FILE paths
  * have dynamic source spellings. Conditional filesystem operands preserve
  * their own dynamic expansion classification; any redundant resolved value of
- * a static operand must equal its decoded spelling. A known simple-command
- * filesystem observation belongs to a modeled test/[ builtin. Retained
+ * a static operand must equal its decoded spelling. Simple-command predicate
+ * observations belong to a modeled test/[ builtin; only truncation permits
+ * a missing effective target. Retained
  * delimiter spellings that establish quoting (including an empty delimiter)
  * require a literal HEREDOC body. FILE documents receiving
  * dynamic-name substitution bytes, here-strings and expandable heredocs
@@ -1548,17 +1551,15 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * unary filesystem operand, or checked numeric comparison agrees with its
  * retained expression facts. Literal nonempty filesystem operands do not
  * establish definite truth without the decisive empty-operand facts. In a
- * nontruncated graph a simple command with no
- * argv words has stdin_code NONE. A statically empty FILE pathname cannot
- * supply setup or content flow; it may be retained as an unreached or
- * comparison operand. A nonempty literal pathname cannot claim
- * EXPANSION_FAILED.
- * Single-primary conditional summaries must agree with their FILE_TEST
- * or FILE_COMPARISON relations, including the borrowed operand spans.
- * Conditional operand spans are ordered and contained in the borrowed
- * expression; only numeric or compound conditions may carry an arithmetic
- * coverage barrier. ENV_READ documents have logical identifiers and one
- * ENV_READ edge (a truncated graph may lack it). A command that opens a
+ * nontruncated graph a simple command with no argv words has stdin_code NONE. A
+ * statically empty FILE pathname cannot supply setup or content flow; it may be
+ * retained as an unreached or comparison operand. A nonempty literal pathname
+ * cannot claim EXPANSION_FAILED. Single-primary conditional summaries must
+ * agree with their FILE_TEST or FILE_COMPARISON relations, including the
+ * borrowed operand spans. Conditional operand spans are ordered and contained
+ * in the borrowed expression; only numeric or compound conditions may carry an
+ * arithmetic coverage barrier. ENV_READ documents have logical identifiers and
+ * one ENV_READ edge (a truncated graph may lack it). A command that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
  * that command's CWD facts. Document setup edges belong to a single execution
  * owner, and a document's setup and byte-use edges agree on REQUIRED.
