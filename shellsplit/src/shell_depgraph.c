@@ -19307,18 +19307,20 @@ static bool dep_static_arithmetic_read_valid(const shell_dep_cmd_t *cmd,
 
 /* test/[ argument reads and terminal-operand reads are direct source
  * parameters, unlike numeric conditionals' recursive arithmetic names.
- * Replay only their lexical parameter scanner, retaining the producer's
- * conservative behavior for truncated or budget-exhausted metadata. */
+ * Replay only their lexical parameter scanner. Truncation may omit later
+ * argv words, but cannot change a retained terminal operand. Keep budget
+ * exhaustion conservative. */
 static bool dep_direct_parameter_read_valid(const shell_dep_graph_t *graph,
                                             const shell_dep_cmd_t *cmd,
                                             const shell_dep_doc_t *doc) {
-  if ((graph->status & SHELL_DEP_STATUS_TRUNCATED) || !doc->name)
+  if (!doc->name)
     return true;
   bool terminal = cmd->kind == SHELL_COMMAND_CONDITIONAL &&
                   cmd->conditional_operand_count == 1 &&
                   cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL;
   if (!terminal &&
-      (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
+      ((graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
+       cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
        cmd->token_count > SHELL_DEP_MAX_TOKENS ||
        cmd->effective_command_token >= cmd->token_count))
     return true;
@@ -19685,9 +19687,9 @@ static SHELL_NONNULL(1) bool dep_compound_truth_valid(
 }
 
 /* Compound conditionals retain the full grammar even though they omit the
- * single-primary summary. Only numeric and terminal operands emit ENV_READ
- * records. Reuse the same source visitors as graph construction; a limited
- * replay or unresolved arithmetic operand remains conservative. */
+ * single-primary summary. Only potentially reached numeric and terminal
+ * operands emit ENV_READ records. Reuse the construction source visitors; a
+ * limited replay or unresolved arithmetic operand remains conservative. */
 static SHELL_NONNULL(1, 2) bool dep_compound_env_read_valid(
     const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc) {
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
@@ -19699,12 +19701,14 @@ static SHELL_NONNULL(1, 2) bool dep_compound_env_read_valid(
   if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
       condition.after != cmd->conditional_expression_length + 6)
     return false;
+  bool reachable[SHELL_CONDITIONAL_MAX_NODES];
+  dep_compound_reachable(cmd, &condition, reachable);
   dep_arithmetic_read_match_t match = {doc, false};
   bool proved = true;
   shell_source_operation_t previous = shell_source_operation_suspend();
   for (unsigned i = 0; i < condition.count; ++i) {
     const shell_condition_node_t *node = &condition.nodes[i];
-    if (node->operation != SHELL_CONDITION_PRIMARY)
+    if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY)
       continue;
     const shell_conditional_primary_t *primary = &node->primary;
     bool numeric = shell_conditional_numeric(primary->predicate);
@@ -20486,8 +20490,8 @@ static bool dep_word_has_process_input(const char *word, size_t length) {
   return false;
 }
 
-/* A redirect-free simple command or single-primary conditional with no
- * possible assignment expansion needs an expansion-bearing retained word to
+/* A redirect-free simple command or conditional with no possible assignment
+ * expansion needs a potentially reached expansion-bearing retained word to
  * receive substitution bytes. Assignment ownership is deliberately
  * conservative; missing token metadata under truncation cannot prove the
  * absence of an expansion. */
@@ -20508,15 +20512,20 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
       shell_conditional_t condition;
       if (!dep_conditional_replay(cmd, &condition))
         return true;
-      if (condition.frame != SHELL_CONDITIONAL_COMPLETE)
+      if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+          condition.after != cmd->conditional_expression_length + 6)
         return false;
+      bool reachable[SHELL_CONDITIONAL_MAX_NODES];
+      dep_compound_reachable(cmd, &condition, reachable);
       for (unsigned i = 0; i < condition.count; ++i) {
         const shell_condition_node_t *node = &condition.nodes[i];
-        if (node->operation != SHELL_CONDITION_PRIMARY)
+        if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY)
           continue;
         for (unsigned side = 0; side < node->primary.operand_count; ++side) {
           size_t offset = node->primary.operands[side];
-          if (offset >= 3 &&
+          if (offset >= 3 && offset - 3 <= cmd->conditional_expression_length &&
+              node->primary.operand_lengths[side] <=
+                  cmd->conditional_expression_length - (offset - 3) &&
               has_substitution(cmd->conditional_expression + (offset - 3),
                                node->primary.operand_lengths[side]))
             return true;
@@ -20912,10 +20921,19 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ((n->cmd.conditional_predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
             n->cmd.conditional_predicate <=
                 SHELL_CONDITIONAL_PATTERN_NOT_MATCH) ||
-           n->cmd.conditional_predicate == SHELL_CONDITIONAL_TERMINAL) &&
+           n->cmd.conditional_predicate == SHELL_CONDITIONAL_TERMINAL ||
+           shell_conditional_file(n->cmd.conditional_predicate) ||
+           shell_conditional_numeric(n->cmd.conditional_predicate)) &&
           n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
         dep_validation_error(
             &r, "CMD node %u: unresolved primary has definite truth", i);
+      if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          n->cmd.conditional_unresolved &&
+          shell_conditional_numeric(n->cmd.conditional_predicate) &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          !n->cmd.conditional_arithmetic_unresolved)
+        dep_validation_error(
+            &r, "CMD node %u: missing numeric expansion coverage", i);
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_operand_count && n->cmd.conditional_unresolved &&
           !shell_conditional_numeric(n->cmd.conditional_predicate)) {

@@ -13096,6 +13096,76 @@ TEST(validation_rejects_truncated_bash_stdin_prefix_contradiction) {
   pass_count++;
 }
 
+TEST(validation_rejects_skipped_conditional_dependencies) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ x || y -eq 1 ]]; [[ y -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX &&
+         graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  graph.edges[edge].to = (uint32_t)find_first_cmd(&graph);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a; [[ x || $(b) ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int consumer = find_nth_cmd(&graph, 1), producer = find_nth_cmd(&graph, 2);
+  ASSERT(consumer >= 0 && producer >= 0);
+  round3_add_word_flow(&graph, (uint32_t)producer, (uint32_t)consumer);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ $x || y -eq 1 ]]; [[ $x || $(b) ]]", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unresolved_unary_file_truth) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ -e $x ]]", "[[ ! -e \"$x\" ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && graph.nodes[owner].cmd.conditional_unresolved);
+    uint32_t observation = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+    ASSERT(observation != UINT32_MAX);
+    graph.edges[observation] = graph.edges[--graph.edge_count];
+    graph.nodes[owner].cmd.conditional_truth = SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_numeric_expansion_coverage) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ $x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0);
+  shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+  ASSERT(cmd->conditional_unresolved && cmd->conditional_arithmetic_unresolved);
+  cmd->conditional_arithmetic_unresolved = false;
+  graph.status &= ~SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC;
+  cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  cmd->conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_foreign_terminal_read) {
+  shell_dep_graph_t graph;
+  const char *source = "[[ -t $x ]]; echo z";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX &&
+         graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[graph.edges[edge].from].doc.name = strrchr(source, 'z');
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13414,6 +13484,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unowned_fabricated_resolved_path);
   RUN(validation_rejects_wrapped_exec_wrong_open_direction);
   RUN(validation_rejects_truncated_bash_stdin_prefix_contradiction);
+  RUN(validation_rejects_skipped_conditional_dependencies);
+  RUN(validation_rejects_unresolved_unary_file_truth);
+  RUN(validation_rejects_missing_numeric_expansion_coverage);
+  RUN(validation_rejects_truncated_foreign_terminal_read);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

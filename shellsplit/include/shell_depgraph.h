@@ -1559,10 +1559,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * in their respective expansion contexts. A complete simple command or
  * conditional without redirections or possible assignment expansions needs
  * an executable substitution in its retained argv or operand spans to receive
- * shell-word substitution bytes; compound operands are verified within the
- * bounded retained-expression verification budget. A descriptor-free
- * unflagged SUBST into such a command requires an input process-substitution
- * word. A known effective
+ * shell-word substitution bytes; compound operands must be potentially
+ * reached within the bounded retained-expression verification budget. A
+ * descriptor-free unflagged SUBST into such a command requires an input
+ * process-substitution word. A known effective
  * command has no dynamic expansion syntax. With complete retained argv, its
  * wrapper and index agree with a statically established target; complete
  * retained argv cannot conceal a statically established execution target.
@@ -1608,10 +1608,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * predicate. Direct scalar reads of fully static numeric operands agree with
  * those operands when the bounded analyzer establishes their reference names.
  * Complete retained test/[ arguments and single terminal operands establish
- * direct parameter reads within the bounded verification budget. Compound
- * conditional ENV_READ observations match references in numeric or terminal
- * operands when bounded grammar replay and reference analysis establish those
- * names. A retained assignment precedes its owner's argv or belongs to a
+ * direct parameter reads within the bounded verification budget. Retained
+ * terminal operands remain subject to this check under truncation. Compound
+ * conditional ENV_READ observations match references in potentially reached
+ * numeric or terminal operands when bounded replay establishes those names.
+ * A retained assignment precedes its owner's argv or belongs to a
  * modeled export argument. Under truncation, target or assignment metadata
  * may be missing, and retained placement must agree with a known non-export
  * target.
@@ -1679,8 +1680,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * direct target's immediate containment scope and pipeline negation count.
  * Under truncation, scope or target metadata may be missing, and retained
  * metadata must agree. Complete arithmetic-coverage status has a retained CMD
- * owner, and unresolved string/pattern or terminal primaries have unknown
- * truth.
+ * owner. Unresolved string/pattern, terminal, unary filesystem, and numeric
+ * primaries have unknown truth. An unresolved numeric primary in a complete
+ * graph also retains its arithmetic coverage barrier.
  * This is the validation boundary for malformed numeric graph metadata; the
  * graph itself must address valid shell_dep_graph_t storage. It does not prove
  * that retained source pointers address readable spans: source-storage sizes
