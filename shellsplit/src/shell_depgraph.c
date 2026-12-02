@@ -19761,6 +19761,18 @@ static SHELL_NONNULL(1, 3) int dep_boundary_number_compare(const void *context,
   return number < other ? -1 : number != other;
 }
 
+/* Nonempty simple commands retain the first surviving argv occurrence.
+ * Two execution nodes cannot both represent that same physical occurrence. */
+static SHELL_NONNULL(1,
+                     3) int dep_command_occurrence_compare(const void *context,
+                                                           uint32_t node,
+                                                           const void *key) {
+  const shell_dep_graph_t *graph = context;
+  uintptr_t a = (uintptr_t)graph->nodes[node].cmd.tokens[0];
+  uintptr_t b = (uintptr_t)key;
+  return a < b ? -1 : a != b;
+}
+
 /* Assignment and explicit redirection documents represent individual
  * physical source occurrences. Distinct resource/assignment nodes must not
  * alias the same occurrence; descriptor fan-out uses edges to one document.
@@ -20267,6 +20279,24 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
   return false;
 }
 
+/* A HERESTRING value is exactly one complete source word, not a decoded
+ * value or an arbitrary list of argv words. Keep the bounded verification
+ * conservative on scanner scratch exhaustion. */
+static SHELL_NONNULL(1) bool dep_herestring_word_valid(
+    const shell_dep_doc_t *doc) {
+  if (doc->value_len > 4096)
+    return true;
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(doc->value, doc->value_len);
+  size_t after = 0;
+  bool complete = shell_source_skip_complete_shell_word(
+      doc->value, doc->value_len, 0, &after);
+  bool limited = shell_source_scratch_exhausted();
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return limited || (complete && after == doc->value_len);
+}
+
 /* Expandable heredocs are not ordinary shell words: quotes are literal,
  * and process substitutions are suppressed. Match the construction scanner. */
 static bool dep_heredoc_word_consumer_valid(const shell_dep_doc_t *doc) {
@@ -20544,6 +20574,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   bool arithmetic_barrier = false;
   shell_avl_node_t document_occurrences[SHELL_DEP_MAX_NODES];
   uint32_t document_root = 0;
+  shell_avl_node_t command_occurrences[SHELL_DEP_MAX_NODES];
+  uint32_t command_root = 0;
 
   for (uint32_t i = 0;
        i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
@@ -20817,6 +20849,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                i);
           break;
         }
+      }
+      if (n->cmd.kind == SHELL_COMMAND_SIMPLE && n->cmd.token_count &&
+          n->cmd.tokens[0] && n->cmd.token_lens[0]) {
+        uint32_t match = 0;
+        command_root = shell_avl_insert(
+            command_occurrences, command_root, i + 1, SHELL_DEP_MAX_NODES,
+            dep_command_occurrence_compare, g, n->cmd.tokens[0], &match);
+        if (match != i + 1)
+          dep_validation_error(&r, "CMD node %u: duplicate source occurrence",
+                               i);
       }
       /* Retained argv words are borrowed occurrences, in source order. */
       for (uint32_t j = 1; j < n->cmd.token_count; j++) {
@@ -21229,7 +21271,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           shape_valid = doc->path == NULL && doc->path_len == 0 &&
                         doc->name == NULL && doc->name_len == 0 &&
                         doc->value != NULL && doc->value_len > 0 &&
-                        (doc->flags & ~(SHELL_DEP_DOC_FLAG_TRANSIENT)) == 0;
+                        (doc->flags & ~(SHELL_DEP_DOC_FLAG_TRANSIENT)) == 0 &&
+                        dep_herestring_word_valid(doc);
           break;
         case SHELL_DOC_ENVVAR:
           /* Unreached assignments or truncated graphs may omit the edge,

@@ -12718,6 +12718,37 @@ TEST(validation_rejects_duplicate_truncated_list_successors) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_command_occurrence) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a; a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int first = find_first_cmd(&graph), second = find_nth_cmd(&graph, 1);
+  ASSERT(first >= 0 && second >= 0 && first != second);
+  ASSERT(graph.nodes[first].cmd.tokens[0] != graph.nodes[second].cmd.tokens[0]);
+  graph.nodes[second].cmd.tokens[0] = graph.nodes[first].cmd.tokens[0];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a; echo $(a); echo <(a); a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_multiword_herestring_span) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <<<x y", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int input = find_doc(&graph, SHELL_DOC_HERESTRING);
+  ASSERT(input >= 0 && graph.nodes[input].doc.value_len == 1);
+  graph.nodes[input].doc.value_len = 3; /* x y, all within the source */
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  const char *sources[] = {"cat <<<'x y'", "cat <<<x\\ y", "cat <<<$(a)",
+                           "cat <<<''",    "cat <<<\\",    "cat <<<x\\\ny"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_truncated_fictitious_exec_target) {
   shell_dep_graph_t graph;
   const char *sources[] = {"a b", "builtin echo x"};
@@ -13038,6 +13069,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_static_compound_substitution_consumer);
   RUN(validation_rejects_wrong_compound_file_predicate);
   RUN(validation_rejects_duplicate_truncated_list_successors);
+  RUN(validation_rejects_duplicate_command_occurrence);
+  RUN(validation_rejects_multiword_herestring_span);
   RUN(validation_rejects_truncated_fictitious_exec_target);
 
   printf("\nComplex:\n");

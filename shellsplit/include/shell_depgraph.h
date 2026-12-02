@@ -1522,7 +1522,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * both operands). Complete retained test/[ argv establishes the source span
  * of each of its filesystem observations. Explicit opened FILE, HEREDOC,
  * and HERESTRING documents and valued assignment documents represent
- * distinct source occurrences. A file-reading command substitution
+ * distinct source occurrences. Nonempty simple commands have distinct first
+ * argv source occurrences. A HERESTRING span contains one complete source
+ * word within the bounded word-verification budget.
+ * A file-reading command substitution
  * occurrence has at most one outgoing SUBST edge and no separate
  * descriptor setup or byte-flow route. A single-primary conditional with a
  * filesystem observation has
