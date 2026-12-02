@@ -12937,6 +12937,26 @@ TEST(validation_rejects_truncated_outside_timer) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_group_occurrence) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"{ a; }; { b; }", "( a ); ( b )",
+                           "if a; then b; fi"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t group = 0;
+    while (group < graph.node_count &&
+           graph.nodes[group].type != SHELL_NODE_GROUP)
+      ++group;
+    ASSERT(group < graph.node_count && graph.node_count < SHELL_DEP_MAX_NODES);
+    graph.nodes[graph.node_count++] = graph.nodes[group];
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("{ { a; }; { a; }; }; echo $({ a; })", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_short_circuited_filesystem_observation) {
   shell_dep_graph_t graph;
   const char *sources[] = {"[[ x || -e a ]]; [[ -e b ]]",
@@ -12983,6 +13003,41 @@ TEST(validation_rejects_fabricated_compound_coverage) {
   }
   ASSERT(parse("[[ $x && y ]]; [[ x -eq 1 && y ]]", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_assignment_owner_contradiction) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("b; x=1 a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t assignment = round4_edge(&graph, SHELL_EDGE_ENV);
+  int first = find_first_cmd(&graph);
+  ASSERT(assignment != UINT32_MAX && first >= 0);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  graph.edges[assignment].to = (uint32_t)first;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("x=1 a; command export y=2", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unowned_fabricated_resolved_path) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"false && cat <f", "false && cat <'f'"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_doc(&graph, SHELL_DOC_FILE);
+    ASSERT(file >= 0 && graph.nodes[file].doc.flags == 0);
+    shell_dep_doc_t *doc = &graph.nodes[file].doc;
+    doc->flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+    doc->value = "z";
+    doc->value_len = 1;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    doc->value = "f";
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
   pass_count++;
 }
 
@@ -13297,8 +13352,11 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_truncated_non_if_alternatives);
   RUN(validation_rejects_truncated_nonbuiltin_target);
   RUN(validation_rejects_truncated_outside_timer);
+  RUN(validation_rejects_duplicate_group_occurrence);
   RUN(validation_rejects_short_circuited_filesystem_observation);
   RUN(validation_rejects_fabricated_compound_coverage);
+  RUN(validation_rejects_truncated_assignment_owner_contradiction);
+  RUN(validation_rejects_unowned_fabricated_resolved_path);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

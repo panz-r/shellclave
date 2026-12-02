@@ -19327,9 +19327,8 @@ static bool dep_direct_parameter_read_valid(const shell_dep_graph_t *graph,
 static bool dep_assignment_owner_span_valid(const shell_dep_graph_t *graph,
                                             const shell_dep_cmd_t *cmd,
                                             const shell_dep_doc_t *doc) {
-  if ((graph->status & SHELL_DEP_STATUS_TRUNCATED) || !cmd->token_count ||
-      cmd->token_count > SHELL_DEP_MAX_TOKENS || !cmd->tokens[0] ||
-      !doc->name || !doc->value)
+  if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
+      !cmd->tokens[0] || !doc->name || !doc->value)
     return true;
   uintptr_t start = (uintptr_t)doc->name, value = (uintptr_t)doc->value;
   uintptr_t first = (uintptr_t)cmd->tokens[0];
@@ -19337,8 +19336,9 @@ static bool dep_assignment_owner_span_valid(const shell_dep_graph_t *graph,
     return true;
   uint32_t target = cmd->effective_command_token;
   if (!cmd->effective_command_known || target >= cmd->token_count ||
-      !cmd->tokens[target] ||
-      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+      !cmd->tokens[target])
+    return (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+  if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
       shell_source_static_builtin_kind(cmd->tokens[target],
                                        cmd->token_lens[target]) !=
           SHELL_SOURCE_BUILTIN_EXPORT ||
@@ -19348,7 +19348,7 @@ static bool dep_assignment_owner_span_valid(const shell_dep_graph_t *graph,
     if (cmd->tokens[i] == doc->name && value - start <= cmd->token_lens[i] &&
         doc->value_len == cmd->token_lens[i] - (value - start))
       return true;
-  return false;
+  return (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
 }
 
 /* ARG is the command-to-path association. Other document kinds have distinct
@@ -19985,10 +19985,13 @@ static SHELL_NONNULL(1, 3) int dep_boundary_number_compare(const void *context,
   return number < other ? -1 : number != other;
 }
 
-/* Commands retain the first surviving argv occurrence or expression span.
- * Two execution nodes cannot both represent that same physical occurrence. */
+/* Execution nodes retain their first surviving argv occurrence, expression
+ * span, or group opener. Two nodes cannot represent the same occurrence. */
 static SHELL_NONNULL(1) const
-    char *dep_command_occurrence(const shell_dep_cmd_t *cmd) {
+    char *dep_execution_occurrence(const shell_dep_node_t *node) {
+  if (node->type == SHELL_NODE_GROUP)
+    return node->group.start;
+  const shell_dep_cmd_t *cmd = &node->cmd;
   if (cmd->kind == SHELL_COMMAND_ARITHMETIC)
     return cmd->arithmetic_expression;
   if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
@@ -19996,12 +19999,10 @@ static SHELL_NONNULL(1) const
   return cmd->token_count && cmd->token_lens[0] ? cmd->tokens[0] : NULL;
 }
 
-static SHELL_NONNULL(1,
-                     3) int dep_command_occurrence_compare(const void *context,
-                                                           uint32_t node,
-                                                           const void *key) {
+static SHELL_NONNULL(1, 3) int dep_execution_occurrence_compare(
+    const void *context, uint32_t node, const void *key) {
   const shell_dep_graph_t *graph = context;
-  uintptr_t a = (uintptr_t)dep_command_occurrence(&graph->nodes[node].cmd);
+  uintptr_t a = (uintptr_t)dep_execution_occurrence(&graph->nodes[node]);
   uintptr_t b = (uintptr_t)key;
   return a < b ? -1 : a != b;
 }
@@ -21099,12 +21100,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
-      const char *occurrence = dep_command_occurrence(&n->cmd);
+      const char *occurrence = dep_execution_occurrence(n);
       if (occurrence) {
         uint32_t match = 0;
         command_root = shell_avl_insert(
             command_occurrences, command_root, i + 1, SHELL_DEP_MAX_NODES,
-            dep_command_occurrence_compare, g, occurrence, &match);
+            dep_execution_occurrence_compare, g, occurrence, &match);
         if (match != i + 1)
           dep_validation_error(&r, "CMD node %u: duplicate source occurrence",
                                i);
@@ -21434,10 +21435,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           /* Unowned FILE documents can be retained when an operand is
            * unreachable or its relation was truncated. Even without its
            * word context, a spelling static under both grammars cannot be
-           * classified as a dynamic name. */
-          if (shape_valid && (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) &&
+           * classified as a dynamic name or resolve to an unrelated value. */
+          if (shape_valid &&
+              (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                             SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) &&
               !dep_file_name_flags(doc->path, doc->path_len) &&
-              !shell_conditional_word_dynamic(doc->path, doc->path_len))
+              !shell_conditional_word_dynamic(doc->path, doc->path_len) &&
+              !dep_static_predicate_path_valid(doc))
             shape_valid = false;
           uint32_t operand_uses = index.argument_owner_count[i] +
                                   index.file_test_count[i] +
@@ -21651,6 +21655,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "GROUP node %u: invalid source delimiters", i);
         continue;
       }
+      uint32_t match = 0;
+      command_root = shell_avl_insert(
+          command_occurrences, command_root, i + 1, SHELL_DEP_MAX_NODES,
+          dep_execution_occurrence_compare, g, n->group.start, &match);
+      if (match != i + 1)
+        dep_validation_error(&r, "GROUP node %u: duplicate source occurrence",
+                             i);
       if (n->group.parent != UINT32_MAX) {
         bool has_parent_edge =
             n->group.parent < g->node_count && n->group.parent != i &&
