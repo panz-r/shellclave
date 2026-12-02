@@ -11948,6 +11948,83 @@ TEST(validation_rejects_truncated_contradictory_group_ancestry) {
 }
 
 
+TEST(validation_rejects_renamed_literal_test_path) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"test -e a", "test a -nt b"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, "a");
+    ASSERT(file >= 0);
+    graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+    graph.nodes[file].doc.value = "a";
+    graph.nodes[file].doc.value_len = 1;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    graph.nodes[file].doc.value = "z";
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_incorrect_terminal_truth) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ -t bad ]]", "[[ ! -t bad ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = cmd->conditional_truth == SHELL_CONDITIONAL_TRUE
+                                 ? SHELL_CONDITIONAL_FALSE
+                                 : SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ -t 0 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0);
+  ASSERT(graph.nodes[owner].cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+  pass_count++;
+}
+
+TEST(validation_rejects_unproven_numeric_comparison) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ 1/0 -eq 1 ]]",
+                           "[[ 9223372036854775807+1 -eq 0 ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0);
+    ASSERT(graph.nodes[owner].cmd.conditional_truth ==
+           SHELL_CONDITIONAL_UNKNOWN);
+    graph.nodes[owner].cmd.conditional_truth = SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[owner].cmd.conditional_truth = SHELL_CONDITIONAL_FALSE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_nonnumeric_conditional_env_read) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ x ]]; [[ x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  int target = find_first_cmd(&graph);
+  ASSERT(edge != UINT32_MAX && target >= 0);
+  ASSERT(graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  graph.edges[edge].to = (uint32_t)target;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -t \"$X\" ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_ENV) != UINT32_MAX);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12207,6 +12284,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unknown_complete_predicate_owner);
   RUN(validation_rejects_outside_timed_pipeline);
   RUN(validation_rejects_truncated_contradictory_group_ancestry);
+  RUN(validation_rejects_renamed_literal_test_path);
+  RUN(validation_rejects_incorrect_terminal_truth);
+  RUN(validation_rejects_unproven_numeric_comparison);
+  RUN(validation_rejects_nonnumeric_conditional_env_read);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

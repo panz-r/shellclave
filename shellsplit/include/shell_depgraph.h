@@ -1532,8 +1532,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * dynamic-name classification unless resolved; resolved ordinary FILE paths
  * have dynamic source spellings. Conditional filesystem operands preserve
  * their own dynamic expansion classification; any redundant resolved value of
- * a static operand must equal its decoded spelling. Simple-command predicate
- * observations belong to a modeled test/[ builtin; only truncation permits
+ * a static operand must equal its decoded spelling, including modeled test/[
+ * operands. Simple-command predicate observations belong to a modeled test/[
+ * builtin; only truncation permits
  * a missing effective target. Retained
  * delimiter spellings that establish quoting (including an empty delimiter)
  * require a literal HEREDOC body. FILE documents receiving
@@ -1548,8 +1549,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * shell-code consumption requires a known Bash target in a nontruncated graph,
  * and agrees with the Bash invocation grammar. A provable literal arithmetic
  * result, unary or binary string truth, static pattern match, known-empty
- * unary filesystem operand, or checked numeric comparison agrees with its
- * retained expression facts. Literal nonempty filesystem operands do not
+ * unary filesystem operand, invalid literal terminal descriptor, or checked
+ * numeric comparison agrees with its retained expression facts. A supported
+ * literal numeric operand outside the checked proof domain cannot establish
+ * definite comparison truth. Literal nonempty filesystem operands do not
  * establish definite truth without the decisive empty-operand facts. In a
  * nontruncated graph a simple command with no argv words has stdin_code NONE. A
  * statically empty FILE pathname cannot supply setup or content flow; it may be
@@ -1559,7 +1562,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * borrowed operand spans. Conditional operand spans are ordered and contained
  * in the borrowed expression; only numeric or compound conditions may carry an
  * arithmetic coverage barrier. ENV_READ documents have logical identifiers and
- * one ENV_READ edge (a truncated graph may lack it). A command that opens a
+ * one ENV_READ edge (a truncated graph may lack it). A single-primary
+ * conditional ENV_READ owner has a numeric or terminal predicate. A command
+ * that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
  * that command's CWD facts. Document setup edges belong to a single execution
  * owner, and a document's setup and byte-use edges agree on REQUIRED.

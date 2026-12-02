@@ -18939,16 +18939,9 @@ static bool dep_file_cwd_matches_command(const shell_dep_cmd_t *cmd,
          (!cmd->cwd_known || cmd->cwd_offset == doc->cwd_offset);
 }
 
-/* Conditional words have their own expansion grammar (unquoted glob
- * characters, for example, do not by themselves imply a dynamic pathname). */
-static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
-  if (!doc->path || !doc->path_len)
-    return false;
-  if (shell_conditional_word_dynamic(doc->path, doc->path_len))
-    return (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
-                          SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) != 0;
-  /* A redundant resolved value is harmless only if it agrees with the
-   * decoded static operand. The resolver cannot rename a literal path. */
+/* A redundant resolved value is harmless only if it agrees with the
+ * decoded static operand. The resolver cannot rename a literal path. */
+static bool dep_static_predicate_path_valid(const shell_dep_doc_t *doc) {
   if (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
     return true;
   if (!doc->value || !doc->value_len)
@@ -18958,6 +18951,17 @@ static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
   return shell_source_visit_decoded_word(doc->path, doc->path_len,
                                          dep_decoded_span_match_byte, &match) &&
          match.matches && match.position == match.length;
+}
+
+/* Conditional words have their own expansion grammar (unquoted glob
+ * characters, for example, do not by themselves imply a dynamic pathname). */
+static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
+  if (!doc->path || !doc->path_len)
+    return false;
+  if (shell_conditional_word_dynamic(doc->path, doc->path_len))
+    return (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                          SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) != 0;
+  return dep_static_predicate_path_valid(doc);
 }
 
 /* Filesystem observations belong to [[ ]] or the modeled test/[ builtin.
@@ -18979,6 +18983,17 @@ static bool dep_file_observer_valid(const shell_dep_cmd_t *cmd,
       cmd->tokens[target], cmd->token_lens[target]);
   return kind == SHELL_SOURCE_BUILTIN_TEST ||
          kind == SHELL_SOURCE_BUILTIN_BRACKET;
+}
+
+/* Conditional ENV_READ records are emitted for numeric and terminal
+ * operands. Compound summaries do not retain all primary predicates. */
+static bool dep_env_observer_valid(const shell_dep_cmd_t *cmd, bool truncated) {
+  if (!dep_file_observer_valid(cmd, truncated))
+    return false;
+  return cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+         !cmd->conditional_operand_count ||
+         shell_conditional_numeric(cmd->conditional_predicate) ||
+         cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL;
 }
 
 /* The retained argv omits prefixes, redirects and elided words, just as the
@@ -19023,15 +19038,14 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
 static bool
 dep_predicate_path_classification_valid(const shell_dep_cmd_t *owner,
                                         const shell_dep_doc_t *doc) {
-  if (doc->flags &
-      (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
-    return true;
   if (!doc->path || !doc->path_len)
     return false;
-  return owner->kind == SHELL_COMMAND_CONDITIONAL
-             ? !shell_conditional_word_dynamic(doc->path, doc->path_len)
-             : !shell_source_argument_has_dynamic_syntax(doc->path,
-                                                         doc->path_len);
+  if (owner->kind == SHELL_COMMAND_CONDITIONAL)
+    return dep_conditional_file_name_valid(doc);
+  if (shell_source_argument_has_dynamic_syntax(doc->path, doc->path_len))
+    return (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                          SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) != 0;
+  return dep_static_predicate_path_valid(doc);
 }
 
 /* ARG is the command-to-path association. Other document kinds have distinct
@@ -19777,26 +19791,29 @@ static bool dep_heredoc_word_consumer_valid(const shell_dep_doc_t *doc) {
          SHELL_SOURCE_SCAN_FOUND;
 }
 
-/* The single-primary binary string evaluator uses offsets into one source.
+/* The single-primary evaluator uses offsets into one source.
  * Retained operand spans need not be adjacent in externally supplied graphs.
- * Copy a bounded pair into private source storage and suspend any active
+ * Copy bounded operands into private source storage and suspend any active
  * analysis operation, so validation neither allocates nor borrows its scratch.
  * A proof beyond this small verification budget remains conservative. */
-static bool dep_binary_string_truth_valid(const shell_dep_cmd_t *cmd) {
+static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
   char source[4096];
   size_t left = cmd->conditional_operand_lengths[0];
-  size_t right = cmd->conditional_operand_lengths[1];
+  size_t right = cmd->conditional_operand_count == 2
+                     ? cmd->conditional_operand_lengths[1]
+                     : 0;
   if (left > sizeof(source) || right > sizeof(source) - left)
     return true;
   memcpy(source, cmd->conditional_operands[0], left);
-  memcpy(source + left, cmd->conditional_operands[1], right);
-  shell_conditional_primary_t primary = {.frame = SHELL_CONDITIONAL_COMPLETE,
-                                         .operands = {0, left},
-                                         .operand_lengths = {left, right},
-                                         .operand_count = 2,
-                                         .predicate =
-                                             cmd->conditional_predicate,
-                                         .negated = cmd->conditional_negated};
+  if (right)
+    memcpy(source + left, cmd->conditional_operands[1], right);
+  shell_conditional_primary_t primary = {
+      .frame = SHELL_CONDITIONAL_COMPLETE,
+      .operands = {0, left},
+      .operand_lengths = {left, right},
+      .operand_count = cmd->conditional_operand_count,
+      .predicate = cmd->conditional_predicate,
+      .negated = cmd->conditional_negated};
   shell_conditional_value_t values[2] = {{0}, {0}};
   bool truth = false;
   shell_source_operation_t previous = shell_source_operation_suspend();
@@ -20131,7 +20148,21 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           shell_source_operation_end();
         }
         shell_source_operation_restore(previous);
-        if (operands[0].result.known && operands[1].result.known) {
+        /* A supported literal operand outside the checked proof domain
+         * cannot establish a definite comparison, even if the other operand
+         * is resolved. Leave reference- or expansion-dependent operands
+         * conservative: their resolved values are not retained here. */
+        bool unprovable_literal = false;
+        for (unsigned side = 0; side < 2; side++)
+          if (operands[side].result.supported && !operands[side].result.known &&
+              !operands[side].references && !operands[side].unresolved &&
+              !shell_conditional_word_dynamic(
+                  n->cmd.conditional_operands[side],
+                  n->cmd.conditional_operand_lengths[side]))
+            unprovable_literal = true;
+        if (unprovable_literal) {
+          dep_validation_error(&r, "CMD node %u: unproven numeric truth", i);
+        } else if (operands[0].result.known && operands[1].result.known) {
           shell_numeric_comparison_t comparison =
               (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL +
                                            n->cmd.conditional_predicate -
@@ -20153,9 +20184,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             (predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
              predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
              shell_conditional_pattern(predicate)) &&
-            !dep_binary_string_truth_valid(&n->cmd))
+            !dep_static_conditional_truth_valid(&n->cmd))
           dep_validation_error(
               &r, "CMD node %u: inconsistent binary string truth", i);
+        if (n->cmd.conditional_operand_count == 1 &&
+            predicate == SHELL_CONDITIONAL_TERMINAL &&
+            !dep_static_conditional_truth_valid(&n->cmd))
+          dep_validation_error(&r, "CMD node %u: inconsistent terminal truth",
+                               i);
         if (n->cmd.conditional_operand_count == 1 &&
             shell_conditional_file(predicate)) {
           bool empty = false;
@@ -20310,8 +20346,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       uint32_t expected_depth = 0;
       uint8_t expected_kinds = 0;
       bool truncated = (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
-      bool ancestry_known = dep_command_ancestry(g, &index, i, &expected_depth,
-                                                 &expected_kinds);
+      bool ancestry_known =
+          dep_command_ancestry(g, &index, i, &expected_depth, &expected_kinds);
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           (truncated
                ? ancestry_known &&
@@ -21333,7 +21369,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-                ? dep_file_observer_valid(
+                ? dep_env_observer_valid(
                       &g->nodes[e->to].cmd,
                       (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
                       g->nodes[e->from].doc.value == NULL &&
