@@ -309,7 +309,7 @@ static int run_status(int argc, char **argv) {
       {"2>&1 {", SHELL_SOURCE_COMPLETE},
       {">out ! {", SHELL_SOURCE_COMPLETE},
       {">out \\\n{", SHELL_SOURCE_COMPLETE},
-      {">out { :; }", SHELL_SOURCE_INVALID},
+      {">out { :; }", SHELL_SOURCE_INCOMPLETE},
       {"{ :; } >out", SHELL_SOURCE_COMPLETE},
       {">out {; { :; }", SHELL_SOURCE_COMPLETE},
       {"builtin declare a=(x)", SHELL_SOURCE_INVALID},
@@ -1282,11 +1282,9 @@ static void source_keyword_recovery(void) {
     bool family = !strcmp(words[w], "if") || !strcmp(words[w], "then") ||
                   !strcmp(words[w], "else") || !strcmp(words[w], "elif") ||
                   !strcmp(words[w], "fi");
-    /* A `fi` ends a compound, so unlike a word that may still grow it is not
-     * a pending tail: without an `if` around it, it is a syntax error. */
-    bool settles = !strcmp(words[w], "fi");
-    for (size_t c = 0; c < sizeof(contexts) / sizeof(contexts[0]) && !settles;
-         c++) {
+    /* Even a reserved spelling such as `fi` remains a pending tail at raw EOF:
+     * an appended suffix can still make it an ordinary word. */
+    for (size_t c = 0; c < sizeof(contexts) / sizeof(contexts[0]); c++) {
       for (unsigned continued = 0; continued < 2; continued++) {
         int length = snprintf(source, sizeof(source), "echo before; %s%s%s",
                               contexts[c].opening, words[w],
@@ -1358,19 +1356,13 @@ static void source_keyword_recovery(void) {
     }
     snprintf(source, sizeof(source), "echo before; echo $(echo child; %s",
              words[w]);
-    if (settles) {
-      CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
-            SHELL_SOURCE_INVALID);
-    } else {
-      CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
-            SHELL_SOURCE_INCOMPLETE);
-      CHECK(source_draft.prefix_length == strlen("echo before;"));
-      CHECK(source_draft.header_count == 4 &&
-            source_draft.headers[0].complete &&
-            !source_draft.headers[1].complete &&
-            source_draft.headers[2].complete &&
-            !source_draft.headers[3].complete);
-    }
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(source_draft.prefix_length == strlen("echo before;"));
+    CHECK(source_draft.header_count == 4 && source_draft.headers[0].complete &&
+          !source_draft.headers[1].complete &&
+          source_draft.headers[2].complete &&
+          !source_draft.headers[3].complete);
     static const char *const ordinary[] = {"echo %s", "cat >%s",   "'%s'",
                                            "%s\"\"",  "\\%s",      "%sx",
                                            "x=1 %s",  ">target %s"};
@@ -2118,6 +2110,54 @@ static void source_failed_compound_tails_stay_separate(void) {
         source_draft.headers[0].arithmetic_expression.length == 0 &&
         source_draft.headers[2].kind == SHELL_COMMAND_ARITHMETIC &&
         source_draft.headers[2].arithmetic_expression.length != 0);
+}
+
+/* INVALID/invalid_at is documented as non-append-repairable. At received EOF,
+ * an unmatched `}` or `fi` can still grow into an ordinary command word; only
+ * a following separator commits the reserved spelling. */
+static void source_reserved_eof_prefixes_remain_appendable(void) {
+  status_check("}", 1, SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.need == SHELL_SOURCE_NEEDS_COMMAND &&
+        status_draft.incomplete_at == 0 &&
+        status_draft.invalid_at == UINT32_MAX &&
+        status_draft.header_count == 1 && !status_draft.headers[0].complete);
+  status_check("}x", 2, SHELL_SOURCE_COMPLETE);
+  status_check("}\n", 2, SHELL_SOURCE_INVALID);
+  status_check("{ :; }", 6, SHELL_SOURCE_COMPLETE);
+
+  status_check("fi", 2, SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.need == SHELL_SOURCE_NEEDS_COMMAND &&
+        status_draft.incomplete_at == 0 &&
+        status_draft.invalid_at == UINT32_MAX &&
+        status_draft.header_count == 1 && !status_draft.headers[0].complete);
+  status_check("fix", 3, SHELL_SOURCE_COMPLETE);
+  status_check("fi\n", 3, SHELL_SOURCE_INVALID);
+  status_check("if :; then :; fi", strlen("if :; then :; fi"),
+               SHELL_SOURCE_COMPLETE);
+
+  status_check("if :; then fi", strlen("if :; then fi"),
+               SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.incomplete_at == 11 &&
+        status_draft.need == SHELL_SOURCE_NEEDS_COMMAND);
+  status_check("if :; then fi\n", strlen("if :; then fi\n"),
+               SHELL_SOURCE_INVALID);
+  status_check("if :; then : && fi", strlen("if :; then : && fi"),
+               SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.incomplete_at == 16 &&
+        status_draft.need == SHELL_SOURCE_NEEDS_COMMAND);
+  status_check("if :; then : && fi\n", strlen("if :; then : && fi\n"),
+               SHELL_SOURCE_INVALID);
+  status_check("if :; fi", strlen("if :; fi"), SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.incomplete_at == 6 &&
+        status_draft.need == SHELL_SOURCE_NEEDS_COMMAND);
+  status_check("if :; fi\n", strlen("if :; fi\n"), SHELL_SOURCE_INVALID);
+
+  status_check("x;fi", 4, SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.prefix_length == 2 && status_draft.tail_start == 2 &&
+        status_draft.incomplete_at == 2 &&
+        status_draft.need == SHELL_SOURCE_NEEDS_COMMAND);
+  status_check("x;fix", 5, SHELL_SOURCE_COMPLETE);
+  status_check("x;fi\n", 5, SHELL_SOURCE_INVALID);
 }
 
 /* A timed pipeline without a command is an argv-less stage: it keeps a header
@@ -5318,6 +5358,7 @@ static int run_source(int argc, char **argv) {
   source_failed_headers_contain_their_words();
   source_failed_headers_retain_owned_extents();
   source_failed_compound_tails_stay_separate();
+  source_reserved_eof_prefixes_remain_appendable();
   source_compound_redirect_continuations();
   source_unfinished_extglob_is_appendable();
   source_appendable_boundary_regressions();

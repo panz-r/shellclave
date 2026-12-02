@@ -169,15 +169,15 @@ class SourceStatusContract(unittest.TestCase):
             (b"if true; then :", 1),
             (b"if true; then :; else", 1),
             (b"if a; then b; elif", 1),
-            (b"if true; fi", 2),
+            (b"if true; fi\n", 2),
             (b"if ; then :; fi", 2),
             (b"if true; then ; fi", 2),
             (b"then :", 2),
-            (b"fi", 2),
+            (b"fi\n", 2),
             (b"if true; then :; else :; else :; fi", 2),
             (b"if true; then :; else :; elif a; then b; fi", 2),
             (b"{ if a; then b; }; fi", 2),
-            (b"if a; then b; fi; fi", 2),
+            (b"if a; then b; fi; fi\n", 2),
             (b"( if a; then b; ) fi", 2),
         ]
         for source, expected in cases:
@@ -185,6 +185,23 @@ class SourceStatusContract(unittest.TestCase):
                 self.assertEqual(self.classify(source), expected)
                 accepted = self.syntax(source) == 0
                 self.assertEqual(accepted, expected == 0)
+
+    def test_unmatched_closers_are_appendable_at_received_eof(self):
+        cases = [
+            (b"}", b"x"),
+            (b">out { :; }", b"x"),
+            (b"fi", b"x"),
+            (b"if true; fi", b"x; then :; fi"),
+            (b"if a; then b; fi; fi", b"x"),
+        ]
+        for source, suffix in cases:
+            with self.subTest(source=source):
+                self.assertNotEqual(self.syntax(source), 0)
+                self.assertEqual(self.classify(source), 1)
+                self.assertNotEqual(self.syntax(source + b"\n"), 0)
+                self.assertEqual(self.classify(source + b"\n"), 2)
+                self.assertEqual(self.syntax(source + suffix), 0)
+                self.assertEqual(self.classify(source + suffix), 0)
 
     def test_conditional_operator_positions(self):
         for source in (b"[[ x -nt y -ot z ]]", b"[[ -n x == y ]]",
@@ -397,7 +414,7 @@ class SourceStatusContract(unittest.TestCase):
             b"echo \\$(whoami)", b"echo \\$((1+2))", b"\\$(whoami)",
             b"echo x\\$(whoami)", b"echo before; echo \\$(whoami)",
             b": >\\$(whoami)", b"{ :; } >\\$(whoami)",
-            b">out { :; }", b"a[0]=x : a=(x)",
+            b">out { :; }\n", b"a[0]=x : a=(x)",
             b"echo $(: <<)", b"echo $(: <<EOF &&)", b"echo $(: <<EOF >)",
         ]
         for source in cases:

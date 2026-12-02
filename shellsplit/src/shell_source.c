@@ -272,6 +272,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   uint32_t current = UINT32_MAX, groups[SHELL_MAX_GROUPS];
   /* Per open group: whether it is an `if`, and the list and arm it is in. */
   bool group_is_if[SHELL_MAX_GROUPS] = {false};
+  bool group_has_stage[SHELL_MAX_GROUPS] = {false};
   uint8_t group_role[SHELL_MAX_GROUPS] = {0}, group_arm[SHELL_MAX_GROUPS] = {0};
   uint32_t documents[SHELL_SOURCE_MAX_HEREDOCS];
   size_t group_count = 0, document_count = 0, covered = 0;
@@ -287,6 +288,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     if ((id) != UINT32_MAX && group_count && group_is_if[group_count - 1]) {   \
       out->headers[(id)].role = group_role[group_count - 1];                   \
       out->headers[(id)].arm = group_arm[group_count - 1];                     \
+      group_has_stage[group_count - 1] = true;                                 \
     }                                                                          \
   } while (0)
   /* An argv-less timed stage keeps a header with no words. */
@@ -499,8 +501,16 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                           : out->headers[groups[0]].source.start);
       break;
     }
+    bool inside_if = group_count && group_is_if[group_count - 1];
+    bool eof_fi_closes =
+        structure && structure->kind == SHELL_KEYWORD_FI &&
+        keyword_end == length && inside_if &&
+        group_has_stage[group_count - 1] && !continuation &&
+        (group_role[group_count - 1] == SHELL_RANGE_ROLE_THEN ||
+         group_role[group_count - 1] == SHELL_RANGE_ROLE_ELSE);
     if (structure &&
-        (structure->kind == SHELL_KEYWORD_FI ||
+        ((structure->kind == SHELL_KEYWORD_FI &&
+          (keyword_end != length || eof_fi_closes)) ||
          (keyword_end != length && (structure->kind == SHELL_KEYWORD_IF ||
                                     structure->kind == SHELL_KEYWORD_THEN ||
                                     structure->kind == SHELL_KEYWORD_ELIF ||
@@ -510,7 +520,6 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       if (current != UINT32_MAX && out->headers[current].source.length == 0)
         header_finish(collector, current, base + start);
       current = UINT32_MAX;
-      bool inside_if = group_count && group_is_if[group_count - 1];
       if (structure->kind == SHELL_KEYWORD_IF) {
         if (group_count == SHELL_MAX_GROUPS) {
           collector->failure = SHELL_SOURCE_TRUNCATED;
@@ -523,6 +532,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           return false;
         PLACE_IN_IF(current);
         group_is_if[group_count] = true;
+        group_has_stage[group_count] = false;
         group_role[group_count] = SHELL_RANGE_ROLE_CONDITION;
         group_arm[group_count] = 0;
         groups[group_count++] = current;
@@ -545,6 +555,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                 : SHELL_RANGE_ROLE_ELSE;
           group_arm[top]++;
         }
+        group_has_stage[top] = false;
       }
       covered = keyword_end;
       allow_prefix = true;
@@ -780,11 +791,16 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         header->word_count == 0 && header->redirect_count == 0
             ? shell_source_keyword(source, length, start, NULL)
             : NULL;
-    if (keyword) {
+    bool pending_unmatched_brace =
+        header->word_count == 0 && header->redirect_count == 0 &&
+        word_end == length && word_end - start == 1 && source[start] == '}' &&
+        !shell_token_is_literal(&token);
+    if (keyword || pending_unmatched_brace) {
       /* The `if` family is structure and was placed above, unless it is the
        * word still open at the end of a draft. Every other reserved word is
-       * unsupported once complete. */
-      if (word_end != length)
+       * unsupported once complete. A lone unmatched `}` has the same draft
+       * property: an appended suffix can still make it an ordinary word. */
+      if (keyword && word_end != length)
         return false;
       header->complete = false;
     }

@@ -2314,8 +2314,18 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
      * unsupported function syntax. In modeled list grammar its reserved
      * command-position role nevertheless proves an unmatched close. */
     if (!literal_token && state.needs_stage &&
-        token_is_plain_word(input, input_length, &token, "}"))
+        token_is_plain_word(input, input_length, &token, "}")) {
+      /* At received EOF the brace can still grow into an ordinary word (`}x`).
+       * A committed separator settles the unmatched closer and remains invalid.
+       */
+      if (draft && can_append &&
+          token.position + token.length == input_length) {
+        draft->need = SHELL_SOURCE_NEEDS_COMMAND;
+        draft->incomplete_at = (uint32_t)token.position;
+        return SHELL_OK;
+      }
       return list_invalid_at(draft, token.position);
+    }
 
     /* Case terminators are not separators in an ordinary command list.
      * Actual control constructs took their diagnostic path above. Reject a
@@ -2748,8 +2758,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       /* After a compound command only a keyword that ends the list follows. */
       if (keyword && !state.needs_stage && keyword->kind == SHELL_KEYWORD_IF)
         keyword = NULL;
-      /* `fi` ends the compound: it cannot be read as the start of a longer
-       * word that continues a command. The other keywords can. */
+      /* Check `fi` at received EOF as it may already close a complete
+       * compound. Without a matching list it remains an appendable word. */
       bool settled = !(draft && can_append && word_end == input_length) ||
                      (keyword && keyword->kind == SHELL_KEYWORD_FI);
       /* A complete source has no use for a `]]` where a command starts: no
@@ -2789,8 +2799,18 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         else if (valid)
           valid = frame->if_role == SHELL_RANGE_ROLE_THEN ||
                   frame->if_role == SHELL_RANGE_ROLE_ELSE;
-        if (!valid)
+        if (!valid) {
+          /* An unmatched `fi` at received EOF is still a prefix of an ordinary
+           * word such as `fix`. Once a separator is received it is committed
+           * reserved syntax and the same input is invalid. */
+          if (draft && can_append && keyword->kind == SHELL_KEYWORD_FI &&
+              word_end == input_length) {
+            draft->need = SHELL_SOURCE_NEEDS_COMMAND;
+            draft->incomplete_at = (uint32_t)token.position;
+            return SHELL_OK;
+          }
           return list_invalid_at(draft, token.position);
+        }
         if (keyword->kind == SHELL_KEYWORD_FI) {
           state =
               shell_list_state_after_compound(&groups[--group_count].parent);
