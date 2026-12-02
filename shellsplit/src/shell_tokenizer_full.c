@@ -2202,13 +2202,20 @@ static shell_error_t list_invalid_at(shell_source_draft_state_t *draft,
 static SHELL_NONNULL(1) bool special_parameter_extglob_tail(const char *input,
                                                             size_t input_length,
                                                             size_t open) {
-  if (open < 2 || input[open - 2] != '$')
+  size_t punctuation_after = shell_source_extglob_previous(input, open);
+  if (punctuation_after == 0)
     return false;
-  char punctuation = input[open - 1];
+  size_t punctuation_position = punctuation_after - 1;
+  char punctuation = input[punctuation_position];
+  size_t dollar_after =
+      shell_source_extglob_previous(input, punctuation_position);
+  if (dollar_after == 0 || input[dollar_after - 1] != '$')
+    return false;
   size_t after = 0;
   return (punctuation == '!' || punctuation == '?' || punctuation == '@' ||
           punctuation == '*') &&
-         shell_source_skip_extglob(input, input_length, open - 1, &after);
+         shell_source_skip_extglob(input, input_length, punctuation_position,
+                                   &after);
 }
 
 static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(

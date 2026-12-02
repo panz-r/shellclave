@@ -1323,6 +1323,24 @@ class SourceStatusContract(unittest.TestCase):
                 self.assertEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), 0)
 
+    def test_special_parameter_extglob_tail_skips_line_continuations(self):
+        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        def extglob_syntax(source):
+            return subprocess.run(
+                [self.bash, "--noprofile", "--norc", "-p", "-O", "extglob", "-n"],
+                input=source, capture_output=True, env=environment,
+                timeout=10).returncode
+
+        for punctuation in (b"!", b"?", b"@", b"*"):
+            base = b"echo $" + punctuation + b"(foo)"
+            self.assertEqual(extglob_syntax(base), 0)
+            self.assertEqual(self.classify(base), 4)
+            for source in (b"echo $\\\n" + punctuation + b"(foo)",
+                           b"echo $" + punctuation + b"\\\n(foo)"):
+                with self.subTest(source=source):
+                    self.assertEqual(extglob_syntax(source), 0)
+                    self.assertEqual(self.classify(source), 4)
+
     def test_incomplete_is_not_a_complete_source_verdict(self):
         self.assertEqual(self.classify(b"cat <<"), 1)
         self.assertEqual(self.classify(b"cat <<EOF\npayload\n"), 1)
