@@ -11471,7 +11471,6 @@ TEST(merged_descriptor_routes_are_unique) {
   pass_count++;
 }
 
-
 TEST(validation_rejects_duplicate_logical_named_route) {
   static const char source[] =
       "exec {fd}<> <(cat); read -u \"$fd\" x; echo f\\\nd";
@@ -11489,7 +11488,6 @@ TEST(validation_rejects_duplicate_logical_named_route) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
-
 
 TEST(validation_rejects_expression_pipe_and_subst_bytes) {
   static const char *const sources[] = {"a; ((1))", "a; [[ x ]]", "((1)); a",
@@ -11512,7 +11510,6 @@ TEST(validation_rejects_expression_pipe_and_subst_bytes) {
   pass_count++;
 }
 
-
 TEST(validation_rejects_unproven_arithmetic_truth) {
   static const char *const sources[] = {"((1/0))",
                                         "((9223372036854775807 + 1))"};
@@ -11531,6 +11528,58 @@ TEST(validation_rejects_unproven_arithmetic_truth) {
   pass_count++;
 }
 
+TEST(validation_rejects_truncated_known_nonpredicate_observer) {
+  static const char *const sources[] = {"test -e a; cat", "test a -nt b; cat",
+                                        "test \"$x\" = y; cat"};
+  const shell_dep_edge_type_t types[] = {
+      SHELL_EDGE_FILE_TEST, SHELL_EDGE_FILE_COMPARE, SHELL_EDGE_ENV};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    int cat = find_cmd_tokens(&graph, "cat", NULL);
+    uint32_t edge = round4_edge(&graph, types[i]);
+    ASSERT(cat >= 0 && edge != UINT32_MAX);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    if (types[i] == SHELL_EDGE_ENV)
+      graph.edges[edge].to = cat;
+    else
+      graph.edges[edge].from = cat;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_unknown_complete_cwd_owner) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cd /tmp; \"$cmd\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t cwd = round4_edge(&graph, SHELL_EDGE_CWD);
+  uint32_t seq = round4_edge(&graph, SHELL_EDGE_SEQ);
+  ASSERT(cwd != UINT32_MAX && seq != UINT32_MAX);
+  uint32_t owner = graph.edges[seq].to;
+  ASSERT(!graph.nodes[owner].cmd.effective_command_known);
+  graph.edges[cwd].from = graph.edges[cwd].to = owner;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_unresolved_argument_occurrence) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo ./$X", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(arg != UINT32_MAX && graph.node_count < SHELL_DEP_MAX_NODES &&
+         graph.edge_count < SHELL_DEP_MAX_EDGES);
+  shell_dep_edge_t copy = graph.edges[arg];
+  graph.nodes[graph.node_count] = graph.nodes[copy.to];
+  copy.to = graph.node_count++;
+  graph.edges[graph.edge_count++] = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo ./$X ./$X", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
 
 TEST(redirect_brace_elision) {
   shell_dep_graph_t graph;
@@ -11849,6 +11898,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_logical_named_route);
   RUN(validation_rejects_expression_pipe_and_subst_bytes);
   RUN(validation_rejects_unproven_arithmetic_truth);
+  RUN(validation_rejects_truncated_known_nonpredicate_observer);
+  RUN(validation_rejects_unknown_complete_cwd_owner);
+  RUN(validation_rejects_duplicate_unresolved_argument_occurrence);
   RUN(validation_rejects_oob_topology_and_control_cycles);
   RUN(validation_defensive_diagnostics_matrix);
   RUN(resource_limit_cross_product_matrix);
