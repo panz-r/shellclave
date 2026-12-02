@@ -1555,7 +1555,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * retained argv agree with the modeled test/[ grammar within the bounded
  * verification budget and consume distinct operand occurrences of each
  * observation kind. They belong to a modeled test/[ builtin; only truncation
- * permits a missing effective target.
+ * permits a missing effective target. A retained static wrapper prefix must
+ * agree with that owner.
  * Retained delimiter spellings that establish quoting (including an empty
  * delimiter) require a literal HEREDOC body. FILE documents receiving
  * dynamic-name substitution bytes, here-strings and expandable heredocs
@@ -1666,7 +1667,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * and the number of distinct kinds cannot exceed the depth. SEQ, AND, OR, PIPE,
  * BACKGROUND, and GROUP edges together form an acyclic control/containment
  * topology. A retained BACKGROUND edge from a CMD requires that CMD to be
- * backgrounded even under truncation. A retained execution endpoint has at
+ * backgrounded even under truncation. A GROUP with a retained BACKGROUND
+ * successor also requires inherited background state in its commands.
+ * A retained execution endpoint has at
  * most one incoming SEQ/AND/OR/BACKGROUND list connector (routed PIPE edges do
  * not count toward the limit). A list connector stays within one lexical
  * container. Even under truncation it cannot connect endpoints with two
@@ -1685,9 +1688,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * conditional command reads no stdin and writes no stdout: its only byte
  * output is the stderr diagnostics of its own expansion, and an arithmetic
  * command, which is literal-only, reads no variable. A CWD edge is the
- * self-edge of a simple cd (not an exec target). Effective READ, WRITE,
- * APPEND, PIPE, and SUBST routes are unique by edge identity; repeated setup
- * transitions need not be unique. Retained local timing members share the
+ * self-edge of a simple cd (not an exec target). A retained static wrapper
+ * prefix must agree with that target even under truncation. Effective READ,
+ * WRITE, APPEND, PIPE, and SUBST routes are unique by edge identity; repeated
+ * setup transitions need not be unique. Retained local timing members share the
  * direct target's immediate containment scope and pipeline negation count.
  * Under truncation, scope or target metadata may be missing, and retained
  * metadata must agree. Complete arithmetic-coverage status has a retained CMD

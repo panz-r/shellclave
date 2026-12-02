@@ -18989,6 +18989,29 @@ static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
   return dep_static_predicate_path_valid(doc);
 }
 
+/* Truncation can omit a target summary, but a retained static wrapper
+ * prefix can still establish which command was reached. Do not treat exec's
+ * replacement target as a modeled builtin running in the current shell. */
+static SHELL_NONNULL(1, 2) bool dep_validation_retained_builtin(
+    const shell_dep_cmd_t *cmd, dep_token_t *target) {
+  if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  dep_token_list_t argv = {.count = cmd->token_count};
+  for (uint32_t i = 0; i < argv.count; ++i) {
+    if (!cmd->tokens[i] || !cmd->token_lens[i])
+      return false;
+    argv.tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
+  }
+  uint32_t effective = 0;
+  bool dynamic = false;
+  const dep_token_t *word = dep_effective_static_builtin(
+      &argv, 0, &effective, &dynamic, NULL, NULL, NULL);
+  if (!word)
+    return false;
+  *target = *word;
+  return true;
+}
+
 /* Filesystem observations belong to [[ ]] or the modeled test/[ builtin.
  * Only truncation permits a missing statically established builtin target. */
 static bool dep_file_observer_valid(const shell_dep_cmd_t *cmd,
@@ -18997,8 +19020,17 @@ static bool dep_file_observer_valid(const shell_dep_cmd_t *cmd,
     return true;
   if (cmd->kind != SHELL_COMMAND_SIMPLE)
     return false;
-  if (!cmd->effective_command_known)
-    return truncated;
+  if (!cmd->effective_command_known) {
+    dep_token_t retained;
+    if (!truncated)
+      return false;
+    if (!dep_validation_retained_builtin(cmd, &retained))
+      return true;
+    shell_source_builtin_kind_t kind =
+        shell_source_static_builtin_kind(retained.start, retained.len);
+    return kind == SHELL_SOURCE_BUILTIN_TEST ||
+           kind == SHELL_SOURCE_BUILTIN_BRACKET;
+  }
   uint32_t target = cmd->effective_command_token;
   if (target >= cmd->token_count || target >= SHELL_DEP_MAX_TOKENS ||
       !cmd->tokens[target] || !cmd->token_lens[target] ||
@@ -20007,19 +20039,23 @@ typedef struct {
  * ancestry; false when the ancestry is not a chain of groups ending at a
  * root. A group kind is its own bit in shell_group_kind_t; an ancestor with
  * any other kind is reported by its own node check and leaves the command
- * without an expectation (*kinds becomes UINT8_MAX). */
+ * without an expectation (*kinds becomes UINT8_MAX). Also collect retained
+ * asynchronous ancestors, independently of missing outer ancestry. */
 static bool dep_command_ancestry(const shell_dep_graph_t *g,
                                  const dep_validation_index_t *index,
                                  uint32_t command, uint32_t *depth,
-                                 uint8_t *kinds) {
+                                 uint8_t *kinds, bool *backgrounded) {
   *depth = 0;
   *kinds = 0;
+  *backgrounded = false;
   uint32_t group = index->command_group[command];
   for (uint32_t steps = 0; group != 0; steps++) {
     uint32_t node = group - 1;
     if (steps >= g->node_count || g->nodes[node].type != SHELL_NODE_GROUP)
       return false;
     ++*depth;
+    *backgrounded |= (index->list_successors[node] &
+                      (1u << (SHELL_EDGE_BACKGROUND - SHELL_EDGE_SEQ))) != 0;
     uint8_t kind = (uint8_t)g->nodes[node].group.kind;
     *kinds |= kind == SHELL_GROUP_BRACE || kind == SHELL_GROUP_SUBSHELL ||
                       kind == SHELL_GROUP_IF
@@ -21252,8 +21288,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       uint32_t expected_depth = 0;
       uint8_t expected_kinds = 0;
       bool truncated = (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+      bool ancestor_backgrounded = false;
       bool ancestry_known =
-          dep_command_ancestry(g, &index, i, &expected_depth, &expected_kinds);
+          dep_command_ancestry(g, &index, i, &expected_depth, &expected_kinds,
+                               &ancestor_backgrounded);
+      if (ancestor_backgrounded && !n->cmd.backgrounded)
+        dep_validation_error(&r, "CMD node %u: foreground in background group",
+                             i);
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           (truncated
                ? ancestry_known &&
@@ -22528,7 +22569,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ok = cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC &&
                dep_token_static_equals(&token, "cd");
         else
-          ok = (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+          ok = (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0 &&
+               (!dep_validation_retained_builtin(cmd, &token) ||
+                dep_token_static_equals(&token, "cd"));
       }
       break;
     case SHELL_EDGE_TIME:

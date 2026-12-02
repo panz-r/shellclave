@@ -13394,6 +13394,66 @@ TEST(env_name_api_rejects_multiword_assignment_span) {
   pass_count++;
 }
 
+TEST(validation_rejects_foreground_background_group_body) {
+  static const char *const sources[] = {"{ a; { b; }; } & c", "( a; b ) & c",
+                                        "if a; then b; fi & c"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int body = find_nth_cmd(&graph, 1);
+    ASSERT(body >= 0 && graph.nodes[body].cmd.backgrounded);
+    graph.nodes[body].cmd.backgrounded = false;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("{ a; b; }; c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_hidden_contradictory_builtin_owner) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("b; cd /tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_CWD);
+  int first = find_first_cmd(&graph);
+  ASSERT(edge != UINT32_MAX && first >= 0);
+  graph.edges[edge].from = graph.edges[edge].to = (uint32_t)first;
+  graph.nodes[first].cmd.effective_command_known = false;
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  static const char *const sources[] = {"test -e a; echo z",
+                                        "test -e a; command echo z"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+    int owner = find_nth_cmd(&graph, 1);
+    ASSERT(edge != UINT32_MAX && owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    graph.edges[edge].from = (uint32_t)owner;
+    graph.nodes[graph.edges[edge].to].doc.path =
+        cmd->tokens[cmd->token_count - 1];
+    cmd->effective_command_known = false;
+    cmd->effective_command_token = 0;
+    cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("command cd /tmp", &graph) == SHELL_DEP_OK);
+  first = find_first_cmd(&graph);
+  ASSERT(first >= 0);
+  graph.nodes[first].cmd.effective_command_known = false;
+  graph.nodes[first].cmd.effective_command_token = 0;
+  graph.nodes[first].cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13726,6 +13786,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_unopened_here_input);
   RUN(validation_rejects_truncated_operand_preceding_owner);
   RUN(env_name_api_rejects_multiword_assignment_span);
+  RUN(validation_rejects_foreground_background_group_body);
+  RUN(validation_rejects_hidden_contradictory_builtin_owner);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
