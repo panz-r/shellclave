@@ -2000,6 +2000,89 @@ static void source_failed_headers_contain_their_words(void) {
   }
 }
 
+static bool source_span_within_header(shell_source_span_t span,
+                                      const shell_source_header_t *header) {
+  return span.start >= header->source.start &&
+         span.start + span.length <=
+             header->source.start + header->source.length;
+}
+
+/* A late list-grammar failure must not leave diagnostic records outside the
+ * header that owns them. These cover every retained extent that can outlive
+ * collection: words, redirects, arithmetic/conditional spans and heredoc
+ * declaration metadata. */
+static void source_failed_headers_retain_owned_extents(void) {
+  const char *source = "f(";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(source_draft.header_count == 2 &&
+        source_draft.headers[0].word_count == 1 &&
+        source_span_within_header(source_draft.headers[0].words[0],
+                                  &source_draft.headers[0]));
+
+  source = "x>f(";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(source_draft.redirect_count == 1);
+  const shell_source_redirect_t *redirect = &source_draft.redirects[0];
+  CHECK(redirect->header < source_draft.header_count);
+  const shell_source_header_t *header = &source_draft.headers[redirect->header];
+  CHECK(redirect->io.source_start >= header->source.start &&
+        redirect->io.source_end <=
+            header->source.start + header->source.length);
+
+  /* A closed compound starts with a nonzero delimiter span; a later failure
+   * inside its trailing redirect word must still extend that owner. */
+  source = "(:)>$(|)";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(source_draft.redirect_count == 1);
+  redirect = &source_draft.redirects[0];
+  CHECK(redirect->header < source_draft.header_count);
+  header = &source_draft.headers[redirect->header];
+  CHECK(header->compound && redirect->io.source_start >= header->source.start &&
+        redirect->io.source_end <=
+            header->source.start + header->source.length);
+
+  source = "((a;`xx)";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(source_draft.header_count >= 1 &&
+        source_draft.headers[0].kind == SHELL_COMMAND_ARITHMETIC &&
+        source_draft.headers[0].arithmetic_expression.length &&
+        source_span_within_header(source_draft.headers[0].arithmetic_expression,
+                                  &source_draft.headers[0]));
+
+  source = "[[ `)";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(
+      source_draft.header_count == 1 &&
+      source_draft.headers[0].kind == SHELL_COMMAND_CONDITIONAL &&
+      source_draft.headers[0].conditional_expression.length &&
+      source_span_within_header(source_draft.headers[0].conditional_expression,
+                                &source_draft.headers[0]) &&
+      source_draft.headers[0].conditional_operand_count == 1 &&
+      source_span_within_header(source_draft.headers[0].conditional_operands[0],
+                                &source_draft.headers[0]));
+
+  source = "<<F(\n";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(source_draft.heredoc_count == 1);
+  const shell_source_heredoc_t *document = &source_draft.heredocs[0];
+  CHECK(document->header < source_draft.header_count &&
+        document->redirect < source_draft.redirect_count);
+  header = &source_draft.headers[document->header];
+  redirect = &source_draft.redirects[document->redirect];
+  CHECK(redirect->header == document->header &&
+        redirect->io.source_start >= header->source.start &&
+        redirect->io.source_end <=
+            header->source.start + header->source.length &&
+        source_span_within_header(document->declaration, header) &&
+        source_span_within_header(document->delimiter_word, header));
+}
+
 /* A timed pipeline without a command is an argv-less stage: it keeps a header
  * with no words, as the fast parser keeps a range, and its source is the
  * modifier text. A timed command keeps the header of its command. */
@@ -5196,6 +5279,7 @@ static int run_source(int argc, char **argv) {
   source_empty_compound_tokenizer_result();
   source_group_tail_tokenizer_context();
   source_failed_headers_contain_their_words();
+  source_failed_headers_retain_owned_extents();
   source_compound_redirect_continuations();
   source_unfinished_extglob_is_appendable();
   source_appendable_boundary_regressions();

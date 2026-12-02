@@ -199,6 +199,64 @@ static SHELL_NONNULL(1) void header_finish(source_collector_t *collector,
   header->source.length = (uint32_t)end - header->source.start;
 }
 
+/* Grammar validation can fail after lexical collection has retained useful
+ * diagnostic records before an open header is closed, or after a compound's
+ * initial delimiter span was fixed but trailing redirects were attached. Keep
+ * every header large enough to own the source records already attached to it.
+ * This only extends spans; heredoc body bytes remain intentionally outside the
+ * declaring command. */
+static SHELL_NONNULL(1) void header_retain_received_extents(
+    source_collector_t *collector, uint32_t first_header,
+    uint32_t first_heredoc) {
+  shell_source_result_t *out = collector->result;
+  for (uint32_t id = first_header; id < out->header_count; id++) {
+    shell_source_header_t *header = &out->headers[id];
+    uint32_t end = header->source.start + header->source.length;
+    for (uint32_t word = 0; word < header->word_count; word++) {
+      uint32_t word_end =
+          header->words[word].start + header->words[word].length;
+      if (word_end > end)
+        end = word_end;
+    }
+    uint32_t expression_end = header->arithmetic_expression.start +
+                              header->arithmetic_expression.length;
+    if (expression_end > end)
+      end = expression_end;
+    expression_end = header->conditional_expression.start +
+                     header->conditional_expression.length;
+    if (expression_end > end)
+      end = expression_end;
+    for (uint32_t operand = 0; operand < header->conditional_operand_count;
+         operand++) {
+      uint32_t operand_end = header->conditional_operands[operand].start +
+                             header->conditional_operands[operand].length;
+      if (operand_end > end)
+        end = operand_end;
+    }
+    for (uint32_t redirect = header->first_redirect; redirect != UINT32_MAX;
+         redirect = out->redirects[redirect].next) {
+      const shell_source_redirect_t *record = &out->redirects[redirect];
+      if (record->io.source_end > end)
+        end = record->io.source_end;
+    }
+    header->source.length = end - header->source.start;
+  }
+  for (uint32_t id = first_heredoc; id < out->heredoc_count; id++) {
+    const shell_source_heredoc_t *record = &out->heredocs[id];
+    shell_source_header_t *header = &out->headers[record->header];
+    uint32_t end = header->source.start + header->source.length;
+    uint32_t declaration_end =
+        record->declaration.start + record->declaration.length;
+    uint32_t delimiter_end =
+        record->delimiter_word.start + record->delimiter_word.length;
+    if (declaration_end > end)
+      end = declaration_end;
+    if (delimiter_end > end)
+      end = delimiter_end;
+    header->source.length = end - header->source.start;
+  }
+}
+
 static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                              source_body_t *body, size_t length,
                                              size_t depth) {
@@ -755,24 +813,18 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
   shell_source_scope_t previous = shell_source_scope_begin(source, length);
   shell_source_status_t status;
   uint32_t first_header = collector->result->header_count;
+  uint32_t first_heredoc = collector->result->heredoc_count;
   if (collect_body(collector, body, length, depth)) {
     status =
         shell_source_draft_grammar(source, length, end_context, &body->grammar);
   } else {
     status = collector->failure;
-    /* A header still open when collection stopped spans the words already
-     * retained, so its source and words agree. */
-    for (uint32_t id = first_header; id < collector->result->header_count;
-         id++) {
-      shell_source_header_t *header = &collector->result->headers[id];
-      if (header->source.length == 0 && header->word_count != 0) {
-        const shell_source_span_t *last =
-            &header->words[header->word_count - 1];
-        header->source.length =
-            last->start + last->length - header->source.start;
-      }
-    }
   }
+  /* Collection can finish before list grammar discovers a malformed token.
+   * Preserve coherent diagnostic ownership on that late-failure path too; a
+   * complete parse already has final extents and must not be rewritten. */
+  if (status != SHELL_SOURCE_COMPLETE)
+    header_retain_received_extents(collector, first_header, first_heredoc);
   if (end_context != SHELL_SOURCE_END_RECEIVED &&
       end_context != SHELL_SOURCE_END_OPEN_CHILD &&
       status == SHELL_SOURCE_INCOMPLETE)
