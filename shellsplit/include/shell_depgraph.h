@@ -1543,7 +1543,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * in their respective expansion contexts. A complete simple command or
  * single-primary conditional without redirections or possible assignment
  * expansions needs an executable substitution in its retained argv or
- * operand spans to receive shell-word substitution bytes. A known effective
+ * operand spans to receive shell-word substitution bytes. A descriptor-free
+ * unflagged SUBST into such a command requires an input process-substitution
+ * word. A known effective
  * command has no dynamic expansion syntax. With complete retained argv, its
  * wrapper and index agree with a statically established target. Definite stdin
  * shell-code consumption requires a known Bash target in a nontruncated graph,

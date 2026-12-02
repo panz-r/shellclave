@@ -8877,14 +8877,14 @@ TEST(validation_defensive_diagnostics_matrix) {
                 : SHELL_DEP_FD_NONE,
     };
     validation = shell_dep_graph_validate(&malformed);
-    /* CMD→CMD legitimately represents pipeline, substitution, and control
-     * flow. A CWD edge is only the self-edge of a cd, never a link between two
-     * commands. BACKGROUND additionally requires an asynchronous source, which
-     * this synchronous fixture lacks. Other classes need a typed diagnostic. */
+    /* CMD→CMD legitimately represents pipeline and control flow. This
+     * fixture has no process-substitution word to support a descriptor-free
+     * SUBST. A CWD edge is only the self-edge of a cd, never a link between two
+     * commands. BACKGROUND requires an asynchronous source, which this
+     * synchronous fixture lacks. Other classes need a typed diagnostic. */
     bool expected_valid =
-        edge_types[i] == SHELL_EDGE_PIPE || edge_types[i] == SHELL_EDGE_SUBST ||
-        edge_types[i] == SHELL_EDGE_SEQ || edge_types[i] == SHELL_EDGE_AND ||
-        edge_types[i] == SHELL_EDGE_OR;
+        edge_types[i] == SHELL_EDGE_PIPE || edge_types[i] == SHELL_EDGE_SEQ ||
+        edge_types[i] == SHELL_EDGE_AND || edge_types[i] == SHELL_EDGE_OR;
     valid = valid && validation.valid == expected_valid;
   }
   ASSERT(valid);
@@ -11947,7 +11947,6 @@ TEST(validation_rejects_truncated_contradictory_group_ancestry) {
   pass_count++;
 }
 
-
 TEST(validation_rejects_renamed_literal_test_path) {
   shell_dep_graph_t graph;
   const char *sources[] = {"test -e a", "test a -nt b"};
@@ -12024,6 +12023,19 @@ TEST(validation_rejects_nonnumeric_conditional_env_read) {
   pass_count++;
 }
 
+TEST(validation_rejects_static_process_word_consumer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a; b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t seq = round4_edge(&graph, SHELL_EDGE_SEQ);
+  ASSERT(seq != UINT32_MAX);
+  round3_add_word_flow(&graph, graph.edges[seq].from, graph.edges[seq].to);
+  graph.edges[graph.edge_count - 1].flags = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo <(a)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
 
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
@@ -12288,6 +12300,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_incorrect_terminal_truth);
   RUN(validation_rejects_unproven_numeric_comparison);
   RUN(validation_rejects_nonnumeric_conditional_env_read);
+  RUN(validation_rejects_static_process_word_consumer);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

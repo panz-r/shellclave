@@ -19743,6 +19743,21 @@ static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
          contained;
 }
 
+/* Use the expansion scanner rather than the top-level process-redirect
+ * classifier: process words can also occur in nested parameter operands. */
+static bool dep_word_has_process_input(const char *word, size_t length) {
+  shell_source_substitution_scan_t scan = {0};
+  size_t start = 0, after = 0;
+  shell_source_substitution_kind_t kind;
+  while (shell_source_next_executable_substitution(word, length, &scan, &start,
+                                                   &after, &kind) ==
+         SHELL_SOURCE_SCAN_FOUND)
+    if (kind == SHELL_SOURCE_SUBST_PROCESS_INPUT &&
+        !shell_source_empty_process_word(word + start, after - start))
+      return true;
+  return false;
+}
+
 /* A redirect-free simple command or single-primary conditional with no
  * possible assignment expansion needs an expansion-bearing retained word to
  * receive substitution bytes. Assignment ownership is deliberately
@@ -19750,8 +19765,11 @@ static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
  * absence of an expansion. */
 static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
                                             const dep_validation_index_t *index,
-                                            uint32_t owner) {
+                                            uint32_t owner, bool process_word) {
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  bool (*has_substitution)(const char *, size_t) =
+      process_word ? dep_word_has_process_input
+                   : shell_source_word_has_executable_substitution;
   if (cmd->has_redirections || (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
       index->command_assignment[owner] || index->unowned_assignment)
     return true;
@@ -19763,9 +19781,8 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
       return false;
     for (unsigned i = 0; i < cmd->conditional_operand_count; ++i)
       if (cmd->conditional_operands[i] &&
-          shell_source_word_has_executable_substitution(
-              cmd->conditional_operands[i],
-              cmd->conditional_operand_lengths[i]))
+          has_substitution(cmd->conditional_operands[i],
+                           cmd->conditional_operand_lengths[i]))
         return true;
     return false;
   }
@@ -19773,8 +19790,7 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
       cmd->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
   for (uint32_t i = 0; i < cmd->token_count; i++)
-    if (cmd->tokens[i] && shell_source_word_has_executable_substitution(
-                              cmd->tokens[i], cmd->token_lens[i]))
+    if (cmd->tokens[i] && has_substitution(cmd->tokens[i], cmd->token_lens[i]))
       return true;
   return false;
 }
@@ -21213,7 +21229,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         ok = ok &&
              ((tt == SHELL_NODE_CMD &&
                g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
-               dep_command_word_consumer_valid(g, &index, e->to)) ||
+               dep_command_word_consumer_valid(g, &index, e->to, false)) ||
               tt == SHELL_NODE_GROUP ||
               (tt == SHELL_NODE_DOC &&
                ((g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC &&
@@ -21228,7 +21244,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         /* Unflagged SUBST represents process-substitution descriptor routing.
          * It reaches an execution endpoint and may carry that target fd. */
         ok = ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
-             (e->target_fd != SHELL_DEP_FD_NONE || e->from != e->to) &&
+             (e->target_fd != SHELL_DEP_FD_NONE ||
+              (e->from != e->to &&
+               (tt == SHELL_NODE_GROUP ||
+                dep_command_word_consumer_valid(g, &index, e->to, true)))) &&
              (!dep_expression_command(g, e->to) ||
               e->target_fd == SHELL_DEP_FD_NONE);
       }
