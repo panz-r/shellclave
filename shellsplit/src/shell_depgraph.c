@@ -19721,25 +19721,52 @@ static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
   return owner_parent == target_parent && owner_negations == target_negations;
 }
 
-/* A redirect-free simple command with no possible assignment expansion
- * needs an expansion-bearing argv spelling to receive substitution bytes.
- * Assignment ownership is deliberately conservative; missing token metadata
- * under truncation cannot prove the absence of an expansion. */
+/* A redirect-free simple command or single-primary conditional with no
+ * possible assignment expansion needs an expansion-bearing retained word to
+ * receive substitution bytes. Assignment ownership is deliberately
+ * conservative; missing token metadata under truncation cannot prove the
+ * absence of an expansion. */
 static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
                                             const dep_validation_index_t *index,
                                             uint32_t owner) {
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-  if (cmd->kind != SHELL_COMMAND_SIMPLE || cmd->has_redirections ||
-      (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
+  if (cmd->has_redirections || (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
       index->command_assignment[owner] || index->unowned_assignment)
     return true;
-  if (cmd->token_count > SHELL_DEP_MAX_TOKENS)
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL) {
+    /* A compound summary does not retain every primary's operand spans. */
+    if (!cmd->conditional_operand_count)
+      return true;
+    if (cmd->conditional_operand_count > 2)
+      return false;
+    for (unsigned i = 0; i < cmd->conditional_operand_count; ++i)
+      if (cmd->conditional_operands[i] &&
+          shell_source_word_has_executable_substitution(
+              cmd->conditional_operands[i],
+              cmd->conditional_operand_lengths[i]))
+        return true;
+    return false;
+  }
+  if (cmd->kind != SHELL_COMMAND_SIMPLE ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
   for (uint32_t i = 0; i < cmd->token_count; i++)
     if (cmd->tokens[i] && shell_source_word_has_executable_substitution(
                               cmd->tokens[i], cmd->token_lens[i]))
       return true;
   return false;
+}
+
+/* Expandable heredocs are not ordinary shell words: quotes are literal,
+ * and process substitutions are suppressed. Match the construction scanner. */
+static bool dep_heredoc_word_consumer_valid(const shell_dep_doc_t *doc) {
+  if ((doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) || !doc->value)
+    return false;
+  shell_source_substitution_scan_t scan = {
+      .scope = {.heredoc = true, .suppress_process = true}};
+  dep_token_t body = {doc->value, doc->value_len}, substitution;
+  return dep_next_word_substitution(&body, &scan, &substitution) ==
+         SHELL_SOURCE_SCAN_FOUND;
 }
 
 /* The single-primary binary string evaluator uses offsets into one source.
@@ -20127,12 +20154,30 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           if (shell_conditional_static_empty(
                   n->cmd.conditional_operands[0],
                   n->cmd.conditional_operand_lengths[0], &empty) &&
-              empty &&
-              n->cmd.conditional_truth != (n->cmd.conditional_negated
-                                               ? SHELL_CONDITIONAL_TRUE
-                                               : SHELL_CONDITIONAL_FALSE))
+              (!empty ||
+               n->cmd.conditional_truth != (n->cmd.conditional_negated
+                                                ? SHELL_CONDITIONAL_TRUE
+                                                : SHELL_CONDITIONAL_FALSE)))
             dep_validation_error(
-                &r, "CMD node %u: inconsistent empty-path truth", i);
+                &r, "CMD node %u: inconsistent filesystem truth", i);
+        }
+        if (n->cmd.conditional_operand_count == 2 &&
+            predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+            predicate <= SHELL_CONDITIONAL_FILE_SAME) {
+          bool empty[2] = {false, false};
+          bool known[2];
+          for (unsigned side = 0; side < 2; side++)
+            known[side] = shell_conditional_static_empty(
+                n->cmd.conditional_operands[side],
+                n->cmd.conditional_operand_lengths[side], &empty[side]);
+          if (known[0] && known[1]) {
+            shell_dep_file_comparison_t comparison = {
+                .empty_operands = (empty[0] ? 1u : 0u) | (empty[1] ? 2u : 0u)};
+            if (!dep_comparison_truth_valid(&n->cmd, &comparison))
+              dep_validation_error(
+                  &r, "CMD node %u: inconsistent filesystem comparison truth",
+                  i);
+          }
         }
       }
       /* Expression metadata is separate from argv and belongs only to its
@@ -21121,8 +21166,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               tt == SHELL_NODE_GROUP ||
               (tt == SHELL_NODE_DOC &&
                ((g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC &&
-                 !(g->nodes[e->to].doc.flags &
-                   SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
+                 dep_heredoc_word_consumer_valid(&g->nodes[e->to].doc)) ||
                 (g->nodes[e->to].doc.kind == SHELL_DOC_HERESTRING &&
                  g->nodes[e->to].doc.value &&
                  shell_source_word_has_executable_substitution(

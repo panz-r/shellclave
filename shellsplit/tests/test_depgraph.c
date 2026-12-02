@@ -11754,6 +11754,84 @@ TEST(imported_descriptor_routes_are_unique) {
 }
 
 
+TEST(validation_rejects_unobserved_literal_filesystem_truth) {
+  static const char *const sources[] = {
+      "false && [[ -e a ]]", "false && [[ a -ef b ]]", "false && [[ a -nt b ]]",
+      "false && [[ a -ot b ]]"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_AND);
+    ASSERT(edge != UINT32_MAX);
+    shell_dep_cmd_t *cmd = &graph.nodes[graph.edges[edge].to].cmd;
+    ASSERT(cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+    cmd->conditional_truth = SHELL_CONDITIONAL_TRUE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->conditional_truth = SHELL_CONDITIONAL_FALSE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+/* Add one otherwise well-formed shell-word dependency. Source spans remain
+ * borrowed from the original parser input. */
+static void round3_add_word_flow(shell_dep_graph_t *graph, uint32_t from,
+                                 uint32_t to) {
+  ASSERT(graph->edge_count < SHELL_DEP_MAX_EDGES);
+  graph->edges[graph->edge_count++] =
+      (shell_dep_edge_t){.from = from,
+                         .to = to,
+                         .type = SHELL_EDGE_SUBST,
+                         .dir = SHELL_DIR_FORWARD,
+                         .source_fd = 1,
+                         .target_fd = SHELL_DEP_FD_NONE,
+                         .flags = SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD};
+}
+
+TEST(validation_rejects_static_conditional_expansion_consumer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a; [[ x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t seq = round4_edge(&graph, SHELL_EDGE_SEQ);
+  ASSERT(seq != UINT32_MAX);
+  round3_add_word_flow(&graph, graph.edges[seq].from, graph.edges[seq].to);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ \"$(a)\" == x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_static_heredoc_expansion_consumer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a; cat <<EOF\nplain\nEOF\n", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t doc = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_HEREDOC)
+      doc = i;
+  int owner = find_first_cmd(&graph);
+  ASSERT(doc != UINT32_MAX && owner >= 0);
+  round3_add_word_flow(&graph, (uint32_t)owner, doc);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <<EOF\n'$(a)'\nEOF\n", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a; cat <<EOF\n\\$(a)\nEOF\n", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  doc = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_HEREDOC)
+      doc = i;
+  owner = find_first_cmd(&graph);
+  ASSERT(doc != UINT32_MAX && owner >= 0);
+  round3_add_word_flow(&graph, (uint32_t)owner, doc);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12005,6 +12083,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_process_word_cycles);
   RUN(validation_rejects_invalid_pipe_scope_negation_and_conflicts);
   RUN(imported_descriptor_routes_are_unique);
+  RUN(validation_rejects_unobserved_literal_filesystem_truth);
+  RUN(validation_rejects_static_conditional_expansion_consumer);
+  RUN(validation_rejects_static_heredoc_expansion_consumer);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

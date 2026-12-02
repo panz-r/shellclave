@@ -1534,18 +1534,21 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * filesystem observation belongs to a modeled test/[ builtin. Retained
  * delimiter spellings that establish quoting (including an empty delimiter)
  * require a literal HEREDOC body. FILE documents receiving
- * dynamic-name substitution bytes and here-strings receiving shell-word
- * substitution bytes contain executable substitutions. A complete simple
- * command without redirections or possible assignment expansions needs an
- * executable substitution in its retained argv to receive shell-word
- * substitution bytes. A known effective
+ * dynamic-name substitution bytes, here-strings and expandable heredocs
+ * receiving shell-word substitution bytes contain executable substitutions
+ * in their respective expansion contexts. A complete simple command or
+ * single-primary conditional without redirections or possible assignment
+ * expansions needs an executable substitution in its retained argv or
+ * operand spans to receive shell-word substitution bytes. A known effective
  * command has no dynamic expansion syntax. With complete retained argv, its
  * wrapper and index agree with a statically established target. Definite stdin
  * shell-code consumption requires a known Bash target in a nontruncated graph,
  * and agrees with the Bash invocation grammar. A provable literal arithmetic
  * result, unary or binary string truth, static pattern match, known-empty
  * unary filesystem operand, or checked numeric comparison agrees with its
- * retained expression facts. In a nontruncated graph a simple command with no
+ * retained expression facts. Literal nonempty filesystem operands do not
+ * establish definite truth without the decisive empty-operand facts. In a
+ * nontruncated graph a simple command with no
  * argv words has stdin_code NONE. A statically empty FILE pathname cannot
  * supply setup or content flow; it may be retained as an unreached or
  * comparison operand. A nonempty literal pathname cannot claim
