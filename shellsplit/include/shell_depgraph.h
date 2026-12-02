@@ -1579,7 +1579,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * one ENV_READ edge (a truncated graph may lack it). A single-primary
  * conditional ENV_READ owner has a numeric or terminal predicate. Direct
  * scalar reads of fully static numeric operands agree with those operands when
- * the bounded analyzer establishes their reference names. A command
+ * the bounded analyzer establishes their reference names. Complete retained
+ * test/[ arguments and single terminal operands establish direct parameter
+ * reads within the bounded verification budget. A retained assignment precedes
+ * its owner's argv or belongs to a modeled export argument. A command
  * that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
  * that command's CWD facts. Document setup edges belong to a single execution

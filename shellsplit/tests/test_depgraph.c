@@ -12311,6 +12311,50 @@ TEST(validation_rejects_duplicate_static_test_observation) {
 }
 
 
+TEST(validation_rejects_foreign_test_parameter_read) {
+  shell_dep_graph_t graph;
+  const char *source = "test \"$x\" = y; test -e z";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX &&
+         graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  graph.nodes[graph.edges[edge].from].doc.name = strrchr(source, 'z');
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  graph.edges[edge].to = find_nth_cmd(&graph, 1);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_foreign_terminal_parameter_read) {
+  shell_dep_graph_t graph;
+  const char *source = "[[ -t $x ]]; echo z";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX &&
+         graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  graph.nodes[graph.edges[edge].from].doc.name = strrchr(source, 'z');
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_assignment_after_unrelated_argv) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("b; x=1 a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX && graph.edges[edge].flags == 0);
+  graph.edges[edge].to = find_nth_cmd(&graph, 0);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("x=1 export y=2; command export z=3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12590,6 +12634,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_descriptor_process_self_route);
   RUN(validation_rejects_impossible_group_summary);
   RUN(validation_rejects_duplicate_static_test_observation);
+  RUN(validation_rejects_foreign_test_parameter_read);
+  RUN(validation_rejects_foreign_terminal_parameter_read);
+  RUN(validation_rejects_assignment_after_unrelated_argv);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

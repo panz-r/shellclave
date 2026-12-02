@@ -19256,6 +19256,77 @@ static bool dep_static_arithmetic_read_valid(const shell_dep_cmd_t *cmd,
   return !proved || match.matched;
 }
 
+/* test/[ argument reads and terminal-operand reads are direct source
+ * parameters, unlike numeric conditionals' recursive arithmetic names.
+ * Replay only their lexical parameter scanner, retaining the producer's
+ * conservative behavior for truncated or budget-exhausted metadata. */
+static bool dep_direct_parameter_read_valid(const shell_dep_graph_t *graph,
+                                            const shell_dep_cmd_t *cmd,
+                                            const shell_dep_doc_t *doc) {
+  if ((graph->status & SHELL_DEP_STATUS_TRUNCATED) || !doc->name)
+    return true;
+  bool terminal = cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+                  cmd->conditional_operand_count == 1 &&
+                  cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL;
+  if (!terminal &&
+      (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
+       cmd->token_count > SHELL_DEP_MAX_TOKENS ||
+       cmd->effective_command_token >= cmd->token_count))
+    return true;
+  dep_arithmetic_read_match_t match = {doc, false};
+  uint32_t first = terminal ? 0 : cmd->effective_command_token + 1;
+  uint32_t count = terminal ? 1 : cmd->token_count;
+  bool proved = true;
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  for (uint32_t i = first; i < count; ++i) {
+    const char *word = terminal ? cmd->conditional_operands[0] : cmd->tokens[i];
+    size_t length =
+        terminal ? cmd->conditional_operand_lengths[0] : cmd->token_lens[i];
+    if (!word || !length || length > 4096) {
+      proved = false;
+      break;
+    }
+    shell_source_operation_begin(word, length);
+    proved &= shell_conditional_visit_parameters(
+                  word, length, dep_match_arithmetic_read, &match) &&
+              !shell_source_scratch_exhausted();
+    shell_source_operation_end();
+  }
+  shell_source_operation_restore(previous);
+  return !proved || match.matched;
+}
+
+/* Prefix assignments precede the surviving argv. The modeled export builtin
+ * additionally retains its assignment arguments in argv itself. Reject a
+ * later unrelated assignment without inferring an exact missing source range.
+ */
+static bool dep_assignment_owner_span_valid(const shell_dep_graph_t *graph,
+                                            const shell_dep_cmd_t *cmd,
+                                            const shell_dep_doc_t *doc) {
+  if ((graph->status & SHELL_DEP_STATUS_TRUNCATED) || !cmd->token_count ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS || !cmd->tokens[0] ||
+      !doc->name || !doc->value)
+    return true;
+  uintptr_t start = (uintptr_t)doc->name, value = (uintptr_t)doc->value;
+  uintptr_t first = (uintptr_t)cmd->tokens[0];
+  if (value > start && value <= first && doc->value_len <= first - value)
+    return true;
+  uint32_t target = cmd->effective_command_token;
+  if (!cmd->effective_command_known || target >= cmd->token_count ||
+      !cmd->tokens[target] ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+      shell_source_static_builtin_kind(cmd->tokens[target],
+                                       cmd->token_lens[target]) !=
+          SHELL_SOURCE_BUILTIN_EXPORT ||
+      value <= start)
+    return false;
+  for (uint32_t i = target + 1; i < cmd->token_count; ++i)
+    if (cmd->tokens[i] == doc->name && value - start <= cmd->token_lens[i] &&
+        doc->value_len == cmd->token_lens[i] - (value - start))
+      return true;
+  return false;
+}
+
 /* ARG is the command-to-path association. Other document kinds have distinct
  * shell semantics and must not acquire pathname meaning merely because ARG is
  * undirected. Endpoint bounds are established before this helper is called. */
@@ -21615,10 +21686,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                       (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
                       g->nodes[e->from].doc.value == NULL &&
                       g->nodes[e->from].doc.flags == 0 &&
-                      dep_static_arithmetic_read_valid(&g->nodes[e->to].cmd,
-                                                       &g->nodes[e->from].doc)
+                      dep_static_arithmetic_read_valid(
+                          &g->nodes[e->to].cmd, &g->nodes[e->from].doc) &&
+                      dep_direct_parameter_read_valid(g, &g->nodes[e->to].cmd,
+                                                      &g->nodes[e->from].doc)
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
-                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE);
+                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
+                      dep_assignment_owner_span_valid(g, &g->nodes[e->to].cmd,
+                                                      &g->nodes[e->from].doc));
       break;
     case SHELL_EDGE_ARG:
       ok = dep_arg_edge_endpoints_valid(g, e, ft, tt, used_argument_tokens) &&
