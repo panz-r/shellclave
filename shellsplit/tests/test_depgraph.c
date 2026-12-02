@@ -11897,6 +11897,57 @@ TEST(validation_rejects_unknown_complete_predicate_owner) {
   pass_count++;
 }
 
+TEST(validation_rejects_outside_timed_pipeline) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a; time b | c; d", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int measured = find_nth_cmd(&graph, 1);
+  int outside = find_nth_cmd(&graph, 3);
+  ASSERT(measured >= 0 && outside >= 0);
+  ASSERT(graph.nodes[measured].cmd.pipeline_time_id != 0);
+  graph.nodes[outside].cmd.pipeline_time_id =
+      graph.nodes[measured].cmd.pipeline_time_id;
+  graph.nodes[outside].cmd.pipeline_time_mode =
+      graph.nodes[measured].cmd.pipeline_time_mode;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("time a | { b; }; { c; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t timed_group = UINT32_MAX, untimed_group = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; i++) {
+    if (graph.nodes[i].type != SHELL_NODE_GROUP)
+      continue;
+    if (graph.nodes[i].group.pipeline_time_id)
+      timed_group = i;
+    else
+      untimed_group = i;
+  }
+  ASSERT(timed_group != UINT32_MAX && untimed_group != UINT32_MAX);
+  graph.nodes[untimed_group].group.pipeline_time_id =
+      graph.nodes[timed_group].group.pipeline_time_id;
+  graph.nodes[untimed_group].group.pipeline_time_mode =
+      graph.nodes[timed_group].group.pipeline_time_mode;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_contradictory_group_ancestry) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ a; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && graph.nodes[owner].cmd.group_depth == 1);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[owner].cmd.group_depth = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[owner].cmd.group_depth = 1;
+  graph.nodes[owner].cmd.group_kinds = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12154,6 +12205,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_unestablished_exec_target);
   RUN(validation_rejects_resolved_nonpath_argument);
   RUN(validation_rejects_unknown_complete_predicate_owner);
+  RUN(validation_rejects_outside_timed_pipeline);
+  RUN(validation_rejects_truncated_contradictory_group_ancestry);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

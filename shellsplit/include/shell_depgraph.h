@@ -1588,10 +1588,13 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * consumer for its shell-owned report.
  * Effective timing owners must identify that TIME node. In a nontruncated
  * graph the local pipeline members share its direct target's immediate lexical
- * container; only a graph marked truncated may retain timed metadata without
+ * container and their retained source spans lie within the TIME span; only a
+ * graph marked truncated may retain timed metadata without
  * its owner or report route.
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
- * including in a truncated graph. SEQ, AND, OR, PIPE, BACKGROUND, and GROUP
+ * including in a truncated graph. Retained command group depth and kinds
+ * include the ancestry established by retained containment even under
+ * truncation. SEQ, AND, OR, PIPE, BACKGROUND, and GROUP
  * edges together form an acyclic control/containment topology. A retained
  * execution endpoint has at most one incoming SEQ/AND/OR/BACKGROUND list
  * connector (routed PIPE edges do not count toward that limit). In a

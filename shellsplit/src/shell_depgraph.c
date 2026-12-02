@@ -19719,7 +19719,14 @@ static bool dep_time_scope_valid(const shell_dep_graph_t *graph,
       graph->nodes[target].type == SHELL_NODE_GROUP
           ? graph->nodes[target].group.pipeline_negation_count
           : graph->nodes[target].cmd.pipeline_negation_count;
-  return owner_parent == target_parent && owner_negations == target_negations;
+  const shell_dep_time_t *time = &graph->nodes[time_id - 1].time;
+  const shell_dep_node_t *member = &graph->nodes[owner];
+  bool contained = member->type == SHELL_NODE_GROUP
+                       ? dep_time_contains_span(time, member->group.start,
+                                                member->group.length)
+                       : dep_time_contains_command(time, &member->cmd);
+  return owner_parent == target_parent && owner_negations == target_negations &&
+         contained;
 }
 
 /* A redirect-free simple command or single-primary conditional with no
@@ -20299,16 +20306,21 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           dep_validation_error(&r, "CMD node %u: span outside containing group",
                                i);
       }
-      /* A truncated graph may have dropped the groups of its commands. */
+      /* Truncation may drop groups but cannot contradict retained ancestry. */
       uint32_t expected_depth = 0;
       uint8_t expected_kinds = 0;
+      bool truncated = (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+      bool ancestry_known = dep_command_ancestry(g, &index, i, &expected_depth,
+                                                 &expected_kinds);
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
-          !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
-          (!dep_command_ancestry(g, &index, i, &expected_depth,
-                                 &expected_kinds) ||
-           n->cmd.group_depth != expected_depth ||
-           (expected_kinds != UINT8_MAX &&
-            n->cmd.group_kinds != expected_kinds))) {
+          (truncated
+               ? ancestry_known &&
+                     (n->cmd.group_depth < expected_depth ||
+                      (expected_kinds != UINT8_MAX &&
+                       (n->cmd.group_kinds & expected_kinds) != expected_kinds))
+               : !ancestry_known || n->cmd.group_depth != expected_depth ||
+                     (expected_kinds != UINT8_MAX &&
+                      n->cmd.group_kinds != expected_kinds))) {
         dep_validation_error(
             &r, "CMD node %u: group depth/kinds contradict containment", i);
       }
