@@ -551,6 +551,17 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       continuation = false;
       continue;
     }
+    /* A following compound token cannot become part of a compound that has
+     * already closed. Keep its diagnostic record separate; list grammar will
+     * reject the missing separator without corrupting either header's kind or
+     * expression metadata. */
+    if (current != UINT32_MAX && out->headers[current].compound &&
+        out->headers[current].complete &&
+        (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND ||
+         token.type == SHELL_TOKEN_ARITHMETIC_COMMAND)) {
+      header_finish(collector, current, base + start);
+      current = UINT32_MAX;
+    }
     if (current == UINT32_MAX) {
       empty_time = false;
       current = header_new(collector, base + start, depth + group_count, false);
@@ -734,6 +745,17 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       need(body, SHELL_SOURCE_NEEDS_HEREDOC_HEADER, base + start);
       out->headers[current].complete = false;
       break;
+    }
+    /* An ordinary word after a closed compound is not an argv word of that
+     * compound. Preserve a separate diagnostic header and let list grammar
+     * prove the missing separator. Trailing redirects were consumed above. */
+    if (out->headers[current].compound && out->headers[current].complete) {
+      header_finish(collector, current, base + start);
+      current = header_new(collector, base + start, depth + group_count, false);
+      if (current == UINT32_MAX)
+        return false;
+      PLACE_IN_IF(current);
+      collector->header = current;
     }
     size_t word_end = start;
     if (!shell_tokenizer_word_end(source, length, &token, &word_end)) {

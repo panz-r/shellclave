@@ -2083,6 +2083,43 @@ static void source_failed_headers_retain_owned_extents(void) {
         source_span_within_header(document->delimiter_word, header));
 }
 
+/* A token after a closed compound without a separator is a grammar error,
+ * but it is not part of that compound's public record. In particular, words
+ * must not become compound argv and later compounds must not overwrite kind or
+ * expression metadata of the already-closed header. */
+static void source_failed_compound_tails_stay_separate(void) {
+  const char *source = "(:)foo";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(source_draft.header_count == 3 &&
+        source_draft.headers[0].kind == SHELL_COMMAND_GROUP &&
+        source_draft.headers[0].compound &&
+        source_draft.headers[0].word_count == 0 &&
+        source_draft.headers[0].source.start == 0 &&
+        source_draft.headers[0].source.length == 3 &&
+        source_draft.headers[2].kind == SHELL_COMMAND_SIMPLE &&
+        source_draft.headers[2].word_count == 1 &&
+        source_draft.headers[2].words[0].start == 3);
+
+  source = "(:)[[ x ]]";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(source_draft.header_count == 3 &&
+        source_draft.headers[0].kind == SHELL_COMMAND_GROUP &&
+        source_draft.headers[0].conditional_expression.length == 0 &&
+        source_draft.headers[2].kind == SHELL_COMMAND_CONDITIONAL &&
+        source_draft.headers[2].conditional_expression.length != 0);
+
+  source = "(:)((1))";
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(source_draft.header_count == 3 &&
+        source_draft.headers[0].kind == SHELL_COMMAND_GROUP &&
+        source_draft.headers[0].arithmetic_expression.length == 0 &&
+        source_draft.headers[2].kind == SHELL_COMMAND_ARITHMETIC &&
+        source_draft.headers[2].arithmetic_expression.length != 0);
+}
+
 /* A timed pipeline without a command is an argv-less stage: it keeps a header
  * with no words, as the fast parser keeps a range, and its source is the
  * modifier text. A timed command keeps the header of its command. */
@@ -5280,6 +5317,7 @@ static int run_source(int argc, char **argv) {
   source_group_tail_tokenizer_context();
   source_failed_headers_contain_their_words();
   source_failed_headers_retain_owned_extents();
+  source_failed_compound_tails_stay_separate();
   source_compound_redirect_continuations();
   source_unfinished_extglob_is_appendable();
   source_appendable_boundary_regressions();
