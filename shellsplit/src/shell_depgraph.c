@@ -19051,6 +19051,28 @@ dep_predicate_path_classification_valid(const shell_dep_cmd_t *owner,
   return dep_static_predicate_path_valid(doc);
 }
 
+/* The modeled test/[ projection keeps the complete original argv spelling
+ * for each operand, even when one expanded word supplies multiple fields.
+ * Complete retained argv therefore establishes the operand's source owner
+ * without reinterpreting the builtin's grammar or expansion results. */
+static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
+                                        const shell_dep_cmd_t *owner,
+                                        const shell_dep_doc_t *doc) {
+  if (owner->kind != SHELL_COMMAND_SIMPLE ||
+      (graph->status & SHELL_DEP_STATUS_TRUNCATED))
+    return true;
+  if (!owner->effective_command_known ||
+      owner->token_count > SHELL_DEP_MAX_TOKENS ||
+      owner->effective_command_token >= owner->token_count)
+    return false;
+  for (uint32_t token = owner->effective_command_token + 1;
+       token < owner->token_count; ++token)
+    if (doc->path == owner->tokens[token] &&
+        doc->path_len == owner->token_lens[token])
+      return true;
+  return false;
+}
+
 /* ARG is the command-to-path association. Other document kinds have distinct
  * shell semantics and must not acquire pathname meaning merely because ARG is
  * undirected. Endpoint bounds are established before this helper is called. */
@@ -20611,13 +20633,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                  !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                                  SHELL_DEP_DOC_FLAG_RESOLVED_PATH))) ||
                 (!dynamic_source &&
-                 (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)))
+                 (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                                SHELL_DEP_DOC_FLAG_RESOLVED_PATH))))
               shape_valid = false;
           }
           uint32_t operand_uses = index.argument_owner_count[i] +
                                   index.file_test_count[i] +
                                   index.comparison_operand_count[i];
-          if (operand_uses > 1 || (operand_uses && index.doc_opened[i]) ||
+          if (operand_uses > 1 ||
+              (operand_uses && (index.doc_opened[i] ||
+                                (doc->flags & SHELL_DEP_DOC_FLAG_TRANSIENT))) ||
               index.file_capture_consumers[i] > 1 ||
               (index.file_capture_consumers[i] &&
                index.doc_descriptor_use[i]) ||
@@ -20843,14 +20868,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             g->nodes[ordered_right - 1].type == SHELL_NODE_DOC) {
           const shell_dep_doc_t *left = &g->nodes[ordered_left - 1].doc;
           const shell_dep_doc_t *right = &g->nodes[ordered_right - 1].doc;
+          /* Expansion changes values, not the order of their borrowed source
+           * words. Two fields of one word may share its source span. */
           if (left->kind == SHELL_DOC_FILE && right->kind == SHELL_DOC_FILE &&
               left->path && right->path &&
-              !((left->flags | right->flags) &
-                (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
-                 SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) &&
               (uintptr_t)left->path > (uintptr_t)right->path)
             dep_validation_error(&r,
-                                 "FILE_COMPARISON node %u: reversed static "
+                                 "FILE_COMPARISON node %u: reversed "
                                  "source operands",
                                  i);
         }
@@ -20874,8 +20898,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           if (owner < g->node_count && g->nodes[owner].type == SHELL_NODE_CMD &&
               (g->nodes[owner].cmd.kind == SHELL_COMMAND_CONDITIONAL
                    ? !dep_conditional_file_name_valid(doc)
-                   : !dep_predicate_path_classification_valid(
-                         &g->nodes[owner].cmd, doc)))
+                   : (!dep_predicate_path_classification_valid(
+                          &g->nodes[owner].cmd, doc) ||
+                      !dep_test_operand_span_valid(g, &g->nodes[owner].cmd,
+                                                   doc))))
             dep_validation_error(&r,
                                  "FILE_COMPARISON node %u: inconsistent "
                                  "operand expansion",
@@ -21435,8 +21461,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
            (g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL
                 ? dep_conditional_file_name_valid(&g->nodes[e->to].doc)
-                : dep_predicate_path_classification_valid(
-                      &g->nodes[e->from].cmd, &g->nodes[e->to].doc)) &&
+                : (dep_predicate_path_classification_valid(
+                       &g->nodes[e->from].cmd, &g->nodes[e->to].doc) &&
+                   dep_test_operand_span_valid(g, &g->nodes[e->from].cmd,
+                                               &g->nodes[e->to].doc))) &&
            dep_file_cwd_matches_command(&g->nodes[e->from].cmd,
                                         &g->nodes[e->to].doc) &&
            !dep_expansion_failed_document(g, e->to) &&

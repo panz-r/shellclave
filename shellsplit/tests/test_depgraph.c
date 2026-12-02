@@ -12055,7 +12055,6 @@ TEST(truncated_expression_process_redirects_are_setup) {
   pass_count++;
 }
 
-
 TEST(validation_rejects_hidden_static_command_target) {
   static const char *const sources[] = {"echo x", "command echo x",
                                         "builtin echo x", "exec echo x"};
@@ -12087,6 +12086,83 @@ TEST(validation_rejects_unproven_stdin_code_absence) {
   pass_count++;
 }
 
+TEST(validation_rejects_reversed_dynamic_comparison_operands) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("test \"$left\" -nt \"$right\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t left = round4_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  uint32_t right = round4_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(left != UINT32_MAX && right != UINT32_MAX);
+  uint32_t node = graph.edges[left].to;
+  graph.edges[left].to = graph.edges[right].to;
+  graph.edges[right].to = node;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_foreign_test_operand_span) {
+  static const char *const sources[] = {"test -e a; echo z",
+                                        "test a -nt b; echo z"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge =
+        round4_edge(&graph, i ? SHELL_EDGE_FILE_RIGHT : SHELL_EDGE_FILE_TEST);
+    ASSERT(edge != UINT32_MAX);
+    shell_dep_doc_t *doc = &graph.nodes[graph.edges[edge].to].doc;
+    doc->path = strrchr(sources[i], 'z');
+    doc->path_len = 1;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_transient_operand_documents) {
+  static const char *const sources[] = {"echo ./x", "test -e a",
+                                        "test a -nt b"};
+  static const shell_dep_edge_type_t types[] = {
+      SHELL_EDGE_ARG, SHELL_EDGE_FILE_TEST, SHELL_EDGE_FILE_LEFT};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, types[i]);
+    ASSERT(edge != UINT32_MAX);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    graph.nodes[graph.edges[edge].to].doc.flags |= SHELL_DEP_DOC_FLAG_TRANSIENT;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_false_dynamic_ordinary_path) {
+  static const char *const sources[] = {"cat <in", "echo ./out", "echo $(<in)"};
+  static const shell_dep_edge_type_t types[] = {SHELL_EDGE_READ, SHELL_EDGE_ARG,
+                                                SHELL_EDGE_SUBST};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = UINT32_MAX;
+    uint32_t node = UINT32_MAX;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      uint32_t operand = i == 1 ? graph.edges[j].to : graph.edges[j].from;
+      if (graph.edges[j].type == types[i] &&
+          graph.nodes[operand].type == SHELL_NODE_DOC) {
+        edge = j;
+        node = operand;
+        break;
+      }
+    }
+    ASSERT(edge != UINT32_MAX && node < graph.node_count);
+    shell_dep_doc_t *doc = &graph.nodes[node].doc;
+    ASSERT(!(doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME));
+    doc->flags |= SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
 
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
@@ -12355,6 +12431,10 @@ int main(int argc, char **argv) {
   RUN(truncated_expression_process_redirects_are_setup);
   RUN(validation_rejects_hidden_static_command_target);
   RUN(validation_rejects_unproven_stdin_code_absence);
+  RUN(validation_rejects_reversed_dynamic_comparison_operands);
+  RUN(validation_rejects_foreign_test_operand_span);
+  RUN(validation_rejects_transient_operand_documents);
+  RUN(validation_rejects_false_dynamic_ordinary_path);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

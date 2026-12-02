@@ -1516,7 +1516,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * one outgoing FILE_LEFT and FILE_RIGHT to FILE documents. These relations
  * have no descriptors or flags; kind and empty-operand bits belong to the node.
  * Each argument, unary filesystem observation, and comparison operand has its
- * own FILE document, even for equal path spellings. A file-reading command
+ * own FILE document, even for equal path spellings. FILE operands cannot
+ * be transient redirection documents, even when the graph is truncated.
+ * Comparison operand source spans are ordered (one dynamic word may supply
+ * both operands). Complete retained test/[ argv establishes the source span
+ * of each of its filesystem observations. A file-reading command
  * substitution occurrence has at most one outgoing SUBST edge and no separate
  * descriptor setup or byte-flow route. A single-primary conditional with a
  * filesystem observation has
@@ -1529,15 +1533,14 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * heuristic as retained unresolved argument spellings. Ordinary FILE
  * documents used by ARG,
  * descriptor routes, or file-reading substitutions retain unresolved
- * dynamic-name classification unless resolved; resolved ordinary FILE paths
- * have dynamic source spellings. Conditional filesystem operands preserve
- * their own dynamic expansion classification; any redundant resolved value of
- * a static operand must equal its decoded spelling, including modeled test/[
- * operands. Simple-command predicate observations belong to a modeled test/[
- * builtin; only truncation permits
- * a missing effective target. Retained
- * delimiter spellings that establish quoting (including an empty delimiter)
- * require a literal HEREDOC body. FILE documents receiving
+ * dynamic-name classification unless resolved; ordinary FILE paths marked
+ * dynamic or resolved have dynamic source spellings. Conditional filesystem
+ * operands preserve their own dynamic expansion classification; any redundant
+ * resolved value of a static operand must equal its decoded spelling, including
+ * modeled test/[ operands. Simple-command predicate observations belong to a
+ * modeled test/[ builtin; only truncation permits a missing effective target.
+ * Retained delimiter spellings that establish quoting (including an empty
+ * delimiter) require a literal HEREDOC body. FILE documents receiving
  * dynamic-name substitution bytes, here-strings and expandable heredocs
  * receiving shell-word substitution bytes contain executable substitutions
  * in their respective expansion contexts. A complete simple command or
