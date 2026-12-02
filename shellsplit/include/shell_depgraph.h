@@ -1540,7 +1540,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * modeled test/[ operands. A static predicate operand cannot claim
  * DYNAMIC_NAME. Simple-command predicate observations with fully static
  * retained argv agree with the modeled test/[ grammar within the bounded
- * verification budget. They belong to a modeled test/[ builtin; only truncation
+ * verification budget and consume distinct operand occurrences of each
+ * observation kind. They belong to a modeled test/[ builtin; only truncation
  * permits a missing effective target.
  * Retained delimiter spellings that establish quoting (including an empty
  * delimiter) require a literal HEREDOC body. FILE documents receiving

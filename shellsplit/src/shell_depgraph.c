@@ -19095,6 +19095,7 @@ typedef struct {
   const shell_dep_doc_t *left, *right;
   unsigned predicates;
   bool matched;
+  uint32_t matched_token;
 } dep_test_observation_match_t;
 
 static bool
@@ -19109,8 +19110,10 @@ static void dep_match_test_file(const shell_test_value_t *word, unsigned tests,
                                 void *context) {
   dep_test_observation_match_t *match = context;
   if (tests == match->predicates &&
-      dep_test_observation_word_matches(match, word, match->left))
+      dep_test_observation_word_matches(match, word, match->left)) {
     match->matched = true;
+    match->matched_token = word->token;
+  }
 }
 
 static void dep_match_test_comparison(const shell_test_value_t *left,
@@ -19119,15 +19122,18 @@ static void dep_match_test_comparison(const shell_test_value_t *left,
   dep_test_observation_match_t *match = context;
   if (predicates == match->predicates &&
       dep_test_observation_word_matches(match, left, match->left) &&
-      dep_test_observation_word_matches(match, right, match->right))
+      dep_test_observation_word_matches(match, right, match->right)) {
     match->matched = true;
+    match->matched_token = left->token;
+  }
 }
 
 static bool dep_static_test_observation_valid(const shell_dep_graph_t *graph,
                                               const shell_dep_cmd_t *owner,
                                               const shell_dep_doc_t *left,
                                               const shell_dep_doc_t *right,
-                                              unsigned predicates) {
+                                              unsigned predicates,
+                                              uint64_t *used_operands) {
   if (owner->kind != SHELL_COMMAND_SIMPLE ||
       (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
       !owner->effective_command_known ||
@@ -19171,7 +19177,8 @@ static bool dep_static_test_observation_valid(const shell_dep_graph_t *graph,
     words[i].token = first + i;
   }
   shell_test_program_t program;
-  dep_test_observation_match_t match = {owner, left, right, predicates, false};
+  dep_test_observation_match_t match = {
+      .owner = owner, .left = left, .right = right, .predicates = predicates};
   if (prepared && shell_test_compile(words, count, bracket, &program)) {
     if (right)
       shell_test_observe_comparisons(&program, dep_match_test_comparison,
@@ -19185,7 +19192,18 @@ static bool dep_static_test_observation_valid(const shell_dep_graph_t *graph,
   shell_source_workspace_end(scope);
   shell_source_operation_end();
   shell_source_operation_restore(previous);
-  return !prepared || match.matched;
+  if (!prepared)
+    return true;
+  if (!match.matched)
+    return false;
+  /* A fully static test grammar visits each operand occurrence only once
+   * per observation kind. Dynamic field expansion can share a source span,
+   * and is deliberately excluded by the preparation checks above. */
+  uint64_t bit = UINT64_C(1) << match.matched_token;
+  if (*used_operands & bit)
+    return false;
+  *used_operands |= bit;
+  return true;
 }
 
 /* The numeric conditional adapter records direct scalar reads. With only
@@ -20245,6 +20263,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
   uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
+  uint64_t used_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
+  uint64_t used_test_compare_operands[SHELL_DEP_MAX_NODES] = {0};
   bool arithmetic_barrier = false;
 
   for (uint32_t i = 0;
@@ -21654,7 +21674,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE)
         ok = dep_static_test_observation_valid(
-            g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags);
+            g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
+            &used_test_file_operands[e->from]);
       if (ok) {
         /* An empty pathname is false without observing the filesystem.
          * Keep unresolved dynamic names conservative. */
@@ -21715,7 +21736,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ok = dep_static_test_observation_valid(
               g, &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
               &g->nodes[right - 1].doc,
-              g->nodes[e->to].file_comparison.predicates);
+              g->nodes[e->to].file_comparison.predicates,
+              &used_test_compare_operands[e->from]);
       }
       break;
     case SHELL_EDGE_FILE_LEFT:

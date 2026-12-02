@@ -12276,6 +12276,41 @@ TEST(validation_rejects_impossible_group_summary) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_static_test_observation) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("test -e a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(edge != UINT32_MAX);
+  uint32_t doc = graph.node_count++;
+  graph.nodes[doc] = graph.nodes[graph.edges[edge].to];
+  graph.edges[graph.edge_count] = graph.edges[edge];
+  graph.edges[graph.edge_count++].to = doc;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test a -nt b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t cmpedge = round4_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  uint32_t left = round4_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  uint32_t right = round4_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(cmpedge != UINT32_MAX && left != UINT32_MAX && right != UINT32_MAX);
+  uint32_t cmp = graph.node_count++;
+  graph.nodes[cmp] = graph.nodes[graph.edges[cmpedge].to];
+  graph.edges[graph.edge_count] = graph.edges[cmpedge];
+  graph.edges[graph.edge_count++].to = cmp;
+  uint32_t ldoc = graph.node_count++, rdoc = graph.node_count++;
+  graph.nodes[ldoc] = graph.nodes[graph.edges[left].to];
+  graph.nodes[rdoc] = graph.nodes[graph.edges[right].to];
+  graph.edges[graph.edge_count] = graph.edges[left];
+  graph.edges[graph.edge_count].from = cmp;
+  graph.edges[graph.edge_count++].to = ldoc;
+  graph.edges[graph.edge_count] = graph.edges[right];
+  graph.edges[graph.edge_count].from = cmp;
+  graph.edges[graph.edge_count++].to = rdoc;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12554,6 +12589,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_dynamic_target_stdin_none);
   RUN(validation_rejects_descriptor_process_self_route);
   RUN(validation_rejects_impossible_group_summary);
+  RUN(validation_rejects_duplicate_static_test_observation);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
