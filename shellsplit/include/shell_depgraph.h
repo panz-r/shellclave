@@ -1520,7 +1520,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * be transient redirection documents, even when the graph is truncated.
  * Comparison operand source spans are ordered (one dynamic word may supply
  * both operands). Complete retained test/[ argv establishes the source span
- * of each of its filesystem observations. A file-reading command
+ * of each of its filesystem observations. Explicit opened-file documents and
+ * valued assignment documents represent distinct source occurrences. A
+ * file-reading command
  * substitution occurrence has at most one outgoing SUBST edge and no separate
  * descriptor setup or byte-flow route. A single-primary conditional with a
  * filesystem observation has
@@ -1534,7 +1536,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * documents used by ARG,
  * descriptor routes, or file-reading substitutions retain unresolved
  * dynamic-name classification unless resolved; ordinary FILE paths marked
- * dynamic or resolved have dynamic source spellings. Conditional filesystem
+ * dynamic or resolved have dynamic source spellings. An unowned FILE
+ * document cannot claim a dynamic name when its spelling is static in both
+ * ordinary and conditional word contexts. Conditional filesystem
  * operands preserve their own dynamic expansion classification; any redundant
  * resolved value of a static operand must equal its decoded spelling, including
  * modeled test/[ operands. A static predicate operand cannot claim

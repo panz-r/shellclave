@@ -19661,6 +19661,29 @@ static SHELL_NONNULL(1, 3) int dep_boundary_number_compare(const void *context,
   return number < other ? -1 : number != other;
 }
 
+/* Assignment and opened-file documents represent individual physical source
+ * occurrences. Distinct resource/assignment nodes must not alias the same
+ * occurrence; descriptor fan-out is represented by edges to one document.
+ * Argument and predicate fields are not indexed here because one expanded
+ * word can yield several fields. */
+static SHELL_NONNULL(1,
+                     3) int dep_document_occurrence_compare(const void *context,
+                                                            uint32_t node,
+                                                            const void *key) {
+  const shell_dep_graph_t *graph = context;
+  const shell_dep_doc_t *a = &graph->nodes[node].doc, *b = key;
+  if (a->kind != b->kind)
+    return a->kind < b->kind ? -1 : 1;
+  bool assignment = a->kind == SHELL_DOC_ENVVAR;
+  uintptr_t start = (uintptr_t)(assignment ? a->name : a->path);
+  uintptr_t other = (uintptr_t)(assignment ? b->name : b->path);
+  if (start != other)
+    return start < other ? -1 : 1;
+  uint32_t length = assignment ? a->name_len : a->path_len;
+  uint32_t other_length = assignment ? b->name_len : b->path_len;
+  return length < other_length ? -1 : length != other_length;
+}
+
 /* Order edges by every field that distinguishes one route from another: the
  * endpoints, the kind, the descriptors with their spellings, the flags and
  * the direction. Two edges that compare equal are the same route. */
@@ -20391,6 +20414,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   uint64_t used_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_compare_operands[SHELL_DEP_MAX_NODES] = {0};
   bool arithmetic_barrier = false;
+  shell_avl_node_t document_occurrences[SHELL_DEP_MAX_NODES];
+  uint32_t document_root = 0;
 
   for (uint32_t i = 0;
        i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
@@ -20985,6 +21010,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                 SHELL_DEP_DOC_FLAG_RESOLVED_PATH))))
               shape_valid = false;
           }
+          /* Unowned FILE documents can be retained when an operand is
+           * unreachable or its relation was truncated. Even without its
+           * word context, a spelling static under both grammars cannot be
+           * classified as a dynamic name. */
+          if (shape_valid && (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) &&
+              !dep_file_name_flags(doc->path, doc->path_len) &&
+              !shell_conditional_word_dynamic(doc->path, doc->path_len))
+            shape_valid = false;
           uint32_t operand_uses = index.argument_owner_count[i] +
                                   index.file_test_count[i] +
                                   index.comparison_operand_count[i];

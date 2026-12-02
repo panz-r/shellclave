@@ -12454,6 +12454,61 @@ TEST(validation_rejects_proved_numeric_expansion_uncertainty) {
 }
 
 
+TEST(validation_rejects_duplicate_assignment_occurrence) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("x=1 a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX && graph.edges[edge].flags == 0);
+  uint32_t duplicate = graph.node_count++;
+  graph.nodes[duplicate] = graph.nodes[graph.edges[edge].from];
+  graph.edges[graph.edge_count] = graph.edges[edge];
+  graph.edges[graph.edge_count++].from = duplicate;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("x=1 a; x=1 b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_open_occurrence) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <f", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_READ &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC)
+      edge = i;
+  ASSERT(edge != UINT32_MAX);
+  uint32_t duplicate = graph.node_count++;
+  graph.nodes[duplicate] = graph.nodes[graph.edges[edge].from];
+  graph.edges[graph.edge_count] = graph.edges[edge];
+  graph.edges[graph.edge_count++].from = duplicate;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat <f; cat <f", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3<>f; a 4>&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unowned_static_dynamic_name) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"false && cat <''", "false && cat <f"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int doc = find_doc(&graph, SHELL_DOC_FILE);
+    ASSERT(doc >= 0 && !graph.nodes[doc].doc.flags);
+    graph.nodes[doc].doc.flags |= SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("false && cat <$x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12742,6 +12797,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_forged_conditional_summary);
   RUN(validation_rejects_definite_literal_terminal_state);
   RUN(validation_rejects_proved_numeric_expansion_uncertainty);
+  RUN(validation_rejects_duplicate_assignment_occurrence);
+  RUN(validation_rejects_duplicate_open_occurrence);
+  RUN(validation_rejects_unowned_static_dynamic_name);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
