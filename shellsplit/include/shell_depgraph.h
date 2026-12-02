@@ -1668,7 +1668,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * consumer for its shell-owned report.
  * Effective timing owners must identify that TIME node. Retained source spans
  * of local pipeline members lie within their retained TIME span, including
- * under truncation. Only a graph marked truncated may retain timed metadata
+ * under truncation. TIME nodes represent distinct measured source occurrences;
+ * a retained list connector cannot join members of the same timing operation.
+ * Only a graph marked truncated may retain timed metadata
  * without its owner or report route.
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
  * including in a truncated graph. A GROUP span retains opening and closing

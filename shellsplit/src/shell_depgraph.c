@@ -20142,6 +20142,21 @@ static SHELL_NONNULL(1, 2) bool dep_execution_source_order_valid(
          (uintptr_t)b - (uintptr_t)a >= from->group.length;
 }
 
+static SHELL_NONNULL(1) uint32_t
+    dep_execution_time_id(const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_GROUP ? node->group.pipeline_time_id
+                                        : node->cmd.pipeline_time_id;
+}
+
+static SHELL_NONNULL(1, 3) int dep_time_occurrence_compare(const void *context,
+                                                           uint32_t node,
+                                                           const void *key) {
+  const shell_dep_graph_t *graph = context;
+  uintptr_t a = (uintptr_t)graph->nodes[node].time.start;
+  uintptr_t b = (uintptr_t)key;
+  return a < b ? -1 : a != b;
+}
+
 static SHELL_NONNULL(1, 3) int dep_execution_occurrence_compare(
     const void *context, uint32_t node, const void *key) {
   const shell_dep_graph_t *graph = context;
@@ -20998,6 +21013,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   uint32_t document_root = 0;
   shell_avl_node_t command_occurrences[SHELL_DEP_MAX_NODES];
   uint32_t command_root = 0;
+  shell_avl_node_t time_occurrences[SHELL_DEP_MAX_NODES];
+  uint32_t time_root = 0;
 
   for (uint32_t i = 0;
        i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
@@ -22012,6 +22029,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             i);
       }
     } else if (n->type == SHELL_NODE_TIME) {
+      if (n->time.start) {
+        uint32_t match = 0;
+        time_root = shell_avl_insert(
+            time_occurrences, time_root, i + 1, SHELL_DEP_MAX_NODES,
+            dep_time_occurrence_compare, g, n->time.start, &match);
+        if (match != i + 1)
+          dep_validation_error(&r, "TIME node %u: duplicate source occurrence",
+                               i);
+      }
       uint32_t target = index.time_target[i];
       uint32_t target_count = index.time_target_count[i];
       uint32_t report_flow_count = index.time_report_flow_count[i];
@@ -22373,6 +22399,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            index.list_predecessors[e->to] == 1 &&
            dep_execution_source_order_valid(&g->nodes[e->from],
                                             &g->nodes[e->to]) &&
+           /* A list connector separates syntactic pipelines. */
+           (!dep_execution_time_id(&g->nodes[e->from]) ||
+            dep_execution_time_id(&g->nodes[e->from]) !=
+                dep_execution_time_id(&g->nodes[e->to])) &&
            !index.duplicate_list_successor[e->from] &&
            /* Truncation can hide an enclosing if, not add list connectors.
             * AND/OR are the only possible two-successor combination. */

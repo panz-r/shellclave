@@ -13634,6 +13634,49 @@ TEST(validation_rejects_overlapping_list_groups) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_timing_occurrence) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("time a; time b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int first = find_time(&graph), second = -1;
+  ASSERT(first >= 0);
+  for (uint32_t i = (uint32_t)first + 1; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_TIME)
+      second = (int)i;
+  ASSERT(second >= 0);
+  const shell_dep_time_t *a = &graph.nodes[first].time;
+  shell_dep_time_t *b = &graph.nodes[second].time;
+  b->length += (uint32_t)(b->start - a->start);
+  b->start = a->start;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("time { time a; }; time b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_timing_crossing_list_connector) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"time a; b", "time a && b",
+                                        "time a || b", "time a & b"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int first = find_first_cmd(&graph), second = find_nth_cmd(&graph, 1);
+    int timer = find_time(&graph);
+    ASSERT(first >= 0 && second >= 0 && timer >= 0);
+    const shell_dep_cmd_t *a = &graph.nodes[first].cmd;
+    shell_dep_cmd_t *b = &graph.nodes[second].cmd;
+    shell_dep_time_t *t = &graph.nodes[timer].time;
+    t->length = (uint32_t)(b->tokens[0] - t->start) + b->token_lens[0];
+    b->pipeline_time_id = a->pipeline_time_id;
+    b->pipeline_time_mode = a->pipeline_time_mode;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("time a | b; time c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_conflicting_pipeline_negation) {
   shell_dep_graph_t graph;
   ASSERT(parse("! a | b", &graph) == SHELL_DEP_OK);
@@ -14030,6 +14073,8 @@ int main(int argc, char **argv) {
   RUN(test_path_continuation_matches_retained_argv);
   RUN(validation_rejects_unowned_multiword_file);
   RUN(validation_rejects_overlapping_list_groups);
+  RUN(validation_rejects_duplicate_timing_occurrence);
+  RUN(validation_rejects_timing_crossing_list_connector);
   RUN(validation_rejects_conflicting_pipeline_negation);
   RUN(validation_rejects_conflicting_pipeline_background);
   RUN(validation_rejects_fabricated_implicit_duplication);
