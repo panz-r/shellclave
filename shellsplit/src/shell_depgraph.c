@@ -18480,6 +18480,16 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
    * deferred uses belong to that discarded construction, not a new graph. */
   if (graph->node_count == 0)
     return status;
+  /* Only stdin/stdout/stderr can be inherited at the submitted-source
+   * boundary. An occupied internal descriptor without retained provenance
+   * must not be published as a new inherited resource. Fail closed instead
+   * of silently dropping a possible byte dependency. UINT32_MAX denotes
+   * the separate implicit /dev/null resource. */
+  for (uint32_t use = 0; use < streams->external_use_count; ++use) {
+    uint32_t anchor = streams->external_uses[use].anchor;
+    if (anchor > 2 && anchor != UINT32_MAX)
+      return dep_stop_graph_construction(graph, SHELL_DEP_EUNMODELED);
+  }
   if (streams->external_use_count)
     dep_publish_external_routes(graph, streams, limits);
   if (graph->status & SHELL_DEP_STATUS_TRUNCATED)

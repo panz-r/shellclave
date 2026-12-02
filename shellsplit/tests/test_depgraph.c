@@ -12164,6 +12164,19 @@ TEST(validation_rejects_false_dynamic_ordinary_path) {
   pass_count++;
 }
 
+TEST(nested_descriptor_route_never_invents_inherited_fd) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "{ { exec 3>f; a; } {x}>f || exec 3>f 3> >(a); a 1>&3; } >f";
+  shell_dep_error_t status = parse(source, &graph);
+  ASSERT(status == SHELL_DEP_OK || status == SHELL_DEP_EUNMODELED);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  if (status == SHELL_DEP_EUNMODELED)
+    ASSERT(graph.node_count == 0 && graph.edge_count == 0);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12435,6 +12448,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_foreign_test_operand_span);
   RUN(validation_rejects_transient_operand_documents);
   RUN(validation_rejects_false_dynamic_ordinary_path);
+  RUN(nested_descriptor_route_never_invents_inherited_fd);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
