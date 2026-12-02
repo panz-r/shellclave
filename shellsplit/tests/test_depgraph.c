@@ -12176,7 +12176,6 @@ TEST(nested_descriptor_route_never_invents_inherited_fd) {
   pass_count++;
 }
 
-
 TEST(validation_rejects_false_dynamic_predicate_path) {
   static const char *const sources[] = {"[[ -e a* ]]", "test -e a",
                                         "test a -nt b", "[[ a -nt b ]]"};
@@ -12235,6 +12234,47 @@ TEST(validation_rejects_fabricated_literal_arithmetic_read) {
   pass_count++;
 }
 
+TEST(validation_rejects_dynamic_target_stdin_none) {
+  const char *sources[] = {"\"$X\"", "command \"$X\"", "exec \"$X\""};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_descriptor_process_self_route) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat < <(a)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  ASSERT(edge != UINT32_MAX && graph.edges[edge].target_fd == 0);
+  graph.edges[edge].to = graph.edges[edge].from;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_impossible_group_summary) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+  cmd->group_depth = 0;
+  cmd->group_kinds = SHELL_GROUP_BRACE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  cmd->group_depth = 1;
+  cmd->group_kinds = SHELL_GROUP_BRACE | SHELL_GROUP_SUBSHELL;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  cmd->group_kinds = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
 
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
@@ -12511,6 +12551,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_false_dynamic_predicate_path);
   RUN(validation_rejects_wrong_literal_test_predicate);
   RUN(validation_rejects_fabricated_literal_arithmetic_read);
+  RUN(validation_rejects_dynamic_target_stdin_none);
+  RUN(validation_rejects_descriptor_process_self_route);
+  RUN(validation_rejects_impossible_group_summary);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

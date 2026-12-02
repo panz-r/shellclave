@@ -20573,6 +20573,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: unknown group kind bits %#x", i,
                              (unsigned)n->cmd.group_kinds);
       }
+      unsigned kinds = n->cmd.group_kinds, kind_count = 0;
+      for (; kinds; kinds &= kinds - 1u)
+        ++kind_count;
+      if (kind_count > n->cmd.group_depth ||
+          (!kind_count && n->cmd.group_depth))
+        dep_validation_error(&r, "CMD node %u: impossible group summary", i);
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           ((n->cmd.kind != SHELL_COMMAND_SIMPLE &&
             (n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
@@ -20659,6 +20665,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 }
             } else if (exec.kind == DEP_EXEC_RUNTIME) {
               word = NULL;
+              dynamic = true;
             }
           }
           if (word && wrapper == SHELL_DEP_COMMAND_BUILTIN &&
@@ -20671,10 +20678,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             dep_validation_error(&r, "CMD node %u: inconsistent wrapper target",
                                  i);
           /* UNKNOWN is conservative; a definite NONE is not justified for
-           * an interpreter whose invocation grammar is not modeled. */
-          if (known && effective < argv.count &&
+           * a dynamic target or an interpreter whose invocation grammar is not
+           * modeled. */
+          if ((dynamic || (known && effective < argv.count)) &&
               (unsigned)n->cmd.stdin_code < SHELL_DEP_STDIN_CODE_UNKNOWN &&
-              dep_stdin_code(&argv, effective, false) != n->cmd.stdin_code)
+              dep_stdin_code(&argv, known ? effective : UINT32_MAX, dynamic) !=
+                  n->cmd.stdin_code)
             dep_validation_error(&r, "CMD node %u: inconsistent stdin code", i);
         }
       }
@@ -21436,12 +21445,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              e->target_fd == SHELL_DEP_FD_NONE;
       } else {
         /* Unflagged SUBST represents process-substitution descriptor routing.
-         * It reaches an execution endpoint and may carry that target fd. */
+         * It reaches a distinct execution endpoint and may carry that fd. */
         ok = ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
-             (e->target_fd != SHELL_DEP_FD_NONE ||
-              (e->from != e->to &&
-               (tt == SHELL_NODE_GROUP ||
-                dep_command_word_consumer_valid(g, &index, e->to, true)))) &&
+             e->from != e->to &&
+             (e->target_fd != SHELL_DEP_FD_NONE || tt == SHELL_NODE_GROUP ||
+              dep_command_word_consumer_valid(g, &index, e->to, true)) &&
              (!dep_expression_command(g, e->to) ||
               e->target_fd == SHELL_DEP_FD_NONE);
       }

@@ -1558,7 +1558,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * Definite stdin shell-code consumption requires a known Bash target in a
  * nontruncated graph and agrees with the Bash invocation grammar. Definite
  * absence of stdin shell-code consumption also agrees with the modeled
- * classifier; an unmodeled shell interpreter cannot establish NONE. A provable
+ * classifier; a dynamic target or an unmodeled shell interpreter cannot
+ * establish NONE. A provable
  * literal arithmetic result, unary or binary string truth, static pattern
  * match, known-empty unary filesystem operand, invalid literal terminal
  * descriptor, or checked numeric comparison agrees with its retained expression
@@ -1613,16 +1614,18 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * CMD/GROUP pipeline_negated must equal the parity of pipeline_negation_count,
  * including in a truncated graph. Retained command group depth and kinds
  * include the ancestry established by retained containment even under
- * truncation. SEQ, AND, OR, PIPE, BACKGROUND, and GROUP
- * edges together form an acyclic control/containment topology. A retained
- * execution endpoint has at most one incoming SEQ/AND/OR/BACKGROUND list
- * connector (routed PIPE edges do not count toward that limit). In a
- * nontruncated graph it also has at most one outgoing list connector, except
- * that distinct AND and OR successors can represent an if condition's
- * alternatives. Shell-word and dynamic-name SUBST edges form a separate
- * acyclic expansion ancestry relation, including capture producers, group
- * containment, and directly timed targets; unflagged process-substitution
- * routes are not ancestry edges. An
+ * truncation; depth zero has no kind bits, positive depth has at least one,
+ * and the number of distinct kinds cannot exceed the depth. SEQ, AND, OR, PIPE,
+ * BACKGROUND, and GROUP edges together form an acyclic control/containment
+ * topology. A retained execution endpoint has at most one incoming
+ * SEQ/AND/OR/BACKGROUND list connector (routed PIPE edges do not count toward
+ * that limit). In a nontruncated graph it also has at most one outgoing list
+ * connector, except that distinct AND and OR successors can represent an if
+ * condition's alternatives. Shell-word and dynamic-name SUBST edges form a
+ * separate acyclic expansion ancestry relation, including capture producers,
+ * group containment, and directly timed targets; unflagged process-substitution
+ * routes are not ancestry edges but cannot connect an execution endpoint
+ * directly to itself. An
  * arithmetic or
  * conditional command reads no stdin and writes no stdout: its only byte
  * output is the stderr diagnostics of its own expansion, and an arithmetic
