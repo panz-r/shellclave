@@ -11413,6 +11413,30 @@ TEST(validation_rejects_invalid_process_word_collector) {
   pass_count++;
 }
 
+TEST(redirect_brace_elision) {
+  shell_dep_graph_t graph;
+  /* Redirect braces with empty or dynamic alternatives stay dynamic. */
+  static const char *const eliding[] = {"cat >{a,}", "cat >{a,$unset}",
+                                        "cat >{a,\\\n}"};
+  for (size_t i = 0; i < sizeof(eliding) / sizeof(eliding[0]); ++i) {
+    ASSERT(parse(eliding[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    bool found = false;
+    for (uint32_t n = 0; n < graph.node_count; ++n) {
+      if (graph.nodes[n].type != SHELL_NODE_DOC ||
+          graph.nodes[n].doc.kind != SHELL_DOC_FILE)
+        continue;
+      ASSERT(graph.nodes[n].doc.flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME);
+      ASSERT(!(graph.nodes[n].doc.flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED));
+      found = true;
+    }
+    ASSERT(found);
+  }
+  ASSERT(parse("cat >{a,b}", &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("cat >{a,''}", &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11652,6 +11676,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_structural_ancestry_cycles_and_process_self);
   RUN(brace_redirect_and_capture_multiplicity);
   RUN(validation_rejects_invalid_process_word_collector);
+  RUN(redirect_brace_elision);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

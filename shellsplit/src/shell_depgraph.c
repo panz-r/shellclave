@@ -10848,15 +10848,13 @@ static SHELL_NONNULL(1, 2, 3) void dep_record_file_failure(
  * use the call to populate the shared cache. FILE words additionally retain
  * one decoded pathname, or record the shell's known ambiguous/empty redirect
  * failure so descriptor replay can stop at that operation. */
-/* Whether a word has a multi-element unquoted brace expansion. Singleton
- * and unrepresentable sequences remain dynamic. Quotes and nested
- * substitutions are opaque to outer braces. When checking file-command
- * substitution, only establish ambiguity from alternatives that cannot
- * disappear through later expansion; ordinary redirect handling retains
- * its existing brace-alternative policy. */
+/* Whether a word has a multi-element unquoted brace expansion whose
+ * alternatives cannot disappear through later expansion. Singleton,
+ * unrepresentable, empty-alternative, and dynamic brace sequences remain
+ * dynamic because Bash elides empty unquoted words after brace expansion.
+ * Quotes and nested substitutions are opaque to outer braces. */
 static SHELL_NONNULL(1) bool dep_word_brace_multiple(const char *word,
-                                                     size_t length,
-                                                     bool noneliding_only) {
+                                                     size_t length) {
   char quote = 0;
   for (size_t position = 0; position < length;) {
     char byte = word[position];
@@ -10913,9 +10911,7 @@ static SHELL_NONNULL(1) bool dep_word_brace_multiple(const char *word,
     if (byte == '{') {
       shell_source_brace_fragment_t fragment =
           shell_source_scan_brace_fragment(word, length, position);
-      if (fragment.multiple &&
-          (!noneliding_only ||
-           (!fragment.empty_alternative && !fragment.dynamic)))
+      if (fragment.multiple && !fragment.empty_alternative && !fragment.dynamic)
         return true;
       position = fragment.after > position ? fragment.after : position + 1;
       continue;
@@ -10939,9 +10935,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
    * before their operand executes. Static paths need no callback/cache entry.
    */
   if (eligible && shell_expand_purpose_is_path(purpose) &&
-      dep_word_brace_multiple(word->start, word->len,
-                              purpose ==
-                                  SHELL_EXPAND_WORD_FILE_SUBSTITUTION_PATH)) {
+      dep_word_brace_multiple(word->start, word->len)) {
     dep_record_file_failure(graph, context, word, owner, purpose, document);
     return SHELL_DEP_OK;
   }
