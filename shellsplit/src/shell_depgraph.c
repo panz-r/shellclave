@@ -1194,7 +1194,8 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
  * execute either, except in an interactive shell (-i, until +i), where Bash
  * turns it off. */
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
-    dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command) {
+    dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command,
+                        bool incomplete) {
   static const char *const long_options[] = {
       "debug",     "debugger",   "dump-po-strings", "dump-strings",
       "help",      "init-file",  "login",           "noediting",
@@ -1243,7 +1244,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
                  dep_skip_nonargument(tokens, &operand))
             operand++;
           if (operand >= tokens->count)
-            return SHELL_DEP_STDIN_CODE_NONE; /* a missing argument exits */
+            return incomplete ? SHELL_DEP_STDIN_CODE_UNKNOWN
+                              : SHELL_DEP_STDIN_CODE_NONE;
           /* A dynamic word may expand to no argument, or to several, and
            * then the operand is another word. */
           dep_static_word_t file;
@@ -1312,6 +1314,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
   }
   if (operand)
     return SHELL_DEP_STDIN_CODE_NONE;
+  if (incomplete)
+    return SHELL_DEP_STDIN_CODE_UNKNOWN;
   return noexec || dump_strings || (pretty_print && !interactive)
              ? SHELL_DEP_STDIN_CODE_PARSES
              : SHELL_DEP_STDIN_CODE_EXECUTES;
@@ -1331,7 +1335,7 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
     return SHELL_DEP_STDIN_CODE_UNKNOWN;
   if (dep_static_word_names(&name, "bash") ||
       dep_static_word_names(&name, "rbash"))
-    return dep_bash_stdin_code(tokens, command);
+    return dep_bash_stdin_code(tokens, command, false);
   /* Other shell interpreters are not modeled. */
   static const char *const shells[] = {"sh",   "dash", "ash",  "ksh",
                                        "mksh", "zsh",  "yash", "posh",
@@ -19071,6 +19075,27 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
   return false;
 }
 
+/* A complete descriptor-only exec invocation retains the open directions
+ * as setup relations, including command/builtin wrappers and exec options. */
+static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  dep_token_list_t argv = {.count = cmd->token_count};
+  for (uint32_t i = 0; i < argv.count; ++i) {
+    if (!cmd->tokens[i] || !cmd->token_lens[i])
+      return false;
+    argv.tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
+  }
+  uint32_t effective = 0;
+  bool dynamic = false, persistent = false;
+  const dep_token_t *word = dep_effective_static_builtin(
+      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL);
+  return word && dep_token_static_equals(word, "exec") &&
+         dep_analyze_exec(&argv, effective, persistent).kind ==
+             DEP_EXEC_DESCRIPTORS;
+}
+
 /* A predicate observation keeps source spelling, so use the owner's word
  * context rather than treating a conditional literal glob as an argv glob.
  * Resolved values can replace dynamic names, but literal operands must
@@ -21308,6 +21333,32 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             dep_validation_error(&r, "CMD node %u: inconsistent stdin code", i);
         }
       }
+      /* A retained prefix can exclude stdin code, e.g. a Bash -c command
+       * string, a script operand, or --help. An omitted suffix may otherwise
+       * change the option result, so do not prove positive modes. */
+      if ((g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          n->cmd.kind == SHELL_COMMAND_SIMPLE &&
+          n->cmd.effective_command_known &&
+          n->cmd.effective_command_token < n->cmd.token_count &&
+          (n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_EXECUTES ||
+           n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_PARSES)) {
+        dep_token_list_t argv = {.count = n->cmd.token_count};
+        bool complete = true;
+        for (uint32_t token = 0; token < argv.count; token++) {
+          argv.tokens[token] =
+              (dep_token_t){n->cmd.tokens[token], n->cmd.token_lens[token]};
+          complete &= argv.tokens[token].start && argv.tokens[token].len;
+        }
+        uint32_t target = n->cmd.effective_command_token;
+        dep_static_word_t name;
+        if (complete && dep_static_word(&argv.tokens[target], &name) &&
+            (dep_static_word_names(&name, "bash") ||
+             dep_static_word_names(&name, "rbash")) &&
+            dep_bash_stdin_code(&argv, target, true) ==
+                SHELL_DEP_STDIN_CODE_NONE)
+          dep_validation_error(
+              &r, "CMD node %u: stdin code contradicts retained prefix", i);
+      }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.cwd_absolute && !n->cmd.cwd_known) {
         dep_validation_error(&r, "CMD node %u: absolute CWD is not known", i);
@@ -21464,19 +21515,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              * one direction by direct byte flow, so do not infer their
              * access mode from the absence of an FD_OPEN edge. */
             if (owner->type == SHELL_NODE_CMD &&
-                owner->cmd.kind == SHELL_COMMAND_SIMPLE &&
-                owner->cmd.token_count == 1 && owner->cmd.tokens[0]) {
-              dep_token_t target = {owner->cmd.tokens[0],
-                                    owner->cmd.token_lens[0]};
-              dep_static_word_t name;
-              if (dep_static_word(&target, &name) &&
-                  dep_static_word_is(&name, "exec") &&
-                  ((index.doc_input_access[i] && !index.doc_input_setup[i]) ||
-                   ((index.doc_append_output[i] ||
-                     index.doc_nonappend_output[i]) &&
-                    !index.doc_output_setup[i])))
-                shape_valid = false;
-            }
+                dep_validation_descriptor_exec(&owner->cmd) &&
+                ((index.doc_input_access[i] && !index.doc_input_setup[i]) ||
+                 ((index.doc_append_output[i] ||
+                   index.doc_nonappend_output[i]) &&
+                  !index.doc_output_setup[i])))
+              shape_valid = false;
           }
           if (index.doc_input_setup[i] && index.doc_output_setup[i]) {
             const shell_dep_edge_t *input =

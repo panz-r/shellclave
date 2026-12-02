@@ -13041,6 +13041,61 @@ TEST(validation_rejects_unowned_fabricated_resolved_path) {
   pass_count++;
 }
 
+TEST(validation_rejects_wrapped_exec_wrong_open_direction) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"command exec 3>f; a >&3", "exec -- 3>f; a >&3"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_doc(&graph, SHELL_DOC_FILE), cmd = find_nth_cmd(&graph, 1);
+    ASSERT(file >= 0 && cmd >= 0 && graph.edge_count < SHELL_DEP_MAX_EDGES);
+    uint32_t output = UINT32_MAX;
+    for (uint32_t j = 0; j < graph.edge_count; ++j)
+      if (graph.edges[j].type == SHELL_EDGE_WRITE &&
+          graph.edges[j].to == (uint32_t)file)
+        output = j;
+    ASSERT(output != UINT32_MAX);
+    graph.edges[graph.edge_count++] =
+        (shell_dep_edge_t){.from = (uint32_t)file,
+                           .to = (uint32_t)cmd,
+                           .type = SHELL_EDGE_READ,
+                           .dir = SHELL_DIR_FORWARD,
+                           .source_fd = SHELL_DEP_FD_NONE,
+                           .target_fd = 0,
+                           .flags = graph.edges[output].flags};
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("command exec 3<>f; a <&3 >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_bash_stdin_prefix_contradiction) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"bash -c x", "bash script.sh", "command bash --help",
+                           "exec /bin/bash -c x"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int cmd = find_first_cmd(&graph);
+    ASSERT(cmd >= 0 &&
+           graph.nodes[cmd].cmd.stdin_code == SHELL_DEP_STDIN_CODE_NONE);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    graph.nodes[cmd].cmd.stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[cmd].cmd.stdin_code = SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* An omitted option or option operand may change the result. */
+  ASSERT(parse("bash --rcfile f -s", &graph) == SHELL_DEP_OK);
+  int cmd = find_first_cmd(&graph);
+  ASSERT(cmd >= 0);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  graph.nodes[cmd].cmd.token_count = 2;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13357,6 +13412,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_fabricated_compound_coverage);
   RUN(validation_rejects_truncated_assignment_owner_contradiction);
   RUN(validation_rejects_unowned_fabricated_resolved_path);
+  RUN(validation_rejects_wrapped_exec_wrong_open_direction);
+  RUN(validation_rejects_truncated_bash_stdin_prefix_contradiction);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

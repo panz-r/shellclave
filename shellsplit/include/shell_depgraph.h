@@ -1573,7 +1573,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * invocation grammar. Definite absence of stdin shell-code consumption also
  * agrees with the modeled
  * classifier; a dynamic target or an unmodeled shell interpreter cannot
- * establish NONE. A provable
+ * establish NONE. Even under truncation, a retained Bash prefix that rules out
+ * reading shell code from stdin precludes a positive consumption claim.
+ * A provable
  * literal arithmetic result, unary or binary string truth, static pattern
  * match, known-empty unary filesystem operand, invalid literal terminal
  * descriptor, or checked numeric comparison agrees with its retained expression
@@ -1621,7 +1623,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * directions, with at most one setup per direction; combined output setup
  * instead binds fd 1 and fd 2 and has no input setup. An append-only opening
  * has neither non-append output nor read access. For descriptor-only exec with
- * complete setup, effective access agrees with the retained open directions.
+ * complete setup (including modeled wrappers and options), effective access
+ * agrees with the retained open directions.
  * Process-substitution setup, including a
  * direct producer-to-execution binding, requires redirection metadata on its
  * CMD owner. Numeric FILE, HEREDOC, and HERESTRING setup without effective
