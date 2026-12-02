@@ -1423,18 +1423,37 @@ bool shell_tokenizer_next(shell_tokenizer_state_t *state,
  * because it saw the keyword: that form is malformed shell syntax, while a
  * real declaration remains lexically representable for the semantic boundary
  * to reject as unsupported. */
-static SHELL_NONNULL(1, 2) bool control_function_keyword_has_name(
-    const shell_token_t *token, const char *input, size_t input_length) {
-  if (token->type == SHELL_TOKEN_CONDITIONAL_COMMAND)
-    return false;
-  size_t position = token->position + token->length;
-  while (position < input_length &&
-         (input[position] == ' ' || input[position] == '\t'))
-    position++;
-  if (position >= input_length)
-    return false;
+static SHELL_NONNULL(1) bool control_function_name_starts(const char *input,
+                                                          size_t position) {
   return shell_ascii_alpha((unsigned char)input[position]) ||
          input[position] == '_';
+}
+
+/* Function syntax is unsupported semantically, but strict syntax admission
+ * must still reject a simple command where Bash requires a compound body.
+ * This is only a first-token predicate; the existing structural scanners own
+ * the compound's detailed framing. */
+static SHELL_NONNULL(1) bool control_function_body_starts_compound(
+    const char *input, size_t input_length, size_t position) {
+  position = shell_source_skip_list_trivia(input, input_length, position);
+  if (position >= input_length)
+    return false;
+  if (input[position] == '(' ||
+      shell_source_match_plain_word(input, input_length, position, "{", 1,
+                                    NULL) ||
+      shell_source_match_plain_word(input, input_length, position, "[[", 2,
+                                    NULL))
+    return true;
+  const shell_keyword_t *keyword =
+      shell_source_keyword(input, input_length, position, NULL);
+  if (!keyword)
+    return false;
+  return keyword->kind == SHELL_KEYWORD_IF ||
+         keyword->kind == SHELL_KEYWORD_WHILE ||
+         keyword->kind == SHELL_KEYWORD_UNTIL ||
+         keyword->kind == SHELL_KEYWORD_FOR ||
+         keyword->kind == SHELL_KEYWORD_SELECT ||
+         keyword->kind == SHELL_KEYWORD_CASE;
 }
 
 typedef enum {
@@ -1599,10 +1618,57 @@ static SHELL_NONNULL(1) shell_control_syntax_t
     if (!command_start)
       continue;
 
-    if (control_token_starts_function_definition(&token, input, input_length) ||
-        (keyword == SHELL_KEYWORD_FUNCTION &&
-         control_function_keyword_has_name(&token, input, input_length)))
-      return SHELL_CONTROL_SYNTAX_COMPLETE;
+    if (control_token_starts_function_definition(&token, input, input_length)) {
+      /* Do not call a declaration complete merely because `name()` is
+       * present. The strict parser promises complete-source validation, and
+       * Bash still requires a compound-command body. Locate the declarator's
+       * closing `)` and require some non-trivia source after it. Complete
+       * function semantics remain outside shellsplit and may still be rejected
+       * by higher-level adapters. */
+      size_t word_end = token.position;
+      if (!shell_source_skip_shell_word(input, input_length, token.position,
+                                        &word_end))
+        return SHELL_CONTROL_SYNTAX_PREFIX;
+      size_t open =
+          shell_source_skip_inline_continuations(input, input_length, word_end);
+      size_t close = open < input_length
+                         ? shell_source_skip_inline_continuations(
+                               input, input_length, open + 1)
+                         : input_length;
+      size_t body =
+          close < input_length
+              ? shell_source_skip_list_trivia(input, input_length, close + 1)
+              : input_length;
+      return control_function_body_starts_compound(input, input_length, body)
+                 ? SHELL_CONTROL_SYNTAX_COMPLETE
+                 : SHELL_CONTROL_SYNTAX_PREFIX;
+    }
+    if (keyword == SHELL_KEYWORD_FUNCTION) {
+      size_t name = shell_source_skip_inline_continuations(
+          input, input_length, token.position + token.length);
+      if (name == input_length)
+        return SHELL_CONTROL_SYNTAX_PREFIX;
+      if (!control_function_name_starts(input, name))
+        return SHELL_CONTROL_SYNTAX_NONE; /* Let list grammar check the word. */
+      /* The `function name` spelling has the same body requirement. Skip the
+       * already-proven identifier-shaped name and an optional empty `()`
+       * declarator before deciding whether any body source remains. */
+      size_t name_end = name;
+      if (!shell_source_skip_shell_word(input, input_length, name, &name_end))
+        return SHELL_CONTROL_SYNTAX_PREFIX;
+      size_t body =
+          shell_source_skip_list_trivia(input, input_length, name_end);
+      size_t open = body;
+      if (open < input_length && input[open] == '(') {
+        size_t close = shell_source_skip_inline_continuations(
+            input, input_length, open + 1);
+        if (close < input_length && input[close] == ')')
+          body = shell_source_skip_list_trivia(input, input_length, close + 1);
+      }
+      return control_function_body_starts_compound(input, input_length, body)
+                 ? SHELL_CONTROL_SYNTAX_COMPLETE
+                 : SHELL_CONTROL_SYNTAX_PREFIX;
+    }
 
     control_frame_t frame;
     bool push_frame = false;
@@ -1612,9 +1678,22 @@ static SHELL_NONNULL(1) shell_control_syntax_t
       push_frame = true;
     } else if (keyword == SHELL_KEYWORD_COPROC) {
       /* Bash coprocesses introduce a concurrently executing command and a
-       * pair of implicit descriptors.  The semantic command model does not
-       * represent either yet, so reject them explicitly rather than treating
-       * `coproc` as an ordinary executable name. */
+       * pair of implicit descriptors. The semantic command model does not
+       * represent either yet, but a bare introducer is still incomplete Bash
+       * syntax. Only classify it complete when same-list source remains for
+       * the coprocess command; newline/comment terminators do not supply one.
+       */
+      size_t after = shell_source_skip_inline_continuations(
+          input, input_length, token.position + token.length);
+      size_t negator_after = after;
+      if (after >= input_length || input[after] == '\n' ||
+          input[after] == '#' || input[after] == ';' || input[after] == '&' ||
+          input[after] == '|' || input[after] == ')' ||
+          shell_source_match_plain_word(input, input_length, after, "}", 1,
+                                        NULL) ||
+          shell_source_match_pipeline_negator(input, input_length, after,
+                                              &negator_after))
+        return SHELL_CONTROL_SYNTAX_PREFIX;
       return SHELL_CONTROL_SYNTAX_COMPLETE;
     } else if (keyword == SHELL_KEYWORD_CASE) {
       frame = CONTROL_FRAME_CASE;
@@ -1640,9 +1719,15 @@ static SHELL_NONNULL(1) shell_control_syntax_t
      * reserved-word eligibility. This diagnostic walk has no argv[0] duties. */
     command_start = false;
   }
+  /* Any retained loop/case frame is syntactically unfinished, including the
+   * introducer-only forms where no `do`/`in` marker was reached yet. Strict
+   * validation must not treat `while`, `for`, `select`, or `case` at EOF as a
+   * complete unsupported command. */
   for (size_t i = 0; i < frame_count; i++)
     if (frames[i].body_started || frames[i].misplaced_marker)
       return SHELL_CONTROL_SYNTAX_INCOMPLETE;
+  if (frame_count != 0)
+    return SHELL_CONTROL_SYNTAX_PREFIX;
   return saw_control ? SHELL_CONTROL_SYNTAX_COMPLETE
                      : SHELL_CONTROL_SYNTAX_NONE;
 }

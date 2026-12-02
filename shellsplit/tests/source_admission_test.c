@@ -191,6 +191,69 @@ static void status_appendable_pipeline_and_descriptor_words(void) {
     status_check(committed[i], strlen(committed[i]), SHELL_SOURCE_INVALID);
 }
 
+static void status_strict_unsupported_control_completeness(void) {
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  static const char *const incomplete[] = {
+      "while",
+      "until",
+      "for",
+      "select",
+      "case",
+      "while x",
+      "case x in",
+      "coproc",
+      "coproc ",
+      "coproc;",
+      "coproc | x",
+      "coproc )",
+      "function",
+      "function ",
+      "function f",
+      "function f x",
+      "f()",
+      "f() x",
+      "f() {not-a-group",
+      "f() [[not-a-test",
+      "coproc ! x",
+  };
+  for (size_t i = 0; i < sizeof(incomplete) / sizeof(incomplete[0]); ++i) {
+    shell_error_t error =
+        shell_parse_fast(incomplete[i], strlen(incomplete[i]), &strict, &fast);
+    if (error != SHELL_EPARSE)
+      fprintf(stderr, "strict parser accepted unfinished control: %s\n",
+              incomplete[i]);
+    CHECK(error == SHELL_EPARSE && fast.status == SHELL_STATUS_ERROR);
+  }
+
+  static const char *const complete[] = {
+      "while :; do :; done",
+      "until :; do :; done",
+      "for x in a; do :; done",
+      "select x in a; do :; done",
+      "case x in x) :;; esac",
+      "coproc x",
+      "coproc }x",
+  };
+  for (size_t i = 0; i < sizeof(complete) / sizeof(complete[0]); ++i)
+    CHECK(shell_parse_fast(complete[i], strlen(complete[i]), &strict, &fast) ==
+          SHELL_OK);
+
+  /* Function definitions are unsupported semantically, but the control
+   * classifier still distinguishes a complete declaration from a bare
+   * introducer/declarator. The fast range scanner may reject the complete
+   * definition later, so assert the lexical control contract directly. */
+  static const char *const functions[] = {
+      "function f { :; }",
+      "function f () { :; }",
+      "f() { :; }",
+  };
+  for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); ++i)
+    CHECK(shell_tokenizer_control_syntax(functions[i], strlen(functions[i])) ==
+          SHELL_CONTROL_SYNTAX_COMPLETE);
+}
+
 static int run_status(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -198,6 +261,7 @@ static int run_status(int argc, char **argv) {
   status_heredoc_failure_domains();
   status_redirect_operator_boundaries();
   status_appendable_pipeline_and_descriptor_words();
+  status_strict_unsupported_control_completeness();
   CHECK(SHELL_SOURCE_COMPLETE == 0 && SHELL_SOURCE_INCOMPLETE == 1 &&
         SHELL_SOURCE_INVALID == 2 && SHELL_SOURCE_TRUNCATED == 3);
   static const struct {
