@@ -1294,6 +1294,18 @@ class SourceStatusContract(unittest.TestCase):
         self.assertEqual(self.classify(b": <(: <<EOF)"), 4)
         self.assertEqual(self.classify(b"echo `: <<`"), 2)
 
+    def test_quoted_prefix_does_not_enable_array_command_word_lexing(self):
+        for source in (b"''a[;|]", b'""a[;|]', b"'x'a[;|]",
+                       b"''a=(x)", b"''a[0]=(x)"):
+            with self.subTest(source=source):
+                self.assertNotEqual(self.syntax(source), 0)
+                self.assertEqual(self.classify(source), 2)
+        # The unquoted command-word forms retain their existing Bash roles.
+        self.assertEqual(self.syntax(b"a[;|]"), 0)
+        self.assertEqual(self.classify(b"a[;|]"), 4)
+        self.assertEqual(self.syntax(b"a=(x)"), 0)
+        self.assertEqual(self.classify(b"a=(x)"), 4)
+
     def test_incomplete_is_not_a_complete_source_verdict(self):
         self.assertEqual(self.classify(b"cat <<"), 1)
         self.assertEqual(self.classify(b"cat <<EOF\npayload\n"), 1)

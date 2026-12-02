@@ -928,7 +928,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
        shell_source_skip_escaped_line_endings(state->input, state->length,
                                               state->lexical_operand_end) ==
            state->position);
-  if (!state->in_quotes && !pending_redirect_word && token_starts_word(state) &&
+  if (!state->in_quotes && !word_had_quotes && !pending_redirect_word &&
+      token_starts_word(state) &&
       (state->lexical_prefix &
        (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS))) {
     size_t after = 0;
