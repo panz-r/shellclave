@@ -19120,15 +19120,23 @@ dep_predicate_path_classification_valid(const shell_dep_cmd_t *owner,
 static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
                                         const shell_dep_cmd_t *owner,
                                         const shell_dep_doc_t *doc) {
-  if (owner->kind != SHELL_COMMAND_SIMPLE ||
-      (graph->status & SHELL_DEP_STATUS_TRUNCATED))
+  if (owner->kind != SHELL_COMMAND_SIMPLE)
     return true;
-  if (!owner->effective_command_known ||
-      owner->token_count > SHELL_DEP_MAX_TOKENS ||
-      owner->effective_command_token >= owner->token_count)
+  bool truncated = (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+  if (owner->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
-  for (uint32_t token = owner->effective_command_token + 1;
-       token < owner->token_count; ++token)
+  uint32_t target =
+      owner->effective_command_known ? owner->effective_command_token : 0;
+  if (target < owner->token_count && owner->tokens[target] && doc->path &&
+      ((uintptr_t)doc->path <= (uintptr_t)owner->tokens[target] ||
+       (uintptr_t)doc->path - (uintptr_t)owner->tokens[target] <
+           owner->token_lens[target]))
+    return false;
+  if (truncated)
+    return true;
+  if (!owner->effective_command_known || target >= owner->token_count)
+    return false;
+  for (uint32_t token = target + 1; token < owner->token_count; ++token)
     if (doc->path == owner->tokens[token] &&
         doc->path_len == owner->token_lens[token])
       return true;
@@ -19410,8 +19418,11 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
       cmd->token_count > SHELL_DEP_MAX_TOKENS ||
       !dep_file_cwd_matches_command(cmd, doc))
     return false;
-  if (cmd->token_count && doc->path == cmd->tokens[0] &&
-      doc->path_len == cmd->token_lens[0])
+  /* A retained first argv word precedes every argument occurrence, even
+   * when later tokens were lost to truncation. */
+  if (cmd->token_count && cmd->tokens[0] && doc->path &&
+      ((uintptr_t)doc->path <= (uintptr_t)cmd->tokens[0] ||
+       (uintptr_t)doc->path - (uintptr_t)cmd->tokens[0] < cmd->token_lens[0]))
     return false;
   if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
     return true;
@@ -20040,6 +20051,15 @@ static SHELL_NONNULL(1) const
   if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
     return cmd->conditional_expression;
   return cmd->token_count && cmd->token_lens[0] ? cmd->tokens[0] : NULL;
+}
+
+/* Compare validated execution endpoints. An argv-less stage may have no
+ * retained source occurrence and therefore supplies no ordering evidence. */
+static SHELL_NONNULL(1, 2) bool dep_execution_source_order_valid(
+    const shell_dep_node_t *from, const shell_dep_node_t *to) {
+  const char *a = dep_execution_occurrence(from);
+  const char *b = dep_execution_occurrence(to);
+  return !a || !b || (uintptr_t)a < (uintptr_t)b;
 }
 
 static SHELL_NONNULL(1, 3) int dep_execution_occurrence_compare(
@@ -20718,9 +20738,11 @@ static bool dep_validation_pipe_pair_valid(const shell_dep_graph_t *g,
   if (from >= g->node_count || to >= g->node_count || from == to ||
       !dep_is_execution_node(g, from) || !dep_is_execution_node(g, to))
     return false;
+  const shell_dep_node_t *a = &g->nodes[from], *b = &g->nodes[to];
+  if (!dep_execution_source_order_valid(a, b))
+    return false;
   if (g->status & SHELL_DEP_STATUS_TRUNCATED)
     return true;
-  const shell_dep_node_t *a = &g->nodes[from], *b = &g->nodes[to];
   uint32_t a_scope = a->type == SHELL_NODE_GROUP ? a->group.parent + 1
                                                  : index->command_group[from];
   uint32_t b_scope = b->type == SHELL_NODE_GROUP ? b->group.parent + 1
@@ -22204,6 +22226,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            index.list_predecessors[e->to] == 1 &&
+           dep_execution_source_order_valid(&g->nodes[e->from],
+                                            &g->nodes[e->to]) &&
            !index.duplicate_list_successor[e->from] &&
            /* Truncation can hide an enclosing if, not add list connectors.
             * AND/OR are the only possible two-successor combination. */

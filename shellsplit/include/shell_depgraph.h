@@ -1520,9 +1520,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * be transient redirection documents, even when the graph is truncated.
  * Comparison operand source spans are ordered (one dynamic word may supply
  * both operands). Complete retained test/[ argv establishes the source span
- * of each of its filesystem observations. Explicit opened FILE, HEREDOC,
- * and HERESTRING documents and valued assignment documents represent
- * distinct source starts. Nonempty simple commands, expression commands,
+ * of each of its filesystem observations. A retained ARG pathname follows
+ * the first argv word and a retained test operand follows the effective
+ * command word when available, including under truncation.
+ * Explicit opened FILE, HEREDOC, and HERESTRING documents and valued
+ * assignments represent distinct source starts.
+ * Nonempty simple commands, expression commands,
  * and groups have distinct first argv, expression, or opener occurrences.
  * Within the bounded word-verification budget, each retained argv, opened
  * FILE, ARG pathname, and HERESTRING span contains one complete source word.
@@ -1666,7 +1669,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * most one incoming SEQ/AND/OR/BACKGROUND list connector (routed PIPE edges do
  * not count toward the limit). A list connector stays within one lexical
  * container. Even under truncation it cannot connect endpoints with two
- * different retained immediate containers. An endpoint also has at most one
+ * different retained immediate containers. List connectors and effective pipe
+ * endpoint pairs proceed in source order when both occurrences are retained.
+ * An endpoint also has at most one
  * outgoing list connector, except that distinct AND and OR successors can
  * represent an if condition's alternatives. An AND/OR pair requires a
  * retained if container or missing containment under truncation.

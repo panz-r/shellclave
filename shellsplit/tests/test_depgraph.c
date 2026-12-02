@@ -13264,6 +13264,84 @@ TEST(validation_rejects_missing_compound_numeric_coverage) {
   pass_count++;
 }
 
+TEST(validation_rejects_reversed_list_source_order) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"a; b", "a && b", "a || b"};
+  const shell_dep_edge_type_t types[] = {SHELL_EDGE_SEQ, SHELL_EDGE_AND,
+                                         SHELL_EDGE_OR};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, types[i]);
+    ASSERT(edge != UINT32_MAX);
+    uint32_t from = graph.edges[edge].from;
+    graph.edges[edge].from = graph.edges[edge].to;
+    graph.edges[edge].to = from;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("if a; then b; else c; fi; d", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_reversed_effective_pipe_pair) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_first_cmd(&graph), b = find_nth_cmd(&graph, 1);
+  ASSERT(a >= 0 && b >= 0);
+  shell_dep_cmd_t *producer = &graph.nodes[a].cmd;
+  ASSERT(producer->pipe_stdout_source == (uint32_t)a &&
+         producer->pipe_stdout_target == (uint32_t)b);
+  producer->pipe_stdout_source = (uint32_t)b;
+  producer->pipe_stdout_target = (uint32_t)a;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  producer->pipe_stdout_source = (uint32_t)a;
+  producer->pipe_stdout_target = (uint32_t)b;
+  shell_dep_cmd_t *consumer = &graph.nodes[b].cmd;
+  ASSERT(consumer->pipe_stdin_source == (uint32_t)a &&
+         consumer->pipe_stdin_target == (uint32_t)b);
+  consumer->pipe_stdin_source = (uint32_t)b;
+  consumer->pipe_stdin_target = (uint32_t)a;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a >out | b <in", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_operand_preceding_owner) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo ./a; b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ARG);
+  int a = find_first_cmd(&graph), b = find_nth_cmd(&graph, 1);
+  ASSERT(edge != UINT32_MAX && a >= 0 && b >= 0);
+  if (graph.edges[edge].from == (uint32_t)a)
+    graph.edges[edge].from = (uint32_t)b;
+  else {
+    ASSERT(graph.edges[edge].to == (uint32_t)a);
+    graph.edges[edge].to = (uint32_t)b;
+  }
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test -e a; test -e b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  a = find_first_cmd(&graph);
+  b = find_nth_cmd(&graph, 1);
+  ASSERT(edge != UINT32_MAX && a >= 0 && b >= 0 &&
+         graph.edges[edge].from == (uint32_t)a);
+  graph.edges[edge].from = (uint32_t)b;
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("command test -e a; echo ./b", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13591,6 +13669,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_truncated_foreign_terminal_read);
   RUN(validation_rejects_wrong_decisive_compound_truth);
   RUN(validation_rejects_missing_compound_numeric_coverage);
+  RUN(validation_rejects_reversed_list_source_order);
+  RUN(validation_rejects_reversed_effective_pipe_pair);
+  RUN(validation_rejects_truncated_operand_preceding_owner);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
