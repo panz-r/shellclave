@@ -536,7 +536,10 @@ typedef struct {
    * does not carry a pipe. Group endpoints remain intact rather than
    * inventing additional PIPE edges. A replaced peer can leave a route to a
    * terminal endpoint; join these pairs to a final PIPE edge before claiming
-   * command-to-command byte flow. */
+   * command-to-command byte flow.
+   * Each retained endpoint pair belongs to one syntactic containment scope
+   * and shares its pipeline negation count. A definite pipe binding does not
+   * simultaneously name a FILE or inherited boundary byte route at that fd. */
   uint32_t pipe_stdin_source;
   uint32_t pipe_stdin_target;
   uint32_t pipe_stdout_source;

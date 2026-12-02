@@ -19362,10 +19362,14 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->from >= graph->node_count || edge->to >= graph->node_count)
       continue;
     index->edge_in_bounds[edge_index] = true;
-    index->expansion_substitution |=
+    bool expansion_substitution =
         edge->type == SHELL_EDGE_SUBST &&
         (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0;
+    bool process_word = edge->type == SHELL_EDGE_SUBST &&
+                        edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+                        edge->target_fd == SHELL_DEP_FD_NONE;
+    index->expansion_substitution |= expansion_substitution || process_word;
     if (edge->type == SHELL_EDGE_FILE_COMPARE) {
       index->comparison_owner[edge->to]++;
       index->comparison_owner_cmd[edge->to] = edge->from + 1;
@@ -19389,9 +19393,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     }
     if (edge->type == SHELL_EDGE_FILE_TEST && to->type == SHELL_NODE_DOC)
       index->file_test_count[edge->to]++;
-    if (edge->type == SHELL_EDGE_SUBST &&
-        (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                        SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0 &&
+    if ((expansion_substitution || process_word) &&
         from->type == SHELL_NODE_ENDPOINT && from->endpoint.reserved == 0)
       index->expansion_collector[edge->from] = true;
     if (edge->type == SHELL_EDGE_FD_OPEN || edge->type == SHELL_EDGE_READ ||
@@ -19759,9 +19761,8 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
   return visited == graph->node_count;
 }
 
-/* Substitutions supplying word content or selecting a filename form one
- * ancestry relation. Neither can depend on its own enclosing expansion.
- * Do not mix it with control or unflagged dynamic descriptor routing. Reuse
+/* Word and pathname expansions and descriptor-free process words form
+ * nested substitution ancestry. Exclude numeric/named descriptor routing. Reuse
  * the control index's bounded adjacency storage after its own cycle check. */
 static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
     const shell_dep_graph_t *graph, dep_validation_index_t *index) {
@@ -19774,9 +19775,12 @@ static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (!index->edge_in_bounds[i])
       continue;
-    bool expansion = edge->type == SHELL_EDGE_SUBST &&
-                     (edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                                     SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME));
+    bool expansion =
+        edge->type == SHELL_EDGE_SUBST &&
+        ((edge->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) ||
+         (edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+          edge->target_fd == SHELL_DEP_FD_NONE));
     /* A multi-producer command substitution uses an intermediate collector.
      * Its producer links are part of the expansion ancestry too. */
     bool producer =
@@ -19795,6 +19799,32 @@ static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
     index->control_indegree[to]++;
   }
   return dep_validation_control_acyclic(graph, index, true);
+}
+
+/* A retained pair names two original syntactic pipeline members, not
+ * the possibly different execution nodes reached by descriptor routing. */
+static bool dep_validation_pipe_pair_valid(const shell_dep_graph_t *g,
+                                           const dep_validation_index_t *index,
+                                           uint32_t from, uint32_t to) {
+  if (from == UINT32_MAX && to == UINT32_MAX)
+    return true;
+  if (from >= g->node_count || to >= g->node_count || from == to ||
+      !dep_is_execution_node(g, from) || !dep_is_execution_node(g, to))
+    return false;
+  if (g->status & SHELL_DEP_STATUS_TRUNCATED)
+    return true;
+  const shell_dep_node_t *a = &g->nodes[from], *b = &g->nodes[to];
+  uint32_t a_scope = a->type == SHELL_NODE_GROUP ? a->group.parent + 1
+                                                 : index->command_group[from];
+  uint32_t b_scope = b->type == SHELL_NODE_GROUP ? b->group.parent + 1
+                                                 : index->command_group[to];
+  uint32_t a_negation = a->type == SHELL_NODE_GROUP
+                            ? a->group.pipeline_negation_count
+                            : a->cmd.pipeline_negation_count;
+  uint32_t b_negation = b->type == SHELL_NODE_GROUP
+                            ? b->group.pipeline_negation_count
+                            : b->cmd.pipeline_negation_count;
+  return a_scope == b_scope && a_negation == b_negation;
 }
 
 /* Every validation failure goes through these helpers, so the result keeps
@@ -20342,27 +20372,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                              i, n->cmd.pipeline_time_id);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
-          (((n->cmd.pipe_stdin_source == UINT32_MAX) !=
-            (n->cmd.pipe_stdin_target == UINT32_MAX)) ||
-           ((n->cmd.pipe_stdout_source == UINT32_MAX) !=
-            (n->cmd.pipe_stdout_target == UINT32_MAX)) ||
-           (n->cmd.pipe_stdin_source != UINT32_MAX &&
-            (n->cmd.pipe_stdin_source >= g->node_count ||
-             !dep_is_execution_node(g, n->cmd.pipe_stdin_source))) ||
-           (n->cmd.pipe_stdin_target != UINT32_MAX &&
-            (n->cmd.pipe_stdin_target >= g->node_count ||
-             !dep_is_execution_node(g, n->cmd.pipe_stdin_target))) ||
-           (n->cmd.pipe_stdout_source != UINT32_MAX &&
-            (n->cmd.pipe_stdout_source >= g->node_count ||
-             !dep_is_execution_node(g, n->cmd.pipe_stdout_source))) ||
-           (n->cmd.pipe_stdout_target != UINT32_MAX &&
-            (n->cmd.pipe_stdout_target >= g->node_count ||
-             !dep_is_execution_node(g, n->cmd.pipe_stdout_target))) ||
-           /* A pipeline connects two different stages. */
-           (n->cmd.pipe_stdin_source != UINT32_MAX &&
-            n->cmd.pipe_stdin_source == n->cmd.pipe_stdin_target) ||
-           (n->cmd.pipe_stdout_source != UINT32_MAX &&
-            n->cmd.pipe_stdout_source == n->cmd.pipe_stdout_target))) {
+          (!dep_validation_pipe_pair_valid(g, &index, n->cmd.pipe_stdin_source,
+                                           n->cmd.pipe_stdin_target) ||
+           !dep_validation_pipe_pair_valid(g, &index, n->cmd.pipe_stdout_source,
+                                           n->cmd.pipe_stdout_target))) {
         dep_validation_error(&r, "CMD node %u: invalid effective pipe owner",
                              i);
       }
@@ -21131,6 +21144,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd != SHELL_DEP_FD_NONE &&
            !dep_expansion_failed_document(g, e->from);
+      if (ok && tt == SHELL_NODE_CMD && e->target_fd == 0 &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED))
+        ok = g->nodes[e->to].cmd.pipe_stdin_source == UINT32_MAX;
       break;
     case SHELL_EDGE_WRITE:
     case SHELL_EDGE_APPEND:
@@ -21151,6 +21167,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (ok && tt == SHELL_NODE_ENDPOINT &&
           index.process_word_owner[e->to] == e->from + 1)
         ok = false;
+      if (ok && ft == SHELL_NODE_CMD && e->source_fd == 1 &&
+          (tt == SHELL_NODE_DOC || tt == SHELL_NODE_FD) &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED))
+        ok = g->nodes[e->from].cmd.pipe_stdout_source == UINT32_MAX;
       break;
     case SHELL_EDGE_FD_OPEN:
       /* An opened document is a file, heredoc or here-string for input and a

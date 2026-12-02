@@ -11437,6 +11437,141 @@ TEST(redirect_brace_elision) {
   pass_count++;
 }
 
+TEST(validation_rejects_process_word_cycles) {
+  shell_dep_graph_t graph;
+  /* Descriptor-free process words participate in expansion ancestry cycles. */
+  ASSERT(parse("echo <({ a; })", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t echo_cmd = UINT32_MAX, a_cmd = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        graph.nodes[i].cmd.token_count) {
+      if (graph.nodes[i].cmd.token_lens[0] == 4 &&
+          memcmp(graph.nodes[i].cmd.tokens[0], "echo", 4) == 0)
+        echo_cmd = i;
+      else if (graph.nodes[i].cmd.token_lens[0] == 1 &&
+               graph.nodes[i].cmd.tokens[0][0] == 'a')
+        a_cmd = i;
+    }
+  ASSERT(echo_cmd != UINT32_MAX && a_cmd != UINT32_MAX);
+  uint32_t subst = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.edges[i].to == echo_cmd)
+      subst = i;
+  ASSERT(subst != UINT32_MAX &&
+         graph.nodes[graph.edges[subst].from].type == SHELL_NODE_GROUP);
+  graph.edges[subst].to = a_cmd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("echo <(a <(b))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t b_cmd = UINT32_MAX;
+  echo_cmd = a_cmd = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        graph.nodes[i].cmd.token_count) {
+      if (graph.nodes[i].cmd.token_lens[0] == 4 &&
+          memcmp(graph.nodes[i].cmd.tokens[0], "echo", 4) == 0)
+        echo_cmd = i;
+      else if (graph.nodes[i].cmd.token_lens[0] == 1 &&
+               graph.nodes[i].cmd.tokens[0][0] == 'a')
+        a_cmd = i;
+      else if (graph.nodes[i].cmd.token_lens[0] == 1 &&
+               graph.nodes[i].cmd.tokens[0][0] == 'b')
+        b_cmd = i;
+    }
+  ASSERT(echo_cmd != UINT32_MAX && a_cmd != UINT32_MAX && b_cmd != UINT32_MAX);
+  subst = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.edges[i].from == a_cmd && graph.edges[i].to == echo_cmd)
+      subst = i;
+  ASSERT(subst != UINT32_MAX);
+  graph.edges[subst].to = b_cmd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_invalid_pipe_scope_negation_and_conflicts) {
+  shell_dep_graph_t graph;
+  /* Pipe endpoint pair must share containment scope. */
+  ASSERT(parse("a | { b; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t a_cmd = UINT32_MAX, b_cmd = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        graph.nodes[i].cmd.token_count) {
+      if (graph.nodes[i].cmd.tokens[0][0] == 'a')
+        a_cmd = i;
+      else if (graph.nodes[i].cmd.tokens[0][0] == 'b')
+        b_cmd = i;
+    }
+  ASSERT(a_cmd != UINT32_MAX && b_cmd != UINT32_MAX);
+  graph.nodes[a_cmd].cmd.pipe_stdout_target = b_cmd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ a | b; } | c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a | { ! b | c; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Pipe endpoint pair must share pipeline_negation_count. */
+  ASSERT(parse("! a | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  b_cmd = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        graph.nodes[i].cmd.token_count &&
+        graph.nodes[i].cmd.tokens[0][0] == 'b')
+      b_cmd = i;
+  ASSERT(b_cmd != UINT32_MAX &&
+         graph.nodes[b_cmd].cmd.pipeline_negation_count == 1);
+  graph.nodes[b_cmd].cmd.pipeline_negation_count = 0;
+  graph.nodes[b_cmd].cmd.pipeline_negated = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  /* Definite pipe binding conflicts with non-pipe byte route on fd 0/1. */
+  ASSERT(parse("a | b; cat <f", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  b_cmd = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        graph.nodes[i].cmd.token_count &&
+        graph.nodes[i].cmd.tokens[0][0] == 'b')
+      b_cmd = i;
+  uint32_t rd = round4_edge(&graph, SHELL_EDGE_READ);
+  ASSERT(b_cmd != UINT32_MAX && rd != UINT32_MAX &&
+         graph.edges[rd].target_fd == 0);
+  graph.edges[rd].to = b_cmd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("a | b; echo x >f", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  a_cmd = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        graph.nodes[i].cmd.token_count &&
+        graph.nodes[i].cmd.tokens[0][0] == 'a')
+      a_cmd = i;
+  uint32_t wr = round4_edge(&graph, SHELL_EDGE_WRITE);
+  ASSERT(a_cmd != UINT32_MAX && wr != UINT32_MAX &&
+         graph.edges[wr].source_fd == 1);
+  graph.edges[wr].from = a_cmd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("a | b <f", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a >f | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a | b 3<&0 <f", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ exec 3< <(a >&-); } 3<>rw", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ exec 3<in; } 3<>rw", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11677,6 +11812,8 @@ int main(int argc, char **argv) {
   RUN(brace_redirect_and_capture_multiplicity);
   RUN(validation_rejects_invalid_process_word_collector);
   RUN(redirect_brace_elision);
+  RUN(validation_rejects_process_word_cycles);
+  RUN(validation_rejects_invalid_pipe_scope_negation_and_conflicts);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
