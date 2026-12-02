@@ -19456,29 +19456,37 @@ static SHELL_NONNULL(1) bool dep_conditional_spans_valid(
   return true;
 }
 
-/* The external validation boundary may receive a forged summary even when
- * its operand spans are ordered and individually readable. Replay just the
- * bounded retained expression, not the submitted command or its fast parse.
- * Whitespace framing supplies the delimiters omitted by the public span. */
-static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
-    const shell_dep_cmd_t *cmd) {
+/* Replay the bounded retained expression, not the submitted command or its
+ * fast parse. Offsets in the resulting grammar include the three-byte frame.
+ * False means that this private verification could not establish the grammar.
+ */
+static SHELL_NONNULL(1, 2) bool dep_conditional_replay(
+    const shell_dep_cmd_t *cmd, shell_conditional_t *condition) {
   char source[4096];
   size_t length = cmd->conditional_expression_length;
-  if (length > sizeof(source) - 6)
-    return true; /* Beyond the private verification budget. */
+  if (!cmd->conditional_expression || !length || length > sizeof(source) - 6)
+    return false;
   memcpy(source, "[[ ", 3);
   memcpy(source + 3, cmd->conditional_expression, length);
   memcpy(source + 3 + length, " ]]", 3);
   shell_source_operation_t previous = shell_source_operation_suspend();
   shell_source_operation_begin(source, length + 6);
-  shell_conditional_t condition =
-      shell_conditional_parse(source, length + 6, 0);
+  *condition = shell_conditional_parse(source, length + 6, 0);
   bool limited = shell_source_scratch_exhausted() ||
-                 condition.frame == SHELL_CONDITIONAL_LIMIT;
+                 condition->frame == SHELL_CONDITIONAL_LIMIT;
   shell_source_operation_end();
   shell_source_operation_restore(previous);
-  if (limited)
+  return !limited;
+}
+
+/* A forged summary can have ordered, readable operand spans while still
+ * disagreeing with the retained expression's grammar. */
+static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
+    const shell_dep_cmd_t *cmd) {
+  shell_conditional_t condition;
+  if (!dep_conditional_replay(cmd, &condition))
     return true;
+  size_t length = cmd->conditional_expression_length;
   if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
       condition.after != length + 6 ||
       condition.operand_count != cmd->conditional_operand_count ||
@@ -19496,6 +19504,47 @@ static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
       return false;
   }
   return true;
+}
+
+/* Every retained compound observation must correspond to a primary of the
+ * appropriate kind and to its source operands. Short-circuiting can omit
+ * observations; it cannot invent a different primary. */
+static SHELL_NONNULL(1, 2) bool dep_compound_file_observation_valid(
+    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *left,
+    const shell_dep_doc_t *right, uint32_t predicates) {
+  shell_conditional_t condition;
+  if (!dep_conditional_replay(cmd, &condition))
+    return true;
+  if (condition.frame != SHELL_CONDITIONAL_COMPLETE)
+    return false;
+  for (unsigned i = 0; i < condition.count; ++i) {
+    const shell_condition_node_t *node = &condition.nodes[i];
+    if (node->operation != SHELL_CONDITION_PRIMARY)
+      continue;
+    const shell_conditional_primary_t *primary = &node->primary;
+    shell_conditional_predicate_t predicate = primary->predicate;
+    uint32_t expected = 0;
+    if (right && predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+        predicate <= SHELL_CONDITIONAL_FILE_SAME)
+      expected = (uint32_t)SHELL_FILE_COMPARE_NEWER
+                 << (predicate - SHELL_CONDITIONAL_FILE_NEWER);
+    else if (!right && shell_conditional_file(predicate))
+      expected = (uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
+                 << (predicate - SHELL_CONDITIONAL_FILE_EXISTS);
+    if (!expected || predicates != expected ||
+        primary->operand_count != (right ? 2 : 1))
+      continue;
+    if (primary->operands[0] >= 3 &&
+        left->path ==
+            cmd->conditional_expression + (primary->operands[0] - 3) &&
+        left->path_len == primary->operand_lengths[0] &&
+        (!right || (primary->operands[1] >= 3 &&
+                    right->path == cmd->conditional_expression +
+                                       (primary->operands[1] - 3) &&
+                    right->path_len == primary->operand_lengths[1])))
+      return true;
+  }
+  return false;
 }
 
 /* Check the boundary spellings of a nonempty group span. */
@@ -20159,9 +20208,28 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
       index->command_assignment[owner] || index->unowned_assignment)
     return true;
   if (cmd->kind == SHELL_COMMAND_CONDITIONAL) {
-    /* A compound summary does not retain every primary's operand spans. */
-    if (!cmd->conditional_operand_count)
-      return true;
+    if (!cmd->conditional_operand_count) {
+      /* The complete expression is retained even when its public summary
+       * omits individual primaries. Inspect the actual operand words. */
+      shell_conditional_t condition;
+      if (!dep_conditional_replay(cmd, &condition))
+        return true;
+      if (condition.frame != SHELL_CONDITIONAL_COMPLETE)
+        return false;
+      for (unsigned i = 0; i < condition.count; ++i) {
+        const shell_condition_node_t *node = &condition.nodes[i];
+        if (node->operation != SHELL_CONDITION_PRIMARY)
+          continue;
+        for (unsigned side = 0; side < node->primary.operand_count; ++side) {
+          size_t offset = node->primary.operands[side];
+          if (offset >= 3 &&
+              has_substitution(cmd->conditional_expression + (offset - 3),
+                               node->primary.operand_lengths[side]))
+            return true;
+        }
+      }
+      return false;
+    }
     if (cmd->conditional_operand_count > 2)
       return false;
     for (unsigned i = 0; i < cmd->conditional_operand_count; ++i)
@@ -20524,11 +20592,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_unresolved &&
-          n->cmd.conditional_predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
-          n->cmd.conditional_predicate <= SHELL_CONDITIONAL_PATTERN_NOT_MATCH &&
+          ((n->cmd.conditional_predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
+            n->cmd.conditional_predicate <=
+                SHELL_CONDITIONAL_PATTERN_NOT_MATCH) ||
+           n->cmd.conditional_predicate == SHELL_CONDITIONAL_TERMINAL) &&
           n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
         dep_validation_error(
-            &r, "CMD node %u: unresolved string has definite truth", i);
+            &r, "CMD node %u: unresolved primary has definite truth", i);
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_operand_count && n->cmd.conditional_unresolved &&
           !shell_conditional_numeric(n->cmd.conditional_predicate)) {
@@ -21920,6 +21990,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         ok = doc->path == cmd->conditional_operands[0] &&
              doc->path_len == cmd->conditional_operand_lengths[0];
       }
+      if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          !g->nodes[e->from].cmd.conditional_operand_count)
+        ok = dep_compound_file_observation_valid(
+            &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags);
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE)
         ok = dep_static_test_observation_valid(
             g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
@@ -21975,6 +22049,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ok = doc->path == cmd->conditional_operands[side] &&
                doc->path_len == cmd->conditional_operand_lengths[side];
         }
+      }
+      if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+          !g->nodes[e->from].cmd.conditional_operand_count) {
+        uint32_t left = index.comparison_left_doc[e->to];
+        uint32_t right = index.comparison_right_doc[e->to];
+        ok = left && right && g->nodes[left - 1].type == SHELL_NODE_DOC &&
+             g->nodes[right - 1].type == SHELL_NODE_DOC &&
+             dep_compound_file_observation_valid(
+                 &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
+                 &g->nodes[right - 1].doc,
+                 g->nodes[e->to].file_comparison.predicates);
       }
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE) {
         uint32_t left = index.comparison_left_doc[e->to];

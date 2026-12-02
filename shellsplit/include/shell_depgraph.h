@@ -1552,9 +1552,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * dynamic-name substitution bytes, here-strings and expandable heredocs
  * receiving shell-word substitution bytes contain executable substitutions
  * in their respective expansion contexts. A complete simple command or
- * single-primary conditional without redirections or possible assignment
- * expansions needs an executable substitution in its retained argv or
- * operand spans to receive shell-word substitution bytes. A descriptor-free
+ * conditional without redirections or possible assignment expansions needs
+ * an executable substitution in its retained argv or operand spans to receive
+ * shell-word substitution bytes; compound operands are verified within the
+ * bounded retained-expression verification budget. A descriptor-free
  * unflagged SUBST into such a command requires an input process-substitution
  * word. A known effective
  * command has no dynamic expansion syntax. With complete retained argv, its
@@ -1578,10 +1579,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * retained as an unreached or comparison operand. A nonempty literal pathname
  * cannot claim EXPANSION_FAILED. Single-primary conditional summaries must
  * agree with their FILE_TEST or FILE_COMPARISON relations, including the
- * borrowed operand spans. Within the bounded verification budget, conditional
- * summaries agree with the grammar of the retained expression, including
- * negation and operands. Conditional operand spans are ordered and contained
- * in the borrowed expression; only numeric or compound conditions may carry an
+ * borrowed operand spans. Within the bounded verification budget, compound
+ * filesystem observations also match their retained predicates and operand
+ * spans, and conditional summaries agree with the retained expression's
+ * grammar, including negation and operands. Conditional operand spans are
+ * ordered and contained in the borrowed expression; only numeric or compound
+ * conditions may carry an
  * arithmetic coverage barrier. Static nonnumeric single-primary operands cannot
  * claim unresolved expansion, and fully proved literal numeric operands cannot
  * claim an arithmetic coverage barrier or unresolved expansion. ENV_READ
@@ -1655,7 +1658,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * transitions need not be unique. Retained local timing members share the
  * direct target's immediate containment scope and pipeline negation count in
  * complete graphs. Complete arithmetic-coverage status has a retained CMD
- * owner, and unresolved string/pattern primaries have unknown truth.
+ * owner, and unresolved string/pattern or terminal primaries have unknown
+ * truth.
  * This is the validation boundary for malformed numeric graph metadata; the
  * graph itself must address valid shell_dep_graph_t storage. It does not prove
  * that retained source pointers address readable spans: source-storage sizes

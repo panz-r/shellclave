@@ -12642,6 +12642,60 @@ TEST(validation_rejects_truncated_cross_group_list_connector) {
   pass_count++;
 }
 
+TEST(validation_rejects_unresolved_terminal_truth) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -t $x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && graph.nodes[owner].cmd.conditional_unresolved);
+  graph.nodes[owner].cmd.conditional_truth = SHELL_CONDITIONAL_TRUE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ ! -t \"$x\" ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && graph.nodes[owner].cmd.conditional_unresolved);
+  graph.nodes[owner].cmd.conditional_truth = SHELL_CONDITIONAL_FALSE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_static_compound_substitution_consumer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a; [[ x && y ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int producer = find_first_cmd(&graph), consumer = find_nth_cmd(&graph, 1);
+  ASSERT(producer >= 0 && consumer >= 0);
+  round3_add_word_flow(&graph, (uint32_t)producer, (uint32_t)consumer);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[graph.edge_count - 1].flags = SHELL_DEP_EDGE_FLAG_NONE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ x && $(a) ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ x && <(a) ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_wrong_compound_file_predicate) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -e a && x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t obs = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(obs != UINT32_MAX);
+  graph.edges[obs].flags = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ a -nt b && x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  obs = round4_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  ASSERT(obs != UINT32_MAX);
+  graph.nodes[graph.edges[obs].to].file_comparison.predicates =
+      SHELL_FILE_COMPARE_OLDER;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e a && -f b || c -ot d ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12939,6 +12993,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_group_closer);
   RUN(validation_rejects_duplicate_here_input_occurrence);
   RUN(validation_rejects_truncated_cross_group_list_connector);
+  RUN(validation_rejects_unresolved_terminal_truth);
+  RUN(validation_rejects_static_compound_substitution_consumer);
+  RUN(validation_rejects_wrong_compound_file_predicate);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
