@@ -1537,8 +1537,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * dynamic or resolved have dynamic source spellings. Conditional filesystem
  * operands preserve their own dynamic expansion classification; any redundant
  * resolved value of a static operand must equal its decoded spelling, including
- * modeled test/[ operands. Simple-command predicate observations belong to a
- * modeled test/[ builtin; only truncation permits a missing effective target.
+ * modeled test/[ operands. A static predicate operand cannot claim
+ * DYNAMIC_NAME. Simple-command predicate observations with fully static
+ * retained argv agree with the modeled test/[ grammar within the bounded
+ * verification budget. They belong to a modeled test/[ builtin; only truncation
+ * permits a missing effective target.
  * Retained delimiter spellings that establish quoting (including an empty
  * delimiter) require a literal HEREDOC body. FILE documents receiving
  * dynamic-name substitution bytes, here-strings and expandable heredocs
@@ -1572,7 +1575,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * in the borrowed expression; only numeric or compound conditions may carry an
  * arithmetic coverage barrier. ENV_READ documents have logical identifiers and
  * one ENV_READ edge (a truncated graph may lack it). A single-primary
- * conditional ENV_READ owner has a numeric or terminal predicate. A command
+ * conditional ENV_READ owner has a numeric or terminal predicate. Direct
+ * scalar reads of fully static numeric operands agree with those operands when
+ * the bounded analyzer establishes their reference names. A command
  * that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
  * that command's CWD facts. Document setup edges belong to a single execution

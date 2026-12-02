@@ -12177,6 +12177,65 @@ TEST(nested_descriptor_route_never_invents_inherited_fd) {
 }
 
 
+TEST(validation_rejects_false_dynamic_predicate_path) {
+  static const char *const sources[] = {"[[ -e a* ]]", "test -e a",
+                                        "test a -nt b", "[[ a -nt b ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, i < 2 ? SHELL_EDGE_FILE_TEST
+                                              : SHELL_EDGE_FILE_LEFT);
+    ASSERT(edge != UINT32_MAX);
+    shell_dep_doc_t *doc = &graph.nodes[graph.edges[edge].to].doc;
+    ASSERT(!(doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME));
+    doc->flags |= SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_wrong_literal_test_predicate) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("test -e a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge].flags = SHELL_DEP_EDGE_FLAG_FILE_TEST_REGULAR;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test -e a", &graph) == SHELL_DEP_OK);
+  edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  const shell_dep_cmd_t *cmd = &graph.nodes[graph.edges[edge].from].cmd;
+  shell_dep_doc_t *doc = &graph.nodes[graph.edges[edge].to].doc;
+  doc->path = cmd->tokens[1];
+  doc->path_len = cmd->token_lens[1];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test a -nt b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  edge = round4_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  ASSERT(edge != UINT32_MAX);
+  graph.nodes[graph.edges[edge].to].file_comparison.predicates =
+      SHELL_FILE_COMPARE_OLDER;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_fabricated_literal_arithmetic_read) {
+  shell_dep_graph_t graph;
+  const char *source = "[[ x -eq 1 ]]; echo z";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX &&
+         graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  shell_dep_doc_t *doc = &graph.nodes[graph.edges[edge].from].doc;
+  ASSERT(doc->name_len == 1 && doc->name[0] == 'x');
+  doc->name = strrchr(source, 'z');
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12449,6 +12508,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_transient_operand_documents);
   RUN(validation_rejects_false_dynamic_ordinary_path);
   RUN(nested_descriptor_route_never_invents_inherited_fd);
+  RUN(validation_rejects_false_dynamic_predicate_path);
+  RUN(validation_rejects_wrong_literal_test_predicate);
+  RUN(validation_rejects_fabricated_literal_arithmetic_read);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

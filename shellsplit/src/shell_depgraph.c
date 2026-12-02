@@ -18952,9 +18952,11 @@ static bool dep_file_cwd_matches_command(const shell_dep_cmd_t *cmd,
          (!cmd->cwd_known || cmd->cwd_offset == doc->cwd_offset);
 }
 
-/* A redundant resolved value is harmless only if it agrees with the
- * decoded static operand. The resolver cannot rename a literal path. */
+/* A static operand cannot have a dynamic pathname. A redundant resolved
+ * value is harmless only if it agrees with the decoded static operand. */
 static bool dep_static_predicate_path_valid(const shell_dep_doc_t *doc) {
+  if (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME)
+    return false;
   if (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
     return true;
   if (!doc->value || !doc->value_len)
@@ -19047,7 +19049,8 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
 
 /* A predicate observation keeps source spelling, so use the owner's word
  * context rather than treating a conditional literal glob as an argv glob.
- * Resolved records and conservative dynamic classifications are allowed. */
+ * Resolved values can replace dynamic names, but literal operands must
+ * retain their static classification. */
 static bool
 dep_predicate_path_classification_valid(const shell_dep_cmd_t *owner,
                                         const shell_dep_doc_t *doc) {
@@ -19081,6 +19084,158 @@ static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
         doc->path_len == owner->token_lens[token])
       return true;
   return false;
+}
+
+/* An observation on fully static builtin argv must agree with the grammar,
+ * not merely borrow an arbitrary argument of the right command. A bounded
+ * private projection leaves dynamic argv (including callback field expansion)
+ * and inputs beyond this verification budget conservative. */
+typedef struct {
+  const shell_dep_cmd_t *owner;
+  const shell_dep_doc_t *left, *right;
+  unsigned predicates;
+  bool matched;
+} dep_test_observation_match_t;
+
+static bool
+dep_test_observation_word_matches(const dep_test_observation_match_t *match,
+                                  const shell_test_value_t *word,
+                                  const shell_dep_doc_t *doc) {
+  return doc && doc->path == match->owner->tokens[word->token] &&
+         doc->path_len == match->owner->token_lens[word->token];
+}
+
+static void dep_match_test_file(const shell_test_value_t *word, unsigned tests,
+                                void *context) {
+  dep_test_observation_match_t *match = context;
+  if (tests == match->predicates &&
+      dep_test_observation_word_matches(match, word, match->left))
+    match->matched = true;
+}
+
+static void dep_match_test_comparison(const shell_test_value_t *left,
+                                      const shell_test_value_t *right,
+                                      unsigned predicates, void *context) {
+  dep_test_observation_match_t *match = context;
+  if (predicates == match->predicates &&
+      dep_test_observation_word_matches(match, left, match->left) &&
+      dep_test_observation_word_matches(match, right, match->right))
+    match->matched = true;
+}
+
+static bool dep_static_test_observation_valid(const shell_dep_graph_t *graph,
+                                              const shell_dep_cmd_t *owner,
+                                              const shell_dep_doc_t *left,
+                                              const shell_dep_doc_t *right,
+                                              unsigned predicates) {
+  if (owner->kind != SHELL_COMMAND_SIMPLE ||
+      (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
+      !owner->effective_command_known ||
+      owner->token_count > SHELL_DEP_MAX_TOKENS ||
+      owner->effective_command_token >= owner->token_count)
+    return true;
+  uint32_t target = owner->effective_command_token;
+  if (!owner->tokens[target] || !owner->token_lens[target])
+    return true;
+  bool bracket = shell_source_static_builtin_kind(owner->tokens[target],
+                                                  owner->token_lens[target]) ==
+                 SHELL_SOURCE_BUILTIN_BRACKET;
+  char source[4096];
+  size_t offsets[SHELL_DEP_MAX_TOKENS], length = 0;
+  uint32_t first = target + 1, count = owner->token_count - first;
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t token = first + i;
+    size_t size = owner->token_lens[token];
+    if (!owner->tokens[token] || !size || size >= sizeof(source) - length ||
+        shell_source_argument_has_dynamic_syntax(owner->tokens[token], size))
+      return true;
+    offsets[i] = length;
+    memcpy(source + length, owner->tokens[token], size);
+    length += size;
+    source[length++] = ' ';
+  }
+  _Alignas(max_align_t) unsigned char scratch[16384];
+  shell_test_value_t words[SHELL_DEP_MAX_TOKENS];
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(source, length);
+  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
+      source, length, scratch, sizeof(scratch));
+  bool prepared = true;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!shell_test_prepare_value(source + offsets[i],
+                                  owner->token_lens[first + i], &words[i]) ||
+        !words[i].known) {
+      prepared = false;
+      break;
+    }
+    words[i].token = first + i;
+  }
+  shell_test_program_t program;
+  dep_test_observation_match_t match = {owner, left, right, predicates, false};
+  if (prepared && shell_test_compile(words, count, bracket, &program)) {
+    if (right)
+      shell_test_observe_comparisons(&program, dep_match_test_comparison,
+                                     &match);
+    else
+      shell_test_observe_files(&program, dep_match_test_file, &match);
+  } else {
+    prepared = false;
+  }
+  prepared &= !shell_source_scratch_exhausted();
+  shell_source_workspace_end(scope);
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return !prepared || match.matched;
+}
+
+/* The numeric conditional adapter records direct scalar reads. With only
+ * literal arithmetic operands, callback-derived names and opaque expansions
+ * cannot justify a reference to a different variable. */
+typedef struct {
+  const shell_dep_doc_t *doc;
+  bool matched;
+} dep_arithmetic_read_match_t;
+
+static void dep_match_arithmetic_read(const char *name, size_t length,
+                                      void *context) {
+  dep_arithmetic_read_match_t *match = context;
+  if (length == match->doc->name_len &&
+      memcmp(name, match->doc->name, length) == 0)
+    match->matched = true;
+}
+
+static bool dep_static_arithmetic_read_valid(const shell_dep_cmd_t *cmd,
+                                             const shell_dep_doc_t *doc) {
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_operand_count != 2 ||
+      !shell_conditional_numeric(cmd->conditional_predicate) || !doc->name)
+    return true;
+  for (unsigned side = 0; side < 2; ++side)
+    if (!cmd->conditional_operands[side] ||
+        !cmd->conditional_operand_lengths[side] ||
+        shell_conditional_word_dynamic(cmd->conditional_operands[side],
+                                       cmd->conditional_operand_lengths[side]))
+      return true;
+  dep_arithmetic_read_match_t match = {doc, false};
+  bool proved = true;
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  for (unsigned side = 0; side < 2; ++side) {
+    const char *word = cmd->conditional_operands[side];
+    size_t length = cmd->conditional_operand_lengths[side];
+    if (length > 4096) {
+      proved = false;
+      break;
+    }
+    shell_source_operation_begin(word, length);
+    shell_arithmetic_scalar_result_t facts =
+        shell_conditional_arithmetic_operand(word, length, NULL, 0, false,
+                                             dep_match_arithmetic_read, &match);
+    proved &= facts.result.supported && !facts.unresolved &&
+              !shell_source_scratch_exhausted();
+    shell_source_operation_end();
+  }
+  shell_source_operation_restore(previous);
+  return !proved || match.matched;
 }
 
 /* ARG is the command-to-path association. Other document kinds have distinct
@@ -21431,7 +21586,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                       &g->nodes[e->to].cmd,
                       (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
                       g->nodes[e->from].doc.value == NULL &&
-                      g->nodes[e->from].doc.flags == 0
+                      g->nodes[e->from].doc.flags == 0 &&
+                      dep_static_arithmetic_read_valid(&g->nodes[e->to].cmd,
+                                                       &g->nodes[e->from].doc)
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
                       g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE);
       break;
@@ -21487,6 +21644,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         ok = doc->path == cmd->conditional_operands[0] &&
              doc->path_len == cmd->conditional_operand_lengths[0];
       }
+      if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE)
+        ok = dep_static_test_observation_valid(
+            g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags);
       if (ok) {
         /* An empty pathname is false without observing the filesystem.
          * Keep unresolved dynamic names conservative. */
@@ -21538,6 +21698,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ok = doc->path == cmd->conditional_operands[side] &&
                doc->path_len == cmd->conditional_operand_lengths[side];
         }
+      }
+      if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE) {
+        uint32_t left = index.comparison_left_doc[e->to];
+        uint32_t right = index.comparison_right_doc[e->to];
+        if (left && right && g->nodes[left - 1].type == SHELL_NODE_DOC &&
+            g->nodes[right - 1].type == SHELL_NODE_DOC)
+          ok = dep_static_test_observation_valid(
+              g, &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
+              &g->nodes[right - 1].doc,
+              g->nodes[e->to].file_comparison.predicates);
       }
       break;
     case SHELL_EDGE_FILE_LEFT:
