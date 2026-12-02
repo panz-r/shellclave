@@ -1657,7 +1657,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * or a filename has at least one byte producer, no FD_OPEN setup edges, and
  * exactly one consumer. A process-word collector likewise has no FD_OPEN
  * setup edges. FD_OPEN also permits a
- * same-owner execution descriptor duplication. FD_CLOSE is a same-owner
+ * same-owner execution descriptor duplication. A CMD without explicit
+ * redirects can retain the implicit |& duplication for persistent exec;
+ * a retained static non-exec target or expression command contradicts it.
+ * FD_CLOSE is a same-owner
  * CMD/GROUP setup transition with a source descriptor and no target; TIME is
  * a descriptor-free structural edge from one TIME node to the directly timed
  * CMD/GROUP endpoint. A TIME node may additionally originate WRITE/APPEND to a
@@ -1683,6 +1686,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * container. Even under truncation it cannot connect endpoints with two
  * different retained immediate containers. List connectors and effective pipe
  * endpoint pairs proceed in source order when both occurrences are retained.
+ * A successor starts at or after the end of its preceding GROUP. Retained
+ * pipe pairs agree on negation count and, for two CMD stages, background state.
  * An endpoint also has at most one
  * outgoing list connector, except that distinct AND and OR successors can
  * represent an if condition's alternatives. An AND/OR pair requires a

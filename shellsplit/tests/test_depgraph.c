@@ -13610,6 +13610,84 @@ TEST(validation_rejects_unowned_multiword_file) {
   pass_count++;
 }
 
+TEST(validation_rejects_overlapping_list_groups) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ a; }; { b; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t first = UINT32_MAX, second = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_GROUP) {
+      if (first == UINT32_MAX)
+        first = i;
+      else
+        second = i;
+    }
+  ASSERT(first != UINT32_MAX && second != UINT32_MAX);
+  shell_dep_group_t *a = &graph.nodes[first].group;
+  const shell_dep_group_t *b = &graph.nodes[second].group;
+  a->length = (uint32_t)(b->start - a->start) + b->length;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ a; } | { b; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_conflicting_pipeline_negation) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("! a | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int second = find_nth_cmd(&graph, 1);
+  ASSERT(second >= 0 && graph.nodes[second].cmd.pipeline_negation_count == 1);
+  graph.nodes[second].cmd.pipeline_negation_count = 0;
+  graph.nodes[second].cmd.pipeline_negated = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("! a | { b; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_conflicting_pipeline_background) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a | b & c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int first = find_first_cmd(&graph);
+  ASSERT(first >= 0 && graph.nodes[first].cmd.backgrounded);
+  graph.nodes[first].cmd.backgrounded = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a | b; c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_fabricated_implicit_duplication) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"a", "command echo x", "((1))"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && !graph.nodes[owner].cmd.has_redirections);
+    graph.edges[graph.edge_count++] =
+        (shell_dep_edge_t){.from = (uint32_t)owner,
+                           .to = (uint32_t)owner,
+                           .type = SHELL_EDGE_FD_OPEN,
+                           .dir = SHELL_DIR_FORWARD,
+                           .flags = SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP,
+                           .source_fd = 1,
+                           .target_fd = 2};
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("command exec |& cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13951,6 +14029,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_cwd_pool_entries);
   RUN(test_path_continuation_matches_retained_argv);
   RUN(validation_rejects_unowned_multiword_file);
+  RUN(validation_rejects_overlapping_list_groups);
+  RUN(validation_rejects_conflicting_pipeline_negation);
+  RUN(validation_rejects_conflicting_pipeline_background);
+  RUN(validation_rejects_fabricated_implicit_duplication);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

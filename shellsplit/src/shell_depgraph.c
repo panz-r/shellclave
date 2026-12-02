@@ -20134,7 +20134,12 @@ static SHELL_NONNULL(1, 2) bool dep_execution_source_order_valid(
     const shell_dep_node_t *from, const shell_dep_node_t *to) {
   const char *a = dep_execution_occurrence(from);
   const char *b = dep_execution_occurrence(to);
-  return !a || !b || (uintptr_t)a < (uintptr_t)b;
+  if (!a || !b)
+    return true;
+  if ((uintptr_t)a >= (uintptr_t)b)
+    return false;
+  return from->type != SHELL_NODE_GROUP ||
+         (uintptr_t)b - (uintptr_t)a >= from->group.length;
 }
 
 static SHELL_NONNULL(1, 3) int dep_execution_occurrence_compare(
@@ -20822,19 +20827,23 @@ static bool dep_validation_pipe_pair_valid(const shell_dep_graph_t *g,
   const shell_dep_node_t *a = &g->nodes[from], *b = &g->nodes[to];
   if (!dep_execution_source_order_valid(a, b))
     return false;
-  if (g->status & SHELL_DEP_STATUS_TRUNCATED)
-    return true;
-  uint32_t a_scope = a->type == SHELL_NODE_GROUP ? a->group.parent + 1
-                                                 : index->command_group[from];
-  uint32_t b_scope = b->type == SHELL_NODE_GROUP ? b->group.parent + 1
-                                                 : index->command_group[to];
   uint32_t a_negation = a->type == SHELL_NODE_GROUP
                             ? a->group.pipeline_negation_count
                             : a->cmd.pipeline_negation_count;
   uint32_t b_negation = b->type == SHELL_NODE_GROUP
                             ? b->group.pipeline_negation_count
                             : b->cmd.pipeline_negation_count;
-  return a_scope == b_scope && a_negation == b_negation;
+  if (a_negation != b_negation ||
+      (a->type == SHELL_NODE_CMD && b->type == SHELL_NODE_CMD &&
+       a->cmd.backgrounded != b->cmd.backgrounded))
+    return false;
+  if (g->status & SHELL_DEP_STATUS_TRUNCATED)
+    return true;
+  uint32_t a_scope = a->type == SHELL_NODE_GROUP ? a->group.parent + 1
+                                                 : index->command_group[from];
+  uint32_t b_scope = b->type == SHELL_NODE_GROUP ? b->group.parent + 1
+                                                 : index->command_group[to];
+  return a_scope == b_scope;
 }
 
 /* Every validation failure goes through these helpers, so the result keeps
@@ -22446,6 +22455,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->dir == SHELL_DIR_FORWARD &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
+      if (ok && ft == SHELL_NODE_CMD &&
+          (e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP) &&
+          !g->nodes[e->from].cmd.has_redirections) {
+        /* The implicit |& copy is retained only for persistent exec.
+         * A resolved dynamic target can be unavailable in lexical argv,
+         * but a statically established non-exec target contradicts it. */
+        const shell_dep_cmd_t *owner = &g->nodes[e->from].cmd;
+        dep_token_t retained;
+        ok = owner->kind == SHELL_COMMAND_SIMPLE &&
+             (!dep_validation_retained_builtin(owner, &retained) ||
+              dep_token_static_equals(&retained, "exec"));
+      }
       /* Opening a document or process-substitution endpoint originates in
        * redirection syntax, unlike an inherited route. FILE setup also agrees
        * with its owning command's CWD facts. Duplication is checked above. */
