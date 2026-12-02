@@ -2363,21 +2363,35 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
 
     /* Simple and compound-tail redirects share this received-word boundary:
      * a final logical < or > can still become <(...) or >(...) by appending
-     * `(`. Removed continuations preserve that possibility; a final backslash
-     * can still acquire LF. Blanks after the punctuation rule it out. */
+     * `(`. This applies even when the diagnostic lexer has provisionally read
+     * digits or {name} as an I/O descriptor prefix: in operand position,
+     * appending `(` reclassifies the same bytes as one process-substitution
+     * word (for example `> 2>()`). Longer redirect operators cannot do so.
+     * Removed continuations preserve that possibility; a final backslash can
+     * still acquire LF. Blanks after the punctuation rule it out. */
     if (draft && (state.redirect_operand || state.group_redirect_operand) &&
-        !literal_token && (token.start[0] == '<' || token.start[0] == '>')) {
-      size_t following =
-          shell_source_logical_following(input, input_length, token.position);
-      if (following == input_length) {
-        draft->need = SHELL_SOURCE_NEEDS_SUBSTITUTION;
-        draft->incomplete_at = (uint32_t)token.position;
-        break;
-      }
-      if (following == input_length - 1 && input[following] == '\\') {
-        draft->need = SHELL_SOURCE_NEEDS_ESCAPE;
-        draft->incomplete_at = (uint32_t)following;
-        break;
+        !literal_token) {
+      shell_lex_redirect_t pending_word;
+      size_t token_end = token.position + token.length;
+      if (token_end <= input_length &&
+          shell_source_redirect_at(input, token.position, token_end,
+                                   &pending_word) &&
+          !pending_word.duplicate &&
+          (pending_word.type == SHELL_TOKEN_REDIRECT_IN ||
+           pending_word.type == SHELL_TOKEN_REDIRECT_OUT)) {
+        size_t punctuation = pending_word.operator_start;
+        size_t following =
+            shell_source_logical_following(input, input_length, punctuation);
+        if (following == input_length) {
+          draft->need = SHELL_SOURCE_NEEDS_SUBSTITUTION;
+          draft->incomplete_at = (uint32_t)punctuation;
+          break;
+        }
+        if (following == input_length - 1 && input[following] == '\\') {
+          draft->need = SHELL_SOURCE_NEEDS_ESCAPE;
+          draft->incomplete_at = (uint32_t)following;
+          break;
+        }
       }
     }
     if (state.redirect_operand) {
@@ -2639,8 +2653,21 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
      * pending while already excluding reserved pipeline syntax. */
     if (!literal_token && token.type == SHELL_TOKEN_PIPE_NEGATE &&
         state.needs_stage) {
-      if (!state.pipeline_start)
+      if (!state.pipeline_start) {
+        /* After a pipe, a received-final `!` is not committed to Bash's
+         * reserved negation role yet: appending a word byte makes `!x` an
+         * ordinary command word. Escaped physical line endings are removed
+         * before that word-boundary decision. A blank/newline instead commits
+         * the standalone `!` and remains an error in this position. */
+        size_t logical_end = shell_source_skip_escaped_line_endings(
+            input, input_length, token.position + token.length);
+        if (draft && can_append && logical_end == input_length) {
+          draft->need = SHELL_SOURCE_NEEDS_COMMAND;
+          draft->incomplete_at = (uint32_t)token.position;
+          return SHELL_OK;
+        }
         return list_invalid_at(draft, token.position);
+      }
       if (shell_pipeline_prefix_step(&state.prefix,
                                      SHELL_PIPE_PREFIX_WORD_NEGATE) ==
           SHELL_PIPE_PREFIX_OVERFLOW)

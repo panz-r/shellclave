@@ -153,12 +153,51 @@ static void status_redirect_operator_boundaries(void) {
                SHELL_SOURCE_INVALID);
 }
 
+static void status_appendable_pipeline_and_descriptor_words(void) {
+  static const struct {
+    const char *source;
+    shell_source_need_t need;
+  } appendable[] = {
+      {"x|!", SHELL_SOURCE_NEEDS_COMMAND},
+      {"x|&!", SHELL_SOURCE_NEEDS_COMMAND},
+      {"x|!\\\n", SHELL_SOURCE_NEEDS_COMMAND},
+      {"x|&!\\\n", SHELL_SOURCE_NEEDS_COMMAND},
+      {"> 2>", SHELL_SOURCE_NEEDS_SUBSTITUTION},
+      {"> 2<", SHELL_SOURCE_NEEDS_SUBSTITUTION},
+      {"> {fd}>", SHELL_SOURCE_NEEDS_SUBSTITUTION},
+      {"> {fd}<", SHELL_SOURCE_NEEDS_SUBSTITUTION},
+      {"{ :; } > 2>", SHELL_SOURCE_NEEDS_SUBSTITUTION},
+      {"{ :; } > {fd}<", SHELL_SOURCE_NEEDS_SUBSTITUTION},
+  };
+  for (size_t i = 0; i < sizeof(appendable) / sizeof(appendable[0]); ++i) {
+    status_check(appendable[i].source, strlen(appendable[i].source),
+                 SHELL_SOURCE_INCOMPLETE);
+    CHECK(status_draft.need == appendable[i].need);
+  }
+
+  static const char *const completed[] = {
+      "x|!x",      "x|&!x",     "> 2>()",        "> 2<()",
+      "> {fd}>()", "> {fd}<()", "{ :; } > 2>()", "{ :; } > {fd}<()",
+  };
+  for (size_t i = 0; i < sizeof(completed) / sizeof(completed[0]); ++i)
+    status_check(completed[i], strlen(completed[i]), SHELL_SOURCE_COMPLETE);
+
+  /* A separator after `!` commits its reserved role, and only a single
+   * descriptor-prefixed < or > can become a process-substitution word. */
+  static const char *const committed[] = {
+      "x|! ", "x|&!\n", "> >>", "> <>", "> &>", "> 2> ", "> {fd}< ",
+  };
+  for (size_t i = 0; i < sizeof(committed) / sizeof(committed[0]); ++i)
+    status_check(committed[i], strlen(committed[i]), SHELL_SOURCE_INVALID);
+}
+
 static int run_status(int argc, char **argv) {
   (void)argc;
   (void)argv;
   CHECK(argc == 1);
   status_heredoc_failure_domains();
   status_redirect_operator_boundaries();
+  status_appendable_pipeline_and_descriptor_words();
   CHECK(SHELL_SOURCE_COMPLETE == 0 && SHELL_SOURCE_INCOMPLETE == 1 &&
         SHELL_SOURCE_INVALID == 2 && SHELL_SOURCE_TRUNCATED == 3);
   static const struct {
