@@ -1547,12 +1547,16 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * unflagged SUBST into such a command requires an input process-substitution
  * word. A known effective
  * command has no dynamic expansion syntax. With complete retained argv, its
- * wrapper and index agree with a statically established target. Definite stdin
- * shell-code consumption requires a known Bash target in a nontruncated graph,
- * and agrees with the Bash invocation grammar. A provable literal arithmetic
- * result, unary or binary string truth, static pattern match, known-empty
- * unary filesystem operand, invalid literal terminal descriptor, or checked
- * numeric comparison agrees with its retained expression facts. A supported
+ * wrapper and index agree with a statically established target; complete
+ * retained argv cannot conceal a statically established execution target.
+ * Definite stdin shell-code consumption requires a known Bash target in a
+ * nontruncated graph and agrees with the Bash invocation grammar. Definite
+ * absence of stdin shell-code consumption also agrees with the modeled
+ * classifier; an unmodeled shell interpreter cannot establish NONE. A provable
+ * literal arithmetic result, unary or binary string truth, static pattern
+ * match, known-empty unary filesystem operand, invalid literal terminal
+ * descriptor, or checked numeric comparison agrees with its retained expression
+ * facts. A supported
  * literal numeric operand outside the checked proof domain cannot establish
  * definite comparison truth. Literal nonempty filesystem operands do not
  * establish definite truth without the decisive empty-operand facts. In a

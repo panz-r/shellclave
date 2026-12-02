@@ -20444,8 +20444,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
-          n->cmd.effective_command_known &&
-          n->cmd.effective_command_token < n->cmd.token_count) {
+          n->cmd.kind == SHELL_COMMAND_SIMPLE) {
         dep_token_list_t argv = {.count = n->cmd.token_count};
         bool complete = true;
         for (uint32_t token = 0; token < argv.count; token++) {
@@ -20475,21 +20474,22 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               word = NULL;
             }
           }
-          if (!word || effective != target ||
-              wrapper != n->cmd.effective_command_wrapper ||
-              (wrapper == SHELL_DEP_COMMAND_BUILTIN &&
-               !shell_source_word_is_builtin(word->start, word->len)))
+          if (word && wrapper == SHELL_DEP_COMMAND_BUILTIN &&
+              !shell_source_word_is_builtin(word->start, word->len))
+            word = NULL;
+          bool known = word != NULL;
+          if (known != n->cmd.effective_command_known ||
+              (known && (effective != target ||
+                         wrapper != n->cmd.effective_command_wrapper)))
             dep_validation_error(&r, "CMD node %u: inconsistent wrapper target",
                                  i);
+          /* UNKNOWN is conservative; a definite NONE is not justified for
+           * an interpreter whose invocation grammar is not modeled. */
+          if (known && effective < argv.count &&
+              (unsigned)n->cmd.stdin_code < SHELL_DEP_STDIN_CODE_UNKNOWN &&
+              dep_stdin_code(&argv, effective, false) != n->cmd.stdin_code)
+            dep_validation_error(&r, "CMD node %u: inconsistent stdin code", i);
         }
-        dep_static_word_t name;
-        if (complete && n->cmd.stdin_code != SHELL_DEP_STDIN_CODE_UNKNOWN &&
-            dep_static_word(&argv.tokens[target], &name) &&
-            (dep_static_word_names(&name, "bash") ||
-             dep_static_word_names(&name, "rbash")) &&
-            dep_bash_stdin_code(&argv, target) != n->cmd.stdin_code)
-          dep_validation_error(&r, "CMD node %u: inconsistent Bash stdin code",
-                               i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.cwd_absolute && !n->cmd.cwd_known) {

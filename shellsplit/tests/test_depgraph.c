@@ -12056,6 +12056,38 @@ TEST(truncated_expression_process_redirects_are_setup) {
 }
 
 
+TEST(validation_rejects_hidden_static_command_target) {
+  static const char *const sources[] = {"echo x", "command echo x",
+                                        "builtin echo x", "exec echo x"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+    ASSERT(cmd->effective_command_known);
+    cmd->effective_command_known = false;
+    cmd->effective_command_token = 0;
+    cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_unproven_stdin_code_absence) {
+  static const char *const sources[] = {"sh", "command /bin/dash", "exec zsh"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -12321,6 +12353,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_nonnumeric_conditional_env_read);
   RUN(validation_rejects_static_process_word_consumer);
   RUN(truncated_expression_process_redirects_are_setup);
+  RUN(validation_rejects_hidden_static_command_target);
+  RUN(validation_rejects_unproven_stdin_code_absence);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
