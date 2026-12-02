@@ -14299,6 +14299,11 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
     shell_dep_graph_t *out, uint32_t max_edges, uint32_t node_offset,
     dep_subgraph_streams_t *out_streams,
     const dep_subgraph_streams_t *subgraph_streams) {
+  /* The import table deduplicates private resource identities, not public
+   * routes. Separate opens of a combined redirect can converge here. All
+   * child owners are fresh, so only this join's newly emitted edges can
+   * duplicate another imported route. */
+  uint32_t first_edge = out->edge_count;
   for (uint32_t i = 0; i < subgraph_streams->fd_import_use_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
     const dep_fd_import_use_t *use = &subgraph_streams->fd_import_uses[i];
@@ -14357,14 +14362,15 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
       if ((type != SHELL_EDGE_READ && type != SHELL_EDGE_SUBST) ||
           original->from >= out->node_count)
         return false;
-      dep_add_resolved_edge_refs(out, max_edges, original->from, child, type,
-                                 dep_fd_numeric(original->source_fd),
-                                 (dep_fd_ref_t){.name = use->fd_name,
-                                                .value = use->fd,
-                                                .name_len = use->fd_name_len},
-                                 type == SHELL_EDGE_SUBST
-                                     ? original->flags
-                                     : SHELL_DEP_EDGE_FLAG_NONE);
+      if (!dep_add_unique_resolved_edge_refs(
+              out, max_edges, first_edge, out->edge_count, original->from,
+              child, type, dep_fd_numeric(original->source_fd),
+              (dep_fd_ref_t){.name = use->fd_name,
+                             .value = use->fd,
+                             .name_len = use->fd_name_len},
+              type == SHELL_EDGE_SUBST ? original->flags
+                                       : SHELL_DEP_EDGE_FLAG_NONE))
+        return false;
     } else {
       shell_dep_edge_type_t type = original->type;
       if (type == SHELL_EDGE_FD_OPEN)
@@ -14374,12 +14380,14 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
       if ((type != SHELL_EDGE_WRITE && type != SHELL_EDGE_APPEND) ||
           original->to >= out->node_count)
         return false;
-      dep_add_resolved_edge_refs(out, max_edges, child, original->to, type,
-                                 (dep_fd_ref_t){.name = use->fd_name,
-                                                .value = use->fd,
-                                                .name_len = use->fd_name_len},
-                                 dep_fd_numeric(original->target_fd),
-                                 SHELL_DEP_EDGE_FLAG_NONE);
+      if (!dep_add_unique_resolved_edge_refs(
+              out, max_edges, first_edge, out->edge_count, child, original->to,
+              type,
+              (dep_fd_ref_t){.name = use->fd_name,
+                             .value = use->fd,
+                             .name_len = use->fd_name_len},
+              dep_fd_numeric(original->target_fd), SHELL_DEP_EDGE_FLAG_NONE))
+        return false;
     }
   }
   return (out->status & SHELL_DEP_STATUS_TRUNCATED) == 0;

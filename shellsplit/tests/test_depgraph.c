@@ -11740,6 +11740,20 @@ TEST(validation_rejects_invalid_pipe_scope_negation_and_conflicts) {
   pass_count++;
 }
 
+TEST(imported_descriptor_routes_are_unique) {
+  static const char *const sources[] = {
+      "{ exec {fd}>f 2>&1; cat > >(a) 1>&2; } &>f",
+      "{ exec {fd}>f 2>&1; cat > >(time a) 1>&2; } &>f"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(!(graph.status & SHELL_DEP_STATUS_TRUNCATED));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -11990,6 +12004,7 @@ int main(int argc, char **argv) {
   RUN(redirect_brace_elision);
   RUN(validation_rejects_process_word_cycles);
   RUN(validation_rejects_invalid_pipe_scope_negation_and_conflicts);
+  RUN(imported_descriptor_routes_are_unique);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
