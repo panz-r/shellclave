@@ -12848,6 +12848,31 @@ TEST(validation_rejects_duplicate_compound_observation) {
   pass_count++;
 }
 
+TEST(validation_rejects_duplicate_expression_occurrence) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("((1)); ((1))", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_first_cmd(&graph), b = find_nth_cmd(&graph, 1);
+  ASSERT(a >= 0 && b >= 0);
+  graph.nodes[b].cmd.arithmetic_expression =
+      graph.nodes[a].cmd.arithmetic_expression;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ x ]]; [[ x ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  a = find_first_cmd(&graph);
+  b = find_nth_cmd(&graph, 1);
+  ASSERT(a >= 0 && b >= 0);
+  graph.nodes[b].cmd.conditional_expression =
+      graph.nodes[a].cmd.conditional_expression;
+  graph.nodes[b].cmd.conditional_operands[0] =
+      graph.nodes[a].cmd.conditional_operands[0];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ $(a) ]]; echo $(((1))); ((1)); [[ x ]]", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -13155,6 +13180,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_wrong_compound_truth);
   RUN(validation_rejects_foreign_compound_env_read);
   RUN(validation_rejects_duplicate_compound_observation);
+  RUN(validation_rejects_duplicate_expression_occurrence);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

@@ -19878,14 +19878,23 @@ static SHELL_NONNULL(1, 3) int dep_boundary_number_compare(const void *context,
   return number < other ? -1 : number != other;
 }
 
-/* Nonempty simple commands retain the first surviving argv occurrence.
+/* Commands retain the first surviving argv occurrence or expression span.
  * Two execution nodes cannot both represent that same physical occurrence. */
+static SHELL_NONNULL(1) const
+    char *dep_command_occurrence(const shell_dep_cmd_t *cmd) {
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC)
+    return cmd->arithmetic_expression;
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
+    return cmd->conditional_expression;
+  return cmd->token_count && cmd->token_lens[0] ? cmd->tokens[0] : NULL;
+}
+
 static SHELL_NONNULL(1,
                      3) int dep_command_occurrence_compare(const void *context,
                                                            uint32_t node,
                                                            const void *key) {
   const shell_dep_graph_t *graph = context;
-  uintptr_t a = (uintptr_t)graph->nodes[node].cmd.tokens[0];
+  uintptr_t a = (uintptr_t)dep_command_occurrence(&graph->nodes[node].cmd);
   uintptr_t b = (uintptr_t)key;
   return a < b ? -1 : a != b;
 }
@@ -20974,12 +20983,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           break;
         }
       }
-      if (n->cmd.kind == SHELL_COMMAND_SIMPLE && n->cmd.token_count &&
-          n->cmd.tokens[0] && n->cmd.token_lens[0]) {
+      const char *occurrence = dep_command_occurrence(&n->cmd);
+      if (occurrence) {
         uint32_t match = 0;
         command_root = shell_avl_insert(
             command_occurrences, command_root, i + 1, SHELL_DEP_MAX_NODES,
-            dep_command_occurrence_compare, g, n->cmd.tokens[0], &match);
+            dep_command_occurrence_compare, g, occurrence, &match);
         if (match != i + 1)
           dep_validation_error(&r, "CMD node %u: duplicate source occurrence",
                                i);
