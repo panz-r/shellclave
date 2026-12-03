@@ -11187,8 +11187,7 @@ TEST(validation_rejects_extra_primary_obs_reversed_compare_and_plain_arg) {
 
 TEST(arithmetic_frame_continuations) {
   shell_dep_graph_t graph;
-  static const char *const cases[] = {"((1+2))", "((1+2)\\\n)",
-                                      "(\\\n(1+2)\\\n\\\n)"};
+  static const char *const cases[] = {"((1+2))", "(\\\n(1+2))"};
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     ASSERT(parse(cases[i], &graph) == SHELL_DEP_OK);
     ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -11197,6 +11196,18 @@ TEST(arithmetic_frame_continuations) {
     ASSERT(graph.nodes[0].cmd.arithmetic_truth == SHELL_ARITHMETIC_NONZERO);
     ASSERT(graph.nodes[0].cmd.arithmetic_expression_length == 3);
     ASSERT(memcmp(graph.nodes[0].cmd.arithmetic_expression, "1+2", 3) == 0);
+  }
+  static const char *const subshells[] = {"((:)\\\n)", "(\\\n(:)\\\n\\\n)"};
+  for (size_t i = 0; i < sizeof(subshells) / sizeof(subshells[0]); ++i) {
+    ASSERT(parse(subshells[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(count_type(&graph, SHELL_NODE_GROUP) == 2);
+    int command = find_first_cmd(&graph);
+    ASSERT(command >= 0);
+    ASSERT(graph.nodes[command].cmd.kind == SHELL_COMMAND_SIMPLE);
+    ASSERT(graph.nodes[command].cmd.token_count == 1 &&
+           graph.nodes[command].cmd.token_lens[0] == 1 &&
+           graph.nodes[command].cmd.tokens[0][0] == ':');
   }
   ASSERT(parse("((a) 3>&1)", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);

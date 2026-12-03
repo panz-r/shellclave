@@ -1623,8 +1623,9 @@ static void source_conditional_opener_needs_a_word_boundary(void) {
 
 /* Bash reads `NAME[...]` at a command word as one word piece, even without an
  * `=`: `a[;] x` is the command `a[;]` with the argument `x`, not `a[`, `;` and
- * `] x`. Only the subscript right after the identifier counts, a raw newline
- * ends it, and in an argument the operators inside split as usual. */
+ * `] x`. Only the subscript right after the identifier counts; raw newlines
+ * inside it remain word bytes, while in an argument the operators split as
+ * usual. */
 static unsigned source_graph_command_nodes(void) {
   unsigned commands = 0;
   for (uint32_t n = 0; n < source_graph.node_count; n++)
@@ -1676,10 +1677,11 @@ static void source_command_word_subscript(void) {
       {"x=1 >f y=2 a[;] x", 2},
       {"x=1 2>f a[;] x", 2},
       /* Only the first subscript, directly after the identifier, is part of
-       * the word; a raw newline ends it; other prefixes are not identifiers. */
+       * the word; other prefixes are not identifiers. A raw newline inside
+       * that first bracket remains part of the command word. */
       {"a[x][;] y", 2},
       {"a[;]b[;] c", 2},
-      {"a[\n] x", 2},
+      {"a[\n] x", 1},
       {"1a[;] x", 2},
       {"a-b[;] x", 2},
       {"\"a\"[;] x", 2},
@@ -1752,6 +1754,28 @@ static void source_command_word_subscript(void) {
     CHECK(found);
   }
 
+  /* Draft word spans must preserve the contextual NAME[...] token and every
+   * adjacent fragment of the same shell word. */
+  static const struct {
+    const char *source;
+    size_t first_word_length;
+    unsigned headers;
+  } spans[] = {
+      {"a[ # ] x", strlen("a[ # ]"), 1},
+      {"a[;]$(echo hi) x", strlen("a[;]$(echo hi)"), 2},
+      {"a[foo $(echo x)] z", strlen("a[foo $(echo x)]"), 2},
+      {"a[\n] x", strlen("a[\n]"), 1},
+  };
+  for (size_t c = 0; c < sizeof(spans) / sizeof(spans[0]); ++c) {
+    CHECK(shell_parse_draft(spans[c].source, strlen(spans[c].source), NULL,
+                            &source_draft) == SHELL_SOURCE_COMPLETE);
+    CHECK(source_draft.header_count == spans[c].headers &&
+          source_draft.headers[0].word_count == 2);
+    CHECK(source_draft.headers[0].words[0].start == 0 &&
+          source_draft.headers[0].words[0].length ==
+              spans[c].first_word_length);
+  }
+
   /* An operator inside the word is not a background or redirection, and the
    * bracket is still a glob. */
   static const struct {
@@ -1816,6 +1840,46 @@ static void source_command_word_subscript(void) {
       fprintf(stderr, "graph: %u command nodes, expected %u: %s\n",
               source_graph_command_nodes(), nested[c].nodes, nested[c].source);
     CHECK(source_graph_command_nodes() == nested[c].nodes);
+  }
+}
+
+/* Cross-parser boundary regressions found by differential and retained-span
+ * checks. These are grammar/structure facts; none require execution. */
+static void source_boundary_regressions(void) {
+  /* Bash falls back to nested subshells when the closing parentheses are
+   * separated by a physical line continuation. */
+  const char arithmetic[] = "((1)\\\n)";
+  CHECK(shell_parse_draft(arithmetic, sizeof(arithmetic) - 1, NULL,
+                          &source_draft) == SHELL_SOURCE_COMPLETE);
+  CHECK(source_draft.header_count == 3);
+  CHECK(source_draft.headers[0].compound && source_draft.headers[1].compound);
+  CHECK(source_draft.headers[2].kind == SHELL_COMMAND_SIMPLE &&
+        source_draft.headers[2].word_count == 1 &&
+        source_draft.headers[2].words[0].start == 2 &&
+        source_draft.headers[2].words[0].length == 1);
+
+  /* <&- and >&- finish a redirect operand. An adjacent # therefore starts a
+   * comment, so the ')' is commented out and the substitution is unfinished. */
+  const char *close_comment = ": $(>&-#)";
+  CHECK(shell_parse_draft(close_comment, strlen(close_comment), NULL,
+                          &source_draft) == SHELL_SOURCE_INCOMPLETE);
+  CHECK(source_draft.need == SHELL_SOURCE_NEEDS_SUBSTITUTION);
+  const char *close_comment_completed = ": $(>&-#comment\n)";
+  CHECK(shell_parse_draft(close_comment_completed,
+                          strlen(close_comment_completed), NULL,
+                          &source_draft) == SHELL_SOURCE_COMPLETE);
+
+  /* Heredoc pre-scan must not manufacture declarations from comment text.
+   * In both cases the two following physical lines are ordinary commands. */
+  static const char *const comments[] = {
+      ": >&-#comment <<EOF\nprintf next\nEOF\n",
+      "((1))#comment <<EOF\nprintf next\nEOF\n",
+  };
+  for (size_t i = 0; i < sizeof(comments) / sizeof(comments[0]); ++i) {
+    shell_parse_result_t parsed = {0};
+    CHECK(shell_parse_fast(comments[i], strlen(comments[i]), NULL, &parsed) ==
+          SHELL_OK);
+    CHECK(parsed.count == 3);
   }
 }
 
@@ -6351,6 +6415,7 @@ static int run_source(int argc, char **argv) {
   source_special_parameter_extglob_tail();
   source_conditional_opener_needs_a_word_boundary();
   source_command_word_subscript();
+  source_boundary_regressions();
   source_extglob_body_is_pattern_text();
   source_dollar_pair_does_not_open_a_parameter();
   source_ansi_byte_source();

@@ -1221,6 +1221,29 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
                                     size_t start, size_t *content,
                                     size_t *content_end, size_t *after);
 
+static inline SHELL_NONNULL(1) size_t
+    shell_source_redirect_close_end(const char *input, size_t position,
+                                    size_t end);
+
+/* A raw '-' is a complete operand for <& or >& even when the next word is
+ * adjacent (`>&-file`). Bash therefore returns to token-boundary state after
+ * the marker, so an adjacent `#` starts a comment. This helper is for lexical
+ * walkers that do not otherwise tokenize redirection operands. */
+static inline SHELL_NONNULL(1, 4) bool shell_source_descriptor_close_after(
+    const char *input, size_t length, size_t position, size_t *after) {
+  if (position >= length || (input[position] != '<' && input[position] != '>'))
+    return false;
+  size_t ampersand = shell_source_logical_following(input, length, position);
+  if (ampersand >= length || input[ampersand] != '&')
+    return false;
+  size_t operand = shell_source_logical_following(input, length, ampersand);
+  size_t end = shell_source_redirect_close_end(input, operand, length);
+  if (end == operand)
+    return false;
+  *after = end;
+  return true;
+}
+
 /* Walk a declaration line once. cursor initially names a source position and
  * advances past each real << delimiter; LINE_END leaves it at the surviving
  * newline (or length). Quoted text and expansion operands are opaque, so
@@ -1252,13 +1275,20 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
         *word_boundary = false;
       continue;
     }
+    size_t close_after = 0;
+    if ((c == '<' || c == '>') && shell_source_descriptor_close_after(
+                                      input, length, position, &close_after)) {
+      *cursor = close_after;
+      *word_boundary = true;
+      continue;
+    }
     if (c == '(') {
       size_t content, end, after;
       shell_arithmetic_frame_t frame = shell_source_arithmetic_command(
           input, length, position, &content, &end, &after);
       if (frame != SHELL_ARITHMETIC_FRAME_NONE) {
         *cursor = after;
-        *word_boundary = false;
+        *word_boundary = frame == SHELL_ARITHMETIC_FRAME_COMPLETE;
         continue;
       }
     }
@@ -1557,7 +1587,8 @@ shell_source_skip_arithmetic_expansion_depth(const char *input, size_t length,
  * immediately by the second closing parenthesis. The bounded lexical index
  * records nested interiors during the same forward walk, so fallback does
  * not repeatedly balance every ancestor's suffix. Source is immutable;
- * outputs are distinct writable offsets. INCOMPLETE owns the received tail. */
+ * outputs are distinct writable offsets. INCOMPLETE owns the received tail.
+ * The closing parentheses must be physically adjacent. */
 static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
     shell_source_arithmetic_command(const char *input, size_t length,
                                     size_t start, size_t *content,
@@ -1572,14 +1603,16 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
   if (shell_source_index_get(input, length, second,
                              SHELL_SOURCE_INDEX_ARITHMETIC_BODY, &end,
                              &height)) {
-    size_t close = shell_source_skip_escaped_line_endings(input, length, end);
+    size_t close = end;
     if (close < length && input[close] == ')') {
       *content_end = end - 1;
       *after = close + 1;
       return SHELL_ARITHMETIC_FRAME_COMPLETE;
     }
-    return close == length ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
-                           : SHELL_ARITHMETIC_FRAME_NONE;
+    return shell_source_skip_escaped_line_endings(input, length, close) ==
+                   length
+               ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
+               : SHELL_ARITHMETIC_FRAME_NONE;
   }
   if (shell_source_index_get(input, length, second,
                              SHELL_SOURCE_INDEX_UNCLOSED_ARITHMETIC_BODY, &end,
@@ -1652,15 +1685,16 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
                                SHELL_SOURCE_INDEX_ARITHMETIC_BODY, position + 1,
                                1);
       if (!depth) {
-        size_t close =
-            shell_source_skip_escaped_line_endings(input, length, position + 1);
+        size_t close = position + 1;
         if (close < length && input[close] == ')') {
           *content_end = position;
           *after = close + 1;
           return SHELL_ARITHMETIC_FRAME_COMPLETE;
         }
-        return close == length ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
-                               : SHELL_ARITHMETIC_FRAME_NONE;
+        return shell_source_skip_escaped_line_endings(input, length, close) ==
+                       length
+                   ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
+                   : SHELL_ARITHMETIC_FRAME_NONE;
       }
     }
     ++position;
@@ -2156,6 +2190,14 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
         return false;
       position = parameter_after - 1;
     } else if ((c == '$' || c == '<' || c == '>')) {
+      size_t close_after = 0;
+      if (!pattern && (c == '<' || c == '>') &&
+          shell_source_descriptor_close_after(input, length, position,
+                                              &close_after)) {
+        position = close_after - 1;
+        word_boundary = true;
+        continue;
+      }
       size_t open = 0;
       bool substitution = c == '$' ? shell_source_dollar_parentheses_open(
                                          input, length, position, &open)
@@ -2444,9 +2486,9 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_array_subscript(
  * after assignment words), whether or not `=` follows: blanks and shell
  * operators inside the brackets do not end the word, so `a[;] x` is the command
  * `a[;]` with one argument. Only that first subscript counts; `start` is a word
- * start. A raw newline inside the brackets ends the command in Bash, so it is
- * not a subscript here (conservatively, even when nested in an expansion).
- * On success `open` is the `[` and `after` the byte past its `]`. Both
+ * start. Raw newlines inside that first bracketed word are members of the
+ * subscript too; they do not become outer list separators. On success `open`
+ * is the `[` and `after` the byte past its `]`. Both
  * outputs are required. */
 static inline SHELL_NONNULL(4, 5) bool shell_source_word_subscript(
     const char *input, size_t length, size_t start, size_t *open,
@@ -2462,15 +2504,6 @@ static inline SHELL_NONNULL(4, 5) bool shell_source_word_subscript(
   if (position >= length || input[position] != '[' ||
       !shell_source_skip_array_subscript(input, length, position, after))
     return false;
-  for (size_t at = position; at < *after; at++) {
-    if (input[at] != '\n')
-      continue;
-    size_t backslashes = 0;
-    while (at - backslashes > position && input[at - backslashes - 1] == '\\')
-      backslashes++;
-    if (backslashes % 2 == 0)
-      return false;
-  }
   *open = position;
   return true;
 }

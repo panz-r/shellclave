@@ -180,6 +180,7 @@ array_word_t shell_tokenizer_array_assignment_probe(const char *input,
 bool shell_tokenizer_word_end(const char *source, size_t length,
                               const shell_token_t *token, size_t *end) {
   size_t start = token->position;
+  size_t token_end = token->position + token->length;
   if (token->type == SHELL_TOKEN_ARRAY_ASSIGNMENT) {
     start += token->length;
     if (source[start - 1] == ')') {
@@ -190,12 +191,10 @@ bool shell_tokenizer_word_end(const char *source, size_t length,
   if (!shell_source_skip_shell_word(source, length, start, end))
     return false;
   /* A leading NAME[...] at command position can contain shell punctuation
-   * and whitespace. The lexical token already established that its entire
-   * extent is a single word, whereas the ordinary word scanner stops at the
-   * first operator inside its subscript. Preserve the lexical extent. */
-  size_t token_end = token->position + token->length;
+   * and whitespace. Resume after the contextual token if the generic scan
+   * stopped inside it, so adjacent expansions and quotes stay in the word. */
   if (*end < token_end)
-    *end = token_end;
+    return shell_source_skip_shell_word(source, length, token_end, end);
   return true;
 }
 
