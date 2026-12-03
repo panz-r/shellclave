@@ -187,7 +187,16 @@ bool shell_tokenizer_word_end(const char *source, size_t length,
       return true;
     }
   }
-  return shell_source_skip_shell_word(source, length, start, end);
+  if (!shell_source_skip_shell_word(source, length, start, end))
+    return false;
+  /* A leading NAME[...] at command position can contain shell punctuation
+   * and whitespace. The lexical token already established that its entire
+   * extent is a single word, whereas the ordinary word scanner stops at the
+   * first operator inside its subscript. Preserve the lexical extent. */
+  size_t token_end = token->position + token->length;
+  if (*end < token_end)
+    *end = token_end;
+  return true;
 }
 
 static bool is_brace_group_delimiter(const shell_tokenizer_state_t *state,
@@ -2974,6 +2983,19 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
           (token.type == SHELL_TOKEN_SEMICOLON ||
            token.type == SHELL_TOKEN_BACKGROUND);
       if (state.needs_stage && !ends_empty_timed_pipeline) {
+        /* In a case arm, a final semicolon may grow into `;;` or `;&`.
+         * This remains true when a preceding heredoc has completed at LF
+         * and the arm body now expects the next command. */
+        if (draft && can_append && frame &&
+            frame->case_phase == LIST_CASE_BODY && state.may_end &&
+            !state.redirect_operand && !state.group_redirect_operand &&
+            token.type == SHELL_TOKEN_SEMICOLON && token.length == 1 &&
+            token.start[0] == ';' &&
+            token.position + token.length == input_length) {
+          draft->need = SHELL_SOURCE_NEEDS_GROUP;
+          draft->incomplete_at = (uint32_t)frame->opening_position;
+          break;
+        }
         /* At received EOF a lone & can still become &> or &>>.  A
          * committed background operator cannot supply a missing stage. */
         if (draft && can_append && state.prefix.negation_count == 0 &&

@@ -120,6 +120,23 @@ static void status_heredoc_failure_domains(void) {
     }
 }
 
+/* A case separator may begin with a single semicolon after a completed
+ * heredoc body. At received EOF it is appendable to ;; or ;&, not invalid. */
+static void status_case_heredoc_separator_prefix(void) {
+  const char *prefix = "case x in a) cat <<E\nbody\nE\n;";
+  status_check(prefix, strlen(prefix), SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.invalid_at == UINT32_MAX &&
+        status_draft.need == SHELL_SOURCE_NEEDS_GROUP);
+
+  const char *complete = "case x in a) cat <<E\nbody\nE\n;; esac";
+  status_check(complete, strlen(complete), SHELL_SOURCE_COMPLETE);
+  status_check("echo x\n;", strlen("echo x\n;"), SHELL_SOURCE_INVALID);
+  const char *pending_pipe = "case x in a) cat | ;";
+  status_check(pending_pipe, strlen(pending_pipe), SHELL_SOURCE_INVALID);
+  const char *pending_and = "case x in a) cat && ;";
+  status_check(pending_and, strlen(pending_and), SHELL_SOURCE_INVALID);
+}
+
 static void status_redirect_operator_boundaries(void) {
   const char *const prefixes[] = {"", "2", "{fd}"};
   const char *const invalid[] = {"<<<<x", "<<<>x", ">>&x",
@@ -783,6 +800,7 @@ static int run_status(int argc, char **argv) {
   case_draft_projection();
   case_resolver_scalar_contract();
   status_heredoc_failure_domains();
+  status_case_heredoc_separator_prefix();
   status_redirect_operator_boundaries();
   status_appendable_pipeline_and_descriptor_words();
   status_strict_unsupported_control_completeness();
@@ -1685,6 +1703,53 @@ static void source_command_word_subscript(void) {
       fprintf(stderr, "graph: %u command nodes, expected %u: %s\n",
               source_graph_command_nodes(), cases[c].commands, source);
     CHECK(source_graph_command_nodes() == cases[c].commands);
+    shell_dep_graph_validation_t validation =
+        shell_dep_graph_validate(&source_graph);
+    if (!validation.valid) {
+      fprintf(stderr, "invalid subscript graph for %s: %s\n", source,
+              validation.error_count ? validation.errors[0].msg : "unknown");
+    }
+    CHECK(validation.valid);
+  }
+
+  /* Command-position words are borrowed whole, including operators and
+   * spaces within the leading subscript. A redirect operand before that word
+   * must not consume the command-word lexical position in the graph scanner. */
+  static const struct {
+    const char *source;
+    const char *word;
+  } retained[] = {
+      {"a[;]x y", "a[;]x"},        {"a[ ] x", "a[ ]"},
+      {">f a[;] x", "a[;]"},       {"{fd}>f a[;] x", "a[;]"},
+      {"2>&1 a[;] x", "a[;]"},     {"<<<here a[;] x", "a[;]"},
+      {"> >(cat) a[;] x", "a[;]"},
+  };
+  for (size_t c = 0; c < sizeof(retained) / sizeof(retained[0]); ++c) {
+    const char *source = retained[c].source;
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(source_draft.header_count >= 1);
+    const shell_source_header_t *header = &source_draft.headers[0];
+    CHECK(header->word_count == 2);
+    shell_source_span_t word = header->words[0];
+    CHECK(word.length == strlen(retained[c].word) &&
+          memcmp(source + word.start, retained[c].word, word.length) == 0);
+
+    CHECK(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                                &source_graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&source_graph).valid);
+    bool found = false;
+    for (uint32_t n = 0; n < source_graph.node_count; ++n) {
+      const shell_dep_node_t *node = &source_graph.nodes[n];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+          node->cmd.token_count != 2 || !node->cmd.tokens[0])
+        continue;
+      if (node->cmd.token_lens[0] == word.length &&
+          node->cmd.tokens[0] == source + word.start)
+        found = true;
+    }
+    CHECK(found);
   }
 
   /* An operator inside the word is not a background or redirection, and the
