@@ -14316,6 +14316,69 @@ TEST(validation_rejects_mixed_argument_resolution) {
   pass_count++;
 }
 
+TEST(validation_rejects_required_bash_stdin_absence) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"bash -s --", "bash -ns --",
+                                        "command bash -s argument",
+                                        "exec bash -s --"};
+  for (unsigned k = 0; k < sizeof(sources) / sizeof(sources[0]); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_EXECUTES ||
+           cmd->stdin_code == SHELL_DEP_STDIN_CODE_PARSES);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = strstr(sources[k], "-ns") ? SHELL_DEP_STDIN_CODE_EXECUTES
+                                                : SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* Without -s a missing script operand can change stdin consumption. */
+  ASSERT(parse("bash -- script", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  graph.nodes[find_first_cmd(&graph)].cmd.token_count = 2;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  /* An unfinished option prefix may still acquire -c. */
+  ASSERT(parse("bash -s -c x", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  graph.nodes[find_first_cmd(&graph)].cmd.token_count = 2;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_inspection_wrapper_stdin_code) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"command -v bash", "command -V bash",
+                                        "command -p -v bash",
+                                        "builtin command -v bash"};
+  for (unsigned k = 0; k < sizeof(sources) / sizeof(sources[0]); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* A retained wrapper with no target is not necessarily inspection-only. */
+  ASSERT(parse("command bash", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  shell_dep_cmd_t *cmd = &graph.nodes[find_first_cmd(&graph)].cmd;
+  cmd->token_count = 1;
+  cmd->effective_command_known = false;
+  cmd->effective_command_token = 0;
+  cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -14687,6 +14750,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_process_route_against_local_pipe);
   RUN(validation_rejects_mixed_argument_resolution);
 
+  RUN(validation_rejects_required_bash_stdin_absence);
+  RUN(validation_rejects_inspection_wrapper_stdin_code);
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
   RUN(name_helpers);

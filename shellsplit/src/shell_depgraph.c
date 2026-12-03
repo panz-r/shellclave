@@ -1210,7 +1210,9 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
  * turns it off. */
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
     dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command,
-                        bool incomplete) {
+                        bool incomplete, bool *stdin_required) {
+  if (stdin_required)
+    *stdin_required = false;
   static const char *const long_options[] = {
       "debug",     "debugger",   "dump-po-strings", "dump-strings",
       "help",      "init-file",  "login",           "noediting",
@@ -1218,6 +1220,7 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       "rcfile",    "restricted", "verbose",         "version"};
   bool longs = true, command_string = false, stdin_flag = false, noexec = false,
        dump_strings = false, pretty_print = false, interactive = false;
+  bool options_ended = false;
   uint32_t i = command + 1;
   for (; i < tokens->count; i++) {
     if (dep_skip_nonargument(tokens, &i))
@@ -1227,11 +1230,14 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       return command_string ? SHELL_DEP_STDIN_CODE_NONE
                             : SHELL_DEP_STDIN_CODE_UNKNOWN;
     if (dep_static_word_is(&word, "-") || dep_static_word_is(&word, "--")) {
+      options_ended = true;
       i++;
       break;
     }
-    if (word.length < 1 || (word.head[0] != '-' && word.head[0] != '+'))
+    if (word.length < 1 || (word.head[0] != '-' && word.head[0] != '+')) {
+      options_ended = true;
       break;
+    }
     if (word.length > DEP_WORD_HEAD)
       return SHELL_DEP_STDIN_CODE_UNKNOWN;
     if (longs && word.head[0] == '-') {
@@ -1329,8 +1335,10 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
   }
   if (operand)
     return SHELL_DEP_STDIN_CODE_NONE;
-  if (incomplete)
+  if (incomplete && !options_ended)
     return SHELL_DEP_STDIN_CODE_UNKNOWN;
+  if (stdin_required)
+    *stdin_required = stdin_flag && options_ended;
   return noexec || dump_strings || (pretty_print && !interactive)
              ? SHELL_DEP_STDIN_CODE_PARSES
              : SHELL_DEP_STDIN_CODE_EXECUTES;
@@ -1350,7 +1358,7 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
     return SHELL_DEP_STDIN_CODE_UNKNOWN;
   if (dep_static_word_names(&name, "bash") ||
       dep_static_word_names(&name, "rbash"))
-    return dep_bash_stdin_code(tokens, command, false);
+    return dep_bash_stdin_code(tokens, command, false, NULL);
   /* Other shell interpreters are not modeled. */
   static const char *const shells[] = {"sh",   "dash", "ash",  "ksh",
                                        "mksh", "zsh",  "yash", "posh",
@@ -4939,12 +4947,15 @@ static SHELL_NONNULL(4) void dep_exec_option_dynamic(const char *word,
 
 /* tokens is a scanned list and command indexes its command word. The required
  * outputs are writable; optional exec_persistent/wrapper_kind/current_redirects
- * may be NULL. current_redirects preserves a reached builtin wrapper's setup
- * scope independently of the effective target's lookup mode. */
+ * and nonexecuting may be NULL. current_redirects preserves a reached builtin
+ * wrapper's setup scope independently of the effective target's lookup mode.
+ * nonexecuting distinguishes a terminal wrapper decision from an incomplete
+ * wrapper prefix. */
 static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
     const dep_token_list_t *tokens, uint32_t command,
     uint32_t *effective_command, bool *dynamic_target, bool *exec_persistent,
-    shell_dep_command_wrapper_t *wrapper_kind, bool *current_redirects);
+    shell_dep_command_wrapper_t *wrapper_kind, bool *current_redirects,
+    bool *nonexecuting);
 
 /* Under Bash's default varredir_close behavior, current-shell builtins and
  * brace groups retain their named allocations. External commands allocate in
@@ -5415,8 +5426,11 @@ static SHELL_NONNULL(1, 2) uint32_t
 static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
     const dep_token_list_t *tokens, uint32_t command,
     uint32_t *effective_command, bool *dynamic_target, bool *exec_persistent,
-    shell_dep_command_wrapper_t *wrapper_kind, bool *current_redirects) {
+    shell_dep_command_wrapper_t *wrapper_kind, bool *current_redirects,
+    bool *nonexecuting) {
   *dynamic_target = false;
+  if (nonexecuting)
+    *nonexecuting = false;
   *effective_command = command;
   if (exec_persistent)
     *exec_persistent = false;
@@ -5445,8 +5459,11 @@ static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
       *exec_persistent = wrapper.exec_persistent;
     return candidate;
   }
-  if (step != SHELL_SOURCE_WRAPPER_MORE)
+  if (step != SHELL_SOURCE_WRAPPER_MORE) {
+    if (nonexecuting)
+      *nonexecuting = step == SHELL_SOURCE_WRAPPER_NONEXECUTING;
     return NULL;
+  }
 
   for (uint32_t i = command + 1; i < tokens->count; i++) {
     const dep_token_t *word = &tokens->tokens[i];
@@ -5473,8 +5490,11 @@ static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
     }
     if (step == SHELL_SOURCE_WRAPPER_MORE)
       continue;
-    if (step != SHELL_SOURCE_WRAPPER_STATIC_TARGET)
+    if (step != SHELL_SOURCE_WRAPPER_STATIC_TARGET) {
+      if (nonexecuting)
+        *nonexecuting = step == SHELL_SOURCE_WRAPPER_NONEXECUTING;
       return NULL;
+    }
     *effective_command = i;
     if (exec_persistent)
       *exec_persistent = wrapper.exec_persistent;
@@ -5604,7 +5624,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
   bool dynamic = false;
   uint32_t effective = command;
   const dep_token_t *builtin = dep_effective_static_builtin(
-      tokens, command, &effective, &dynamic, NULL, NULL, NULL);
+      tokens, command, &effective, &dynamic, NULL, NULL, NULL, NULL);
   if (!builtin || dynamic ||
       shell_source_static_builtin_kind(builtin->start, builtin->len) !=
           SHELL_SOURCE_BUILTIN_READ)
@@ -5792,8 +5812,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   }
   bool dynamic_builtin = false;
   uint32_t effective_command = command;
-  const dep_token_t *builtin = dep_effective_static_builtin(
-      &tokens, command, &effective_command, &dynamic_builtin, NULL, NULL, NULL);
+  const dep_token_t *builtin =
+      dep_effective_static_builtin(&tokens, command, &effective_command,
+                                   &dynamic_builtin, NULL, NULL, NULL, NULL);
   if (dynamic_builtin) {
     mutations->effects[mutations->count++] = (dep_named_effect_t){
         .token = tokens.tokens[command], .kind = DEP_NAMED_EFFECT_OPAQUE_UNSET};
@@ -17440,9 +17461,10 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     const dep_token_t *effective_builtin =
         command == UINT32_MAX
             ? NULL
-            : dep_effective_static_builtin(
-                  &tokens, command, &effective_command, &dynamic_command,
-                  &exec_persistent, &effective_wrapper, &current_redirects);
+            : dep_effective_static_builtin(&tokens, command, &effective_command,
+                                           &dynamic_command, &exec_persistent,
+                                           &effective_wrapper,
+                                           &current_redirects, NULL);
     dep_exec_analysis_t exec_analysis = {0};
     if (effective_builtin && dep_token_static_equals(effective_builtin, "exec"))
       exec_analysis =
@@ -19221,7 +19243,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_retained_builtin(
   uint32_t effective = 0;
   bool dynamic = false;
   const dep_token_t *word = dep_effective_static_builtin(
-      &argv, 0, &effective, &dynamic, NULL, NULL, NULL);
+      &argv, 0, &effective, &dynamic, NULL, NULL, NULL, NULL);
   if (!word)
     return false;
   *target = *word;
@@ -19289,7 +19311,7 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
     uint32_t effective = 0;
     bool dynamic = false, persistent = false;
     const dep_token_t *word = dep_effective_static_builtin(
-        &argv, 0, &effective, &dynamic, &persistent, NULL, NULL);
+        &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL);
     if (!word || !dep_token_static_equals(word, "exec"))
       return false;
     dep_exec_analysis_t exec = dep_analyze_exec(&argv, effective, persistent);
@@ -19336,14 +19358,15 @@ static bool dep_validation_truncated_stdin_code(const shell_dep_cmd_t *cmd) {
   if (!dep_validation_replay_argv(cmd, cmd->token_count, &argv))
     return true;
   uint32_t effective = 0;
-  bool dynamic = false, persistent = false;
+  bool dynamic = false, persistent = false, nonexecuting = false;
   shell_dep_command_wrapper_t wrapper = SHELL_DEP_COMMAND_DIRECT;
-  const dep_token_t *word = dep_effective_static_builtin(
-      &argv, 0, &effective, &dynamic, &persistent, &wrapper, NULL);
+  const dep_token_t *word =
+      dep_effective_static_builtin(&argv, 0, &effective, &dynamic, &persistent,
+                                   &wrapper, NULL, &nonexecuting);
   if (dynamic)
     return false; /* A reached dynamic target cannot prove a definite mode. */
   if (!word)
-    return true;
+    return !nonexecuting || cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE;
   if (wrapper == SHELL_DEP_COMMAND_BUILTIN &&
       !shell_source_word_is_builtin(word->start, word->len))
     return cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE;
@@ -19368,10 +19391,14 @@ static bool dep_validation_truncated_stdin_code(const shell_dep_cmd_t *cmd) {
   if (!dep_static_word(word, &name))
     return true;
   if (dep_static_word_names(&name, "bash") ||
-      dep_static_word_names(&name, "rbash"))
-    return cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE ||
-           dep_bash_stdin_code(&argv, effective, true) !=
-               SHELL_DEP_STDIN_CODE_NONE;
+      dep_static_word_names(&name, "rbash")) {
+    bool stdin_required;
+    shell_dep_stdin_code_t retained =
+        dep_bash_stdin_code(&argv, effective, true, &stdin_required);
+    return (!stdin_required && cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE) ||
+           retained == SHELL_DEP_STDIN_CODE_UNKNOWN ||
+           retained == cmd->stdin_code;
+  }
   /* The classification of a static non-Bash target does not depend on
    * its remaining arguments (other shells stay UNKNOWN). */
   return dep_stdin_code(&argv, effective, false) == cmd->stdin_code;
@@ -19389,7 +19416,7 @@ static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd) {
   uint32_t effective = 0;
   bool dynamic = false, persistent = false;
   const dep_token_t *word = dep_effective_static_builtin(
-      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL);
+      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL);
   return word && dep_token_static_equals(word, "exec") &&
          dep_analyze_exec(&argv, effective, persistent).kind ==
              DEP_EXEC_DESCRIPTORS;
@@ -19409,7 +19436,7 @@ static bool dep_validation_possible_persistent_exec(const shell_dep_cmd_t *cmd,
   uint32_t effective = 0;
   bool dynamic = false, persistent = false;
   const dep_token_t *word = dep_effective_static_builtin(
-      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL);
+      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL);
   if (!word)
     return true;
   if (!dep_token_static_equals(word, "exec") || !persistent)
@@ -21926,8 +21953,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           uint32_t effective = 0;
           bool dynamic = false, persistent = false;
           shell_dep_command_wrapper_t wrapper = SHELL_DEP_COMMAND_DIRECT;
-          const dep_token_t *word = dep_effective_static_builtin(
-              &argv, 0, &effective, &dynamic, &persistent, &wrapper, NULL);
+          const dep_token_t *word =
+              dep_effective_static_builtin(&argv, 0, &effective, &dynamic,
+                                           &persistent, &wrapper, NULL, NULL);
           if (word && dep_token_static_equals(word, "exec")) {
             dep_exec_analysis_t exec =
                 dep_analyze_exec(&argv, effective, persistent);

@@ -1614,6 +1614,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * reading shell code from stdin precludes a positive consumption claim,
  * regardless of whether the effective target summary is retained. A retained
  * dynamic target or static unmodeled interpreter still cannot establish NONE.
+ * Once retained Bash option processing ends, a positive consumption claim
+ * must agree with the established mode and explicit stdin selection precludes
+ * NONE. A retained nonexecuting wrapper precludes positive consumption.
  * A provable
  * literal arithmetic result, unary or binary string truth, static pattern
  * match, known-empty unary filesystem operand, invalid literal terminal
