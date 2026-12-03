@@ -90,7 +90,7 @@ static SHELL_NONNULL(1) shell_source_status_t
    * their scoped code checks. Deferred bodies are qualified separately below.
    * The root boundary already checked NUL and prohibited control/DEL bytes
    * everywhere, including skipped data. */
-  while (shell_tokenizer_next(&lexer, &token)) {
+  while (shell_tokenizer_next_unstructured(&lexer, &token)) {
     size_t end = token.position + token.length;
     if (token.type == SHELL_TOKEN_HEREDOC) {
       if (lexer.heredoc_error) {

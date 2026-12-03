@@ -18034,6 +18034,113 @@ TEST(descriptor_graph_routes_and_identities) {
   return true;
 }
 
+/* Case selectors and patterns do not affect command-position depths. */
+TEST(public_iterator_case_roles) {
+  static const struct {
+    const char *input;
+    int if_peak, loop_peak, case_peak, paren_peak;
+  } cases[] = {
+      {"case x in (if) :;; esac", 0, 0, 1, 0},
+      {"case x in (while) :;; esac", 0, 0, 1, 0},
+      {"case x in (case) :;; esac", 0, 0, 1, 0},
+      {"case x in x|if) :;; esac", 0, 0, 1, 0},
+      {"case if in esac", 0, 0, 1, 0},
+      {"case x in x) :;; esac", 0, 0, 1, 0},
+      {"(case x in x) :;; esac)", 0, 0, 1, 1},
+      {"case x in x) if :; then :; fi esac", 1, 0, 1, 0},
+      {"case x in x) while :; do :; done;; esac", 0, 1, 1, 0},
+      {"case x in x) case y in y) :;; esac;; esac", 0, 0, 2, 0},
+      {"case x in x) : ;;& (if) : ;& (case) :;; esac", 0, 0, 1, 0},
+      {"case x i\\\nn (if) :;; esac", 0, 0, 1, 0},
+      {"cat <<'END'; case x\n) if esac ;;\nEND\nin (if) :;; esac", 0, 0, 1, 0},
+      {"case x in x) cat <<'END' ;;\n) if esac ;;\nEND\n(if) :;; esac", 0, 0, 1,
+       0},
+      {"echo case if while esac", 0, 0, 0, 0},
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); ++i) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, cases[i].input, strlen(cases[i].input),
+                               NULL));
+    int if_peak = 0, loop_peak = 0, case_peak = 0, paren_peak = 0;
+    size_t previous_end = 0;
+    while (shell_tokenizer_next(&state, &token)) {
+      CHECK(token.position >= previous_end && token.length &&
+            token.position + token.length <= state.length &&
+            token.start == state.input + token.position);
+      previous_end = token.position + token.length;
+      if (state.if_depth > if_peak)
+        if_peak = state.if_depth;
+      if (state.loop_depth > loop_peak)
+        loop_peak = state.loop_depth;
+      if (state.case_depth > case_peak)
+        case_peak = state.case_depth;
+      if (state.paren_depth > paren_peak)
+        paren_peak = state.paren_depth;
+    }
+    CHECK(!state.heredoc_error && state.position == state.length &&
+          !state.if_depth && !state.loop_depth && !state.case_depth &&
+          !state.paren_depth);
+    CHECK(if_peak == cases[i].if_peak && loop_peak == cases[i].loop_peak &&
+          case_peak == cases[i].case_peak && paren_peak == cases[i].paren_peak);
+  }
+  return true;
+}
+
+/* A lexically framed wider predicate still belongs to [[ ]]. Its Boolean
+ * connectors and operands are not outer list operators or reserved words. */
+TEST(unsupported_conditional_lexical_identity) {
+  static const char *const cases[] = {
+      "[[ x =~ y ]]",
+      "[[ x =~ y || case ]]",
+      "[[ x =~ y && while ]]",
+      "[[ x == ? || if ]]",
+      "[[ -v \"$name\" || case ]]",
+      "[[ x < y || case ]]",
+      "[[ x =\\\n~ y || case ]]",
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); ++i) {
+    const char *input = cases[i];
+    size_t length = strlen(input);
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(input, length, &strict, &fast) == SHELL_OK);
+    CHECK(fast.count == 1 && fast.group_count == 0 &&
+          fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL &&
+          (fast.cmds[0].features & SHELL_FEAT_CONDITIONALS) &&
+          !(fast.cmds[0].features &
+            (SHELL_FEAT_CASE | SHELL_FEAT_IF | SHELL_FEAT_LOOPS)));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(input, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool correct = count == 1 && commands[0].has_conditionals &&
+                   !commands[0].has_case && !commands[0].has_if &&
+                   !commands[0].has_loops;
+    shell_commands_free(commands, count);
+    CHECK(correct);
+    CHECK(shell_tokenizer_has_unsupported_semantics(input, length));
+    CHECK(shell_process_validate_supported_source(input, length, NULL) ==
+          SHELL_PROCESS_EPARSE);
+  }
+  const char following[] = "[[ x =~ y || case ]]; echo tail";
+  shell_parse_result_t fast;
+  CHECK(shell_parse_fast(following, sizeof(following) - 1, NULL, &fast) ==
+        SHELL_OK);
+  CHECK(fast.count == 2 && fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL &&
+        fast.cmds[1].start == strlen("[[ x =~ y || case ]]; "));
+  const char unframed[] = "[[ x =~ a|b ]]; echo tail";
+  CHECK(shell_parse_fast(unframed, sizeof(unframed) - 1, NULL, &fast) ==
+        SHELL_EPARSE);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(unframed, sizeof(unframed) - 1, &commands,
+                                &count) == SHELL_TOKENIZE_EPARSE);
+  CHECK(commands == NULL && count == 0);
+  return true;
+}
+
 static int run_corpus(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -18047,6 +18154,8 @@ static int run_corpus(int argc, char **argv) {
   RUN(named_fd_process_substitutions_are_canonical);
   RUN(redirect_separator_boundaries);
   RUN(descriptor_graph_routes_and_identities);
+  RUN(public_iterator_case_roles);
+  RUN(unsupported_conditional_lexical_identity);
   printf("\n%u passed, %u failed\n", corpus_passed, corpus_failed);
   return corpus_failed == 0 ? 0 : 1;
 }

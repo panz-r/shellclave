@@ -417,7 +417,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         continue;
       }
     }
-    if (!shell_tokenizer_next(&lexer, &token))
+    if (!shell_tokenizer_next_unstructured(&lexer, &token))
       break;
     size_t start = token.position, end = start + token.length;
     if (start < covered)

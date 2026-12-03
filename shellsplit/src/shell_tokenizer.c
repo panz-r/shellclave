@@ -272,7 +272,7 @@ static SHELL_NONNULL(1, 2) bool fast_array_context_init(
 
 static SHELL_NONNULL(1) bool fast_array_context_next(
     fast_array_context_t *context) {
-  if (!shell_tokenizer_next(&context->state, &context->token))
+  if (!shell_tokenizer_next_unstructured(&context->state, &context->token))
     return false;
   context->ready = true;
   context->token_array_assignment = false;
@@ -1108,9 +1108,10 @@ static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
     shell_token_t token;
     for (;;) {
       shell_tokenizer_case_words_t words = {0};
-      bool have_token = structured ? shell_tokenizer_next_case_structured(
-                                         &state, &cases, &token, &words)
-                                   : shell_tokenizer_next(&state, &token);
+      bool have_token =
+          structured ? shell_tokenizer_next_case_structured(&state, &cases,
+                                                            &token, &words)
+                     : shell_tokenizer_next_unstructured(&state, &token);
       if (!have_token)
         break;
       if (state.loop_depth)
@@ -1226,8 +1227,8 @@ static void normalize_result_metadata(const char *cmd, size_t cmd_len,
     shell_tokenizer_init_prechecked(&lexer, cmd + result->cmds[i].start,
                                     result->cmds[i].len);
     shell_token_t token;
-    if (shell_tokenizer_next(&lexer, &token) && execution.owner[i] == i &&
-        execution.stage[i]) {
+    if (shell_tokenizer_next_unstructured(&lexer, &token) &&
+        execution.owner[i] == i && execution.stage[i]) {
       if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
         result->cmds[i].kind = SHELL_COMMAND_ARITHMETIC;
         result->cmds[i].features |= SHELL_FEAT_ARITH;

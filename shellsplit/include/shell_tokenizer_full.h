@@ -189,6 +189,10 @@ typedef struct {
   /* The previous token ended a conditional or arithmetic command: a `then`,
    * `elif` or `else` right after it still reopens command position. */
   bool lexical_compound_end;
+  /* Private case-header/pattern cursor for the public lexical iterator.
+   * The case grammar's word spans are not command positions. */
+  size_t lexical_case_data_end;
+  uint8_t lexical_case_phase;
   void *workspace; /* Borrowed optional source scratch for iteration. */
   size_t workspace_size;
 } shell_tokenizer_state_t;

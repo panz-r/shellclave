@@ -139,7 +139,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
         case_header[depth - 1] = false;
       }
     }
-    if (!shell_tokenizer_next(&state, &token))
+    if (!shell_tokenizer_next_unstructured(&state, &token))
       break;
     SHELL_PIPELINE_WORK();
     if (depth && case_clause[depth - 1] != UINT16_MAX) {

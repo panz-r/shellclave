@@ -252,12 +252,8 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
     }
     if (!operand(s, n, p, 0, &r, &end))
       return r;
-    if (variable) {
-      if (!shell_word_static_scalar(s + p, end - p)) {
-        r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
-        return r;
-      }
-    }
+    if (variable && !shell_word_static_scalar(s + p, end - p))
+      r.unsupported = true;
   } else {
     /* Bash gives lexical unary operators precedence over a possible binop. */
     for (const char *letter = "abcdefghkLoOprRsStuvwxGN"; *letter; ++letter) {
@@ -282,11 +278,24 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
   if (condition_join_prefix(s, n, p))
     return r;
   if (!unary && s[p] != '\n' && s[p] != '#' && !condition_delimiter(s, n, p)) {
+    /* These predicates remain semantically unsupported. Recognizing their
+     * spelling and ordinary operand boundaries allows a complete conditional
+     * envelope to retain its lexical identity instead of exposing ||, case,
+     * or other operand bytes as outer shell syntax. Complex regex word
+     * framing is deliberately not inferred from ordinary word punctuation. */
+    static const char *const unmodeled[] = {"=~", "<", ">"};
+    const unsigned supported_count =
+        sizeof(binary_operators) / sizeof(binary_operators[0]);
     for (unsigned op = 0;
-         op < sizeof(binary_operators) / sizeof(binary_operators[0]); ++op) {
+         op < supported_count + sizeof(unmodeled) / sizeof(unmodeled[0]);
+         ++op) {
+      bool unmodeled_operator = op >= supported_count;
+      const char *spelling = unmodeled_operator
+                                 ? unmodeled[op - supported_count]
+                                 : binary_operators[op];
       size_t operator_end;
       conditional_token_t operator_token =
-          token_at(s, n, p, binary_operators[op], &operator_end);
+          token_at(s, n, p, spelling, &operator_end);
       if (operator_token == CONDITIONAL_TOKEN_PREFIX)
         return r;
       if (operator_token != CONDITIONAL_TOKEN_COMPLETE)
@@ -295,20 +304,28 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
        * -nt<(...) is one word, not a comparison followed by an operand.
        * Keep prefix recovery above, then apply the shared lexical boundary
        * before assigning an operator role or collecting a right operand. */
-      if (!shell_source_match_plain_word(s, n, p, binary_operators[op],
-                                         strlen(binary_operators[op]),
+      if (!shell_source_match_plain_word(s, n, p, spelling, strlen(spelling),
                                          &operator_end)) {
-        r.frame = SHELL_CONDITIONAL_INVALID;
+        r.frame = unmodeled_operator ? SHELL_CONDITIONAL_UNSUPPORTED
+                                     : SHELL_CONDITIONAL_INVALID;
         return r;
       }
-      shell_numeric_comparison_t numeric = shell_numeric_comparison(
-          binary_operators[op], strlen(binary_operators[op]));
-      r.predicate =
-          numeric != SHELL_NUMERIC_NONE
-              ? SHELL_CONDITIONAL_NUMERIC_EQUAL + numeric - SHELL_NUMERIC_EQUAL
-          : op >= 3 ? SHELL_CONDITIONAL_FILE_NEWER + op - 3
-          : op == 2 ? SHELL_CONDITIONAL_STRING_NOT_EQUAL
-                    : SHELL_CONDITIONAL_STRING_EQUAL;
+      if (unmodeled_operator) {
+        r.unsupported = true;
+        r.predicate = SHELL_CONDITIONAL_PREDICATE_NONE;
+        if ((*spelling == '<' || *spelling == '>') &&
+            shell_source_process_substitution_open(s, n, p, NULL))
+          return r;
+      } else {
+        shell_numeric_comparison_t numeric =
+            shell_numeric_comparison(spelling, strlen(spelling));
+        r.predicate = numeric != SHELL_NUMERIC_NONE
+                          ? SHELL_CONDITIONAL_NUMERIC_EQUAL + numeric -
+                                SHELL_NUMERIC_EQUAL
+                      : op >= 3 ? SHELL_CONDITIONAL_FILE_NEWER + op - 3
+                      : op == 2 ? SHELL_CONDITIONAL_STRING_NOT_EQUAL
+                                : SHELL_CONDITIONAL_STRING_EQUAL;
+      }
       p = trivia(s, n, operator_end, false);
       if (p == n)
         return r;
@@ -319,10 +336,11 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
       }
       if (!operand(s, n, p, 1, &r, &end))
         return r;
-      if (op < 3 && !comparison_rhs(s, n, p, end, &r.predicate)) {
-        r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
-        return r;
-      }
+      if (unmodeled_operator && *spelling == '=' && end < n &&
+          !shell_source_space((unsigned char)s[end]))
+        return r; /* Regex punctuation may be part of the operand. */
+      if (op < 3 && !comparison_rhs(s, n, p, end, &r.predicate))
+        r.unsupported = true;
       p = trivia(s, n, end, true);
       if (p == n)
         return r;
@@ -357,7 +375,7 @@ typedef struct {
   size_t length, position;
   shell_conditional_t *result;
   unsigned depth;
-  bool compound;
+  bool compound, unsupported;
 } condition_parser_t;
 
 /* The public single-primary summary follows parsing, including unfinished
@@ -445,6 +463,7 @@ static SHELL_NONNULL(1) uint16_t
     shell_conditional_primary_t primary =
         parse_primary(s, n, start, inside_group);
     p->position = primary.after;
+    p->unsupported |= primary.unsupported;
     if (!p->compound) {
       p->result->predicate = primary.predicate;
       p->result->negated = primary.negated;
@@ -530,19 +549,25 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
   condition_parser_t parser = {
       .source = s, .length = n, .position = p, .result = &r};
   r.root = condition_or(&parser, false);
-  if (r.root == UINT16_MAX)
+  if (r.root == UINT16_MAX) {
+    if (parser.unsupported && r.frame != SHELL_CONDITIONAL_LIMIT)
+      r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
     return r;
+  }
   p = trivia(s, n, parser.position, true);
   conditional_token_t closer = token_at(s, n, p, "]]", &after);
   if (closer != CONDITIONAL_TOKEN_COMPLETE) {
     r.frame =
-        closer == CONDITIONAL_TOKEN_PREFIX || condition_join_prefix(s, n, p)
+        parser.unsupported ? SHELL_CONDITIONAL_UNSUPPORTED
+        : closer == CONDITIONAL_TOKEN_PREFIX || condition_join_prefix(s, n, p)
             ? SHELL_CONDITIONAL_INCOMPLETE
             : SHELL_CONDITIONAL_INVALID;
     return r;
   }
   r.end = p;
   r.after = after;
+  if (parser.unsupported)
+    r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
   return r;
 }
 

@@ -859,8 +859,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       current_char == '[') {
     shell_conditional_t condition =
         shell_conditional_parse(state->input, state->length, state->position);
-    if (condition.frame != SHELL_CONDITIONAL_NONE &&
-        condition.frame != SHELL_CONDITIONAL_UNSUPPORTED) {
+    if (condition.frame != SHELL_CONDITIONAL_NONE) {
       *token = (shell_token_t){.type = SHELL_TOKEN_CONDITIONAL_COMMAND,
                                .start = state->input + state->position,
                                .position = state->position,
@@ -1258,21 +1257,127 @@ static bool full_redirection_consumes_next(const shell_token_t *token) {
          shell_source_redirection_consumes_word(token->start, token->length);
 }
 
+enum {
+  LEXICAL_CASE_NONE,
+  LEXICAL_CASE_HEADER,
+  LEXICAL_CASE_ARM,
+  LEXICAL_CASE_PATTERN,
+  LEXICAL_CASE_UNFRAMED,
+};
+
+/* The public iterator retains each raw token, but uses the same case-word
+ * framing helpers as structured consumers to suppress command roles inside
+ * headers and patterns. A pending heredoc is consumed by the ordinary scanner
+ * at LF, not exposed as case pattern source. */
+static bool lexical_case_data(shell_tokenizer_state_t *state) {
+  if (state->lexical_case_phase == LEXICAL_CASE_ARM) {
+    size_t start = shell_source_skip_inline_continuations(
+        state->input, state->length, state->position);
+    if (state->pending_heredoc_count && start < state->length &&
+        (state->input[start] == '\n' || state->input[start] == '#'))
+      return false;
+    shell_source_case_arm_t arm;
+    shell_source_case_arm_boundary_t boundary = shell_source_case_arm_boundary(
+        state->input, state->length, start, &arm);
+    if (boundary == SHELL_SOURCE_CASE_ARM_END) {
+      state->lexical_case_phase = LEXICAL_CASE_NONE;
+      state->lexical_command_position = true;
+      state->lexical_compound_end = false;
+      state->lexical_operand_end = 0;
+      return false;
+    }
+    if (boundary == SHELL_SOURCE_CASE_ARM_BODY) {
+      state->lexical_case_phase = LEXICAL_CASE_PATTERN;
+      state->lexical_case_data_end = arm.end;
+    } else {
+      state->lexical_case_phase = LEXICAL_CASE_UNFRAMED;
+      state->lexical_case_data_end = state->length;
+    }
+    state->lexical_operand_end = 0;
+  }
+  return state->lexical_case_phase == LEXICAL_CASE_HEADER ||
+         state->lexical_case_phase == LEXICAL_CASE_PATTERN ||
+         state->lexical_case_phase == LEXICAL_CASE_UNFRAMED;
+}
+
+/* Probe the header without committing the heredoc skip: the public iterator
+ * still emits its intervening LF and consumes the document at that step. */
+static void lexical_case_open(shell_tokenizer_state_t *state) {
+  size_t position = state->position;
+  size_t pending = state->pending_heredoc_count;
+  shell_source_case_header_t header;
+  shell_source_case_header_status_t status =
+      shell_tokenizer_case_header(state, position, &header);
+  state->position = position;
+  state->pending_heredoc_count = pending;
+  state->lexical_case_phase = status == SHELL_SOURCE_CASE_COMPLETE
+                                  ? LEXICAL_CASE_HEADER
+                                  : LEXICAL_CASE_UNFRAMED;
+  state->lexical_case_data_end =
+      status == SHELL_SOURCE_CASE_COMPLETE ? header.end : state->length;
+  state->lexical_command_position = false;
+  state->lexical_prefix = 0;
+}
+
 /* The raw scanner preserves diagnostic lexical tokens. This small forward
  * state machine preserves reserved-word, assignment and declaration roles,
  * so literal braces never trigger a scan of preceding source. Prefix words
  * are complete logical words, not fragments such as time"". */
 static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
-                                      shell_token_t *token) {
+                                      shell_token_t *token, bool frame_cases) {
   shell_source_scope_frontier(state->input, state->position);
+  bool case_data = frame_cases && lexical_case_data(state);
+  int paren_depth = state->paren_depth;
+  uint8_t group_kinds = state->group_kinds;
+  bool in_subshell = state->in_subshell;
+  if (case_data) {
+    state->lexical_command_position = false;
+    state->lexical_compound_end = false;
+    state->lexical_redirect_operand = false;
+    state->lexical_prefix = 0;
+  }
   if (!shell_tokenizer_next_raw(state, token))
     return false;
   SHELL_SOURCE_WORD_SCAN(1);
+  if (case_data) {
+    /* Preserve the diagnostic punctuation tokens, but a pattern's optional
+     * '(' and required ')' do not open/close a subshell. */
+    state->paren_depth = paren_depth;
+    state->group_kinds = group_kinds;
+    state->in_subshell = in_subshell;
+    shell_token_return_current_group_context(state, token);
+    if (token->type == SHELL_TOKEN_PIPE_NEGATE)
+      token->type = SHELL_TOKEN_ARGUMENT;
+    state->lexical_operand_end = token->position + token->length;
+    if (state->position >= state->lexical_case_data_end) {
+      if (state->lexical_case_phase == LEXICAL_CASE_HEADER) {
+        state->lexical_case_phase = LEXICAL_CASE_ARM;
+      } else if (state->lexical_case_phase == LEXICAL_CASE_PATTERN) {
+        state->lexical_case_phase = LEXICAL_CASE_NONE;
+        state->lexical_command_position = true;
+        state->lexical_prefix =
+            LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
+        state->lexical_operand_end = 0;
+      }
+    }
+    return true;
+  }
   if (shell_source_is_escaped_line_ending(state->input, token->position,
                                           token->position + token->length))
     return true;
   bool after_compound = state->lexical_compound_end;
   state->lexical_compound_end = false;
+  if (frame_cases && state->case_depth > 0 &&
+      (token->type == SHELL_TOKEN_CASE_TERMINATE ||
+       token->type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+       token->type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+    state->lexical_case_phase = LEXICAL_CASE_ARM;
+    state->lexical_command_position = true;
+    state->lexical_redirect_operand = false;
+    state->lexical_operand_end = 0;
+    state->lexical_prefix = LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
+    return true;
+  }
   switch (token->type) {
   case SHELL_TOKEN_PIPE:
   case SHELL_TOKEN_PIPE_BOTH:
@@ -1358,10 +1463,15 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     if (keyword && after == token->position + token->length) {
       if (at_command || keyword->delta < 0)
         check_keyword(state, keyword);
+      if (frame_cases && at_command && keyword->kind == SHELL_KEYWORD_CASE) {
+        lexical_case_open(state);
+        return true;
+      }
       /* A closer may end a compound immediately before an enclosing list
        * delimiter. Introducers leave the lexer at the start of a new list. */
       if (keyword->kind == SHELL_KEYWORD_FI ||
-          keyword->kind == SHELL_KEYWORD_DONE) {
+          keyword->kind == SHELL_KEYWORD_DONE ||
+          (frame_cases && keyword->kind == SHELL_KEYWORD_ESAC)) {
         state->lexical_command_position = false;
         state->lexical_compound_end = true;
         state->lexical_redirect_operand = false;
@@ -1432,13 +1542,13 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   return true;
 }
 
-bool shell_tokenizer_next(shell_tokenizer_state_t *state,
-                          shell_token_t *token) {
+static bool shell_tokenizer_next_impl(shell_tokenizer_state_t *state,
+                                      shell_token_t *token, bool frame_cases) {
   shell_source_iterator_scope_t previous = shell_source_iterator_begin(
       state->input, state->length, &state->workspace, &state->workspace_size,
       false);
-  bool found =
-      !shell_source_work_exhausted() && shell_tokenizer_next_body(state, token);
+  bool found = !shell_source_work_exhausted() &&
+               shell_tokenizer_next_body(state, token, frame_cases);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     state->heredoc_error = true;
     state->position = state->length;
@@ -1448,6 +1558,16 @@ bool shell_tokenizer_next(shell_tokenizer_state_t *state,
   }
   shell_source_iterator_end(previous, state->workspace, state->workspace_size);
   return found;
+}
+
+bool shell_tokenizer_next(shell_tokenizer_state_t *state,
+                          shell_token_t *token) {
+  return shell_tokenizer_next_impl(state, token, true);
+}
+
+bool shell_tokenizer_next_unstructured(shell_tokenizer_state_t *state,
+                                       shell_token_t *token) {
+  return shell_tokenizer_next_impl(state, token, false);
 }
 
 /* The Bash `function` spelling needs a name before a compound body. Keep the
@@ -1534,7 +1654,7 @@ static SHELL_NONNULL(1) shell_control_syntax_t
     /* Capture the iterator's forward adjacency history before it publishes
      * this token's end. A token can be just one fragment of a shell word. */
     size_t preceding_word_end = state.lexical_operand_end;
-    if (!shell_tokenizer_next(&state, &token))
+    if (!shell_tokenizer_next_unstructured(&state, &token))
       break;
     /* A continued physical line belongs to the surrounding lexical source
      * word. It cannot consume the command-start position between a function
@@ -1811,7 +1931,7 @@ static bool full_has_redirect_prefix_group(const char *input,
   shell_token_t prefix[16];
   size_t prefix_count = 0;
   shell_token_t token;
-  while (shell_tokenizer_next(&state, &token)) {
+  while (shell_tokenizer_next_unstructured(&state, &token)) {
     if (token.type == SHELL_TOKEN_GROUP_START &&
         full_tokens_are_redirect_prefix(prefix, prefix_count))
       return true;
@@ -1862,7 +1982,7 @@ static bool full_has_bare_redirect_group_operand(const char *input,
   shell_token_t previous = {0};
   bool have_previous = false;
   shell_token_t token;
-  while (shell_tokenizer_next(&state, &token)) {
+  while (shell_tokenizer_next_unstructured(&state, &token)) {
     if (token.type == SHELL_TOKEN_GROUP_START && have_previous &&
         shell_token_type_is_redirection(previous.type) &&
         full_redirection_consumes_next(&previous))
@@ -2071,7 +2191,7 @@ static bool full_redirect_operands_have_inline_boundaries(const char *input,
   bool operand_pending = false;
   size_t operator_end = 0;
   shell_token_t token;
-  while (shell_tokenizer_next(&tokenizer, &token)) {
+  while (shell_tokenizer_next_unstructured(&tokenizer, &token)) {
     bool literal_token = shell_token_is_literal(&token);
     if (shell_source_is_escaped_line_ending(input, token.position,
                                             token.position + token.length))
@@ -2272,6 +2392,12 @@ static shell_error_t shell_list_validate_substitutions(const char *input,
           shell_conditional_parse(input, input_length, token.position);
       if (condition.frame == SHELL_CONDITIONAL_LIMIT)
         return SHELL_ETRUNC;
+      /* Do not publish a successful range list if an unsupported conditional
+       * could not be framed. In particular its received tail is not a proven
+       * single command, even in diagnostic mode. */
+      if (condition.frame == SHELL_CONDITIONAL_UNSUPPORTED &&
+          condition.end == input_length)
+        return SHELL_EPARSE;
       shell_token_regions_t regions =
           shell_conditional_regions(input, &condition);
       for (unsigned operand = 0; operand < regions.count; ++operand) {
@@ -2456,7 +2582,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       }
     }
     bool at_command = tokenizer.lexical_command_position;
-    if (!shell_tokenizer_next(&tokenizer, &token))
+    if (!shell_tokenizer_next_unstructured(&tokenizer, &token))
       break;
     /* An unfinished word suspends grammar only where a word is permitted.
      * A fresh compound tail must first prove a redirector role; a quote or
@@ -2827,9 +2953,12 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         return SHELL_ETRUNC;
       }
       if (condition.frame == SHELL_CONDITIONAL_UNSUPPORTED) {
-        if (draft)
+        if (draft) {
           draft->failure = SHELL_SOURCE_UNSUPPORTED;
-        return list_invalid_at(draft, token.position);
+          return list_invalid_at(draft, token.position);
+        }
+        if (condition.end == input_length)
+          return list_invalid_at(draft, token.position);
       }
       if (condition.frame == SHELL_CONDITIONAL_INVALID)
         return list_invalid_at(draft, token.position);
@@ -3636,7 +3765,7 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
                                           shell_token_t *token,
                                           shell_tokenizer_case_words_t *words) {
   if (!cursor->enabled)
-    return shell_tokenizer_next(state, token);
+    return shell_tokenizer_next_unstructured(state, token);
 
   const char *input = state->input;
   size_t length = state->length;
@@ -3676,7 +3805,7 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
   if (!closing) {
     bool at_command = state->lexical_command_position;
     bool after_compound = state->lexical_compound_end;
-    if (!shell_tokenizer_next(state, token))
+    if (!shell_tokenizer_next_unstructured(state, token))
       return false;
     if (at_command && token_is_plain_word(input, length, token, "case")) {
       shell_source_case_header_t header;

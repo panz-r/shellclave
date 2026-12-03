@@ -33,6 +33,13 @@ void shell_tokenizer_init_prechecked(shell_tokenizer_state_t *state,
                                      const char *input, size_t input_length)
     SHELL_NONNULL(1, 2);
 
+/* Internal lexical step for consumers that own case grammar boundaries.
+ * Unlike the public iterator, it leaves case header/arm framing to the caller.
+ * Do not mix the two iteration modes on the same state. */
+bool shell_tokenizer_next_unstructured(shell_tokenizer_state_t *state,
+                                       shell_token_t *token)
+    SHELL_NONNULL(1, 2);
+
 /* Classify a parser-produced token from its own lexical provenance. Skipped
  * comments cannot quote an emitted LF, and escaped physical continuations do
  * not quote structural operators. */

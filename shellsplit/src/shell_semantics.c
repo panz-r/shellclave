@@ -988,7 +988,7 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
         continue;
       }
     }
-    if (!shell_tokenizer_next(&state, &token))
+    if (!shell_tokenizer_next_unstructured(&state, &token))
       break;
     if (semantic_token_observer)
       semantic_token_observer(&token, semantic_token_context);

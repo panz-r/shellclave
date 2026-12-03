@@ -22,6 +22,9 @@ typedef enum {
  * immutable and readable through length; start <= length. Offsets borrow that
  * source. Wider predicates are unsupported without a Bash-validity claim.
  * after advances over every recognized construct, including received EOF.
+ * For UNSUPPORTED, end < length proves a lexically framed closing ]]. An
+ * unframed unsupported expression consumes the received tail for diagnostics
+ * but must not be published as a successful complete lexical command list.
  * Grammar-token prefixes at EOF remain INCOMPLETE only when appending can
  * complete them in their enclosing grammar. A received `]` after a completed
  * primary cannot precede a missing group `)`. The source layer owns whether
@@ -34,6 +37,8 @@ typedef struct {
   uint8_t operand_count;
   shell_conditional_predicate_t predicate;
   bool negated;
+  /* The primary has lexical operands but no supported semantic predicate. */
+  bool unsupported;
 } shell_conditional_primary_t;
 
 #define SHELL_CONDITIONAL_MAX_NODES 96
