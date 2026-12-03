@@ -36,6 +36,27 @@
 #include "shell_netstring.h"
 #include "shellclave_command_corpus_fixtures.h"
 
+static bool tokenizer_tokens_are_consistent(const char *input,
+                                            shell_command_t *cmds,
+                                            size_t count) {
+  size_t input_len = strlen(input);
+  for (size_t i = 0; i < count; i++) {
+    if (cmds[i].start_pos > cmds[i].end_pos || cmds[i].end_pos > input_len)
+      return false;
+    for (size_t j = 0; j < cmds[i].token_count; j++) {
+      shell_token_t *token = &cmds[i].tokens[j];
+      if (token->position < cmds[i].start_pos ||
+          token->position > cmds[i].end_pos ||
+          token->length > cmds[i].end_pos - token->position ||
+          token->position > input_len ||
+          token->length > input_len - token->position ||
+          token->start != input + token->position)
+        return false;
+    }
+  }
+  return true;
+}
+
 /* The tokenizer's allocation-failure checks use the test library's fault
  * injection, which the production variant does not link. */
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -181,27 +202,6 @@ void test(const char *name, int result) {
     printf("  [FAIL] %s\n", name);
     exit(EXIT_FAILURE);
   }
-}
-
-static bool tokenizer_tokens_are_consistent(const char *input,
-                                            shell_command_t *cmds,
-                                            size_t count) {
-  size_t input_len = strlen(input);
-  for (size_t i = 0; i < count; i++) {
-    if (cmds[i].start_pos > cmds[i].end_pos || cmds[i].end_pos > input_len)
-      return false;
-    for (size_t j = 0; j < cmds[i].token_count; j++) {
-      shell_token_t *token = &cmds[i].tokens[j];
-      if (token->position < cmds[i].start_pos ||
-          token->position > cmds[i].end_pos ||
-          token->length > cmds[i].end_pos - token->position ||
-          token->position > input_len ||
-          token->length > input_len - token->position ||
-          token->start != input + token->position)
-        return false;
-    }
-  }
-  return true;
 }
 
 static bool tokenizer_processed_group_descriptors_match_source(
@@ -5083,16 +5083,38 @@ static void tokenizer_test_glob_features_agree(void) {
     const char *source;
     bool globs;
   } cases[] = {
-      {"echo *.txt", true},        {"echo <[ab]", true},
-      {"echo < [ab]", true},       {"echo >[ab]", true},
-      {"echo a<[ab]x", true},      {"cat <>[ab]", true},
-      {"echo <[ab", false},        {"echo ${x:-*.txt}", true},
-      {"echo ${x:+a?}", true},     {"echo ${x:-${y:-*}}", true},
-      {"echo ${x/a/*.txt}", true}, {"echo ${x//a/[ab]}", true},
-      {"cat <${x:-*.txt}", true},  {"echo \"${x:-*.txt}\"", false},
-      {"echo ${x:-\"*\"}", false}, {"echo ${x:-\\*}", false},
-      {"echo ${x:-a}", false},     {"echo ${x:?*.txt}", false},
-      {"echo ${x#*}", false},      {"echo ${x/*/a}", false},
+      {"echo *.txt", true},
+      {"echo <[ab]", true},
+      {"echo < [ab]", true},
+      {"echo >[ab]", true},
+      {"echo a<[ab]x", true},
+      {"cat <>[ab]", true},
+      {"echo <[ab", false},
+      {"echo ${x:-*.txt}", true},
+      {"echo ${x:+a?}", true},
+      {"echo ${x:-${y:-*}}", true},
+      {"echo ${x/a/*.txt}", true},
+      {"echo ${x//a/[ab]}", true},
+      {"cat <${x:-*.txt}", true},
+      {"echo \"${x:-*.txt}\"", false},
+      {"echo ${x:-\"*\"}", false},
+      {"echo ${x:-\\*}", false},
+      {"echo ${x:-a}", false},
+      {"echo ${x:?*.txt}", false},
+      {"echo ${x#*}", false},
+      {"echo ${x/*/a}", false},
+      {"x=*", false},
+      {"x=a* echo x", false},
+      {"x=${value:-*}", false},
+      {"echo x=*", true},
+      {"export x=*", false},
+      {"export >f x=*", false},
+      {"export <<<x x=*", false},
+      {"<<<x x=* echo", false},
+      {"echo <<<x x=*", true},
+      {"x=* >a*", true},
+      {">a* x=*", true},
+      {"x=\"$v\"* echo", false},
   };
   bool valid = true;
   for (size_t i = 0; valid && i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -9244,7 +9266,7 @@ static int run_tokenizer(int argc, char **argv) {
        tokenizer_EXPECT_VARIABLE | tokenizer_EXPECT_SUBSHELL},
       {{"Stress: nested substitution containing features",
         "echo $(echo $(echo $VAR *.txt $((x+1))))", 1},
-       tokenizer_EXPECT_SUBSHELL},
+       tokenizer_EXPECT_SHELL_FEATURE},
       {{"Edge: ordered descriptor duplication", "cmd > file.txt 2>&1 1>&2", 1},
        0},
       {{"Edge: heredoc-shaped multiline input", "cmd <<EOF\nhello\nEOF", 1}, 0},
@@ -10057,7 +10079,7 @@ static int run_tokenizer(int argc, char **argv) {
       {{"Edge: dollar in single quotes", "echo 'Cost: $100'", 1}, 0},
       {{"Edge: complex command substitution",
         "echo $(cat $FILE *.txt | grep $PATTERN | sort $((N+1)) )", 1},
-       tokenizer_EXPECT_SUBSHELL},
+       tokenizer_EXPECT_SHELL_FEATURE},
       {{"Edge: local assignment sequence", "local x=5; echo $x", 2},
        tokenizer_EXPECT_VARIABLE},
       {{"Quoted command substitution", "echo \"$(id)\"", 1},
@@ -14161,6 +14183,101 @@ static void parser_test_empty_case_connector_features(void) {
               valid);
 }
 
+static void parser_test_nested_expansion_metadata(void) {
+  static const struct {
+    const char *source;
+    unsigned mask;
+  } cases[] = {
+      {"echo \"$(echo $x)\"", 5},
+      {"echo \"$(echo *)\"", 6},
+      {"echo \"$(echo $((1)))\"", 12},
+      {"echo $(echo $x)", 5},
+      {"echo $(echo *)", 6},
+      {"echo $(echo $((1)))", 12},
+      {"echo <(echo $(echo x))", 4},
+      {"echo >(echo $x)", 1},
+      {"echo $(cat <<<a*)", 4},
+      {"echo $(echo '*')", 4},
+      {"echo $(x=*)", 4},
+      {"echo '$(echo $x *)'", 0},
+      {"cat <<E\n$(echo $x *)\nE", 7},
+      {"cat <<'E'\n$(echo $x *)\nE", 0},
+      {"cat <<E\n*\nE", 0},
+  };
+  bool valid = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    bool item =
+        shell_tokenize_commands(cases[i].source, strlen(cases[i].source),
+                                &commands, &count) == SHELL_TOKENIZE_OK &&
+        count == 1;
+    if (item) {
+      unsigned mask = (commands[0].has_variables ? 1u : 0u) |
+                      (commands[0].has_globs ? 2u : 0u) |
+                      (commands[0].has_subshells ? 4u : 0u) |
+                      (commands[0].has_arithmetic ? 8u : 0u);
+      item = mask == cases[i].mask &&
+             tokenizer_tokens_are_consistent(cases[i].source, commands, count);
+    }
+    if (!item)
+      fprintf(stderr, "nested expansion metadata: %s\n", cases[i].source);
+    valid &= item;
+    shell_commands_free(commands, count);
+  }
+  parser_test("Executable children retain expansion features", valid);
+}
+
+static void parser_test_empty_case_record_context(void) {
+  static const struct {
+    const char *source;
+    size_t count, depth;
+    uint8_t kinds;
+    shell_pipeline_time_mode_t time;
+    uint32_t negation;
+  } cases[] = {
+      {"case x in esac; :", 1, 0, 0, SHELL_PIPE_TIME_NONE, 0},
+      {"{ case x in esac; :; }", 1, 1, SHELL_GROUP_BRACE, SHELL_PIPE_TIME_NONE,
+       0},
+      {"if :; then case x in esac; :; fi", 2, 1, SHELL_GROUP_IF,
+       SHELL_PIPE_TIME_NONE, 0},
+      {"time case x in esac; :", 1, 0, 0, SHELL_PIPE_TIME_NONE, 0},
+      {"time case x in esac\n:", 1, 0, 0, SHELL_PIPE_TIME_NONE, 0},
+      {"time case x in esac | :", 1, 0, 0, SHELL_PIPE_TIME_DEFAULT, 0},
+      {"! case x in esac | :", 1, 0, 0, SHELL_PIPE_TIME_NONE, 1},
+      {"time { case x in esac; :; }", 1, 1, SHELL_GROUP_BRACE,
+       SHELL_PIPE_TIME_DEFAULT, 0},
+      {"time : | <<E\nx\nE\n:", 3, 0, 0, SHELL_PIPE_TIME_NONE, 0},
+      {"! : | <<E\nx\nE\n:", 3, 0, 0, SHELL_PIPE_TIME_NONE, 0},
+      {"time { : | <<E\nx\nE\n:; }", 3, 1, SHELL_GROUP_BRACE,
+       SHELL_PIPE_TIME_DEFAULT, 0},
+  };
+  bool valid = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    bool item =
+        shell_tokenize_commands(cases[i].source, strlen(cases[i].source),
+                                &commands, &count) == SHELL_TOKENIZE_OK &&
+        count == cases[i].count;
+    if (item) {
+      const shell_command_t *last = &commands[count - 1];
+      item = last->group_depth == cases[i].depth &&
+             last->group_kinds == cases[i].kinds &&
+             last->pipeline_time_mode == cases[i].time &&
+             last->pipeline_negation_count == cases[i].negation &&
+             last->has_groups == (cases[i].depth != 0) &&
+             tokenizer_tokens_are_consistent(cases[i].source, commands, count);
+    }
+    if (!item)
+      fprintf(stderr, "record scope: %s\n", cases[i].source);
+    valid &= item;
+    shell_commands_free(commands, count);
+  }
+  parser_test("Empty compounds and document newlines retain correct scope",
+              valid);
+}
+
 static void parser_test_document_pipeline_modifiers(void) {
   static const char *const cases[] = {
       "time -p ! cat <<<body | cat",
@@ -14916,6 +15033,8 @@ static int run_parser(int argc, char **argv) {
   parser_test_named_document_and_negation_metadata();
   parser_test_document_feature_context();
   parser_test_empty_case_connector_features();
+  parser_test_nested_expansion_metadata();
+  parser_test_empty_case_record_context();
   parser_test_document_pipeline_modifiers();
   parser_test_semantic_classifier_boundaries();
   parser_test_nested_double_quote_boundaries();

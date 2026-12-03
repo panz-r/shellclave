@@ -13,6 +13,7 @@
 #include "shell_token_regions_internal.h"
 #include "shell_token_traits_internal.h"
 #include "shell_tokenizer_full_internal.h"
+#include "shell_word_view_internal.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3633,7 +3634,7 @@ static bool token_is_expandable_word(shell_token_type_t type) {
 
 /* The features of the expansions in a span of source. */
 typedef struct {
-  bool subshells, variables, arithmetic;
+  bool subshells, variables, arithmetic, globs;
   uint32_t controls;
 } expansion_features_t;
 
@@ -3658,9 +3659,17 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
     size_t body = kind == SHELL_SOURCE_SUBST_BACKTICK
                       ? start + 1
                       : shell_source_logical_following(text, length, start) + 1;
-    if (after > body + 1)
+    if (after > body + 1) {
+      uint32_t child =
+          shell_tokenizer_body_features(text + body, after - body - 1);
       features->controls |=
-          shell_tokenizer_body_control_features(text + body, after - body - 1);
+          child & (SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_IF |
+                   SHELL_FEAT_CASE);
+      features->variables |= (child & SHELL_FEAT_VARS) != 0;
+      features->arithmetic |= (child & SHELL_FEAT_ARITH) != 0;
+      features->subshells |= (child & SHELL_FEAT_SUBSHELL) != 0;
+      features->globs |= (child & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
+    }
   }
   if (status != SHELL_SOURCE_SCAN_DONE)
     return false;
@@ -3684,27 +3693,43 @@ static SHELL_NONNULL(1, 2, 5) bool note_expansions(shell_command_t *command,
   command->has_subshells |= features.subshells;
   command->has_variables |= features.variables;
   command->has_arithmetic |= features.arithmetic;
+  command->has_globs |= features.globs;
   *controls |= features.controls;
   return complete;
 }
 
 static SHELL_NONNULL(1, 2,
-                     4) void note_word_expansions(shell_command_t *command,
+                     3) void note_word_expansions(shell_command_t *command,
                                                   const shell_token_t *token,
-                                                  bool pathname_context,
                                                   uint32_t *controls) {
-  if (note_expansions(command, token->start, token->length, false, controls)) {
+  if (note_expansions(command, token->start, token->length, false, controls))
     command->has_variables |= shell_tokenizer_token_has_variable(token);
-    /* The value operand of an unquoted parameter expansion is globbed where
-     * the expansion stands, though the token is a variable, not a pattern. */
-    if (pathname_context && !command->has_globs &&
-        shell_source_word_has_parameter_value_glob(token->start, token->length))
-      command->has_globs = true;
+}
+
+/* Pathname expansion depends on the complete word's grammar role. */
+static SHELL_NONNULL(1) void note_pathname_features(shell_command_t *command) {
+  shell_lex_word_iterator_t words;
+  shell_lex_word_iterator_init(&words, command);
+  shell_lex_word_view_t word;
+  bool here_string = false;
+  while (!command->has_globs && shell_lex_word_next(&words, &word)) {
+    if (word.role == SHELL_LEX_ROLE_SYNTAX) {
+      here_string = word.span.type == SHELL_TOKEN_HERESTRING;
+      continue;
+    }
+    if (shell_lex_word_suppresses_pathname(&word) ||
+        (here_string && word.role == SHELL_LEX_ROLE_REDIRECT_OPERAND))
+      continue;
+    const uint64_t patterns = (UINT64_C(1) << SHELL_TOKEN_GLOB) |
+                              (UINT64_C(1) << SHELL_TOKEN_EXTGLOB);
+    command->has_globs = (word.fragment_kinds & patterns) != 0 ||
+                         shell_source_word_has_parameter_value_glob(
+                             word.span.start, word.span.length);
   }
 }
 
-/* Compound-owned words and standalone executable substitution tokens may
- * be omitted from ordinary argv metadata, but not from sequence controls. */
+/* Compound-owned words may be omitted from ordinary argv metadata, but
+ * not from sequence controls. */
 static SHELL_NONNULL(1) uint32_t
     word_control_features(const char *text, size_t length) {
   expansion_features_t features = {0};
@@ -4152,8 +4177,14 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       pipeline_start =
           token.type != SHELL_TOKEN_PIPE && token.type != SHELL_TOKEN_PIPE_BOTH;
       pipeline_prefix = shell_pipeline_prefix_state_initial(pipeline_start);
-      pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
-      pipeline_scope_negation_count = 0;
+      if (pipeline_start) {
+        pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
+        pipeline_scope_negation_count = 0;
+      }
+      if (current_cmd->token_count == 0) {
+        current_cmd->start_pos = token.position + token.length;
+        current_cmd->end_pos = current_cmd->start_pos;
+      }
       pipeline_modifier_token_count = 0;
       group_tail_active = case_tail_active = false;
       continue;
@@ -4295,6 +4326,22 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         pipeline_start = false;
         pipeline_prefix = shell_pipeline_prefix_state_initial(false);
         pipeline_modifier_token_count = 0;
+        if (current_cmd->token_count == 0) {
+          /* An empty case has no flattened body record. Its prospective slot
+           * must describe the next command's context, not the closed case. */
+          current_cmd->group_depth =
+              shell_tokenizer_group_depth(&state) + cases.depth;
+          current_cmd->group_kinds =
+              state.group_kinds |
+              (cases.depth ? SHELL_GROUP_CASE : SHELL_GROUP_NONE);
+          current_cmd->has_groups = current_cmd->group_depth != 0;
+          current_cmd->ends_group = false;
+          current_cmd->start_pos = token.position + token.length;
+          current_cmd->end_pos = current_cmd->start_pos;
+          current_cmd->pipeline_time_mode = SHELL_PIPE_TIME_NONE;
+          current_cmd->pipeline_negation_count = 0;
+          current_cmd->pipeline_negated = false;
+        }
       }
       continue;
     }
@@ -4319,6 +4366,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         pipeline_start = true;
         current_cmd->end_pos = token.position + token.length;
         pipeline_prefix = shell_pipeline_prefix_state_initial(true);
+        pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
+        pipeline_scope_negation_count = 0;
+        pipeline_modifier_token_count = 0;
         continue;
       }
     }
@@ -4514,10 +4564,6 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     case SHELL_TOKEN_SPECIAL_VAR:
       current_cmd->has_variables = true;
       break;
-    case SHELL_TOKEN_GLOB:
-    case SHELL_TOKEN_EXTGLOB:
-      current_cmd->has_globs |= !here_string;
-      break;
     case SHELL_TOKEN_SUBSHELL:
       current_cmd->has_subshells = true;
       break;
@@ -4526,6 +4572,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         current_cmd->has_subshells |= heredoc_body->subshells;
         current_cmd->has_variables |= heredoc_body->variables;
         current_cmd->has_arithmetic |= heredoc_body->arithmetic;
+        current_cmd->has_globs |= heredoc_body->globs;
       }
       break;
     case SHELL_TOKEN_GROUP_START:
@@ -4576,10 +4623,11 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       break;
     }
     if (token_is_expandable_word(token.type))
-      note_word_expansions(current_cmd, &token, !here_string, &nested_controls);
+      note_word_expansions(current_cmd, &token, &nested_controls);
     else if (token.type == SHELL_TOKEN_SUBSHELL ||
              token.type == SHELL_TOKEN_PROCESS_SUB)
-      nested_controls |= word_control_features(token.start, token.length);
+      note_expansions(current_cmd, token.start, token.length, false,
+                      &nested_controls);
 
     if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
         token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
@@ -4646,6 +4694,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     saw_if |= (nested_controls & SHELL_FEAT_IF) != 0;
     saw_case |= (nested_controls & SHELL_FEAT_CASE) != 0;
     for (size_t i = 0; i < count; i++) {
+      note_pathname_features(&(*commands)[i]);
       (*commands)[i].has_loops = saw_loop;
       (*commands)[i].has_conditionals = saw_conditional;
       (*commands)[i].has_if = saw_if;

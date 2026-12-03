@@ -109,6 +109,9 @@ typedef struct {
   size_t end_pos;
   size_t group_depth;  // Enclosing command-group nesting depth
   uint8_t group_kinds; // shell_group_kind_t bitset of enclosing groups
+  /* Expansion flags include framed executable substitution children of this
+   * record, not literal quoted data or expansions belonging to sibling
+   * records. */
   bool has_variables;  // Contains variables ($VAR, ${VAR}, etc.), also in an
                        // expandable heredoc body
   bool has_globs;      // Contains glob patterns (*, ?, [abc])

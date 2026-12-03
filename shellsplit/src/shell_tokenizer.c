@@ -658,8 +658,7 @@ static SHELL_NONNULL(1,
                               context, 0);
 }
 
-uint32_t shell_tokenizer_body_control_features(const char *input,
-                                               size_t length) {
+uint32_t shell_tokenizer_body_features(const char *input, size_t length) {
   if (length > UINT32_MAX) {
     shell_source_work_fail();
     return 0;
@@ -667,8 +666,7 @@ uint32_t shell_tokenizer_body_control_features(const char *input,
   uint32_t features = 0;
   detect_features(input, 0, (uint32_t)length, &features, true,
                   FAST_FEATURE_COMMAND_BODY);
-  return features & (SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS |
-                     SHELL_FEAT_IF | SHELL_FEAT_CASE);
+  return features;
 }
 
 static SHELL_NONNULL(1, 4) void detect_features_impl(
