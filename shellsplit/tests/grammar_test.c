@@ -11326,7 +11326,7 @@ static bool parser_result_invariants(const char *input, size_t input_len,
         shell_source_space((unsigned char)input[range->start]) ||
         shell_source_space(
             (unsigned char)input[range->start + range->len - 1]) ||
-        range->role > SHELL_RANGE_ROLE_ELSE)
+        range->role > SHELL_RANGE_ROLE_CASE)
       return false;
     previous_end = range->start + range->len;
   }
@@ -11338,20 +11338,22 @@ static bool parser_result_invariants(const char *input, size_t input_len,
         group->first_command > result->count ||
         group->command_count > result->count - group->first_command ||
         (group->kind != SHELL_GROUP_BRACE &&
-         group->kind != SHELL_GROUP_SUBSHELL &&
-         group->kind != SHELL_GROUP_IF) ||
-        group->role > SHELL_RANGE_ROLE_ELSE ||
+         group->kind != SHELL_GROUP_SUBSHELL && group->kind != SHELL_GROUP_IF &&
+         group->kind != SHELL_GROUP_CASE) ||
+        group->role > SHELL_RANGE_ROLE_CASE ||
+        (group->parent != UINT16_MAX && group->parent >= i) ||
         (group->role != SHELL_RANGE_ROLE_NONE &&
          (group->parent == UINT16_MAX ||
-          result->groups[group->parent].kind != SHELL_GROUP_IF)) ||
+          result->groups[group->parent].kind !=
+              (group->role == SHELL_RANGE_ROLE_CASE ? SHELL_GROUP_CASE
+                                                    : SHELL_GROUP_IF))) ||
         (group->modifiers &
          ~(SHELL_CMD_MOD_PIPE_NEGATED | SHELL_CMD_MOD_PIPE_TIMED)) != 0 ||
         group->pipeline_time_mode > SHELL_PIPE_TIME_POSIX ||
         ((group->pipeline_time_mode != SHELL_PIPE_TIME_NONE) !=
          ((group->modifiers & SHELL_CMD_MOD_PIPE_TIMED) != 0)) ||
         (group->pipeline_time_direct &&
-         group->pipeline_time_mode == SHELL_PIPE_TIME_NONE) ||
-        (group->parent != UINT16_MAX && group->parent >= i))
+         group->pipeline_time_mode == SHELL_PIPE_TIME_NONE))
       return false;
     if (group->parent != UINT16_MAX) {
       const shell_group_t *parent = &result->groups[group->parent];
@@ -11362,17 +11364,20 @@ static bool parser_result_invariants(const char *input, size_t input_len,
         return false;
     }
   }
-  /* A range with a role lies in an `if` group. */
+  /* A range with a role lies in the corresponding if or case group. */
   for (uint32_t i = 0; i < result->count; i++) {
     if (result->cmds[i].role == SHELL_RANGE_ROLE_NONE)
       continue;
-    bool in_if = false;
+    bool in_owner = false;
+    uint8_t owner_kind = result->cmds[i].role == SHELL_RANGE_ROLE_CASE
+                             ? SHELL_GROUP_CASE
+                             : SHELL_GROUP_IF;
     for (uint32_t g = 0; g < result->group_count; g++)
-      in_if |=
-          result->groups[g].kind == SHELL_GROUP_IF &&
+      in_owner |=
+          result->groups[g].kind == owner_kind &&
           result->groups[g].first_command <= i &&
           i - result->groups[g].first_command < result->groups[g].command_count;
-    if (!in_if)
+    if (!in_owner)
       return false;
   }
   return true;
@@ -14042,6 +14047,120 @@ static void parser_test_named_document_and_negation_metadata(void) {
       valid);
 }
 
+/* Document fragments preserve grammar roles and the owning group's metadata. */
+static void parser_test_document_feature_context(void) {
+  static const struct {
+    const char *source;
+    uint32_t required, forbidden;
+  } cases[] = {
+      {"cat {fd}<<<x", SHELL_FEAT_HERESTRING | SHELL_FEAT_NAMED_FD, 0},
+      {"cat {fd}<<E\nx\nE", SHELL_FEAT_HEREDOC | SHELL_FEAT_NAMED_FD, 0},
+      {"cat 3<<<x", SHELL_FEAT_HERESTRING, SHELL_FEAT_NAMED_FD},
+      {"cat 3<<E\nx\nE", SHELL_FEAT_HEREDOC, SHELL_FEAT_NAMED_FD},
+      {"cat <<<x if", SHELL_FEAT_HERESTRING, SHELL_FEAT_IF},
+      {"cat <<<x case", SHELL_FEAT_HERESTRING, SHELL_FEAT_CASE},
+      {"cat <<<x while", SHELL_FEAT_HERESTRING, SHELL_FEAT_LOOPS},
+      {"cat <<<x {", SHELL_FEAT_HERESTRING, SHELL_FEAT_GROUP},
+      {"cat <<<x [[ y ]]", SHELL_FEAT_HERESTRING, SHELL_FEAT_CONDITIONALS},
+      {"cat <<E if\nbody\nE", SHELL_FEAT_HEREDOC, SHELL_FEAT_IF},
+      {"cat <<<x $(if :; then :; fi)", SHELL_FEAT_IF | SHELL_FEAT_SUBSHELL, 0},
+      {"cat <<<x; if :; then :; fi", SHELL_FEAT_IF, 0},
+      {"{ :; } <<<$(if :; then :; fi)",
+       SHELL_FEAT_GROUP | SHELL_FEAT_HERESTRING | SHELL_FEAT_SUBSHELL |
+           SHELL_FEAT_IF,
+       0},
+      {"{ :; } <<<\"$value\"", SHELL_FEAT_HERESTRING | SHELL_FEAT_VARS, 0},
+      {"{ :; } {fd}<<<x", SHELL_FEAT_HERESTRING | SHELL_FEAT_NAMED_FD, 0},
+      {"case x in esac <<<$(echo y)",
+       SHELL_FEAT_CASE | SHELL_FEAT_HERESTRING | SHELL_FEAT_SUBSHELL, 0},
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  bool valid = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_parse_result_t parsed = {0};
+    bool item = shell_parse_fast(cases[i].source, strlen(cases[i].source),
+                                 &strict, &parsed) == SHELL_OK;
+    uint32_t features = 0;
+    for (uint32_t r = 0; r < parsed.count; r++) {
+      features |= parsed.cmds[r].features;
+      if (cases[i].forbidden & SHELL_FEAT_CONDITIONALS)
+        item &= parsed.cmds[r].kind != SHELL_COMMAND_CONDITIONAL;
+    }
+    for (uint32_t g = 0; g < parsed.group_count; g++)
+      features |= parsed.groups[g].features;
+    item &= (features & cases[i].required) == cases[i].required &&
+            (features & cases[i].forbidden) == 0;
+    if (!item)
+      fprintf(stderr, "document features %#x: %s\n", features, cases[i].source);
+    valid &= item;
+  }
+  parser_test("Document ranges preserve original lexical roles and features",
+              valid);
+
+  static const struct {
+    const char *source;
+    uint32_t ranges;
+  } capacity[] = {
+      {"{ :; } <<<x", 1},
+      {"{ :; } {fd}<<<x", 1},
+      {"case x in esac <<<x", 0},
+  };
+  valid = true;
+  for (size_t i = 0; i < sizeof(capacity) / sizeof(*capacity); i++) {
+    shell_parse_result_t parsed = {0};
+    strict.max_subcommands = capacity[i].ranges;
+    valid &= shell_parse_fast(capacity[i].source, strlen(capacity[i].source),
+                              &strict, &parsed) == SHELL_OK &&
+             parsed.count == capacity[i].ranges && parsed.group_count == 1 &&
+             (parsed.groups[0].features & SHELL_FEAT_HERESTRING) != 0;
+  }
+  strict.max_subcommands = 1;
+  shell_parse_result_t parsed = {0};
+  valid &= shell_parse_fast("cat <<<x", strlen("cat <<<x"), &strict, &parsed) ==
+           SHELL_ETRUNC;
+  parser_test("Compound here-strings do not consume range capacity", valid);
+}
+
+static void parser_test_empty_case_connector_features(void) {
+  static const struct {
+    const char *source;
+    uint32_t flag;
+  } cases[] = {
+      {"echo x; case x in esac &", SHELL_FEAT_BACKGROUND},
+      {"echo x; case x in esac & cat", SHELL_FEAT_BACKGROUND},
+      {"echo x; case x in esac <<<x &", SHELL_FEAT_BACKGROUND},
+      {"echo x; case x in esac >x &", SHELL_FEAT_BACKGROUND},
+      {"echo x; case x in esac | case y in esac", SHELL_FEAT_PIPELINE},
+      {"echo x; case x in esac | cat", SHELL_FEAT_PIPELINE},
+  };
+  bool valid = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_parse_result_t parsed = {0};
+    bool item = shell_parse_fast(cases[i].source, strlen(cases[i].source), NULL,
+                                 &parsed) == SHELL_OK &&
+                parsed.count != 0 && parsed.group_count != 0 &&
+                !(parsed.cmds[0].features & cases[i].flag) &&
+                (parsed.groups[0].features & cases[i].flag) != 0;
+    if (!item)
+      fprintf(stderr, "empty case connector: %s\n", cases[i].source);
+    valid &= item;
+  }
+  static const char *const pipelines[] = {
+      "echo x | case x in esac &",
+      "echo x | case x in esac | case y in esac &",
+  };
+  for (size_t i = 0; i < sizeof(pipelines) / sizeof(*pipelines); i++) {
+    shell_parse_result_t parsed = {0};
+    valid &= shell_parse_fast(pipelines[i], strlen(pipelines[i]), NULL,
+                              &parsed) == SHELL_OK &&
+             parsed.count == 1 &&
+             (parsed.cmds[0].features & SHELL_FEAT_BACKGROUND) != 0;
+  }
+  parser_test("Empty case connectors never attach to an earlier command",
+              valid);
+}
+
 static void parser_test_document_pipeline_modifiers(void) {
   static const char *const cases[] = {
       "time -p ! cat <<<body | cat",
@@ -14795,6 +14914,8 @@ static int run_parser(int argc, char **argv) {
   parser_test_pipeline_time_metadata();
   parser_test_prefix_scan_scaling();
   parser_test_named_document_and_negation_metadata();
+  parser_test_document_feature_context();
+  parser_test_empty_case_connector_features();
   parser_test_document_pipeline_modifiers();
   parser_test_semantic_classifier_boundaries();
   parser_test_nested_double_quote_boundaries();

@@ -1848,6 +1848,32 @@ static void source_command_word_subscript(void) {
     CHECK(((all & SHELL_FEAT_GLOBS) != 0) == features[c].globs);
   }
 
+  /* A redirect operand is not the command word. The graph must retain the
+   * complete following NAME[...] as argv[0], not punctuation fragments. */
+  static const char *const redirected[] = {
+      ">f a[;] x",   ">f x=1 a[;] x", "{fd}>f a[;] x",     "<f a[;] x",
+      "3>&1 a[;] x", ">f >g a[;] x",  ">f <<<data a[;] x",
+  };
+  for (size_t c = 0; c < sizeof(redirected) / sizeof(*redirected); c++) {
+    CHECK(shell_dep_graph_parse(redirected[c], strlen(redirected[c]),
+                                "/workspace", &limits,
+                                &source_graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&source_graph).valid);
+    unsigned commands = 0;
+    for (uint32_t n = 0; n < source_graph.node_count; n++) {
+      if (source_graph.nodes[n].type != SHELL_NODE_CMD)
+        continue;
+      const shell_dep_cmd_t *command = &source_graph.nodes[n].cmd;
+      commands++;
+      CHECK(command->token_count == 2);
+      CHECK(command->token_lens[0] == 4 &&
+            memcmp(command->tokens[0], "a[;]", 4) == 0);
+      CHECK(command->token_lens[1] == 1 && command->tokens[1][0] == 'x');
+      CHECK(!command->effective_command_known);
+    }
+    CHECK(commands == 1);
+  }
+
   /* The bracket is a glob pattern, so the command name is dynamic, as for
    * `a[x]`; only a bracket that is not a pattern names a fixed command. */
   static const struct {

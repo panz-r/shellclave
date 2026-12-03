@@ -693,7 +693,7 @@ static bool scan_word_token(const char *cmd, uint32_t end, uint32_t *position) {
 }
 
 static bool scan_tokens(const char *cmd, uint32_t range_start,
-                        uint32_t range_len, bool compound_command,
+                        uint32_t range_len, shell_command_kind_t kind,
                         dep_token_list_t *out) {
   /* Instrument complete source passes, not just successful token probes. */
   SHELL_SOURCE_WORD_SCAN(range_len);
@@ -729,7 +729,8 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
     if (pos >= end)
       break;
 
-    if (compound_command && out->count == 0 && cmd[pos] == '(') {
+    if (kind == SHELL_COMMAND_ARITHMETIC && out->count == 0 &&
+        pos == range_start && cmd[pos] == '(') {
       size_t content, expression_end, after;
       if (shell_source_arithmetic_command(cmd, end, pos, &content,
                                           &expression_end, &after) ==
@@ -738,7 +739,8 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
         continue;
       }
     }
-    if (compound_command && out->count == 0 && cmd[pos] == '[') {
+    if (kind == SHELL_COMMAND_CONDITIONAL && out->count == 0 &&
+        pos == range_start && cmd[pos] == '[') {
       shell_conditional_t condition = shell_conditional_parse(cmd, end, pos);
       if (condition.frame == SHELL_CONDITIONAL_COMPLETE) {
         pos = (uint32_t)condition.after;
@@ -747,6 +749,7 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
     }
     uint32_t tok_start = pos;
     bool is_redirect_operand = redirect_operand_pending;
+    redirect_operand_pending = false;
     /* The word after `>&` is its NUMBER operand even when a redirect operator
      * touches it: `2>&1>f` is `2>&1` and `>f`, so `1` is not the descriptor
      * prefix of a `1>` redirect. */
@@ -761,7 +764,7 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
       duplication_operand_pending = false;
     }
     shell_lex_redirect_t redirect;
-    bool has_redirect = !duplication_operand &&
+    bool has_redirect = !is_redirect_operand && !duplication_operand &&
                         shell_source_redirect_at(cmd, pos, end, &redirect);
     uint32_t redirect_end = pos;
     if (has_redirect) {
@@ -777,16 +780,11 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
         pos = (uint32_t)after;
         continue;
       }
-      redirect_operand_pending = true;
       redirect_end = (uint32_t)shell_source_skip_escaped_line_endings(
           cmd, end, redirect.operator_end);
       if (redirect.duplicate) {
         redirect_end = (uint32_t)shell_source_redirect_close_end(
             cmd, redirect.operator_end, end);
-        /* `>&-` and `<&-` include their close operand in the same token.
-         * Unlike `>&1`, no following word is the redirect operand. */
-        if (redirect_end != redirect.operator_end)
-          redirect_operand_pending = false;
       }
     }
 
@@ -817,6 +815,8 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
       /* A raw close marker is part of the graph's operator token. */
       duplication_operand_pending =
           redirect.duplicate && redirect.operator_end == pos;
+      redirect_operand_pending = shell_source_redirection_consumes_word(
+          cmd + tok_start, pos - tok_start);
       uint32_t target = pos;
       while (target < end) {
         size_t target_continued =
@@ -877,9 +877,7 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
       out->tokens[out->count].len = pos - tok_start;
       out->count++;
       shell_source_assignment_word_t assignment;
-      if (is_redirect_operand)
-        redirect_operand_pending = false;
-      if (plain_word && !is_redirect_operand) {
+      if (plain_word && !is_redirect_operand && !command_word_seen) {
         if (shell_source_parse_scalar_assignment_word(
                 cmd + tok_start, end - tok_start, &assignment))
           assignment_seen = true;
@@ -6570,7 +6568,8 @@ static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
       uint32_t start = context->fast->groups[group].end;
       uint32_t length =
           context->execution->pipeline.group_tail[group].redirect_end - start;
-      if (scan_tokens(context->cmd, start, length, false, &source->tokens))
+      if (scan_tokens(context->cmd, start, length, SHELL_COMMAND_SIMPLE,
+                      &source->tokens))
         return false;
     }
     bool invalid_dup = false;
@@ -16942,10 +16941,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       continue;
 
     dep_token_list_t tokens = {0};
-    if (scan_tokens(cmd, range->start, range->len,
-                    range->kind == SHELL_COMMAND_ARITHMETIC ||
-                        range->kind == SHELL_COMMAND_CONDITIONAL,
-                    &tokens) ||
+    if (scan_tokens(cmd, range->start, range->len, range->kind, &tokens) ||
         tokens.malformed || tokens.count == 0)
       continue;
 
@@ -17426,10 +17422,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       token_length--;
 
     dep_token_list_t tokens;
-    if (scan_tokens(cmd, rstart, token_length,
-                    range->kind == SHELL_COMMAND_ARITHMETIC ||
-                        range->kind == SHELL_COMMAND_CONDITIONAL,
-                    &tokens))
+    if (scan_tokens(cmd, rstart, token_length, range->kind, &tokens))
       out->status |= SHELL_DEP_STATUS_TRUNCATED;
     if (tokens.malformed) {
       out->node_count = 0;
@@ -21176,9 +21169,12 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
   return false;
 }
 
-/* Validate one nonempty ordinary word span within a bounded scanner budget. */
-static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
-                                                        size_t length) {
+/* Validate one nonempty word span within a bounded scanner budget. Only
+ * argv[0] may use command-position NAME[...] framing. Its first balanced
+ * subscript can contain otherwise separating bytes, but its suffix remains
+ * subject to the ordinary word boundary rules. */
+static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
+    const char *word, size_t length, bool command_word) {
   if (length > 4096)
     return true;
   shell_source_operation_t previous = shell_source_operation_suspend();
@@ -21186,30 +21182,23 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
   size_t after = 0;
   bool complete =
       shell_source_skip_complete_shell_word(word, length, 0, &after);
+  if (command_word && (!complete || after != length)) {
+    size_t open, subscript_after;
+    if (shell_source_word_subscript(word, length, 0, &open, &subscript_after)) {
+      after = subscript_after;
+      complete = after == length || shell_source_skip_complete_shell_word(
+                                        word, length, after, &after);
+    }
+  }
   bool limited = shell_source_scratch_exhausted();
   shell_source_operation_end();
   shell_source_operation_restore(previous);
   return limited || (complete && after == length);
 }
 
-/* The first executable word may have Bash's command-position NAME[...]
- * subscript spelling. The ordinary word scanner must reject this spelling in
- * subsequent argument or redirection-operand positions. */
-static SHELL_NONNULL(1) bool dep_source_command_subscript_span_valid(
-    const char *word, size_t length) {
-  if (length > 4096)
-    return true;
-  shell_source_operation_t previous = shell_source_operation_suspend();
-  shell_source_operation_begin(word, length);
-  size_t open = 0, after = 0, rest = 0;
-  bool complete = shell_source_word_subscript(word, length, 0, &open, &after) &&
-                  shell_source_skip_complete_shell_word(
-                      word + after, length - after, 0, &rest) &&
-                  after + rest == length;
-  bool limited = shell_source_scratch_exhausted();
-  shell_source_operation_end();
-  shell_source_operation_restore(previous);
-  return limited || complete;
+static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
+                                                        size_t length) {
+  return dep_source_word_span_valid_context(word, length, false);
 }
 
 /* Expandable heredocs are not ordinary shell words: quotes are literal,
@@ -21968,12 +21957,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                i);
           break;
         }
-        if (!dep_source_word_span_valid(n->cmd.tokens[j],
-                                        n->cmd.token_lens[j]) &&
-            !(j == 0 && n->cmd.kind == SHELL_COMMAND_SIMPLE &&
-              n->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-              dep_source_command_subscript_span_valid(n->cmd.tokens[j],
-                                                      n->cmd.token_lens[j])))
+        if (!dep_source_word_span_valid_context(
+                n->cmd.tokens[j], n->cmd.token_lens[j],
+                j == 0 && n->cmd.kind == SHELL_COMMAND_SIMPLE))
           dep_validation_error(&r, "CMD node %u: invalid argv word span", i);
       }
       const char *occurrence = dep_execution_occurrence(n);

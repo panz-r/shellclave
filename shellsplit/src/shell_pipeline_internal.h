@@ -183,7 +183,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
           token.type == SHELL_TOKEN_SEMICOLON && (token.start[0] == '\n');
       /* A physical newline after a binary list operator is continuation,
        * not a new list. The lexical API still exposes that newline token. */
-      if (newline &&
+      if (newline && last_range == UINT32_MAX && closed == UINT16_MAX &&
           (connector == SHELL_TYPE_PIPELINE || connector == SHELL_TYPE_AND ||
            connector == SHELL_TYPE_OR))
         continue;
@@ -191,7 +191,8 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
         input_unit++;
       /* `&` already terminates its execution unit. Following newlines start
        * new input units, but retain the background successor and connector. */
-      if (newline && connector == SHELL_TYPE_BACKGROUND)
+      if (newline && last_range == UINT32_MAX && closed == UINT16_MAX &&
+          connector == SHELL_TYPE_BACKGROUND)
         continue;
       if (closed != UINT16_MAX)
         index->group_successor[closed] = next;

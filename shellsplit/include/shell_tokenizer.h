@@ -188,6 +188,7 @@ typedef enum {
  * Ordinary operand glob detection is suppressed; supported active RHS stars
  * set SHELL_FEAT_GLOBS for conditional pattern matching. Executable children
  * establish their own shell-command feature context.
+ * Scalar assignment values suppress pathname expansion.
  * Extglob alternatives are pattern data; active expansions within them still
  * contribute their feature bits, including nested executable-child features.
  */
@@ -365,7 +366,8 @@ typedef struct {
    * case_first_clause is UINT16_MAX for an empty case. */
   uint32_t case_selector_start, case_selector_length, case_end_start;
   uint16_t case_first_clause, case_clause_count;
-  uint32_t features; /* Compound syntax, selectors and case patterns. */
+  uint32_t features; /* Compound syntax, selectors, case patterns and trailing
+                        redirects. */
 } shell_group_t;
 
 typedef enum {

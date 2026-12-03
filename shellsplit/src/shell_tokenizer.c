@@ -218,6 +218,8 @@ typedef struct {
    * command. */
   bool token_after_compound;
   bool token_array_assignment;
+  bool token_scalar_assignment;
+  bool declaration_operands;
   /* The reserved word the current token is at command position, or ends the
    * list right after a compound command: `if`, `then`, `elif`, `else` or `fi`;
    * SHELL_KEYWORD_NONE otherwise. */
@@ -271,9 +273,34 @@ static SHELL_NONNULL(1, 2) void fast_array_context_init(
 
 static SHELL_NONNULL(1) bool fast_array_context_next(
     fast_array_context_t *context) {
+  uint8_t prior_prefix = context->state.lexical_prefix;
+  size_t prior_end = context->state.lexical_operand_end;
+  bool prior_redirect = context->state.lexical_redirect_operand;
   if (!shell_tokenizer_next_unstructured(&context->state, &context->token))
     return false;
+  bool continued_word = prior_end != 0 && shell_tokenizer_token_continues_word(
+                                              &context->token, prior_end);
+  shell_source_assignment_word_t scalar;
+  context->token_scalar_assignment =
+      ((prior_prefix &
+        (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS)) ||
+       context->declaration_operands) &&
+      !continued_word && !(prior_redirect && prior_end == 0) &&
+      !shell_token_type_is_syntax(context->token.type) &&
+      context->token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT &&
+      shell_source_parse_scalar_assignment_word(
+          context->token.start, context->state.length - context->token.position,
+          &scalar);
   context->ready = true;
+  if (shell_token_type_is_separator(context->token.type) ||
+      shell_token_type_is_expression_command(context->token.type) ||
+      context->token.type == SHELL_TOKEN_GROUP_START ||
+      context->token.type == SHELL_TOKEN_GROUP_END ||
+      context->token.type == SHELL_TOKEN_SUBSHELL_START ||
+      context->token.type == SHELL_TOKEN_SUBSHELL_END)
+    context->declaration_operands = false;
+  else if (context->state.lexical_prefix & LEXICAL_DECLARATION_OPERANDS)
+    context->declaration_operands = true;
   context->token_array_assignment = false;
   context->token_keyword = SHELL_KEYWORD_NONE;
   bool was_compound_end = context->compound_end;
@@ -420,6 +447,7 @@ static void fast_case_boundary(fast_array_context_t *context, size_t end,
   context->prefix = shell_pipeline_prefix_state_initial(starts_body);
   context->compound_end = !starts_body;
   context->redirect_operand = false;
+  context->declaration_operands = false;
   context->word_end = 0;
   context->syntax_end = end;
 }
@@ -471,6 +499,8 @@ typedef enum {
   FAST_FEATURE_CONDITIONAL_WORD,
   FAST_FEATURE_CASE_PATTERNS,
   FAST_FEATURE_COMMAND_BODY,
+  /* A range split by a document redirect is not a new command boundary. */
+  FAST_FEATURE_COMMAND_TAIL,
 } fast_feature_context_t;
 
 typedef struct {
@@ -490,7 +520,8 @@ static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
 static SHELL_NONNULL(1, 4) void detect_features_impl(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
-    const fast_case_feature_span_t *case_spans, size_t case_span_count);
+    const fast_case_feature_span_t *case_spans, size_t case_span_count,
+    uint8_t tail_prefix);
 
 /* A recognized command-substitution body begins after its opener. Check only
  * that prefix, not quoted source elsewhere in the containing command. */
@@ -591,11 +622,10 @@ static SHELL_NONNULL(1,
 /* Gather features in one immutable source range. Only command-body contexts
  * collect lexical control words; operand contexts still discover executable
  * children and give each child its own command-body context. */
-static SHELL_NONNULL(1,
-                     4) void detect_features(const char *cmd, uint32_t start,
-                                             uint32_t len, uint32_t *features,
-                                             bool allow_initial_time,
-                                             fast_feature_context_t context) {
+static SHELL_NONNULL(1, 4) void detect_features_with_prefix(
+    const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
+    bool allow_initial_time, fast_feature_context_t context,
+    uint8_t tail_prefix) {
   static _Thread_local unsigned nesting;
   if (nesting >= SHELL_MAX_SUBCOMMANDS)
     return;
@@ -610,13 +640,22 @@ static SHELL_NONNULL(1,
     detect_control_features(cmd, start, len, features, allow_initial_time,
                             spans, &span_count);
     detect_features_impl(cmd, start, len, features, allow_initial_time, context,
-                         spans, span_count);
+                         spans, span_count, tail_prefix);
   } else {
     detect_features_impl(cmd, start, len, features, allow_initial_time, context,
-                         NULL, 0);
+                         NULL, 0, tail_prefix);
   }
   shell_source_scope_end(previous);
   nesting--;
+}
+
+static SHELL_NONNULL(1,
+                     4) void detect_features(const char *cmd, uint32_t start,
+                                             uint32_t len, uint32_t *features,
+                                             bool allow_initial_time,
+                                             fast_feature_context_t context) {
+  detect_features_with_prefix(cmd, start, len, features, allow_initial_time,
+                              context, 0);
 }
 
 uint32_t shell_tokenizer_body_control_features(const char *input,
@@ -635,11 +674,13 @@ uint32_t shell_tokenizer_body_control_features(const char *input,
 static SHELL_NONNULL(1, 4) void detect_features_impl(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
-    const fast_case_feature_span_t *case_spans, size_t case_span_count) {
+    const fast_case_feature_span_t *case_spans, size_t case_span_count,
+    uint8_t tail_prefix) {
   const char *p = cmd + start;
   uint32_t i = 0;
   size_t next_case_span = 0;
   size_t bracket_examined = 0;
+  size_t pathname_suppressed_until = 0;
   bool in_single_quotes = false;
   bool in_double_quotes = false;
   /* Nested command bodies are shell source with deferred documents, not a
@@ -652,10 +693,18 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     body_count = 0;
   fast_array_context_t array_context;
   fast_array_context_init(&array_context, p, len, allow_initial_time);
-  if (context == FAST_FEATURE_CONDITIONAL_WORD) {
-    array_context.command_start = array_context.prefix_open = false;
+  if (context == FAST_FEATURE_CONDITIONAL_WORD ||
+      context == FAST_FEATURE_COMMAND_TAIL) {
+    array_context.prefix_open = false;
+    array_context.command_start =
+        context == FAST_FEATURE_COMMAND_TAIL &&
+        (tail_prefix & LEXICAL_ASSIGNMENT_ALLOWED) != 0;
     array_context.state.lexical_command_position = false;
-    array_context.state.lexical_prefix &= (uint8_t)~LEXICAL_ASSIGNMENT_ALLOWED;
+    array_context.state.lexical_prefix =
+        context == FAST_FEATURE_COMMAND_TAIL ? tail_prefix : 0;
+    array_context.declaration_operands =
+        context == FAST_FEATURE_COMMAND_TAIL &&
+        (tail_prefix & LEXICAL_DECLARATION_OPERANDS) != 0;
   }
 
   while (i < len) {
@@ -680,6 +729,15 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       continue;
     }
     char c = p[i];
+    if (!in_single_quotes && !in_double_quotes &&
+        (context == FAST_FEATURE_COMMAND_BODY ||
+         context == FAST_FEATURE_COMMAND_TAIL) &&
+        shell_identifier_start(c) && fast_lexical_token_at(&array_context, i) &&
+        array_context.token_scalar_assignment) {
+      size_t after;
+      if (shell_source_skip_complete_shell_word(p, len, i, &after))
+        pathname_suppressed_until = after;
+    }
     if (!in_single_quotes && !in_double_quotes && c == '[' &&
         fast_lexical_token_at(&array_context, i) &&
         array_context.token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
@@ -788,6 +846,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
          * expansion stands, unless a `[[ ]]` operand matches it as a pattern.
          */
         if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
+            i >= pathname_suppressed_until &&
             (*features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) !=
                 (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) {
           unsigned kinds =
@@ -1079,7 +1138,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     case '*':
     case '?':
       // Globs do NOT expand in double quotes
-      if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD) {
+      if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
+          i >= pathname_suppressed_until) {
         *features |= SHELL_FEAT_GLOBS;
       }
       break;
@@ -1090,7 +1150,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       // test command are not globs. A failed probe has examined its word, so
       // no opener inside that span repeats it.
       if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
-          i >= bracket_examined) {
+          i >= bracket_examined && i >= pathname_suppressed_until) {
         shell_source_glob_probe_t probe =
             shell_source_probe_glob_bracket(p, len, i);
         if (probe.complete)
@@ -1201,62 +1261,23 @@ static SHELL_NONNULL(1, 2) void merge_heredoc_features(
  * would in an otherwise identical complete parse. */
 static void normalize_result_metadata(const char *cmd, size_t cmd_len,
                                       shell_parse_result_t *result) {
-  /* A source range is not necessarily a command boundary: here-strings and
-   * heredocs are emitted as separate lexical fragments. Re-lexing a later
-   * fragment from offset zero would promote ordinary words such as `[[` to
-   * compound syntax despite a redirect or earlier command already owning the
-   * executable position. Use the complete source's stage ownership. */
   shell_execution_map_t execution;
   shell_execution_map_build(cmd, cmd_len, result, &execution);
-  /* Inline documents create separate fast ranges without opening a new
-   * command position. Re-scanning a later range alone can invent a [[...]]
-   * conditional or combine bracket-delimited ordinary argv into a glob.
-   * Reconcile just those grammar-sensitive feature bits in the original
-   * command context; do not reclassify nested executable substitutions.
-   * Only these bits are cleared; expandable heredoc body feature bits such
-   * as SHELL_FEAT_VARS stay attached to the declaration range. */
-  for (uint32_t owner = 0; owner < result->count; owner++) {
-    if (execution.owner[owner] != owner || !execution.stage[owner] ||
-        owner + 1 == result->count || execution.owner[owner + 1] != owner)
-      continue;
-    bool inline_document = false;
-    for (uint32_t j = owner; j < result->count && execution.owner[j] == owner;
-         j++)
-      inline_document |= (result->cmds[j].type &
-                          (SHELL_TYPE_HERESTRING | SHELL_TYPE_HEREDOC)) != 0;
-    if (!inline_document)
-      continue;
-    uint32_t stage_features = 0;
-    detect_features(cmd, execution.start[owner],
-                    execution.end[owner] - execution.start[owner],
-                    &stage_features, true, FAST_FEATURE_COMMAND_BODY);
-    uint32_t spurious =
-        (SHELL_FEAT_GLOBS | SHELL_FEAT_CONDITIONALS) & ~stage_features;
-    if (!spurious)
-      continue;
-    for (uint32_t j = owner; j < result->count && execution.owner[j] == owner;
-         j++) {
-      /* The document's own operand/body may contain a genuine executable
-       * substitution with its own conditional or glob; only the resumed
-       * ordinary-word fragments were wrongly re-lexed as command starts. */
-      if ((result->cmds[j].type &
-           (SHELL_TYPE_HERESTRING | SHELL_TYPE_HEREDOC)) == 0)
-        result->cmds[j].features &= ~spurious;
-    }
-  }
   for (uint32_t i = 0; i < result->count; i++) {
-    shell_tokenizer_state_t lexer;
-    shell_tokenizer_init_prechecked(&lexer, cmd + result->cmds[i].start,
-                                    result->cmds[i].len);
-    shell_token_t token;
-    if (shell_tokenizer_next_unstructured(&lexer, &token) &&
-        execution.owner[i] == i && execution.stage[i]) {
-      if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
-        result->cmds[i].kind = SHELL_COMMAND_ARITHMETIC;
-        result->cmds[i].features |= SHELL_FEAT_ARITH;
-      } else if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-        result->cmds[i].kind = SHELL_COMMAND_CONDITIONAL;
-        result->cmds[i].features |= SHELL_FEAT_CONDITIONALS;
+    /* A document suffix remains ordinary argument syntax. */
+    if (execution.owner[i] == i && execution.stage[i]) {
+      shell_tokenizer_state_t lexer;
+      shell_tokenizer_init_prechecked(&lexer, cmd + result->cmds[i].start,
+                                      result->cmds[i].len);
+      shell_token_t token;
+      if (shell_tokenizer_next_unstructured(&lexer, &token)) {
+        if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
+          result->cmds[i].kind = SHELL_COMMAND_ARITHMETIC;
+          result->cmds[i].features |= SHELL_FEAT_ARITH;
+        } else if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
+          result->cmds[i].kind = SHELL_COMMAND_CONDITIONAL;
+          result->cmds[i].features |= SHELL_FEAT_CONDITIONALS;
+        }
       }
     }
     if (result->cmds[i].type == SHELL_TYPE_SIMPLE &&
@@ -1273,6 +1294,10 @@ static void normalize_result_metadata(const char *cmd, size_t cmd_len,
     if (!group->end)
       continue;
     group->features |= SHELL_FEAT_GROUP;
+    uint32_t tail_end = (uint32_t)execution.pipeline.group_tail[i].redirect_end;
+    if (tail_end > group->end)
+      detect_features(cmd, group->end, tail_end - group->end, &group->features,
+                      false, FAST_FEATURE_COMMAND_TAIL);
     if (group->kind == SHELL_GROUP_IF)
       group->features |= SHELL_FEAT_IF;
     if (execution.pipeline.group_connector[i] == SHELL_TYPE_PIPELINE ||
@@ -1299,10 +1324,24 @@ static void normalize_result_metadata(const char *cmd, size_t cmd_len,
         result->cmds[i].features |= SHELL_FEAT_PIPELINE;
         if (stage.range != UINT32_MAX)
           result->cmds[stage.range].features |= SHELL_FEAT_PIPELINE;
+        /* A pipeline ending in an empty compound has no final command
+         * range to carry its background connector. Keep that connector on
+         * the preceding real pipeline member, not on an unrelated range. */
+        uint32_t limit =
+            shell_pipeline_range_limit(result, &execution.pipeline, i);
+        while (stage.group && stage.range == UINT32_MAX) {
+          if (stage.group->features & SHELL_FEAT_BACKGROUND) {
+            result->cmds[i].features |= SHELL_FEAT_BACKGROUND;
+            break;
+          }
+          if (!shell_pipeline_next(cmd, cmd_len, result, &execution.pipeline,
+                                   limit, &cursor, &end, &stage))
+            break;
+        }
       }
     }
-    if (result->cmds[i].type == SHELL_TYPE_BACKGROUND && i > 0)
-      result->cmds[i - 1].features |= SHELL_FEAT_BACKGROUND;
+    if (execution.pipeline.local_background[i])
+      result->cmds[i].features |= SHELL_FEAT_BACKGROUND;
   }
   for (uint32_t root = 0; root < result->count; root++) {
     if (execution.owner[root] != root || !execution.stage[root])
@@ -1611,6 +1650,15 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                            : 0;                                                \
   } while (0)
 
+/* Only a received list boundary reopens reserved-word recognition. The
+ * original forward iterator has already committed the document's stage. */
+#define DETECT_RANGE_FEATURES(s, len, features)                                \
+  detect_features_with_prefix(                                                 \
+      cmd, (s), (len), (features), execution_pipeline_start,                   \
+      subcmd_start == fragment_start ? FAST_FEATURE_COMMAND_TAIL               \
+                                     : FAST_FEATURE_COMMAND_BODY,              \
+      fragment_prefix)
+
   // Helper to trim outer whitespace and emit one parsed subcommand record.
 #define RECORD_SUBCMD(s, e, type_val)                                          \
   do {                                                                         \
@@ -1628,8 +1676,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       result->cmds[subcmd_idx].group_kinds = group_kinds;                      \
       CURRENT_SECTION(result->cmds[subcmd_idx].role,                           \
                       result->cmds[subcmd_idx].arm);                           \
-      detect_features(cmd, _s, _e - _s, &result->cmds[subcmd_idx].features,    \
-                      execution_pipeline_start, FAST_FEATURE_COMMAND_BODY);    \
+      DETECT_RANGE_FEATURES(_s, _e - _s, &result->cmds[subcmd_idx].features);  \
       if (group_kinds & SHELL_GROUP_IF)                                        \
         result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;                    \
       subcmd_idx++;                                                            \
@@ -1662,8 +1709,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                       result->cmds[subcmd_idx].arm);                           \
       if (group_kinds & SHELL_GROUP_IF)                                        \
         result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;                    \
-      detect_features(cmd, _s, _e - _s, &result->cmds[subcmd_idx].features,    \
-                      execution_pipeline_start, FAST_FEATURE_COMMAND_BODY);    \
+      DETECT_RANGE_FEATURES(_s, _e - _s, &result->cmds[subcmd_idx].features);  \
       subcmd_idx++;                                                            \
     }                                                                          \
   } while (0)
@@ -1708,6 +1754,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         &result->groups[group_descriptor_stack[--group_descriptor_depth]];     \
     _group->end = (end_val);                                                   \
     _group->command_count = (uint16_t)(subcmd_idx - _group->first_command);    \
+    last_closed_group_first_command = _group->first_command;                   \
   } while (0)
 
 #define CLOSE_CASE(start_val, end_val)                                         \
@@ -1728,6 +1775,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
 
   uint32_t pos = 0;
   uint32_t subcmd_start = 0;
+  uint32_t fragment_start = UINT32_MAX;
+  uint8_t fragment_prefix = 0;
   /* Emitted fragments are not stage boundaries. Keep their grammar context
    * across inline documents; prefix facts come from the forward iterator. */
   bool execution_pipeline_start = true;
@@ -1743,6 +1792,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   bool in_quotes = false;
   char quote_char = 0;
   uint32_t last_closed_group_end = UINT32_MAX;
+  uint32_t last_closed_group_first_command = 0;
   uint32_t function_paren_close = UINT32_MAX;
   uint32_t heredoc_prefix_start = UINT32_MAX;
   int paren_depth = 0;              // Track all non-arithmetic parentheses
@@ -2682,8 +2732,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                           result->cmds[subcmd_idx].arm);
           if (group_kinds & SHELL_GROUP_IF)
             result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-          detect_features(cmd, s, e - s, &result->cmds[subcmd_idx].features,
-                          execution_pipeline_start, FAST_FEATURE_COMMAND_BODY);
+          DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
           subcmd_idx++;
           /* The incoming pipe belongs to the command stage, not to each
            * subsequently emitted redirect fragment. */
@@ -2691,8 +2740,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         }
       }
 
-      // Start herestring as new subcommand
-      if (subcmd_idx >= max_cmds) {
+      // Only a retained here-string range consumes a command slot.
+      if (!trailing_group_redirect && subcmd_idx >= max_cmds) {
         result->status = SHELL_STATUS_TRUNCATED;
         result->count = subcmd_idx;
         goto truncated;
@@ -2716,7 +2765,11 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         if (trailing_group_redirect) {
           /* A here-string after a compound group is a redirection on that
            * group, not a synthetic executable stage. */
-          subcmd_start = pos;
+          fragment_start = subcmd_start = pos;
+          fragment_prefix =
+              documents.state.lexical_prefix |
+              (documents.declaration_operands ? LEXICAL_DECLARATION_OPERANDS
+                                              : 0);
           current_type = SHELL_TYPE_SIMPLE;
           continue;
         }
@@ -2726,6 +2779,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         result->cmds[subcmd_idx].type = SHELL_TYPE_HERESTRING;
         result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
         result->cmds[subcmd_idx].features = SHELL_FEAT_HERESTRING;
+        if (redirect_prefix_start < herestring_start &&
+            cmd[redirect_prefix_start] == '{')
+          result->cmds[subcmd_idx].features |= SHELL_FEAT_NAMED_FD;
         /* The operand is data, not a control-flow command, but its variable,
          * command and process expansions belong to this execution stage. */
         detect_expansion_features(cmd + string_start, string_len, false, false,
@@ -2751,8 +2807,11 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         }
         subcmd_idx++;
 
-        // Start next subcommand
-        subcmd_start = pos;
+        // Start next fragment of the same command.
+        fragment_start = subcmd_start = pos;
+        fragment_prefix =
+            documents.state.lexical_prefix |
+            (documents.declaration_operands ? LEXICAL_DECLARATION_OPERANDS : 0);
         current_type = SHELL_TYPE_SIMPLE;
         current_pipe_input_mode = SHELL_PIPE_MODE_NONE;
 
@@ -2818,8 +2877,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                           result->cmds[subcmd_idx].arm);
           if (group_kinds & SHELL_GROUP_IF)
             result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-          detect_features(cmd, s, e - s, &result->cmds[subcmd_idx].features,
-                          execution_pipeline_start, FAST_FEATURE_COMMAND_BODY);
+          DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
           subcmd_idx++;
           current_pipe_input_mode = SHELL_PIPE_MODE_NONE;
         }
@@ -2870,6 +2928,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         result->cmds[subcmd_idx].type = SHELL_TYPE_HEREDOC;
         result->cmds[subcmd_idx].pipe_input_mode = current_pipe_input_mode;
         result->cmds[subcmd_idx].features = SHELL_FEAT_HEREDOC;
+        if (redirect_prefix_start < heredoc_start &&
+            cmd[redirect_prefix_start] == '{')
+          result->cmds[subcmd_idx].features |= SHELL_FEAT_NAMED_FD;
         result->cmds[subcmd_idx].group_depth = group_depth;
         result->cmds[subcmd_idx].group_kinds = group_kinds;
         CURRENT_SECTION(result->cmds[subcmd_idx].role,
@@ -2891,8 +2952,11 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         }
         subcmd_idx++;
 
-        // Start next subcommand after delimiter
-        subcmd_start = pos;
+        // Start next fragment of the same command after the delimiter.
+        fragment_start = subcmd_start = pos;
+        fragment_prefix =
+            documents.state.lexical_prefix |
+            (documents.declaration_operands ? LEXICAL_DECLARATION_OPERANDS : 0);
         current_type = SHELL_TYPE_SIMPLE;
         current_pipe_input_mode = SHELL_PIPE_MODE_NONE;
 
@@ -2945,7 +3009,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       if (c == '&' && !logical_and) {
         if (subcmd_start < pos)
           RECORD_SUBCMD(subcmd_start, pos, current_type);
-        if (subcmd_idx > 0)
+        if (subcmd_idx > 0 && (last_closed_group_end == UINT32_MAX ||
+                               subcmd_idx > last_closed_group_first_command))
           result->cmds[subcmd_idx - 1].features |= SHELL_FEAT_BACKGROUND;
         pos++;
         subcmd_start = pos;
@@ -2982,9 +3047,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                             result->cmds[subcmd_idx].arm);
             if (group_kinds & SHELL_GROUP_IF)
               result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-            detect_features(cmd, s, e - s, &result->cmds[subcmd_idx].features,
-                            execution_pipeline_start,
-                            FAST_FEATURE_COMMAND_BODY);
+            DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
             subcmd_idx++;
           }
         }
@@ -3024,9 +3087,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                             result->cmds[subcmd_idx].arm);
             if (group_kinds & SHELL_GROUP_IF)
               result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-            detect_features(cmd, s, e - s, &result->cmds[subcmd_idx].features,
-                            execution_pipeline_start,
-                            FAST_FEATURE_COMMAND_BODY);
+            DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
             subcmd_idx++;
           }
         }
@@ -3066,15 +3127,14 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                             result->cmds[subcmd_idx].arm);
             if (group_kinds & SHELL_GROUP_IF)
               result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-            detect_features(cmd, s, e - s, &result->cmds[subcmd_idx].features,
-                            execution_pipeline_start,
-                            FAST_FEATURE_COMMAND_BODY);
+            DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
             subcmd_idx++;
           }
         }
 
         // Start new subcommand with PIPELINE type
-        if (subcmd_idx > 0)
+        if (subcmd_idx > 0 && (last_closed_group_end == UINT32_MAX ||
+                               subcmd_idx > last_closed_group_first_command))
           result->cmds[subcmd_idx - 1].features |= SHELL_FEAT_PIPELINE;
         size_t pipe_after = pos + 1;
         bool pipe_stderr = shell_source_match_logical_punctuation(
@@ -3129,9 +3189,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                             result->cmds[subcmd_idx].arm);
             if (group_kinds & SHELL_GROUP_IF)
               result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-            detect_features(cmd, s, e - s, &result->cmds[subcmd_idx].features,
-                            execution_pipeline_start,
-                            FAST_FEATURE_COMMAND_BODY);
+            DETECT_RANGE_FEATURES(s, e - s, &result->cmds[subcmd_idx].features);
             subcmd_idx++;
           }
         }
@@ -3314,9 +3372,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                       result->cmds[subcmd_idx].arm);
       if (group_kinds & SHELL_GROUP_IF)
         result->cmds[subcmd_idx].features |= SHELL_FEAT_IF;
-      detect_features(cmd, start_pos, end_pos - start_pos,
-                      &result->cmds[subcmd_idx].features,
-                      execution_pipeline_start, FAST_FEATURE_COMMAND_BODY);
+      DETECT_RANGE_FEATURES(start_pos, end_pos - start_pos,
+                            &result->cmds[subcmd_idx].features);
       subcmd_idx++;
     }
   }

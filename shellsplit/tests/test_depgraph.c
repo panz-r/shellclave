@@ -14741,6 +14741,53 @@ TEST(validation_rejects_argv_as_file_setup_operand) {
   pass_count++;
 }
 
+TEST(timed_empty_stage_connector_scope) {
+  static const char *const sources[] = {
+      ": & time\nnext",
+      ": && time\nnext",
+      ": || time\nnext",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_dep_graph_t graph = {0};
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int next = find_cmd_tokens(&graph, "next", NULL);
+    ASSERT(next >= 0);
+    for (uint32_t e = 0; e < graph.edge_count; e++) {
+      const shell_dep_edge_t *edge = &graph.edges[e];
+      if (edge->to == (uint32_t)next)
+        ASSERT(edge->type != SHELL_EDGE_AND && edge->type != SHELL_EDGE_OR &&
+               edge->type != SHELL_EDGE_BACKGROUND);
+    }
+  }
+  pass_count++;
+}
+
+TEST(document_prefix_preserves_conditional_looking_argv) {
+  static const struct {
+    const char *source;
+    uint32_t count;
+  } cases[] = {
+      {"<<<x [[ y ]] tail", 4},
+      {"<<E [[ y ]]\nx\nE", 3},
+      {">f [[ y ]]", 3},
+  };
+  static const char *const expected[] = {"[[", "y", "]]", "tail"};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph = {0};
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int id = find_first_cmd(&graph);
+    ASSERT(id >= 0);
+    const shell_dep_cmd_t *cmd = &graph.nodes[id].cmd;
+    ASSERT(cmd->kind == SHELL_COMMAND_SIMPLE);
+    ASSERT(cmd->token_count == cases[i].count);
+    for (uint32_t arg = 0; arg < cmd->token_count; arg++)
+      ASSERT_STRN_EQ(cmd->tokens[arg], cmd->token_lens[arg], expected[arg]);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -14750,6 +14797,8 @@ int main(int argc, char **argv) {
   printf("Basic Commands:\n");
   RUN(supplied_fast_parser_contract);
   RUN(graph_pipeline_negation_parity);
+  RUN(timed_empty_stage_connector_scope);
+  RUN(document_prefix_preserves_conditional_looking_argv);
   RUN(validation_diagnostic_invariants);
 
   printf("\nOperators:\n");
