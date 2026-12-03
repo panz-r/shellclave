@@ -1611,7 +1611,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * agrees with the modeled
  * classifier; a dynamic target or an unmodeled shell interpreter cannot
  * establish NONE. Even under truncation, a retained Bash prefix that rules out
- * reading shell code from stdin precludes a positive consumption claim.
+ * reading shell code from stdin precludes a positive consumption claim,
+ * regardless of whether the effective target summary is retained. A retained
+ * dynamic target or static unmodeled interpreter still cannot establish NONE.
  * A provable
  * literal arithmetic result, unary or binary string truth, static pattern
  * match, known-empty unary filesystem operand, invalid literal terminal
@@ -1688,7 +1690,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * setup edges. FD_OPEN also permits a
  * same-owner execution descriptor duplication. A CMD without explicit
  * redirects can retain the implicit |& duplication for persistent exec;
- * a retained static non-exec target or expression command contradicts it.
+ * a retained static non-exec target, definite replacement exec or expression
+ * command contradicts it.
  * FD_CLOSE is a same-owner
  * CMD/GROUP setup transition with a source descriptor and no target; TIME is
  * a descriptor-free structural edge from one TIME node to the directly timed
@@ -1728,7 +1731,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * stages, background state. A retained list connector cannot leave the
  * producer or enter the consumer of such a syntactic pipe pair. A definite
  * fd-0/1 pipe binding excludes retained nonpipe document or inherited FD
- * byte routes at that descriptor, including under truncation.
+ * byte routes at that descriptor, including under truncation. A local pipe
+ * binding on a CMD without explicit redirects also excludes a process-
+ * substitution byte route on the same standard descriptor. A routed PIPE
+ * edge from CMD fd 1 to CMD fd 0 must agree with both endpoint pairs when both
+ * are retained and definite.
  * An endpoint also has at most one
  * outgoing list connector, except that distinct AND and OR successors can
  * represent an if condition's alternatives. An AND/OR pair requires a

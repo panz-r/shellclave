@@ -19191,6 +19191,23 @@ static bool dep_conditional_file_name_valid(const shell_dep_doc_t *doc) {
   return dep_static_predicate_path_valid(doc);
 }
 
+/* Borrow the first count retained argv spans for replay. The caller has
+ * bounded count by token_count and SHELL_DEP_MAX_TOKENS. Return false for a
+ * missing or empty span; on success only entries below argv->count are set. */
+static SHELL_NONNULL(1, 3) bool dep_validation_replay_argv(
+    const shell_dep_cmd_t *cmd, uint32_t count, dep_token_list_t *argv) {
+  argv->malformed = false;
+  for (argv->count = 0; argv->count < count; ++argv->count) {
+    uint32_t i = argv->count;
+    const char *start = cmd->tokens[i];
+    uint32_t length = cmd->token_lens[i];
+    if (!start || !length)
+      return false;
+    argv->tokens[i] = (dep_token_t){start, length};
+  }
+  return true;
+}
+
 /* Truncation can omit a target summary, but a retained static wrapper
  * prefix can still establish which command was reached. Do not treat exec's
  * replacement target as a modeled builtin running in the current shell. */
@@ -19198,12 +19215,9 @@ static SHELL_NONNULL(1, 2) bool dep_validation_retained_builtin(
     const shell_dep_cmd_t *cmd, dep_token_t *target) {
   if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
-  dep_token_list_t argv = {.count = cmd->token_count};
-  for (uint32_t i = 0; i < argv.count; ++i) {
-    if (!cmd->tokens[i] || !cmd->token_lens[i])
-      return false;
-    argv.tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
-  }
+  dep_token_list_t argv;
+  if (!dep_validation_replay_argv(cmd, cmd->token_count, &argv))
+    return false;
   uint32_t effective = 0;
   bool dynamic = false;
   const dep_token_t *word = dep_effective_static_builtin(
@@ -19268,12 +19282,10 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
     /* The retained prefix must actually reach exec and its claimed target.
      * Truncation may remove later arguments, not change that prefix. */
-    dep_token_list_t argv = {.count = cmd->effective_command_token + 1};
-    for (uint32_t i = 0; i < argv.count; ++i) {
-      if (!cmd->tokens[i] || !cmd->token_lens[i])
-        return false;
-      argv.tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
-    }
+    dep_token_list_t argv;
+    if (!dep_validation_replay_argv(cmd, cmd->effective_command_token + 1,
+                                    &argv))
+      return false;
     uint32_t effective = 0;
     bool dynamic = false, persistent = false;
     const dep_token_t *word = dep_effective_static_builtin(
@@ -19313,18 +19325,67 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
   return false;
 }
 
+/* Recover facts that no omitted argv suffix can change. A missing target
+ * summary does not erase the retained wrapper/option prefix. Incomplete
+ * Bash options and an incomplete exec invocation remain conservative. */
+static bool dep_validation_truncated_stdin_code(const shell_dep_cmd_t *cmd) {
+  if (cmd->stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return true;
+  dep_token_list_t argv;
+  if (!dep_validation_replay_argv(cmd, cmd->token_count, &argv))
+    return true;
+  uint32_t effective = 0;
+  bool dynamic = false, persistent = false;
+  shell_dep_command_wrapper_t wrapper = SHELL_DEP_COMMAND_DIRECT;
+  const dep_token_t *word = dep_effective_static_builtin(
+      &argv, 0, &effective, &dynamic, &persistent, &wrapper, NULL);
+  if (dynamic)
+    return false; /* A reached dynamic target cannot prove a definite mode. */
+  if (!word)
+    return true;
+  if (wrapper == SHELL_DEP_COMMAND_BUILTIN &&
+      !shell_source_word_is_builtin(word->start, word->len))
+    return cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE;
+  if (dep_token_static_equals(word, "exec")) {
+    dep_exec_analysis_t exec = dep_analyze_exec(&argv, effective, persistent);
+    if (exec.kind != DEP_EXEC_REPLACE) {
+      /* A runtime-dependent replacement already reached in the prefix
+       * cannot become a single known target by appending more words. An
+       * incomplete option/alias without a replacement remains permissive. */
+      return exec.kind != DEP_EXEC_RUNTIME ||
+             !(exec.outcomes & DEP_STATUS_TERMINAL);
+    }
+    for (uint32_t i = effective + 1; i < argv.count; ++i)
+      if (argv.tokens[i].start == exec.target.start &&
+          argv.tokens[i].len == exec.target.len) {
+        effective = i;
+        word = &argv.tokens[i];
+        break;
+      }
+  }
+  dep_static_word_t name;
+  if (!dep_static_word(word, &name))
+    return true;
+  if (dep_static_word_names(&name, "bash") ||
+      dep_static_word_names(&name, "rbash"))
+    return cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE ||
+           dep_bash_stdin_code(&argv, effective, true) !=
+               SHELL_DEP_STDIN_CODE_NONE;
+  /* The classification of a static non-Bash target does not depend on
+   * its remaining arguments (other shells stay UNKNOWN). */
+  return dep_stdin_code(&argv, effective, false) == cmd->stdin_code;
+}
+
 /* A complete descriptor-only exec invocation retains the open directions
  * as setup relations, including command/builtin wrappers and exec options. */
 static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd) {
   if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
-  dep_token_list_t argv = {.count = cmd->token_count};
-  for (uint32_t i = 0; i < argv.count; ++i) {
-    if (!cmd->tokens[i] || !cmd->token_lens[i])
-      return false;
-    argv.tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
-  }
+  dep_token_list_t argv;
+  if (!dep_validation_replay_argv(cmd, cmd->token_count, &argv))
+    return false;
   uint32_t effective = 0;
   bool dynamic = false, persistent = false;
   const dep_token_t *word = dep_effective_static_builtin(
@@ -19332,6 +19393,30 @@ static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd) {
   return word && dep_token_static_equals(word, "exec") &&
          dep_analyze_exec(&argv, effective, persistent).kind ==
              DEP_EXEC_DESCRIPTORS;
+}
+
+/* The implicit |& copy is published only on a path where exec can retain
+ * its descriptors. A missing suffix can complete an option, but cannot undo
+ * a retained, statically established replacement target. */
+static bool dep_validation_possible_persistent_exec(const shell_dep_cmd_t *cmd,
+                                                    bool truncated) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  dep_token_list_t argv;
+  if (!dep_validation_replay_argv(cmd, cmd->token_count, &argv))
+    return true;
+  uint32_t effective = 0;
+  bool dynamic = false, persistent = false;
+  const dep_token_t *word = dep_effective_static_builtin(
+      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL);
+  if (!word)
+    return true;
+  if (!dep_token_static_equals(word, "exec") || !persistent)
+    return false;
+  dep_exec_analysis_t exec = dep_analyze_exec(&argv, effective, persistent);
+  return exec.persistent_redirects ||
+         (truncated && exec.kind != DEP_EXEC_REPLACE);
 }
 
 /* A predicate observation keeps source spelling, so use the owner's word
@@ -21835,15 +21920,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
           n->cmd.kind == SHELL_COMMAND_SIMPLE) {
-        dep_token_list_t argv = {.count = n->cmd.token_count};
-        bool complete = true;
-        for (uint32_t token = 0; token < argv.count; token++) {
-          argv.tokens[token] =
-              (dep_token_t){n->cmd.tokens[token], n->cmd.token_lens[token]};
-          complete &= argv.tokens[token].start && argv.tokens[token].len;
-        }
+        dep_token_list_t argv;
         uint32_t target = n->cmd.effective_command_token;
-        if (complete) {
+        if (dep_validation_replay_argv(&n->cmd, n->cmd.token_count, &argv)) {
           uint32_t effective = 0;
           bool dynamic = false, persistent = false;
           shell_dep_command_wrapper_t wrapper = SHELL_DEP_COMMAND_DIRECT;
@@ -21884,32 +21963,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             dep_validation_error(&r, "CMD node %u: inconsistent stdin code", i);
         }
       }
-      /* A retained prefix can exclude stdin code, e.g. a Bash -c command
-       * string, a script operand, or --help. An omitted suffix may otherwise
-       * change the option result, so do not prove positive modes. */
       if ((g->status & SHELL_DEP_STATUS_TRUNCATED) &&
           n->cmd.kind == SHELL_COMMAND_SIMPLE &&
-          n->cmd.effective_command_known &&
-          n->cmd.effective_command_token < n->cmd.token_count &&
-          (n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_EXECUTES ||
-           n->cmd.stdin_code == SHELL_DEP_STDIN_CODE_PARSES)) {
-        dep_token_list_t argv = {.count = n->cmd.token_count};
-        bool complete = true;
-        for (uint32_t token = 0; token < argv.count; token++) {
-          argv.tokens[token] =
-              (dep_token_t){n->cmd.tokens[token], n->cmd.token_lens[token]};
-          complete &= argv.tokens[token].start && argv.tokens[token].len;
-        }
-        uint32_t target = n->cmd.effective_command_token;
-        dep_static_word_t name;
-        if (complete && dep_static_word(&argv.tokens[target], &name) &&
-            (dep_static_word_names(&name, "bash") ||
-             dep_static_word_names(&name, "rbash")) &&
-            dep_bash_stdin_code(&argv, target, true) ==
-                SHELL_DEP_STDIN_CODE_NONE)
-          dep_validation_error(
-              &r, "CMD node %u: stdin code contradicts retained prefix", i);
-      }
+          !dep_validation_truncated_stdin_code(&n->cmd))
+        dep_validation_error(
+            &r, "CMD node %u: stdin code contradicts retained prefix", i);
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           n->cmd.cwd_absolute && !n->cmd.cwd_known) {
         dep_validation_error(&r, "CMD node %u: absolute CWD is not known", i);
@@ -22705,6 +22763,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->target_fd != SHELL_DEP_FD_NONE &&
            !dep_expression_command(g, e->to) &&
            (!dep_expression_command(g, e->from) || e->source_fd == 2);
+      /* When both final descriptors identify a definite syntactic pipe,
+       * a byte-flow edge at those descriptors must refer to the same pipe.
+       * Group routes and other descriptors need not name those endpoints. */
+      if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD &&
+          e->source_fd == 1 && e->target_fd == 0) {
+        const shell_dep_cmd_t *producer = &g->nodes[e->from].cmd;
+        const shell_dep_cmd_t *consumer = &g->nodes[e->to].cmd;
+        if (producer->pipe_stdout_source != UINT32_MAX &&
+            consumer->pipe_stdin_source != UINT32_MAX)
+          ok = producer->pipe_stdout_source == consumer->pipe_stdin_source &&
+               producer->pipe_stdout_target == consumer->pipe_stdin_target;
+      }
       break;
     case SHELL_EDGE_SUBST:
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
@@ -22758,6 +22828,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               dep_command_word_consumer_valid(g, &index, e->to, true)) &&
              (!dep_expression_command(g, e->to) ||
               e->target_fd == SHELL_DEP_FD_NONE);
+        /* A local pipe installs stdin before explicit redirects. Without
+         * those redirects it cannot also receive process-substitution bytes. */
+        if (ok && tt == SHELL_NODE_CMD && e->target_fd == 0) {
+          const shell_dep_cmd_t *cmd = &g->nodes[e->to].cmd;
+          ok = cmd->has_redirections || cmd->pipe_stdin_target != e->to;
+        }
       }
       break;
     case SHELL_EDGE_SEQ:
@@ -22847,6 +22923,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (ok && ft == SHELL_NODE_CMD && e->source_fd == 1 &&
           (tt == SHELL_NODE_DOC || tt == SHELL_NODE_FD))
         ok = g->nodes[e->from].cmd.pipe_stdout_source == UINT32_MAX;
+      if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_ENDPOINT &&
+          e->source_fd == 1) {
+        const shell_dep_cmd_t *cmd = &g->nodes[e->from].cmd;
+        ok = cmd->has_redirections || cmd->pipe_stdout_source != e->from;
+      }
       break;
     case SHELL_EDGE_FD_OPEN:
       /* An opened document is a file, heredoc or here-string for input and a
@@ -22871,12 +22952,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           !g->nodes[e->from].cmd.has_redirections) {
         /* The implicit |& copy is retained only for persistent exec.
          * A resolved dynamic target can be unavailable in lexical argv,
-         * but a statically established non-exec target contradicts it. */
-        const shell_dep_cmd_t *owner = &g->nodes[e->from].cmd;
-        dep_token_t retained;
-        ok = owner->kind == SHELL_COMMAND_SIMPLE &&
-             (!dep_validation_retained_builtin(owner, &retained) ||
-              dep_token_static_equals(&retained, "exec"));
+         * but a statically established non-exec or replacement target
+         * contradicts it. */
+        ok = dep_validation_possible_persistent_exec(
+            &g->nodes[e->from].cmd,
+            (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0);
       }
       /* Opening a document or process-substitution endpoint originates in
        * redirection syntax, unlike an inherited route. FILE setup also agrees

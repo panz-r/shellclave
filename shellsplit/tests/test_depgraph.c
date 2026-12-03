@@ -14021,6 +14021,81 @@ TEST(validation_rejects_overlapping_execution_spans) {
   pass_count++;
 }
 
+TEST(validation_rejects_concealed_bash_stdin_prefix) {
+  static const char *const sources[] = {"bash -c x", "command bash script",
+                                        "exec /bin/bash --help", "cat"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    cmd->effective_command_known = false;
+    cmd->effective_command_token = 0;
+    cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* A missing suffix can supply options or operands that change the mode. */
+  ASSERT(parse("bash -n", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_unknown_stdin_none) {
+  static const char *const sources[] = {"\"$X\"",      "command \"$X\"",
+                                        "exec \"$X\"", "sh",
+                                        "command zsh", "exec sh"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* Do not treat an omitted wrapper operand as a known dynamic target. */
+  ASSERT(parse("command", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_cross_pipe_descriptor_route) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a | b; c | d", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t first = UINT32_MAX, second = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    if (graph.edges[i].type != SHELL_EDGE_PIPE)
+      continue;
+    if (first == UINT32_MAX)
+      first = i;
+    else
+      second = i;
+  }
+  ASSERT(first != UINT32_MAX && second != UINT32_MAX);
+  ASSERT(graph.edges[first].source_fd == 1 &&
+         graph.edges[first].target_fd == 0);
+  graph.edges[first].to = graph.edges[second].to;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("{ a; b; } | { c; d; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_assignment_beyond_successor) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"export x=1; export y=2",
@@ -14117,6 +14192,37 @@ TEST(validation_rejects_cross_group_assignment) {
   pass_count++;
 }
 
+TEST(validation_rejects_nonpersistent_exec_implicit_dup) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "exec cat |& b", "command exec -c cat |& b", "exec -- cat |& b"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && graph.edge_count < SHELL_DEP_MAX_EDGES);
+    graph.edges[graph.edge_count++] =
+        (shell_dep_edge_t){.from = (uint32_t)owner,
+                           .to = (uint32_t)owner,
+                           .type = SHELL_EDGE_FD_OPEN,
+                           .dir = SHELL_DIR_FORWARD,
+                           .source_fd = 1,
+                           .target_fd = 2,
+                           .flags = SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP};
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  static const char *const valid[] = {"exec |& b", "exec -c |& b",
+                                      "command exec |& b", "exec $x |& b"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    ASSERT(parse(valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(round4_edge(&graph, SHELL_EDGE_FD_OPEN) != UINT32_MAX);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_duplicate_static_file_test) {
   shell_dep_graph_t graph;
   ASSERT(parse("test -f /p", &graph) == SHELL_DEP_OK);
@@ -14134,6 +14240,44 @@ TEST(validation_rejects_duplicate_static_file_test) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   graph.status |= SHELL_DEP_STATUS_TRUNCATED;
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_process_route_against_local_pipe) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a | b; c > >(d)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0);
+  uint32_t edge;
+  for (edge = 0; edge < graph.edge_count; ++edge)
+    if (graph.edges[edge].type == SHELL_EDGE_WRITE &&
+        graph.nodes[graph.edges[edge].to].type == SHELL_NODE_ENDPOINT)
+      break;
+  ASSERT(edge < graph.edge_count);
+  graph.edges[edge].from = (uint32_t)owner;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a | b; c < <(d)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  owner = find_nth_cmd(&graph, 1);
+  ASSERT(owner >= 0);
+  for (edge = 0; edge < graph.edge_count; ++edge)
+    if (graph.edges[edge].type == SHELL_EDGE_SUBST &&
+        graph.edges[edge].target_fd == 0)
+      break;
+  ASSERT(edge < graph.edge_count);
+  graph.edges[edge].to = (uint32_t)owner;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  static const char *const valid[] = {"a > >(b) | c", "a | b < <(c)",
+                                      "{ a; b; } > >(c) | d"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    ASSERT(parse(valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
   pass_count++;
 }
 
@@ -14531,11 +14675,16 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_physical_argument);
   RUN(validation_rejects_partial_retained_argument);
   RUN(validation_rejects_overlapping_execution_spans);
+  RUN(validation_rejects_concealed_bash_stdin_prefix);
+  RUN(validation_rejects_truncated_unknown_stdin_none);
+  RUN(validation_rejects_cross_pipe_descriptor_route);
   RUN(validation_rejects_assignment_beyond_successor);
   RUN(validation_rejects_partial_export_assignment);
   RUN(validation_rejects_concealed_nonexport_assignment);
   RUN(validation_rejects_cross_group_assignment);
+  RUN(validation_rejects_nonpersistent_exec_implicit_dup);
   RUN(validation_rejects_duplicate_static_file_test);
+  RUN(validation_rejects_process_route_against_local_pipe);
   RUN(validation_rejects_mixed_argument_resolution);
 
   printf("\nComplex:\n");
