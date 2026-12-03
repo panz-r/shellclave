@@ -19378,15 +19378,25 @@ static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
     return false;
   if (!dep_operand_before_successor(doc, successor_start))
     return false;
-  if (truncated)
-    return true;
-  if (!owner->effective_command_known || target >= owner->token_count)
+  if (!truncated &&
+      (!owner->effective_command_known || target >= owner->token_count))
     return false;
-  for (uint32_t token = target + 1; token < owner->token_count; ++token)
-    if (doc->path == owner->tokens[token] &&
-        doc->path_len == owner->token_lens[token])
-      return true;
-  return false;
+  /* Truncation can omit whole argv words, not change their source spans. */
+  bool matched = false;
+  uintptr_t start = (uintptr_t)doc->path;
+  for (uint32_t token = target + 1; token < owner->token_count; ++token) {
+    if (!owner->tokens[token] || !owner->token_lens[token])
+      continue;
+    uintptr_t word = (uintptr_t)owner->tokens[token];
+    size_t length = owner->token_lens[token];
+    if (start == word && doc->path_len == length)
+      matched = true;
+    else if (doc->path && doc->path_len &&
+             (start <= word ? word - start < doc->path_len
+                            : start - word < length))
+      return false;
+  }
+  return matched || truncated;
 }
 
 /* An observation on fully static builtin argv must agree with the grammar,
@@ -19601,24 +19611,56 @@ static bool dep_direct_parameter_read_valid(const shell_dep_graph_t *graph,
   return !proved || match.matched;
 }
 
+/* Return the last retained source span of a list predecessor. Missing argv
+ * cannot establish a boundary, but a retained group/expression or argv word
+ * cannot be part of the successor's prefix assignment. */
+static const char *dep_assignment_predecessor_span(const shell_dep_node_t *node,
+                                                   uint32_t *length) {
+  *length = 0;
+  if (!node)
+    return NULL;
+  if (node->type == SHELL_NODE_GROUP) {
+    *length = node->group.length;
+    return node->group.start;
+  }
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
+    *length = cmd->arithmetic_expression_length;
+    return cmd->arithmetic_expression;
+  }
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL) {
+    *length = cmd->conditional_expression_length;
+    return cmd->conditional_expression;
+  }
+  if (cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return NULL;
+  for (uint32_t i = cmd->token_count; i-- > 0;)
+    if (cmd->tokens[i] && cmd->token_lens[i]) {
+      *length = cmd->token_lens[i];
+      return cmd->tokens[i];
+    }
+  return NULL;
+}
+
 /* Prefix assignments precede the surviving argv. The modeled export builtin
  * additionally retains its assignment arguments in argv itself. Reject
  * unrelated assignments on either side when the retained argv and list
  * predecessor establish the contradiction. */
 static SHELL_NONNULL(1, 2, 3) bool dep_assignment_owner_span_valid(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const shell_dep_doc_t *doc, const char *predecessor_start) {
+    const shell_dep_doc_t *doc, const shell_dep_node_t *predecessor) {
   if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
       !cmd->tokens[0] || !doc->name || !doc->value)
     return true;
   uintptr_t start = (uintptr_t)doc->name, value = (uintptr_t)doc->value;
   uintptr_t first = (uintptr_t)cmd->tokens[0];
   if (value > start && value <= first && doc->value_len <= first - value) {
-    /* A retained list predecessor separates its own prefix from this one.
-     * Do not infer the missing boundaries of either command. */
-    uintptr_t predecessor = (uintptr_t)predecessor_start;
-    return !predecessor_start || predecessor < value + doc->value_len ||
-           predecessor >= first;
+    /* The predecessor's last retained word or compound span bounds this
+     * prefix. Do not infer boundaries absent from a truncated graph. */
+    uint32_t length;
+    const char *span = dep_assignment_predecessor_span(predecessor, &length);
+    uintptr_t bound = (uintptr_t)span;
+    return !span || (start >= bound && start - bound >= length);
   }
   uint32_t target = cmd->effective_command_token;
   if (!cmd->effective_command_known || target >= cmd->token_count ||
@@ -22212,15 +22254,25 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             g->nodes[ordered_right - 1].type == SHELL_NODE_DOC) {
           const shell_dep_doc_t *left = &g->nodes[ordered_left - 1].doc;
           const shell_dep_doc_t *right = &g->nodes[ordered_right - 1].doc;
-          /* Expansion changes values, not the order of their borrowed source
-           * words. Two fields of one word may share its source span. */
+          /* Only field expansion of a single simple-command word can
+           * supply both operands. Other source spans cannot overlap. */
           if (left->kind == SHELL_DOC_FILE && right->kind == SHELL_DOC_FILE &&
-              left->path && right->path &&
-              (uintptr_t)left->path > (uintptr_t)right->path)
-            dep_validation_error(&r,
-                                 "FILE_COMPARISON node %u: reversed "
-                                 "source operands",
-                                 i);
+              left->path && right->path) {
+            uintptr_t a = (uintptr_t)left->path, b = (uintptr_t)right->path;
+            unsigned dynamic = SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                               SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
+            uint32_t owner = index.comparison_owner_cmd[i] - 1;
+            bool shared = a == b && left->path_len == right->path_len &&
+                          (left->flags & dynamic) && (right->flags & dynamic) &&
+                          owner < g->node_count &&
+                          g->nodes[owner].type == SHELL_NODE_CMD &&
+                          g->nodes[owner].cmd.kind == SHELL_COMMAND_SIMPLE;
+            if (!shared && (a >= b || left->path_len > b - a))
+              dep_validation_error(&r,
+                                   "FILE_COMPARISON node %u: overlapping or "
+                                   "reversed source operands",
+                                   i);
+          }
         }
         /* Comparisons record known-empty paths on the comparison, never as
          * redirection expansion failures. Dynamic empty operands retain their
@@ -22812,10 +22864,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                          g, &g->nodes[e->to].cmd, &g->nodes[e->from].doc,
                          index.list_predecessors[e->to] == 1 &&
                                  index.list_predecessor_node[e->to]
-                             ? dep_execution_occurrence(
-                                   &g->nodes[index
-                                                 .list_predecessor_node[e->to] -
-                                             1])
+                             ? &g->nodes[index.list_predecessor_node[e->to] - 1]
                              : NULL));
       break;
     case SHELL_EDGE_ARG:

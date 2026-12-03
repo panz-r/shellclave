@@ -1538,9 +1538,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * Each argument, unary filesystem observation, and comparison operand has its
  * own FILE document, even for equal path spellings. FILE operands cannot
  * be transient redirection documents, even when the graph is truncated.
- * Comparison operand source spans are ordered (one dynamic word may supply
- * both operands). Complete retained test/[ argv establishes the source span
- * of each of its filesystem observations. A retained ARG pathname follows
+ * Comparison operand source spans are ordered and disjoint (one dynamic
+ * simple-command word may supply both operands). Complete retained test/[
+ * argv establishes the source span of each of its filesystem observations.
+ * Even under truncation an observation cannot partially overlap a retained
+ * argv word. A retained ARG pathname follows
  * the first argv word and a retained test operand follows the effective
  * command word when available, including under truncation. A retained
  * operand also ends before or at the first retained list successor.
@@ -1649,7 +1651,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * numeric or terminal operands when bounded replay establishes those names.
  * A retained assignment precedes its owner's argv or belongs to a modeled
  * export argument. A retained list predecessor cannot intervene between a
- * prefix assignment and its owner. Under truncation, target or assignment
+ * prefix assignment and its owner; a prefix cannot overlap or precede
+ * that predecessor's last retained argv word or compound span. Under
+ * truncation, target or assignment
  * metadata may be missing, and retained placement must agree with a known
  * non-export target.
  * A command that opens a

@@ -13870,6 +13870,64 @@ TEST(validation_rejects_conflicting_pipeline_timing) {
   pass_count++;
 }
 
+TEST(validation_rejects_assignment_inside_predecessor) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"export x=1; echo x",
+                                        "{ export x=1; }; echo x"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t env = round4_edge(&graph, SHELL_EDGE_ENV);
+    int owner = find_nth_cmd(&graph, 1);
+    ASSERT(env != UINT32_MAX && owner >= 0);
+    graph.edges[env].to = (uint32_t)owner;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("export x=1; y=2 echo x; { :; }; z=3 echo y", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_shared_static_comparison_span) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("test /abc -nt /b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t left = round4_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  uint32_t right = round4_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(left != UINT32_MAX && right != UINT32_MAX);
+  const shell_dep_doc_t *a = &graph.nodes[graph.edges[left].to].doc;
+  shell_dep_doc_t *b = &graph.nodes[graph.edges[right].to].doc;
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  b->path = a->path;
+  b->path_len = a->path_len;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test /abc -nt /abc", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_partial_retained_test_operand) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"test -f /abc", "test /abc -nt /b"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge =
+        round4_edge(&graph, i ? SHELL_EDGE_FILE_LEFT : SHELL_EDGE_FILE_TEST);
+    ASSERT(edge != UINT32_MAX);
+    shell_dep_doc_t *doc = &graph.nodes[graph.edges[edge].to].doc;
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    doc->path_len--;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -14222,6 +14280,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_pipe_pair_at_list_boundary);
   RUN(validation_rejects_truncated_pipe_boundary_route_conflict);
   RUN(validation_rejects_conflicting_pipeline_timing);
+  RUN(validation_rejects_assignment_inside_predecessor);
+  RUN(validation_rejects_shared_static_comparison_span);
+  RUN(validation_rejects_partial_retained_test_operand);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
