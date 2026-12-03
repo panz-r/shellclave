@@ -116,7 +116,8 @@ typedef struct {
                        // expandable heredoc body
   bool has_arithmetic; // Contains arithmetic expansion or command, also in an
                        // expandable heredoc body
-  /* Control metadata describes reserved syntax in the command sequence. */
+  /* Control metadata describes reserved syntax in the command sequence and
+   * its executable substitutions. */
   bool has_loops;        // Contains while, for, until or select syntax
   bool has_conditionals; // Contains [[...]]
   bool has_if;           // Contains if/then/elif/else/fi

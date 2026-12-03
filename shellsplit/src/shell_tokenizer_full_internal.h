@@ -26,6 +26,13 @@ enum {
   LEXICAL_TIME_MASK = 15,
 };
 
+/* Control features of a framed executable substitution body, including its
+ * executable children. Source is a borrowed immutable span within the current
+ * checked source operation. Uses the same grammar-aware feature walk as fast
+ * ranges; operand text must not be passed as a command body. */
+uint32_t shell_tokenizer_body_control_features(const char *input, size_t length)
+    SHELL_NONNULL(1);
+
 /* Initialize iteration over a domain-checked immutable source span. The
  * caller has excluded embedded NUL and invalid shell source bytes. This is
  * initialization, not another syntax or caller-correspondence boundary. */

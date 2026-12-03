@@ -3634,6 +3634,7 @@ static bool token_is_expandable_word(shell_token_type_t type) {
 /* The features of the expansions in a span of source. */
 typedef struct {
   bool subshells, variables, arithmetic;
+  uint32_t controls;
 } expansion_features_t;
 
 /* Scan the quote-aware expansions of text[0..length) in the given scope and
@@ -3651,9 +3652,16 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
   shell_source_scan_status_t status;
   while ((status = shell_source_next_executable_substitution(
               text, length, &scan, &start, &after, &kind)) ==
-         SHELL_SOURCE_SCAN_FOUND)
+         SHELL_SOURCE_SCAN_FOUND) {
     features->subshells |= kind == SHELL_SOURCE_SUBST_COMMAND ||
                            kind == SHELL_SOURCE_SUBST_BACKTICK;
+    size_t body = kind == SHELL_SOURCE_SUBST_BACKTICK
+                      ? start + 1
+                      : shell_source_logical_following(text, length, start) + 1;
+    if (after > body + 1)
+      features->controls |=
+          shell_tokenizer_body_control_features(text + body, after - body - 1);
+  }
   if (status != SHELL_SOURCE_SCAN_DONE)
     return false;
   features->variables |= scan.has_variables || scan.has_arithmetic_variables;
@@ -3663,9 +3671,11 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
 
 /* Record the quote-aware expansions inside one word token. An arithmetic
  * body is scanned in arithmetic scope: its bare names are variables. */
-static SHELL_NONNULL(1, 2) bool note_expansions(shell_command_t *command,
-                                                const char *text, size_t length,
-                                                bool arithmetic_body) {
+static SHELL_NONNULL(1, 2, 5) bool note_expansions(shell_command_t *command,
+                                                   const char *text,
+                                                   size_t length,
+                                                   bool arithmetic_body,
+                                                   uint32_t *controls) {
   expansion_features_t features = {0};
   bool complete = scan_expansion_features(
       text, length, &features,
@@ -3674,13 +3684,16 @@ static SHELL_NONNULL(1, 2) bool note_expansions(shell_command_t *command,
   command->has_subshells |= features.subshells;
   command->has_variables |= features.variables;
   command->has_arithmetic |= features.arithmetic;
+  *controls |= features.controls;
   return complete;
 }
 
-static SHELL_NONNULL(1, 2) void note_word_expansions(shell_command_t *command,
-                                                     const shell_token_t *token,
-                                                     bool pathname_context) {
-  if (note_expansions(command, token->start, token->length, false)) {
+static SHELL_NONNULL(1, 2,
+                     4) void note_word_expansions(shell_command_t *command,
+                                                  const shell_token_t *token,
+                                                  bool pathname_context,
+                                                  uint32_t *controls) {
+  if (note_expansions(command, token->start, token->length, false, controls)) {
     command->has_variables |= shell_tokenizer_token_has_variable(token);
     /* The value operand of an unquoted parameter expansion is globbed where
      * the expansion stands, though the token is a variable, not a pattern. */
@@ -3688,6 +3701,16 @@ static SHELL_NONNULL(1, 2) void note_word_expansions(shell_command_t *command,
         shell_source_word_has_parameter_value_glob(token->start, token->length))
       command->has_globs = true;
   }
+}
+
+/* Compound-owned words and standalone executable substitution tokens may
+ * be omitted from ordinary argv metadata, but not from sequence controls. */
+static SHELL_NONNULL(1) uint32_t
+    word_control_features(const char *text, size_t length) {
+  expansion_features_t features = {0};
+  (void)scan_expansion_features(text, length, &features,
+                                (shell_source_expansion_scope_t){0});
+  return features.controls;
 }
 
 /* At command position the words of an `if` are structure, not command words:
@@ -4061,6 +4084,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   } shell_modifier_group_state_t;
   shell_modifier_group_state_t modifier_group_stack[SHELL_MAX_GROUPS];
   size_t modifier_group_depth = 0;
+  uint32_t nested_controls = 0;
   bool saw_loop = false;
   bool saw_conditional = false;
   bool saw_if = false;
@@ -4074,15 +4098,47 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
 
   for (;;) {
     bool after_compound = state.lexical_compound_end;
-    if (!shell_tokenizer_next_case_structured(&state, &cases, &token, NULL))
+    shell_tokenizer_case_words_t words = {0};
+    if (!shell_tokenizer_next_case_structured(&state, &cases, &token, &words))
       break;
+    if (words.selector.length)
+      nested_controls |= word_control_features(input + words.selector.start,
+                                               words.selector.length);
+    if (words.patterns.length)
+      nested_controls |= word_control_features(input + words.patterns.start,
+                                               words.patterns.length);
     if (shell_source_is_escaped_line_ending(input, token.position,
                                             token.position + token.length))
       continue;
+    const expansion_features_t *heredoc_body = NULL;
+    if (token.type == SHELL_TOKEN_HEREDOC) {
+      /* The first declaration of a line frames every body of that line. */
+      size_t operator_position = 0;
+      if (token.position >= heredoc_notes_after &&
+          heredoc_token_operator_position(&token, &operator_position)) {
+        size_t after = input_length;
+        bool complete = false;
+        heredoc_notes.count = 0;
+        heredoc_notes_used = 0;
+        if (shell_source_visit_heredoc_sequence(
+                input, input_length, operator_position,
+                note_heredoc_body_features, &heredoc_notes, &after, &complete))
+          heredoc_notes_after = after;
+      }
+      if (heredoc_notes_used < heredoc_notes.count) {
+        heredoc_body = &heredoc_notes.features[heredoc_notes_used];
+        nested_controls |= heredoc_body->controls;
+      }
+      heredoc_notes_used++;
+    }
     /* A case owns its redirects even when every arm is empty. The lexer
      * still consumes these tokens to frame operands and heredoc data, but
      * they belong to the compound rather than the flattened command list. */
     if (case_tail_active && token.position < case_redirect_end) {
+      if (token_is_expandable_word(token.type) ||
+          token.type == SHELL_TOKEN_SUBSHELL ||
+          token.type == SHELL_TOKEN_PROCESS_SUB)
+        nested_controls |= word_control_features(token.start, token.length);
       expect_command = false;
       continue;
     }
@@ -4465,30 +4521,13 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     case SHELL_TOKEN_SUBSHELL:
       current_cmd->has_subshells = true;
       break;
-    case SHELL_TOKEN_HEREDOC: {
-      /* The first declaration of a line frames every body of that line. */
-      size_t operator_position = 0;
-      if (token.position >= heredoc_notes_after &&
-          heredoc_token_operator_position(&token, &operator_position)) {
-        size_t after = input_length;
-        bool complete = false;
-        heredoc_notes.count = 0;
-        heredoc_notes_used = 0;
-        if (shell_source_visit_heredoc_sequence(
-                input, input_length, operator_position,
-                note_heredoc_body_features, &heredoc_notes, &after, &complete))
-          heredoc_notes_after = after;
+    case SHELL_TOKEN_HEREDOC:
+      if (heredoc_body) {
+        current_cmd->has_subshells |= heredoc_body->subshells;
+        current_cmd->has_variables |= heredoc_body->variables;
+        current_cmd->has_arithmetic |= heredoc_body->arithmetic;
       }
-      if (heredoc_notes_used < heredoc_notes.count) {
-        const expansion_features_t *body =
-            &heredoc_notes.features[heredoc_notes_used];
-        current_cmd->has_subshells |= body->subshells;
-        current_cmd->has_variables |= body->variables;
-        current_cmd->has_arithmetic |= body->arithmetic;
-      }
-      heredoc_notes_used++;
       break;
-    }
     case SHELL_TOKEN_GROUP_START:
     case SHELL_TOKEN_GROUP_END:
       current_cmd->has_groups = true;
@@ -4512,17 +4551,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
           shell_conditional_regions(token.start, &condition);
       for (unsigned operand = 0; operand < regions.count; ++operand) {
         const shell_token_region_t *region = &regions.regions[operand];
-        shell_source_substitution_scan_t scan = {0};
-        size_t start, after;
-        shell_source_substitution_kind_t kind;
-        while (shell_source_next_executable_substitution(
-                   region->text, region->length, &scan, &start, &after,
-                   &kind) == SHELL_SOURCE_SCAN_FOUND)
-          current_cmd->has_subshells |= kind == SHELL_SOURCE_SUBST_COMMAND ||
-                                        kind == SHELL_SOURCE_SUBST_BACKTICK;
-        current_cmd->has_variables |=
-            scan.has_variables || scan.has_arithmetic_variables;
-        current_cmd->has_arithmetic |= scan.has_arithmetic;
+        note_expansions(current_cmd, region->text, region->length, false,
+                        &nested_controls);
       }
       break;
     }
@@ -4535,7 +4565,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         size_t content_length;
         shell_tokenizer_arithmetic_content(&token, true, &content,
                                            &content_length);
-        note_expansions(current_cmd, content, content_length, true);
+        note_expansions(current_cmd, content, content_length, true,
+                        &nested_controls);
       }
       /* fall through */
     case SHELL_TOKEN_ARITHMETIC:
@@ -4545,7 +4576,10 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       break;
     }
     if (token_is_expandable_word(token.type))
-      note_word_expansions(current_cmd, &token, !here_string);
+      note_word_expansions(current_cmd, &token, !here_string, &nested_controls);
+    else if (token.type == SHELL_TOKEN_SUBSHELL ||
+             token.type == SHELL_TOKEN_PROCESS_SUB)
+      nested_controls |= word_control_features(token.start, token.length);
 
     if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
         token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
@@ -4607,6 +4641,10 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   // final nesting depth is zero. Preserve whether each construct occurred
   // while scanning and expose it on every command in the compound sequence.
   if (count > 0) {
+    saw_loop |= (nested_controls & SHELL_FEAT_LOOPS) != 0;
+    saw_conditional |= (nested_controls & SHELL_FEAT_CONDITIONALS) != 0;
+    saw_if |= (nested_controls & SHELL_FEAT_IF) != 0;
+    saw_case |= (nested_controls & SHELL_FEAT_CASE) != 0;
     for (size_t i = 0; i < count; i++) {
       (*commands)[i].has_loops = saw_loop;
       (*commands)[i].has_conditionals = saw_conditional;

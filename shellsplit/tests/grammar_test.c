@@ -8020,18 +8020,25 @@ static void tokenizer_test_prevalidated_anomaly_stages(void) {
     size_t length = strlen(source);
     valid =
         shell_dep_graph_parse(source, length, "/", NULL, graph) == SHELL_DEP_OK;
-    if (!valid)
+    if (!valid) {
+      fprintf(stderr, "Graph fixture failed to parse: %s\n", source);
       break;
+    }
     shell_anomaly_stages_t stages = {0};
     shellsplit_test_source_scan_reset();
-    valid = shell_anomaly_stages_collect_prevalidated(
-                source, length, NULL, NULL, &stages) == SHELL_PROCESS_OK &&
+    shell_process_status_t collected =
+        shell_anomaly_stages_collect_prevalidated(source, length, NULL, NULL,
+                                                  &stages);
+    valid = collected == SHELL_PROCESS_OK &&
             shellsplit_test_metadata_work(
                 SHELLSPLIT_TEST_WORK_SEMANTIC_BODIES) == 0 &&
             shellsplit_test_metadata_work(
                 SHELLSPLIT_TEST_WORK_PROCESS_STRICT_PARSE) == 0 &&
             shellsplit_test_metadata_work(
                 SHELLSPLIT_TEST_WORK_BYTE_VALIDATION_PASSES) == 0;
+    if (!valid)
+      fprintf(stderr, "Prevalidated stage collection failed (%d): %s\n",
+              (int)collected, source);
     shell_netstring_buffer_t raw = {0}, typed = {0}, raw_only = {0};
     size_t count = SIZE_MAX, raw_count = SIZE_MAX;
     valid = valid &&
@@ -10910,6 +10917,87 @@ static void parser_test_array_assignment_prefix_features(void) {
     }
   }
   parser_test("Assignment-prefix classification has linear source work", valid);
+}
+
+static void parser_test_followup_feature_contexts(void) {
+  static const struct {
+    const char *source;
+    bool glob;
+  } here_strings[] = {
+      {"cat <<<a*", false},
+      {"echo $(cat <<<a*)", false},
+      {"echo $(cat <<< a[bc]?)", false},
+      {"echo $(cat <<\\\n< a*)", false},
+      {"echo $(cat <<<${x:-*})", false},
+      {"echo $(cat <<<$(echo *))", true},
+      {"echo $(cat <<<a*; echo *)", true},
+  };
+  bool valid = true;
+  for (size_t i = 0; i < sizeof(here_strings) / sizeof(here_strings[0]); ++i) {
+    shell_parse_result_t parsed;
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    const char *source = here_strings[i].source;
+    bool item =
+        shell_parse_fast(source, strlen(source), &limits, &parsed) == SHELL_OK;
+    uint32_t features = 0;
+    for (uint32_t c = 0; c < parsed.count; ++c)
+      features |= parsed.cmds[c].features;
+    item &= (features & SHELL_FEAT_HERESTRING) != 0 &&
+            ((features & SHELL_FEAT_GLOBS) != 0) == here_strings[i].glob;
+    if (!item)
+      fprintf(stderr, "here-string features: %s (%x)\n", source, features);
+    valid &= item;
+  }
+  parser_test("Nested here-strings retain operand expansion context", valid);
+
+  static const struct {
+    const char *source;
+    uint32_t controls;
+  } children[] = {
+      {"echo $(if :; then :; fi)", SHELL_FEAT_IF},
+      {"echo \"$(case x in esac)\"", SHELL_FEAT_CASE},
+      {"echo ${x:-$(while :; do :; done)}", SHELL_FEAT_LOOPS},
+      {"echo <([[ x ]])", SHELL_FEAT_CONDITIONALS},
+      {"echo `if :; then :; fi`", SHELL_FEAT_IF},
+      {"cat <<<$(if :; then :; fi)", SHELL_FEAT_IF},
+      {"cat <<EOF\n$(case x in esac)\nEOF\n", SHELL_FEAT_CASE},
+      {"cat <<'EOF'\n$(case x in esac)\nEOF\n", 0},
+      {"[[ $(if :; then :; fi) ]]", SHELL_FEAT_IF | SHELL_FEAT_CONDITIONALS},
+      {"case $(if :; then :; fi) in x) :;; esac",
+       SHELL_FEAT_IF | SHELL_FEAT_CASE},
+      {"case x in $(if :; then :; fi)) :;; esac",
+       SHELL_FEAT_IF | SHELL_FEAT_CASE},
+      {"case x in x) :;; esac >$(if :; then :; fi)",
+       SHELL_FEAT_IF | SHELL_FEAT_CASE},
+      {"case x in x) :;; esac <<EOF\n$(if :; then :; fi)\nEOF\n",
+       SHELL_FEAT_IF | SHELL_FEAT_CASE},
+      {"echo '$(if :; then :; fi)'", 0},
+      {"echo $(printf '%s' if while case [[)", 0},
+      {"echo $(echo $(if :; then :; fi)); :", SHELL_FEAT_IF},
+  };
+  valid = true;
+  for (size_t i = 0; i < sizeof(children) / sizeof(children[0]); ++i) {
+    const char *source = children[i].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    bool item = shell_tokenize_commands(source, strlen(source), &commands,
+                                        &count) == SHELL_TOKENIZE_OK &&
+                count;
+    for (size_t c = 0; c < count; ++c) {
+      uint32_t controls =
+          (commands[c].has_if ? SHELL_FEAT_IF : 0) |
+          (commands[c].has_case ? SHELL_FEAT_CASE : 0) |
+          (commands[c].has_loops ? SHELL_FEAT_LOOPS : 0) |
+          (commands[c].has_conditionals ? SHELL_FEAT_CONDITIONALS : 0);
+      item &= controls == children[i].controls;
+    }
+    if (!item)
+      fprintf(stderr, "nested control flags: %s\n", source);
+    shell_commands_free(commands, count);
+    valid &= item;
+  }
+  parser_test("Full tokenizer retains executable child control flags", valid);
 }
 
 static void parser_test_control_word_boundaries(void) {
@@ -14678,6 +14766,7 @@ static int run_parser(int argc, char **argv) {
   parser_test_feature_matrix();
   parser_test_extglob_expansion_features();
   parser_test_control_word_boundaries();
+  parser_test_followup_feature_contexts();
   parser_test_array_assignment_prefix_features();
   test_layer1_utility_functions();
   test_layer1_error_handling();

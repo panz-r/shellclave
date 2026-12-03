@@ -256,7 +256,7 @@ static SHELL_NONNULL(1) shell_pipeline_prefix_word_t
   return SHELL_PIPE_PREFIX_WORD_OTHER;
 }
 
-static SHELL_NONNULL(1, 2) bool fast_array_context_init(
+static SHELL_NONNULL(1, 2) void fast_array_context_init(
     fast_array_context_t *context, const char *input, uint32_t length,
     bool allow_initial_time) {
   *context = (fast_array_context_t){
@@ -264,10 +264,9 @@ static SHELL_NONNULL(1, 2) bool fast_array_context_init(
       .command_start = true,
       .prefix_open = true,
   };
-  bool initialized = shell_tokenizer_init(&context->state, input, length, NULL);
+  shell_tokenizer_init_prechecked(&context->state, input, length);
   if (!allow_initial_time)
     context->state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
-  return initialized;
 }
 
 static SHELL_NONNULL(1) bool fast_array_context_next(
@@ -620,6 +619,19 @@ static SHELL_NONNULL(1,
   nesting--;
 }
 
+uint32_t shell_tokenizer_body_control_features(const char *input,
+                                               size_t length) {
+  if (length > UINT32_MAX) {
+    shell_source_work_fail();
+    return 0;
+  }
+  uint32_t features = 0;
+  detect_features(input, 0, (uint32_t)length, &features, true,
+                  FAST_FEATURE_COMMAND_BODY);
+  return features & (SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS |
+                     SHELL_FEAT_IF | SHELL_FEAT_CASE);
+}
+
 static SHELL_NONNULL(1, 4) void detect_features_impl(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
@@ -639,9 +651,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
                                   &body_count))
     body_count = 0;
   fast_array_context_t array_context;
-  bool have_array_context =
-      fast_array_context_init(&array_context, p, len, allow_initial_time);
-  if (have_array_context && context == FAST_FEATURE_CONDITIONAL_WORD) {
+  fast_array_context_init(&array_context, p, len, allow_initial_time);
+  if (context == FAST_FEATURE_CONDITIONAL_WORD) {
     array_context.command_start = array_context.prefix_open = false;
     array_context.state.lexical_command_position = false;
     array_context.state.lexical_prefix &= (uint8_t)~LEXICAL_ASSIGNMENT_ALLOWED;
@@ -670,7 +681,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     }
     char c = p[i];
     if (!in_single_quotes && !in_double_quotes && c == '[' &&
-        have_array_context && fast_lexical_token_at(&array_context, i) &&
+        fast_lexical_token_at(&array_context, i) &&
         array_context.token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       shell_conditional_t condition = shell_conditional_parse(p, len, i);
       *features |= condition.features;
@@ -686,7 +697,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       continue;
     }
     if (!in_single_quotes && !in_double_quotes && c == '(' &&
-        have_array_context && fast_lexical_token_at(&array_context, i) &&
+        fast_lexical_token_at(&array_context, i) &&
         array_context.token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
       *features |= SHELL_FEAT_ARITH;
       const char *content;
@@ -700,7 +711,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     }
 
     if (!in_single_quotes && !in_double_quotes && c == '#' &&
-        have_array_context && !fast_lexical_token_contains(&array_context, i)) {
+        !fast_lexical_token_contains(&array_context, i)) {
       i = (uint32_t)shell_source_line_end(p, len, i);
       continue;
     }
@@ -708,7 +719,18 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       size_t after = 0;
       if (shell_source_match_logical_punctuation(p, len, i, "<<<", &after)) {
         *features |= SHELL_FEAT_HERESTRING;
-        i = (uint32_t)after;
+        size_t operand = shell_source_skip_inline_continuations(p, len, after);
+        size_t word_end;
+        if (shell_source_skip_shell_word(p, len, operand, &word_end) &&
+            word_end > operand) {
+          /* Here-string words do not undergo pathname expansion. Their
+           * executable children still establish normal shell syntax. */
+          detect_expansion_features(p + operand, word_end - operand, false,
+                                    false, features, false);
+          i = (uint32_t)word_end;
+        } else {
+          i = (uint32_t)after;
+        }
         continue;
       }
       if (shell_source_match_logical_punctuation(p, len, i, "<<", &after)) {
@@ -862,7 +884,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       /* Probe assignment syntax only at a lexical assignment start, never at
        * every suffix of a long identifier. The context advances monotonically.
        */
-      if (have_array_context && fast_array_assignment_at(&array_context, i) &&
+      if (fast_array_assignment_at(&array_context, i) &&
           skip_array_assignment(p, len, i, &after, &subscript_start,
                                 &subscript_after, &value_start, &value_after)) {
         *features |= SHELL_FEAT_ARRAY;
@@ -881,7 +903,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
        * The lexer types the whole word, so it also says whether the bracket is
        * a glob. Keep the glob and expansion features. */
       size_t word_open = 0, word_after = 0;
-      if (have_array_context && fast_lexical_token_at(&array_context, i) &&
+      if (fast_lexical_token_at(&array_context, i) &&
           shell_source_word_subscript(p, len, i, &word_open, &word_after) &&
           array_context.token.position + array_context.token.length >=
               word_after) {
@@ -940,7 +962,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     }
     if (!in_double_quotes && c == '{') {
       size_t operator_position = 0;
-      if (have_array_context && fast_lexical_token_at(&array_context, i) &&
+      if (fast_lexical_token_at(&array_context, i) &&
           fast_token_is_redirection(&array_context.token) &&
           shell_source_parse_named_fd_redirect_at_word_start(
               p, i, len, &operator_position))
@@ -976,7 +998,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
      * metadata does not see groups nested in executable substitutions, so a
      * body walk reports them here. */
     if (!in_double_quotes && c == '{' && context == FAST_FEATURE_COMMAND_BODY &&
-        have_array_context && fast_lexical_token_at(&array_context, i) &&
+        fast_lexical_token_at(&array_context, i) &&
         array_context.token.type == SHELL_TOKEN_GROUP_START)
       *features |= SHELL_FEAT_GROUP;
     switch (c) {
