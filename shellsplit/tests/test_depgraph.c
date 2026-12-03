@@ -13791,6 +13791,85 @@ TEST(validation_rejects_fabricated_implicit_duplication) {
   pass_count++;
 }
 
+TEST(validation_rejects_truncated_cross_scope_pipe_pair) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("{ a | b; }; { c | d; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_first_cmd(&graph), c = find_nth_cmd(&graph, 2);
+  ASSERT(a >= 0 && c >= 0);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[a].cmd.pipe_stdout_target = (uint32_t)c;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_pipe_pair_at_list_boundary) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"a | b; c | d", "a | b && c | d",
+                                        "a | b || c | d"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int a = find_first_cmd(&graph), b = find_nth_cmd(&graph, 1);
+    int c = find_nth_cmd(&graph, 2), d = find_nth_cmd(&graph, 3);
+    ASSERT(a >= 0 && b >= 0 && c >= 0 && d >= 0);
+    graph.nodes[a].cmd.pipe_stdout_target = (uint32_t)c;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[a].cmd.pipe_stdout_target = (uint32_t)b;
+    graph.nodes[d].cmd.pipe_stdin_source = (uint32_t)b;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_truncated_pipe_boundary_route_conflict) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("a | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_first_cmd(&graph), b = find_nth_cmd(&graph, 1);
+  ASSERT(a >= 0 && b >= 0);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t read = round4_edge(&graph, SHELL_EDGE_READ);
+  ASSERT(read != UINT32_MAX && graph.edges[read].to == (uint32_t)a);
+  graph.edges[graph.edge_count] = graph.edges[read];
+  graph.edges[graph.edge_count++].to = (uint32_t)b;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edge_count--;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t write = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].source_fd == 1 && graph.edges[i].from == (uint32_t)b)
+      write = i;
+  ASSERT(write != UINT32_MAX);
+  graph.edges[graph.edge_count] = graph.edges[write];
+  graph.edges[graph.edge_count++].from = (uint32_t)a;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_conflicting_pipeline_timing) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("time a | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int b = find_nth_cmd(&graph, 1);
+  ASSERT(b >= 0 && graph.nodes[b].cmd.pipeline_time_id);
+  graph.nodes[b].cmd.pipeline_time_id = 0;
+  graph.nodes[b].cmd.pipeline_time_mode = SHELL_PIPE_TIME_NONE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* A dropped timing owner is different from a contradictory local mode. */
+  graph.nodes[b].cmd.pipeline_time_mode =
+      graph.nodes[find_first_cmd(&graph)].cmd.pipeline_time_mode;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -14139,6 +14218,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_conflicting_pipeline_negation);
   RUN(validation_rejects_conflicting_pipeline_background);
   RUN(validation_rejects_fabricated_implicit_duplication);
+  RUN(validation_rejects_truncated_cross_scope_pipe_pair);
+  RUN(validation_rejects_pipe_pair_at_list_boundary);
+  RUN(validation_rejects_truncated_pipe_boundary_route_conflict);
+  RUN(validation_rejects_conflicting_pipeline_timing);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

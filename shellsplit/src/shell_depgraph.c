@@ -21084,13 +21084,26 @@ static bool dep_validation_pipe_pair_valid(const shell_dep_graph_t *g,
       (a->type == SHELL_NODE_CMD && b->type == SHELL_NODE_CMD &&
        a->cmd.backgrounded != b->cmd.backgrounded))
     return false;
-  if (g->status & SHELL_DEP_STATUS_TRUNCATED)
-    return true;
+  /* A list connector leaves the last stage or enters the first stage;
+   * neither endpoint can be an interior boundary of this syntactic pipe. */
+  if (index->list_successors[from] || index->list_predecessors[to])
+    return false;
+  bool truncated = (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+  shell_pipeline_time_mode_t a_mode = a->type == SHELL_NODE_GROUP
+                                          ? a->group.pipeline_time_mode
+                                          : a->cmd.pipeline_time_mode;
+  shell_pipeline_time_mode_t b_mode = b->type == SHELL_NODE_GROUP
+                                          ? b->group.pipeline_time_mode
+                                          : b->cmd.pipeline_time_mode;
+  uint32_t b_time_id = dep_execution_time_id(b);
+  if (a_mode != b_mode ||
+      (time_id != b_time_id && (!truncated || (time_id && b_time_id))))
+    return false;
   uint32_t a_scope = a->type == SHELL_NODE_GROUP ? a->group.parent + 1
                                                  : index->command_group[from];
   uint32_t b_scope = b->type == SHELL_NODE_GROUP ? b->group.parent + 1
                                                  : index->command_group[to];
-  return a_scope == b_scope;
+  return a_scope == b_scope || (truncated && (!a_scope || !b_scope));
 }
 
 /* Every validation failure goes through these helpers, so the result keeps
@@ -22683,8 +22696,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd != SHELL_DEP_FD_NONE &&
            !dep_expansion_failed_document(g, e->from);
-      if (ok && tt == SHELL_NODE_CMD && e->target_fd == 0 &&
-          !(g->status & SHELL_DEP_STATUS_TRUNCATED))
+      if (ok && tt == SHELL_NODE_CMD && e->target_fd == 0)
         ok = g->nodes[e->to].cmd.pipe_stdin_source == UINT32_MAX;
       break;
     case SHELL_EDGE_WRITE:
@@ -22707,8 +22719,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           index.process_word_owner[e->to] == e->from + 1)
         ok = false;
       if (ok && ft == SHELL_NODE_CMD && e->source_fd == 1 &&
-          (tt == SHELL_NODE_DOC || tt == SHELL_NODE_FD) &&
-          !(g->status & SHELL_DEP_STATUS_TRUNCATED))
+          (tt == SHELL_NODE_DOC || tt == SHELL_NODE_FD))
         ok = g->nodes[e->from].cmd.pipe_stdout_source == UINT32_MAX;
       break;
     case SHELL_EDGE_FD_OPEN:

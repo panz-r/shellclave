@@ -1711,7 +1711,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * different retained immediate containers. List connectors and effective pipe
  * endpoint pairs proceed in source order when both occurrences are retained.
  * A successor starts at or after the end of its preceding GROUP. Retained
- * pipe pairs agree on negation count and, for two CMD stages, background state.
+ * pipe pairs agree on containment (when both containers are retained),
+ * negation count, timing mode and retained timing owner, and, for two CMD
+ * stages, background state. A retained list connector cannot leave the
+ * producer or enter the consumer of such a syntactic pipe pair. A definite
+ * fd-0/1 pipe binding excludes retained nonpipe document or inherited FD
+ * byte routes at that descriptor, including under truncation.
  * An endpoint also has at most one
  * outgoing list connector, except that distinct AND and OR successors can
  * represent an if condition's alternatives. An AND/OR pair requires a
