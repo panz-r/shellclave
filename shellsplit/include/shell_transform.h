@@ -104,9 +104,10 @@ shell_transform_status_t shell_transform_command(
  * unlike lexical diagnostic iteration, unfinished source is not transformed.
  *
  * Shellsplit only transforms modeled simple-command lists, pipelines, and
- * brace/subshell/`if` groups. Other control compounds (loops, `case`,
- * `select`, `coproc`, and function declarations), shell-semantic array forms,
- * wider Bash `[[ … ]]` predicates, dynamic/mutating arithmetic commands,
+ * brace, subshell, `if`, and static-pattern `case` groups. Other control
+ * compounds (loops, `select`, `coproc`, and function declarations),
+ * shell-semantic array forms, wider Bash `[[ … ]]` predicates, dynamic/mutating
+ * arithmetic commands,
  * `$"…"`, and `;&` / `;;&` forms return SHELL_TRANSFORM_EPARSE.
  *
  * Blank source returns SHELL_TRANSFORM_BLANK. On failure or blank source,

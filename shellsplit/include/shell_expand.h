@@ -59,6 +59,8 @@ extern "C" {
  * still identify the original source spelling and offsets.
  * Callback ordering follows analysis phases, not runtime scheduling or policy
  * short-circuiting. Each eligible dynamic source word is queried at most once.
+ * The aggregate encoded results may occupy up to 64 times the source length
+ * plus 64 bytes. Exceeding that allowance exhausts analysis resources.
  * Resolution does not discharge executable-substitution inspection obligations.
  * Unresolved words retain source spelling; consumers report uncertainty in
  * their results. REDIRECT_PATH and FILE_SUBSTITUTION_PATH require one nonempty
@@ -94,6 +96,14 @@ typedef enum {
    * are invalid. Source dependencies
    * and substitution inspection obligations remain after resolution. */
   SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC,
+  /* The selector of a case group. Return exactly one NUL-free record,
+   * including 0:, for an empty string. Resolve in case-selector context,
+   * without word splitting, filename expansion or brace expansion. The
+   * value must hold for every reaching state. Resolve without executing
+   * shell code and retain the storage for the enclosing operation and any
+   * output graph. The group owns the request even when it has no commands.
+   * Substitution inspection remains required. */
+  SHELL_EXPAND_WORD_CASE_SUBJECT,
 } shell_expand_word_purpose_t;
 
 /* Source/word/owner spans borrow immutable source for this operation.

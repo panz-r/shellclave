@@ -418,6 +418,26 @@ static bool skip_pending_heredocs(shell_tokenizer_state_t *state) {
   return true;
 }
 
+shell_source_case_header_status_t
+shell_tokenizer_case_header(shell_tokenizer_state_t *state, size_t start,
+                            shell_source_case_header_t *header) {
+  shell_source_case_header_status_t status = shell_source_case_read_selector(
+      state->input, state->length, start, header);
+  if (status != SHELL_SOURCE_CASE_COMPLETE)
+    return status;
+  size_t marker = header->selector_end;
+  if (state->pending_heredoc_count) {
+    header->document_start =
+        shell_source_case_document_start(state->input, state->length, marker);
+    if (header->document_start) {
+      state->position = header->document_start;
+      (void)skip_pending_heredocs(state);
+      marker = state->position;
+    }
+  }
+  return shell_source_case_read_in(state->input, state->length, marker, header);
+}
+
 static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
                           size_t start_pos, size_t operator_pos,
                           bool is_quoted) {
@@ -1406,8 +1426,9 @@ bool shell_tokenizer_next(shell_tokenizer_state_t *state,
   shell_source_iterator_scope_t previous = shell_source_iterator_begin(
       state->input, state->length, &state->workspace, &state->workspace_size,
       false);
-  bool found = shell_tokenizer_next_body(state, token);
-  if (shell_source_scratch_exhausted()) {
+  bool found =
+      !shell_source_work_exhausted() && shell_tokenizer_next_body(state, token);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     state->heredoc_error = true;
     state->position = state->length;
     memset(token, 0, sizeof(*token));
@@ -1482,7 +1503,8 @@ static SHELL_NONNULL(1, 3,
 }
 
 static SHELL_NONNULL(1) shell_control_syntax_t
-    control_syntax_scan_impl(const char *input, size_t input_length) {
+    control_syntax_scan_impl(const char *input, size_t input_length,
+                             bool list_parses_case) {
   shell_tokenizer_state_t state;
   if (!shell_tokenizer_init(&state, input, input_length, NULL))
     return SHELL_CONTROL_SYNTAX_NONE;
@@ -1696,6 +1718,8 @@ static SHELL_NONNULL(1) shell_control_syntax_t
         return SHELL_CONTROL_SYNTAX_PREFIX;
       return SHELL_CONTROL_SYNTAX_COMPLETE;
     } else if (keyword == SHELL_KEYWORD_CASE) {
+      if (list_parses_case && !saw_control)
+        return SHELL_CONTROL_SYNTAX_NONE;
       frame = CONTROL_FRAME_CASE;
       push_frame = true;
     } else if (keyword == SHELL_KEYWORD_DO || keyword == SHELL_KEYWORD_DONE ||
@@ -1742,7 +1766,8 @@ shell_control_syntax_t shell_tokenizer_control_syntax(const char *input,
   if (!input)
     return SHELL_CONTROL_SYNTAX_NONE;
   shell_source_scope_t previous = shell_source_scope_begin(input, input_length);
-  shell_control_syntax_t result = control_syntax_scan_impl(input, input_length);
+  shell_control_syntax_t result =
+      control_syntax_scan_impl(input, input_length, false);
   shell_source_scope_end(previous);
   return result;
 }
@@ -1871,13 +1896,31 @@ typedef struct {
   size_t group_redirect_operator_end;
 } shell_list_state_t;
 
+typedef enum {
+  LIST_CASE_NONE,
+  LIST_CASE_ARM,
+  LIST_CASE_BODY,
+} list_case_phase_t;
+
 typedef struct {
   shell_list_state_t parent;
   shell_token_type_t opening_type;
   size_t opening_position;
   /* Nonzero for an `if`: the list it is reading, a shell_range_role_t. */
   uint8_t if_role;
+  list_case_phase_t case_phase;
 } shell_list_group_state_t;
+
+void shell_tokenizer_case_boundary(shell_tokenizer_state_t *tokenizer,
+                                   size_t end, bool starts_body) {
+  tokenizer->position = end;
+  tokenizer->lexical_command_position = starts_body;
+  tokenizer->lexical_compound_end = !starts_body;
+  tokenizer->lexical_redirect_operand = false;
+  tokenizer->lexical_operand_end = 0;
+  tokenizer->lexical_prefix =
+      starts_body ? LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED : 0;
+}
 
 /* Whether token is `then`, `elif`, `else` or `fi` at the end of the list the
  * innermost group, an `if`, is reading: valid right after a compound command
@@ -2066,11 +2109,10 @@ typedef enum {
   SHELL_LIST_END_RECEIVED_CHILD,
 } shell_list_end_context_t;
 
-static shell_error_t
-shell_tokenizer_list_syntax_status_impl(const char *input, size_t input_length,
-                                        shell_list_end_context_t end_context,
-                                        size_t recursion_depth,
-                                        bool require_complete);
+static shell_error_t shell_tokenizer_list_syntax_status_impl(
+    const char *input, size_t input_length,
+    shell_list_end_context_t end_context, size_t recursion_depth,
+    bool require_complete, bool *parsed_case);
 
 static shell_error_t shell_list_validate_substitution_content(
     const char *input, size_t input_length, size_t start, size_t after,
@@ -2100,7 +2142,7 @@ static shell_error_t shell_list_validate_substitution_content(
                                                 : SHELL_LIST_END_PARENTHESIZED;
   return shell_tokenizer_list_syntax_status_impl(
       input + content_start, content_length, nested_context,
-      recursion_depth + 1, require_complete);
+      recursion_depth + 1, require_complete, NULL);
 }
 
 static SHELL_NONNULL(1) shell_error_t
@@ -2188,9 +2230,27 @@ static shell_error_t shell_list_validate_substitutions(const char *input,
   shell_tokenizer_state_t tokenizer;
   if (!shell_tokenizer_init(&tokenizer, input, input_length, NULL))
     return SHELL_EPARSE;
+  shell_tokenizer_case_cursor_t cases = {.enabled = require_complete};
   size_t heredoc_sequence_after = 0;
   shell_token_t token;
-  while (shell_tokenizer_next(&tokenizer, &token)) {
+  for (;;) {
+    shell_tokenizer_case_words_t words = {0};
+    if (!shell_tokenizer_next_case_structured(&tokenizer, &cases, &token,
+                                              &words))
+      break;
+    /* A pattern list and a selector are word source, even when their bytes
+     * would open groups or introduce operators in the command stream. */
+    const shell_tokenizer_case_word_span_t spans[] = {words.patterns,
+                                                      words.selector};
+    for (size_t i = 0; i < sizeof(spans) / sizeof(*spans); ++i) {
+      if (!spans[i].length)
+        continue;
+      shell_error_t error = shell_list_validate_substitution_span(
+          input + spans[i].start, spans[i].length, recursion_depth,
+          require_complete);
+      if (error != SHELL_OK)
+        return error;
+    }
     if (token.position > input_length ||
         token.length > input_length - token.position)
       return SHELL_EPARSE;
@@ -2244,12 +2304,12 @@ static shell_error_t shell_list_validate_substitutions(const char *input,
     heredoc_sequence_after = after;
   }
   return !require_complete ||
-                 !(tokenizer.in_quotes || tokenizer.unfinished_pattern ||
-                   tokenizer.in_subshell || tokenizer.paren_depth ||
-                   tokenizer.brace_depth || tokenizer.brace_group_depth ||
-                   tokenizer.in_arithmetic || tokenizer.in_conditional ||
-                   tokenizer.conditional_invalid || tokenizer.arith_depth ||
-                   tokenizer.heredoc_error)
+                 !(cases.failed || tokenizer.in_quotes ||
+                   tokenizer.unfinished_pattern || tokenizer.in_subshell ||
+                   tokenizer.paren_depth || tokenizer.brace_depth ||
+                   tokenizer.brace_group_depth || tokenizer.in_arithmetic ||
+                   tokenizer.in_conditional || tokenizer.conditional_invalid ||
+                   tokenizer.arith_depth || tokenizer.heredoc_error)
              ? SHELL_OK
              : SHELL_EPARSE;
 }
@@ -2306,7 +2366,8 @@ static SHELL_NONNULL(1) bool special_parameter_extglob_tail(const char *input,
 static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     const char *input, size_t input_length,
     shell_list_end_context_t end_context, size_t recursion_depth,
-    bool require_complete, shell_source_draft_state_t *draft) {
+    bool require_complete, shell_source_draft_state_t *draft,
+    bool *parsed_case) {
   bool can_append = end_context == SHELL_LIST_END_RECEIVED ||
                     end_context == SHELL_LIST_END_RECEIVED_CHILD;
   if (!draft) {
@@ -2319,15 +2380,13 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
   if (!draft &&
       !full_redirect_operands_have_inline_boundaries(input, input_length))
     return SHELL_EPARSE;
-  /* Control compounds have their own list grammar (notably `case` uses `;;`).
-   * They remain lexically representable so canonical APIs can reject them as
-   * unsupported. Classify them before brace validation: a text-only `do` must
-   * never be mistaken for structural syntax in an ordinary command. */
+  /* The diagnostic tokenizer still retains ranges for unsupported control
+   * compounds. In strict mode the list grammar reads case clauses itself. */
   /* Drafts classify reserved words in the walk below: received EOF can still
    * extend `if` to `ifx`, whereas a closed child has a committed final word. */
   shell_control_syntax_t control =
       draft ? SHELL_CONTROL_SYNTAX_NONE
-            : shell_tokenizer_control_syntax(input, input_length);
+            : control_syntax_scan_impl(input, input_length, require_complete);
   if (control != SHELL_CONTROL_SYNTAX_NONE)
     return !require_complete || control == SHELL_CONTROL_SYNTAX_COMPLETE
                ? SHELL_OK
@@ -2346,7 +2405,48 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
   bool saw_token = false;
   size_t last_position = 0;
   shell_token_t token;
-  while (shell_tokenizer_next(&tokenizer, &token)) {
+  for (;;) {
+    shell_list_group_state_t *frame =
+        group_count ? &groups[group_count - 1] : NULL;
+    if (frame && frame->case_phase == LIST_CASE_ARM &&
+        tokenizer.position < input_length) {
+      size_t start = shell_source_skip_inline_continuations(input, input_length,
+                                                            tokenizer.position);
+      /* The ordinary tokenizer must consume pending here-input at its next
+       * newline before the case grammar looks for another pattern. */
+      bool awaits_heredoc = tokenizer.pending_heredoc_count &&
+                            start < input_length &&
+                            (input[start] == '\n' || input[start] == '#');
+      if (!awaits_heredoc) {
+        shell_source_case_arm_t arm;
+        shell_source_case_arm_boundary_t boundary =
+            shell_source_case_arm_boundary(input, input_length, start, &arm);
+        if (boundary == SHELL_SOURCE_CASE_ARM_INCOMPLETE && draft &&
+            can_append) {
+          if (draft->need == SHELL_SOURCE_NEEDS_NONE) {
+            draft->need = SHELL_SOURCE_NEEDS_GROUP;
+            draft->incomplete_at = (uint32_t)frame->opening_position;
+          }
+          break;
+        }
+        if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
+          return list_invalid_at(draft, start);
+        if (boundary == SHELL_SOURCE_CASE_ARM_END) {
+          state = shell_list_state_after_compound(&frame->parent);
+          group_count--;
+        } else {
+          frame->case_phase = LIST_CASE_BODY;
+          state = shell_list_state_initial();
+          state.may_end = true; /* An arm body can be empty. */
+        }
+        shell_tokenizer_case_boundary(&tokenizer, arm.end,
+                                      boundary == SHELL_SOURCE_CASE_ARM_BODY);
+        continue;
+      }
+    }
+    bool at_command = tokenizer.lexical_command_position;
+    if (!shell_tokenizer_next(&tokenizer, &token))
+      break;
     /* An unfinished word suspends grammar only where a word is permitted.
      * A fresh compound tail must first prove a redirector role; a quote or
      * substitution cannot hide an otherwise impossible ordinary argument. */
@@ -2416,7 +2516,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
      * Actual control constructs took their diagnostic path above. Reject a
      * bare clause operator here even if there is no command to allocate. */
     if (draft && !literal_token && state.needs_stage &&
-        token_starts_bash_compound_command(&token, input, input_length)) {
+        token_starts_bash_compound_command(&token, input, input_length) &&
+        !token_is_plain_word(input, input_length, &token, "case")) {
       size_t word_end;
       bool pending_keyword = can_append &&
                              shell_source_keyword(input, input_length,
@@ -2429,8 +2530,64 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     }
     if (!literal_token && (token.type == SHELL_TOKEN_CASE_TERMINATE ||
                            token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-                           token.type == SHELL_TOKEN_CASE_TEST_NEXT))
-      return list_invalid_at(draft, token.position);
+                           token.type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+      if (!frame || frame->case_phase != LIST_CASE_BODY ||
+          state.redirect_operand || state.group_redirect_operand ||
+          (state.needs_stage && !state.may_end))
+        return list_invalid_at(draft, token.position);
+      frame->case_phase = LIST_CASE_ARM;
+      state = shell_list_state_initial();
+      state.may_end = true;
+      continue;
+    }
+
+    if (!literal_token && control_token_is_word(&token)) {
+      bool case_end_position =
+          (state.needs_stage && at_command) ||
+          (state.after_group && state.group_redirect_operator_end == 0);
+      if (case_end_position &&
+          (!draft || (frame && frame->case_phase == LIST_CASE_BODY)) &&
+          token_is_plain_word(input, input_length, &token, "esac")) {
+        if (!frame || frame->case_phase != LIST_CASE_BODY ||
+            (state.needs_stage && !state.may_end))
+          return list_invalid_at(draft, token.position);
+        state = shell_list_state_after_compound(&frame->parent);
+        group_count--;
+        shell_tokenizer_case_boundary(&tokenizer, tokenizer.position, false);
+        continue;
+      }
+      if (state.needs_stage && at_command &&
+          !(draft && can_append &&
+            token.position + token.length == input_length) &&
+          token_is_plain_word(input, input_length, &token, "case")) {
+        shell_source_case_header_t header;
+        shell_source_case_header_status_t status = shell_tokenizer_case_header(
+            &tokenizer, token.position + token.length, &header);
+        if (status == SHELL_SOURCE_CASE_INCOMPLETE && draft && can_append) {
+          if (draft->need == SHELL_SOURCE_NEEDS_NONE) {
+            draft->need = SHELL_SOURCE_NEEDS_GROUP;
+            draft->incomplete_at = (uint32_t)token.position;
+          }
+          break;
+        }
+        if (status != SHELL_SOURCE_CASE_COMPLETE)
+          return list_invalid_at(draft, token.position);
+        if (group_count == SHELL_MAX_GROUPS)
+          return SHELL_ETRUNC;
+        groups[group_count++] = (shell_list_group_state_t){
+            .parent = state,
+            .opening_position = token.position,
+            .case_phase = LIST_CASE_ARM,
+        };
+        if (parsed_case)
+          *parsed_case = true;
+        state = shell_list_state_initial();
+        state.may_end = true;
+        saw_token = true;
+        shell_tokenizer_case_boundary(&tokenizer, header.end, true);
+        continue;
+      }
+    }
 
     /* The iterator retains source spans, so a bare escaped line ending can
      * appear as an argument token. It is grammar rather than a command word
@@ -2714,7 +2871,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
                            token.type == SHELL_TOKEN_SUBSHELL_END)) {
       if (group_count == 0)
         return list_invalid_at(draft, token.position);
-      if (groups[group_count - 1].if_role)
+      if (groups[group_count - 1].if_role ||
+          groups[group_count - 1].case_phase != LIST_CASE_NONE)
         return list_invalid_at(draft, token.position);
       shell_list_group_state_t group = groups[--group_count];
       if ((input[group.opening_position] == '(' && token.start[0] != ')') ||
@@ -3084,11 +3242,10 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
              : SHELL_EPARSE;
 }
 
-static shell_error_t
-shell_tokenizer_list_syntax_status_impl(const char *input, size_t input_length,
-                                        shell_list_end_context_t end_context,
-                                        size_t recursion_depth,
-                                        bool require_complete) {
+static shell_error_t shell_tokenizer_list_syntax_status_impl(
+    const char *input, size_t input_length,
+    shell_list_end_context_t end_context, size_t recursion_depth,
+    bool require_complete, bool *parsed_case) {
   if (!input)
     return SHELL_EPARSE;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -3096,8 +3253,8 @@ shell_tokenizer_list_syntax_status_impl(const char *input, size_t input_length,
 #endif
   shell_source_scope_t previous = shell_source_scope_begin(input, input_length);
   shell_error_t error = shell_tokenizer_list_syntax_status_body(
-      input, input_length, end_context, recursion_depth, require_complete,
-      NULL);
+      input, input_length, end_context, recursion_depth, require_complete, NULL,
+      parsed_case);
   shell_source_scope_end(previous);
   return error;
 }
@@ -3114,7 +3271,7 @@ shell_source_draft_grammar(const char *source, size_t length,
           ? SHELL_LIST_END_RECEIVED_CHILD
       : end_context == SHELL_SOURCE_END_BACKTICK ? SHELL_LIST_END_TOP_LEVEL
                                                  : SHELL_LIST_END_PARENTHESIZED,
-      0, false, result);
+      0, false, result, NULL);
   shell_source_scope_end(previous);
   if (error == SHELL_ETRUNC)
     return SHELL_SOURCE_TRUNCATED;
@@ -3127,9 +3284,10 @@ shell_source_draft_grammar(const char *source, size_t length,
 
 /* Preserve resource exhaustion across recursive validation. Boolean adapters
  * below deliberately discard the distinction for bounded acceptance queries. */
-shell_error_t shell_tokenizer_syntax_status(const char *input,
-                                            size_t input_length,
-                                            bool require_complete) {
+static shell_error_t tokenizer_syntax_status(const char *input,
+                                             size_t input_length,
+                                             bool require_complete,
+                                             bool *parsed_case) {
   shell_source_operation_begin(input ? input : "", input_length);
   shell_error_t error = SHELL_EPARSE;
   if (input) {
@@ -3139,12 +3297,19 @@ shell_error_t shell_tokenizer_syntax_status(const char *input,
       error = SHELL_ETRUNC;
     else if (bytes == SHELL_SOURCE_COMPLETE)
       error = shell_tokenizer_list_syntax_status_impl(
-          input, input_length, SHELL_LIST_END_TOP_LEVEL, 0, require_complete);
+          input, input_length, SHELL_LIST_END_TOP_LEVEL, 0, require_complete,
+          parsed_case);
   }
-  if (shell_source_scratch_exhausted())
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
     error = SHELL_ETRUNC;
   shell_source_operation_end();
   return error;
+}
+
+shell_error_t shell_tokenizer_syntax_status(const char *input,
+                                            size_t input_length,
+                                            bool require_complete) {
+  return tokenizer_syntax_status(input, input_length, require_complete, NULL);
 }
 
 bool shell_tokenizer_list_syntax_valid(const char *input, size_t input_length) {
@@ -3216,17 +3381,44 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
   if (bytes != SHELL_SOURCE_COMPLETE)
     return bytes == SHELL_SOURCE_TRUNCATED ? SHELL_TOKENIZE_EOVERFLOW
                                            : SHELL_TOKENIZE_EINPUT;
-  shell_error_t syntax =
-      shell_tokenizer_syntax_status(input, input_length, require_complete);
+  bool structure_case = false;
+  shell_error_t syntax;
+  if (reject_unsupported) {
+    syntax =
+        shell_tokenizer_syntax_status(input, input_length, require_complete);
+  } else {
+    /* Use the complete list grammar for structural records. The diagnostic
+     * boundary still accepts received prefixes that the strict walk rejects. */
+    syntax =
+        tokenizer_syntax_status(input, input_length, true, &structure_case);
+    if (syntax == SHELL_EPARSE) {
+      structure_case = false;
+      syntax = shell_tokenizer_syntax_status(input, input_length, false);
+    }
+  }
   if (syntax != SHELL_OK)
     return syntax == SHELL_ETRUNC ? SHELL_TOKENIZE_EOVERFLOW
                                   : SHELL_TOKENIZE_EPARSE;
   if (reject_unsupported &&
-      shell_tokenizer_has_unsupported_semantics(input, input_length))
-    return SHELL_TOKENIZE_EPARSE;
+      shell_tokenizer_has_unsupported_semantics(input, input_length)) {
+    /* Complete case grammar is required for these records even when the
+     * caller accepts diagnostic prefixes for ordinary commands. */
+    shell_parse_result_t parsed;
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    shell_error_t error =
+        shell_parse_fast(input, input_length, &strict, &parsed);
+    if (error == SHELL_ETRUNC)
+      return SHELL_TOKENIZE_EOVERFLOW;
+    if (error != SHELL_OK || shell_tokenizer_parsed_has_unsupported_semantics(
+                                 input, input_length, &parsed))
+      return SHELL_TOKENIZE_EPARSE;
+    structure_case = true;
+  }
 
   return shell_tokenize_prevalidated_commands(
-      input, input_length, allow_initial_time, commands, command_count);
+      input, input_length, allow_initial_time, commands, command_count,
+      structure_case, NULL);
 }
 
 /* A complete word token may contain several expansion forms regardless of its
@@ -3367,9 +3559,115 @@ static bool note_heredoc_body_features(const char *input, size_t body_start,
   return true;
 }
 
+/* Give reserved case syntax list roles. When requested, report the selector
+ * and pattern spans skipped by this step in caller-zeroed words. */
+bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
+                                          shell_tokenizer_case_cursor_t *cursor,
+                                          shell_token_t *token,
+                                          shell_tokenizer_case_words_t *words) {
+  if (!cursor->enabled)
+    return shell_tokenizer_next(state, token);
+
+  const char *input = state->input;
+  size_t length = state->length;
+  bool closing = false;
+  cursor->case_terminator = false;
+  if (cursor->arm_pending) {
+    size_t start =
+        shell_source_skip_inline_continuations(input, length, state->position);
+    bool awaits_document = state->pending_heredoc_count && start < length &&
+                           (input[start] == '\n' || input[start] == '#');
+    if (!awaits_document) {
+      shell_source_case_arm_t arm;
+      shell_source_case_arm_boundary_t boundary =
+          shell_source_case_arm_boundary(input, length, start, &arm);
+      if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE) {
+        cursor->failed = true;
+        return false;
+      }
+      closing = boundary == SHELL_SOURCE_CASE_ARM_END;
+      shell_tokenizer_case_boundary(state, arm.end, !closing);
+      cursor->arm_pending = false;
+      if (closing) {
+        *token = (shell_token_t){.type = SHELL_TOKEN_GROUP_END,
+                                 .start = input + arm.start,
+                                 .length = arm.end - arm.start,
+                                 .position = arm.start};
+        shell_token_return_current_group_context(state, token);
+      } else if (words) {
+        words->header =
+            (shell_tokenizer_case_word_span_t){arm.start, arm.end - arm.start};
+        words->patterns = (shell_tokenizer_case_word_span_t){
+            arm.patterns_start, arm.end - 1 - arm.patterns_start};
+      }
+    }
+  }
+
+  if (!closing) {
+    bool at_command = state->lexical_command_position;
+    bool after_compound = state->lexical_compound_end;
+    if (!shell_tokenizer_next(state, token))
+      return false;
+    if (at_command && token_is_plain_word(input, length, token, "case")) {
+      shell_source_case_header_t header;
+      size_t end = token->position + token->length;
+      if (cursor->depth == SHELL_MAX_GROUPS ||
+          shell_tokenizer_case_header(state, end, &header) !=
+              SHELL_SOURCE_CASE_COMPLETE) {
+        cursor->failed = true;
+        return false;
+      }
+      if (cursor->selectors) {
+        shell_tokenized_case_selectors_t *selectors = cursor->selectors;
+        if (selectors->count == SHELL_MAX_GROUPS) {
+          cursor->failed = true;
+          return false;
+        }
+        selectors->items[selectors->count++] =
+            (shell_tokenized_case_selector_t){
+                token->position, header.selector_start, header.selector_end};
+      }
+      if (words)
+        words->selector = (shell_tokenizer_case_word_span_t){
+            header.selector_start, header.selector_end - header.selector_start};
+      cursor->depth++;
+      cursor->saw_case = cursor->arm_pending = true;
+      token->type = SHELL_TOKEN_GROUP_START;
+      shell_tokenizer_case_boundary(state, header.end, true);
+    } else if (cursor->depth) {
+      if ((at_command || after_compound) &&
+          token_is_plain_word(input, length, token, "esac")) {
+        token->type = SHELL_TOKEN_GROUP_END;
+        shell_tokenizer_case_boundary(state, state->position, false);
+        closing = true;
+      } else if (token->type == SHELL_TOKEN_CASE_TERMINATE ||
+                 token->type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+                 token->type == SHELL_TOKEN_CASE_TEST_NEXT) {
+        token->type = SHELL_TOKEN_SEMICOLON;
+        cursor->case_terminator = true;
+        cursor->arm_pending = true;
+      }
+    }
+  }
+
+  if (cursor->depth) {
+    token->group_depth += cursor->depth;
+    token->group_kinds |= SHELL_GROUP_CASE;
+  }
+  if (closing && cursor->selectors) {
+    shell_tokenized_case_selectors_t *selectors = cursor->selectors;
+    selectors->closing_ends[selectors->closing_count++] =
+        token->position + token->length;
+  }
+  cursor->closed_case = closing;
+  cursor->depth -= closing;
+  return true;
+}
+
 shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     const char *input, size_t input_length, bool allow_initial_time,
-    shell_command_t **commands, size_t *command_count) {
+    shell_command_t **commands, size_t *command_count, bool structure_case,
+    shell_tokenized_case_selectors_t *selectors) {
   *commands = NULL;
   *command_count = 0;
 
@@ -3390,11 +3688,14 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       shell_pipeline_prefix_state_initial(allow_initial_time);
 
   shell_tokenizer_state_t temp_state = state;
+  shell_tokenizer_case_cursor_t cases = {.enabled = structure_case,
+                                         .selectors = selectors};
   shell_token_t token;
 
   for (;;) {
     bool after_compound = temp_state.lexical_compound_end;
-    if (!shell_tokenizer_next(&temp_state, &token))
+    if (!shell_tokenizer_next_case_structured(&temp_state, &cases, &token,
+                                              NULL))
       break;
     /* The zero-copy iterator keeps escaped physical line endings in the
      * source stream. A standalone continuation never contributes a command
@@ -3489,6 +3790,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     }
   }
 
+  if (cases.failed || cases.depth)
+    return SHELL_TOKENIZE_EPARSE;
   if (expect_command && pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE)
     count++;
 
@@ -3496,7 +3799,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
    * line structure alone is blank; a group opener or negation without any
    * command is malformed, as it is for Bash. */
   if (count == 0)
-    return visible ? SHELL_TOKENIZE_EPARSE : SHELL_TOKENIZE_BLANK;
+    return cases.saw_case ? SHELL_TOKENIZE_OK
+           : visible      ? SHELL_TOKENIZE_EPARSE
+                          : SHELL_TOKENIZE_BLANK;
 
   if (count > SIZE_MAX / sizeof(shell_command_t))
     return SHELL_TOKENIZE_EOVERFLOW;
@@ -3508,6 +3813,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   memset(*commands, 0, count * sizeof(shell_command_t));
 
   shell_tokenizer_init_prechecked(&state, input, input_length);
+  cases = (shell_tokenizer_case_cursor_t){.enabled = structure_case};
   if (!allow_initial_time)
     state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
   size_t current_command = 0;
@@ -3562,16 +3868,41 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   bool saw_case = false;
   bool closed_group_at_end = false;
   bool group_tail_active = false;
+  bool case_tail_active = false;
+  size_t case_redirect_end = 0;
   heredoc_body_features_t heredoc_notes = {.count = 0};
   size_t heredoc_notes_after = 0, heredoc_notes_used = 0;
 
   for (;;) {
     bool after_compound = state.lexical_compound_end;
-    if (!shell_tokenizer_next(&state, &token))
+    if (!shell_tokenizer_next_case_structured(&state, &cases, &token, NULL))
       break;
     if (shell_source_is_escaped_line_ending(input, token.position,
                                             token.position + token.length))
       continue;
+    /* A case owns its redirects even when every arm is empty. The lexer
+     * still consumes these tokens to frame operands and heredoc data, but
+     * they belong to the compound rather than the flattened command list. */
+    if (case_tail_active && token.position < case_redirect_end) {
+      expect_command = false;
+      continue;
+    }
+    /* A terminator separates arms without creating a record for an empty
+     * list. A preceding command can already have its own list separator. */
+    if ((cases.case_terminator &&
+         (expect_command || current_cmd->token_count == 0)) ||
+        (case_tail_active && current_cmd->token_count == 0 &&
+         shell_token_type_is_separator(token.type))) {
+      expect_command = true;
+      pipeline_start =
+          token.type != SHELL_TOKEN_PIPE && token.type != SHELL_TOKEN_PIPE_BOTH;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(pipeline_start);
+      pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
+      pipeline_scope_negation_count = 0;
+      pipeline_modifier_token_count = 0;
+      group_tail_active = case_tail_active = false;
+      continue;
+    }
     if (expect_command && shell_list_token_is_newline(&token)) {
       if (group_tail_active) {
         /* The body may already own a separator, so this outer LF need not
@@ -3584,6 +3915,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         pipeline_modifier_token_count = 0;
       }
       group_tail_active = false;
+      case_tail_active = false;
       if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE)
         continue;
     }
@@ -3599,6 +3931,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       pipeline_scope_negation_count = 0;
       pipeline_modifier_token_count = 0;
       group_tail_active = false;
+      case_tail_active = false;
       closed_group_at_end = false;
       continue;
     }
@@ -3607,10 +3940,16 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     saw_if = saw_if || state.if_depth > 0;
     saw_conditional =
         saw_conditional || token.type == SHELL_TOKEN_CONDITIONAL_COMMAND;
-    saw_case = saw_case || state.case_depth > 0;
+    saw_case = saw_case || state.case_depth > 0 || cases.saw_case;
     if (token.type == SHELL_TOKEN_GROUP_START ||
         token.type == SHELL_TOKEN_GROUP_END) {
       group_tail_active = token.type == SHELL_TOKEN_GROUP_END;
+      case_tail_active = cases.closed_case;
+      if (case_tail_active)
+        case_redirect_end =
+            shell_source_parse_compound_tail(input, input_length,
+                                             token.position + token.length)
+                .redirect_end;
       bool group_starts_command =
           token.type == SHELL_TOKEN_GROUP_START && expect_command &&
           current_cmd->token_count != 0 &&
@@ -3885,6 +4224,12 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
      * every consumer relies on all token spans lying within the record span. */
     if (current_cmd->has_groups && current_cmd->token_count == 0)
       current_cmd->start_pos = token.position;
+    if (token.group_kinds & SHELL_GROUP_CASE) {
+      if (token.group_depth > current_cmd->group_depth)
+        current_cmd->group_depth = token.group_depth;
+      current_cmd->group_kinds |= token.group_kinds;
+      current_cmd->has_groups = true;
+    }
     current_cmd->tokens[current_cmd->token_count++] = token;
     /* Compound tails may append redirects after the closing delimiter. A
      * heredoc's declaration newline can be consumed without a separator token,
@@ -4018,6 +4363,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       }
       pipeline_modifier_token_count = 0;
       group_tail_active = false;
+      case_tail_active = false;
     }
   }
 
@@ -4043,7 +4389,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
    * allocating tokenizer deliberately retains incomplete parenthesized input
    * such as `( git`; complete-command consumers apply the strict shared source
    * validator before relying on this tolerant representation. */
-  if (state.in_quotes || state.unfinished_pattern || state.brace_depth > 0 ||
+  if (cases.failed || cases.depth || state.in_quotes ||
+      state.unfinished_pattern || state.brace_depth > 0 ||
       state.brace_group_depth > 0 || state.heredoc_error) {
     // Clean up allocated commands before returning error
     for (size_t i = 0; i < count; i++) {
@@ -4091,7 +4438,7 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
   }
   shell_tokenize_status_t status = shell_tokenize_commands_impl(
       input, input_length, commands, command_count, true, false, false);
-  if (shell_source_scratch_exhausted()) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
     *command_count = 0;
@@ -4112,7 +4459,7 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
   shell_tokenize_status_t status =
       shell_tokenize_commands_impl(input, input_length, commands, command_count,
                                    allow_initial_time, require_complete, true);
-  if (shell_source_scratch_exhausted()) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
     *command_count = 0;

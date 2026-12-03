@@ -7,6 +7,7 @@
 /* Supported-operation inspection and observer state. The lexer supplies token
  * framing; source admission and list/draft grammar own their classifications.
  */
+#include "shell_case_pattern_internal.h"
 #include "shell_semantics_internal.h"
 #include "shell_source_internal.h"
 #include "shell_test_admission_internal.h"
@@ -28,6 +29,8 @@ static _Thread_local shell_semantic_read_fd_observer_t
 static _Thread_local shell_semantic_process_observer_t
     semantic_process_observer;
 static _Thread_local void *semantic_token_context;
+static _Thread_local const char *semantic_case_source;
+static _Thread_local const shell_parse_result_t *semantic_case_parse;
 
 static bool unsupported_semantics_scan(const char *input, size_t input_length,
                                        bool parenthesized_substitution);
@@ -640,7 +643,7 @@ static SHELL_NONNULL(1) bool word_has_array_designator_after(const char *input,
  * predicate classifies unsupported operations using the same
  * inherited quote contexts as graph and feature consumers. */
 static SHELL_NONNULL(1) bool expansion_has_unsupported_semantics(
-    const char *input, size_t length, bool heredoc) {
+    const char *input, size_t length, bool heredoc, bool case_selector) {
   shell_source_substitution_scan_t scan = {
       .scope = {.heredoc = heredoc, .suppress_process = heredoc}};
   size_t start, after;
@@ -691,20 +694,21 @@ static SHELL_NONNULL(1) bool expansion_has_unsupported_semantics(
    * terminal as unsupported. Malformed and incomplete source remain owned by
    * their syntax-validation boundaries rather than being relabelled here. */
   return status == SHELL_SOURCE_SCAN_UNSUPPORTED || scan.has_arrays ||
-         scan.has_locale_quote || scan.has_ansi_nul || scan.has_ansi_locale ||
+         (case_selector && scan.has_list_parameter) || scan.has_locale_quote ||
+         scan.has_ansi_nul || scan.has_ansi_locale ||
          scan.has_parameter_write || scan.has_parameter_reevaluation;
 }
 
 static SHELL_NONNULL(1) bool word_has_unsupported_semantics(const char *input,
                                                             size_t length) {
-  return expansion_has_unsupported_semantics(input, length, false);
+  return expansion_has_unsupported_semantics(input, length, false, false);
 }
 
 /* Quote bytes at a heredoc root are data. The shared forward stream still
  * applies parameter-pattern quoting and visits only active expansions. */
 static SHELL_NONNULL(1) bool heredoc_body_has_unsupported_semantics(
     const char *input, size_t length) {
-  return expansion_has_unsupported_semantics(input, length, true);
+  return expansion_has_unsupported_semantics(input, length, true, false);
 }
 
 typedef struct {
@@ -942,8 +946,50 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
    * pipeline; a brace close, unlike a subshell close, permits empty `time`. */
   semantic_pipeline_prefix_t compound_prefixes[SHELL_MAX_GROUPS];
   uint32_t compound_depth = 0;
+  uint32_t case_depth[SHELL_MAX_GROUPS];
+  uint32_t case_count = 0, case_group_cursor = 0;
+  bool case_pending = false;
   shell_token_t token;
-  while (shell_tokenizer_next(&state, &token)) {
+  for (;;) {
+    if (case_pending && state.position < input_length) {
+      size_t start = shell_source_skip_inline_continuations(input, input_length,
+                                                            state.position);
+      bool awaits_document = state.pending_heredoc_count &&
+                             start < input_length &&
+                             (input[start] == '\n' || input[start] == '#');
+      if (!awaits_document) {
+        shell_source_case_arm_t arm;
+        shell_source_case_arm_boundary_t boundary =
+            shell_source_case_arm_boundary(input, input_length, start, &arm);
+        if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
+          return true;
+        bool body = boundary == SHELL_SOURCE_CASE_ARM_BODY;
+        if (body) {
+          shell_case_match_t match = shell_case_clause_match(
+              input, arm.patterns_start, arm.end, NULL, 0);
+          if (match == SHELL_CASE_MATCH_LIMIT) {
+            semantic_inventory_truncated = true;
+            return false;
+          }
+          if (match == SHELL_CASE_UNSUPPORTED_PATTERN)
+            return true;
+        }
+        if (!body)
+          case_count--;
+        case_pending = false;
+        shell_tokenizer_case_boundary(&state, arm.end, body);
+        command_start = body;
+        compound_end = !body;
+        awaiting_command = false;
+        pipeline_prefix = semantic_pipeline_prefix_initial();
+        pipeline_prefix.has_stage = !body;
+        builtin = (semantic_builtin_state_t){0};
+        semantic_word_end = expansion_word_end = 0;
+        continue;
+      }
+    }
+    if (!shell_tokenizer_next(&state, &token))
+      break;
     if (semantic_token_observer)
       semantic_token_observer(&token, semantic_token_context);
     if (shell_source_is_escaped_line_ending(input, token.position,
@@ -995,14 +1041,20 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
       pipeline_prefix.has_stage = true;
       continue;
     }
-    /* Shellsplit deliberately does not execute or model case clauses.  The
-     * clause terminators are meaningful only there, and Bash rejects them in
-     * an ordinary command list.  Never reinterpret one as a plain separator.
-     */
+    bool case_body = case_count && case_depth[case_count - 1] == compound_depth;
     if (token.type == SHELL_TOKEN_CASE_TERMINATE ||
         token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-        token.type == SHELL_TOKEN_CASE_TEST_NEXT)
-      return true;
+        token.type == SHELL_TOKEN_CASE_TEST_NEXT) {
+      if (!case_body || token.type != SHELL_TOKEN_CASE_TERMINATE ||
+          integer_assignment || semantic_finish_test(&builtin, input))
+        return true;
+      /* An empty timed stage in this arm cannot be terminal in the enclosing
+       * substitution once the arm's explicit terminator has been read. */
+      terminal_empty_time = false;
+      case_pending = true;
+      integer_assignment = false;
+      continue;
+    }
     /* Continuation LF does not begin a new pipeline stage. The lexical
      * iterator independently retains Bash's time-keyword history; the list
      * boundary rejects a reserved time where only a stage is permitted. */
@@ -1035,6 +1087,60 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
     bool reserved_word_position = command_start && !pipeline_prefix.has_stage;
     if (command_start && !list_operator)
       pipeline_prefix.has_stage = true;
+    if (semantic_case_parse && control_token_is_word(&token) &&
+        (reserved_word_position || (case_body && compound_end)) &&
+        token.position >= redirect_operand_end) {
+      size_t after;
+      if (case_body &&
+          shell_source_match_plain_word(input, input_length, token.position,
+                                        "esac", 4, &after) &&
+          after == token.position + token.length) {
+        if (integer_assignment || semantic_finish_test(&builtin, input))
+          return true;
+        case_count--;
+        shell_tokenizer_case_boundary(&state, after, false);
+        command_start = false;
+        compound_end = true;
+        awaiting_command = false;
+        builtin = (semantic_builtin_state_t){0};
+        semantic_word_end = expansion_word_end = 0;
+        continue;
+      }
+      if (reserved_word_position &&
+          shell_source_match_plain_word(input, input_length, token.position,
+                                        "case", 4, &after) &&
+          after == token.position + token.length) {
+        if (input == semantic_case_source) {
+          while (case_group_cursor < semantic_case_parse->group_count &&
+                 semantic_case_parse->groups[case_group_cursor].start <
+                     token.position)
+            case_group_cursor++;
+          bool represented =
+              case_group_cursor < semantic_case_parse->group_count &&
+              semantic_case_parse->groups[case_group_cursor].start ==
+                  token.position &&
+              semantic_case_parse->groups[case_group_cursor].kind ==
+                  SHELL_GROUP_CASE;
+          if (!represented &&
+              !(semantic_case_parse->status & SHELL_STATUS_TRUNCATED))
+            return true;
+          if (!represented)
+            semantic_inventory_truncated = true;
+        }
+        shell_source_case_header_t header;
+        if (case_count == SHELL_MAX_GROUPS ||
+            shell_tokenizer_case_header(&state, after, &header) !=
+                SHELL_SOURCE_CASE_COMPLETE ||
+            expansion_has_unsupported_semantics(
+                input + header.selector_start,
+                header.selector_end - header.selector_start, false, true))
+          return true;
+        case_depth[case_count++] = compound_depth;
+        case_pending = true;
+        shell_tokenizer_case_boundary(&state, header.end, true);
+        continue;
+      }
+    }
     /* A heredoc delimiter undergoes quote removal only. Its parameter-like
      * spelling is literal and must not be mistaken for an executable word
      * expansion; its body is inspected below with heredoc-specific rules. */
@@ -1465,18 +1571,35 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
         return true;
     }
   }
-  return semantic_finish_test(&builtin, input) || integer_assignment ||
-         terminal_empty_time ||
+  return case_count || semantic_finish_test(&builtin, input) ||
+         integer_assignment || terminal_empty_time ||
          (parenthesized_substitution && command_start &&
           pipeline_prefix.has_time && !pipeline_prefix.has_stage);
 }
 
-bool shell_tokenizer_has_unsupported_semantics(const char *input,
-                                               size_t input_length) {
+static bool semantic_source_unsupported(const char *input, size_t input_length,
+                                        const shell_parse_result_t *parsed) {
+  const char *previous_case_source = semantic_case_source;
+  const shell_parse_result_t *previous_case_parse = semantic_case_parse;
+  semantic_case_source = input;
+  semantic_case_parse = parsed;
   shell_source_operation_begin(input ? input : "", input_length);
   bool unsupported = unsupported_semantics_scan(input, input_length, false);
   shell_source_operation_end();
+  semantic_case_source = previous_case_source;
+  semantic_case_parse = previous_case_parse;
   return unsupported;
+}
+
+bool shell_tokenizer_has_unsupported_semantics(const char *input,
+                                               size_t input_length) {
+  return semantic_source_unsupported(input, input_length, NULL);
+}
+
+bool shell_tokenizer_parsed_has_unsupported_semantics(
+    const char *input, size_t input_length,
+    const shell_parse_result_t *parsed) {
+  return semantic_source_unsupported(input, input_length, parsed);
 }
 
 shell_semantic_result_t
@@ -1486,7 +1609,8 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
                                   shell_semantic_process_observer_t process,
                                   shell_semantic_variable_observer_t variable,
                                   shell_semantic_test_observer_t test,
-                                  void *context) {
+                                  void *context,
+                                  const shell_parse_result_t *case_parse) {
   shell_semantic_token_observer_t previous = semantic_token_observer;
   shell_semantic_read_fd_observer_t previous_read = semantic_read_fd_observer;
   shell_semantic_process_observer_t previous_process =
@@ -1504,7 +1628,7 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
   semantic_inventory_truncated = false;
   semantic_token_context = context;
   bool unsupported =
-      shell_tokenizer_has_unsupported_semantics(input, input_length);
+      semantic_source_unsupported(input, input_length, case_parse);
   shell_semantic_result_t result =
       unsupported                        ? SHELL_SEMANTIC_UNSUPPORTED
       : shell_source_scratch_exhausted() ? SHELL_SEMANTIC_EWORKSPACE

@@ -1302,7 +1302,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
   size_t cmd_count = 0;
 
   switch (shell_tokenize_prevalidated_commands(command, command_length, true,
-                                               &cmds, &cmd_count)) {
+                                               &cmds, &cmd_count, true, NULL)) {
   case SHELL_TOKENIZE_OK:
     break;
   case SHELL_TOKENIZE_EINPUT:
@@ -1318,7 +1318,19 @@ abstract_command_parse_impl(const char *command, size_t command_length,
     return SHELL_ABSTRACT_EPARSE;
   }
 
-  if (cmd_count == 0 || cmds[0].token_count == 0) {
+  if (cmd_count == 0) {
+    shell_abstract_command_t *abst = calloc(1, sizeof(*abst));
+    if (!abst)
+      return SHELL_ABSTRACT_ENOMEM;
+    abst->original = strndup(command, command_length);
+    if (!abst->original) {
+      free(abst);
+      return SHELL_ABSTRACT_ENOMEM;
+    }
+    *out = abst;
+    return SHELL_ABSTRACT_OK;
+  }
+  if (cmds[0].token_count == 0) {
     shell_commands_free(cmds, cmd_count);
     return SHELL_ABSTRACT_EPARSE;
   }
@@ -1805,6 +1817,11 @@ shell_abstract_command_parse(const char *command, size_t command_length,
     return SHELL_ABSTRACT_ENOMEM;
   shell_abstract_status_t status =
       abstract_command_parse(command, command_length, out);
+  if (shell_source_work_exhausted()) {
+    shell_abstract_command_free(*out);
+    *out = NULL;
+    status = SHELL_ABSTRACT_EOVERFLOW;
+  }
   shell_source_operation_end();
   return status;
 }
@@ -2327,6 +2344,10 @@ shell_build_type_netseq_impl(const char *command, size_t command_length,
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
     goto fail_type_netseq;
   }
+  if (!shell_source_work_charge(outer_length)) {
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    goto fail_type_netseq;
+  }
   size_t outer_allocation_size = 0;
   status = shell_process_cstring_allocation_size(outer_length,
                                                  &outer_allocation_size);
@@ -2424,6 +2445,11 @@ shell_build_type_netseq_buffer(const char *command, size_t command_length,
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = shell_build_type_netseq_impl(
       command, command_length, limits, &encoded, &length, subcommand_count);
+  if (shell_source_work_exhausted()) {
+    free(encoded);
+    *subcommand_count = 0;
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   if (status != SHELL_PROCESS_OK)
     return status;
@@ -2512,6 +2538,9 @@ shell_process_status_t shell_build_anomaly_netseqs_from_stages(
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
     goto fail;
   }
+  if (!shell_source_work_charge(command_total) ||
+      !shell_source_work_charge(type_total))
+    return SHELL_PROCESS_EOUTPUT_LIMIT;
 
   size_t raw_allocation_size = 0;
   size_t typed_allocation_size = 0;
@@ -2637,6 +2666,12 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
     status = shell_build_anomaly_netseqs_from_stages(&stages, limits, command,
                                                      type, subcommand_count);
   shell_anomaly_stages_free(&stages);
+  if (shell_source_work_exhausted()) {
+    shell_netstring_buffer_free(command);
+    shell_netstring_buffer_free(type);
+    *subcommand_count = 0;
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   return status;
 }

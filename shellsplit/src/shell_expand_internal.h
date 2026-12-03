@@ -14,16 +14,18 @@ static inline bool
 shell_expand_purpose_is_path(shell_expand_word_purpose_t purpose) {
   return purpose != SHELL_EXPAND_WORD_ARGUMENT &&
          purpose != SHELL_EXPAND_WORD_CONDITIONAL &&
-         purpose != SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC;
+         purpose != SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC &&
+         purpose != SHELL_EXPAND_WORD_CASE_SUBJECT;
 }
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((always_inline))
 #endif
 static inline bool
-shell_expand_purpose_is_conditional(shell_expand_word_purpose_t purpose) {
+shell_expand_purpose_is_scalar(shell_expand_word_purpose_t purpose) {
   return purpose == SHELL_EXPAND_WORD_CONDITIONAL ||
-         purpose == SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC;
+         purpose == SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC ||
+         purpose == SHELL_EXPAND_WORD_CASE_SUBJECT;
 }
 
 /* Private whole-word resolution bridge. The owner/source are unchanged parser
@@ -72,6 +74,7 @@ typedef struct {
   bool measure_display;
   const char *source;
   size_t length, count, capacity;
+  size_t payload_bytes;
   uint32_t *offsets;
   uint8_t *unresolved_paths;
   shell_expand_entry_t *entries;

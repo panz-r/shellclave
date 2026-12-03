@@ -59,6 +59,9 @@
 #ifndef SHELL_PMAP_WORK
 #define SHELL_PMAP_WORK() ((void)0)
 #endif
+#ifndef SHELL_PMAP_CHARGE
+#define SHELL_PMAP_CHARGE(units) true
+#endif
 /* A union step that computed a node pair, and one answered from the memo. */
 #ifndef SHELL_PMAP_FRESH
 #define SHELL_PMAP_FRESH() ((void)0)
@@ -249,9 +252,14 @@ static SHELL_NONNULL(1, 2) inline uint32_t
     shell_pmap_intern(shell_pmap_pool_t *pool, const shell_pmap_node_t *node) {
   uint32_t slot = shell_pmap_hash(pool, node);
   for (uint16_t id; (id = pool->table[slot]) != 0;
-       slot = (slot + 1) & pool->table_mask)
+       slot = (slot + 1) & pool->table_mask) {
+    if (!SHELL_PMAP_CHARGE(1))
+      return 0;
     if (shell_pmap_same(shell_pmap_node(pool, id), node))
       return id;
+  }
+  if (!SHELL_PMAP_CHARGE(1))
+    return 0;
   uint32_t id;
   if (pool->reuse && pool->free) {
     id = pool->free;
@@ -680,11 +688,14 @@ static SHELL_NONNULL(1, 5) inline bool shell_pmap_memo_find(
   for (const shell_pmap_memo_entry_t *entry;
        shell_pmap_memo_block_live(pool, slot) &&
        (entry = &pool->memo[slot])->high;
-       slot = shell_pmap_memo_next(pool, slot))
+       slot = shell_pmap_memo_next(pool, slot)) {
+    if (!SHELL_PMAP_CHARGE(1))
+      return false;
     if (entry->low == low && entry->high == high && entry->tag == tag) {
       *result = entry->result;
       return true;
     }
+  }
   return false;
 }
 
@@ -703,19 +714,25 @@ static SHELL_NONNULL(1) inline bool shell_pmap_memo_put(shell_pmap_pool_t *pool,
   for (const shell_pmap_memo_entry_t *entry;
        shell_pmap_memo_block_live(pool, slot) &&
        (entry = &pool->memo[slot])->high;
-       slot = shell_pmap_memo_next(pool, slot))
+       slot = shell_pmap_memo_next(pool, slot)) {
+    if (!SHELL_PMAP_CHARGE(1))
+      return false;
     if (entry->low == low && entry->high == high && entry->tag == tag)
       return true;
+  }
   if ((pool->memo_used + 1) * 2 > pool->memo_size) {
     return false;
   }
   if (!shell_pmap_memo_block_live(pool, slot)) {
     uint32_t block = slot / SHELL_PMAP_MEMO_BLOCK;
     uint32_t end = (block + 1) * SHELL_PMAP_MEMO_BLOCK;
-    memset(&pool->memo[block * SHELL_PMAP_MEMO_BLOCK], 0,
-           (size_t)((end < pool->memo_size ? end : pool->memo_size) -
-                    block * SHELL_PMAP_MEMO_BLOCK) *
-               sizeof(*pool->memo));
+    size_t bytes = (size_t)((end < pool->memo_size ? end : pool->memo_size) -
+                            block * SHELL_PMAP_MEMO_BLOCK) *
+                   sizeof(*pool->memo);
+    /* A bulk clear writes whole cache lines with no per-byte examination. */
+    if (!SHELL_PMAP_CHARGE(1 + bytes / 64))
+      return false;
+    memset(&pool->memo[block * SHELL_PMAP_MEMO_BLOCK], 0, bytes);
     pool->memo_blocks[block] = pool->memo_epoch;
   }
   pool->memo[slot] = (shell_pmap_memo_entry_t){(uint16_t)low, (uint16_t)high,
@@ -747,6 +764,8 @@ static SHELL_NONNULL(1,
                                                    uint32_t id, bool on_left,
                                                    uint32_t *out) {
   SHELL_PMAP_WORK();
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   shell_pmap_pool_t *pool = u->pool;
   if (!id || u->absent_neutral) {
     *out = id;
@@ -795,6 +814,8 @@ static SHELL_NONNULL(1,
 static SHELL_NONNULL(1, 4) bool shell_pmap_union_pair(
     const shell_pmap_union_t *u, uint32_t left, uint32_t right, uint32_t *out) {
   SHELL_PMAP_WORK();
+  if (!SHELL_PMAP_CHARGE(0))
+    return false;
   shell_pmap_pool_t *pool = u->pool;
   if (left == right) {
     *out = u->bits ? 0 : left;

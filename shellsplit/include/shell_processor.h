@@ -186,6 +186,10 @@ typedef struct {
   size_t group_count;
   shell_group_io_op_t *group_io_ops;
   size_t group_io_op_count;
+  /* Case clause indices and group intervals use the parser's source order.
+   * Each clause's command interval indexes the retained commands here. */
+  shell_case_clause_t *case_clauses;
+  size_t case_clause_count;
 } shell_processed_commands_t;
 
 typedef enum {
@@ -243,16 +247,17 @@ typedef struct {
  * It otherwise retains the full tokenizer's tolerant lexical handling for
  * incomplete parenthesized source, but rejects impossible list-operator chains
  * just like the structured APIs. shell_process_commands() requires a complete
- * form it can model. Recognized control compounds other than `if` (loops,
- * `case`, `select`, `coproc`, and function declarations), shell-semantic array
- * assignments, references, declarations, and element targets (including
- * `printf -v name[0]` and `read -a name`), and unmodeled current-shell forms
+ * form it can model. Loops, `select`, `coproc`, and function declarations,
+ * shell-semantic array assignments, references, declarations, and element
+ * targets (including `printf -v name[0]` and `read -a name`), and unmodeled
+ * current-shell forms
  * (`mapfile`/`readarray`, `wait -p`, `pushd`/`popd`, and dynamic or mutating
  * arithmetic expansions) return SHELL_PROCESS_EPARSE. Other unmodeled Bash
  * forms (wider `[[ … ]]` predicates, dynamic/mutating arithmetic commands,
  * locale quotes `$"…"`, and case
  * fall-through `;&` / `;;&`) also return SHELL_PROCESS_EPARSE. Supported
- * compound groups are brace, subshell and `if` groups; they contain
+ * compound groups are brace, subshell, `if`, and static-pattern `case` groups.
+ * They contain
  * simple-command lists, pipelines, and nested supported groups. Callers must
  * not infer support for the other control compounds from group support. Blank
  * source returns SHELL_PROCESS_BLANK. On failure or blank source, writable
@@ -265,15 +270,15 @@ shell_process_command(const char *command_line, size_t command_length,
                       size_t *command_count) SHELL_NONNULL(1, 4, 5);
 
 /** Process supported canonical command records and return the complete
- * brace/subshell/`if` group descriptors from the same source. The fixed
+ * brace, subshell, `if`, and `case` descriptors from the same source. The fixed
  * semantic model accepts at most SHELL_MAX_SUBCOMMANDS ranges and returns
  * SHELL_PROCESS_EOUTPUT_LIMIT beyond that capacity or when bounded syntax
  * analysis cannot finish. Syntax-analysis stops supply no qualified output.
  * Group contents may be simple-command lists, pipelines, and nested groups.
  * Redirect-only simple
  * operations are omitted from `result->commands` as documented on
- * shell_processed_commands_t. Control compounds other than `if` return
- * SHELL_PROCESS_EPARSE.
+ * shell_processed_commands_t. Unsupported constructs return
+ * SHELL_PROCESS_EPARSE as described above.
  * Valid blank source (whitespace, comments, escaped line endings) has no
  * command record and returns SHELL_PROCESS_BLANK, not a parse error.
  * Zero-length input returns SHELL_PROCESS_EINPUT.

@@ -351,6 +351,9 @@ typedef struct {
   /* See sg_anomaly_update_t. Defaults to NOT_ATTEMPTED when anomaly learning
    * is disabled, no canonical stages exist, or evaluation did not complete. */
   sg_anomaly_update_t anomaly_update;
+  /* The shared source-size work allowance was exhausted. The verdict is
+   * UNDETERMINED and the API returns SG_ERR_TRUNC. */
+  bool work_limit_exceeded;
 } sg_result_t;
 
 typedef struct sg_gate sg_gate_t;
@@ -364,6 +367,12 @@ enum {
   /* Numeric conditional contents may introduce unmodeled arithmetic effects.
    * This blocks ALLOW until a pure dependency-resolved value is supplied. */
   SG_EXPANSION_UNRESOLVED_ARITHMETIC = 1u << 3,
+  /* The case selector remains unresolved even if it has no body commands. */
+  SG_EXPANSION_UNRESOLVED_CASE = 1u << 4,
+  /* Several arms or the no-match continuation may be selected. */
+  SG_EXPANSION_CASE_SELECTION_APPROXIMATE = 1u << 5,
+  /* Case completion lost directory or route-correlation precision. */
+  SG_EXPANSION_CASE_JOIN_IMPRECISE = 1u << 6,
 };
 
 /* --- LIFECYCLE --- */

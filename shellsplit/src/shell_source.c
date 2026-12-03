@@ -1,4 +1,5 @@
 #include "shell_source.h"
+#include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_keywords_internal.h"
 #include "shell_processor_internal.h"
@@ -118,10 +119,19 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
  * later quote or substitution has not arrived. The executable-only adapter
  * consumes arithmetic completion events without collecting their children
  * twice. Heredoc roots use their own quoting and EOF diagnostics. */
+typedef enum {
+  SOURCE_EXPANSION_WORD,
+  SOURCE_EXPANSION_HEREDOC,
+  SOURCE_EXPANSION_ARITHMETIC,
+  SOURCE_EXPANSION_CASE_SELECTOR,
+} source_expansion_context_t;
+
 static SHELL_NONNULL(1, 2) bool collect_expansions(
     source_collector_t *collector, source_body_t *owner, size_t base,
-    size_t length, size_t depth, bool heredoc, bool unfinished,
-    bool arithmetic) {
+    size_t length, size_t depth, source_expansion_context_t context,
+    bool unfinished) {
+  bool heredoc = context == SOURCE_EXPANSION_HEREDOC;
+  bool arithmetic = context == SOURCE_EXPANSION_ARITHMETIC;
   const char *word = collector->source + base;
   shell_source_substitution_scan_t scan = {
       .scope = {.heredoc = heredoc,
@@ -161,6 +171,9 @@ static SHELL_NONNULL(1, 2) bool collect_expansions(
   }
   if (terminal == SHELL_SOURCE_SCAN_MALFORMED ||
       terminal == SHELL_SOURCE_SCAN_UNSUPPORTED || scan.has_backtick_escapes)
+    return false;
+  if (context == SOURCE_EXPANSION_CASE_SELECTOR && !unfinished &&
+      (scan.has_arrays || scan.has_list_parameter))
     return false;
   if (unfinished) {
     bool quoted =
@@ -212,6 +225,10 @@ static SHELL_NONNULL(1) void header_retain_received_extents(
   for (uint32_t id = first_header; id < out->header_count; id++) {
     shell_source_header_t *header = &out->headers[id];
     uint32_t end = header->source.start + header->source.length;
+    uint32_t selector_end =
+        header->case_selector.start + header->case_selector.length;
+    if (selector_end > end)
+      end = selector_end;
     for (uint32_t word = 0; word < header->word_count; word++) {
       uint32_t word_end =
           header->words[word].start + header->words[word].length;
@@ -257,6 +274,58 @@ static SHELL_NONNULL(1) void header_retain_received_extents(
   }
 }
 
+/* Retain deferred data at its declaring command, even when a case header
+ * has already started by the time the data arrives. */
+static SHELL_NONNULL(1, 2, 3) bool collect_heredoc_bodies(
+    source_collector_t *collector, source_body_t *body,
+    const uint32_t *documents, size_t document_count, size_t length,
+    size_t body_start) {
+  shell_source_result_t *out = collector->result;
+  size_t base = body->base;
+  const char *source = collector->source + base;
+  for (size_t h = 0; h < document_count; h++)
+    out->heredocs[documents[h]].header_complete = true;
+  for (size_t h = 0; h < document_count; h++) {
+    shell_source_heredoc_t *doc = &out->heredocs[documents[h]];
+    shell_source_pending_heredoc_t pending = {
+        .word = collector->source + doc->delimiter_word.start,
+        .word_length = doc->delimiter_word.length,
+        .strip_tabs =
+            (doc->content.flags & SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS) != 0};
+    doc->body_started = true;
+    shell_source_heredoc_frame_t frame =
+        shell_source_frame_heredoc(source, length, body_start, &pending);
+    doc->body_start = (uint32_t)(base + body_start);
+    doc->content.value = source + body_start;
+    doc->content.value_len = (uint32_t)(frame.body_end - body_start);
+    doc->confirmed_length = (uint32_t)(frame.confirmed_end - body_start);
+    doc->complete = frame.complete;
+    doc->delimiter_prefix = frame.delimiter_prefix;
+    if (frame.complete)
+      doc->closing_delimiter = (shell_source_span_t){
+          (uint32_t)(base + frame.delimiter_start),
+          (uint32_t)(frame.delimiter_end - frame.delimiter_start)};
+    else {
+      body->grammar.heredoc_eof = true;
+      need(body, SHELL_SOURCE_NEEDS_HEREDOC_BODY, doc->declaration.start);
+    }
+    /* Keep raw received content above, but publish children only from
+     * confirmed data. Appending may finish the candidate delimiter. The
+     * body arrives after its owner: the substitutions sit at the depth
+     * of the owning header, not of the groups open where the body is. */
+    if (!(doc->content.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) &&
+        !collect_expansions(collector, body, base + body_start,
+                            frame.confirmed_end - body_start,
+                            out->headers[doc->header].group_depth,
+                            SOURCE_EXPANSION_HEREDOC, false))
+      return false;
+    body_start = frame.after;
+    if (!frame.complete)
+      break;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                              source_body_t *body, size_t length,
                                              size_t depth) {
@@ -270,8 +339,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   shell_tokenizer_state_t lexer;
   shell_tokenizer_init_prechecked(&lexer, source, length);
   uint32_t current = UINT32_MAX, groups[SHELL_MAX_GROUPS];
-  /* Per open group: whether it is an `if`, and the list and arm it is in. */
-  bool group_is_if[SHELL_MAX_GROUPS] = {false};
+  /* Per open group: which reserved-word compound owns its current list. */
+  shell_group_kind_t group_kind[SHELL_MAX_GROUPS];
+  bool case_pending[SHELL_MAX_GROUPS];
+  uint16_t case_arms[SHELL_MAX_GROUPS];
   bool group_has_stage[SHELL_MAX_GROUPS] = {false};
   uint8_t group_role[SHELL_MAX_GROUPS] = {0}, group_arm[SHELL_MAX_GROUPS] = {0};
   uint32_t documents[SHELL_SOURCE_MAX_HEREDOCS];
@@ -282,10 +353,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   bool empty_time = false;
   size_t empty_time_start = 0, empty_time_end = 0;
   shell_token_t token;
-  /* A new header belongs to the list of the `if` that encloses it, if any. */
-#define PLACE_IN_IF(id)                                                        \
+  /* A new header inherits its enclosing group's list role. */
+#define PLACE_IN_LIST(id)                                                      \
   do {                                                                         \
-    if ((id) != UINT32_MAX && group_count && group_is_if[group_count - 1]) {   \
+    if ((id) != UINT32_MAX && group_count && group_role[group_count - 1]) {    \
       out->headers[(id)].role = group_role[group_count - 1];                   \
       out->headers[(id)].arm = group_arm[group_count - 1];                     \
       group_has_stage[group_count - 1] = true;                                 \
@@ -299,12 +370,55 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                   depth + group_count, false);                 \
       if (stage == UINT32_MAX)                                                 \
         return false;                                                          \
-      PLACE_IN_IF(stage);                                                      \
+      PLACE_IN_LIST(stage);                                                    \
       header_finish(collector, stage, base + empty_time_end);                  \
     }                                                                          \
     empty_time = false;                                                        \
   } while (0)
-  while (shell_tokenizer_next(&lexer, &token)) {
+  for (;;) {
+    size_t top = group_count ? group_count - 1 : 0;
+    bool inside_case = group_count && group_kind[top] == SHELL_GROUP_CASE;
+    if (inside_case && case_pending[top] && lexer.position < length) {
+      size_t position = shell_source_skip_inline_continuations(source, length,
+                                                               lexer.position);
+      bool awaits_document =
+          document_count && position < length &&
+          (source[position] == '\n' || source[position] == '#');
+      if (!awaits_document) {
+        shell_source_case_arm_t arm;
+        shell_source_case_arm_boundary_t boundary =
+            shell_source_case_arm_boundary(source, length, position, &arm);
+        if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
+          break; /* List grammar classifies the unclosed header. */
+        if (boundary == SHELL_SOURCE_CASE_ARM_END) {
+          current = groups[--group_count];
+          header_finish(collector, current, base + arm.end);
+        } else {
+          shell_case_match_t match = shell_case_clause_match(
+              source, arm.patterns_start, arm.end, NULL, 0);
+          if (match == SHELL_CASE_MATCH_LIMIT)
+            collector->failure = SHELL_SOURCE_TRUNCATED;
+          if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
+              match == SHELL_CASE_MATCH_LIMIT)
+            return false;
+          if (case_arms[top] == SHELL_MAX_CASE_CLAUSES) {
+            collector->failure = SHELL_SOURCE_TRUNCATED;
+            return false;
+          }
+          group_role[top] = SHELL_RANGE_ROLE_CASE;
+          group_arm[top] = (uint8_t)case_arms[top]++;
+          case_pending[top] = false;
+        }
+        bool starts_body = boundary == SHELL_SOURCE_CASE_ARM_BODY;
+        covered = arm.end;
+        shell_tokenizer_case_boundary(&lexer, covered, starts_body);
+        allow_prefix = starts_body;
+        continuation = false;
+        continue;
+      }
+    }
+    if (!shell_tokenizer_next(&lexer, &token))
+      break;
     size_t start = token.position, end = start + token.length;
     if (start < covered)
       continue;
@@ -340,8 +454,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       current = header_new(collector, base + start, depth + group_count, true);
       if (current == UINT32_MAX)
         return false;
-      PLACE_IN_IF(current);
-      group_is_if[group_count] = false;
+      PLACE_IN_LIST(current);
+      group_kind[group_count] = SHELL_GROUP_NONE;
+      group_role[group_count] = SHELL_RANGE_ROLE_NONE;
       groups[group_count++] = current;
       current = UINT32_MAX;
       allow_prefix = true;
@@ -377,6 +492,18 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       header_finish(collector, current, base + end);
       continue;
     }
+    if (structural && inside_case &&
+        (token.type == SHELL_TOKEN_CASE_TERMINATE ||
+         token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+         token.type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+      if (token.type != SHELL_TOKEN_CASE_TERMINATE)
+        return false;
+      FLUSH_EMPTY_TIME();
+      header_finish(collector, current, base + start);
+      current = UINT32_MAX;
+      case_pending[top] = true;
+      continue;
+    }
     if (structural &&
         (token.type == SHELL_TOKEN_SEMICOLON ||
          token.type == SHELL_TOKEN_BACKGROUND ||
@@ -395,48 +522,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       }
       current = UINT32_MAX;
       if (newline && document_count) {
-        size_t body_start = end;
-        for (size_t h = 0; h < document_count; h++)
-          out->heredocs[documents[h]].header_complete = true;
-        for (size_t h = 0; h < document_count; h++) {
-          shell_source_heredoc_t *doc = &out->heredocs[documents[h]];
-          shell_source_pending_heredoc_t pending = {
-              .word = collector->source + doc->delimiter_word.start,
-              .word_length = doc->delimiter_word.length,
-              .strip_tabs = (doc->content.flags &
-                             SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS) != 0};
-          doc->header_complete = true;
-          doc->body_started = true;
-          shell_source_heredoc_frame_t frame =
-              shell_source_frame_heredoc(source, length, body_start, &pending);
-          doc->body_start = (uint32_t)(base + body_start);
-          doc->content.value = source + body_start;
-          doc->content.value_len = (uint32_t)(frame.body_end - body_start);
-          doc->confirmed_length = (uint32_t)(frame.confirmed_end - body_start);
-          doc->complete = frame.complete;
-          doc->delimiter_prefix = frame.delimiter_prefix;
-          if (frame.complete)
-            doc->closing_delimiter = (shell_source_span_t){
-                (uint32_t)(base + frame.delimiter_start),
-                (uint32_t)(frame.delimiter_end - frame.delimiter_start)};
-          else {
-            body->grammar.heredoc_eof = true;
-            need(body, SHELL_SOURCE_NEEDS_HEREDOC_BODY, doc->declaration.start);
-          }
-          /* Keep raw received content above, but publish children only from
-           * confirmed data. Appending may finish the candidate delimiter. The
-           * body arrives after its owner: the substitutions sit at the depth
-           * of the owning header, not of the groups open where the body is. */
-          if (!(doc->content.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) &&
-              !collect_expansions(collector, body, base + body_start,
-                                  frame.confirmed_end - body_start,
-                                  out->headers[doc->header].group_depth, true,
-                                  false, false))
-            return false;
-          body_start = frame.after;
-          if (!frame.complete)
-            break;
-        }
+        if (!collect_heredoc_bodies(collector, body, documents, document_count,
+                                    length, end))
+          return false;
         document_count = 0;
       }
       continue;
@@ -478,12 +566,67 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
             ? shell_source_keyword(source, length, start, &keyword_end)
             : NULL;
     if (structure && current != UINT32_MAX &&
-        structure->kind == SHELL_KEYWORD_IF)
+        (structure->kind == SHELL_KEYWORD_IF ||
+         structure->kind == SHELL_KEYWORD_CASE))
       structure = NULL;
+    if (structure && inside_case && structure->kind == SHELL_KEYWORD_ESAC) {
+      FLUSH_EMPTY_TIME();
+      header_finish(collector, current, base + start);
+      current = groups[--group_count];
+      header_finish(collector, current, base + keyword_end);
+      covered = keyword_end;
+      shell_tokenizer_case_boundary(&lexer, covered, false);
+      continue;
+    }
+    if (structure && structure->kind == SHELL_KEYWORD_CASE &&
+        keyword_end != length) {
+      if (group_count == SHELL_MAX_GROUPS) {
+        collector->failure = SHELL_SOURCE_TRUNCATED;
+        return false;
+      }
+      shell_source_case_header_t header;
+      shell_source_case_header_status_t status =
+          shell_tokenizer_case_header(&lexer, keyword_end, &header);
+      if (status == SHELL_SOURCE_CASE_INVALID)
+        break;
+      uint32_t id =
+          header_new(collector, base + start, depth + group_count, true);
+      if (id == UINT32_MAX)
+        return false;
+      PLACE_IN_LIST(id);
+      empty_time = false;
+      group_kind[group_count] = SHELL_GROUP_CASE;
+      group_role[group_count] = SHELL_RANGE_ROLE_NONE;
+      case_pending[group_count] = true;
+      case_arms[group_count] = 0;
+      groups[group_count++] = id;
+      collector->header = id;
+      if (header.selector_end != header.selector_start) {
+        size_t selector = base + header.selector_start;
+        size_t size = header.selector_end - header.selector_start;
+        out->headers[id].case_selector =
+            (shell_source_span_t){(uint32_t)selector, (uint32_t)size};
+        if (!collect_expansions(
+                collector, body, selector, size, depth + group_count - 1,
+                SOURCE_EXPANSION_CASE_SELECTOR, !header.selector_complete))
+          return false;
+      }
+      if (header.document_start && document_count) {
+        if (!collect_heredoc_bodies(collector, body, documents, document_count,
+                                    length, header.document_start))
+          return false;
+        document_count = 0;
+      }
+      if (status == SHELL_SOURCE_CASE_INCOMPLETE)
+        break;
+      covered = header.end;
+      shell_tokenizer_case_boundary(&lexer, covered, true);
+      continue;
+    }
     bool keyword_escape;
     if (current != UINT32_MAX && out->headers[current].compound &&
         out->headers[current].redirect_count == 0 && group_count &&
-        group_is_if[group_count - 1] &&
+        group_kind[group_count - 1] == SHELL_GROUP_IF &&
         (token.type == SHELL_TOKEN_COMMAND ||
          token.type == SHELL_TOKEN_ARGUMENT) &&
         shell_source_pending_if_keyword(source, length, start,
@@ -501,7 +644,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                           : out->headers[groups[0]].source.start);
       break;
     }
-    bool inside_if = group_count && group_is_if[group_count - 1];
+    bool inside_if =
+        group_count && group_kind[group_count - 1] == SHELL_GROUP_IF;
     bool eof_fi_closes =
         structure && structure->kind == SHELL_KEYWORD_FI &&
         keyword_end == length && inside_if &&
@@ -530,8 +674,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
             header_new(collector, base + start, depth + group_count, true);
         if (current == UINT32_MAX)
           return false;
-        PLACE_IN_IF(current);
-        group_is_if[group_count] = true;
+        PLACE_IN_LIST(current);
+        group_kind[group_count] = SHELL_GROUP_IF;
         group_has_stage[group_count] = false;
         group_role[group_count] = SHELL_RANGE_ROLE_CONDITION;
         group_arm[group_count] = 0;
@@ -546,7 +690,6 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         current = groups[--group_count];
         header_finish(collector, current, base + keyword_end);
       } else if (inside_if) {
-        size_t top = group_count - 1;
         if (structure->kind == SHELL_KEYWORD_THEN) {
           group_role[top] = SHELL_RANGE_ROLE_THEN;
         } else {
@@ -578,7 +721,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       current = header_new(collector, base + start, depth + group_count, false);
       if (current == UINT32_MAX)
         return false;
-      PLACE_IN_IF(current);
+      PLACE_IN_LIST(current);
       continuation = false;
     }
     collector->header = current;
@@ -622,8 +765,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         if (region->length &&
             !collect_expansions(
                 collector, body, base + (size_t)(region->text - source),
-                region->length, depth + group_count, false,
-                condition.frame == SHELL_CONDITIONAL_INCOMPLETE, false))
+                region->length, depth + group_count, SOURCE_EXPANSION_WORD,
+                condition.frame == SHELL_CONDITIONAL_INCOMPLETE))
           return false;
       }
       covered = condition.after;
@@ -645,8 +788,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         need(body, SHELL_SOURCE_NEEDS_ARITHMETIC, base + start);
       }
       if (!collect_expansions(collector, body, base + content,
-                              expression_length, depth + group_count, false,
-                              lexer.in_arithmetic, true))
+                              expression_length, depth + group_count,
+                              SOURCE_EXPANSION_ARITHMETIC, lexer.in_arithmetic))
         return false;
       covered = after;
       continue;
@@ -710,13 +853,13 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           if (word.start != word.end) {
             if (!collect_expansions(collector, body, word.start,
                                     word.end - word.start, depth + group_count,
-                                    false, true, false))
+                                    SOURCE_EXPANSION_WORD, true))
               return false;
             break;
           }
         } else if (!collect_expansions(
                        collector, body, word.start, word.end - word.start,
-                       depth + group_count, false, false, false))
+                       depth + group_count, SOURCE_EXPANSION_WORD, false))
           return false;
       }
       covered = redirect_end;
@@ -765,14 +908,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       current = header_new(collector, base + start, depth + group_count, false);
       if (current == UINT32_MAX)
         return false;
-      PLACE_IN_IF(current);
+      PLACE_IN_LIST(current);
       collector->header = current;
     }
     size_t word_end = start;
     if (!shell_tokenizer_word_end(source, length, &token, &word_end)) {
       out->headers[current].complete = false;
       if (!collect_expansions(collector, body, base + start, length - start,
-                              depth + group_count, false, true, false))
+                              depth + group_count, SOURCE_EXPANSION_WORD, true))
         return false;
       break;
     }
@@ -817,7 +960,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     header->words[header->word_count++] = (shell_source_span_t){
         (uint32_t)(base + start), (uint32_t)(word_end - start)};
     if (!collect_expansions(collector, body, base + start, word_end - start,
-                            depth + group_count, false, false, false))
+                            depth + group_count, SOURCE_EXPANSION_WORD, false))
       return false;
     covered = word_end;
   }
@@ -927,7 +1070,8 @@ shell_source_status_t shell_parse_draft(const char *source, size_t length,
   }
   out->tail_start = out->prefix_length;
 done:
-  if (shell_source_scratch_exhausted())
+  out->work_limit_exceeded = shell_source_work_exhausted();
+  if (out->work_limit_exceeded || shell_source_scratch_exhausted())
     status = SHELL_SOURCE_TRUNCATED;
   if (status != SHELL_SOURCE_INVALID)
     out->invalid_at = UINT32_MAX;

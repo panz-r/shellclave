@@ -37,7 +37,51 @@ bool shell_source_workspace_size(size_t length, size_t *size) {
   return true;
 }
 
+static _Thread_local shell_source_work_t source_work;
+
+void shell_source_work_begin(size_t length) {
+  if (source_work.depth++ != 0)
+    return;
+  size_t levels = 1;
+  for (size_t n = length; n > 1; n >>= 1)
+    levels++;
+  size_t factor = 1024 * levels;
+  source_work.remaining =
+      length >= SIZE_MAX / factor ? SIZE_MAX : (length + 1) * factor;
+  source_work.exhausted = false;
+}
+
+void shell_source_work_end(void) { source_work.depth--; }
+
+bool shell_source_work_charge(size_t units) {
+  if (!source_work.depth)
+    return true;
+  if (units > source_work.remaining) {
+    source_work.remaining = 0;
+    source_work.exhausted = true;
+  } else
+    source_work.remaining -= units;
+  return !source_work.exhausted;
+}
+
+bool shell_source_work_exhausted(void) {
+  return source_work.depth && source_work.exhausted;
+}
+
+void shell_source_work_fail(void) {
+  if (source_work.depth) {
+    source_work.remaining = 0;
+    source_work.exhausted = true;
+  }
+}
+
+void shell_source_work_limit(size_t units) {
+  if (units < source_work.remaining)
+    source_work.remaining = units;
+}
+
 void shell_source_operation_begin(const char *input, size_t length) {
+  shell_source_work_begin(length);
   if (source_operation.depth++ != 0)
     return;
   source_operation.begin = (uintptr_t)input;
@@ -132,6 +176,7 @@ bool shell_source_operation_begin_owned(const char *input, size_t length) {
 }
 
 void shell_source_operation_end(void) {
+  shell_source_work_end();
   if (--source_operation.depth == 0) {
     free(source_operation.owned_workspace);
     source_operation.owned_workspace = NULL;
@@ -146,11 +191,14 @@ void shell_source_operation_end(void) {
 
 shell_source_operation_t shell_source_operation_suspend(void) {
   shell_source_operation_t previous = source_operation;
+  previous.suspended_work = source_work;
+  source_work = (shell_source_work_t){0};
   source_operation = (shell_source_operation_t){0};
   return previous;
 }
 
 void shell_source_operation_restore(shell_source_operation_t previous) {
+  source_work = previous.suspended_work;
   source_operation = previous;
 }
 
@@ -242,6 +290,8 @@ void shell_source_workspace_end(shell_source_workspace_scope_t previous) {
 size_t shell_source_scratch_mark(void) { return source_operation.scratch_used; }
 
 void *shell_source_scratch_take(size_t size) {
+  if (!shell_source_work_charge(1))
+    return NULL;
   size_t capacity = source_operation.workspace
                         ? source_operation.workspace_size
                         : sizeof(source_operation.scratch);

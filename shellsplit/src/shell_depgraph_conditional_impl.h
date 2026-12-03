@@ -37,21 +37,9 @@ static SHELL_NONNULL(1, 3) void dep_condition_reference(const char *name,
                                                         size_t length,
                                                         void *context) {
   dep_condition_context_t *ctx = context;
-  if (ctx->graph->node_count == ctx->max_nodes ||
-      ctx->graph->edge_count == ctx->max_edges || length > UINT32_MAX) {
-    ctx->graph->status |= SHELL_DEP_STATUS_TRUNCATED;
-    return;
-  }
-  uint32_t document = ctx->graph->node_count++;
-  ctx->graph->nodes[document] =
-      (shell_dep_node_t){.type = SHELL_NODE_DOC,
-                         .doc = {.kind = SHELL_DOC_ENVVAR,
-                                 .name = name,
-                                 .name_len = (uint32_t)length}};
-  shell_dep_edge_t *edge = &ctx->graph->edges[ctx->graph->edge_count++];
-  dep_init_edge(edge, document, ctx->owner, SHELL_EDGE_ENV, SHELL_DIR_FORWARD,
-                SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE);
-  edge->flags = SHELL_DEP_EDGE_FLAG_ENV_READ;
+  dep_parameter_reads_t reads = {ctx->graph, ctx->owner, ctx->max_nodes,
+                                 ctx->max_edges};
+  dep_parameter_read(name, length, &reads);
 }
 
 /* Completion follows the last primary in this subtree, including skipped

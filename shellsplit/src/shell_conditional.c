@@ -1,3 +1,4 @@
+#include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_source_internal.h"
 #include "shell_test_grammar_internal.h"

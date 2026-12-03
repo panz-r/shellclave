@@ -106,8 +106,9 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
       position++;
       continue;
     }
-    if (quote != '\'' && (byte == '`' || shell_source_dollar_has_dynamic_syntax(
-                                             word, length, position))) {
+    if (quote != '\'' &&
+        (byte == '`' || shell_source_dollar_has_dynamic_syntax(
+                            word, length, position, quote == '"'))) {
       if (quote != '"' && !allow_unquoted)
         return false;
       size_t after = 0, open = 0;

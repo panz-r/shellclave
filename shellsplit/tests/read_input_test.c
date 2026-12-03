@@ -2745,7 +2745,7 @@ static void semantic_process_inventory(void) {
     CHECK(shell_tokenizer_inspect_semantics(
               current_source, strlen(current_source), observe_process_token,
               observe_process_read, observe_process_expansion, NULL, NULL,
-              &census) == SHELL_SEMANTIC_OK);
+              &census, NULL) == SHELL_SEMANTIC_OK);
     CHECK(census.count == cases[i].count);
     CHECK(census.nonempty == cases[i].nonempty);
   }

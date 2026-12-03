@@ -27,6 +27,8 @@ enum {
    * different extent, so its facts never share the parenthesis entries. */
   SHELL_SOURCE_INDEX_EXTGLOB,
   SHELL_SOURCE_INDEX_UNCLOSED_EXTGLOB,
+  SHELL_SOURCE_INDEX_ADJACENT_PROCESS,
+  SHELL_SOURCE_INDEX_UNCLOSED_ADJACENT_PROCESS,
 };
 typedef struct {
   uintptr_t begin, end, frontier;
@@ -58,6 +60,13 @@ typedef struct {
   size_t count;
   bool prepared;
 } shell_source_array_index_t;
+
+typedef struct {
+  size_t remaining;
+  unsigned depth;
+  bool exhausted;
+} shell_source_work_t;
+
 typedef struct {
   uintptr_t begin, end;
   shell_source_scope_t scope;
@@ -72,10 +81,23 @@ typedef struct {
   void *owned_workspace;
   shell_source_array_index_t arrays;
   shell_source_array_boundary_t inline_arrays[SHELL_SOURCE_INLINE_ARRAYS];
+  shell_source_work_t suspended_work;
 } shell_source_operation_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* A composite analysis may enclose several source operations in one budget.
+ * The outermost scope derives the allowance from the complete source length.
+ * Contained calls consume that allowance and never reset it. */
+void shell_source_work_begin(size_t length);
+void shell_source_work_end(void);
+bool shell_source_work_charge(size_t units);
+bool shell_source_work_exhausted(void);
+/* Mark an active analysis exhausted at an input-size boundary. */
+void shell_source_work_fail(void);
+/* Reduce an active scope's remaining allowance. */
+void shell_source_work_limit(size_t units);
+
 void shell_source_operation_begin(const char *input, size_t length)
     SHELL_NONNULL(1);
 /* The root graph adapter already has a successful strict parse or qualified

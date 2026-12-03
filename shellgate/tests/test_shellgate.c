@@ -4371,6 +4371,132 @@ TEST(expansion_callback_matrix) {
   sg_gate_free(canonical);
 }
 
+TEST(case_dispatch_policy) {
+  sg_gate_t *gate = sg_gate_new();
+  ASSERT(gate != NULL);
+  sg_result_t result;
+  ASSERT_SG_OK(eval_cmd(gate, "case x in esac", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "case statement not allowed");
+
+  static const struct {
+    uint32_t mask;
+    const char *source, *reason;
+  } group_features[] = {
+      {SHELL_FEAT_PIPELINE, "case x in esac | case x in esac",
+       "pipeline not allowed"},
+      {SHELL_FEAT_PIPELINE,
+       ": \"$(case x in x|y) case x in x) : | :;; esac;; esac)\"",
+       "pipeline not allowed"},
+      {SHELL_FEAT_BACKGROUND, "case x in esac &",
+       "background execution not allowed"},
+      {SHELL_FEAT_BACKGROUND, "case x in esac & true",
+       "background execution not allowed"},
+      {SHELL_FEAT_GROUP, "{ case x in esac; }", "command group not allowed"},
+      {SHELL_FEAT_IF, "if case x in esac; then case x in esac; fi",
+       "if statement not allowed"},
+      {SHELL_FEAT_ANSI_C_QUOTE, "case x in (x|$'y') ;; esac",
+       "ANSI-C quote not allowed"},
+      {SHELL_FEAT_GLOBS, "case x in (x*) ;; esac", "glob pattern not allowed"},
+      {SHELL_FEAT_GLOBS, "case x in [xy]) ;; esac", "glob pattern not allowed"},
+      {SHELL_FEAT_ANSI_C_QUOTE, ": \"$(case x in (x|$'y') ;; esac)\"",
+       "ANSI-C quote not allowed"},
+      {SHELL_FEAT_GLOBS, ": \"$(case x in (x*) ;; esac)\"",
+       "glob pattern not allowed"},
+      {SHELL_FEAT_GROUP, ": \"$(case x in x) :;; esac)\"",
+       "command group not allowed"},
+  };
+  for (size_t i = 0; i < sizeof(group_features) / sizeof(*group_features);
+       i++) {
+    ASSERT_SG_OK(sg_gate_set_reject_mask(gate, group_features[i].mask));
+    ASSERT_SG_OK(eval_cmd(gate, group_features[i].source, &result));
+    ASSERT(result.verdict == SG_VERDICT_REJECT);
+    ASSERT_STR(result.deny_reason, group_features[i].reason);
+  }
+  ASSERT_SG_OK(sg_gate_set_reject_mask(
+      gate, SHELL_FEAT_GLOBS | SHELL_FEAT_PIPELINE | SHELL_FEAT_ANSI_C_QUOTE));
+  ASSERT_SG_OK(
+      eval_cmd(gate, "case x in (x|\"*\"|\\*|\"$'y'\") ;; esac", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 0);
+  ASSERT_SG_OK(eval_cmd(gate, "case '[]' in [\"\"]) ;; esac", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 0);
+  ASSERT_SG_OK(
+      eval_cmd(gate, ": \"$(case '[]' in [\"\"]) ;; esac)\"", &result));
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED &&
+         result.deny_reason == NULL);
+  ASSERT_SG_OK(
+      eval_cmd(gate, ": \"$(case \"*\" in (x|y|\"*\"|\\*|\"$'z'\") :;; esac)\"",
+               &result));
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED &&
+         result.deny_reason == NULL);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_PIPELINE));
+  ASSERT_SG_OK(
+      eval_cmd(gate, ": \"$(case x in x|y) case x in esac;; esac)\"", &result));
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED &&
+         result.deny_reason == NULL);
+  ASSERT_SG_OK(
+      eval_cmd(gate, ": < <(case x in x|y) case x in esac;; esac)", &result));
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED &&
+         result.deny_reason == NULL);
+  ASSERT_SG_OK(
+      sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT & ~SHELL_FEAT_CASE));
+  ASSERT_SG_OK(eval_cmd(gate, "case \"$mode\" in esac", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 0);
+  ASSERT(result.unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_CASE);
+  char oversized[3007];
+  memcpy(oversized, "3000:", 5);
+  memset(oversized + 5, 'x', 3000);
+  memcpy(oversized + 3005, ",", 2);
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, expand_canonical_cstr, oversized));
+  ASSERT(eval_cmd(gate, "case \"$mode\" in esac", &result) == SG_ERR_TRUNC);
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED &&
+         result.work_limit_exceeded && result.truncated);
+  ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
+  ASSERT_SG_OK(eval_cmd(gate, "case x in esac >report", &result));
+  ASSERT(result.verdict == SG_VERDICT_UNDETERMINED);
+
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "printf *", false));
+  const char *source =
+      "case \"$mode\" in x) printf first ;; *) printf fallback ;; esac";
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 2);
+  ASSERT(result.unresolved_expansion_flags &
+         SG_EXPANSION_CASE_SELECTION_APPROXIMATE);
+  ASSERT(result.subcommands[0].unresolved_expansion_flags &
+         SG_EXPANSION_UNRESOLVED_CASE);
+  ASSERT_SG_OK(eval_cmd(gate,
+                        "case \"$mode\" in x) cd /x || exit ;; *) cd /y || "
+                        "exit ;; esac",
+                        &result));
+  ASSERT(result.unresolved_expansion_flags & SG_EXPANSION_CASE_JOIN_IMPRECISE);
+
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, true, "printf fallback", false));
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, expand_canonical_cstr, "1:x,"));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 2);
+  ASSERT(!(result.unresolved_expansion_flags &
+           (SG_EXPANSION_UNRESOLVED_CASE |
+            SG_EXPANSION_CASE_SELECTION_APPROXIMATE)));
+  ASSERT(eval_cmd(gate, "case x in x) : ;& esac", &result) == SG_ERR_PARSE);
+  ASSERT_SG_OK(sg_gate_set_expand_word_netargv(gate, NULL, NULL));
+  ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 1e300, NULL));
+  ASSERT_SG_OK(eval_cmd(gate, "case x in esac", &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_SUBSHELL));
+  ASSERT_SG_OK(eval_cmd(gate, "case \"$(printf x)\" in x) printf first ;; esac",
+                        &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "command substitution not allowed");
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, 0));
+  ASSERT_SG_OK(eval_cmd(gate, "case \"$(printf x)\" in x) printf first ;; esac",
+                        &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 2);
+  sg_gate_free(gate);
+}
+
 typedef struct {
   const char *expected;
   size_t calls;
@@ -7234,6 +7360,7 @@ int main(int argc, char **argv) {
 
   printf("\nExpansion callbacks:\n");
   RUN(expansion_callback_matrix);
+  RUN(case_dispatch_policy);
   RUN(binary_expansion_callback_contract);
   RUN(expansion_error_diagnostic_boundaries);
   RUN(expansion_operand_eligibility_contract);

@@ -55,8 +55,9 @@ typedef enum {
  * ordered operands, normalized predicate and lexical negation, and no argv.
  * Supported literal arithmetic has no nested headers; executable substitutions
  * in semantically unsupported arithmetic retain their lexical headers.
- * Container headers have kind GROUP; an `if` ... `fi` is one, spanning its
- * trailing redirects, with the commands of its lists nested one level deeper.
+ * Container headers have kind GROUP, span their trailing redirects and hold
+ * commands one level deeper. For a case header, case_selector retains the
+ * received selector word, including incomplete spelling, apart from argv.
  * A timed pipeline without a command is an argv-less stage: its header has no
  * words and spans the modifier text.
  * words includes assignment prefixes; assignment_count identifies that initial
@@ -101,13 +102,13 @@ typedef struct {
   shell_conditional_predicate_t conditional_predicate;
   bool conditional_negated; /* Single-primary ! parity; false for compounds. */
   shell_source_span_t arithmetic_expression; /* Content without delimiters. */
+  shell_source_span_t case_selector;
   shell_source_span_t words[SHELL_DEP_MAX_TOKENS];
   uint32_t word_count, assignment_count;
   uint32_t first_redirect, redirect_count;
   uint16_t group_depth;
-  /* The list of the `if` group that immediately encloses this header
-   * (shell_range_role_t) and its arm: 0 for `if` ... `then`, 1 for the first
-   * `elif`, and so on, as for shell_range_t. Both are 0 outside an `if`. */
+  /* The list and arm of the immediately enclosing if or case group, as for
+   * shell_range_t. */
   uint8_t role, arm;
   bool complete, compound;
 } shell_source_header_t;
@@ -219,6 +220,8 @@ typedef struct shell_source_result {
   shell_source_redirect_t redirects[SHELL_SOURCE_MAX_REDIRECTS];
   shell_source_heredoc_t heredocs[SHELL_SOURCE_MAX_HEREDOCS];
   uint32_t header_count, redirect_count, heredoc_count;
+  /* The shared work limit stopped analysis before a prefix could qualify. */
+  bool work_limit_exceeded;
 } shell_source_result_t;
 
 /* Source validation boundary for one immutable received draft, not an

@@ -13,7 +13,10 @@
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 #include "test_allocator.h"
 #endif
+#include "../src/shell_case_pattern_internal.h"
 #include "../src/shell_depgraph_internal.h"
+#include "../src/shell_expand_internal.h"
+#include "../src/shell_pipeline_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_semantics_internal.h"
 #include "../src/shell_source_internal.h"
@@ -254,10 +257,531 @@ static void status_strict_unsupported_control_completeness(void) {
           SHELL_CONTROL_SYNTAX_COMPLETE);
 }
 
+static void case_static_patterns(void) {
+  static const struct {
+    const char *word, *subject;
+    bool matches;
+  } cases[] = {
+      {"''", "", true},
+      {"''", "x", false},
+      {"*", "", true},
+      {"\"*\"", "*", true},
+      {"\\*", "x", false},
+      {"pre*\"*\"", "prefix*", true},
+      {"a*a", "a", false},
+      {"a*a", "aa", true},
+      {"release-*-linux", "release-1-linux", true},
+      {"release-*-linux", "release-1-linux-x", false},
+      {"pre**suffix", "presuffix", true},
+      {"*\"\"*", "", true},
+      {"$'\\x2a'", "*", true},
+      {"'a|b)'", "a|b)", true},
+      {"'~'", "~", true},
+      {"x[", "x[", true},
+      {"x[", "x", false},
+      {"x*[", "xyz[", true},
+      {"x*[", "xyz", false},
+      {"[x\\]", "[x]", true},
+      {"[\"\"]", "[]", true},
+      {"[!]", "[!]", true},
+  };
+  unsigned char storage[32];
+  shell_case_pattern_t pattern;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    CHECK(shell_case_pattern_compile(cases[i].word, strlen(cases[i].word),
+                                     storage, &pattern));
+    CHECK(shell_case_pattern_matches(&pattern, cases[i].subject,
+                                     strlen(cases[i].subject)) ==
+          cases[i].matches);
+  }
+  static const char *const unsupported[] = {
+      "*needle*", "a*b*c", "*\"*\"*", "x?",  "[ab]", "@(x)",    "\"$x\"",
+      "$(x)",     "~",     "a=~",     "<()", "[]a]", "[\"a\"]", "[[:alpha:]]"};
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); i++)
+    CHECK(!shell_case_pattern_compile(unsupported[i], strlen(unsupported[i]),
+                                      storage, &pattern));
+  const char clause[] = "'*' | pre*suffix | 'two words')";
+  CHECK(shell_case_clause_match(clause, 0, sizeof(clause) - 1, NULL, 0) ==
+        SHELL_CASE_MAY_MATCH);
+  CHECK(shell_case_clause_match(clause, 0, sizeof(clause) - 1, "presuffix",
+                                9) == SHELL_CASE_MATCH);
+  CHECK(shell_case_clause_match(clause, 0, sizeof(clause) - 1, "other", 5) ==
+        SHELL_CASE_NO_MATCH);
+  CHECK(shell_case_clause_match("x|**)", 0, 5, NULL, 0) == SHELL_CASE_MATCH);
+  CHECK(shell_case_clause_match("*|a*b*c)", 0, 8, NULL, 0) ==
+        SHELL_CASE_UNSUPPORTED_PATTERN);
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  char subject[8192];
+  memset(subject, 'x', sizeof(subject));
+  CHECK(shell_case_pattern_compile("x*z", 3, storage, &pattern));
+  shellsplit_test_source_scan_reset();
+  for (unsigned i = 0; i < 128; i++)
+    CHECK(!shell_case_pattern_matches(&pattern, subject, sizeof(subject)));
+  CHECK(shellsplit_test_source_scan_work() == 256);
+#endif
+}
+
+static void case_substitution_boundaries(void) {
+  static const char *const cases[] = {
+      "(case x in x) : ;; esac)",
+      "(case x in (a|'|)'|x) : ;; esac)",
+      "(case x in esac)",
+      "(case x in x) esac)",
+      "(case x in x) ( : ) esac)",
+      "(case x in x) if :; then :; fi esac)",
+      "(case x in x) case y in y) : ;; esac ;; esac)",
+      "(case x in x) echo $(case y in y) : ;; esac) ;; esac)",
+      "(case x in x) cat <(case y in y) : ;; esac) ;; esac)",
+      "(case $(case y in y) printf x ;; esac)\nin x) : ;; esac)",
+      "(case x in x) cat <<'END' ;;\n) esac ;;\nEND\n*) : ;; esac)",
+      "(case x in x) cat <<'END' ;; # next arm\n) esac ;;\nEND\n*) : ;; esac)",
+      "(echo case x in; echo esac)",
+      "(echo >&case x in; echo esac)",
+      "(a=(\ncase x in); echo esac)",
+      "(a=(\ncase x in $(case y in y) printf y ;; esac)); echo esac)",
+      "([[ x == case ]]; case x in x) : ;; esac)",
+      "(time -p case x in x) : ;; esac)",
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    size_t length = strlen(cases[i]);
+    size_t after = 0;
+    shell_source_operation_begin(cases[i], length);
+    CHECK(shell_source_find_balanced_parentheses(cases[i], length, 0, &after));
+    CHECK(after == length);
+    shell_source_operation_end();
+  }
+}
+
+static void case_list_grammar(void) {
+  static const char *const complete[] = {
+      "case x in esac",
+      "case x\nin x) ;; esac",
+      "case x in (a|'|)'|x) :;; esac >report",
+      "case '{' in ({) :;; esac",
+      "case '{' in x|{) :;; esac",
+      "echo \"$(case '{' in ({) :;; esac)\"",
+      "cat <(case '{' in x|{) :;; esac)",
+      "case x in x) :; esac || :",
+      "case x in x) ( : ) esac",
+      "case x in x) if :; then :; fi esac",
+      "case x in x) case y in y) : ;; esac ;; esac",
+      "case x in x) cat <<'END' ;;\n) esac ;;\nEND\n*) : ;; esac",
+      "cat <<'END'; case x # header\n) esac ;;\nEND\nin x) :;; esac",
+      "echo $(cat <<'END'; case x\n) esac ;;\nEND\nin x) :;; esac)",
+      "cat <(cat <<'END'; case x\n) esac ;;\nEND\nin x) :;; esac)",
+      "echo $(case x in x) :;; esac)",
+      "cat <(case x in x) :;; esac)",
+      "cat <(( case x in (x) :;; esac ))",
+      "cat <( ( case x in x) :;; esac ) )",
+      "true | case x in esac",
+      "if case x in x) :;; esac; then :; fi",
+      "case x in x) : ;;& y) : ;& z) : ;; esac",
+  };
+  static const char *const malformed[] = {
+      "case x with x) :;; esac",
+      "case x in x|) :;; esac",
+      "case x in x :;; esac",
+      "case x in x) : && ;; esac",
+      "case x in x) : >;; esac",
+      "case \"$(echo | | cat)\" in x) :;; esac",
+      "case x in \"$(echo | | cat)\") :;; esac",
+      "case x in x) ;; esac extra",
+      "case x in x) :;; esac; : |",
+      "case x in x) { :;; esac",
+      "echo $(case x in x) : && ;; esac)",
+      "cat <(( case x in x) :;; esac ))",
+      "cat >(\\\n( case x in x) :;; esac ))",
+  };
+  for (size_t i = 0; i < sizeof(complete) / sizeof(*complete); ++i) {
+    const char *source = complete[i];
+    shell_error_t error =
+        shell_tokenizer_syntax_status(source, strlen(source), true);
+    if (error != SHELL_OK)
+      fprintf(stderr, "strict case grammar rejected: %s\n", source);
+    CHECK(error == SHELL_OK);
+    shell_parse_result_t fast;
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    error = shell_parse_fast(source, strlen(source), &limits, &fast);
+    if (error != SHELL_OK)
+      fprintf(stderr, "strict fast parser rejected case: %s\n", source);
+    CHECK(error == SHELL_OK);
+  }
+  for (size_t i = 0; i < sizeof(malformed) / sizeof(*malformed); ++i) {
+    const char *source = malformed[i];
+    if (shell_tokenizer_syntax_status(source, strlen(source), true) !=
+        SHELL_EPARSE)
+      fprintf(stderr, "strict case grammar accepted: %s\n", source);
+    CHECK(shell_tokenizer_syntax_status(source, strlen(source), true) ==
+          SHELL_EPARSE);
+  }
+}
+
+static void case_fast_projection(void) {
+  const char source[] =
+      "case \"$mode\" in (a|b) case x in x) printf x ;; esac ;; "
+      "c) ;; *) printf default; esac";
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t fast;
+  CHECK(shell_parse_fast(source, sizeof(source) - 1, &limits, &fast) ==
+        SHELL_OK);
+  CHECK(fast.count == 2 && fast.group_count == 2 &&
+        fast.case_clause_count == 4);
+  const shell_group_t *outer = &fast.groups[0], *inner = &fast.groups[1];
+  CHECK(outer->kind == SHELL_GROUP_CASE && inner->kind == SHELL_GROUP_CASE);
+  CHECK(outer->case_selector_length == 7 &&
+        memcmp(source + outer->case_selector_start, "\"$mode\"", 7) == 0);
+  CHECK(inner->parent == 0 && inner->role == SHELL_RANGE_ROLE_CASE &&
+        inner->arm == 0 && inner->case_clause_count == 1);
+  CHECK(outer->case_clause_count == 3 && outer->case_first_clause == 0);
+  const shell_case_clause_t *first = &fast.case_clauses[0];
+  CHECK(memcmp(source + first->patterns_start, "a|b)", 4) == 0);
+  CHECK(first->next == 2 && first->first_command == 0 &&
+        first->command_count == 1 && first->terminator == SHELL_CASE_END_BREAK);
+  const shell_case_clause_t *empty = &fast.case_clauses[first->next];
+  CHECK(empty->next == 3 && empty->first_command == 1 && !empty->command_count);
+  const shell_case_clause_t *last = &fast.case_clauses[empty->next];
+  CHECK(last->next == UINT16_MAX && last->first_command == 1 &&
+        last->command_count == 1 &&
+        last->terminator == SHELL_CASE_END_IMPLICIT);
+  CHECK(fast.cmds[0].role == SHELL_RANGE_ROLE_CASE && fast.cmds[0].arm == 0 &&
+        fast.cmds[1].role == SHELL_RANGE_ROLE_CASE && fast.cmds[1].arm == 2);
+  CHECK(shell_parse_fast(source, sizeof(source) - 1, NULL, &fast) == SHELL_OK &&
+        fast.count == 2 && fast.group_count == 2 &&
+        fast.case_clause_count == 4);
+
+  const char pipeline[] =
+      "case x in a|b) : ;; x) printf x | cat ;; esac || printf error";
+  CHECK(shell_parse_fast(pipeline, sizeof(pipeline) - 1, &limits, &fast) ==
+        SHELL_OK);
+  CHECK(fast.count == 4 && fast.group_count == 1);
+  shell_pipeline_index_t index;
+  shell_pipeline_index_build(pipeline, sizeof(pipeline) - 1, &fast, &index);
+  CHECK(index.range_connector[0] == SHELL_TYPE_SIMPLE);
+  CHECK(index.range_connector[1] == SHELL_TYPE_SIMPLE);
+  CHECK(index.range_connector[2] == SHELL_TYPE_PIPELINE);
+  CHECK(index.group_successor[0] == SHELL_TYPE_OR &&
+        index.range_connector[3] == SHELL_TYPE_OR);
+
+  shell_processed_commands_t processed;
+  CHECK(shell_process_commands(source, sizeof(source) - 1, NULL, &processed) ==
+        SHELL_PROCESS_OK);
+  CHECK(processed.command_count == 2 && processed.group_count == 2 &&
+        processed.case_clause_count == 4 &&
+        processed.case_clauses[2].command_count == 0);
+  CHECK(strcmp(processed.commands[0].original_command, "printf x") == 0);
+  shell_processed_commands_free(&processed);
+
+  static const struct {
+    const char *source;
+    shell_pipe_mode_t mode;
+  } empty_case_pipeline[] = {
+      {": | case x in esac", SHELL_PIPE_MODE_STDOUT},
+      {": |& case x in esac", SHELL_PIPE_MODE_STDOUT_AND_STDERR},
+      {"case x in x) : | case x in esac;; esac", SHELL_PIPE_MODE_STDOUT},
+  };
+  for (size_t i = 0;
+       i < sizeof(empty_case_pipeline) / sizeof(*empty_case_pipeline); i++) {
+    const char *input = empty_case_pipeline[i].source;
+    size_t input_length = strlen(input);
+    CHECK(shell_process_commands(input, input_length, NULL, &processed) ==
+          SHELL_PROCESS_OK);
+    CHECK(
+        processed.command_count == 1 && processed.commands[0].has_pipe_output &&
+        processed.commands[0].pipe_output_mode == empty_case_pipeline[i].mode);
+    shell_processed_commands_free(&processed);
+
+    shell_command_info_t *flat = NULL;
+    size_t flat_count = 0;
+    CHECK(shell_process_command(input, input_length, NULL, &flat,
+                                &flat_count) == SHELL_PROCESS_OK);
+    CHECK(flat_count == 1 && flat[0].has_pipe_output &&
+          flat[0].pipe_output_mode == empty_case_pipeline[i].mode);
+    shell_command_infos_free(flat, flat_count);
+  }
+}
+
+static void case_sequences(void) {
+  const char tokenized[] = "case x in x|y) printf x ;; esac";
+  shell_command_t *records = NULL;
+  size_t records_count = 0;
+  CHECK(shell_tokenize_commands(tokenized, sizeof(tokenized) - 1, &records,
+                                &records_count) == SHELL_TOKENIZE_OK);
+  CHECK(records_count == 1 && records[0].has_case && records[0].token_count &&
+        records[0].tokens[0].length == 6 &&
+        !memcmp(records[0].tokens[0].start, "printf", 6));
+  for (size_t i = 0; i < records[0].token_count; i++)
+    CHECK(records[0].tokens[i].type != SHELL_TOKEN_PIPE);
+  shell_commands_free(records, records_count);
+  const char tokenized_empty[] = "case x in esac";
+  CHECK(shell_tokenize_commands(tokenized_empty, sizeof(tokenized_empty) - 1,
+                                &records,
+                                &records_count) == SHELL_TOKENIZE_OK &&
+        !records && !records_count);
+
+  const char source[] =
+      "case \"$(printf selector)\" in (x|y) echo first ;; *) true ;; esac";
+  shell_netstring_buffer_t raw = {0}, types = {0};
+  size_t stages;
+  CHECK(shell_build_anomaly_netseqs_buffer(source, sizeof(source) - 1, NULL,
+                                           &raw, &types,
+                                           &stages) == SHELL_PROCESS_OK);
+  CHECK(stages == 3 && types.length &&
+        raw.length == strlen("6:printf,4:echo,4:true,") &&
+        !memcmp(raw.data, "6:printf,4:echo,4:true,", raw.length));
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&types);
+  bool features = false;
+  CHECK(shell_build_netargv_sequence_buffer(source, sizeof(source) - 1, NULL,
+                                            &raw, &stages,
+                                            &features) == SHELL_PROCESS_OK);
+  CHECK(stages == 2 && features && !strstr((const char *)raw.data, "selector"));
+  shell_netstring_buffer_free(&raw);
+  shell_abstract_command_t *abstract = NULL;
+  CHECK(shell_abstract_command_parse(source, sizeof(source) - 1, &abstract) ==
+        SHELL_ABSTRACT_OK);
+  shell_abstract_command_free(abstract);
+  shell_transformed_command_t **transformed = NULL;
+  size_t transformed_count;
+  CHECK(shell_transform_command_line(source, sizeof(source) - 1, NULL,
+                                     &transformed,
+                                     &transformed_count) == SHELL_TRANSFORM_OK);
+  CHECK(transformed_count == 2);
+  shell_transformed_command_list_free(transformed, transformed_count);
+  const char empty[] = "case x in esac";
+  CHECK(shell_transform_command_line(empty, sizeof(empty) - 1, NULL,
+                                     &transformed, &transformed_count) ==
+            SHELL_TRANSFORM_OK &&
+        transformed == NULL && transformed_count == 0);
+
+  static const struct {
+    const char *source, *expected;
+    size_t count;
+  } case_redirects[] = {
+      {"case \"$(printf x)\" in esac >\"$(echo report)\"", "6:printf,4:echo,",
+       2},
+      {"case \"$(printf x)\" in x) true ;; esac >\"$(echo report)\"",
+       "6:printf,4:true,4:echo,", 3},
+      {"case \"$(printf x)\" in x) true ;; esac >\"$(echo report)\"\n",
+       "6:printf,4:true,4:echo,", 3},
+      {"case \"$(printf x)\" in x) true ;; esac >\"$(echo report)\";",
+       "6:printf,4:true,4:echo,", 3},
+      {"true; case x in esac >\"$(echo report)\"; false",
+       "4:true,4:echo,5:false,", 3},
+      {"cat <<A; case x in esac <<B\n$(echo a)\nA\n$(printf b)\nB\nfalse",
+       "4:echo,3:cat,6:printf,5:false,", 4},
+  };
+  for (size_t i = 0; i < sizeof(case_redirects) / sizeof(*case_redirects);
+       i++) {
+    const char *text = case_redirects[i].source;
+    const char *expected = case_redirects[i].expected;
+    CHECK(shell_build_anomaly_netseqs_buffer(text, strlen(text), NULL, &raw,
+                                             &types,
+                                             &stages) == SHELL_PROCESS_OK);
+    CHECK(stages == case_redirects[i].count && types.length &&
+          raw.length == strlen(expected) &&
+          !memcmp(raw.data, expected, raw.length));
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&types);
+  }
+
+  const char mixed[] = "true; case x in esac >\"$(echo report)\"; false";
+  CHECK(shell_build_netargv_sequence_buffer(mixed, sizeof(mixed) - 1, NULL,
+                                            &raw, &stages,
+                                            &features) == SHELL_PROCESS_OK);
+  CHECK(stages == 2 && features &&
+        raw.length == strlen("7:4:true,,8:5:false,,") &&
+        !memcmp(raw.data, "7:4:true,,8:5:false,,", raw.length));
+  shell_netstring_buffer_free(&raw);
+  CHECK(shell_transform_command_line(mixed, sizeof(mixed) - 1, NULL,
+                                     &transformed,
+                                     &transformed_count) == SHELL_TRANSFORM_OK);
+  CHECK(transformed_count == 2);
+  shell_transformed_command_list_free(transformed, transformed_count);
+
+  static const char *const empty_arm_sources[] = {
+      "case y in x) ;; y) printf y ;; esac",
+      "case y in y) ;; esac | printf y",
+      "case y in y) ;; esac; printf y",
+  };
+  for (size_t i = 0; i < sizeof(empty_arm_sources) / sizeof(*empty_arm_sources);
+       i++) {
+    const char *text = empty_arm_sources[i];
+    size_t length = strlen(text);
+    CHECK(shell_build_netargv_sequence_buffer(text, length, NULL, &raw, &stages,
+                                              &features) == SHELL_PROCESS_OK);
+    CHECK(stages == 1 && features &&
+          raw.length == strlen("13:6:printf,1:y,,") &&
+          !memcmp(raw.data, "13:6:printf,1:y,,", raw.length));
+    shell_netstring_buffer_free(&raw);
+    CHECK(shell_build_anomaly_netseqs_buffer(text, length, NULL, &raw, &types,
+                                             &stages) == SHELL_PROCESS_OK);
+    CHECK(stages == 1 && raw.length == strlen("6:printf,") &&
+          !memcmp(raw.data, "6:printf,", raw.length) && types.length);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&types);
+    CHECK(shell_transform_command_line(text, length, NULL, &transformed,
+                                       &transformed_count) ==
+          SHELL_TRANSFORM_OK);
+    CHECK(transformed_count == 1);
+    shell_transformed_command_list_free(transformed, transformed_count);
+  }
+}
+
+static void case_draft_projection(void) {
+  const char complete[] =
+      "case \"$(printf x)\" in ''|x) : ;; *) ;; esac >report";
+  CHECK(shell_parse_draft(complete, sizeof(complete) - 1, NULL,
+                          &status_draft) == SHELL_SOURCE_COMPLETE);
+  CHECK(status_draft.header_count == 3 &&
+        status_draft.prefix.case_clause_count == 2);
+  const shell_source_header_t *group = &status_draft.headers[0];
+  CHECK(group->kind == SHELL_COMMAND_GROUP && group->complete &&
+        group->word_count == 0 && group->redirect_count == 1);
+  CHECK(group->case_selector.start == 5 && group->case_selector.length == 13);
+  CHECK(status_draft.headers[1].group_depth == 1 &&
+        status_draft.headers[1].role == SHELL_RANGE_ROLE_NONE);
+  CHECK(status_draft.headers[2].group_depth == 1 &&
+        status_draft.headers[2].role == SHELL_RANGE_ROLE_CASE);
+
+  const char incomplete[] = "echo before; case x in x) : ;; y|";
+  CHECK(shell_parse_draft(incomplete, sizeof(incomplete) - 1, NULL,
+                          &status_draft) == SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.need == SHELL_SOURCE_NEEDS_GROUP &&
+        status_draft.prefix_length == strlen("echo before;"));
+  CHECK(!status_draft.headers[1].complete && status_draft.headers[2].complete);
+
+  const char open_selector[] = "case \"$(printf x; printf y";
+  CHECK(shell_parse_draft(open_selector, sizeof(open_selector) - 1, NULL,
+                          &status_draft) == SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.header_count == 3 && !status_draft.headers[0].complete &&
+        status_draft.headers[0].case_selector.length ==
+            sizeof(open_selector) - 6);
+
+  const char deferred[] = "cat <<'END'; case x\n) esac ;;\nEND\nin x) :;; esac";
+  CHECK(shell_parse_draft(deferred, sizeof(deferred) - 1, NULL,
+                          &status_draft) == SHELL_SOURCE_COMPLETE);
+  CHECK(status_draft.header_count == 3 && status_draft.heredoc_count == 1 &&
+        status_draft.heredocs[0].header == 0 &&
+        status_draft.heredocs[0].complete &&
+        status_draft.heredocs[0].content.value_len == strlen(") esac ;;\n") &&
+        status_draft.headers[1].case_selector.length == 1);
+
+  const char partial_document[] = "cat <<'END'; case x\n) esac ;;\n";
+  CHECK(shell_parse_draft(partial_document, sizeof(partial_document) - 1, NULL,
+                          &status_draft) == SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.need == SHELL_SOURCE_NEEDS_HEREDOC_BODY &&
+        status_draft.heredoc_count == 1 &&
+        status_draft.heredocs[0].body_started &&
+        !status_draft.heredocs[0].complete);
+
+  static const struct {
+    const char *source;
+    shell_source_status_t expected;
+  } cases[] = {
+      {"case x in x|) : ;; esac", SHELL_SOURCE_INVALID},
+      {"case x in x) : && ;; esac", SHELL_SOURCE_INVALID},
+      {"case x in x) : ;& esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in *x*) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in \"$pattern\") : ;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case \"$@\" in *) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case \"${a[0]}\" in *) : ;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case \"${#@}\" in *) : ;; esac", SHELL_SOURCE_COMPLETE},
+      {"case x i", SHELL_SOURCE_INCOMPLETE},
+      {"case x\nin esac", SHELL_SOURCE_COMPLETE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++)
+    CHECK(shell_parse_draft(cases[i].source, strlen(cases[i].source), NULL,
+                            &status_draft) == cases[i].expected);
+}
+
+typedef struct {
+  const char *payload;
+  size_t size;
+  unsigned calls;
+} case_resolver_fixture_t;
+
+static shell_expand_status_t
+case_resolver(const shell_expand_word_request_t *request, const char **netargv,
+              size_t *length, void *context) {
+  case_resolver_fixture_t *fixture = context;
+  CHECK(request->purpose == SHELL_EXPAND_WORD_CASE_SUBJECT &&
+        request->word_offset == 5 && request->word_length == 7 &&
+        request->owner_offset == 0 &&
+        request->owner_length == request->source_length);
+  fixture->calls++;
+  *netargv = fixture->payload;
+  *length = fixture->size;
+  return SHELL_EXPAND_RESOLVED;
+}
+
+static void case_resolver_scalar_contract(void) {
+  const char source[] = "case \"$mode\" in esac";
+  static const case_resolver_fixture_t cases[] = {
+      {"0:,", 3, 0},    {"1:x,", 4, 0},  {"", 0, 0},
+      {"0:,0:,", 6, 0}, {"1:\0,", 4, 0},
+  };
+  size_t size;
+  CHECK(shell_expand_cache_size(sizeof(source) - 1, &size));
+  size += shell_dep_workspace_alignment();
+  void *workspace = malloc(size);
+  CHECK(workspace);
+  shell_dep_expand_request_t request = {
+      .word = source + 5,
+      .word_length = 7,
+      .owner = source,
+      .owner_length = sizeof(source) - 1,
+      .purpose = SHELL_EXPAND_WORD_CASE_SUBJECT,
+      .eligible = true,
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    case_resolver_fixture_t fixture = cases[i];
+    shell_expand_cache_t cache;
+    void *remainder;
+    size_t remainder_size;
+    CHECK(shell_expand_cache_init(case_resolver, &fixture, source,
+                                  sizeof(source) - 1, false, workspace, size,
+                                  &cache, &remainder, &remainder_size));
+    const shell_dep_word_value_t *value =
+        shell_expand_resolve(&request, &cache);
+    CHECK(fixture.calls == 1);
+    if (i < 2) {
+      CHECK(value && value->resolved && value->first_length == i);
+      CHECK(shell_expand_resolve(&request, &cache) == value &&
+            fixture.calls == 1);
+    } else {
+      CHECK(!value && cache.error == SHELL_DEP_EEXPAND);
+    }
+  }
+  case_resolver_fixture_t fixture = {"1:x,", 4, 0};
+  shell_expand_cache_t cache;
+  void *remainder;
+  size_t remainder_size;
+  CHECK(shell_expand_cache_init(case_resolver, &fixture, source,
+                                sizeof(source) - 1, false, workspace, size,
+                                &cache, &remainder, &remainder_size));
+  shell_source_operation_begin(source, sizeof(source) - 1);
+  shell_source_work_limit(0);
+  CHECK(!shell_expand_resolve(&request, &cache) && fixture.calls == 0 &&
+        cache.error == SHELL_DEP_ETRUNC &&
+        !shell_expand_lookup(&cache, request.word));
+  shell_source_operation_end();
+  free(workspace);
+}
+
 static int run_status(int argc, char **argv) {
   (void)argc;
   (void)argv;
   CHECK(argc == 1);
+  case_static_patterns();
+  case_substitution_boundaries();
+  case_list_grammar();
+  case_fast_projection();
+  case_sequences();
+  case_draft_projection();
+  case_resolver_scalar_contract();
   status_heredoc_failure_domains();
   status_redirect_operator_boundaries();
   status_appendable_pipeline_and_descriptor_words();
@@ -334,7 +858,7 @@ static int run_status(int argc, char **argv) {
       {"printf '\001'", SHELL_SOURCE_UNSUPPORTED},
       {"printf '\177'", SHELL_SOURCE_UNSUPPORTED},
       {"if true; then :; fi", SHELL_SOURCE_COMPLETE},
-      {"case x in x) :;; esac", SHELL_SOURCE_UNSUPPORTED},
+      {"case x in x) :;; esac", SHELL_SOURCE_COMPLETE},
       {"function f { :; }", SHELL_SOURCE_UNSUPPORTED},
       {"f() { :; }", SHELL_SOURCE_UNSUPPORTED},
       {"foo.bar() { :; }", SHELL_SOURCE_UNSUPPORTED},
@@ -583,7 +1107,7 @@ static bool source_inspected_unsupported_semantics(const char *source,
   return shell_tokenizer_inspect_semantics(
              source, length, source_ignore_semantic_token,
              source_ignore_semantic_read, source_ignore_semantic_process, NULL,
-             NULL, &context) == SHELL_SEMANTIC_UNSUPPORTED;
+             NULL, &context, NULL) == SHELL_SEMANTIC_UNSUPPORTED;
 }
 
 static void source_parse(const char *source) {
@@ -594,6 +1118,312 @@ static void source_parse(const char *source) {
   CHECK(error == SHELL_DEP_OK);
   CHECK(shell_dep_graph_validate(&source_graph).valid);
 }
+
+static size_t case_input_deliveries(const char *path) {
+  size_t deliveries = 0, length = strlen(path);
+  for (uint32_t i = 0; i < source_graph.edge_count; i++) {
+    const shell_dep_edge_t *edge = &source_graph.edges[i];
+    const shell_dep_node_t *from = &source_graph.nodes[edge->from];
+    const shell_dep_node_t *to = &source_graph.nodes[edge->to];
+    if (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC &&
+        from->doc.path_len == length && !memcmp(from->doc.path, path, length) &&
+        to->type == SHELL_NODE_CMD && to->cmd.token_count &&
+        to->cmd.token_lens[0] == 3 && !memcmp(to->cmd.tokens[0], "cat", 3))
+      deliveries++;
+  }
+  return deliveries;
+}
+
+static void case_graph_dispatch(void) {
+  shell_dep_limits_t fixed = limits;
+  CHECK(shell_dep_workspace_size(&fixed, &fixed.workspace_size));
+  const char fixed_source[] = "case x in x) :;; esac >report | true";
+  CHECK(shell_dep_graph_parse(fixed_source, sizeof(fixed_source) - 1,
+                              "/workspace", &fixed,
+                              &source_graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&source_graph).valid);
+
+  char many[512] = "case x in ";
+  char *pattern = many + strlen(many);
+  for (size_t i = 0; i < 150; i++) {
+    memcpy(pattern, "y|", 2);
+    pattern += 2;
+  }
+  strcpy(pattern, "x) cat <expected ;; esac");
+  CHECK(shell_dep_graph_parse(many, strlen(many), "/workspace", &fixed,
+                              &source_graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&source_graph).valid &&
+        case_input_deliveries("expected") == 1);
+
+  source_parse("cat <<'END'; case x\n) esac ;;\nEND\nin x) :;; esac");
+  source_parse("echo $(cat <<'END'; case x\n) esac ;;\nEND\nin x) :;; esac)");
+  source_parse("printf '%s' \"$(case x in x) time\n;; esac)\"");
+  source_parse("printf '%s' \"$(case x in x) time\n;; y) ;; esac)\"");
+  source_parse(": < <(case x in x) time -p\n;; esac)");
+  source_parse("case \"$(cat <&3)\" in *) : ;; esac 3<selector-input");
+  CHECK(case_input_deliveries("selector-input") == 1);
+  source_parse("case \"$\" in (\"$\") cat <literal ;; *) cat <other ;; esac");
+  CHECK(!source_graph.nodes[0].group.case_selector_unresolved &&
+        case_input_deliveries("literal") == 1 &&
+        case_input_deliveries("other") == 0);
+  source_parse("case 'x[' in x*[) cat <literal ;; *) cat <other ;; esac");
+  CHECK(case_input_deliveries("literal") == 1 &&
+        case_input_deliveries("other") == 0);
+  source_parse(": \"$(case 'x[' in x[) cat <literal ;; esac)\"");
+  CHECK(case_input_deliveries("literal") == 1);
+  source_parse(": < <(case 'x[' in x[) cat <literal ;; esac)");
+  CHECK(case_input_deliveries("literal") == 1);
+
+  source_parse("true | case x in esac");
+  source_parse("! true | case x in esac || cat <failure");
+  CHECK(case_input_deliveries("failure") == 1 &&
+        source_graph.nodes[0].group.pipeline_negated);
+  source_parse("! case x in esac | case x in esac");
+  CHECK(source_graph.nodes[1].group.pipeline_negated);
+  source_parse("! true | case x in x) ;; esac && cat <unreachable");
+  CHECK(case_input_deliveries("unreachable") == 0);
+  source_parse("true; ! true | case x in x) exit ;; esac || cat <failure");
+  CHECK(case_input_deliveries("failure") == 1);
+  source_parse("false; true | case x in x) exit ;; esac || cat <failure");
+  CHECK(case_input_deliveries("failure") == 1);
+  source_parse("true; false | case x in x) exit ;; esac || cat <unreachable");
+  CHECK(case_input_deliveries("unreachable") == 0);
+  source_parse("false && true | case x in x) cat <unreachable ;; esac || "
+               "cat <failure");
+  CHECK(case_input_deliveries("unreachable") == 0 &&
+        case_input_deliveries("failure") == 1);
+  const char isolated[] = "true | case x in esac {fd}<input; cat <&$fd";
+  CHECK(shell_dep_graph_parse(isolated, sizeof(isolated) - 1, "/workspace",
+                              &limits, &source_graph) == SHELL_DEP_EPARSE &&
+        source_graph.node_count == 0 && source_graph.edge_count == 0);
+  source_parse("case x in esac {fd}<input; cat <&$fd");
+  CHECK(case_input_deliveries("input") == 1);
+  source_parse("exec {fd}<input || exit; true | case x in esac {fd}<&-; "
+               "cat <&$fd");
+  CHECK(case_input_deliveries("input") == 1);
+  const char source[] =
+      "case x in x) exec 3<input-a || exit ;; *) exit ;; esac; cat <&3";
+  source_parse(source);
+  uint32_t cases = 0;
+  for (uint32_t i = 0; i < source_graph.node_count; i++) {
+    const shell_dep_node_t *node = &source_graph.nodes[i];
+    if (node->type == SHELL_NODE_GROUP &&
+        node->group.kind == SHELL_GROUP_CASE) {
+      cases++;
+      CHECK(node->group.case_selector == source + 5 &&
+            node->group.case_selector_length == 1 &&
+            !node->group.case_selector_unresolved &&
+            !node->group.case_selection_approximate);
+    }
+  }
+  CHECK(cases == 1 && case_input_deliveries("input-a") == 1);
+
+  const char unknown[] =
+      "case \"$mode\" in a) exec 3<input-a || exit ;; "
+      "b) exec 3<input-b || exit ;; *) exit ;; esac; cat <&3";
+  source_parse(unknown);
+  CHECK(source_graph.nodes[0].group.case_selector_unresolved &&
+        source_graph.nodes[0].group.case_selection_approximate);
+  CHECK(case_input_deliveries("input-a") == 1 &&
+        case_input_deliveries("input-b") == 1);
+
+  const char missing[] =
+      "case \"$mode\" in a) exec 3<input-a || exit ;; *) : ;; esac; cat <&3";
+  CHECK(shell_dep_graph_parse(missing, sizeof(missing) - 1, "/workspace",
+                              &limits, &source_graph) == SHELL_DEP_EUNMODELED);
+
+  const char resolved[] =
+      "case \"$mode\" in x) cat <input-a ;; *) cat <input-b ;; esac";
+  case_resolver_fixture_t fixture = {"1:x,", 4, 0};
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  CHECK(shell_dep_graph_parse_resolved(resolved, sizeof(resolved) - 1,
+                                       "/workspace", &limits, &source_graph,
+                                       case_resolver, &fixture,
+                                       unresolved) == SHELL_DEP_OK);
+  CHECK(fixture.calls == 1 &&
+        !source_graph.nodes[0].group.case_selector_unresolved &&
+        !source_graph.nodes[0].group.case_selection_approximate);
+  CHECK(case_input_deliveries("input-a") == 1 &&
+        case_input_deliveries("input-b") == 0 &&
+        shell_dep_graph_validate(&source_graph).valid);
+
+  source_parse("case \"$mode\" in esac");
+  CHECK(source_graph.node_count >= 1 &&
+        source_graph.nodes[0].type == SHELL_NODE_GROUP &&
+        source_graph.nodes[0].group.case_selector_unresolved &&
+        !source_graph.nodes[0].group.case_selection_approximate);
+  source_parse("case x in x) false ;; *) true ;; esac || cat <fallback");
+  CHECK(case_input_deliveries("fallback") == 1);
+  source_parse("case x in y) false ;; esac && cat <success");
+  CHECK(case_input_deliveries("success") == 1);
+  source_parse("case \"$(printf x)\" in x) : ;; esac");
+  uint32_t selector_substitutions = 0;
+  for (uint32_t edge = 0; edge < source_graph.edge_count; edge++)
+    if (source_graph.edges[edge].type == SHELL_EDGE_SUBST &&
+        source_graph.edges[edge].to == 0 &&
+        (source_graph.edges[edge].flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD))
+      selector_substitutions++;
+  CHECK(selector_substitutions == 1 &&
+        source_graph.nodes[0].group.case_selector_unresolved);
+  source_parse("case \"${mo\\\nde:-$fallback}\" in esac");
+  unsigned reads = 0;
+  for (uint32_t i = 0; i < source_graph.edge_count; i++) {
+    const shell_dep_edge_t *edge = &source_graph.edges[i];
+    if (edge->type != SHELL_EDGE_ENV ||
+        !(edge->flags & SHELL_DEP_EDGE_FLAG_ENV_READ))
+      continue;
+    CHECK(edge->to == 0 &&
+          source_graph.nodes[edge->from].type == SHELL_NODE_DOC);
+    const shell_dep_doc_t *doc = &source_graph.nodes[edge->from].doc;
+    if (doc->name_len == 4 && !memcmp(doc->name, "mode", 4))
+      reads |= 1;
+    else if (doc->name_len == 8 && !memcmp(doc->name, "fallback", 8))
+      reads |= 2;
+  }
+  CHECK(reads == 3);
+  static const struct {
+    const char *source, *expected;
+  } directories[] = {
+      {"case a in a) cd /a || exit ;; *) cd /b || exit ;; esac; cat <item",
+       "/a"},
+      {"case \"$mode\" in a) cd /a || exit ;; *) cd /b || exit ;; esac; cat "
+       "<item",
+       NULL},
+  };
+  for (size_t i = 0; i < sizeof(directories) / sizeof(*directories); ++i) {
+    source_parse(directories[i].source);
+    CHECK(source_graph.nodes[0].group.case_join_imprecise ==
+          (directories[i].expected == NULL));
+    uint32_t files = 0;
+    for (uint32_t node = 0; node < source_graph.node_count; node++) {
+      if (source_graph.nodes[node].type != SHELL_NODE_DOC)
+        continue;
+      const shell_dep_doc_t *doc = &source_graph.nodes[node].doc;
+      if (doc->path_len != 4 || memcmp(doc->path, "item", 4))
+        continue;
+      files++;
+      CHECK(doc->cwd_known == (directories[i].expected != NULL));
+      if (doc->cwd_known)
+        CHECK(!strcmp(source_graph.cwd_buf.data + doc->cwd_offset,
+                      directories[i].expected));
+    }
+    CHECK(files == 1);
+  }
+  source_parse("case x in x) case y in esac ;; esac");
+  source_parse("case x in y) : ;; esac >report");
+
+  /* Status-handled reads observe distinct descriptor availability facts.
+   * Nine such versions require widening at the case completion join. */
+  source_parse("case \"$mode\" in "
+               "0) exec 21<a ;; 1) exec 22<a ;; 2) exec 23<a ;; "
+               "3) exec 24<a ;; 4) exec 25<a ;; 5) exec 26<a ;; "
+               "6) exec 27<a ;; 7) exec 28<a ;; 8) exec 29<a ;; "
+               "*) exit ;; esac; "
+               "read -u21 x || :; read -u22 x || :; read -u23 x || :; "
+               "read -u24 x || :; read -u25 x || :; read -u26 x || :; "
+               "read -u27 x || :; read -u28 x || :; read -u29 x || :");
+  CHECK(source_graph.nodes[0].group.case_join_imprecise);
+}
+
+static void case_work_limit(void) {
+  const char trivia[] = " \\\n# comment before a case arm\nx) :;;";
+  shell_source_case_arm_t arm;
+  shell_source_operation_begin(trivia, sizeof(trivia) - 1);
+  shell_source_work_limit(8);
+  CHECK(shell_source_case_arm_boundary(trivia, sizeof(trivia) - 1, 0, &arm) ==
+            SHELL_SOURCE_CASE_ARM_INCOMPLETE &&
+        shell_source_work_exhausted());
+  shell_source_operation_end();
+
+  const char source[] = "case x in x) printf x ;; *) printf y ;; esac";
+  size_t length = sizeof(source) - 1;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK);
+
+  shell_source_work_begin(length);
+  shell_source_work_limit(10);
+  CHECK(shell_dep_graph_parse_with_fast(source, length, "/workspace", &limits,
+                                        &fast,
+                                        &source_graph) == SHELL_DEP_ETRUNC);
+  CHECK(source_graph.status ==
+            (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT) &&
+        source_graph.node_count == 0 && source_graph.edge_count == 0);
+  CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_ETRUNC);
+  CHECK(fast.status == (SHELL_STATUS_TRUNCATED | SHELL_STATUS_WORK_LIMIT) &&
+        fast.count == 0 && fast.group_count == 0);
+  CHECK(shell_parse_draft(source, length, &strict, &status_draft) ==
+            SHELL_SOURCE_TRUNCATED &&
+        status_draft.work_limit_exceeded && status_draft.prefix_length == 0);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+            SHELL_TOKENIZE_EOVERFLOW &&
+        !commands && !count);
+  shell_command_info_t *infos = NULL;
+  CHECK(shell_process_command(source, length, NULL, &infos, &count) ==
+            SHELL_PROCESS_EOUTPUT_LIMIT &&
+        !infos && !count);
+  shell_source_work_end();
+  CHECK(shell_dep_graph_parse_with_fast(source, length, "/workspace", &limits,
+                                        &fast,
+                                        &source_graph) == SHELL_DEP_ETRUNC);
+  CHECK(source_graph.status ==
+            (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT) &&
+        source_graph.node_count == 0 && source_graph.edge_count == 0);
+  source_parse(source);
+}
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+static size_t case_matching_work(size_t length, size_t alternatives) {
+  char source[8192];
+  char *cursor = source;
+  memcpy(cursor, "case ", 5);
+  cursor += 5;
+  memset(cursor, 'x', length);
+  cursor += length;
+  memcpy(cursor, " in ", 4);
+  cursor += 4;
+  for (size_t i = 0; i < alternatives; ++i) {
+    memcpy(cursor, "x*z|", 4);
+    cursor += 4;
+  }
+  strcpy(cursor, "x*z) : ;; esac");
+  shellsplit_test_source_scan_reset();
+  source_parse(source);
+  CHECK(source_graph.nodes[0].group.kind == SHELL_GROUP_CASE);
+  return shellsplit_test_source_scan_work();
+}
+
+static size_t mixed_case_join_work(unsigned depth) {
+  char source[4096];
+  char *cursor = source;
+  for (unsigned key = 0; key < 16; key++)
+    cursor += sprintf(cursor, "stable%u=1 ", key);
+  *cursor++ = ';';
+  for (unsigned group = 0; group < depth; group++) {
+    const char *opening =
+        group % 2 ? "if [[ \"$cond\" == x ]]; then " : "case \"$mode\" in x) ";
+    size_t size = strlen(opening);
+    memcpy(cursor, opening, size);
+    cursor += size;
+  }
+  memcpy(cursor, "value=chosen", 12);
+  cursor += 12;
+  while (depth) {
+    const char *closing = --depth % 2 ? "; else :; fi" : " ;; *) : ;; esac";
+    size_t size = strlen(closing);
+    memcpy(cursor, closing, size);
+    cursor += size;
+  }
+  strcpy(cursor, "; printf '%s\\n' \"$value\"");
+  shellsplit_test_source_scan_reset();
+  source_parse(source);
+  CHECK(!(source_graph.status & SHELL_DEP_STATUS_TRUNCATED));
+  return shellsplit_test_source_scan_work();
+}
+#endif
 
 static void content(const shell_dep_doc_t *doc, const char *expected) {
   size_t size, written;
@@ -1380,11 +2210,10 @@ static void source_keyword_recovery(void) {
                   {"time ", ""}, {"true | ", ""}, {"true && ", ""}};
   char source[256];
   for (size_t w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
-    /* The `if` family is modeled: once complete, `if` opens a list and the
-     * other four are structure or a syntax error, never unsupported. */
+    /* These reserved spellings have modeled grammar after commitment. */
     bool family = !strcmp(words[w], "if") || !strcmp(words[w], "then") ||
                   !strcmp(words[w], "else") || !strcmp(words[w], "elif") ||
-                  !strcmp(words[w], "fi");
+                  !strcmp(words[w], "fi") || !strcmp(words[w], "case");
     /* Even a reserved spelling such as `fi` remains a pending tail at raw EOF:
      * an appended suffix can still make it an ordinary word. */
     for (size_t c = 0; c < sizeof(contexts) / sizeof(contexts[0]); c++) {
@@ -5445,6 +6274,14 @@ static int run_source(int argc, char **argv) {
   CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_SOURCE, 8192,
                                       0, false, 0));
   limits = fixture.limits;
+  case_graph_dispatch();
+  case_work_limit();
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t case_work = case_matching_work(512, 64);
+  CHECK(case_work && case_matching_work(2048, 256) < 6 * case_work);
+  size_t mixed_work = mixed_case_join_work(6);
+  CHECK(mixed_work && mixed_case_join_work(24) < 9 * mixed_work);
+#endif
   heredocs();
   source_special_parameter_extglob_tail();
   source_conditional_opener_needs_a_word_boundary();

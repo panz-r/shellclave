@@ -24,6 +24,7 @@ extern "C" {
 
 #define SHELL_MAX_SUBCOMMANDS 64 // Default max subcommands
 #define SHELL_MAX_GROUPS SHELL_MAX_SUBCOMMANDS
+#define SHELL_MAX_CASE_CLAUSES 256
 
 /* --- TYPE DEFINITIONS --- */
 
@@ -42,8 +43,9 @@ typedef enum {
  */
 typedef enum {
   SHELL_STATUS_OK = 0,
-  SHELL_STATUS_TRUNCATED = 1 << 0, // Limits exceeded, use fallback
-  SHELL_STATUS_ERROR = 1 << 1,     // Parse error
+  SHELL_STATUS_TRUNCATED = 1 << 0,  // Limits exceeded, use fallback
+  SHELL_STATUS_ERROR = 1 << 1,      // Parse error
+  SHELL_STATUS_WORK_LIMIT = 1 << 2, /* Operation-wide work exhausted. */
 } shell_status_t;
 
 /* Command form is independent of the preceding connector. GROUP describes
@@ -162,16 +164,17 @@ typedef enum {
   /* `if` ... `fi`: its span is the whole construct, from the `if` word through
    * the `fi` word. The keywords belong to no range. */
   SHELL_GROUP_IF = 1 << 2,
+  SHELL_GROUP_CASE = 1 << 3,
 } shell_group_kind_t;
 
-/* The list of an `if` group that a range or a group belongs to, when that `if`
- * is its immediately enclosing group. A range or group with another kind of
- * group around it, or none, has no role. */
+/* A range or nested group has a list role when its immediately enclosing
+ * group is an `if` or `case`. */
 typedef enum {
   SHELL_RANGE_ROLE_NONE = 0,
   SHELL_RANGE_ROLE_CONDITION, /* after `if` or `elif`: the list to test */
   SHELL_RANGE_ROLE_THEN,      /* after `then`: runs when its condition held */
   SHELL_RANGE_ROLE_ELSE,      /* after `else`: runs when no condition held */
+  SHELL_RANGE_ROLE_CASE,      /* body of a case clause */
 } shell_range_role_t;
 
 /**
@@ -193,8 +196,8 @@ typedef enum {
  */
 typedef enum {
   SHELL_FEAT_NONE = 0,
-  SHELL_FEAT_VARS = 1 << 0,             // $VAR, ${VAR}, $1, etc.
-  SHELL_FEAT_GLOBS = 1 << 1,            // *, ?, [abc]; conditional RHS *
+  SHELL_FEAT_VARS = 1 << 0,  // $VAR, ${VAR}, $1, etc.
+  SHELL_FEAT_GLOBS = 1 << 1, // *, ?, [abc]; active conditional or case patterns
   SHELL_FEAT_SUBSHELL = 1 << 2,         // $(...), `...`
   SHELL_FEAT_ARITH = 1 << 3,            // $((...)) and ((...))
   SHELL_FEAT_HEREDOC = 1 << 4,          // << delimiter (in subcommand)
@@ -327,10 +330,10 @@ typedef struct {
   uint32_t features;       // shell_cmd_features_t
   uint16_t group_depth;    // Enclosing command-group nesting depth
   uint8_t group_kinds;     // shell_group_kind_t bitset of enclosing groups
-  /* The list of the `if` group immediately enclosing this range
+  /* The list of the `if` or `case` group immediately enclosing this range
    * (shell_range_role_t), and its arm: 0 for `if` ... `then`, 1 for the first
    * `elif`, and so on. A `then` shares its condition's arm; `else` takes the
-   * next arm index. Both are 0 when no `if` group immediately encloses it. */
+   * next arm index. Case arms use consecutive indices starting at 0. */
   uint8_t role;
   uint8_t arm;
 } shell_range_t;
@@ -351,7 +354,7 @@ typedef struct {
   uint16_t command_count;
   uint16_t parent;
   uint8_t kind; // Exactly one shell_group_kind_t value
-  /* The list and arm of the `if` group that is this group's parent, as for
+  /* The list and arm of its parent `if` or `case` group, as for
    * shell_range_t.role and .arm. */
   uint8_t role;
   uint8_t arm;
@@ -361,23 +364,50 @@ typedef struct {
   /* True when this group itself follows a reserved `time` prefix. False for
    * timing inherited because the group is a later member of that pipeline. */
   bool pipeline_time_direct;
+  /* For a case group, its selector span and source-ordered clause list.
+   * case_first_clause is UINT16_MAX for an empty case. */
+  uint32_t case_selector_start, case_selector_length, case_end_start;
+  uint16_t case_first_clause, case_clause_count;
+  uint32_t features; /* Compound syntax, selectors and case patterns. */
 } shell_group_t;
+
+typedef enum {
+  SHELL_CASE_END_IMPLICIT,    /* the final body ends at esac */
+  SHELL_CASE_END_BREAK,       /* ;; */
+  SHELL_CASE_END_FALLTHROUGH, /* ;& */
+  SHELL_CASE_END_TEST_NEXT,   /* ;;& */
+} shell_case_terminator_t;
+
+/* A case clause in the fast parse. All byte offsets index the immutable
+ * source. Patterns start after any opening '(' and end at the ')' preceding
+ * body_start. body_end excludes the terminator. next links to the following
+ * clause of the same case, or UINT16_MAX at the end. */
+typedef struct {
+  uint32_t start, patterns_start, body_start, body_end;
+  uint16_t first_command, command_count;
+  uint16_t first_group, group_count;
+  uint16_t next;
+  shell_case_terminator_t terminator;
+} shell_case_clause_t;
 
 /**
  * Parse result - caller allocates this. Its fixed command and group capacities
- * are SHELL_MAX_SUBCOMMANDS and SHELL_MAX_GROUPS; do not depend on a concrete
- * byte size, which is ABI and compiler-layout dependent. All offsets and
- * semantic metadata belong to the exact input span passed to shell_parse_fast.
- * A consumer supplied both this result and source bytes must receive that
- * unchanged span and length. Pairing it with another source or editing its
- * metadata is invalid API use, not an alternate command representation.
+ * are SHELL_MAX_SUBCOMMANDS, SHELL_MAX_GROUPS and SHELL_MAX_CASE_CLAUSES;
+ * do not depend on the result's ABI- and compiler-dependent byte size. All
+ * offsets and semantic metadata belong to the exact input span passed to
+ * shell_parse_fast. A consumer supplied both this result and source bytes must
+ * receive that unchanged span and length. Pairing it with another source or
+ * editing its metadata is invalid API use, not an alternate command
+ * representation.
  */
 typedef struct {
   shell_range_t cmds[SHELL_MAX_SUBCOMMANDS]; // Subcommand ranges
   shell_group_t groups[SHELL_MAX_GROUPS];    // Complete compound-group spans
-  uint32_t count;                            // Number of subcommands found
-  uint32_t group_count;                      // Number of complete groups found
-  uint32_t status;                           // shell_status_t flags
+  shell_case_clause_t case_clauses[SHELL_MAX_CASE_CLAUSES];
+  uint32_t count;       // Number of subcommands found
+  uint32_t group_count; // Number of complete groups found
+  uint16_t case_clause_count;
+  uint32_t status; // shell_status_t flags
 } shell_parse_result_t;
 
 /* --- FAST PARSER API --- */

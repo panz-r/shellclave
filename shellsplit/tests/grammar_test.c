@@ -4773,7 +4773,7 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
       "for value in one two; do echo \"$value\"; done",
       "while read line; do echo \"$line\"; done",
       "until test -f file; do sleep 1; done",
-      "case value in value) echo yes;; esac",
+      "case value in *value*) echo yes;; esac",
       "function example { echo yes; }",
       "example() { echo yes; }",
       "example() ( echo yes )",
@@ -4789,7 +4789,7 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
       "unti\\\nl false; d\\\no :; do\\\nne",
       "f\\\nor item in one; d\\\no :; do\\\nne",
       "sele\\\nct item in one; d\\\no :; do\\\nne",
-      "ca\\\nse item i\\\nn item) :;; esa\\\nc",
+      "ca\\\nse item i\\\nn *item*) :;; esa\\\nc",
       "cop\\\nroc :",
       "fun\\\nction example { :; }",
   };
@@ -9974,7 +9974,7 @@ static int run_tokenizer(int argc, char **argv) {
         3},
        tokenizer_EXPECT_VARIABLE | tokenizer_EXPECT_LOOP},
       {{"Edge: case statement", "case $var in a) echo a;; esac", 1},
-       tokenizer_EXPECT_VARIABLE | tokenizer_EXPECT_CASE},
+       tokenizer_EXPECT_CASE},
       {{"Edge: conditional", "if [ -f file.txt ]; then echo exists; fi", 2},
        tokenizer_EXPECT_IF},
   };

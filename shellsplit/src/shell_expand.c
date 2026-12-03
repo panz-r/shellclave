@@ -128,12 +128,19 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
         shell_conditional_arithmetic_operand(
             request->word, request->word_length, NULL, 0, false, NULL, NULL);
     entry->value.dynamic = facts.references || facts.unresolved;
-  } else
+  } else if (request->purpose == SHELL_EXPAND_WORD_CASE_SUBJECT)
+    entry->value.dynamic = shell_source_word_has_dynamic_syntax_in_context(
+        request->word, request->word_length, SHELL_SOURCE_WORD_CASE);
+  else
     entry->value.dynamic = request->purpose == SHELL_EXPAND_WORD_CONDITIONAL
                                ? shell_conditional_word_dynamic(
                                      request->word, request->word_length)
                                : shell_source_argument_has_dynamic_syntax(
                                      request->word, request->word_length);
+  if (shell_source_work_exhausted()) {
+    cache->error = SHELL_DEP_ETRUNC;
+    goto refused;
+  }
   if (!entry->value.dynamic || !request->eligible || !cache->expand)
     return &entry->value;
   shell_expand_word_request_t query = {
@@ -157,13 +164,27 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
     entry->value.length = 0;
     return &entry->value;
   }
-  if (status != SHELL_EXPAND_RESOLVED ||
-      !shell_expand_validate(&entry->value,
+  if (status != SHELL_EXPAND_RESOLVED)
+    goto rejected;
+  /* Bound aggregate external input before inspecting the callback's bytes. */
+  size_t limit =
+      cache->length >= SIZE_MAX / 64 ? SIZE_MAX : (cache->length + 1) * 64;
+  if (entry->value.length > limit - cache->payload_bytes) {
+    shell_source_work_fail();
+    cache->error = SHELL_DEP_ETRUNC;
+    goto refused;
+  }
+  cache->payload_bytes += entry->value.length;
+  if (!shell_source_work_charge(entry->value.length)) {
+    cache->error = SHELL_DEP_ETRUNC;
+    goto refused;
+  }
+  if (!shell_expand_validate(&entry->value,
                              request->purpose != SHELL_EXPAND_WORD_ARGUMENT,
                              cache->measure_display)) {
     goto rejected;
   }
-  if (shell_expand_purpose_is_conditional(request->purpose) &&
+  if (shell_expand_purpose_is_scalar(request->purpose) &&
       entry->value.count != 1) {
     goto rejected;
   }
@@ -183,8 +204,9 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   return &entry->value;
 
 rejected:
-  /* A refused callback result leaves no entry behind a handle. */
   cache->error = SHELL_DEP_EEXPAND;
+refused:
+  /* A refused callback result leaves no entry behind a handle. */
   cache->offsets[offset] = 0;
   cache->count--;
   return NULL;

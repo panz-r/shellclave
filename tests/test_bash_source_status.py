@@ -91,7 +91,24 @@ class SourceStatusContract(unittest.TestCase):
             ("printf '%s' 日本".encode(), 0),
             ("printf '%s' $'日本'".encode(), 0),
             (b"if true; then :; fi", 0),
-            (b"case x in x) :;; esac", 4),
+            (b"case x in x) :;; esac", 0),
+            (b"case x in (a|b) :;; '') ;; *) :; esac >report", 0),
+            (b"case '{' in ({) :;; esac", 0),
+            (b"case '{' in x|{) :;; esac", 0),
+            (b"echo \"$(case '{' in ({) :;; esac)\"", 0),
+            (b'case "$(printf x)" in x) :;; esac', 0),
+            (b'echo $(case x in x) :;; esac)', 0),
+            (b'case "$" in ("$") :;; esac', 0),
+            (b"true | case x in esac", 0),
+            (b"cat <(( case x in (x) :;; esac ))", 0),
+            (b"cat <( ( case x in x) :;; esac ) )", 0),
+            (b"cat <<'END'; case x # header\n) esac ;;\nEND\nin x) :;; esac", 0),
+            (b"echo $(cat <<'END'; case x\n) esac ;;\nEND\nin x) :;; esac)", 0),
+            (b'case "$@" in *) :;; esac', 4),
+            (b'case "${#@}" in *) :;; esac', 0),
+            (b"case x in *x*) :;; esac", 4),
+            (b"case x in [xy]) :;; esac", 4),
+            (b"case x in x) :;& *) :;; esac", 4),
             (b"f() { :; }", 4),
             (b"foo.bar() { :; }", 4),
             (b"foo-bar() { :; }", 4),
@@ -143,6 +160,62 @@ class SourceStatusContract(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), expected)
+
+    def test_case_literal_open_brackets(self):
+        cases = (b"case 'x[' in x[) printf match;; esac",
+                 b"case 'x[' in x*[) printf match;; esac",
+                 b'case "[]" in [""]) printf match;; esac',
+                 b'''printf '%s' "$(case 'x[' in x[) printf match;; esac)"''',
+                 b"cat <(case 'x[' in x[) printf match;; esac)")
+        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        for source in cases:
+            with self.subTest(source=source):
+                reference = subprocess.run(
+                    [self.bash, "--noprofile", "--norc", "-p"], input=source,
+                    capture_output=True, env=environment, timeout=10)
+                self.assertEqual(reference.returncode, 0, reference.stderr)
+                self.assertEqual(reference.stdout, b"match")
+                self.assertEqual(self.classify(source), 0)
+
+    def test_case_in_adjacent_process_openers(self):
+        for source in (b"cat <(( case x in x) :;; esac ))\n",
+                       b"cat >(\\\n( case x in x) :;; esac ))\n"):
+            with self.subTest(source=source):
+                self.assertEqual(self.syntax(source), 2)
+                self.assertEqual(self.classify(source), 2)
+
+    def test_case_inherits_pipeline_entry_status(self):
+        cases = [(b"true; ! true | case x in x) exit ;; esac || printf bad",
+                  b"bad"),
+                 (b"false; true | case x in x) exit ;; esac || printf bad",
+                  b"bad"),
+                 (b"true; false | case x in x) exit ;; esac || printf bad",
+                  b"")]
+        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        for source, output in cases:
+            with self.subTest(source=source):
+                reference = subprocess.run(
+                    [self.bash, "--noprofile", "--norc", "-p"], input=source,
+                    capture_output=True, env=environment, timeout=10)
+                self.assertEqual(reference.returncode, 0, reference.stderr)
+                self.assertEqual(reference.stdout, output)
+                self.assertEqual(self.classify(source), 0)
+
+    def test_case_arm_terminates_empty_timing_in_substitutions(self):
+        cases = (b'printf "%s" "$(case x in x) time\n;; esac)"',
+                 b'printf "%s" "$(case x in x) time\n;; y) ;; esac)"',
+                 b": < <(case x in x) time -p\n;; esac)")
+        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C",
+                           TIMEFORMAT="real %R")
+        for source in cases:
+            with self.subTest(source=source):
+                reference = subprocess.run(
+                    [self.bash, "--noprofile", "--norc", "-p"], input=source,
+                    capture_output=True, env=environment, timeout=10)
+                self.assertEqual(reference.returncode, 0, reference.stderr)
+                self.assertEqual(reference.stdout, b"")
+                self.assertIn(b"real", reference.stderr)
+                self.assertEqual(self.classify(source), 0)
 
     def test_if_construct_matches_reference_bash(self):
         # COMPLETE (0) sources must be accepted by Bash; INCOMPLETE (1) and

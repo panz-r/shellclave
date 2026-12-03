@@ -196,9 +196,10 @@ typedef enum {
 } shell_abstract_status_t;
 
 /* Shellsplit abstracts modeled simple-command lists, pipelines, and
- * brace/subshell/`if` groups. Other control compounds (loops, `case`,
- * `select`, `coproc`, and function declarations), shell-semantic array forms,
- * wider Bash `[[ … ]]` predicates, dynamic/mutating arithmetic commands,
+ * brace, subshell, `if`, and static-pattern `case` groups. Other control
+ * compounds (loops, `select`, `coproc`, and function declarations),
+ * shell-semantic array forms, wider Bash `[[ … ]]` predicates, dynamic/mutating
+ * arithmetic commands,
  * `$"…"`, and `;&` / `;;&` forms return SHELL_ABSTRACT_EPARSE. */
 shell_abstract_status_t
 shell_abstract_command_parse(const char *command, size_t command_length,

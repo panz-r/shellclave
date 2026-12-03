@@ -111,18 +111,29 @@ static inline size_t shell_source_skip_list_trivia(const char *input,
   if (!input || position > length)
     return 0;
   while (position < length) {
+    SHELL_SOURCE_LINE_SCAN(1);
+    if (shell_source_work_exhausted())
+      break;
     if (shell_source_space((unsigned char)input[position])) {
       position++;
       continue;
     }
     if (input[position] == '\\' && position + 1 < length &&
         input[position + 1] == '\n') {
+      SHELL_SOURCE_LINE_SCAN(1);
+      if (shell_source_work_exhausted())
+        break;
       position += 2;
       continue;
     }
     if (shell_source_comment_starts(input[position], true)) {
-      while (position < length && input[position] != '\n')
+      position++;
+      while (position < length && input[position] != '\n') {
+        SHELL_SOURCE_LINE_SCAN(1);
+        if (shell_source_work_exhausted())
+          return position;
         position++;
+      }
       continue;
     }
     break;

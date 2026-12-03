@@ -155,9 +155,49 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
  * caller already validated its byte domain and selected complete/diagnostic
  * grammar policy. This performs lexical construction, not recursive source
  * validation. Outputs are required storage; allocation failures clear them. */
+typedef struct {
+  size_t group_start, start, end;
+} shell_tokenized_case_selector_t;
+
+typedef struct {
+  shell_tokenized_case_selector_t items[SHELL_MAX_GROUPS];
+  size_t closing_ends[SHELL_MAX_GROUPS];
+  uint32_t count, closing_count;
+} shell_tokenized_case_selectors_t;
+
+/* A complete-grammar cursor gives case headers and arm boundaries their
+ * structural roles while retaining ordinary lexer tokens for each body.
+ * words is an optional, caller-zeroed destination for skipped arm and selector
+ * spans. A step can report both when an arm begins with a nested case. */
+typedef struct {
+  bool enabled, saw_case, failed, closed_case, case_terminator;
+  size_t depth;
+  bool arm_pending;
+  shell_tokenized_case_selectors_t *selectors;
+} shell_tokenizer_case_cursor_t;
+
+typedef struct {
+  size_t start, length;
+} shell_tokenizer_case_word_span_t;
+
+typedef struct {
+  shell_tokenizer_case_word_span_t header, patterns, selector;
+} shell_tokenizer_case_words_t;
+
+bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
+                                          shell_tokenizer_case_cursor_t *cursor,
+                                          shell_token_t *token,
+                                          shell_tokenizer_case_words_t *words)
+    SHELL_NONNULL(1, 2, 3);
+
+/* structure_case selects supported case grammar. selectors can be NULL;
+ * otherwise it is an empty destination for the source-ordered selector spans
+ * and closing delimiters. Nested case groups close in source order too.
+ */
 shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     const char *input, size_t input_length, bool allow_initial_time,
-    shell_command_t **commands, size_t *command_count) SHELL_NONNULL(1, 4, 5);
+    shell_command_t **commands, size_t *command_count, bool structure_case,
+    shell_tokenized_case_selectors_t *selectors) SHELL_NONNULL(1, 4, 5);
 
 /* Report an unescaped parameter expansion anywhere within one lexical token.
  * This includes a variable adjacent to literal word fragments, such as
@@ -191,5 +231,11 @@ shell_tokenizer_has_unsupported_control(const char *input,
   return shell_tokenizer_control_syntax(input, input_length) !=
          SHELL_CONTROL_SYNTAX_NONE;
 }
+
+/* Resume after separately framed case grammar. end is an offset in the
+ * tokenizer's source, at a body start or just after esac. */
+void shell_tokenizer_case_boundary(shell_tokenizer_state_t *tokenizer,
+                                   size_t end, bool starts_body)
+    SHELL_NONNULL(1);
 
 #endif

@@ -237,6 +237,10 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
     *status = SHELL_TRANSFORM_EOVERFLOW;
     return NULL;
   }
+  if (!shell_source_work_charge(total_length)) {
+    *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+    return NULL;
+  }
 
   char *buffer = malloc(total_length + 1);
   if (!buffer) {
@@ -503,6 +507,8 @@ static SHELL_NONNULL(1, 4, 5) shell_transform_status_t
     return SHELL_TRANSFORM_EPARSE;
   }
 
+  if (cmd_count == 0)
+    return SHELL_TRANSFORM_OK;
   if (cmd_count > SIZE_MAX / sizeof(shell_transformed_command_t *)) {
     shell_commands_free(cmds, cmd_count);
     return SHELL_TRANSFORM_EOVERFLOW;
@@ -567,6 +573,12 @@ shell_transform_command_line(const char *command_line, size_t command_length,
   shell_transform_status_t status =
       transform_command_line(command_line, command_length, limits,
                              transformed_cmds, transformed_count);
+  if (shell_source_work_exhausted()) {
+    shell_transformed_command_list_free(*transformed_cmds, *transformed_count);
+    *transformed_cmds = NULL;
+    *transformed_count = 0;
+    status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   return status;
 }

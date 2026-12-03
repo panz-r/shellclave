@@ -4635,6 +4635,7 @@ static SHELL_NONNULL(1, 2) bool dep_fd_widen(dep_route_state_t *state,
       }
     }
     DEP_TRACE(SHELLSPLIT_TRACE_WIDEN, 1);
+    journal->widenings++;
     dep_route_state_t joined = dep_route_state_single(roots[best_low]);
     if (!dep_fd_join_root(&joined, journal, roots[best_high]))
       return false;
@@ -4719,6 +4720,19 @@ static SHELL_NONNULL(1, 4) bool dep_fd_add(dep_fd_flow_t *flow,
     flow->mask |= bit;
   }
   return true;
+}
+
+/* A case can retain the widening diagnostic while accumulating arms and
+ * still use the same outcome-sensitive route merge as other compounds. */
+static SHELL_NONNULL(1, 4, 5) bool dep_case_fd_add(dep_fd_flow_t *flow,
+                                                   unsigned outcome,
+                                                   dep_route_state_t state,
+                                                   dep_route_journal_t *journal,
+                                                   bool *join_imprecise) {
+  uint32_t previous = journal->widenings;
+  bool merged = dep_fd_add(flow, outcome, state, journal);
+  *join_imprecise |= journal->widenings != previous;
+  return merged;
 }
 
 static SHELL_NONNULL(1, 3, 4) bool dep_fd_select(const dep_fd_flow_t *flow,
@@ -4875,12 +4889,10 @@ static SHELL_NONNULL(1, 2, 4) bool dep_fd_private_project(
  * condition from its failure. When the walk moves from a condition to its
  * `then` list the failed outcome is parked, so the list's later commands
  * cannot run on it; when it leaves a `then` list the finished outcomes are
- * banked and the parked failure resumes. dep_fd_if_finish joins them. */
-static SHELL_NONNULL(1, 2,
-                     4) bool dep_fd_if_enter(const dep_parse_context_t *context,
-                                             dep_fd_stream_t *stream,
-                                             uint32_t event,
-                                             dep_route_journal_t *journal) {
+ * banked and the parked failure resumes. dep_fd_branch_finish joins them. */
+static SHELL_NONNULL(1, 2, 4) bool dep_fd_branch_enter(
+    const dep_parse_context_t *context, dep_fd_stream_t *stream, uint32_t event,
+    dep_route_journal_t *journal) {
   uint8_t role, arm;
   if (!dep_event_section(context, event, &role, &arm))
     return true;
@@ -4889,6 +4901,24 @@ static SHELL_NONNULL(1, 2,
   if (role == section[0] && arm == section[1])
     return true;
   dep_fd_flow_t *flow = &stream->scope[group + 1];
+  if (role == SHELL_RANGE_ROLE_CASE) {
+    if (section[0] == SHELL_RANGE_ROLE_NONE)
+      stream->if_failure[group] = *flow;
+    for (unsigned outcome = section[0] == SHELL_RANGE_ROLE_NONE ? 2 : 0;
+         outcome < 5; outcome++)
+      if ((flow->mask & (1u << outcome)) &&
+          !dep_case_fd_add(&stream->if_exit[group], outcome,
+                           flow->state[outcome], journal,
+                           &context->cases->join_imprecise[group]))
+        return false;
+    *flow = stream->if_failure[group];
+    bool possible =
+        context->cases->possible[context->cases->arm_base[group] + arm];
+    flow->mask = possible ? flow->mask & DEP_STATUS_EITHER : 0;
+    section[0] = role;
+    section[1] = arm;
+    return true;
+  }
   if (section[0] != SHELL_RANGE_ROLE_NONE) {
     if (role == SHELL_RANGE_ROLE_THEN) {
       DEP_TRACE(SHELLSPLIT_TRACE_IF,
@@ -4917,27 +4947,43 @@ static SHELL_NONNULL(1, 2,
 
 /* The group's body flow becomes the outcomes of every list that ran. With no
  * `else`, the last condition failing returns success without running a list. */
-static SHELL_NONNULL(1, 2, 4) bool dep_fd_if_finish(
+static SHELL_NONNULL(1, 2, 4) bool dep_fd_branch_finish(
     const dep_parse_context_t *context, dep_fd_stream_t *stream, uint32_t group,
     dep_route_journal_t *journal) {
-  if (context->fast->groups[group].kind != SHELL_GROUP_IF ||
-      stream->if_section[group][0] == SHELL_RANGE_ROLE_NONE)
+  uint8_t kind = context->fast->groups[group].kind;
+  if ((kind != SHELL_GROUP_IF && kind != SHELL_GROUP_CASE) ||
+      (kind == SHELL_GROUP_IF &&
+       stream->if_section[group][0] == SHELL_RANGE_ROLE_NONE))
     return true;
   dep_fd_flow_t *flow = &stream->scope[group + 1];
   dep_fd_flow_t *exit = &stream->if_exit[group];
-  for (unsigned outcome = 0; outcome < 5; outcome++)
+  bool no_arm_event = kind == SHELL_GROUP_CASE &&
+                      stream->if_section[group][0] == SHELL_RANGE_ROLE_NONE;
+  uint32_t widenings = journal->widenings;
+  for (unsigned outcome = no_arm_event ? 2 : 0; outcome < 5; outcome++)
     if ((flow->mask & (1u << outcome)) &&
         !dep_fd_add(exit, outcome, flow->state[outcome], journal))
       return false;
-  DEP_TRACE(SHELLSPLIT_TRACE_IF,
-            stream->if_section[group][0] == SHELL_RANGE_ROLE_THEN &&
-                    (stream->if_failure[group].mask & DEP_STATUS_MAY_FAIL)
-                ? 3
-                : 4);
-  if (stream->if_section[group][0] == SHELL_RANGE_ROLE_THEN &&
-      (stream->if_failure[group].mask & DEP_STATUS_MAY_FAIL) &&
-      !dep_fd_add(exit, 0, stream->if_failure[group].state[1], journal))
-    return false;
+  if (kind == SHELL_GROUP_CASE) {
+    const dep_fd_flow_t *entry =
+        no_arm_event ? flow : &stream->if_failure[group];
+    if (context->cases->group[group].empty_success)
+      for (unsigned outcome = 0; outcome < 2; outcome++)
+        if ((entry->mask & (1u << outcome)) &&
+            !dep_fd_add(exit, 0, entry->state[outcome], journal))
+          return false;
+    context->cases->join_imprecise[group] |= journal->widenings != widenings;
+  } else {
+    DEP_TRACE(SHELLSPLIT_TRACE_IF,
+              stream->if_section[group][0] == SHELL_RANGE_ROLE_THEN &&
+                      (stream->if_failure[group].mask & DEP_STATUS_MAY_FAIL)
+                  ? 3
+                  : 4);
+    if (stream->if_section[group][0] == SHELL_RANGE_ROLE_THEN &&
+        (stream->if_failure[group].mask & DEP_STATUS_MAY_FAIL) &&
+        !dep_fd_add(exit, 0, stream->if_failure[group].state[1], journal))
+      return false;
+  }
   *flow = *exit;
   *exit = (dep_fd_flow_t){0};
   stream->if_failure[group] = (dep_fd_flow_t){0};
@@ -4949,7 +4995,7 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_begin(
     const dep_parse_context_t *context, dep_fd_stream_t *stream, uint32_t event,
     dep_route_journal_t *journal, dep_route_state_t *selected) {
   uint32_t scope = (uint32_t)(dep_snapshot_event_group(context, event) + 1);
-  if (!dep_fd_if_enter(context, stream, event, journal))
+  if (!dep_fd_branch_enter(context, stream, event, journal))
     return false;
   dep_fd_flow_t *flow = &stream->scope[scope];
   const shell_pipeline_index_t *pipeline = &context->execution->pipeline;

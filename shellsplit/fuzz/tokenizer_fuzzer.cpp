@@ -46,6 +46,7 @@
 #include <vector>
 
 extern "C" {
+#include "../src/shell_case_pattern_internal.h"
 #include "../src/shell_depgraph_internal.h"
 #include "../src/shell_keywords_internal.h"
 #include "../src/shell_semantics_internal.h"
@@ -267,6 +268,7 @@ static bool tokenizer_unsupported_semantics_rejected(const char *input,
 
   bool source_only = false;
   bool definitely_unsupported = false;
+  bool graph_unsupported = false;
   bool semantic_scan_complete = false;
   size_t source_workspace_size = 0;
   static std::vector<std::max_align_t> semantic_workspace;
@@ -282,27 +284,49 @@ static bool tokenizer_unsupported_semantics_rejected(const char *input,
     shell_semantic_result_t inspected = shell_tokenizer_inspect_semantics(
         input, length, tokenizer_observe_semantic_token,
         tokenizer_observe_read_fd, tokenizer_observe_process, nullptr, nullptr,
-        &source_only);
+        &source_only, nullptr);
     definitely_unsupported = inspected == SHELL_SEMANTIC_UNSUPPORTED;
+    graph_unsupported = definitely_unsupported;
     semantic_scan_complete = inspected == SHELL_SEMANTIC_OK ||
                              inspected == SHELL_SEMANTIC_UNSUPPORTED;
+    if (definitely_unsupported) {
+      shell_parse_result_t fast;
+      shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+      strict.strict_mode = true;
+      if (shell_parse_fast(input, length, &strict, &fast) == SHELL_OK) {
+        inspected = shell_tokenizer_inspect_semantics(
+            input, length, tokenizer_observe_semantic_token,
+            tokenizer_observe_read_fd, tokenizer_observe_process, nullptr,
+            nullptr, &source_only, &fast);
+        graph_unsupported = inspected == SHELL_SEMANTIC_UNSUPPORTED;
+        semantic_scan_complete &= inspected == SHELL_SEMANTIC_OK ||
+                                  inspected == SHELL_SEMANTIC_UNSUPPORTED;
+      }
+    }
     shell_source_workspace_end(previous);
     shell_source_operation_end();
   }
   const shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   shell_dep_error_t graph_status =
       fuzz_dep_graph_parse(input, length, ".", &limits, &graph);
-  /* Only explicitly deferred read interpretations may differ. They must
-   * still produce a complete validated graph or a valid rejection/truncation;
-   * fixed oracles separately assert contextual acceptance and rejection. */
+  /* Graph inspection can admit structured case and defer read interpretation.
+   * Its result still has to satisfy the graph boundary invariants. */
   bool graph_contract =
       semantic_scan_complete &&
-      (definitely_unsupported
+      (graph_unsupported
            ? graph_status == SHELL_DEP_EPARSE && graph.node_count == 0 &&
                  graph.edge_count == 0 && graph.status == SHELL_DEP_STATUS_ERROR
            : graph_status != SHELL_DEP_EWORKSPACE &&
                  shellsplit_test_depgraph_invariants(
                      input, length, graph_status, &graph, &limits));
+  if (definitely_unsupported && !graph_unsupported) {
+    /* Structural syntax is shared, but the canonical stream and graph also
+     * admit case selector and pattern semantics. */
+    bool supported = shell_process_commands(input, length, nullptr,
+                                            &processed) == SHELL_PROCESS_OK;
+    shell_processed_commands_free(&processed);
+    return graph_contract && supported;
+  }
   bool rejected =
       graph_contract &&
       shell_process_commands(input, length, nullptr, &processed) ==
@@ -504,7 +528,8 @@ static int validate_fast_result(const char *input, size_t length,
     return 1;
   }
 
-  if (result->count > max_commands || result->group_count > SHELL_MAX_GROUPS) {
+  if (result->count > max_commands || result->group_count > SHELL_MAX_GROUPS ||
+      result->case_clause_count > SHELL_MAX_CASE_CLAUSES) {
     if (g_verbose)
       fprintf(stderr, "\n=== FAST PARSER ERROR: Invalid count %u ===\n",
               result->count);
@@ -578,8 +603,8 @@ static int validate_fast_result(const char *input, size_t length,
         group->first_command > result->count ||
         group->command_count > result->count - group->first_command ||
         (group->kind != SHELL_GROUP_BRACE &&
-         group->kind != SHELL_GROUP_SUBSHELL &&
-         group->kind != SHELL_GROUP_IF) ||
+         group->kind != SHELL_GROUP_SUBSHELL && group->kind != SHELL_GROUP_IF &&
+         group->kind != SHELL_GROUP_CASE) ||
         (group->modifiers &
          ~(SHELL_CMD_MOD_PIPE_NEGATED | SHELL_CMD_MOD_PIPE_TIMED)) != 0 ||
         group->pipeline_time_mode > SHELL_PIPE_TIME_POSIX ||
@@ -591,6 +616,35 @@ static int validate_fast_result(const char *input, size_t length,
       if (g_verbose)
         fprintf(stderr, "\n=== FAST PARSER ERROR: Invalid group %u ===\n", i);
       return 1;
+    }
+    if (group->kind == SHELL_GROUP_CASE) {
+      if (group->case_selector_start <= group->start ||
+          group->case_selector_start >= group->case_end_start ||
+          group->case_end_start >= group->end || !group->case_selector_length ||
+          group->case_selector_length >
+              group->case_end_start - group->case_selector_start ||
+          !(group->features & SHELL_FEAT_CASE))
+        return 1;
+      uint32_t previous =
+          group->case_selector_start + group->case_selector_length;
+      uint16_t clause = group->case_first_clause;
+      for (uint16_t arm = 0; arm < group->case_clause_count; arm++) {
+        if (clause >= result->case_clause_count)
+          return 1;
+        const shell_case_clause_t *record = &result->case_clauses[clause];
+        if (record->start < previous ||
+            record->start > record->patterns_start ||
+            record->patterns_start >= record->body_start ||
+            record->body_start > record->body_end ||
+            record->body_end > group->case_end_start ||
+            record->terminator > SHELL_CASE_END_TEST_NEXT ||
+            (record->next != UINT16_MAX && record->next <= clause))
+          return 1;
+        previous = record->body_end;
+        clause = record->next;
+      }
+      if (clause != UINT16_MAX)
+        return 1;
     }
     if (group->parent != UINT16_MAX) {
       const shell_group_t *parent = &result->groups[group->parent];
@@ -1251,6 +1305,9 @@ static int test_fixed_oracles(void) {
       "{ { ! time -p cat; }; }",
       "{ time cat | printf x; }",
       "{ time cat <<'EOF'; } |& cat\nliteral $(ignored)\nEOF\n",
+      ": | case x in esac",
+      ": |& case x in esac",
+      "case x in x) : | case x in esac;; esac",
   };
   for (const char *source : compound_modifier_spans) {
     size_t length = strlen(source);
@@ -1576,7 +1633,7 @@ static int test_fixed_oracles(void) {
   static const char *const unsupported_surrounding[] = {
       "echo before; for item in one; do :; done; echo after | cat",
       "echo before; while :; do :; done; echo after | cat",
-      "echo before; case value in value) : ;; esac; echo after | cat",
+      "echo before; case value in *value*) : ;; esac; echo after | cat",
       "echo before; items=(one); echo after | cat",
       "echo before; eval echo hidden; echo after | cat",
       "echo before; foo() { }\necho after | cat",
@@ -3823,7 +3880,7 @@ static int test_fixed_oracles(void) {
   static const char *const continued_control_cases[] = {
       "whi\\\nle true; do :; done",
       "unt\\\nil true; do :; done",
-      "ca\\\nse value in value) :;; esac",
+      "ca\\\nse value in *value*) :;; esac",
   };
   for (const char *input : continued_control_cases) {
     shell_processed_commands_t processed = {};
@@ -4037,6 +4094,7 @@ static int test_fixed_oracles(void) {
         (shell_command_info_t *)(uintptr_t)1, SIZE_MAX,
         (shell_group_t *)(uintptr_t)1,        SIZE_MAX,
         (shell_group_io_op_t *)(uintptr_t)1,  SIZE_MAX,
+        (shell_case_clause_t *)(uintptr_t)1,  SIZE_MAX,
     };
     std::unique_ptr<shell_dep_graph_t> graph_storage(new shell_dep_graph_t{});
     shell_dep_graph_t &graph = *graph_storage;
@@ -4050,6 +4108,7 @@ static int test_fixed_oracles(void) {
         processed.commands == NULL && processed.command_count == 0 &&
         processed.groups == NULL && processed.group_count == 0 &&
         processed.group_io_ops == NULL && processed.group_io_op_count == 0 &&
+        processed.case_clauses == NULL && processed.case_clause_count == 0 &&
         shell_dep_graph_parse(input, strlen(input), NULL, NULL, &graph) ==
             SHELL_DEP_EPARSE;
     if (!invalid)
@@ -4068,6 +4127,7 @@ static int test_fixed_oracles(void) {
         (shell_command_info_t *)(uintptr_t)1, SIZE_MAX,
         (shell_group_t *)(uintptr_t)1,        SIZE_MAX,
         (shell_group_io_op_t *)(uintptr_t)1,  SIZE_MAX,
+        (shell_case_clause_t *)(uintptr_t)1,  SIZE_MAX,
     };
     std::unique_ptr<shell_dep_graph_t> graph_storage(new shell_dep_graph_t{});
     shell_dep_graph_t &graph = *graph_storage;
@@ -5687,6 +5747,44 @@ static bool tokenizer_token_is_line_continuation(const shell_token_t &token) {
   return token.start[1] == '\n' && token.length == 2;
 }
 
+/* The raw iterator exposes case syntax as diagnostic tokens and does not
+ * reset its command position at a pattern's closing parenthesis. Check
+ * the allocating projection against the fast parser's case spans instead.
+ * The ordinary iterator differential still applies to non-case sources. */
+static bool tokenizer_matches_case_projection(const shell_parse_result_t &fast,
+                                              const shell_command_t *commands,
+                                              size_t command_count) {
+  for (size_t i = 0; i < command_count; ++i) {
+    const shell_command_t &command = commands[i];
+    for (size_t j = 0; j < command.token_count; ++j) {
+      const shell_token_t &token = command.tokens[j];
+      if (token.position < command.start_pos ||
+          token.position > command.end_pos ||
+          token.length > command.end_pos - token.position)
+        return false;
+      for (uint32_t g = 0; g < fast.group_count; ++g) {
+        const shell_group_t &group = fast.groups[g];
+        if (group.kind != SHELL_GROUP_CASE || token.position < group.start ||
+            token.position >= group.end)
+          continue;
+        uint16_t clause = group.case_first_clause;
+        for (; clause != UINT16_MAX; clause = fast.case_clauses[clause].next) {
+          const shell_case_clause_t &arm = fast.case_clauses[clause];
+          if (token.position >= arm.body_start &&
+              (token.position < arm.body_end ||
+               (token.position == arm.body_end &&
+                arm.terminator != SHELL_CASE_END_IMPLICIT &&
+                token.type == SHELL_TOKEN_SEMICOLON)))
+            break;
+        }
+        if (clause == UINT16_MAX)
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
 static int test_tokenizer_state(const char *input, size_t length) {
   size_t workspace_size;
   if (!shell_source_workspace_size(length, &workspace_size))
@@ -5881,6 +5979,20 @@ static int test_tokenizer_state(const char *input, size_t length) {
   if (!syntax_valid) {
     shell_commands_free(commands, command_count);
     return 1;
+  }
+  if (control_framing || command_count == 0) {
+    shell_parse_result_t fast;
+    limits.strict_mode = true;
+    if (shell_parse_fast(input, length, &limits, &fast) == SHELL_OK &&
+        std::any_of(fast.groups, fast.groups + fast.group_count,
+                    [](const shell_group_t &group) {
+                      return group.kind == SHELL_GROUP_CASE;
+                    })) {
+      bool matches =
+          tokenizer_matches_case_projection(fast, commands, command_count);
+      shell_commands_free(commands, command_count);
+      return matches ? 0 : 1;
+    }
   }
   /* OK guarantees at least one command; command-free source reports BLANK. */
   if (command_count == 0) {
@@ -9934,7 +10046,168 @@ static int test_draft_closed_children(uint8_t selector, uint8_t value) {
   return !valid;
 }
 
+static void fuzz_case_pattern(const uint8_t *data, size_t size) {
+  if (size < 3)
+    return;
+  constexpr size_t max_run = 16;
+  size_t prefix_length = data[0] % (max_run + 1);
+  size_t suffix_length = data[1] % (max_run + 1);
+  bool star = (data[2] & 1) != 0;
+  static const char *const star_spellings[] = {"*", "**", "*\"\"*"};
+  const char *star_source = star ? star_spellings[(data[2] >> 1) % 3] : "";
+  std::string prefix, suffix, middle;
+  for (size_t i = 0; i < prefix_length; ++i)
+    prefix += "ab*"[(data[i % size] >> 3) % 3];
+  for (size_t i = 0; i < suffix_length; ++i)
+    suffix += "ab*"[(data[(size - 1 - i % size)] >> 3) % 3];
+  if (star)
+    middle.assign(reinterpret_cast<const char *>(data + 3),
+                  std::min(size - 3, size_t{4096}));
+  bool literal_bracket = (data[2] & 0x20) != 0;
+  std::string word = "'" + prefix + "'" + (literal_bracket ? "[" : "") +
+                     star_source + "'" + suffix + "'";
+  if (literal_bracket)
+    prefix += '[';
+  std::string subject = prefix + middle + suffix;
+  if ((data[2] & 0x80) && !subject.empty())
+    subject[data[0] % subject.size()] ^= 1;
+  bool expected = subject.size() >= prefix.size() + suffix.size() &&
+                  (star || subject.size() == prefix.size() + suffix.size()) &&
+                  subject.compare(0, prefix.size(), prefix) == 0 &&
+                  subject.compare(subject.size() - suffix.size(), suffix.size(),
+                                  suffix) == 0;
+  unsigned char storage[2 * max_run + 8];
+  shell_case_pattern_t pattern;
+  if (!shell_case_pattern_compile(word.data(), word.size(), storage,
+                                  &pattern) ||
+      shell_case_pattern_matches(&pattern, subject.data(), subject.size()) !=
+          expected)
+    abort();
+}
+
+static void fuzz_case_substitutions(const uint8_t *data, size_t size) {
+  if (!size)
+    return;
+  std::string source = "echo $(case x in";
+  size_t depth = 1 + data[0] % 8;
+  for (size_t i = 0; i < depth; ++i) {
+    uint8_t flags = data[i % size];
+    source += (flags & 1) ? "\n (" : " ";
+    source += (flags & 4) ? "'esac'|'|)'|x|{) " : "'esac'|'|)'|x) ";
+    if (i + 1 < depth)
+      source += (flags & 2) ? "cat <(case x in" : "echo $(case x in";
+  }
+  source += "cat <<'EOF' ;;\n) esac ;;\nEOF\n";
+  for (size_t i = 0; i < depth; ++i) {
+    source += "esac)";
+    if (i + 1 < depth)
+      source += " ;; ";
+  }
+  size_t expected = source.size();
+  source += " trailing";
+  size_t after;
+  if (!fuzz_source_substitution_boundary(source.data(), source.size(), 6,
+                                         &after) ||
+      after != expected ||
+      fuzz_source_substitution_boundary(source.data(), expected - 1, 6, &after))
+    abort();
+
+  std::string top_level = source.substr(7, expected - 8);
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  if (shell_parse_fast(top_level.data(), top_level.size(), &limits, &result) !=
+          SHELL_OK ||
+      result.group_count != 1 || result.case_clause_count != 1 ||
+      result.groups[0].kind != SHELL_GROUP_CASE ||
+      result.groups[0].case_selector_length != 1 ||
+      result.case_clauses[0].terminator != SHELL_CASE_END_BREAK ||
+      result.case_clauses[0].next != UINT16_MAX)
+    abort();
+  auto *draft = static_cast<shell_source_result_t *>(
+      malloc(sizeof(shell_source_result_t)));
+  if (!draft)
+    abort();
+  if (shell_parse_draft(top_level.data(), top_level.size(), nullptr, draft) !=
+          SHELL_SOURCE_COMPLETE ||
+      draft->header_count < 2 || !draft->headers[0].complete ||
+      draft->headers[0].case_selector.length != 1 ||
+      draft->headers[0].word_count != 0 ||
+      shell_parse_draft(top_level.data(), top_level.size() - 4, nullptr,
+                        draft) != SHELL_SOURCE_INCOMPLETE ||
+      draft->headers[0].complete)
+    abort();
+  free(draft);
+}
+
+static void fuzz_case_dispatch(uint8_t flags) {
+  const bool dynamic = (flags & 1) != 0;
+  const bool second = (flags & 2) != 0;
+  std::string source = "case ";
+  source += dynamic ? "\"$mode\"" : second ? "beta" : "alpha";
+  source += " in a*) exec 3<input-a || exit ;; (b*) exec 3<input-b || exit ;;"
+            " *) exit ;; esac; cat <&3";
+  shell_command_t *commands = nullptr;
+  size_t command_count = 0;
+  if (shell_tokenize_commands(source.data(), source.size(), &commands,
+                              &command_count) != SHELL_TOKENIZE_OK ||
+      command_count != 6)
+    abort();
+  const char *const executables[] = {"exec", "exit", "exec",
+                                     "exit", "exit", "cat"};
+  for (size_t i = 0; i < command_count; ++i) {
+    if (!commands[i].token_count)
+      abort();
+    const shell_token_t &word = commands[i].tokens[0];
+    if (word.type != SHELL_TOKEN_COMMAND ||
+        word.length != strlen(executables[i]) ||
+        memcmp(word.start, executables[i], word.length) != 0)
+      abort();
+  }
+  shell_commands_free(commands, command_count);
+  shell_dep_graph_t graph;
+  if (shell_dep_graph_parse(source.data(), source.size(), "/", nullptr,
+                            &graph) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      graph.nodes[0].group.case_selector_unresolved != dynamic ||
+      graph.nodes[0].group.case_selection_approximate != dynamic)
+    abort();
+  unsigned deliveries = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const auto &edge = graph.edges[i];
+    const auto &from = graph.nodes[edge.from];
+    const auto &to = graph.nodes[edge.to];
+    if (edge.type == SHELL_EDGE_READ && from.type == SHELL_NODE_DOC &&
+        from.doc.path_len == 7 && memcmp(from.doc.path, "input-", 6) == 0 &&
+        to.type == SHELL_NODE_CMD && to.cmd.token_count &&
+        to.cmd.token_lens[0] == 3 && memcmp(to.cmd.tokens[0], "cat", 3) == 0)
+      deliveries |= from.doc.path[6] == 'a' ? 1u : 2u;
+  }
+  if (deliveries != (dynamic ? 3u : second ? 2u : 1u))
+    abort();
+  shell_processed_commands_t processed;
+  if (shell_process_commands(source.data(), source.size(), nullptr,
+                             &processed) != SHELL_PROCESS_OK ||
+      processed.command_count != 6 || processed.group_count != 1 ||
+      processed.case_clause_count != 3)
+    abort();
+  shell_processed_commands_free(&processed);
+  shell_netstring_buffer_t raw = {}, typed = {};
+  size_t count = 0;
+  if (shell_build_anomaly_netseqs_buffer(source.data(), source.size(), nullptr,
+                                         &raw, &typed,
+                                         &count) != SHELL_PROCESS_OK ||
+      count != 6 || !raw.length || !typed.length)
+    abort();
+  shell_netstring_buffer_free(&typed);
+  shell_netstring_buffer_free(&raw);
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+  fuzz_case_pattern(data, size);
+  fuzz_case_substitutions(data, size);
+  if (size)
+    fuzz_case_dispatch(data[0]);
   /* Metadata is derived without consuming command bytes.  Every byte in the
    * fuzz input must remain available to the parsers, including short and
    * malformed prefixes. */

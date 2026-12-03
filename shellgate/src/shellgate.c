@@ -33,12 +33,18 @@
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 #include "test_source_scans.h"
 #define SG_EDGE_WORK()                                                         \
-  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_GATE_EDGES)
+  do {                                                                         \
+    shell_source_work_charge(1);                                               \
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_GATE_EDGES);          \
+  } while (0)
 #define SG_EXPANSION_WORK()                                                    \
-  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_GATE_EXPANSIONS)
+  do {                                                                         \
+    shell_source_work_charge(1);                                               \
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_GATE_EXPANSIONS);     \
+  } while (0)
 #else
-#define SG_EDGE_WORK() ((void)0)
-#define SG_EXPANSION_WORK() ((void)0)
+#define SG_EDGE_WORK() ((void)shell_source_work_charge(1))
+#define SG_EXPANSION_WORK() ((void)shell_source_work_charge(1))
 #endif
 
 #define CDF_NUM_BUCKETS 128
@@ -1551,6 +1557,16 @@ static SHELL_NONNULL(1, 2, 3) uint32_t
       flags[ni] |= SG_EXPANSION_UNRESOLVED_PATH;
       aggregate |= SG_EXPANSION_UNRESOLVED_PATH;
     }
+    if (node->type == SHELL_NODE_GROUP &&
+        node->group.kind == SHELL_GROUP_CASE) {
+      if (node->group.case_selector_unresolved)
+        flags[ni] |= SG_EXPANSION_UNRESOLVED_CASE;
+      if (node->group.case_selection_approximate)
+        flags[ni] |= SG_EXPANSION_CASE_SELECTION_APPROXIMATE;
+      if (node->group.case_join_imprecise)
+        flags[ni] |= SG_EXPANSION_CASE_JOIN_IMPRECISE;
+      aggregate |= flags[ni];
+    }
     if (node->type != SHELL_NODE_CMD)
       continue;
     if (node->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
@@ -1752,6 +1768,16 @@ static const char *check_features(const shell_parse_result_t *fast,
       if ((fbits & feats[k].bit) && (reject_mask & feats[k].bit)) {
         if (bad_idx)
           *bad_idx = si;
+        return feats[k].name;
+      }
+    }
+  }
+  for (uint32_t gi = 0; gi < fast->group_count; gi++) {
+    uint32_t bits = fast->groups[gi].features & reject_mask;
+    for (size_t k = 0; bits && k < sizeof(feats) / sizeof(feats[0]); k++) {
+      if (bits & feats[k].bit) {
+        if (bad_idx)
+          *bad_idx = fast->groups[gi].first_command;
         return feats[k].name;
       }
     }
@@ -2304,6 +2330,8 @@ static sg_error_t sg_anomaly_learn(sg_gate_t *gate, sg_result_t *out,
                                    size_t cmd_seq_length, const char *type_seq,
                                    size_t type_seq_length, size_t type_count,
                                    size_t anomaly_count) {
+  if (shell_source_work_exhausted())
+    return SG_ERR_TRUNC;
   if (gate->anomaly_enabled && gate->anomaly_model && anomaly_count > 0 &&
       !(out->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARITHMETIC)) {
     bool should_update = false;
@@ -2372,8 +2400,16 @@ static sg_error_t sg_anomaly_learn(sg_gate_t *gate, sg_result_t *out,
 
 sg_error_t sg_gate_evaluate(sg_gate_t *gate, const char *cmd, size_t cmd_len,
                             char *buf, size_t buf_size, sg_result_t *out) {
+  shell_source_work_begin(cmd_len);
   sg_error_t status =
       sg_gate_evaluate_body(gate, cmd, cmd_len, buf, buf_size, out);
+  if (status != SG_ERR_INVALID && shell_source_work_exhausted()) {
+    memset(out, 0, sizeof(*out));
+    out->verdict = SG_VERDICT_UNDETERMINED;
+    out->truncated = out->work_limit_exceeded = true;
+    status = SG_ERR_TRUNC;
+  }
+  shell_source_work_end();
   /* SG_ERR_INVALID can return before the result is initialized. */
   if (status != SG_ERR_INVALID)
     sg_complete_outputs(gate, out);
@@ -2410,9 +2446,8 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     out->verdict = SG_VERDICT_UNDETERMINED;
     return SG_ERR_TRUNC;
   }
-  /* A successful zero-range parse already establishes semantic trivia.
-   * Do not override a parse error with a second, broader C-whitespace scan. */
-  if (ferr == SHELL_OK && fast.count == 0) {
+  /* Empty case groups still own selector expansions and setup. */
+  if (ferr == SHELL_OK && fast.count == 0 && fast.group_count == 0) {
     out->verdict = SG_VERDICT_ALLOW;
     return SG_BLANK;
   }
@@ -2566,10 +2601,15 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   sg_policy_graph_summarize(&graph, &policy_graph);
   sg_group_context_prepare(&graph, graph_index, &policy_graph, cmd_write_count,
                            cmd_read_count, node_expansion_flags);
+  if (shell_source_work_exhausted())
+    return SG_ERR_TRUNC;
   size_t cmd_count = 0;
   bool has_unpolicyable_io_only_command = false;
   for (uint32_t ni = 0; ni < graph.node_count; ni++) {
     const shell_dep_node_t *node = &graph.nodes[ni];
+    if (node->type == SHELL_NODE_GROUP &&
+        policy_graph.unsafe_group_ancestor[ni])
+      has_unpolicyable_io_only_command = true;
     if (node->type != SHELL_NODE_CMD)
       continue;
     if (node->cmd.token_count > 0) {

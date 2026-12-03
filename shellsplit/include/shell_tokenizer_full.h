@@ -239,11 +239,13 @@ typedef enum {
  * valid until the result is freed. Impossible top-level list-operator chains
  * (for example, a trailing pipe or a pipe followed by another operator) are
  * rejected. Every returned command has at least one token, all contained in
- * its [start_pos, end_pos) source span. Compound-tail redirections stay in the
- * final body record; delimiters and empty structural slots do not become
- * separate records. A separately written redirect-only command still has
- * tokens and its own record, even though it has no argv words.
- * Valid source without any command returns SHELL_TOKENIZE_BLANK.
+ * its [start_pos, end_pos) source span. Complete case headers, patterns and
+ * compound-owned case redirects are structural. Other compound-tail redirects
+ * stay in the final body record. Delimiters and empty structural slots do not
+ * become separate records. A separately written redirect-only command still
+ * has tokens and its own record, even though it has no argv words.
+ * A complete case with no retained command records returns SHELL_TOKENIZE_OK
+ * with NULL and 0. Blank source returns SHELL_TOKENIZE_BLANK.
  * On failure, writable outputs are NULL and 0.
  * Bounded syntax-analysis exhaustion returns SHELL_TOKENIZE_EOVERFLOW,
  * including limits reached inside executable substitutions or heredocs.

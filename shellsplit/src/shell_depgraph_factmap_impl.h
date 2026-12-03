@@ -302,6 +302,7 @@ static SHELL_NONNULL(1, 2) void dep_route_journal_reset(
   journal->arena = arena;
   journal->epoch = ++arena->epochs;
   journal->observable_fd_count = 0;
+  journal->widenings = 0;
   journal->read_observations.root = journal->read_observations.count = 0;
   journal->read_observations.active = false;
   journal->read_observations.identity = false;

@@ -24,8 +24,9 @@
  * body occupies several ranges. Walk pipeline syntax without treating either
  * kind of fragment as a list boundary. */
 typedef struct {
-  uint32_t range;
+  uint32_t range; /* UINT32_MAX for a compound without a flattened range. */
   const shell_group_t *group;
+  shell_pipe_mode_t pipe_input_mode;
 } shell_pipeline_stage_t;
 
 /* Empty timing syntax keeps its prefix span so lexical consumers can still
@@ -113,6 +114,8 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
   uint16_t stack[SHELL_MAX_GROUPS];
   /* Per open group: the section of an IF group's most recent event. */
   uint8_t section[SHELL_MAX_GROUPS][2];
+  uint16_t case_clause[SHELL_MAX_GROUPS];
+  bool case_header[SHELL_MAX_GROUPS];
   uint32_t last_range = UINT32_MAX;
   uint32_t depth = 0;
   uint16_t closed = UINT16_MAX;
@@ -120,8 +123,39 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
   bool command_position = true;
   uint32_t connector_start = 0, connector_end = 0;
   uint32_t input_unit = 0;
-  while (shell_tokenizer_next(&state, &token)) {
+  for (;;) {
+    if (depth && case_header[depth - 1]) {
+      const shell_group_t *owner = &parsed->groups[stack[depth - 1]];
+      uint16_t clause = case_clause[depth - 1];
+      bool has_body = clause != UINT16_MAX;
+      size_t target = has_body ? parsed->case_clauses[clause].body_start
+                               : owner->case_end_start;
+      /* Preserve the lexer-owned heredoc queue across grammar jumps. */
+      if (target >= state.position &&
+          (!state.pending_heredoc_count ||
+           shell_source_line_end(source, target, state.position) == target)) {
+        shell_tokenizer_case_boundary(&state, target, has_body);
+        command_position = has_body;
+        case_header[depth - 1] = false;
+      }
+    }
+    if (!shell_tokenizer_next(&state, &token))
+      break;
     SHELL_PIPELINE_WORK();
+    if (depth && case_clause[depth - 1] != UINT16_MAX) {
+      const shell_case_clause_t *clause =
+          &parsed->case_clauses[case_clause[depth - 1]];
+      if (clause->terminator != SHELL_CASE_END_IMPLICIT &&
+          clause->body_end == token.position) {
+        case_clause[depth - 1] = clause->next;
+        case_header[depth - 1] = true;
+        connector = SHELL_TYPE_SIMPLE;
+        connector_start = connector_end = 0;
+        last_range = UINT32_MAX;
+        closed = UINT16_MAX;
+        continue;
+      }
+    }
     uint16_t next = SHELL_TYPE_SIMPLE;
     bool list = true;
     switch (token.type) {
@@ -173,20 +207,25 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
       command_position = true;
       continue;
     }
-    /* `if` and `fi` are words that open and close a group. */
-    bool if_open = token.type != SHELL_TOKEN_GROUP_START &&
-                   group < parsed->group_count &&
-                   parsed->groups[group].kind == SHELL_GROUP_IF &&
-                   parsed->groups[group].start == token.position;
+    /* These reserved-word compounds have no parenthesis or brace token. */
+    bool word_open = token.type != SHELL_TOKEN_GROUP_START &&
+                     group < parsed->group_count &&
+                     (parsed->groups[group].kind == SHELL_GROUP_IF ||
+                      parsed->groups[group].kind == SHELL_GROUP_CASE) &&
+                     parsed->groups[group].start == token.position;
+    const shell_group_t *owner =
+        depth ? &parsed->groups[stack[depth - 1]] : NULL;
     if (token.type != SHELL_TOKEN_GROUP_END && depth != 0 &&
-        parsed->groups[stack[depth - 1]].kind == SHELL_GROUP_IF &&
-        parsed->groups[stack[depth - 1]].end == token.position + token.length) {
+        (owner->kind == SHELL_GROUP_IF || owner->kind == SHELL_GROUP_CASE) &&
+        owner->end == token.position + token.length) {
+      if (owner->kind == SHELL_GROUP_CASE)
+        shell_tokenizer_case_boundary(&state, state.position, false);
       closed = stack[--depth];
       connector = SHELL_TYPE_SIMPLE;
       command_position = false;
       continue;
     }
-    if (token.type == SHELL_TOKEN_GROUP_START || if_open) {
+    if (token.type == SHELL_TOKEN_GROUP_START || word_open) {
       if (group < parsed->group_count &&
           parsed->groups[group].start == token.position) {
         if (depth != 0 &&
@@ -196,6 +235,10 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
               section[depth - 1]);
         section[depth][0] = SHELL_RANGE_ROLE_CONDITION;
         section[depth][1] = 0;
+        case_header[depth] = parsed->groups[group].kind == SHELL_GROUP_CASE;
+        case_clause[depth] = case_header[depth]
+                                 ? parsed->groups[group].case_first_clause
+                                 : UINT16_MAX;
         index->group_connector[group] = connector;
         index->group_input_unit[group] = input_unit;
         index->group_connector_start[group] = connector_start;
@@ -312,11 +355,7 @@ static SHELL_NONNULL(1, 3, 4, 5) inline shell_pipeline_group_context_t
                                  const shell_group_t *group) {
   uint32_t group_index = (uint32_t)(group - parsed->groups);
   shell_source_compound_tail_t tail = index->group_tail[group_index];
-  bool incoming =
-      group->command_count != 0 &&
-      shell_pipeline_group_at(parsed, index, group->first_command) == group &&
-      parsed->cmds[group->first_command].pipe_input_mode !=
-          SHELL_PIPE_MODE_NONE;
+  bool incoming = index->group_connector[group_index] == SHELL_TYPE_PIPELINE;
   size_t position =
       shell_source_skip_inline_continuations(source, length, tail.redirect_end);
   bool backgrounded = position < length && source[position] == '&' &&
@@ -412,8 +451,30 @@ static SHELL_NONNULL(1, 3, 4, 6, 7, 8) inline bool shell_pipeline_next(
       source, length, parsed, index, limit, cursor, end);
   if (!tail.has_pipeline)
     return false;
+  stage->pipe_input_mode = tail.pipe_mode;
   while (*cursor < limit && parsed->cmds[*cursor].start < tail.next_stage)
     (*cursor)++;
+  /* The pipe can lead straight to a compound with no flattened range. Its
+   * lexical connector still identifies it as a stage in the outer list. */
+  uint32_t low = 0, high = parsed->group_count;
+  while (low < high) {
+    SHELL_PIPELINE_WORK();
+    uint32_t mid = low + (high - low) / 2;
+    if (parsed->groups[mid].start < tail.next_stage)
+      low = mid + 1;
+    else
+      high = mid;
+  }
+  if (low < parsed->group_count &&
+      parsed->groups[low].start == tail.next_stage &&
+      index->group_connector[low] == SHELL_TYPE_PIPELINE) {
+    const shell_group_t *group = &parsed->groups[low];
+    stage->range = group->command_count ? group->first_command : UINT32_MAX;
+    stage->group = group;
+    *end = group->end;
+    *cursor = group->first_command + group->command_count;
+    return true;
+  }
   if (*cursor >= limit)
     return false;
   const shell_range_t *range = &parsed->cmds[*cursor];

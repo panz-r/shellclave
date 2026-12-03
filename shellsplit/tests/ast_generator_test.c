@@ -124,6 +124,15 @@ static bool ast_has_dynamic_arithmetic(const ast_node_t *node) {
          ast_has_dynamic_arithmetic(node->next);
 }
 
+/* The generator emits literal, one-star and bracket-expression patterns. */
+static bool ast_has_bracket_case(const ast_node_t *node) {
+  if (!node)
+    return false;
+  return (node->type == AST_CASE && node->control_word &&
+          strchr(node->control_word, '[')) ||
+         ast_has_bracket_case(node->child) || ast_has_bracket_case(node->next);
+}
+
 static bool seed_zero_is_stable(void) {
   shell_ast_generator_t *generator = shell_ast_generator_create(0);
   shell_ast_t *ast = shell_ast_generator_generate(generator);
@@ -446,8 +455,8 @@ int main(int argc, char **argv) {
     }
 
     bool expects_success = shell_ast_expects_parse_success(ast);
-    bool expects_canonical_success = expects_success && !ast->has_case &&
-                                     !ast->has_loops &&
+    bool expects_canonical_success = expects_success && !ast->has_loops &&
+                                     !ast_has_bracket_case(ast->root) &&
                                      !ast_has_dynamic_arithmetic(ast->root);
 
     int result = verify_command(buffer, cmd_len, expects_success,

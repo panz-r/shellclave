@@ -26,6 +26,11 @@ struct shell_test_program;
 bool shell_tokenizer_has_unsupported_semantics(const char *input,
                                                size_t input_length);
 
+/* The unchanged strict parse supplies structural case records for source. */
+bool shell_tokenizer_parsed_has_unsupported_semantics(
+    const char *input, size_t input_length, const shell_parse_result_t *parsed)
+    SHELL_NONNULL(1, 3);
+
 /* The same semantic boundary with token, read-FD, process, variable-name and
  * test-program observers. The token observer receives each lexical token,
  * including executable expansion bodies, during the existing traversal.
@@ -82,15 +87,17 @@ typedef enum {
  * may follow partial callbacks; consumers must discard incomplete inventories.
  * Admission continues after inventory capacity overflow. Confirmed unsupported
  * semantics take precedence over workspace exhaustion, then truncation.
- * Exhaustion can stop scanning before a later unsupported operation is seen. */
-shell_semantic_result_t
-shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
-                                  shell_semantic_token_observer_t observer,
-                                  shell_semantic_read_fd_observer_t read_fd,
-                                  shell_semantic_process_observer_t process,
-                                  shell_semantic_variable_observer_t variable,
-                                  shell_semantic_test_observer_t test,
-                                  void *context) SHELL_NONNULL(1, 3, 4, 5, 8);
+ * Exhaustion can stop scanning before a later unsupported operation is seen.
+ * case_parse, when non-NULL, is unchanged metadata for this source and
+ * enables case semantics. Its structural records must cover every case. */
+shell_semantic_result_t shell_tokenizer_inspect_semantics(
+    const char *input, size_t input_length,
+    shell_semantic_token_observer_t observer,
+    shell_semantic_read_fd_observer_t read_fd,
+    shell_semantic_process_observer_t process,
+    shell_semantic_variable_observer_t variable,
+    shell_semantic_test_observer_t test, void *context,
+    const shell_parse_result_t *case_parse) SHELL_NONNULL(1, 3, 4, 5, 8);
 
 /* Inspect an already-delimited arithmetic body for array semantics. This
  * conservative query also returns true for unsupported operations in nested

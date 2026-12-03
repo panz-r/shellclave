@@ -6,6 +6,7 @@
 #include "shell_source_lexical_internal.h"
 #include "shell_source_runtime_internal.h"
 #include "shell_source_scan_work_internal.h"
+#include "shell_tokenizer_full.h"
 #include "shell_word_fragment_internal.h"
 #include <limits.h>
 #include <stdbool.h>
@@ -1801,6 +1802,148 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
   return true;
 }
 
+static inline bool shell_source_skip_shell_word(const char *input,
+                                                size_t length, size_t position,
+                                                size_t *after);
+
+typedef struct {
+  size_t selector_start;
+  size_t selector_end;
+  size_t document_start;
+  size_t end;
+  bool selector_complete;
+} shell_source_case_header_t;
+
+typedef enum {
+  SHELL_SOURCE_CASE_INVALID,
+  SHELL_SOURCE_CASE_INCOMPLETE,
+  SHELL_SOURCE_CASE_COMPLETE,
+} shell_source_case_header_status_t;
+
+/* Read case's selector and in keyword after the iterator emitted case.
+ * Drain pending heredoc data if header trivia crosses a physical newline.
+ * Always report the received selector span, including on incomplete input. */
+shell_source_case_header_status_t
+shell_tokenizer_case_header(shell_tokenizer_state_t *state, size_t start,
+                            shell_source_case_header_t *header)
+    SHELL_NONNULL(1, 3);
+
+/* Find the selector span after a reserved-word case. On incomplete input the
+ * span retains the received selector, including an unfinished word. */
+static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
+    shell_source_case_read_selector(const char *input, size_t length,
+                                    size_t position,
+                                    shell_source_case_header_t *header) {
+  position = shell_source_skip_inline_continuations(input, length, position);
+  *header = (shell_source_case_header_t){
+      .selector_start = position, .selector_end = position, .end = length};
+  if (position == length)
+    return SHELL_SOURCE_CASE_INCOMPLETE;
+  if (input[position] == '#')
+    return SHELL_SOURCE_CASE_INVALID;
+  size_t end;
+  if (!shell_source_skip_shell_word(input, length, position, &end)) {
+    header->selector_end = length;
+    return SHELL_SOURCE_CASE_INCOMPLETE;
+  }
+  if (end == position)
+    return SHELL_SOURCE_CASE_INVALID;
+  header->selector_end = end;
+  header->selector_complete = true;
+  return SHELL_SOURCE_CASE_COMPLETE;
+}
+
+/* The next unescaped newline in header trivia releases pending heredocs.
+ * Return the first byte of the document data, or zero if a word or EOF
+ * precedes that newline. This probe is needed only with a pending document. */
+static inline SHELL_NONNULL(1) size_t
+    shell_source_case_document_start(const char *input, size_t length,
+                                     size_t position) {
+  position = shell_source_skip_inline_continuations(input, length, position);
+  if (position < length && input[position] == '#')
+    position = shell_source_line_end(input, length, position);
+  return position < length && input[position] == '\n' ? position + 1 : 0;
+}
+
+/* The caller starts at the end of the selector or after any pending heredocs
+ * drained from a newline between the selector and the in keyword. */
+static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
+    shell_source_case_read_in(const char *input, size_t length, size_t position,
+                              shell_source_case_header_t *header) {
+  size_t keyword = shell_source_skip_list_trivia(input, length, position);
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_CASE_INCOMPLETE;
+  size_t after;
+  if (shell_source_match_plain_word(input, length, keyword, "in", 2, &after)) {
+    header->end = after;
+    return SHELL_SOURCE_CASE_COMPLETE;
+  }
+  if (keyword == length ||
+      (input[keyword] == 'i' &&
+       shell_source_logical_following(input, length, keyword) == length))
+    return SHELL_SOURCE_CASE_INCOMPLETE;
+  return SHELL_SOURCE_CASE_INVALID;
+}
+
+/* A case arm header consumes optional (, one or more | separated pattern
+ * words, and ). At arm start, an unquoted esac closes the case instead.
+ * The ordinary word scanner keeps quoting and expansions opaque, so their
+ * punctuation cannot terminate a pattern. This scanner frames syntax and
+ * leaves static-pattern admission and matching to semantic consumers. */
+typedef enum {
+  SHELL_SOURCE_CASE_ARM_UNFRAMED,
+  SHELL_SOURCE_CASE_ARM_INCOMPLETE,
+  SHELL_SOURCE_CASE_ARM_BODY,
+  SHELL_SOURCE_CASE_ARM_END,
+} shell_source_case_arm_boundary_t;
+
+typedef struct {
+  size_t start;
+  size_t patterns_start;
+  size_t end;
+} shell_source_case_arm_t;
+
+static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
+    shell_source_case_arm_boundary(const char *input, size_t length,
+                                   size_t position,
+                                   shell_source_case_arm_t *arm) {
+  position = shell_source_skip_list_trivia(input, length, position);
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+  size_t start = position;
+  size_t end;
+  if (shell_source_match_plain_word(input, length, position, "esac", 4, &end)) {
+    *arm = (shell_source_case_arm_t){.start = start, .end = end};
+    return SHELL_SOURCE_CASE_ARM_END;
+  }
+  if (position < length && input[position] == '(')
+    position++;
+  size_t patterns =
+      shell_source_skip_inline_continuations(input, length, position);
+  position = patterns;
+  for (;;) {
+    if (position == length)
+      return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+    if (input[position] == '#')
+      return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+    if (!shell_source_skip_shell_word(input, length, position, &end))
+      return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+    if (end == position)
+      return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+    position = shell_source_skip_inline_continuations(input, length, end);
+    if (position < length && input[position] == ')') {
+      *arm = (shell_source_case_arm_t){start, patterns, position + 1};
+      return SHELL_SOURCE_CASE_ARM_BODY;
+    }
+    if (position == length)
+      return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+    if (input[position] != '|')
+      return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+    position =
+        shell_source_skip_inline_continuations(input, length, position + 1);
+  }
+}
+
 /* Find the byte after a balanced shell fragment at an opening `(`. Quoting,
  * escapes, comments, nested substitutions, and deferred heredoc bodies remain
  * opaque while matching parentheses. Returns false for an unterminated or
@@ -1811,17 +1954,18 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_scan_arithmetic_number(
  * literal pattern bytes there, not a comment or a heredoc, and `(` only
  * nests. Quotes, escapes and every substitution stay active, since Bash
  * expands them inside a pattern. */
-static inline SHELL_NONNULL(
-    1, 4) bool shell_source_find_balanced_parentheses_impl(const char *input,
-                                                           size_t length,
-                                                           size_t position,
-                                                           size_t *after,
-                                                           bool pattern) {
+static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_impl(
+    const char *input, size_t length, size_t position, size_t *after,
+    bool pattern, bool adjacent_process_openers) {
   if (input[position] != '(')
     return false;
   size_t depth = 1;
   shell_source_pending_heredoc_t pending[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
   size_t pending_count = 0;
+  size_t case_depth[SHELL_MAX_GROUPS], case_count = 0;
+  size_t array_depth = 0;
+  bool case_arm_pending = false;
+  bool command_start = true, conditional = false;
   bool word_boundary = true;
   for (position++; position < length && depth > 0; position++) {
     SHELL_SOURCE_DELIMITER_SCAN(input, position);
@@ -1829,6 +1973,136 @@ static inline SHELL_NONNULL(
     bool starts_word = word_boundary;
     word_boundary = shell_source_word_separator(c);
     size_t extglob_after = 0, pid_after = 0;
+    if (!pattern && !array_depth) {
+      size_t keyword_end;
+      bool in_case_body = case_count && case_depth[case_count - 1] == depth;
+      if (case_arm_pending && (!pending_count || (c != '\n' && c != '#'))) {
+        size_t next =
+            shell_source_skip_inline_continuations(input, length, position);
+        /* Deferred here-input still belongs to the preceding list. The
+         * newline handler must consume it before we look for the next arm. */
+        if (!pending_count ||
+            (next < length && input[next] != '\n' && input[next] != '#')) {
+          shell_source_case_arm_t arm;
+          shell_source_case_arm_boundary_t boundary =
+              shell_source_case_arm_boundary(input, length, position, &arm);
+          if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
+            return false;
+          if (adjacent_process_openers &&
+              boundary == SHELL_SOURCE_CASE_ARM_BODY && input[arm.start] != '(')
+            return false;
+          if (boundary == SHELL_SOURCE_CASE_ARM_END)
+            case_count--;
+          position = arm.end - 1;
+          case_arm_pending = false;
+          command_start = word_boundary = true;
+          continue;
+        }
+      }
+      if (conditional && starts_word && c == ']' &&
+          shell_source_match_plain_word(input, length, position, "]]", 2,
+                                        &keyword_end)) {
+        conditional = false;
+        position = keyword_end - 1;
+        command_start = true;
+        word_boundary = false;
+        continue;
+      }
+      if (!conditional && command_start && starts_word) {
+        if (c == '[' && shell_source_match_plain_word(input, length, position,
+                                                      "[[", 2, &keyword_end)) {
+          conditional = true;
+          position = keyword_end - 1;
+          command_start = word_boundary = false;
+          continue;
+        }
+        if (in_case_body && c == 'e' &&
+            shell_source_match_plain_word(input, length, position, "esac", 4,
+                                          &keyword_end)) {
+          case_count--;
+          position = keyword_end - 1;
+          word_boundary = false;
+          continue;
+        }
+        if (c == 'c' && shell_source_match_plain_word(
+                            input, length, position, "case", 4, &keyword_end)) {
+          shell_source_case_header_t header;
+          if (case_count == SHELL_MAX_GROUPS ||
+              shell_source_case_read_selector(input, length, keyword_end,
+                                              &header) !=
+                  SHELL_SOURCE_CASE_COMPLETE)
+            return false;
+          size_t marker = header.selector_end;
+          if (pending_count) {
+            size_t line =
+                shell_source_case_document_start(input, length, marker);
+            if (line) {
+              if (!shell_source_skip_pending_heredoc_bodies(
+                      input, length, line, pending, pending_count, &marker))
+                return false;
+              pending_count = 0;
+            }
+          }
+          if (shell_source_case_read_in(input, length, marker, &header) !=
+              SHELL_SOURCE_CASE_COMPLETE)
+            return false;
+          case_depth[case_count++] = depth;
+          case_arm_pending = true;
+          position = header.end - 1;
+          word_boundary = true;
+          continue;
+        }
+        if (c == '!' || c == 't') {
+          shell_source_pipeline_prefix_t prefix =
+              shell_source_parse_pipeline_prefix(input, position, length);
+          if (prefix.valid && prefix.has_modifier) {
+            position = prefix.stage_start - 1;
+            word_boundary = true;
+            continue;
+          }
+        }
+        static const char *const list_openers[] = {
+            "{",     "if",    "then", "elif", "else",
+            "while", "until", "do",   "fi",   "}"};
+        size_t list_after = position;
+        for (size_t i = 0; i < sizeof(list_openers) / sizeof(*list_openers);
+             i++) {
+          const char *word = list_openers[i];
+          if (c == word[0] &&
+              shell_source_match_plain_word(input, length, position, word,
+                                            strlen(word), &list_after))
+            break;
+        }
+        if (list_after != position) {
+          position = list_after - 1;
+          word_boundary = false;
+          continue;
+        }
+      }
+      if (!conditional && in_case_body && c == ';' &&
+          (shell_source_match_logical_punctuation(input, length, position,
+                                                  ";;&", &keyword_end) ||
+           shell_source_match_logical_punctuation(input, length, position, ";;",
+                                                  &keyword_end) ||
+           shell_source_match_logical_punctuation(input, length, position, ";&",
+                                                  &keyword_end))) {
+        position = keyword_end - 1;
+        case_arm_pending = true;
+        command_start = word_boundary = true;
+        continue;
+      }
+      if (c == '&' && shell_source_match_logical_punctuation(
+                          input, length, position, "&>", &keyword_end)) {
+        position = keyword_end - 1;
+        command_start = false;
+        word_boundary = true;
+        continue;
+      }
+      if (!shell_source_blank((unsigned char)c) &&
+          !(c == '\\' && position + 1 < length && input[position + 1] == '\n'))
+        command_start = c == '(' || c == ')' || c == '\n' || c == ';' ||
+                        c == '|' || c == '&';
+    }
     if (c == '\\' && position + 1 < length) {
       size_t continued =
           shell_source_skip_escaped_line_endings(input, length, position);
@@ -1896,6 +2170,15 @@ static inline SHELL_NONNULL(
         word_boundary = false;
         continue;
       }
+      if (!pattern && c != '$') {
+        size_t next = shell_source_logical_following(input, length, position);
+        if (next < length &&
+            (input[next] == '&' || (c == '>' && input[next] == '|'))) {
+          position = next;
+          word_boundary = true;
+          continue;
+        }
+      }
       if (c != '<' || pattern)
         continue;
       size_t operator_after = 0;
@@ -1926,9 +2209,26 @@ static inline SHELL_NONNULL(
                           input, length, position, &content, &end,
                           &arithmetic_after) == SHELL_ARITHMETIC_FRAME_COMPLETE)
         position = arithmetic_after - 1;
-      else
+      else {
         depth++;
+        /* Compound assignment parentheses enclose words, not command lists.
+         * Executable substitutions in their elements still use this framer. */
+        if (!pattern && !array_depth && !starts_word) {
+          size_t preceding = position;
+          while (preceding >= 2 && input[preceding - 1] == '\n' &&
+                 input[preceding - 2] == '\\')
+            preceding -= 2;
+          if (preceding && input[preceding - 1] == '=')
+            array_depth = depth;
+        }
+      }
     } else if (c == ')') {
+      if (case_count && case_depth[case_count - 1] == depth)
+        return false;
+      if (array_depth == depth) {
+        array_depth = 0;
+        command_start = false;
+      }
       depth--;
     }
   }
@@ -1945,10 +2245,23 @@ static inline bool shell_source_find_parentheses_cached(const char *input,
                                                         bool pattern) {
   if (position >= length)
     return false;
-  const unsigned found_kind =
-      pattern ? SHELL_SOURCE_INDEX_EXTGLOB : SHELL_SOURCE_INDEX_PARENS;
-  const unsigned failed_kind = pattern ? SHELL_SOURCE_INDEX_UNCLOSED_EXTGLOB
-                                       : SHELL_SOURCE_INDEX_UNCLOSED_PARENS;
+  /* Bash probes adjacent parentheses in a process substitution as an
+   * arithmetic-looking prefix. An unpaired case-pattern closer in that
+   * probe prevents the fallback to a subshell list from framing correctly. */
+  size_t before =
+      shell_source_skip_escaped_line_endings_backward(input, length, position);
+  bool adjacent_process_openers =
+      !pattern && before &&
+      (input[before - 1] == '<' || input[before - 1] == '>') &&
+      shell_source_logical_next_is(input, length, position, '(', NULL);
+  const unsigned found_kind = pattern ? SHELL_SOURCE_INDEX_EXTGLOB
+                              : adjacent_process_openers
+                                  ? SHELL_SOURCE_INDEX_ADJACENT_PROCESS
+                                  : SHELL_SOURCE_INDEX_PARENS;
+  const unsigned failed_kind =
+      pattern                    ? SHELL_SOURCE_INDEX_UNCLOSED_EXTGLOB
+      : adjacent_process_openers ? SHELL_SOURCE_INDEX_UNCLOSED_ADJACENT_PROCESS
+                                 : SHELL_SOURCE_INDEX_UNCLOSED_PARENS;
   size_t height;
   size_t failed_end;
   if (shell_source_index_get(input, length, position, failed_kind, &failed_end,
@@ -1969,7 +2282,7 @@ static inline bool shell_source_find_parentheses_cached(const char *input,
   if (!shell_source_scan_enter())
     return false;
   bool complete = shell_source_find_balanced_parentheses_impl(
-      input, length, position, after, pattern);
+      input, length, position, after, pattern, adjacent_process_openers);
   height = shell_source_scan_leave();
   if (complete)
     shell_source_index_put(input, length, position, found_kind, *after, height);
@@ -3147,9 +3460,9 @@ static inline bool shell_source_extglob_unfinished(const char *input,
  * less safe than declining to resolve it.  ANSI-C quotes are handled by the
  * callers because a complete quote is static while an incomplete one is not.
  * A bare `$`, `$:`, and similar non-parameter spellings remain literal. */
-static inline bool shell_source_dollar_has_dynamic_syntax(const char *input,
-                                                          size_t length,
-                                                          size_t position) {
+static inline bool
+shell_source_dollar_has_dynamic_syntax(const char *input, size_t length,
+                                       size_t position, bool in_double_quote) {
   if (!input || position >= length || input[position] != '$')
     return false;
 
@@ -3158,7 +3471,8 @@ static inline bool shell_source_dollar_has_dynamic_syntax(const char *input,
   if (next_position >= length)
     return false;
   char next = input[next_position];
-  if (next == '(' || next == '[' || next == '"' || next == '{')
+  if (next == '(' || next == '[' || next == '{' ||
+      (next == '"' && !in_double_quote))
     return true;
 
   size_t after = 0;
@@ -3461,6 +3775,7 @@ typedef struct {
   bool has_variables;
   bool has_positional;
   bool has_special;
+  bool has_list_parameter;
   bool has_arithmetic;
   /* Active expansion failures either abort the current input unit or terminate
    * the noninteractive shell. Nested executable bodies have their own scope.
@@ -3619,10 +3934,13 @@ static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
     const char *input, size_t length, size_t selector,
     shell_source_substitution_scan_t *scan) {
   bool indirect = input[selector] == '!';
+  bool length_operator = false;
   if (input[selector] == '#' || input[selector] == '!') {
     size_t next = shell_source_logical_following(input, length, selector);
-    if (next < length && input[next] != '}')
+    if (next < length && input[next] != '}') {
+      length_operator = input[selector] == '#';
       selector = next;
+    }
   }
   if (scan->parameter_visitor && !indirect && !scan->arithmetic_depth &&
       !scan->scope.arithmetic_scope &&
@@ -3637,6 +3955,8 @@ static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
   scan->has_positional |=
       shell_ascii_digit((unsigned char)input[selector]) != 0;
   scan->has_special |= shell_source_parameter_is_special(input[selector]);
+  scan->has_list_parameter |=
+      !length_operator && (input[selector] == '@' || input[selector] == '*');
 }
 
 /* Iterate one immutable lexical word. Initialize scan to zero once and reuse
@@ -3724,6 +4044,7 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
         if (shell_source_parameter_at_eof(input, length, next))
           return SHELL_SOURCE_SCAN_INCOMPLETE;
         name_enumeration = input[next] == '}';
+        scan->has_list_parameter |= name_enumeration;
         if (name_enumeration)
           position = next;
       }
@@ -5460,7 +5781,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
       continue;
     }
     if (c == '*' || c == '?' ||
-        shell_source_dollar_has_dynamic_syntax(input, length, position))
+        shell_source_dollar_has_dynamic_syntax(input, length, position, false))
       result.dynamic = true;
     result.dynamic =
         shell_source_glob_scan_step(&glob, c, false) || result.dynamic;
@@ -5495,6 +5816,7 @@ typedef enum {
   SHELL_SOURCE_WORD_GENERIC,
   SHELL_SOURCE_WORD_ARGUMENT,
   SHELL_SOURCE_WORD_CONDITIONAL,
+  SHELL_SOURCE_WORD_CASE,
   SHELL_SOURCE_WORD_HERESTRING,
   SHELL_SOURCE_WORD_DECLARATION,
 } shell_source_word_context_t;
@@ -5537,10 +5859,12 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
   size_t equals;
   bool assignment = (context == SHELL_SOURCE_WORD_ARGUMENT ||
                      context == SHELL_SOURCE_WORD_CONDITIONAL ||
+                     context == SHELL_SOURCE_WORD_CASE ||
                      context == SHELL_SOURCE_WORD_DECLARATION) &&
                     shell_source_assignment_equals(input, length, &equals);
   bool seen_equals = false;
   bool suppress_braces = context == SHELL_SOURCE_WORD_CONDITIONAL ||
+                         context == SHELL_SOURCE_WORD_CASE ||
                          context == SHELL_SOURCE_WORD_HERESTRING;
   bool suppress_patterns =
       suppress_braces || context == SHELL_SOURCE_WORD_DECLARATION;
@@ -5624,8 +5948,8 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
       tilde_start = tilde_prefix = false;
       continue;
     }
-    if (c == '`' ||
-        shell_source_dollar_has_dynamic_syntax(input, length, position)) {
+    if (c == '`' || shell_source_dollar_has_dynamic_syntax(
+                        input, length, position, in_double_quote)) {
       if (!tilde_only)
         return (shell_source_word_expansion_t){.dynamic = true};
       /* Opaque expansions cannot hide a completed tilde prefix. Their own
@@ -5665,6 +5989,8 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
       }
       if ((c == '<' || c == '>') && shell_source_process_substitution_open(
                                         input, length, position, NULL)) {
+        if (context == SHELL_SOURCE_WORD_CASE)
+          return (shell_source_word_expansion_t){.dynamic = true};
         size_t after;
         if (tilde_only) {
           size_t open;

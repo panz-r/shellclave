@@ -66,11 +66,185 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
 /* This admission boundary accepts only literal bytes and active stars.
  * Unquoted parentheses belong to wider extglob syntax in a complete word;
  * quoted/escaped pattern metacharacters are ordinary literal bytes. */
+static bool supported_pattern_byte(unsigned char byte, bool quoted) {
+  return quoted || (byte != '?' && byte != '[' && byte != '(' && byte != ')');
+}
+
 static SHELL_NONNULL(3) bool admit_pattern_byte(unsigned char byte, bool quoted,
                                                 void *context) {
-  if (!quoted && (byte == '?' || byte == '[' || byte == '(' || byte == ')'))
+  if (!supported_pattern_byte(byte, quoted))
     return false;
   return pattern_byte(byte, quoted, context);
+}
+
+typedef struct {
+  unsigned char *bytes;
+  size_t length, prefix_length;
+  shell_source_glob_scan_t brackets;
+  bool has_star, previous_star;
+} case_pattern_builder_t;
+
+static SHELL_NONNULL(3) bool case_pattern_byte(unsigned char byte, bool quoted,
+                                               void *context) {
+  SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted() ||
+      (byte != '[' && !supported_pattern_byte(byte, quoted)))
+    return false;
+  case_pattern_builder_t *builder = context;
+  /* An unmatched opener is literal. Recognize bracket expressions in the
+   * decoded stream so quoted bytes and empty fragments keep their roles. */
+  if ((builder->brackets.states || (!quoted && byte == '[')) &&
+      shell_source_glob_scan_step(&builder->brackets, byte, quoted))
+    return false;
+  if (!quoted && byte == '*') {
+    if (builder->previous_star)
+      return true;
+    if (builder->has_star)
+      return false;
+    builder->has_star = builder->previous_star = true;
+    builder->prefix_length = builder->length;
+  } else {
+    builder->previous_star = false;
+    if (builder->bytes)
+      builder->bytes[builder->length] = byte;
+    builder->length++;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 3) bool case_pattern_project(
+    const char *word, size_t length, case_pattern_builder_t *builder) {
+  return !shell_source_word_has_dynamic_syntax_in_context(
+             word, length, SHELL_SOURCE_WORD_CASE) &&
+         shell_source_visit_quoted_word(word, length, case_pattern_byte,
+                                        builder);
+}
+
+bool shell_case_pattern_compile(const char *word, size_t length,
+                                unsigned char *storage,
+                                shell_case_pattern_t *out) {
+  case_pattern_builder_t builder = {.bytes = storage};
+  if (!case_pattern_project(word, length, &builder))
+    return false;
+  size_t prefix = builder.has_star ? builder.prefix_length : builder.length;
+  *out = (shell_case_pattern_t){storage, prefix, builder.length - prefix,
+                                builder.has_star};
+  return true;
+}
+
+/* Charge each examined byte. Length checks run before any access to a
+ * possibly empty subject or pattern. */
+static bool case_pattern_run_matches(const unsigned char *run, size_t length,
+                                     const char *subject) {
+  for (size_t i = 0; i < length; ++i) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted() || run[i] != (unsigned char)subject[i])
+      return false;
+  }
+  return true;
+}
+
+bool shell_case_pattern_matches(const shell_case_pattern_t *pattern,
+                                const char *subject, size_t length) {
+  if (pattern->prefix_length > length ||
+      pattern->suffix_length > length - pattern->prefix_length ||
+      (!pattern->has_star && pattern->prefix_length != length))
+    return false;
+  return case_pattern_run_matches(pattern->bytes, pattern->prefix_length,
+                                  subject) &&
+         (!pattern->suffix_length ||
+          case_pattern_run_matches(pattern->bytes + pattern->prefix_length,
+                                   pattern->suffix_length,
+                                   subject + length - pattern->suffix_length));
+}
+
+shell_case_match_t shell_case_clause_match(const char *source, size_t start,
+                                           size_t end, const char *subject,
+                                           size_t subject_length) {
+  bool matched = false;
+  unsigned char local[SHELL_CASE_LOCAL_BYTES];
+  for (;;) {
+    if (shell_source_work_exhausted())
+      return SHELL_CASE_MATCH_LIMIT;
+    size_t word_end = start;
+    if (!shell_source_skip_shell_word(source, end, start, &word_end))
+      return shell_source_work_exhausted() || shell_source_scratch_exhausted()
+                 ? SHELL_CASE_MATCH_LIMIT
+                 : SHELL_CASE_UNSUPPORTED_PATTERN;
+    size_t length = word_end - start;
+    size_t mark = shell_source_scratch_mark();
+    unsigned char *storage = NULL;
+    if (subject && !matched) {
+      storage =
+          length <= sizeof(local) ? local : shell_source_scratch_take(length);
+      if (!storage)
+        return SHELL_CASE_MATCH_LIMIT;
+    }
+    case_pattern_builder_t builder = {.bytes = storage};
+    bool supported = case_pattern_project(source + start, length, &builder);
+    if (supported && !subject)
+      matched |= builder.has_star && builder.length == 0;
+    else if (supported && !matched) {
+      size_t prefix = builder.has_star ? builder.prefix_length : builder.length;
+      shell_case_pattern_t pattern = {storage, prefix, builder.length - prefix,
+                                      builder.has_star};
+      matched = shell_case_pattern_matches(&pattern, subject, subject_length);
+    }
+    shell_source_scratch_release(mark);
+    if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+      return SHELL_CASE_MATCH_LIMIT;
+    if (!supported)
+      return SHELL_CASE_UNSUPPORTED_PATTERN;
+    size_t separator =
+        shell_source_skip_inline_continuations(source, end, word_end);
+    if (shell_source_work_exhausted())
+      return SHELL_CASE_MATCH_LIMIT;
+    if (source[separator] == ')')
+      return matched   ? SHELL_CASE_MATCH
+             : subject ? SHELL_CASE_NO_MATCH
+                       : SHELL_CASE_MAY_MATCH;
+    start = shell_source_skip_inline_continuations(source, end, separator + 1);
+  }
+}
+
+shell_error_t shell_case_select_arms(const char *source,
+                                     const shell_parse_result_t *parsed,
+                                     const shell_group_t *group,
+                                     const char *subject, size_t subject_length,
+                                     bool *possible,
+                                     shell_case_dispatch_t *dispatch) {
+  bool remaining = true;
+  shell_case_dispatch_t result = {0};
+  uint16_t next = group->case_first_clause;
+  for (uint16_t arm = 0; arm < group->case_clause_count; ++arm) {
+    if (shell_source_work_exhausted())
+      return SHELL_ETRUNC;
+    const shell_case_clause_t *clause = &parsed->case_clauses[next];
+    next = clause->next;
+    if (clause->terminator != SHELL_CASE_END_IMPLICIT &&
+        clause->terminator != SHELL_CASE_END_BREAK)
+      return SHELL_EPARSE;
+    const char *value = remaining ? subject : NULL;
+    shell_case_match_t match = shell_case_clause_match(
+        source, clause->patterns_start, clause->body_start, value,
+        value ? subject_length : 0);
+    if (match == SHELL_CASE_MATCH_LIMIT)
+      return SHELL_ETRUNC;
+    if (match == SHELL_CASE_UNSUPPORTED_PATTERN)
+      return SHELL_EPARSE;
+    possible[arm] = remaining && match != SHELL_CASE_NO_MATCH;
+    if (possible[arm]) {
+      result.choices++;
+      result.empty_success |=
+          clause->command_count == 0 && clause->group_count == 0;
+    }
+    if (match == SHELL_CASE_MATCH)
+      remaining = false;
+  }
+  result.choices += remaining;
+  result.empty_success |= remaining;
+  *dispatch = result;
+  return SHELL_OK;
 }
 
 /* Admission of a preframed dynamic RHS requires quoted expansions and literal

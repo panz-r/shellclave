@@ -200,7 +200,9 @@ void validate_result(const sg_result_t *result, sg_error_t error,
       (result->unresolved_expansion_flags &
        ~(SG_EXPANSION_UNRESOLVED_ARGV | SG_EXPANSION_UNRESOLVED_PATH |
          SG_EXPANSION_UNRESOLVED_CONDITION |
-         SG_EXPANSION_UNRESOLVED_ARITHMETIC)) != 0 ||
+         SG_EXPANSION_UNRESOLVED_ARITHMETIC | SG_EXPANSION_UNRESOLVED_CASE |
+         SG_EXPANSION_CASE_SELECTION_APPROXIMATE |
+         SG_EXPANSION_CASE_JOIN_IMPRECISE)) != 0 ||
       (error == SG_ERR_TRUNC && !result->truncated) ||
       (result->truncated && result->verdict != SG_VERDICT_UNDETERMINED) ||
       (error == SG_ERR_TRUNC && result->verdict == SG_VERDICT_ALLOW) ||

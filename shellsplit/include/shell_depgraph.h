@@ -120,6 +120,8 @@ typedef enum {
    * are not qualified; later primaries in the same conditional withhold
    * filesystem observations and truth/presence proofs too. */
   SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC = 1 << 2,
+  /* Work limit exhaustion returns ETRUNC with no retained graph. */
+  SHELL_DEP_STATUS_WORK_LIMIT = 1 << 3,
 } shell_dep_status_t;
 
 typedef enum {
@@ -566,6 +568,15 @@ typedef struct {
    * timing operation. Unlike the incoming TIME edge, this also associates
    * later syntactic pipeline members whose byte route may be redirected. */
   uint32_t pipeline_time_id;
+  /* Case selector spelling borrows source. The flags describe an executing
+   * selector without a resolved value and dispatch with multiple outcomes. */
+  const char *case_selector;
+  uint32_t case_selector_length;
+  bool case_selector_unresolved;
+  bool case_selection_approximate;
+  /* Joining completions discarded a known directory or exceeded the route
+   * correlation bound. The graph retains conservative effects. */
+  bool case_join_imprecise;
 } shell_dep_group_t;
 
 /**
@@ -842,8 +853,15 @@ typedef struct {
  * On input or parse errors, writable output counts are cleared and
  * SHELL_DEP_STATUS_ERROR is set.
  *
- * The graph models simple-command lists, pipelines, brace/subshell groups,
- * and `if` groups.
+ * The graph models simple-command lists, pipelines, and brace, subshell,
+ * `if`, and `case` groups. Case dispatch tests static patterns in source
+ * order. Each alternative accepts literals and at most one active star
+ * after adjacent stars are merged. A selected arm exits the case at `;;`
+ * regardless of its status. A no-match continuation succeeds. Active
+ * dynamic patterns, wider glob patterns, `;&`, and `;;&` are unsupported.
+ * The CASE group reports unresolved selectors, uncertain selection, and
+ * precision lost at completion joins. Retained lexical commands remain
+ * available independently of their effects.
  * Bash's reserved `time` prefix produces one TIME node and structural TIME
  * edge to the measured pipeline root. `report_fd` identifies the shell-owned
  * timing report descriptor; a distinct WRITE, APPEND, PIPE, or substitution
@@ -980,8 +998,8 @@ typedef struct {
  * changes. Skipped descriptor-duplication operands retain nested substitution
  * syntax without inventing a FILE resource or an effective
  * descriptor/substitution edge. Active runtime-expanded duplication targets
- * remain unsupported. Control compounds other than `if` (loops, `case`,
- * `select`, `coproc`, and function declarations), shell-semantic array forms
+ * remain unsupported. Loops, `select`, `coproc`, function declarations,
+ * shell-semantic array forms
  * (including array element targets), and unmodeled current-shell forms
  * (`mapfile`/`readarray`, `wait -p`, Readline-enabled `read -e`/`-E`, and
  * mutating arithmetic expansions) return SHELL_DEP_EPARSE, as do active

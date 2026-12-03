@@ -502,10 +502,15 @@ static SHELL_NONNULL(1) shell_process_status_t
     return SHELL_PROCESS_EOUTPUT_LIMIT;
   /* Syntax analysis completed before any range-capacity stop. Inspect the
    * entire source so a retained prefix cannot hide unsupported semantics. */
-  if (shell_tokenizer_has_unsupported_semantics(command_line, command_length))
+  bool unsupported = shell_tokenizer_parsed_has_unsupported_semantics(
+      command_line, command_length, target);
+  if (shell_source_work_exhausted())
+    return SHELL_PROCESS_EOUTPUT_LIMIT;
+  if (unsupported)
     return SHELL_PROCESS_EPARSE;
   if (error == SHELL_OK)
-    return target->count == 0 ? SHELL_PROCESS_BLANK : SHELL_PROCESS_OK;
+    return target->count == 0 && target->group_count == 0 ? SHELL_PROCESS_BLANK
+                                                          : SHELL_PROCESS_OK;
   return error == SHELL_ETRUNC ? SHELL_PROCESS_EOUTPUT_LIMIT
                                : SHELL_PROCESS_EPARSE;
 }
@@ -527,12 +532,11 @@ shell_process_validate_supported_source(const char *command_line,
  * NULL means unbounded, while a pointed-to zero means exhausted. Borrowed
  * source spans are not output strings; byte limits belong to their renderer. */
 static SHELL_NONNULL(1, 4, 5) shell_process_status_t
-    shell_processed_commands_parse_impl(const char *command_line,
-                                        size_t command_length,
-                                        size_t *group_io_remaining,
-                                        shell_command_t **commands,
-                                        size_t *count, bool allow_initial_time,
-                                        bool prevalidated) {
+    shell_processed_commands_parse_impl(
+        const char *command_line, size_t command_length,
+        size_t *group_io_remaining, shell_command_t **commands, size_t *count,
+        bool allow_initial_time, bool prevalidated,
+        shell_tokenized_case_selectors_t *selectors) {
   *commands = NULL;
   *count = 0;
 
@@ -540,7 +544,7 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
       prevalidated
           ? shell_tokenize_prevalidated_commands(command_line, command_length,
                                                  allow_initial_time, commands,
-                                                 count)
+                                                 count, true, selectors)
           : shell_tokenize_supported_commands(command_line, command_length,
                                               allow_initial_time, false,
                                               commands, count);
@@ -564,8 +568,10 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
     *count = 0;
     return SHELL_PROCESS_EPARSE;
   }
-  if (*count != 0 && group_io_remaining &&
-      tokenized_commands_have_complete_group(*commands, *count)) {
+  if (group_io_remaining &&
+      ((selectors && selectors->count) ||
+       (*count != 0 &&
+        tokenized_commands_have_complete_group(*commands, *count)))) {
     shell_process_status_t status = consume_group_io_budget(
         command_line, command_length, group_io_remaining, prevalidated);
     if (status != SHELL_PROCESS_OK) {
@@ -836,35 +842,122 @@ static SHELL_NONNULL(1, 2) bool anomaly_heredoc_operator_position(
   return false;
 }
 
-/* command's tokens borrow this immutable source; collect owns live stages. */
-static SHELL_NONNULL(1, 3, 4, 5) bool anomaly_collect_command_substitutions(
-    const char *source, size_t source_length, const shell_command_t *command,
+/* Consume one document by declaration order, shared by simple commands and
+ * the trailing redirects of a case. */
+static SHELL_NONNULL(1, 4, 5) bool anomaly_collect_document(
+    const char *source, size_t length, size_t position,
     shell_anomaly_stage_collect_t *collect, anomaly_heredoc_queue_t *queue) {
-  for (size_t i = 0; i < command->token_count; i++) {
-    const shell_token_t *token = &command->tokens[i];
-    if (token->type == SHELL_TOKEN_HEREDOC) {
-      if (token->position >= queue->after) {
-        size_t operator_position = 0;
-        bool complete = false;
-        queue->count = queue->used = 0;
-        if (!anomaly_heredoc_operator_position(token, &operator_position) ||
-            !shell_source_visit_heredoc_sequence(
-                source, source_length, operator_position,
-                anomaly_note_heredoc_body, queue, &queue->after, &complete) ||
-            !complete) {
-          collect->status = SHELL_PROCESS_EPARSE;
-          return false;
-        }
-      }
-      if (queue->used == queue->count) {
-        collect->status = SHELL_PROCESS_EPARSE;
+  if (position >= queue->after) {
+    bool complete = false;
+    queue->count = queue->used = 0;
+    if (!shell_source_visit_heredoc_sequence(source, length, position,
+                                             anomaly_note_heredoc_body, queue,
+                                             &queue->after, &complete) ||
+        !complete)
+      return false;
+  }
+  if (queue->used == queue->count)
+    return false;
+  size_t body = queue->used++;
+  return queue->bodies[body].quoted || anomaly_collect_heredoc_substitutions(
+                                           source + queue->bodies[body].start,
+                                           queue->bodies[body].length, collect);
+}
+
+typedef struct {
+  const char *source;
+  size_t length;
+  const shell_tokenized_case_selectors_t *cases;
+  shell_anomaly_stage_collect_t *collect;
+  anomaly_heredoc_queue_t heredocs;
+  uint32_t selector, closing;
+  uint32_t redirect_end;
+} anomaly_source_cursor_t;
+
+/* The redirect classifier may publish two operations for the same source
+ * word. Expand it once, alongside the other words in lexical order. */
+static SHELL_NONNULL(1, 2, 3) shell_process_status_t
+    anomaly_collect_case_redirect(void *context, const shell_group_io_op_t *op,
+                                  const shell_redirect_word_t *word) {
+  anomaly_source_cursor_t *cursor = context;
+  if (op->source_end <= cursor->redirect_end)
+    return SHELL_PROCESS_OK;
+  cursor->redirect_end = op->source_end;
+  bool success;
+  if (op->kind == SHELL_GROUP_IO_HEREDOC) {
+    shell_lex_redirect_t redirect;
+    success = shell_source_redirect_at(cursor->source, op->source_start,
+                                       op->source_end, &redirect) &&
+              anomaly_collect_document(cursor->source, cursor->length,
+                                       redirect.operator_start, cursor->collect,
+                                       &cursor->heredocs);
+  } else {
+    success = anomaly_collect_substitutions(cursor->source + word->start,
+                                            word->end - word->start, false,
+                                            cursor->collect);
+  }
+  return success ? SHELL_PROCESS_OK
+         : cursor->collect->status == SHELL_PROCESS_OK
+             ? SHELL_PROCESS_EPARSE
+             : cursor->collect->status;
+}
+
+/* Case selectors and compound-owned redirects can appear between retained
+ * command tokens, even when the case has no lexical body command. Merge
+ * both ordered inventories into that token stream without re-reading bodies. */
+static SHELL_NONNULL(1) bool anomaly_collect_case_events(
+    anomaly_source_cursor_t *cursor, size_t boundary) {
+  const shell_tokenized_case_selectors_t *cases = cursor->cases;
+  for (;;) {
+    size_t opening = cursor->selector < cases->count
+                         ? cases->items[cursor->selector].group_start
+                         : SIZE_MAX;
+    size_t closing = cursor->closing < cases->closing_count
+                         ? cases->closing_ends[cursor->closing]
+                         : SIZE_MAX;
+    size_t position = opening < closing ? opening : closing;
+    if (position > boundary)
+      return true;
+    if (opening < closing) {
+      const shell_tokenized_case_selector_t *selector =
+          &cases->items[cursor->selector++];
+      if (!anomaly_collect_substitutions(cursor->source + selector->start,
+                                         selector->end - selector->start, false,
+                                         cursor->collect))
+        return false;
+    } else {
+      cursor->closing++;
+      bool found;
+      shell_process_status_t status = shell_process_visit_redirects(
+          cursor->source, (uint32_t)position, (uint32_t)cursor->length, 0,
+          false, anomaly_collect_case_redirect, cursor, &found);
+      if (status != SHELL_PROCESS_OK &&
+          (found || status != SHELL_PROCESS_EPARSE)) {
+        cursor->collect->status = status;
         return false;
       }
-      size_t body = queue->used++;
-      if (!queue->bodies[body].quoted &&
-          !anomaly_collect_heredoc_substitutions(
-              source + queue->bodies[body].start, queue->bodies[body].length,
-              collect))
+    }
+  }
+}
+
+/* command's tokens borrow the current cursor's immutable source. */
+static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
+    const shell_command_t *command, anomaly_source_cursor_t *cursor) {
+  shell_anomaly_stage_collect_t *collect = cursor->collect;
+  for (size_t i = 0; i < command->token_count; i++) {
+    const shell_token_t *token = &command->tokens[i];
+    /* A separator can be retained after the owning case has closed. Its
+     * position does not move the body command past the case's redirects. */
+    if (shell_token_type_is_separator(token->type))
+      continue;
+    if (!anomaly_collect_case_events(cursor, token->position))
+      return false;
+    if (token->type == SHELL_TOKEN_HEREDOC) {
+      size_t operator_position;
+      if (!anomaly_heredoc_operator_position(token, &operator_position) ||
+          !anomaly_collect_document(cursor->source, cursor->length,
+                                    operator_position, collect,
+                                    &cursor->heredocs))
         return false;
       continue;
     }
@@ -888,27 +981,31 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
       shell_source_scope_begin(source, source_length);
   shell_command_t *commands = NULL;
   size_t count = 0;
+  shell_tokenized_case_selectors_t selectors = {0};
   shell_process_status_t status = shell_processed_commands_parse_impl(
       source, source_length,
       collect->limits && collect->limits->max_group_io_ops != 0
           ? &collect->group_io_remaining
           : NULL,
-      &commands, &count, true, true);
+      &commands, &count, true, true, &selectors);
   if (status != SHELL_PROCESS_OK)
     goto done;
-  anomaly_heredoc_queue_t heredocs = {0};
+  anomaly_source_cursor_t cursor = {.source = source,
+                                    .length = source_length,
+                                    .cases = &selectors,
+                                    .collect = collect};
   for (size_t i = 0; i < count; i++) {
-    if (!anomaly_collect_command_substitutions(
-            source, source_length, &commands[i], collect, &heredocs)) {
+    if (!anomaly_collect_command_substitutions(&commands[i], &cursor) ||
+        !anomaly_append_stage(collect, &commands[i])) {
       status = collect->status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE
                                                    : collect->status;
       goto done;
     }
-    if (!anomaly_append_stage(collect, &commands[i])) {
-      status = collect->status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE
-                                                   : collect->status;
-      goto done;
-    }
+  }
+  if (!anomaly_collect_case_events(&cursor, source_length)) {
+    status = collect->status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE
+                                                 : collect->status;
+    goto done;
   }
   status = SHELL_PROCESS_OK;
 
@@ -950,6 +1047,10 @@ shell_anomaly_stages_parse(const char *command_line, size_t command_length,
   if (status == SHELL_PROCESS_OK)
     status =
         anomaly_stages_collect(command_line, command_length, limits, stages);
+  if (shell_source_work_exhausted()) {
+    shell_anomaly_stages_free(stages);
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   return status;
 }
@@ -965,7 +1066,7 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
       source_limits ? source_limits->workspace_size : 0);
   shell_process_status_t status =
       anomaly_stages_collect(command_line, command_length, limits, stages);
-  if (shell_source_scratch_exhausted()) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     shell_anomaly_stages_free(stages);
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   }
@@ -985,7 +1086,7 @@ shell_processed_commands_parse(const char *command_line, size_t command_length,
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = shell_processed_commands_parse_impl(
       command_line, command_length, remaining != 0 ? &remaining : NULL,
-      commands, count, true, false);
+      commands, count, true, false, NULL);
   shell_source_operation_end();
   return status;
 }
@@ -1262,7 +1363,7 @@ shell_process_command_tokenize(const char *command_line, size_t command_length,
                                size_t *basic_count, bool allow_initial_time) {
   return shell_processed_commands_parse_impl(command_line, command_length, NULL,
                                              basic_commands, basic_count,
-                                             allow_initial_time, false);
+                                             allow_initial_time, false, NULL);
 }
 
 /* Consume the tokenized command array. Ownership transfers to this helper on
@@ -1324,6 +1425,7 @@ void shell_processed_commands_free(shell_processed_commands_t *result) {
     return;
   shell_command_infos_free(result->commands, result->command_count);
   free(result->groups);
+  free(result->case_clauses);
   free(result->group_io_ops);
   memset(result, 0, sizeof(*result));
 }
@@ -1809,7 +1911,7 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
   const char *stage_source = command_line + range->start;
   shell_process_status_t status = shell_processed_commands_parse_impl(
       stage_source, range->len, NULL, &basic_commands, &basic_count,
-      allow_initial_time, true);
+      allow_initial_time, true, NULL);
   if (status != SHELL_PROCESS_OK)
     return status;
   status = shell_process_command_lexical_from_tokens(
@@ -1849,8 +1951,7 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
       shell_pipeline_range_limit(parsed, &execution->pipeline, range_index),
       &cursor, &end, &next);
   if (info->has_pipe_output) {
-    info->pipe_output_mode =
-        (shell_pipe_mode_t)parsed->cmds[next.range].pipe_input_mode;
+    info->pipe_output_mode = next.pipe_input_mode;
   }
   *produced = true;
   return SHELL_PROCESS_OK;
@@ -1890,9 +1991,6 @@ static SHELL_NONNULL(1, 4, 6) shell_process_status_t
                                       const shell_parse_result_t *parsed,
                                       bool retain_empty,
                                       shell_processed_commands_t *result) {
-  /* `parsed` came from a source accepted by
-   * shell_process_validate_supported_source(), which reports blank source as
-   * BLANK, so it describes at least one range. */
   /* Project every source-range boundary into the retained command array.
    * Prefix counts also preserve the insertion position of empty groups;
    * group remapping never rescans ranges or reconstructs source membership. */
@@ -1927,6 +2025,24 @@ static SHELL_NONNULL(1, 4, 6) shell_process_status_t
     }
   }
   retained_prefix[parsed->count] = (uint16_t)result->command_count;
+  if (parsed->case_clause_count) {
+    result->case_clauses =
+        malloc(parsed->case_clause_count * sizeof(*result->case_clauses));
+    if (!result->case_clauses) {
+      shell_processed_commands_free(result);
+      return SHELL_PROCESS_ENOMEM;
+    }
+    result->case_clause_count = parsed->case_clause_count;
+    for (uint16_t i = 0; i < parsed->case_clause_count; i++) {
+      PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_GROUP_REMAP);
+      shell_case_clause_t clause = parsed->case_clauses[i];
+      uint32_t first = clause.first_command;
+      uint32_t end = first + clause.command_count;
+      clause.first_command = retained_prefix[first];
+      clause.command_count = retained_prefix[end] - retained_prefix[first];
+      result->case_clauses[i] = clause;
+    }
+  }
   if (parsed->group_count > 0) {
     result->groups = malloc(parsed->group_count * sizeof(*result->groups));
     if (!result->groups) {
@@ -1999,6 +2115,10 @@ shell_process_commands(const char *command_line, size_t command_length,
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status =
       process_commands(command_line, command_length, limits, result);
+  if (shell_source_work_exhausted()) {
+    shell_processed_commands_free(result);
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   return status;
 }
@@ -2096,6 +2216,12 @@ shell_process_command(const char *command_line, size_t command_length,
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = process_command(
       command_line, command_length, limits, command_infos, command_count);
+  if (shell_source_work_exhausted()) {
+    shell_command_infos_free(*command_infos, *command_count);
+    *command_infos = NULL;
+    *command_count = 0;
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   return status;
 }
@@ -2234,6 +2360,8 @@ shell_render_netargv_buffer(const shell_command_info_t *info,
     return SHELL_PROCESS_EOUTPUT_LIMIT;
   if (total == SIZE_MAX)
     return SHELL_PROCESS_EOVERFLOW;
+  if (!shell_source_work_charge(total))
+    return SHELL_PROCESS_EOUTPUT_LIMIT;
 
   /* Keep a valid zero-length base pointer: write_netargv_unchecked() verifies
    * its final position even for an argv with no records. */
@@ -2284,8 +2412,9 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
   *subcommand_count = 0;
   *has_shell_features = false;
 
+  shell_parse_result_t parsed;
   shell_process_status_t status = shell_process_validate_supported_source(
-      command_line, command_length, NULL);
+      command_line, command_length, &parsed);
   if (status != SHELL_PROCESS_OK)
     return status;
 
@@ -2294,10 +2423,11 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
   size_t remaining = limits ? limits->max_group_io_ops : 0;
   status = shell_processed_commands_parse_impl(
       command_line, command_length, remaining != 0 ? &remaining : NULL,
-      &commands, &count, true, true);
+      &commands, &count, true, true, NULL);
   if (status != SHELL_PROCESS_OK)
     return status;
 
+  *has_shell_features = parsed.group_count != 0;
   size_t total = 0;
   size_t rendered_count = 0;
   for (size_t i = 0; i < count; i++) {
@@ -2393,6 +2523,15 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
   shell_process_status_t status = shell_build_netargv_sequence_body(
       command_line, command_length, limits, netargv_sequence, netargv_length,
       subcommand_count, has_shell_features);
+  if (shell_source_work_exhausted()) {
+    free(*netargv_sequence);
+    *netargv_sequence = NULL;
+    if (netargv_length)
+      *netargv_length = 0;
+    *subcommand_count = 0;
+    *has_shell_features = false;
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   return status;
 }
@@ -2463,6 +2602,8 @@ shell_process_status_t shell_build_command_netseq_from_stages(
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
     goto fail_commands;
   }
+  if (!shell_source_work_charge(total))
+    return SHELL_PROCESS_EOUTPUT_LIMIT;
   size_t allocation_size = 0;
   status = shell_process_cstring_allocation_size(total, &allocation_size);
   if (status != SHELL_PROCESS_OK)
@@ -2528,6 +2669,11 @@ shell_process_status_t shell_build_command_netseq_buffer(
     status = shell_build_command_netseq_from_stages(&stages, limits, sequence,
                                                     subcommand_count);
   shell_anomaly_stages_free(&stages);
+  if (shell_source_work_exhausted()) {
+    shell_netstring_buffer_free(sequence);
+    *subcommand_count = 0;
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   return status;
 }

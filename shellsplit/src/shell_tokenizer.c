@@ -374,12 +374,17 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
         context->word_end = 0;
         return true;
       case SHELL_KEYWORD_FI:
+      case SHELL_KEYWORD_ESAC:
         context->token_keyword = keyword->kind;
         context->command_start = false;
         context->prefix_open = false;
         context->word_end = 0;
         context->compound_end = true;
         return true;
+      case SHELL_KEYWORD_CASE:
+        if (at_command)
+          context->token_keyword = keyword->kind;
+        break;
       default:
         break;
       }
@@ -405,6 +410,19 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
     return true;
   context->command_start = false;
   return true;
+}
+
+static void fast_case_boundary(fast_array_context_t *context, size_t end,
+                               bool starts_body) {
+  shell_tokenizer_case_boundary(&context->state, end, starts_body);
+  context->ready = false;
+  context->command_start = starts_body;
+  context->prefix_open = starts_body;
+  context->prefix = shell_pipeline_prefix_state_initial(starts_body);
+  context->compound_end = !starts_body;
+  context->redirect_operand = false;
+  context->word_end = 0;
+  context->syntax_end = end;
 }
 
 /* Keep the containing token until its end, including when another consumer
@@ -452,18 +470,27 @@ static SHELL_NONNULL(1) uint32_t
 typedef enum {
   FAST_FEATURE_WORD,
   FAST_FEATURE_CONDITIONAL_WORD,
+  FAST_FEATURE_CASE_PATTERNS,
   FAST_FEATURE_COMMAND_BODY,
 } fast_feature_context_t;
+
+typedef struct {
+  uint32_t start, length, content_start, content_length;
+  fast_feature_context_t context;
+} fast_case_feature_span_t;
 
 static SHELL_NONNULL(1, 4) void detect_features(const char *cmd, uint32_t start,
                                                 uint32_t len,
                                                 uint32_t *features,
                                                 bool allow_initial_time,
                                                 fast_feature_context_t context);
-static SHELL_NONNULL(1, 4) void detect_control_features(const char *cmd,
-                                                        uint32_t start,
-                                                        uint32_t len,
-                                                        uint32_t *features);
+static SHELL_NONNULL(1, 4, 5, 6) void detect_control_features(
+    const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
+    fast_case_feature_span_t *case_spans, size_t *case_span_count);
+static SHELL_NONNULL(1, 4) void detect_features_impl(
+    const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
+    bool allow_initial_time, fast_feature_context_t context,
+    const fast_case_feature_span_t *case_spans, size_t case_span_count);
 
 /* A recognized command-substitution body begins after its opener. Check only
  * that prefix, not quoted source elsewhere in the containing command. */
@@ -533,6 +560,34 @@ static SHELL_NONNULL(1, 4) void detect_arithmetic_features(const char *cmd,
   detect_expansion_features(cmd + start, end - start, false, true, features,
                             false);
 }
+
+/* The span holds preframed alternatives without the closing ')'. Classify
+ * each word with quote-aware pattern detection. The separating '|' and literal
+ * brackets have no command-syntax role. */
+static SHELL_NONNULL(1,
+                     3) void detect_case_pattern_features(const char *input,
+                                                          size_t length,
+                                                          uint32_t *features) {
+  for (size_t start = 0; start < length;) {
+    size_t end;
+    if (!shell_source_skip_shell_word(input, length, start, &end))
+      return;
+    unsigned glob = shell_source_word_glob_kinds(input + start, end - start);
+    if (glob & SHELL_SOURCE_GLOB_PLAIN)
+      *features |= SHELL_FEAT_GLOBS;
+    if (glob & SHELL_SOURCE_GLOB_EXTENDED)
+      *features |= SHELL_FEAT_EXTGLOB;
+    detect_expansion_features(input + start, end - start, false, false,
+                              features, false);
+    size_t separator =
+        shell_source_skip_inline_continuations(input, length, end);
+    if (separator == length || shell_source_work_exhausted())
+      return;
+    start =
+        shell_source_skip_inline_continuations(input, length, separator + 1);
+  }
+}
+
 /* Gather features in one immutable source range. Only command-body contexts
  * collect lexical control words; operand contexts still discover executable
  * children and give each child its own command-body context. */
@@ -545,9 +600,31 @@ static SHELL_NONNULL(1,
   if (nesting >= SHELL_MAX_SUBCOMMANDS)
     return;
   nesting++;
+  shell_source_scope_t previous = shell_source_scope_begin(cmd + start, len);
+
+  if (context == FAST_FEATURE_CASE_PATTERNS) {
+    detect_case_pattern_features(cmd + start, len, features);
+  } else if (context == FAST_FEATURE_COMMAND_BODY) {
+    fast_case_feature_span_t spans[SHELL_MAX_GROUPS + SHELL_MAX_CASE_CLAUSES];
+    size_t span_count = 0;
+    detect_control_features(cmd, start, len, features, spans, &span_count);
+    detect_features_impl(cmd, start, len, features, allow_initial_time, context,
+                         spans, span_count);
+  } else {
+    detect_features_impl(cmd, start, len, features, allow_initial_time, context,
+                         NULL, 0);
+  }
+  shell_source_scope_end(previous);
+  nesting--;
+}
+
+static SHELL_NONNULL(1, 4) void detect_features_impl(
+    const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
+    bool allow_initial_time, fast_feature_context_t context,
+    const fast_case_feature_span_t *case_spans, size_t case_span_count) {
   const char *p = cmd + start;
-  shell_source_scope_t previous = shell_source_scope_begin(p, len);
   uint32_t i = 0;
+  size_t next_case_span = 0;
   size_t bracket_examined = 0;
   bool in_single_quotes = false;
   bool in_double_quotes = false;
@@ -570,6 +647,18 @@ static SHELL_NONNULL(1,
 
   while (i < len) {
     shell_source_scope_frontier(p, i);
+    while (next_case_span < case_span_count &&
+           i >= case_spans[next_case_span].start +
+                    case_spans[next_case_span].length)
+      next_case_span++;
+    if (next_case_span < case_span_count &&
+        i == case_spans[next_case_span].start) {
+      const fast_case_feature_span_t *span = &case_spans[next_case_span++];
+      detect_features(p, span->content_start, span->content_length, features,
+                      false, span->context);
+      i = span->start + span->length;
+      continue;
+    }
     while (next_body < body_count && i >= bodies[next_body].end)
       next_body++;
     if (next_body < body_count && i >= bodies[next_body].start) {
@@ -992,10 +1081,6 @@ static SHELL_NONNULL(1,
 
     i++;
   }
-  if (context == FAST_FEATURE_COMMAND_BODY)
-    detect_control_features(cmd, start, len, features);
-  shell_source_scope_end(previous);
-  nesting--;
 }
 
 /* The forward lexer supplies one complete logical word and its operand role.
@@ -1014,63 +1099,103 @@ static SHELL_NONNULL(1, 4) void detect_control_word(const char *input,
  * receive their own command-body feature walk through expansion discovery;
  * this pass never scans an enclosing word's substitution body again. Flags
  * remain lexical word recognition, not a complete control-flow grammar. */
-static SHELL_NONNULL(1, 4) void detect_control_features(const char *cmd,
-                                                        uint32_t start,
-                                                        uint32_t len,
-                                                        uint32_t *features) {
+static SHELL_NONNULL(1, 4, 5, 6) void detect_control_features(
+    const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
+    fast_case_feature_span_t *case_spans, size_t *case_span_count) {
   const char *input = cmd + start;
-  shell_tokenizer_state_t state;
-  shell_tokenizer_init_prechecked(&state, input, len);
-  size_t word_start = SIZE_MAX, word_end = 0;
-  bool redirect_operand = false, word_data = false;
-  shell_token_t token;
-  while (shell_tokenizer_next(&state, &token)) {
-    if (shell_source_is_escaped_line_ending(input, token.position,
-                                            token.position + token.length))
+  const size_t span_capacity = SHELL_MAX_GROUPS + SHELL_MAX_CASE_CLAUSES;
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    bool structured = pass == 0;
+    shell_tokenizer_state_t state;
+    shell_tokenizer_init_prechecked(&state, input, len);
+    shell_tokenizer_case_cursor_t cases = {.enabled = structured};
+    size_t word_start = SIZE_MAX, word_end = 0, span_count = 0;
+    bool redirect_operand = false, word_data = false, span_overflow = false;
+    uint32_t found = 0;
+    shell_token_t token;
+    for (;;) {
+      shell_tokenizer_case_words_t words = {0};
+      bool have_token = structured ? shell_tokenizer_next_case_structured(
+                                         &state, &cases, &token, &words)
+                                   : shell_tokenizer_next(&state, &token);
+      if (!have_token)
+        break;
+      if (structured) {
+        /* One step can skip an outer arm header and then read a nested case
+         * selector. The forward feature walk needs the earlier span first. */
+        const struct {
+          shell_tokenizer_case_word_span_t span, content;
+          fast_feature_context_t context;
+        } skipped[] = {
+            {words.header, words.patterns, FAST_FEATURE_CASE_PATTERNS},
+            {words.selector, words.selector, FAST_FEATURE_CONDITIONAL_WORD},
+        };
+        for (size_t i = 0; i < sizeof(skipped) / sizeof(*skipped); ++i) {
+          if (!skipped[i].span.length)
+            continue;
+          found |= SHELL_FEAT_CASE | SHELL_FEAT_GROUP;
+          if (span_count == span_capacity) {
+            span_overflow = true;
+            continue;
+          }
+          case_spans[span_count++] = (fast_case_feature_span_t){
+              (uint32_t)skipped[i].span.start, (uint32_t)skipped[i].span.length,
+              (uint32_t)skipped[i].content.start,
+              (uint32_t)skipped[i].content.length, skipped[i].context};
+        }
+      }
+      if (shell_source_is_escaped_line_ending(input, token.position,
+                                              token.position + token.length))
+        continue;
+      bool redirect = shell_token_type_is_redirection(token.type);
+      bool boundary = redirect;
+      switch (token.type) {
+      case SHELL_TOKEN_PIPE:
+      case SHELL_TOKEN_PIPE_BOTH:
+      case SHELL_TOKEN_SEMICOLON:
+      case SHELL_TOKEN_AND:
+      case SHELL_TOKEN_OR:
+      case SHELL_TOKEN_BACKGROUND:
+      case SHELL_TOKEN_SUBSHELL_START:
+      case SHELL_TOKEN_SUBSHELL_END:
+      case SHELL_TOKEN_GROUP_START:
+      case SHELL_TOKEN_GROUP_END:
+      case SHELL_TOKEN_CASE_TERMINATE:
+      case SHELL_TOKEN_CASE_FALLTHROUGH:
+      case SHELL_TOKEN_CASE_TEST_NEXT:
+        boundary = true;
+        break;
+      default:
+        break;
+      }
+      bool continues = !boundary && word_start != SIZE_MAX &&
+                       shell_tokenizer_token_continues_word(&token, word_end);
+      if (word_start != SIZE_MAX && !continues) {
+        if (!word_data)
+          detect_control_word(input, word_start, word_end, &found);
+        word_start = SIZE_MAX;
+      }
+      if (boundary) {
+        redirect_operand =
+            redirect && token.type != SHELL_TOKEN_HEREDOC &&
+            shell_source_redirection_consumes_word(token.start, token.length);
+        continue;
+      }
+      if (word_start == SIZE_MAX) {
+        word_start = token.position;
+        word_data = redirect_operand;
+        redirect_operand = false;
+      }
+      word_end = token.position + token.length;
+    }
+    if (word_start != SIZE_MAX && !word_data)
+      detect_control_word(input, word_start, word_end, &found);
+    if (structured && (cases.failed || cases.depth || span_overflow))
       continue;
-    bool redirect = shell_token_type_is_redirection(token.type);
-    bool boundary = redirect;
-    switch (token.type) {
-    case SHELL_TOKEN_PIPE:
-    case SHELL_TOKEN_PIPE_BOTH:
-    case SHELL_TOKEN_SEMICOLON:
-    case SHELL_TOKEN_AND:
-    case SHELL_TOKEN_OR:
-    case SHELL_TOKEN_BACKGROUND:
-    case SHELL_TOKEN_SUBSHELL_START:
-    case SHELL_TOKEN_SUBSHELL_END:
-    case SHELL_TOKEN_GROUP_START:
-    case SHELL_TOKEN_GROUP_END:
-    case SHELL_TOKEN_CASE_TERMINATE:
-    case SHELL_TOKEN_CASE_FALLTHROUGH:
-    case SHELL_TOKEN_CASE_TEST_NEXT:
-      boundary = true;
-      break;
-    default:
-      break;
-    }
-    bool continues = !boundary && word_start != SIZE_MAX &&
-                     shell_tokenizer_token_continues_word(&token, word_end);
-    if (word_start != SIZE_MAX && !continues) {
-      if (!word_data)
-        detect_control_word(input, word_start, word_end, features);
-      word_start = SIZE_MAX;
-    }
-    if (boundary) {
-      redirect_operand =
-          redirect && token.type != SHELL_TOKEN_HEREDOC &&
-          shell_source_redirection_consumes_word(token.start, token.length);
-      continue;
-    }
-    if (word_start == SIZE_MAX) {
-      word_start = token.position;
-      word_data = redirect_operand;
-      redirect_operand = false;
-    }
-    word_end = token.position + token.length;
+    *features |= found;
+    *case_span_count = span_count;
+    return;
   }
-  if (word_start != SIZE_MAX && !word_data)
-    detect_control_word(input, word_start, word_end, features);
 }
 
 /* Deferred bodies and declaration operators have the same source order.
@@ -1122,9 +1247,24 @@ static void normalize_result_metadata(const char *cmd, size_t cmd_len,
 
   shell_execution_map_t execution;
   shell_execution_map_build(cmd, cmd_len, result, &execution);
+  for (uint32_t i = 0; i < result->group_count; i++) {
+    shell_group_t *group = &result->groups[i];
+    if (!group->end)
+      continue;
+    group->features |= SHELL_FEAT_GROUP;
+    if (group->kind == SHELL_GROUP_IF)
+      group->features |= SHELL_FEAT_IF;
+    if (execution.pipeline.group_connector[i] == SHELL_TYPE_PIPELINE ||
+        execution.pipeline.group_tail[i].has_pipeline)
+      group->features |= SHELL_FEAT_PIPELINE;
+    if (execution.pipeline.group_successor[i] == SHELL_TYPE_BACKGROUND)
+      group->features |= SHELL_FEAT_BACKGROUND;
+  }
   for (uint32_t i = 0; i < result->count; i++) {
     if (result->cmds[i].group_depth > 0)
       result->cmds[i].features |= SHELL_FEAT_GROUP;
+    if (result->cmds[i].group_kinds & SHELL_GROUP_CASE)
+      result->cmds[i].features |= SHELL_FEAT_CASE;
     if (result->cmds[i].pipe_input_mode != SHELL_PIPE_MODE_NONE)
       result->cmds[i].features |= SHELL_FEAT_PIPELINE;
     if (execution.owner[i] == i && execution.stage[i]) {
@@ -1136,7 +1276,8 @@ static void normalize_result_metadata(const char *cmd, size_t cmd_len,
               shell_pipeline_range_limit(result, &execution.pipeline, i),
               &cursor, &end, &stage)) {
         result->cmds[i].features |= SHELL_FEAT_PIPELINE;
-        result->cmds[stage.range].features |= SHELL_FEAT_PIPELINE;
+        if (stage.range != UINT32_MAX)
+          result->cmds[stage.range].features |= SHELL_FEAT_PIPELINE;
       }
     }
     if (result->cmds[i].type == SHELL_TYPE_BACKGROUND && i > 0)
@@ -1161,16 +1302,11 @@ static void normalize_result_metadata(const char *cmd, size_t cmd_len,
  * so modifier metadata belongs to the GROUP rather than its first inner word.
  */
 static void apply_pipeline_modifiers(shell_parse_result_t *result,
-                                     const shell_pipeline_index_t *index,
-                                     uint32_t range_index,
+                                     const shell_pipeline_stage_t *stage,
                                      uint32_t negation_count,
                                      shell_pipeline_time_mode_t time_mode) {
-  const shell_group_t *opening =
-      shell_pipeline_group_at(result, index, range_index);
-  shell_group_t *group =
-      opening ? &result->groups[opening - result->groups] : NULL;
-  if (group &&
-      result->cmds[range_index].pipe_input_mode != SHELL_PIPE_MODE_NONE) {
+  if (stage->group) {
+    shell_group_t *group = &result->groups[stage->group - result->groups];
     if (negation_count != 0) {
       group->modifiers |= SHELL_CMD_MOD_PIPE_NEGATED;
       group->pipeline_negation_count = negation_count;
@@ -1182,7 +1318,7 @@ static void apply_pipeline_modifiers(shell_parse_result_t *result,
     return;
   }
 
-  shell_range_t *range = &result->cmds[range_index];
+  shell_range_t *range = &result->cmds[stage->range];
   if (negation_count != 0) {
     range->modifiers |= SHELL_CMD_MOD_PIPE_NEGATED;
     range->pipeline_negation_count = negation_count;
@@ -1206,8 +1342,7 @@ static void propagate_pipeline_modifiers(const char *cmd, size_t cmd_len,
   shell_pipeline_stage_t stage;
   while (shell_pipeline_next(cmd, cmd_len, result, index, member_limit, &member,
                              &end, &stage))
-    apply_pipeline_modifiers(result, index, stage.range, negation_count,
-                             time_mode);
+    apply_pipeline_modifiers(result, &stage, negation_count, time_mode);
 }
 
 /* `!` is a reserved pipeline modifier, not an executable command word. The
@@ -1405,6 +1540,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
    * group while scanning a source that the control classifier already owns. */
   bool has_unsupported_control =
       !prevalidated && shell_tokenizer_has_unsupported_control(cmd, cmd_len);
+  bool collect_case = prevalidated || limits->strict_mode;
+  bool case_structure_checked = collect_case;
 
   uint32_t max_cmds = limits->max_subcommands;
   if (max_cmds > SHELL_MAX_SUBCOMMANDS) {
@@ -1430,6 +1567,10 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   uint8_t if_role[SHELL_MAX_GROUPS] = {0};
   uint8_t if_arm[SHELL_MAX_GROUPS] = {0};
   uint16_t if_group_depth = 0;
+  uint16_t case_group_depth = 0;
+  bool retained_case = false;
+  uint16_t last_case_clause[SHELL_MAX_GROUPS];
+  bool case_body[SHELL_MAX_GROUPS] = {false};
   uint16_t group_descriptor_depth = 0;
   uint16_t group_descriptor_stack[SHELL_MAX_GROUPS];
 #define CURRENT_SECTION(role_out, arm_out)                                     \
@@ -1439,8 +1580,14 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                         : UINT16_MAX;                                          \
     bool _in_if =                                                              \
         _top != UINT16_MAX && result->groups[_top].kind == SHELL_GROUP_IF;     \
-    (role_out) = _in_if ? if_role[_top] : SHELL_RANGE_ROLE_NONE;               \
-    (arm_out) = _in_if ? if_arm[_top] : 0;                                     \
+    bool _in_case =                                                            \
+        _top != UINT16_MAX && result->groups[_top].kind == SHELL_GROUP_CASE;   \
+    (role_out) = _in_if     ? if_role[_top]                                    \
+                 : _in_case ? SHELL_RANGE_ROLE_CASE                            \
+                            : SHELL_RANGE_ROLE_NONE;                           \
+    (arm_out) = _in_if     ? if_arm[_top]                                      \
+                : _in_case ? result->groups[_top].case_clause_count - 1        \
+                           : 0;                                                \
   } while (0)
 
   // Helper to trim outer whitespace and emit one parsed subcommand record.
@@ -1542,6 +1689,22 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     _group->command_count = (uint16_t)(subcmd_idx - _group->first_command);    \
   } while (0)
 
+#define CLOSE_CASE(start_val, end_val)                                         \
+  do {                                                                         \
+    result->groups[case_group].case_end_start = (start_val);                   \
+    CLOSE_GROUP(SHELL_GROUP_CASE, (end_val));                                  \
+    if (result->groups[case_group].command_count == 0) {                       \
+      current_type = SHELL_TYPE_SIMPLE;                                        \
+      current_pipe_input_mode = SHELL_PIPE_MODE_NONE;                          \
+    }                                                                          \
+    if (--case_group_depth == 0)                                               \
+      group_kinds &= (uint8_t)~SHELL_GROUP_CASE;                               \
+    group_depth--;                                                             \
+    last_closed_group_end = (end_val);                                         \
+    pos = subcmd_start = (end_val);                                            \
+    fast_case_boundary(&documents, pos, false);                                \
+  } while (0)
+
   uint32_t pos = 0;
   uint32_t subcmd_start = 0;
   /* Emitted fragments are not stage boundaries. Keep their grammar context
@@ -1581,6 +1744,61 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       continue;
     }
     char c = cmd[pos];
+    uint16_t case_group = UINT16_MAX;
+    if (case_group_depth && group_descriptor_depth) {
+      uint16_t top = group_descriptor_stack[group_descriptor_depth - 1];
+      if (result->groups[top].kind == SHELL_GROUP_CASE)
+        case_group = top;
+    }
+    if (case_group != UINT16_MAX && !case_body[case_group]) {
+      size_t start = shell_source_skip_inline_continuations(cmd, cmd_len, pos);
+      if (documents.state.pending_heredoc_count && start < cmd_len &&
+          (cmd[start] == '\n' || cmd[start] == '#')) {
+        /* Let the ordinary iterator consume the declaration line and data. */
+        while (documents.state.pending_heredoc_count &&
+               fast_array_context_next(&documents))
+          ;
+        pos = subcmd_start = (uint32_t)documents.state.position;
+        continue;
+      }
+      shell_source_case_arm_t arm;
+      shell_source_case_arm_boundary_t boundary =
+          shell_source_case_arm_boundary(cmd, cmd_len, start, &arm);
+      if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
+        goto invalid_case;
+      if (boundary == SHELL_SOURCE_CASE_ARM_END) {
+        CLOSE_CASE((uint32_t)arm.start, (uint32_t)arm.end);
+        continue;
+      }
+      if (result->case_clause_count == SHELL_MAX_CASE_CLAUSES) {
+        result->status = SHELL_STATUS_TRUNCATED;
+        goto truncated;
+      }
+      shell_group_t *group = &result->groups[case_group];
+      detect_features(cmd, (uint32_t)arm.patterns_start,
+                      (uint32_t)(arm.end - 1 - arm.patterns_start),
+                      &group->features, false, FAST_FEATURE_CASE_PATTERNS);
+      uint16_t clause = result->case_clause_count++;
+      if (group->case_clause_count == 0)
+        group->case_first_clause = clause;
+      else
+        result->case_clauses[last_case_clause[case_group]].next = clause;
+      group->case_clause_count++;
+      last_case_clause[case_group] = clause;
+      case_body[case_group] = true;
+      result->case_clauses[clause] = (shell_case_clause_t){
+          .start = (uint32_t)arm.start,
+          .patterns_start = (uint32_t)arm.patterns_start,
+          .body_start = (uint32_t)arm.end,
+          .first_command = (uint16_t)subcmd_idx,
+          .first_group = (uint16_t)result->group_count,
+          .next = UINT16_MAX,
+      };
+      pos = subcmd_start = (uint32_t)arm.end;
+      execution_pipeline_start = true;
+      fast_case_boundary(&documents, pos, true);
+      continue;
+    }
     if (!in_quotes && (c == '(' || c == '[') &&
         fast_lexical_token_at(&documents, pos) &&
         (documents.token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
@@ -1817,6 +2035,89 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         result->groups[group_descriptor_stack[group_descriptor_depth - 1]]
                 .first_command == subcmd_idx;
 
+    if (!in_quotes && arith_depth == 0 && substitution_paren_depth == 0 &&
+        (c == 'c' || (case_group != UINT16_MAX && (c == 'e' || c == ';'))) &&
+        fast_lexical_token_at(&documents, pos)) {
+      shell_keyword_kind_t keyword = documents.token_keyword;
+      if (keyword == SHELL_KEYWORD_CASE && !case_structure_checked) {
+        /* Diagnostic mode keeps unfinished or malformed case spellings
+         * lexical. A complete case uses the same structure as strict mode. */
+        case_structure_checked = true;
+        shell_error_t syntax =
+            shell_tokenizer_syntax_status(cmd, cmd_len, true);
+        if (syntax == SHELL_ETRUNC) {
+          memset(result, 0, sizeof(*result));
+          result->status = SHELL_STATUS_TRUNCATED;
+          return SHELL_ETRUNC;
+        }
+        collect_case = syntax == SHELL_OK;
+      }
+      if (keyword == SHELL_KEYWORD_CASE && collect_case) {
+        shell_source_case_header_t header;
+        if (shell_tokenizer_case_header(&documents.state,
+                                        documents.token.position +
+                                            documents.token.length,
+                                        &header) != SHELL_SOURCE_CASE_COMPLETE)
+          goto invalid_case;
+        shell_pipeline_prefix_state_t prefix = documents.before_prefix;
+        uint16_t modifiers = 0;
+        if (prefix.negation_count)
+          modifiers |= SHELL_CMD_MOD_PIPE_NEGATED;
+        if (prefix.time_mode != SHELL_PIPE_TIME_NONE)
+          modifiers |= SHELL_CMD_MOD_PIPE_TIMED;
+        OPEN_GROUP(SHELL_GROUP_CASE, pos, modifiers, prefix.negation_count,
+                   prefix.time_mode);
+        uint16_t opened = group_descriptor_stack[group_descriptor_depth - 1];
+        shell_group_t *group = &result->groups[opened];
+        group->case_selector_start = (uint32_t)header.selector_start;
+        group->case_selector_length =
+            (uint32_t)(header.selector_end - header.selector_start);
+        group->features = SHELL_FEAT_CASE;
+        detect_features(cmd, group->case_selector_start,
+                        group->case_selector_length, &group->features, false,
+                        FAST_FEATURE_CONDITIONAL_WORD);
+        group->case_first_clause = UINT16_MAX;
+        case_group_depth++;
+        retained_case = true;
+        group_depth++;
+        group_kinds |= SHELL_GROUP_CASE;
+        pos = subcmd_start = (uint32_t)header.end;
+        fast_case_boundary(&documents, pos, true);
+        continue;
+      }
+      shell_token_type_t type = documents.token.type;
+      if (case_group != UINT16_MAX && (keyword == SHELL_KEYWORD_ESAC ||
+                                       type == SHELL_TOKEN_CASE_TERMINATE ||
+                                       type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+                                       type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+        if (subcmd_start < pos)
+          FLUSH_PENDING_RANGE();
+        shell_case_clause_t *clause =
+            &result->case_clauses[last_case_clause[case_group]];
+        clause->body_end = pos;
+        clause->command_count = (uint16_t)(subcmd_idx - clause->first_command);
+        clause->group_count =
+            (uint16_t)(result->group_count - clause->first_group);
+        uint32_t end = pos + (uint32_t)documents.token.length;
+        if (keyword == SHELL_KEYWORD_ESAC) {
+          CLOSE_CASE(pos, end);
+        } else {
+          clause->terminator = type == SHELL_TOKEN_CASE_TERMINATE
+                                   ? SHELL_CASE_END_BREAK
+                               : type == SHELL_TOKEN_CASE_FALLTHROUGH
+                                   ? SHELL_CASE_END_FALLTHROUGH
+                                   : SHELL_CASE_END_TEST_NEXT;
+          case_body[case_group] = false;
+          pos = subcmd_start = end;
+          current_type = SHELL_TYPE_SIMPLE;
+          current_pipe_input_mode = SHELL_PIPE_MODE_NONE;
+          comment_start = UINT32_MAX;
+          fast_case_boundary(&documents, pos, true);
+        }
+        continue;
+      }
+    }
+
     /* `if` opens a group that runs to its `fi`; `then`, `elif` and `else`
      * start its next list. The keywords are structure: they belong to no
      * range, as the braces of a brace group do not. A keyword with no `if`
@@ -1825,6 +2126,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         (c == 'i' || c == 't' || c == 'e' || c == 'f') &&
         fast_lexical_token_at(&documents, pos) &&
         documents.token_keyword != SHELL_KEYWORD_NONE &&
+        documents.token_keyword != SHELL_KEYWORD_ESAC &&
         (documents.before_syntax_end <= subcmd_start ||
          documents.token_after_compound ||
          (execution_pipeline_start && documents.before_prefix_open))) {
@@ -2948,7 +3250,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     pos++;
   }
 
-  if (brace_group_depth != 0 || brace_group_stack_depth != 0) {
+  if (case_group_depth || brace_group_depth != 0 ||
+      brace_group_stack_depth != 0) {
+  invalid_case:
     result->status = SHELL_STATUS_ERROR;
     result->count = subcmd_idx;
     return SHELL_EPARSE;
@@ -2996,12 +3300,11 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     }
   }
 
-  /* Control compounds are deliberately outside this range tokenizer's grammar.
-   * The lexer-aware scan rejects incomplete forms while allowing complete
-   * forms through to higher-level APIs, which reject unsupported execution
-   * semantics before producing canonical records or dependency graphs. */
-  if (shell_tokenizer_control_syntax(cmd, cmd_len) ==
-      SHELL_CONTROL_SYNTAX_INCOMPLETE) {
+  /* The diagnostic path still relies on the control scan for compounds it
+   * has not represented. Strict case parses already checked complete grammar.
+   */
+  if (!retained_case && shell_tokenizer_control_syntax(cmd, cmd_len) ==
+                            SHELL_CONTROL_SYNTAX_INCOMPLETE) {
     result->status = SHELL_STATUS_ERROR;
     result->count = subcmd_idx;
     return SHELL_EPARSE;
@@ -3012,8 +3315,14 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
    * from the structural scan above, so no second raw-byte operator pass is
    * needed here. */
   if (subcmd_idx == 0) {
-    if (shell_source_empty_kind(cmd, cmd_len) != SHELL_SOURCE_NONEMPTY) {
+    if (retained_case ||
+        shell_source_empty_kind(cmd, cmd_len) != SHELL_SOURCE_NONEMPTY) {
       result->count = 0;
+      if (retained_case &&
+          !normalize_pipeline_modifiers(cmd, cmd_len, result)) {
+        result->status = SHELL_STATUS_ERROR;
+        return SHELL_EPARSE;
+      }
       normalize_result_metadata(cmd, cmd_len, result);
       result->status = SHELL_STATUS_OK;
       return SHELL_OK;
@@ -3101,9 +3410,12 @@ shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
       limits ? limits->workspace_size : 0);
   shell_error_t error =
       shell_parse_fast_impl(cmd, cmd_len, limits, result, false);
-  if (shell_source_scratch_exhausted()) {
+  bool out_of_work = shell_source_work_exhausted();
+  if (out_of_work || shell_source_scratch_exhausted()) {
     memset(result, 0, sizeof(*result));
     result->status = SHELL_STATUS_TRUNCATED;
+    if (out_of_work)
+      result->status |= SHELL_STATUS_WORK_LIMIT;
     error = SHELL_ETRUNC;
   }
   shell_source_workspace_end(previous);

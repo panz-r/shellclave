@@ -184,12 +184,15 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   (void)shell_source_bytes_valid(NULL, 0);
 #elif TEST_BAD == 48
   shell_command_t *commands = NULL;
-  (void)shell_tokenize_prevalidated_commands(NULL, 0, true, &commands, &start);
+  (void)shell_tokenize_prevalidated_commands(NULL, 0, true, &commands, &start,
+                                             true, NULL);
 #elif TEST_BAD == 49
-  (void)shell_tokenize_prevalidated_commands("echo", 4, true, NULL, &start);
+  (void)shell_tokenize_prevalidated_commands("echo", 4, true, NULL, &start,
+                                             true, NULL);
 #elif TEST_BAD == 50
   shell_command_t *commands = NULL;
-  (void)shell_tokenize_prevalidated_commands("echo", 4, true, &commands, NULL);
+  (void)shell_tokenize_prevalidated_commands("echo", 4, true, &commands, NULL,
+                                             true, NULL);
 #elif TEST_BAD == 51
   rebase_tokens(NULL, 0, 0, NULL);
 #elif TEST_BAD == 52

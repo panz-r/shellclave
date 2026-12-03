@@ -11,20 +11,27 @@
 
 #include "shell_depgraph.h"
 #include "shell_source_scan_work_internal.h"
+#define SHELL_PMAP_CHARGE(units) shell_source_work_charge(units)
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 /* Count persistent-map structural steps (shell_pmap_internal.h). */
 #define SHELL_PMAP_WORK()                                                      \
-  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_MAP_STEPS)
+  do {                                                                         \
+    shell_source_work_charge(1);                                               \
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_MAP_STEPS);           \
+  } while (0)
 #define SHELL_PMAP_FRESH()                                                     \
   shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_UNION_FRESH)
 #define SHELL_PMAP_MEMO_HIT()                                                  \
   shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_UNION_MEMO_HITS)
+#else
+#define SHELL_PMAP_WORK() ((void)shell_source_work_charge(1))
 #endif
 #include "shell_arithmetic_internal.h"
 #include "shell_ascii.h"
 #include "shell_avl_index_internal.h"
 #include "shell_bash_options_internal.h"
 #include "shell_builtin_internal.h"
+#include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_fd_occupancy_internal.h"
@@ -48,7 +55,11 @@
 #include <string.h>
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-#define DEP_METADATA_WORK(kind) shellsplit_test_metadata_charge(kind)
+#define DEP_METADATA_WORK(kind)                                                \
+  do {                                                                         \
+    shell_source_work_charge(1);                                               \
+    shellsplit_test_metadata_charge(kind);                                     \
+  } while (0)
 #define DEP_TRACE(kind, outcome) shellsplit_test_trace(kind, outcome)
 /* The position of an access kind's bit, for a decision event: at most 31, and
  * 31 for no bit or one that high. */
@@ -57,7 +68,7 @@
        ? (unsigned)__builtin_ctzll((unsigned long long)(access))               \
        : 31u)
 #else
-#define DEP_METADATA_WORK(kind) ((void)0)
+#define DEP_METADATA_WORK(kind) ((void)shell_source_work_charge(1))
 #define DEP_TRACE(kind, outcome) ((void)0)
 #endif
 
@@ -2601,6 +2612,13 @@ typedef struct {
   bool wrapper[DEP_EXECUTION_EVENT_CAPACITY];
 } dep_async_plan_t;
 
+typedef struct {
+  shell_case_dispatch_t group[SHELL_MAX_GROUPS];
+  uint16_t arm_base[SHELL_MAX_GROUPS];
+  bool possible[SHELL_MAX_CASE_CLAUSES];
+  bool join_imprecise[SHELL_MAX_GROUPS];
+} dep_case_plan_t;
+
 /* Structural parsing discovers a recursive shell before the enclosing graph
  * has completed route resolution.  Keep the source metadata required to
  * replay only the descriptor state visible at that exact expansion point. */
@@ -2610,6 +2628,7 @@ typedef struct {
   const shell_parse_result_t *fast;
   const shell_execution_map_t *execution;
   const dep_async_plan_t *async;
+  dep_case_plan_t *cases;
   const uint32_t *node_range;
   const uint32_t *range_node;
   const uint32_t *group_node;
@@ -3299,6 +3318,7 @@ struct dep_route_journal {
   /* Shared by construction and replay; recursive imports can retain symbols
    * after the corresponding journal-local allocation keys retire. */
   uint32_t *next_selector;
+  uint32_t widenings;
   dep_read_observations_t read_observations;
   bool scratch_observable;
   /* Some save with several possible places has marked them; until then no
@@ -3799,10 +3819,10 @@ typedef struct {
   dep_fd_flow_t entry[DEP_EXECUTION_EVENT_CAPACITY];
   dep_route_state_t selected[DEP_EXECUTION_EVENT_CAPACITY];
   dep_fd_flow_t setup_failure[SHELL_MAX_GROUPS];
-  /* Per `if` group, while its lists are walked (dep_fd_if_enter): the failed
-   * outcome of the latest condition, parked for the list that runs on failure,
-   * and the outcomes of the `then` lists already finished. if_section is the
-   * list of its latest event, a shell_range_t role and arm. */
+  /* Per `if` group, while its lists are walked (dep_fd_branch_enter): the
+   * failed outcome of the latest condition, parked for the list that runs on
+   * failure, and the outcomes of the `then` lists already finished. if_section
+   * is the list of its latest event, a shell_range_t role and arm. */
   dep_fd_flow_t if_failure[SHELL_MAX_GROUPS];
   dep_fd_flow_t if_exit[SHELL_MAX_GROUPS];
   uint8_t if_section[SHELL_MAX_GROUPS][2];
@@ -3819,8 +3839,8 @@ typedef struct {
   uint8_t execution[DEP_EXECUTION_EVENT_CAPACITY];
   uint8_t scoped_execution[DEP_EXECUTION_EVENT_CAPACITY];
   uint8_t entry_status[DEP_EXECUTION_EVENT_CAPACITY];
+  shell_dep_edge_type_t entry_connector[DEP_EXECUTION_EVENT_CAPACITY];
   uint8_t async_entry_status[DEP_EXECUTION_EVENT_CAPACITY];
-  uint8_t incoming[SHELL_MAX_GROUPS];
   uint32_t last[SHELL_MAX_GROUPS + 1];
   uint32_t group_event[SHELL_MAX_GROUPS];
   uint32_t active[SHELL_MAX_GROUPS];
@@ -9469,13 +9489,14 @@ static SHELL_NONNULL(1) int32_t
   return parent == UINT16_MAX ? -1 : (int32_t)parent;
 }
 
-/* Whether the event's scope is an `if`, and which of its lists the event is in:
- * a shell_range_role_t and the arm of the `if`/`elif` it belongs to. Events of
- * any other scope are in no section. */
+/* Identify an event's immediate list and arm within an if or case group. */
 static bool dep_event_section(const dep_parse_context_t *context,
                               uint32_t event, uint8_t *role, uint8_t *arm) {
   int32_t scope = dep_snapshot_event_group(context, event);
-  if (scope < 0 || context->fast->groups[scope].kind != SHELL_GROUP_IF)
+  if (scope < 0)
+    return false;
+  uint8_t kind = context->fast->groups[scope].kind;
+  if (kind != SHELL_GROUP_IF && kind != SHELL_GROUP_CASE)
     return false;
   if (event < SHELL_MAX_GROUPS) {
     *role = context->fast->groups[event].role;
@@ -9527,7 +9548,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_execution_events(
       if (dep_event_section(context, owners[i].owner, &role, &arm) &&
           (role != section[scope][0] || arm != section[scope][1]) &&
           role != SHELL_RANGE_ROLE_THEN)
-        previous[i] = cond[scope];
+        previous[i] = role == SHELL_RANGE_ROLE_CASE ? UINT32_MAX : cond[scope];
     }
     for (uint32_t i = begin; i < end; i++) {
       uint32_t scope =
@@ -9656,19 +9677,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
     uint32_t event = events[index].owner;
     if (event >= SHELL_MAX_GROUPS) {
       uint8_t status = context->event_static_status[event];
-      dep_control_decision(status,
-                           dep_snapshot_connector_type(
-                               context->execution->pipeline
-                                   .range_connector[event - SHELL_MAX_GROUPS]),
+      dep_control_decision(status, stream->entry_connector[index],
                            stream->entry_status[index], &stream->status[index]);
-      if (context->execution->pipeline
-              .range_connector[event - SHELL_MAX_GROUPS] ==
-          SHELL_TYPE_PIPELINE) {
-        if (stream->execution[index] == DEP_EXECUTION_NEVER)
-          stream->status[index] = stream->entry_status[index];
-        else if (stream->execution[index] == DEP_EXECUTION_MAYBE)
-          stream->status[index] |= stream->entry_status[index];
-      }
     }
   }
   while (stream->cursor < limit) {
@@ -9697,38 +9707,49 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
             body |= DEP_STATUS_MAY_SUCCEED;
         }
       }
+      if (context->fast->groups[group].kind == SHELL_GROUP_CASE) {
+        body = stream->if_exit[group] | (last == UINT32_MAX ? 0 : body);
+        if (context->cases->group[group].empty_success)
+          body |= DEP_STATUS_MAY_SUCCEED;
+      }
       dep_group_completion_t completion = dep_group_completion(context, group);
       body = dep_group_completed_status(&completion, body);
-      const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
       uint32_t event = stream->group_event[group];
-      dep_control_decision(body,
-                           dep_snapshot_group_predecessor_type(context, group),
-                           stream->incoming[group], &stream->status[event]);
-      if (pipeline->group_connector[group] == SHELL_TYPE_PIPELINE) {
-        if (stream->execution[event] == DEP_EXECUTION_NEVER)
-          stream->status[event] = stream->incoming[group];
-        else if (stream->execution[event] == DEP_EXECUTION_MAYBE)
-          stream->status[event] |= stream->incoming[group];
-      }
+      dep_control_decision(body, stream->entry_connector[event],
+                           stream->entry_status[event], &stream->status[event]);
     }
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
     uint32_t event = events[index].owner;
     int32_t scope = dep_snapshot_event_group(context, event);
+    const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
+    uint16_t source_connector =
+        event < SHELL_MAX_GROUPS
+            ? pipeline->group_connector[event]
+            : pipeline->range_connector[event - SHELL_MAX_GROUPS];
+    shell_dep_edge_type_t connector =
+        dep_snapshot_connector_type(source_connector);
     uint8_t incoming;
-    if (previous[index] != UINT32_MAX)
+    if (source_connector == SHELL_TYPE_PIPELINE &&
+        previous[index] != UINT32_MAX) {
+      /* A pipeline member inherits the status and list guard from the
+       * beginning of its pipeline. Its neighbor's completion belongs to a
+       * different interpreter, even when both members are compounds. */
+      incoming = stream->entry_status[previous[index]];
+      connector = stream->entry_connector[previous[index]];
+    } else if (previous[index] != UINT32_MAX) {
       incoming = dep_control_completed_status(
           context, stream, events[previous[index]].owner, previous[index]);
-    else if (scope < 0)
+    } else if (scope < 0) {
       incoming = DEP_STATUS_EITHER;
-    else {
-      /* A compound's first command inherits the entering list status. Group
-       * setup does not introduce an arbitrary status on its successful path. */
-      shell_dep_edge_type_t entry_connector =
-          dep_snapshot_group_predecessor_type(context, (uint32_t)scope);
+    } else {
+      /* A compound's first command inherits only the entry paths that run
+       * the compound, including the guard on a containing pipeline. */
+      uint32_t parent = stream->group_event[scope];
+      shell_dep_edge_type_t entry_connector = stream->entry_connector[parent];
       uint8_t run = entry_connector == SHELL_EDGE_AND  ? DEP_STATUS_MAY_SUCCEED
                     : entry_connector == SHELL_EDGE_OR ? DEP_STATUS_MAY_FAIL
                                                        : DEP_STATUS_EITHER;
-      incoming = stream->incoming[scope] & run;
+      incoming = stream->entry_status[parent] & run;
       if (incoming)
         incoming = dep_expansion_status(context, (uint32_t)scope, incoming);
     }
@@ -9736,10 +9757,22 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
      * that of an `else` list or `elif` condition on its failure. Terminating
      * statuses pass either way. */
     uint8_t role, arm;
+    bool optional_case_arm = false;
     if (dep_event_section(context, event, &role, &arm)) {
       uint8_t *section = stream->if_section[scope];
-      if (previous[index] != UINT32_MAX &&
-          (role != section[0] || arm != section[1])) {
+      if (role == SHELL_RANGE_ROLE_CASE) {
+        if (section[0] == SHELL_RANGE_ROLE_CASE && arm != section[1]) {
+          uint32_t exit = stream->last[scope + 1];
+          stream->if_exit[scope] |= dep_control_completed_status(
+              context, stream, events[exit].owner, exit);
+        }
+        bool selected =
+            context->cases->possible[context->cases->arm_base[scope] + arm];
+        if (!selected)
+          incoming = 0;
+        optional_case_arm = context->cases->group[scope].choices > 1;
+      } else if (previous[index] != UINT32_MAX &&
+                 (role != section[0] || arm != section[1])) {
         incoming &= (uint8_t)(DEP_STATUS_STOP | (role == SHELL_RANGE_ROLE_THEN
                                                      ? DEP_STATUS_MAY_SUCCEED
                                                      : DEP_STATUS_MAY_FAIL));
@@ -9776,29 +9809,9 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
       stream->async_entry_status[event] = incoming;
     uint8_t status = context->event_static_status[event];
     stream->entry_status[index] = incoming;
-    shell_dep_edge_type_t connector =
-        event < SHELL_MAX_GROUPS
-            ? dep_snapshot_group_predecessor_type(context, event)
-            : dep_snapshot_connector_type(
-                  context->execution->pipeline
-                      .range_connector[event - SHELL_MAX_GROUPS]);
+    stream->entry_connector[index] = connector;
     stream->execution[index] = (uint8_t)dep_control_decision(
         status, connector, incoming, &stream->status[index]);
-    uint16_t source_connector =
-        event < SHELL_MAX_GROUPS
-            ? context->execution->pipeline.group_connector[event]
-            : context->execution->pipeline
-                  .range_connector[event - SHELL_MAX_GROUPS];
-    if (source_connector == SHELL_TYPE_PIPELINE &&
-        previous[index] != UINT32_MAX) {
-      /* Every stage enters with its pipeline, not with the return status of
-       * the preceding stage. A skipped first stage cannot launch later ones. */
-      stream->execution[index] = stream->execution[previous[index]];
-      if (stream->execution[index] == DEP_EXECUTION_NEVER)
-        stream->status[index] = incoming;
-      else if (stream->execution[index] == DEP_EXECUTION_MAYBE)
-        stream->status[index] |= incoming;
-    }
     stream->scoped_execution[index] =
         (uint8_t)(scope < 0
                       ? (dep_execution_certainty_t)stream->execution[index]
@@ -9806,6 +9819,9 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
                             (dep_execution_certainty_t)stream->execution[index],
                             (dep_execution_certainty_t)stream->scoped_execution
                                 [stream->group_event[scope]]));
+    if (optional_case_arm &&
+        stream->scoped_execution[index] == DEP_EXECUTION_ALWAYS)
+      stream->scoped_execution[index] = DEP_EXECUTION_MAYBE;
     if (scope >= 0) {
       uint32_t scope_owner = context->group_node[scope];
       if (scope_owner != UINT32_MAX &&
@@ -9815,7 +9831,6 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_control_stream_advance(
     stream->last[scope + 1] = index;
     if (event < SHELL_MAX_GROUPS) {
       stream->group_event[event] = index;
-      stream->incoming[event] = incoming;
       stream->active[stream->depth++] = event;
     }
     stream->cursor++;
@@ -9951,6 +9966,15 @@ static SHELL_NONNULL(1) void dep_cwd_add(dep_cwd_flow_t *flow, unsigned outcome,
   flow->mask |= bit;
 }
 
+static SHELL_NONNULL(1, 4) void dep_case_cwd_add(dep_cwd_flow_t *flow,
+                                                 unsigned outcome,
+                                                 dep_cwd_state_t state,
+                                                 bool *join_imprecise) {
+  bool known = (flow->mask & (1u << outcome)) && flow->state[outcome].known;
+  dep_cwd_add(flow, outcome, state);
+  *join_imprecise |= (known || state.known) && !flow->state[outcome].known;
+}
+
 /* A missing path leaves the diagnostic directory unchanged. Only present
  * outcomes contribute to a real expansion context. */
 static SHELL_NONNULL(1) dep_cwd_state_t
@@ -9991,9 +10015,10 @@ static SHELL_NONNULL(1) uint8_t
                                       : DEP_STATUS_EITHER;
 }
 
-/* See dep_fd_if_enter: park the failed outcome of a condition while its `then`
- * list runs, and bank the list's outcomes when an `else` or `elif` follows. */
-static SHELL_NONNULL(1) void dep_cwd_if_enter(
+/* See dep_fd_branch_enter: park the failed outcome of a condition while its
+ * `then` list runs, and bank the list's outcomes when an `else` or `elif`
+ * follows. */
+static SHELL_NONNULL(1) void dep_cwd_branch_enter(
     const dep_parse_context_t *context, uint32_t event) {
   uint8_t role, arm;
   if (!dep_event_section(context, event, &role, &arm))
@@ -10004,6 +10029,23 @@ static SHELL_NONNULL(1) void dep_cwd_if_enter(
   if (role == section[0] && arm == section[1])
     return;
   dep_cwd_flow_t *flow = &frame->cwd_scope[group + 1];
+  if (role == SHELL_RANGE_ROLE_CASE) {
+    if (section[0] == SHELL_RANGE_ROLE_NONE)
+      frame->cwd_if_failure[group] = *flow;
+    for (unsigned outcome = section[0] == SHELL_RANGE_ROLE_NONE ? 2 : 0;
+         outcome < 5; outcome++)
+      if (flow->mask & (1u << outcome))
+        dep_case_cwd_add(&frame->cwd_if_exit[group], outcome,
+                         flow->state[outcome],
+                         &context->cases->join_imprecise[group]);
+    *flow = frame->cwd_if_failure[group];
+    bool possible =
+        context->cases->possible[context->cases->arm_base[group] + arm];
+    flow->mask = possible ? flow->mask & DEP_STATUS_EITHER : 0;
+    section[0] = role;
+    section[1] = arm;
+    return;
+  }
   if (section[0] != SHELL_RANGE_ROLE_NONE) {
     if (role == SHELL_RANGE_ROLE_THEN) {
       frame->cwd_if_failure[group] = (dep_cwd_flow_t){0};
@@ -10027,20 +10069,37 @@ static SHELL_NONNULL(1) void dep_cwd_if_enter(
 
 /* The group's body flow becomes the outcomes of every list that ran; with no
  * `else` the last condition failing returns success. */
-static SHELL_NONNULL(1) void dep_cwd_if_finish(
+static SHELL_NONNULL(1) void dep_cwd_branch_finish(
     const dep_parse_context_t *context, uint32_t group) {
   dep_snapshot_frame_t *frame = context->snapshot;
-  if (context->fast->groups[group].kind != SHELL_GROUP_IF ||
-      frame->cwd_if_section[group][0] == SHELL_RANGE_ROLE_NONE)
+  uint8_t kind = context->fast->groups[group].kind;
+  if ((kind != SHELL_GROUP_IF && kind != SHELL_GROUP_CASE) ||
+      (kind == SHELL_GROUP_IF &&
+       frame->cwd_if_section[group][0] == SHELL_RANGE_ROLE_NONE))
     return;
   dep_cwd_flow_t *flow = &frame->cwd_scope[group + 1];
   dep_cwd_flow_t *exit = &frame->cwd_if_exit[group];
-  for (unsigned outcome = 0; outcome < 5; outcome++)
-    if (flow->mask & (1u << outcome))
-      dep_cwd_add(exit, outcome, flow->state[outcome]);
-  if (frame->cwd_if_section[group][0] == SHELL_RANGE_ROLE_THEN &&
-      (frame->cwd_if_failure[group].mask & DEP_STATUS_MAY_FAIL))
-    dep_cwd_add(exit, 0, frame->cwd_if_failure[group].state[1]);
+  bool no_arm_event = kind == SHELL_GROUP_CASE &&
+                      frame->cwd_if_section[group][0] == SHELL_RANGE_ROLE_NONE;
+  if (kind == SHELL_GROUP_CASE) {
+    bool *imprecise = &context->cases->join_imprecise[group];
+    for (unsigned outcome = no_arm_event ? 2 : 0; outcome < 5; outcome++)
+      if (flow->mask & (1u << outcome))
+        dep_case_cwd_add(exit, outcome, flow->state[outcome], imprecise);
+    const dep_cwd_flow_t *entry =
+        no_arm_event ? flow : &frame->cwd_if_failure[group];
+    if (context->cases->group[group].empty_success)
+      for (unsigned outcome = 0; outcome < 2; outcome++)
+        if (entry->mask & (1u << outcome))
+          dep_case_cwd_add(exit, 0, entry->state[outcome], imprecise);
+  } else {
+    for (unsigned outcome = 0; outcome < 5; outcome++)
+      if (flow->mask & (1u << outcome))
+        dep_cwd_add(exit, outcome, flow->state[outcome]);
+    if (frame->cwd_if_section[group][0] == SHELL_RANGE_ROLE_THEN &&
+        (frame->cwd_if_failure[group].mask & DEP_STATUS_MAY_FAIL))
+      dep_cwd_add(exit, 0, frame->cwd_if_failure[group].state[1]);
+  }
   *flow = *exit;
   *exit = (dep_cwd_flow_t){0};
   frame->cwd_if_failure[group] = (dep_cwd_flow_t){0};
@@ -10062,7 +10121,7 @@ static SHELL_NONNULL(1, 3, 4,
     frame->cwd_scope[0].state[0] = frame->cwd_scope[0].state[1] = incoming;
     frame->cwd_initialized = true;
   }
-  dep_cwd_if_enter(context, event);
+  dep_cwd_branch_enter(context, event);
   dep_cwd_flow_t *flow = &frame->cwd_scope[scope];
   if (scope == 0) {
     const shell_pipeline_index_t *pipeline = &context->execution->pipeline;
@@ -10192,7 +10251,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
       break;
     frame->cwd_depth--;
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
-    dep_cwd_if_finish(context, group);
+    dep_cwd_branch_finish(context, group);
     dep_cwd_flow_t body = frame->cwd_scope[group + 1];
     dep_cwd_state_t entry = {groups[group].entry_cwd_offset,
                              groups[group].entry_cwd_known,
@@ -10457,6 +10516,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     dep_snapshot_advance(shell_dep_graph_t *graph,
                          const dep_parse_context_t *context,
                          dep_snapshot_table_t **entry) {
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
   dep_route_workspace_t *workspace = context->workspace;
   dep_route_journal_t *changes = &workspace->journal;
   dep_snapshot_frame_t *frame = context->snapshot;
@@ -12193,8 +12254,8 @@ static SHELL_NONNULL(1) bool dep_snapshot_complete_groups(
     frame->active_group_count--;
     workspace->journal.diagnostics = &frame->diagnostics;
     workspace->journal.diagnostic_owner = context->group_node[group];
-    if (!dep_fd_if_finish(context, &frame->fd_stream, group,
-                          &workspace->journal))
+    if (!dep_fd_branch_finish(context, &frame->fd_stream, group,
+                              &workspace->journal))
       return false;
     frame->group_scope[group] = frame->fd_stream.scope[group + 1];
     frame->group_failure[group] = frame->fd_stream.setup_failure[group];
@@ -12754,10 +12815,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_retain_owner_io(
  * part of its stderr output. An unhandled one has no dependency model
  * (SHELL_DEP_EUNMODELED). A read error never stops execution, so handling
  * applies even to a certain one. */
-/* Whether the list of an `if` that holds the ranges up to last_range, in the
- * section (role, arm), ends there: the next range is outside the group or in
- * another section. */
-static SHELL_NONNULL(1) bool dep_if_list_ends_at(
+/* Whether the ranges up to last_range finish a branch: the next range is
+ * outside the group or belongs to another list or arm. */
+static SHELL_NONNULL(1) bool dep_branch_list_ends_at(
     const dep_parse_context_t *context, uint16_t group, uint8_t role,
     uint8_t arm, uint32_t last_range) {
   const shell_parse_result_t *fast = context->fast;
@@ -12808,8 +12868,9 @@ static SHELL_NONNULL(1) bool dep_read_status_consumed(
     const shell_group_t *compound = &context->fast->groups[group];
     uint32_t group_last =
         (uint32_t)compound->first_command + compound->command_count - 1u;
-    if (compound->kind == SHELL_GROUP_IF) {
-      bool ends = dep_if_list_ends_at(context, group, role, arm, last);
+    if (compound->kind == SHELL_GROUP_IF ||
+        compound->kind == SHELL_GROUP_CASE) {
+      bool ends = dep_branch_list_ends_at(context, group, role, arm, last);
       if (role == SHELL_RANGE_ROLE_CONDITION)
         return ends;
       if (!ends)
@@ -15648,6 +15709,83 @@ static shell_dep_error_t dep_connect_word_substitutions(
       snapshot_phase, consumer_node, DEP_SUBST_SHELL_WORD);
 }
 
+/* Read documents carry a logical parameter name and no assignment value. */
+typedef struct {
+  shell_dep_graph_t *graph;
+  uint32_t owner, max_nodes, max_edges;
+} dep_parameter_reads_t;
+
+static SHELL_NONNULL(1, 3) void dep_parameter_read(const char *name,
+                                                   size_t length,
+                                                   void *context) {
+  dep_parameter_reads_t *reads = context;
+  shell_dep_graph_t *graph = reads->graph;
+  if (graph->node_count == reads->max_nodes ||
+      graph->edge_count == reads->max_edges || length > UINT32_MAX) {
+    graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    return;
+  }
+  uint32_t document = graph->node_count++;
+  graph->nodes[document] =
+      (shell_dep_node_t){.type = SHELL_NODE_DOC,
+                         .doc = {.kind = SHELL_DOC_ENVVAR,
+                                 .name = name,
+                                 .name_len = (uint32_t)length}};
+  shell_dep_edge_t *edge = &graph->edges[graph->edge_count++];
+  dep_init_edge(edge, document, reads->owner, SHELL_EDGE_ENV, SHELL_DIR_FORWARD,
+                SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE);
+  edge->flags = SHELL_DEP_EDGE_FLAG_ENV_READ;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
+    dep_select_case(shell_dep_graph_t *graph,
+                    const dep_parse_context_t *context, uint32_t group,
+                    const dep_token_t *word, const char *cwd) {
+  uint32_t owner = context->group_node[group];
+  bool eligible = dep_owner_phase_active(context, owner, DEP_SNAPSHOT_BODY_WORD,
+                                         UINT32_MAX);
+  const shell_dep_word_value_t *resolved;
+  shell_dep_error_t error = dep_resolve_word(graph, context, word, cwd, owner,
+                                             SHELL_EXPAND_WORD_CASE_SUBJECT,
+                                             eligible, UINT32_MAX, &resolved);
+  if (error != SHELL_DEP_OK)
+    return error;
+
+  const char *subject = NULL;
+  size_t length = 0;
+  char local[SHELL_CASE_LOCAL_BYTES];
+  size_t mark = shell_source_scratch_mark();
+  if (resolved && resolved->resolved) {
+    subject = resolved->first;
+    length = resolved->first_length;
+  } else if (!shell_source_word_has_dynamic_syntax_in_context(
+                 word->start, word->len, SHELL_SOURCE_WORD_CASE)) {
+    char *decoded = word->len <= sizeof(local)
+                        ? local
+                        : shell_source_scratch_take(word->len);
+    if (!decoded)
+      return SHELL_DEP_ETRUNC;
+    if (shell_process_write_word_value(word->start, word->len, decoded,
+                                       word->len,
+                                       &length) != SHELL_PROCESS_OK) {
+      shell_source_scratch_release(mark);
+      return SHELL_DEP_EPARSE;
+    }
+    subject = decoded;
+  }
+  dep_case_plan_t *plan = context->cases;
+  shell_error_t parsed = shell_case_select_arms(
+      context->cmd, context->fast, &context->fast->groups[group], subject,
+      length, plan->possible + plan->arm_base[group], &plan->group[group]);
+  graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
+  graph->nodes[owner].group.case_selection_approximate =
+      eligible && plan->group[group].choices > 1;
+  shell_source_scratch_release(mark);
+  return parsed == SHELL_OK       ? SHELL_DEP_OK
+         : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC
+                                  : SHELL_DEP_EPARSE;
+}
+
 #include "shell_depgraph_conditional_impl.h"
 
 /* Installed document spans belong to this command's execution stage. Advance
@@ -16445,6 +16583,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       return SHELL_DEP_EPARSE;
     }
     out->status = SHELL_DEP_STATUS_TRUNCATED;
+    if (fast_result.status & SHELL_STATUS_WORK_LIMIT)
+      out->status |= SHELL_DEP_STATUS_WORK_LIMIT;
     return SHELL_DEP_ETRUNC;
   }
   shell_source_empty_kind_t empty = fast_result.count
@@ -16482,7 +16622,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   shell_semantic_result_t inspected = shell_tokenizer_inspect_semantics(
       cmd, cmd_len, dep_observe_descriptor_token, dep_observe_read_fd,
       dep_observe_process, observable.tests ? dep_observe_presence : NULL,
-      observable.tests ? dep_observe_test : NULL, &observable);
+      observable.tests ? dep_observe_test : NULL, &observable, &fast_result);
   if (inspected == SHELL_SEMANTIC_UNSUPPORTED) {
     out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EPARSE;
@@ -16501,7 +16641,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         dep_low_observation_compare);
   out->status = fast_result.status;
 
-  if (fast_result.count == 0) {
+  if (fast_result.count == 0 && fast_result.group_count == 0) {
     /* The shared lexical classifier includes erased physical continuations. */
     streams->empty_kind = (uint8_t)empty;
     return (out->status & SHELL_DEP_STATUS_TRUNCATED) ? SHELL_DEP_ETRUNC
@@ -16620,6 +16760,13 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     node->group.pipeline_time_mode =
         (shell_pipeline_time_mode_t)group->pipeline_time_mode;
     node->group.pipeline_time_id = 0;
+    node->group.case_selector = group->kind == SHELL_GROUP_CASE
+                                    ? cmd + group->case_selector_start
+                                    : NULL;
+    node->group.case_selector_length = group->case_selector_length;
+    node->group.case_selector_unresolved = false;
+    node->group.case_selection_approximate = false;
+    node->group.case_join_imprecise = false;
     node->group.parent =
         group->parent == UINT16_MAX || group_node[group->parent] == UINT32_MAX
             ? UINT32_MAX
@@ -16699,6 +16846,12 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     route_workspace->snapshot_frames[depth].prepared_source[owner] = UINT32_MAX;
   }
   dep_async_plan_t async = {0};
+  dep_case_plan_t cases = {0};
+  uint16_t arm_base = 0;
+  for (uint32_t group = 0; group < fast_result.group_count; group++) {
+    cases.arm_base[group] = arm_base;
+    arm_base += fast_result.groups[group].case_clause_count;
+  }
   uint32_t semantic_barrier = UINT32_MAX;
   const dep_parse_context_t parse_context = {
       .cmd = cmd,
@@ -16706,6 +16859,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       .fast = &fast_result,
       .execution = &execution,
       .async = &async,
+      .cases = &cases,
       .node_range = node_range,
       .range_node = range_node,
       .group_node = group_node,
@@ -17039,6 +17193,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
    * group entry, after preceding commands and before the first body command.
    * A final iteration enters even a valid zero-range group. */
   for (uint32_t si = 0; si <= fast_result.count; si++) {
+    if (shell_source_work_exhausted())
+      return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     uint32_t boundary =
         si < fast_result.count ? fast_result.cmds[si].start : (uint32_t)cmd_len;
     /* Parser groups are in lexical entry order (parents before children). */
@@ -17152,6 +17308,28 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           &group_exec[group].setup_can_fail);
       if (setup_error != SHELL_DEP_OK)
         return dep_stop_graph_construction(out, setup_error);
+      const shell_group_t *descriptor = &fast_result.groups[group];
+      if (descriptor->kind == SHELL_GROUP_CASE) {
+        dep_token_t selector = {cmd + descriptor->case_selector_start,
+                                descriptor->case_selector_length};
+        dep_parameter_reads_t reads = {out, group_node[group], max_nodes,
+                                       max_edges};
+        if (dep_owner_phase_active(&parse_context, reads.owner,
+                                   DEP_SNAPSHOT_BODY_WORD, UINT32_MAX) &&
+            !shell_conditional_visit_parameters(selector.start, selector.len,
+                                                dep_parameter_read, &reads))
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+        shell_dep_error_t error = dep_connect_word_substitutions(
+            out, max_nodes, max_edges, effective_cwd_buf_size, streams,
+            &selector, event_cwd, limits, depth, &parse_context,
+            group_node[group], UINT32_MAX, DEP_SNAPSHOT_BODY_WORD,
+            group_node[group]);
+        if (error == SHELL_DEP_OK)
+          error =
+              dep_select_case(out, &parse_context, group, &selector, event_cwd);
+        if (error != SHELL_DEP_OK)
+          return dep_stop_graph_construction(out, error);
+      }
       /* CWD entry precedes redirect expansion; its initial body state already
        * stores the selected directory in both returning slots. A command
        * substitution may have replaced the status, but not that directory. */
@@ -18188,6 +18366,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     dep_flag_required_opens(out, &route_workspace->journal);
   if (route_error != SHELL_DEP_OK)
     return dep_stop_graph_construction(out, route_error);
+  for (uint32_t group = 0; group < fast_result.group_count; group++)
+    out->nodes[group_node[group]].group.case_join_imprecise =
+        cases.join_imprecise[group];
   return (out->status & SHELL_DEP_STATUS_TRUNCATED) ? SHELL_DEP_ETRUNC
                                                     : SHELL_DEP_OK;
 }
@@ -18488,6 +18669,11 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     dep_finish_public_graph(shell_dep_graph_t *graph, shell_dep_error_t status,
                             dep_subgraph_streams_t *streams,
                             const shell_dep_limits_t *limits) {
+  if (shell_source_work_exhausted()) {
+    dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
+    graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
+    return SHELL_DEP_ETRUNC;
+  }
   if (status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC)
     return status;
   /* A failed recursive join can discard the complete partial graph. Its
@@ -18531,6 +18717,11 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     if (retained == 0)
       time->report_route_flags &= ~SHELL_TIME_REPORT_ROUTE_GRAPH;
     dep_finalize_time_report_route(graph, timer, retained);
+  }
+  if (shell_source_work_exhausted()) {
+    dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
+    graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
+    return SHELL_DEP_ETRUNC;
   }
   return status;
 }
@@ -18601,9 +18792,10 @@ shell_dep_error_t shell_dep_graph_parse(const char *cmd, size_t cmd_len,
       limits, 0, NULL, out, &streams, NULL, true, NULL);
   if (shell_source_scratch_exhausted())
     status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  status = dep_finish_public_graph(out, status, &streams, limits);
   shell_source_workspace_end(previous);
   shell_source_operation_end();
-  return dep_finish_public_graph(out, status, &streams, limits);
+  return status;
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_fast(
@@ -18625,9 +18817,10 @@ shell_dep_error_t shell_dep_graph_parse_with_fast(
       limits, 0, fast, out, &streams, NULL, true, NULL);
   if (shell_source_scratch_exhausted())
     status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  status = dep_finish_public_graph(out, status, &streams, limits);
   shell_source_workspace_end(previous);
   shell_source_operation_end();
-  return dep_finish_public_graph(out, status, &streams, limits);
+  return status;
 }
 
 /* --- GRAPH UTILITIES --- */
@@ -18674,11 +18867,11 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
       &graph_limits, 0, NULL, out, &streams, NULL, true, &resolver);
   if (shell_source_scratch_exhausted())
     status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  if (cache.error != SHELL_DEP_OK)
+    status = dep_stop_graph_construction(out, cache.error);
+  status = dep_finish_public_graph(out, status, &streams, &graph_limits);
   shell_source_workspace_end(previous);
   shell_source_operation_end();
-  if (cache.error != SHELL_DEP_OK)
-    return dep_stop_graph_construction(out, cache.error);
-  status = dep_finish_public_graph(out, status, &streams, &graph_limits);
   if (unresolved_paths &&
       (status == SHELL_DEP_OK || status == SHELL_DEP_ETRUNC))
     memcpy(unresolved_paths, streams.unresolved_paths, out->node_count);
@@ -19938,6 +20131,26 @@ static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
            shell_source_match_plain_word(group->start, group->length, 0, "if",
                                          2, NULL);
   }
+  case SHELL_GROUP_CASE: {
+    size_t position = group->length;
+    for (size_t byte = 4; byte != 0; --byte) {
+      position = shell_source_skip_inline_continuations_backward(group->start,
+                                                                 position);
+      if (!position || group->start[--position] != "esac"[byte - 1])
+        return false;
+    }
+    size_t keyword_end;
+    shell_source_case_header_t header;
+    return shell_source_match_plain_word(group->start, group->length, 0, "case",
+                                         4, &keyword_end) &&
+           shell_source_case_read_selector(group->start, group->length,
+                                           keyword_end, &header) ==
+               SHELL_SOURCE_CASE_COMPLETE &&
+           header.selector_end < position &&
+           group->case_selector == group->start + header.selector_start &&
+           group->case_selector_length ==
+               header.selector_end - header.selector_start;
+  }
   default:
     return false;
   }
@@ -20093,7 +20306,7 @@ static bool dep_command_ancestry(const shell_dep_graph_t *g,
                       (1u << (SHELL_EDGE_BACKGROUND - SHELL_EDGE_SEQ))) != 0;
     uint8_t kind = (uint8_t)g->nodes[node].group.kind;
     *kinds |= kind == SHELL_GROUP_BRACE || kind == SHELL_GROUP_SUBSHELL ||
-                      kind == SHELL_GROUP_IF
+                      kind == SHELL_GROUP_IF || kind == SHELL_GROUP_CASE
                   ? kind
                   : UINT8_MAX;
     group = g->nodes[node].group.parent == UINT32_MAX
@@ -21424,7 +21637,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           (n->cmd.group_kinds &
            ~(unsigned)(SHELL_GROUP_BRACE | SHELL_GROUP_SUBSHELL |
-                       SHELL_GROUP_IF)) != 0) {
+                       SHELL_GROUP_IF | SHELL_GROUP_CASE)) != 0) {
         dep_validation_error(&r, "CMD node %u: unknown group kind bits %#x", i,
                              (unsigned)n->cmd.group_kinds);
       }
@@ -21921,7 +22134,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
       if (n->group.kind != SHELL_GROUP_BRACE &&
           n->group.kind != SHELL_GROUP_SUBSHELL &&
-          n->group.kind != SHELL_GROUP_IF) {
+          n->group.kind != SHELL_GROUP_IF &&
+          n->group.kind != SHELL_GROUP_CASE) {
         dep_validation_error(&r, "GROUP node %u: invalid kind %u", i,
                              n->group.kind);
         continue;
@@ -21929,6 +22143,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (!n->group.start || n->group.length == 0 ||
           !dep_group_delimiters_valid(&n->group)) {
         dep_validation_error(&r, "GROUP node %u: invalid source delimiters", i);
+        continue;
+      }
+      if ((n->group.kind != SHELL_GROUP_CASE &&
+           (n->group.case_selector || n->group.case_selector_length ||
+            n->group.case_selector_unresolved ||
+            n->group.case_selection_approximate ||
+            n->group.case_join_imprecise)) ||
+          (n->group.case_selection_approximate &&
+           !n->group.case_selector_unresolved)) {
+        dep_validation_error(&r, "GROUP node %u: inconsistent case metadata",
+                             i);
         continue;
       }
       uint32_t match = 0;
@@ -22544,6 +22769,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->flags == SHELL_DEP_EDGE_FLAG_NONE && e->dir == SHELL_DIR_FORWARD;
       break;
     case SHELL_EDGE_ENV:
+      if (tt == SHELL_NODE_GROUP) {
+        ok = ft == SHELL_NODE_DOC &&
+             g->nodes[e->to].group.kind == SHELL_GROUP_CASE &&
+             e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+             e->source_fd == SHELL_DEP_FD_NONE &&
+             e->target_fd == SHELL_DEP_FD_NONE &&
+             dep_doc_env_read_valid(&g->nodes[e->from].doc);
+        break;
+      }
       ok =
           ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
           g->nodes[e->from].doc.kind == SHELL_DOC_ENVVAR &&

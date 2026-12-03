@@ -1,0 +1,6 @@
+cat <<A; case "$(printf value)" in esac <<B
+$(echo first)
+A
+$(printf second)
+B
+true

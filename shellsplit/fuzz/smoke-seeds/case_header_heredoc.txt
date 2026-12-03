@@ -1,0 +1,4 @@
+echo "$(cat <<'END'; case x # Deferred data starts at the newline.
+) esac ;;
+END
+in x) :;; esac)"
