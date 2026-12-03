@@ -36,12 +36,10 @@ typedef enum {
   SHELL_KEYWORD_DEPTH_CASE,
 } shell_keyword_depth_t;
 
-/* Lexical spelling facts. Consumers separately decide grammar eligibility,
- * supported execution, or feature presence. Counter effects and fast feature
- * bits intentionally differ for some words, including do/done. */
+/* Keyword identity and nesting effects, once the caller establishes the
+ * word's grammar role. */
 typedef struct {
   shell_keyword_kind_t kind;
-  uint32_t features;
   shell_keyword_depth_t depth;
   int delta;
 } shell_keyword_t;

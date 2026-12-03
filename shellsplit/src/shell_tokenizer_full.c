@@ -63,12 +63,9 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
   return valid;
 }
 
-/* The iterator supplies a whole-word start and its redirect role. Keyword
- * identity and counter effects belong to the shared lexical classifier. */
-static SHELL_NONNULL(1) void check_keyword(shell_tokenizer_state_t *state,
-                                           const shell_keyword_t *keyword) {
-  if (!keyword)
-    return;
+/* The iterator has established that this word occupies a reserved position. */
+static SHELL_NONNULL(1, 2) void check_keyword(shell_tokenizer_state_t *state,
+                                              const shell_keyword_t *keyword) {
   int *depth;
   switch (keyword->depth) {
   case SHELL_KEYWORD_DEPTH_CONDITIONAL:
@@ -1346,31 +1343,37 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   if (continues)
     return true;
   size_t after = 0;
-  const shell_keyword_t *keyword = shell_source_keyword(
-      state->input, state->length, token->position, &after);
-  check_keyword(state, keyword);
-  /* A reserved fi closes a compound even without a following separator.
-   * Preserve that fact so an enclosing if can immediately introduce its
-   * next list, including another conditional or arithmetic command. */
-  if ((after_compound || state->lexical_command_position) && keyword &&
-      after == token->position + token->length) {
-    if (keyword->kind == SHELL_KEYWORD_FI) {
-      state->lexical_command_position = false;
-      state->lexical_compound_end = true;
-      state->lexical_redirect_operand = false;
-      state->lexical_operand_end = 0;
-      state->lexical_prefix = 0;
-      return true;
-    }
-    if ((state->lexical_command_position &&
-         keyword->kind == SHELL_KEYWORD_IF) ||
-        keyword->kind == SHELL_KEYWORD_THEN ||
-        keyword->kind == SHELL_KEYWORD_ELIF ||
-        keyword->kind == SHELL_KEYWORD_ELSE) {
-      state->lexical_command_position = true;
-      state->lexical_redirect_operand = false;
-      state->lexical_prefix = LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
-      return true;
+  bool at_command = state->lexical_command_position;
+  if (at_command || after_compound) {
+    const shell_keyword_t *keyword = shell_source_keyword(
+        state->input, state->length, token->position, &after);
+    if (keyword && after == token->position + token->length) {
+      if (at_command || keyword->delta < 0)
+        check_keyword(state, keyword);
+      /* A closer may end a compound immediately before an enclosing list
+       * delimiter. Introducers leave the lexer at the start of a new list. */
+      if (keyword->kind == SHELL_KEYWORD_FI ||
+          keyword->kind == SHELL_KEYWORD_DONE) {
+        state->lexical_command_position = false;
+        state->lexical_compound_end = true;
+        state->lexical_redirect_operand = false;
+        state->lexical_operand_end = 0;
+        state->lexical_prefix = 0;
+        return true;
+      }
+      if ((at_command && (keyword->kind == SHELL_KEYWORD_IF ||
+                          keyword->kind == SHELL_KEYWORD_WHILE ||
+                          keyword->kind == SHELL_KEYWORD_UNTIL)) ||
+          keyword->kind == SHELL_KEYWORD_THEN ||
+          keyword->kind == SHELL_KEYWORD_ELIF ||
+          keyword->kind == SHELL_KEYWORD_ELSE ||
+          (keyword->kind == SHELL_KEYWORD_DO && state->loop_depth > 0)) {
+        state->lexical_command_position = true;
+        state->lexical_redirect_operand = false;
+        state->lexical_prefix =
+            LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
+        return true;
+      }
     }
   }
   if (state->lexical_command_position) {

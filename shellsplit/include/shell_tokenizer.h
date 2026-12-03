@@ -178,14 +178,11 @@ typedef enum {
 } shell_range_role_t;
 
 /**
- * Subcommand features - what's inside the subcommand.
- * Control flags recognize complete unquoted lexical words, including words
- * inside executable substitutions. Quotes, escapes and adjacent fragments
- * prevent a match; physical backslash-LF continuations are removed. Comments,
- * redirect operands and literal expansion/document data do not contribute
- * control words. These flags do not establish a complete control-flow grammar
- * or semantic support; standalone keyword spellings remain lexical markers
- * even in ordinary argument positions.
+ * Subcommand features describe syntax in the command and its executable
+ * substitutions. Control flags require reserved-word or compound-command
+ * positions. Plain argument text, comments and literal document data
+ * contribute no syntax flags. A feature flag alone does not establish
+ * semantic support for the construct.
  * Arithmetic commands and expansions use arithmetic syntax for their bodies.
  * Conditional operands suppress pathname expansion and control-word roles.
  * Ordinary operand glob detection is suppressed; supported active RHS stars
@@ -205,7 +202,7 @@ typedef enum {
   SHELL_FEAT_PROCESS_SUB = 1 << 6,      // <(cmd), >(cmd)
   SHELL_FEAT_LOOPS = 1 << 7,            // while, for, until, select loops
   SHELL_FEAT_CONDITIONALS = 1 << 8,     // [[...]] conditional commands
-  SHELL_FEAT_CASE = 1 << 9,             // case/esac statements
+  SHELL_FEAT_CASE = 1 << 9,             // case ... in ... esac statements
   SHELL_FEAT_SUBSHELL_FILE = 1 << 10,   // $(<file) - read from file
   SHELL_FEAT_PIPELINE = 1 << 11,        // literal | or |& pipeline construct
   SHELL_FEAT_GROUP = UINT32_C(1) << 12, // Command group

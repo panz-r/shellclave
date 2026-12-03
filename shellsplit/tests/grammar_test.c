@@ -8307,13 +8307,22 @@ static int run_tokenizer(int argc, char **argv) {
        0,
        0},
       {"Tokenizer iterator: keyword depth transitions",
-       "if for case",
+       "if while case",
        3,
        {SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND},
-       {"if", "for", "case"},
+       {"if", "while", "case"},
        1,
        1,
        1},
+      {"Tokenizer iterator: loop words are data in the value list",
+       "for word in if case",
+       5,
+       {SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND,
+        SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND},
+       {"for", "word", "in", "if", "case"},
+       0,
+       1,
+       0},
       {"Tokenizer iterator: conditional markers do not open nesting",
        "if then elif else fi",
        5,
@@ -8324,21 +8333,21 @@ static int run_tokenizer(int argc, char **argv) {
        0,
        0},
       {"Tokenizer iterator: all loop openers share depth accounting",
-       "for while until select done",
-       5,
-       {SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND,
-        SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND},
-       {"for", "while", "until", "select", "done"},
-       0,
-       3,
-       0},
-      {"Tokenizer iterator: unmatched closers leave depths at zero",
-       "fi for do done done case esac esac",
+       "while until for v; do select item",
        8,
        {SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND,
-        SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND,
+        SHELL_TOKEN_COMMAND, SHELL_TOKEN_SEMICOLON, SHELL_TOKEN_COMMAND,
         SHELL_TOKEN_COMMAND, SHELL_TOKEN_COMMAND},
-       {"fi", "for", "do", "done", "done", "case", "esac", "esac"},
+       {"while", "until", "for", "v", ";", "do", "select", "item"},
+       0,
+       4,
+       0},
+      {"Tokenizer iterator: unmatched closers leave depths at zero",
+       "fi; done; esac",
+       5,
+       {SHELL_TOKEN_COMMAND, SHELL_TOKEN_SEMICOLON, SHELL_TOKEN_COMMAND,
+        SHELL_TOKEN_SEMICOLON, SHELL_TOKEN_COMMAND},
+       {"fi", ";", "done", ";", "esac"},
        0,
        0,
        0},
@@ -10905,12 +10914,12 @@ static void parser_test_array_assignment_prefix_features(void) {
 
 static void parser_test_control_word_boundaries(void) {
   static const char *const keywords[] = {
-      "while", "until", "for", "select", "if", "then",
-      "elif",  "else",  "fi",  "case",   "in", "esac",
+      "while", "until", "for",  "select", "if",   "then", "elif",
+      "else",  "fi",    "case", "in",     "esac", "[[",
   };
   static const char *const forms[] = {
-      "x.%s", "日本.%s",  "日本''%s", "%s.txt",   "'%s'", "\\%s",
-      "%s''", "%s$EMPTY", "name=%s",  "${v:-%s}", ">%s",  "<<<%s",
+      "x.%s",     "日本.%s", "日本''%s", "%s.txt", "'%s'",  "\\%s", "%s''",
+      "%s$EMPTY", "name=%s", "${v:-%s}", ">%s",    "<<<%s", "%s",
   };
   const uint32_t controls = SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS |
                             SHELL_FEAT_IF | SHELL_FEAT_CASE;
@@ -10948,7 +10957,7 @@ static void parser_test_control_word_boundaries(void) {
                                           &count) == SHELL_TOKENIZE_OK;
       for (size_t i = 0; i < count; ++i)
         full &= !commands[i].has_loops && !commands[i].has_conditionals &&
-                !commands[i].has_case;
+                !commands[i].has_if && !commands[i].has_case;
       if (!full)
         fprintf(stderr, "tokenizer control word boundary: source=%s\n", source);
       shell_commands_free(commands, count);
@@ -10984,7 +10993,7 @@ static void parser_test_control_word_boundaries(void) {
                                         &count) == SHELL_TOKENIZE_OK;
     for (size_t c = 0; c < count; c++)
       item &= !commands[c].has_conditionals && !commands[c].has_loops &&
-              !commands[c].has_case;
+              !commands[c].has_if && !commands[c].has_case;
     shell_commands_free(commands, count);
     if (!item)
       fprintf(stderr, "control fragment tokens: source=%s\n", source);
@@ -10999,12 +11008,26 @@ static void parser_test_control_word_boundaries(void) {
       {"if true; then :; fi", SHELL_FEAT_IF},
       {"while false; do :; done", SHELL_FEAT_LOOPS},
       {"case x in x) :;; esac", SHELL_FEAT_CASE},
-      {"printf %s if", SHELL_FEAT_IF},
-      {"printf %s then elif else", SHELL_FEAT_IF},
+      {"printf %s if", 0},
+      {"printf %s then elif else", 0},
       {"printf %s do done", 0},
       {"printf %s coproc function", 0},
       {"printf %s 'select' select\"\"", 0},
-      {"printf %s whi\\\nle", SHELL_FEAT_LOOPS},
+      {"printf %s whi\\\nle", 0},
+      {": | time case in esac", 0},
+      {"NAME=x case in esac", 0},
+      {">report case in esac", 0},
+      {"if :; then printf %s while case in esac; fi", SHELL_FEAT_IF},
+      {"for word in case if while; do :; done", SHELL_FEAT_LOOPS},
+      {"case if in (while|if|for) printf %s in;; esac", SHELL_FEAT_CASE},
+      {"echo \"$(printf %s case in esac if then fi for while [[)\"", 0},
+      {"echo '$(case x in esac)'", 0},
+      {"echo \"$(case x in esac)\"", SHELL_FEAT_CASE},
+      {"echo \"${v:-$(case x in esac)}\"", SHELL_FEAT_CASE},
+      {"cat <(case x in esac)", SHELL_FEAT_CASE},
+      {"echo `case x in esac`", SHELL_FEAT_CASE},
+      {"cat <<EOF\n$(case x in esac)\nEOF\n", SHELL_FEAT_CASE},
+      {"cat <<'EOF'\n$(case x in esac)\nEOF\n", 0},
       {"echo \"$(if true; then :; fi)\"", SHELL_FEAT_IF},
       {"echo ${v:-$(while false; do :; done)}", SHELL_FEAT_LOOPS},
       {"cat <(if true; then :; fi)", SHELL_FEAT_IF},
@@ -11045,7 +11068,7 @@ static void parser_test_control_word_boundaries(void) {
                                       &count) == SHELL_TOKENIZE_OK;
       for (size_t i = 0; i < count; ++i)
         item &= !commands[i].has_loops && !commands[i].has_conditionals &&
-                !commands[i].has_case;
+                !commands[i].has_if && !commands[i].has_case;
       shell_commands_free(commands, count);
     }
     valid &= item;
@@ -11083,9 +11106,7 @@ static void parser_test_control_word_boundaries(void) {
       limits.strict_mode = true;
       bool item =
           shell_parse_fast(source, length, &limits, &parsed) == SHELL_OK &&
-          parsed.count == 1 &&
-          (parsed.cmds[0].features & controls) ==
-              (family == 2 ? SHELL_FEAT_IF : 0);
+          parsed.count == 1 && (parsed.cmds[0].features & controls) == 0;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
       size_t work = shellsplit_test_source_scan_work();
       item &= work <= 128 * length + 1024 &&

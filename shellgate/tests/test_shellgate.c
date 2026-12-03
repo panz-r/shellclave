@@ -4379,6 +4379,24 @@ TEST(case_dispatch_policy) {
   ASSERT(result.verdict == SG_VERDICT_REJECT);
   ASSERT_STR(result.deny_reason, "case statement not allowed");
 
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_CASE | SHELL_FEAT_IF |
+                                                 SHELL_FEAT_LOOPS |
+                                                 SHELL_FEAT_CONDITIONALS));
+  const char *const literal_words[] = {
+      "printf %s case in esac if then elif else fi while until for select [[",
+      "printf %s 'case x in esac' 'if :; then :; fi'",
+      "printf %s \"$(printf %s case in esac if while [[)\"",
+      "printf %s '$(case x in esac)'",
+  };
+  for (size_t i = 0; i < sizeof(literal_words) / sizeof(*literal_words); i++) {
+    ASSERT_SG_OK(eval_cmd(gate, literal_words[i], &result));
+    ASSERT(result.verdict == SG_VERDICT_UNDETERMINED &&
+           result.deny_reason == NULL);
+  }
+  ASSERT_SG_OK(eval_cmd(gate, "printf %s \"$(case x in esac)\"", &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "case statement not allowed");
+
   static const struct {
     uint32_t mask;
     const char *source, *reason;

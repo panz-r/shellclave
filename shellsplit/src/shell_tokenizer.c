@@ -484,9 +484,10 @@ static SHELL_NONNULL(1, 4) void detect_features(const char *cmd, uint32_t start,
                                                 uint32_t *features,
                                                 bool allow_initial_time,
                                                 fast_feature_context_t context);
-static SHELL_NONNULL(1, 4, 5, 6) void detect_control_features(
+static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
-    fast_case_feature_span_t *case_spans, size_t *case_span_count);
+    bool allow_initial_time, fast_case_feature_span_t *case_spans,
+    size_t *case_span_count);
 static SHELL_NONNULL(1, 4) void detect_features_impl(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
@@ -607,7 +608,8 @@ static SHELL_NONNULL(1,
   } else if (context == FAST_FEATURE_COMMAND_BODY) {
     fast_case_feature_span_t spans[SHELL_MAX_GROUPS + SHELL_MAX_CASE_CLAUSES];
     size_t span_count = 0;
-    detect_control_features(cmd, start, len, features, spans, &span_count);
+    detect_control_features(cmd, start, len, features, allow_initial_time,
+                            spans, &span_count);
     detect_features_impl(cmd, start, len, features, allow_initial_time, context,
                          spans, span_count);
   } else {
@@ -1083,34 +1085,25 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
   }
 }
 
-/* The forward lexer supplies one complete logical word and its operand role.
- * Its keyword's feature bits are shared with the other frontend projections. */
-static SHELL_NONNULL(1, 4) void detect_control_word(const char *input,
-                                                    size_t start, size_t end,
-                                                    uint32_t *features) {
-  const shell_keyword_t *keyword =
-      shell_source_keyword(input, end, start, NULL);
-  if (keyword)
-    *features |= keyword->features;
-}
-
-/* Each command body's lexer supplies words, operators, comments and deferred
- * document boundaries once. Redirect operands are data. Executable children
- * receive their own command-body feature walk through expansion discovery;
- * this pass never scans an enclosing word's substitution body again. Flags
- * remain lexical word recognition, not a complete control-flow grammar. */
-static SHELL_NONNULL(1, 4, 5, 6) void detect_control_features(
+/* Read reserved-word roles from the lexer. Framing case headers keeps their
+ * selector and patterns out of the command-body walk. Executable substitutions
+ * have their own feature walk. The raw iterator also describes unfinished
+ * constructs in diagnostic ranges. */
+static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
-    fast_case_feature_span_t *case_spans, size_t *case_span_count) {
+    bool allow_initial_time, fast_case_feature_span_t *case_spans,
+    size_t *case_span_count) {
   const char *input = cmd + start;
   const size_t span_capacity = SHELL_MAX_GROUPS + SHELL_MAX_CASE_CLAUSES;
   for (unsigned pass = 0; pass < 2; ++pass) {
     bool structured = pass == 0;
     shell_tokenizer_state_t state;
     shell_tokenizer_init_prechecked(&state, input, len);
+    if (!allow_initial_time)
+      state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
     shell_tokenizer_case_cursor_t cases = {.enabled = structured};
-    size_t word_start = SIZE_MAX, word_end = 0, span_count = 0;
-    bool redirect_operand = false, word_data = false, span_overflow = false;
+    size_t span_count = 0;
+    bool span_overflow = false;
     uint32_t found = 0;
     shell_token_t token;
     for (;;) {
@@ -1120,6 +1113,14 @@ static SHELL_NONNULL(1, 4, 5, 6) void detect_control_features(
                                    : shell_tokenizer_next(&state, &token);
       if (!have_token)
         break;
+      if (state.loop_depth)
+        found |= SHELL_FEAT_LOOPS;
+      if (state.if_depth)
+        found |= SHELL_FEAT_IF;
+      if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND)
+        found |= SHELL_FEAT_CONDITIONALS;
+      if (!structured && state.case_depth)
+        found |= SHELL_FEAT_CASE;
       if (structured) {
         /* One step can skip an outer arm header and then read a nested case
          * selector. The forward feature walk needs the earlier span first. */
@@ -1144,52 +1145,7 @@ static SHELL_NONNULL(1, 4, 5, 6) void detect_control_features(
               (uint32_t)skipped[i].content.length, skipped[i].context};
         }
       }
-      if (shell_source_is_escaped_line_ending(input, token.position,
-                                              token.position + token.length))
-        continue;
-      bool redirect = shell_token_type_is_redirection(token.type);
-      bool boundary = redirect;
-      switch (token.type) {
-      case SHELL_TOKEN_PIPE:
-      case SHELL_TOKEN_PIPE_BOTH:
-      case SHELL_TOKEN_SEMICOLON:
-      case SHELL_TOKEN_AND:
-      case SHELL_TOKEN_OR:
-      case SHELL_TOKEN_BACKGROUND:
-      case SHELL_TOKEN_SUBSHELL_START:
-      case SHELL_TOKEN_SUBSHELL_END:
-      case SHELL_TOKEN_GROUP_START:
-      case SHELL_TOKEN_GROUP_END:
-      case SHELL_TOKEN_CASE_TERMINATE:
-      case SHELL_TOKEN_CASE_FALLTHROUGH:
-      case SHELL_TOKEN_CASE_TEST_NEXT:
-        boundary = true;
-        break;
-      default:
-        break;
-      }
-      bool continues = !boundary && word_start != SIZE_MAX &&
-                       shell_tokenizer_token_continues_word(&token, word_end);
-      if (word_start != SIZE_MAX && !continues) {
-        if (!word_data)
-          detect_control_word(input, word_start, word_end, &found);
-        word_start = SIZE_MAX;
-      }
-      if (boundary) {
-        redirect_operand =
-            redirect && token.type != SHELL_TOKEN_HEREDOC &&
-            shell_source_redirection_consumes_word(token.start, token.length);
-        continue;
-      }
-      if (word_start == SIZE_MAX) {
-        word_start = token.position;
-        word_data = redirect_operand;
-        redirect_operand = false;
-      }
-      word_end = token.position + token.length;
     }
-    if (word_start != SIZE_MAX && !word_data)
-      detect_control_word(input, word_start, word_end, &found);
     if (structured && (cases.failed || cases.depth || span_overflow))
       continue;
     *features |= found;

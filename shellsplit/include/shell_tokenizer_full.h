@@ -116,9 +116,8 @@ typedef struct {
                        // expandable heredoc body
   bool has_arithmetic; // Contains arithmetic expansion or command, also in an
                        // expandable heredoc body
-  /* Lexical control metadata uses complete unquoted words outside redirect
-   * operands. It does not establish supported control-flow semantics. */
-  bool has_loops;        // Contains loop spellings (while, for, until, select)
+  /* Control metadata describes reserved syntax in the command sequence. */
+  bool has_loops;        // Contains while, for, until or select syntax
   bool has_conditionals; // Contains [[...]]
   bool has_if;           // Contains if/then/elif/else/fi
   bool has_case;         // Contains case statements
