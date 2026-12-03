@@ -1545,7 +1545,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * argv word. A retained ARG pathname follows
  * the first argv word and a retained test operand follows the effective
  * command word when available, including under truncation. A retained
- * operand also ends before or at the first retained list successor.
+ * operand stays within its retained containing group and ends before or at
+ * the first retained list or syntactic pipe successor.
  * Explicit opened FILE documents, unowned literal FILE documents in complete
  * graphs, all HEREDOC and HERESTRING documents, and valued assignments
  * represent distinct source starts.
@@ -1596,8 +1597,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * in their respective expansion contexts. A complete simple command or
  * conditional without redirections or possible assignment expansions needs
  * an executable substitution in its retained argv or operand spans to receive
- * shell-word substitution bytes; compound operands must be potentially
- * reached within the bounded retained-expression verification budget. A
+ * shell-word substitution bytes; a file-reading shortcut belongs inside a
+ * consuming retained source word or expression in such a complete command.
+ * Compound operands must be potentially reached within the bounded
+ * retained-expression verification budget. A
  * descriptor-free unflagged SUBST into such a command requires an input
  * process-substitution word. A known effective
  * command has no dynamic expansion syntax. With complete retained argv, its
@@ -1670,7 +1673,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * assignment ownership.
  * A command that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
- * that command's CWD facts. Document setup edges belong to a single execution
+ * that command's CWD facts. Explicit FILE and HERESTRING setup stays within
+ * retained group and neighboring stage boundaries, cannot overlap argv,
+ * and follows any group or expression body. These source checks apply to
+ * FD_OPEN, since later byte routes can use another command's open document.
+ * Document setup edges belong to a single execution
  * owner, and a document's setup and byte-use edges agree on REQUIRED.
  * Read-write setup binds the same descriptor in both
  * directions, with at most one setup per direction; combined output setup

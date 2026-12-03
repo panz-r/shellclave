@@ -19479,8 +19479,7 @@ static SHELL_NONNULL(1) bool dep_operand_before_successor(
  * without reinterpreting the builtin's grammar or expansion results. */
 static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
                                         const shell_dep_cmd_t *owner,
-                                        const shell_dep_doc_t *doc,
-                                        const char *successor_start) {
+                                        const shell_dep_doc_t *doc) {
   if (owner->kind != SHELL_COMMAND_SIMPLE)
     return true;
   bool truncated = (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
@@ -19492,8 +19491,6 @@ static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
       ((uintptr_t)doc->path <= (uintptr_t)owner->tokens[target] ||
        (uintptr_t)doc->path - (uintptr_t)owner->tokens[target] <
            owner->token_lens[target]))
-    return false;
-  if (!dep_operand_before_successor(doc, successor_start))
     return false;
   if (!truncated &&
       (!owner->effective_command_known || target >= owner->token_count))
@@ -20470,6 +20467,8 @@ typedef struct {
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
   const char *list_successor_start[SHELL_DEP_MAX_NODES];
+  const char *pipe_successor_start[SHELL_DEP_MAX_NODES];
+  uint32_t pipe_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
   uint8_t list_successors[SHELL_DEP_MAX_NODES];
   bool duplicate_list_successor[SHELL_DEP_MAX_NODES];
   uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
@@ -20670,6 +20669,27 @@ static bool dep_validation_control_edge(shell_dep_edge_type_t type) {
          type == SHELL_EDGE_BACKGROUND || type == SHELL_EDGE_GROUP;
 }
 
+/* Index retained pipe pairs from descriptor metadata. Routed PIPE edges can
+ * outlive the local descriptor bindings that originally created them. */
+static SHELL_NONNULL(1, 2) void dep_validation_index_pipe_pair(
+    const shell_dep_graph_t *graph, dep_validation_index_t *index,
+    uint32_t from, uint32_t to) {
+  if (from >= graph->node_count || to >= graph->node_count ||
+      !dep_is_execution_node(graph, from) || !dep_is_execution_node(graph, to))
+    return;
+  const char *start = dep_execution_occurrence(&graph->nodes[to]);
+  const char **successor = &index->pipe_successor_start[from];
+  if (start && (!*successor || (uintptr_t)start < (uintptr_t)*successor))
+    *successor = start;
+  uint32_t *predecessor = &index->pipe_predecessor_node[to];
+  uint32_t length;
+  const char *last = dep_execution_last_span(&graph->nodes[from], &length);
+  if (last && (!*predecessor ||
+               (uintptr_t)last > (uintptr_t)dep_execution_last_span(
+                                     &graph->nodes[*predecessor - 1], &length)))
+    *predecessor = from + 1;
+}
+
 /* This is the validation boundary for caller-supplied graph contents. Build
  * topology summaries only after each edge endpoint is known to be in bounds;
  * later node validation can then consume those summaries without rescanning
@@ -20690,6 +20710,13 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     index->time_external_match[node] = true;
     index->endpoint_topology_valid[node] = true;
     index->control_head[node] = UINT32_MAX;
+    if (graph->nodes[node].type == SHELL_NODE_CMD) {
+      const shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
+      dep_validation_index_pipe_pair(graph, index, cmd->pipe_stdin_source,
+                                     cmd->pipe_stdin_target);
+      dep_validation_index_pipe_pair(graph, index, cmd->pipe_stdout_source,
+                                     cmd->pipe_stdout_target);
+    }
     if (graph->nodes[node].type == SHELL_NODE_DOC &&
         (graph->nodes[node].doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
       index->implicit_invalid[node] = implicit != UINT32_MAX;
@@ -21389,6 +21416,123 @@ static bool dep_validation_span_contains(const char *outer, size_t outer_len,
   uintptr_t b = (uintptr_t)(const void *)inner;
   return outer && inner && b >= a && b - a <= outer_len &&
          inner_len <= outer_len - (b - a);
+}
+
+/* Use the earliest retained stage after the owner as its upper bound. */
+static SHELL_NONNULL(1) const
+    char *dep_validation_successor_start(const dep_validation_index_t *index,
+                                         uint32_t owner) {
+  const char *list = index->list_successor_start[owner];
+  const char *pipe = index->pipe_successor_start[owner];
+  return !list || (pipe && (uintptr_t)pipe < (uintptr_t)list) ? pipe : list;
+}
+
+static SHELL_NONNULL(1, 2) const shell_dep_node_t *dep_validation_predecessor(
+    const shell_dep_graph_t *g, const dep_validation_index_t *index,
+    uint32_t owner) {
+  uint32_t list = index->list_predecessors[owner] == 1
+                      ? index->list_predecessor_node[owner]
+                      : 0;
+  uint32_t pipe = index->pipe_predecessor_node[owner];
+  if (list && pipe) {
+    uint32_t length;
+    const char *list_end =
+        dep_execution_last_span(&g->nodes[list - 1], &length);
+    const char *pipe_end =
+        dep_execution_last_span(&g->nodes[pipe - 1], &length);
+    if ((uintptr_t)list_end >= (uintptr_t)pipe_end)
+      pipe = 0;
+  }
+  uint32_t node = pipe ? pipe : list;
+  return node ? &g->nodes[node - 1] : NULL;
+}
+
+static SHELL_NONNULL(1, 2) bool dep_validation_group_contains(
+    const shell_dep_graph_t *g, const dep_validation_index_t *index,
+    uint32_t owner, const char *start, size_t length) {
+  uint32_t group = g->nodes[owner].type == SHELL_NODE_GROUP
+                       ? g->nodes[owner].group.parent + 1u
+                       : index->command_group[owner];
+  if (!group)
+    return true;
+  if (group > g->node_count || g->nodes[group - 1].type != SHELL_NODE_GROUP)
+    return false;
+  const shell_dep_group_t *scope = &g->nodes[group - 1].group;
+  return dep_validation_span_contains(scope->start, scope->length, start,
+                                      length);
+}
+
+/* FD_OPEN records original setup, not a later routed READ/WRITE. FILE
+ * operands and here-string words belong to the owner's source occurrence.
+ * Heredoc body spans are deferred and do not have these local boundaries. */
+static SHELL_NONNULL(1, 2, 4) bool dep_validation_setup_operand(
+    const shell_dep_graph_t *g, const dep_validation_index_t *index,
+    uint32_t owner, const shell_dep_doc_t *doc) {
+  if (doc->kind != SHELL_DOC_FILE && doc->kind != SHELL_DOC_HERESTRING)
+    return true;
+  const char *word = doc->kind == SHELL_DOC_FILE ? doc->path : doc->value;
+  size_t word_len =
+      doc->kind == SHELL_DOC_FILE ? doc->path_len : doc->value_len;
+  const shell_dep_doc_t span = {.path = word, .path_len = word_len};
+  if (!word || !word_len ||
+      !dep_validation_group_contains(g, index, owner, word, word_len) ||
+      !dep_operand_before_successor(
+          &span, dep_validation_successor_start(index, owner)))
+    return false;
+  uintptr_t start = (uintptr_t)word;
+  uint32_t length;
+  const char *previous = dep_execution_last_span(
+      dep_validation_predecessor(g, index, owner), &length);
+  uintptr_t bound = (uintptr_t)previous;
+  if (previous && (start < bound || start - bound < length))
+    return false;
+  const shell_dep_node_t *node = &g->nodes[owner];
+  if (node->type == SHELL_NODE_GROUP ||
+      node->cmd.kind != SHELL_COMMAND_SIMPLE) {
+    /* Compound redirections follow the group or expression body. */
+    const char *body = dep_execution_last_span(node, &length);
+    bound = (uintptr_t)body;
+    return !body || (start >= bound && start - bound >= length);
+  }
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  for (uint32_t i = 0; i < cmd->token_count; ++i) {
+    if (!cmd->tokens[i] || !cmd->token_lens[i])
+      continue;
+    uintptr_t token = (uintptr_t)cmd->tokens[i];
+    if (start <= token ? token - start < word_len
+                       : start - token < cmd->token_lens[i])
+      return false;
+  }
+  return true;
+}
+
+/* The $(<file) shortcut records the pathname inside the consuming source
+ * word. When other possible expansion sites are absent, complete retained
+ * argv establishes its lexical owner, not merely that some word expands. */
+static SHELL_NONNULL(1, 2, 4) bool dep_validation_file_capture_owner(
+    const shell_dep_graph_t *g, const dep_validation_index_t *index,
+    uint32_t owner, const shell_dep_doc_t *doc) {
+  const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  if (cmd->has_redirections || (g->status & SHELL_DEP_STATUS_TRUNCATED) ||
+      index->command_assignment[owner] || index->unowned_assignment)
+    return true;
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
+    return dep_validation_span_contains(cmd->conditional_expression,
+                                        cmd->conditional_expression_length,
+                                        doc->path, doc->path_len);
+  if (cmd->kind != SHELL_COMMAND_SIMPLE ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  for (uint32_t i = 0; i < cmd->token_count; ++i)
+    if (doc->path_len < cmd->token_lens[i] &&
+        dep_validation_span_contains(cmd->tokens[i], cmd->token_lens[i],
+                                     doc->path, doc->path_len) &&
+        shell_source_word_has_executable_substitution(cmd->tokens[i],
+                                                      cmd->token_lens[i]))
+      return true;
+  return false;
 }
 
 /* Return the retained effective token only when its numeric metadata and
@@ -22452,13 +22596,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                  "contradicts owner",
                                  i);
           if (owner < g->node_count && g->nodes[owner].type == SHELL_NODE_CMD &&
-              (g->nodes[owner].cmd.kind == SHELL_COMMAND_CONDITIONAL
-                   ? !dep_conditional_file_name_valid(doc)
-                   : (!dep_predicate_path_classification_valid(
-                          &g->nodes[owner].cmd, doc) ||
-                      !dep_test_operand_span_valid(
-                          g, &g->nodes[owner].cmd, doc,
-                          index.list_successor_start[owner]))))
+              (!dep_validation_group_contains(g, &index, owner, doc->path,
+                                              doc->path_len) ||
+               !dep_operand_before_successor(
+                   doc, dep_validation_successor_start(&index, owner)) ||
+               (g->nodes[owner].cmd.kind == SHELL_COMMAND_CONDITIONAL
+                    ? !dep_conditional_file_name_valid(doc)
+                    : (!dep_predicate_path_classification_valid(
+                           &g->nodes[owner].cmd, doc) ||
+                       !dep_test_operand_span_valid(g, &g->nodes[owner].cmd,
+                                                    doc)))))
             dep_validation_error(&r,
                                  "FILE_COMPARISON node %u: inconsistent "
                                  "operand expansion",
@@ -22847,6 +22994,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                      g->nodes[e->to].doc.value,
                      g->nodes[e->to].doc.value_len))))) &&
              e->target_fd == SHELL_DEP_FD_NONE;
+        if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD)
+          ok = dep_validation_file_capture_owner(g, &index, e->to,
+                                                 &g->nodes[e->from].doc);
       } else {
         /* Unflagged SUBST represents process-substitution descriptor routing.
          * It reaches a distinct execution endpoint and may carry that fd. */
@@ -22998,6 +23148,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              (g->nodes[e->from].doc.kind != SHELL_DOC_FILE ||
               dep_file_cwd_matches_command(&g->nodes[e->to].cmd,
                                            &g->nodes[e->from].doc));
+      if (ok && tt == SHELL_NODE_DOC)
+        ok = dep_validation_setup_operand(g, &index, e->from,
+                                          &g->nodes[e->to].doc);
+      if (ok && ft == SHELL_NODE_DOC)
+        ok = dep_validation_setup_operand(g, &index, e->to,
+                                          &g->nodes[e->from].doc);
       if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_ENDPOINT)
         ok = g->nodes[e->from].cmd.has_redirections;
       if (ok &&
@@ -23063,13 +23219,19 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       ok = dep_arg_edge_endpoints_valid(
                g, e, ft, tt, used_argument_tokens, physical_argument_tokens,
                resolved_argument_tokens,
-               index.list_successor_start[ft == SHELL_NODE_CMD ? e->from
-                                                               : e->to]) &&
+               dep_validation_successor_start(
+                   &index, ft == SHELL_NODE_CMD ? e->from : e->to)) &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
       if (ok) {
+        uint32_t owner = ft == SHELL_NODE_CMD ? e->from : e->to;
         const shell_dep_doc_t *doc =
             &g->nodes[ft == SHELL_NODE_DOC ? e->from : e->to].doc;
+        if (!dep_validation_group_contains(g, &index, owner, doc->path,
+                                           doc->path_len)) {
+          ok = false;
+          break;
+        }
         if (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) {
           ok = doc->value && doc->value_len &&
                dep_bytes_look_like_path(doc->value, doc->value_len);
@@ -23101,9 +23263,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 ? dep_conditional_file_name_valid(&g->nodes[e->to].doc)
                 : (dep_predicate_path_classification_valid(
                        &g->nodes[e->from].cmd, &g->nodes[e->to].doc) &&
-                   dep_test_operand_span_valid(
-                       g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc,
-                       index.list_successor_start[e->from]))) &&
+                   dep_test_operand_span_valid(g, &g->nodes[e->from].cmd,
+                                               &g->nodes[e->to].doc))) &&
+           dep_operand_before_successor(
+               &g->nodes[e->to].doc,
+               dep_validation_successor_start(&index, e->from)) &&
+           dep_validation_group_contains(g, &index, e->from,
+                                         g->nodes[e->to].doc.path,
+                                         g->nodes[e->to].doc.path_len) &&
            dep_file_cwd_matches_command(&g->nodes[e->from].cmd,
                                         &g->nodes[e->to].doc) &&
            !dep_expansion_failed_document(g, e->to) &&
