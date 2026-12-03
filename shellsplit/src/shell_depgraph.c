@@ -693,7 +693,8 @@ static bool scan_word_token(const char *cmd, uint32_t end, uint32_t *position) {
 }
 
 static bool scan_tokens(const char *cmd, uint32_t range_start,
-                        uint32_t range_len, dep_token_list_t *out) {
+                        uint32_t range_len, bool compound_command,
+                        dep_token_list_t *out) {
   /* Instrument complete source passes, not just successful token probes. */
   SHELL_SOURCE_WORD_SCAN(range_len);
   out->count = 0;
@@ -728,7 +729,7 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
     if (pos >= end)
       break;
 
-    if (out->count == 0 && cmd[pos] == '(') {
+    if (compound_command && out->count == 0 && cmd[pos] == '(') {
       size_t content, expression_end, after;
       if (shell_source_arithmetic_command(cmd, end, pos, &content,
                                           &expression_end, &after) ==
@@ -737,7 +738,7 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
         continue;
       }
     }
-    if (out->count == 0 && cmd[pos] == '[') {
+    if (compound_command && out->count == 0 && cmd[pos] == '[') {
       shell_conditional_t condition = shell_conditional_parse(cmd, end, pos);
       if (condition.frame == SHELL_CONDITIONAL_COMPLETE) {
         pos = (uint32_t)condition.after;
@@ -782,6 +783,10 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
       if (redirect.duplicate) {
         redirect_end = (uint32_t)shell_source_redirect_close_end(
             cmd, redirect.operator_end, end);
+        /* `>&-` and `<&-` include their close operand in the same token.
+         * Unlike `>&1`, no following word is the redirect operand. */
+        if (redirect_end != redirect.operator_end)
+          redirect_operand_pending = false;
       }
     }
 
@@ -6565,7 +6570,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
       uint32_t start = context->fast->groups[group].end;
       uint32_t length =
           context->execution->pipeline.group_tail[group].redirect_end - start;
-      if (scan_tokens(context->cmd, start, length, &source->tokens))
+      if (scan_tokens(context->cmd, start, length, false, &source->tokens))
         return false;
     }
     bool invalid_dup = false;
@@ -16937,7 +16942,10 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       continue;
 
     dep_token_list_t tokens = {0};
-    if (scan_tokens(cmd, range->start, range->len, &tokens) ||
+    if (scan_tokens(cmd, range->start, range->len,
+                    range->kind == SHELL_COMMAND_ARITHMETIC ||
+                        range->kind == SHELL_COMMAND_CONDITIONAL,
+                    &tokens) ||
         tokens.malformed || tokens.count == 0)
       continue;
 
@@ -17418,7 +17426,10 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       token_length--;
 
     dep_token_list_t tokens;
-    if (scan_tokens(cmd, rstart, token_length, &tokens))
+    if (scan_tokens(cmd, rstart, token_length,
+                    range->kind == SHELL_COMMAND_ARITHMETIC ||
+                        range->kind == SHELL_COMMAND_CONDITIONAL,
+                    &tokens))
       out->status |= SHELL_DEP_STATUS_TRUNCATED;
     if (tokens.malformed) {
       out->node_count = 0;

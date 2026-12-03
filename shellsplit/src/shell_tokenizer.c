@@ -1178,19 +1178,63 @@ static SHELL_NONNULL(1, 2) void merge_heredoc_features(
  * would in an otherwise identical complete parse. */
 static void normalize_result_metadata(const char *cmd, size_t cmd_len,
                                       shell_parse_result_t *result) {
+  /* A source range is not necessarily a command boundary: here-strings and
+   * heredocs are emitted as separate lexical fragments. Re-lexing a later
+   * fragment from offset zero would promote ordinary words such as `[[` to
+   * compound syntax despite a redirect or earlier command already owning the
+   * executable position. Use the complete source's stage ownership. */
+  shell_execution_map_t execution;
+  shell_execution_map_build(cmd, cmd_len, result, &execution);
+  /* Inline documents create separate fast ranges without opening a new
+   * command position. Re-scanning a later range alone can invent a [[...]]
+   * conditional or combine bracket-delimited ordinary argv into a glob.
+   * Reconcile just those grammar-sensitive feature bits in the original
+   * command context; do not reclassify nested executable substitutions.
+   * Only these bits are cleared; expandable heredoc body feature bits such
+   * as SHELL_FEAT_VARS stay attached to the declaration range. */
+  for (uint32_t owner = 0; owner < result->count; owner++) {
+    if (execution.owner[owner] != owner || !execution.stage[owner] ||
+        owner + 1 == result->count || execution.owner[owner + 1] != owner)
+      continue;
+    bool inline_document = false;
+    for (uint32_t j = owner; j < result->count && execution.owner[j] == owner;
+         j++)
+      inline_document |= (result->cmds[j].type &
+                          (SHELL_TYPE_HERESTRING | SHELL_TYPE_HEREDOC)) != 0;
+    if (!inline_document)
+      continue;
+    uint32_t stage_features = 0;
+    detect_features(cmd, execution.start[owner],
+                    execution.end[owner] - execution.start[owner],
+                    &stage_features, true, FAST_FEATURE_COMMAND_BODY);
+    uint32_t spurious =
+        (SHELL_FEAT_GLOBS | SHELL_FEAT_CONDITIONALS) & ~stage_features;
+    if (!spurious)
+      continue;
+    for (uint32_t j = owner; j < result->count && execution.owner[j] == owner;
+         j++) {
+      /* The document's own operand/body may contain a genuine executable
+       * substitution with its own conditional or glob; only the resumed
+       * ordinary-word fragments were wrongly re-lexed as command starts. */
+      if ((result->cmds[j].type &
+           (SHELL_TYPE_HERESTRING | SHELL_TYPE_HEREDOC)) == 0)
+        result->cmds[j].features &= ~spurious;
+    }
+  }
   for (uint32_t i = 0; i < result->count; i++) {
     shell_tokenizer_state_t lexer;
     shell_tokenizer_init_prechecked(&lexer, cmd + result->cmds[i].start,
                                     result->cmds[i].len);
     shell_token_t token;
-    if (shell_tokenizer_next(&lexer, &token) &&
-        token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
-      result->cmds[i].kind = SHELL_COMMAND_ARITHMETIC;
-      result->cmds[i].features |= SHELL_FEAT_ARITH;
-    }
-    if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-      result->cmds[i].kind = SHELL_COMMAND_CONDITIONAL;
-      result->cmds[i].features |= SHELL_FEAT_CONDITIONALS;
+    if (shell_tokenizer_next(&lexer, &token) && execution.owner[i] == i &&
+        execution.stage[i]) {
+      if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
+        result->cmds[i].kind = SHELL_COMMAND_ARITHMETIC;
+        result->cmds[i].features |= SHELL_FEAT_ARITH;
+      } else if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
+        result->cmds[i].kind = SHELL_COMMAND_CONDITIONAL;
+        result->cmds[i].features |= SHELL_FEAT_CONDITIONALS;
+      }
     }
     if (result->cmds[i].type == SHELL_TYPE_SIMPLE &&
         (result->cmds[i].features & SHELL_FEAT_SUBSHELL)) {
@@ -1201,8 +1245,6 @@ static void normalize_result_metadata(const char *cmd, size_t cmd_len,
       result->cmds[i].pipe_input_mode = SHELL_PIPE_MODE_STDOUT;
   }
 
-  shell_execution_map_t execution;
-  shell_execution_map_build(cmd, cmd_len, result, &execution);
   for (uint32_t i = 0; i < result->group_count; i++) {
     shell_group_t *group = &result->groups[i];
     if (!group->end)

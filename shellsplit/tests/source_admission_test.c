@@ -1883,6 +1883,155 @@ static void source_boundary_regressions(void) {
   }
 }
 
+/* Here-strings split fast-parser ranges without splitting the shell command.
+ * Their later fragments must retain ordinary argv/assignment word position,
+ * and a compact fd-close redirect has no operand to consume the command. */
+static void source_redirect_fragment_graph_contracts(void) {
+  static const struct {
+    const char *source;
+    unsigned source_words;
+    unsigned argv_count;
+    const char *argv[8];
+    uint32_t required_features;
+    uint32_t excluded_features;
+  } cases[] = {
+      {">&- cmd b[ ] x",
+       4,
+       4,
+       {"cmd", "b[", "]", "x"},
+       0,
+       SHELL_FEAT_GLOBS | SHELL_FEAT_CONDITIONALS},
+      {"<&- cmd b[ ] x",
+       4,
+       4,
+       {"cmd", "b[", "]", "x"},
+       0,
+       SHELL_FEAT_GLOBS | SHELL_FEAT_CONDITIONALS},
+      {"2>&- cmd b[ ] x",
+       4,
+       4,
+       {"cmd", "b[", "]", "x"},
+       0,
+       SHELL_FEAT_GLOBS | SHELL_FEAT_CONDITIONALS},
+      /* The visible `[[` bytes are ordinary argv, not a `[[ ... ]]`
+       * conditional, because the command's input redirection came first. */
+      {"<<<x [[ a == a ]] [",
+       6,
+       6,
+       {"[[", "a", "==", "a", "]]", "["},
+       0,
+       SHELL_FEAT_CONDITIONALS},
+      {"<<<x [[ a == a ]]",
+       5,
+       5,
+       {"[[", "a", "==", "a", "]]"},
+       0,
+       SHELL_FEAT_CONDITIONALS},
+      {"cmd <<<x [[ a == a ]]",
+       6,
+       6,
+       {"cmd", "[[", "a", "==", "a", "]]"},
+       0,
+       SHELL_FEAT_CONDITIONALS},
+      /* Assignment plus an inline document blocks the lexical subscript
+       * exception; the following `a[` and `]` are separate arguments. */
+      {"x=2 <<<x a[ ] y", 4, 3, {"a[", "]", "y"}, 0, SHELL_FEAT_GLOBS},
+      {"cmd <<<x a[ ]", 3, 3, {"cmd", "a[", "]"}, 0, SHELL_FEAT_GLOBS},
+      /* Without the assignment and with the command word still pending,
+       * the bracketed sequence is a single subscript-bearing word. */
+      {"<<<x a[ ] y", 2, 2, {"a[ ]", "y"}, SHELL_FEAT_GLOBS, 0},
+      {"<<E [[ a == a ]]\n$FOO\nE\n",
+       5,
+       5,
+       {"[[", "a", "==", "a", "]]"},
+       SHELL_FEAT_VARS,
+       SHELL_FEAT_CONDITIONALS},
+      {"<<E cmd a[ ]\nbody\nE\n",
+       3,
+       3,
+       {"cmd", "a[", "]"},
+       0,
+       SHELL_FEAT_GLOBS},
+      {"x=2 <<E a[ ] y\nbody\nE\n",
+       4,
+       3,
+       {"a[", "]", "y"},
+       0,
+       SHELL_FEAT_GLOBS},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+    const char *source = cases[c].source;
+    const size_t len = strlen(source);
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_draft(source, len, NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(source_draft.header_count == 1);
+    CHECK(source_draft.headers[0].kind == SHELL_COMMAND_SIMPLE);
+    CHECK(source_draft.headers[0].word_count == cases[c].source_words);
+    CHECK(shell_parse_fast(source, len, NULL, &fast) == SHELL_OK);
+    uint32_t features = 0;
+    for (uint32_t r = 0; r < fast.count; r++) {
+      CHECK(fast.cmds[r].kind != SHELL_COMMAND_CONDITIONAL);
+      features |= fast.cmds[r].features;
+    }
+    CHECK((features & cases[c].required_features) ==
+          cases[c].required_features);
+    CHECK((features & cases[c].excluded_features) == 0);
+
+    CHECK(shell_dep_graph_parse(source, len, "/workspace", &limits,
+                                &source_graph) == SHELL_DEP_OK);
+    shell_dep_graph_validation_t validation =
+        shell_dep_graph_validate(&source_graph);
+    if (!validation.valid)
+      fprintf(stderr, "invalid redirect-fragment graph: %s (%s)\n", source,
+              validation.error_count ? validation.errors[0].msg : "unknown");
+    CHECK(validation.valid);
+    CHECK(source_graph_command_nodes() == 1);
+    const shell_dep_node_t *command = NULL;
+    for (uint32_t n = 0; n < source_graph.node_count; ++n)
+      if (source_graph.nodes[n].type == SHELL_NODE_CMD)
+        command = &source_graph.nodes[n];
+    CHECK(command != NULL);
+    CHECK(command->cmd.token_count == cases[c].argv_count);
+    if (strcmp(cases[c].argv[0], "a[ ]") != 0)
+      CHECK(command->cmd.effective_command_known);
+    for (uint32_t t = 0; t < cases[c].argv_count; ++t) {
+      const char *expected = cases[c].argv[t];
+      if (!command->cmd.tokens[t] ||
+          command->cmd.token_lens[t] != strlen(expected) ||
+          memcmp(command->cmd.tokens[t], expected, strlen(expected)) != 0)
+        fprintf(stderr, "wrong argv[%u] for %s (wanted %s)\n", t, source,
+                expected);
+      CHECK(command->cmd.tokens[t] != NULL &&
+            command->cmd.token_lens[t] == strlen(expected) &&
+            memcmp(command->cmd.tokens[t], expected, strlen(expected)) == 0);
+    }
+  }
+  /* Never discard *real* features from executable substitutions inside an
+   * expandable heredoc body while clearing the resumed argv's false ones. */
+  const char *expanded_body = "cat <<E [[ a == a ]]\n$( [[ -n foo ]] )\nE\n";
+  shell_parse_result_t expanded = {0};
+  CHECK(shell_parse_fast(expanded_body, strlen(expanded_body), NULL,
+                         &expanded) == SHELL_OK);
+  bool retained_body_condition = false;
+  for (uint32_t r = 0; r < expanded.count; ++r) {
+    if ((expanded.cmds[r].type & SHELL_TYPE_HEREDOC) != 0)
+      retained_body_condition |=
+          (expanded.cmds[r].features & SHELL_FEAT_CONDITIONALS) != 0;
+    else
+      CHECK((expanded.cmds[r].features & SHELL_FEAT_CONDITIONALS) == 0);
+  }
+  CHECK(retained_body_condition);
+  /* A genuine conditional at executable position must still be recognized. */
+  shell_parse_result_t conditional = {0};
+  const char *real_conditional = "[[ a == a ]]";
+  CHECK(shell_parse_fast(real_conditional, strlen(real_conditional), NULL,
+                         &conditional) == SHELL_OK);
+  CHECK(conditional.count == 1);
+  CHECK(conditional.cmds[0].kind == SHELL_COMMAND_CONDITIONAL);
+  CHECK((conditional.cmds[0].features & SHELL_FEAT_CONDITIONALS) != 0);
+}
+
 /* The parentheses of an extglob delimit a pattern, not a shell fragment: `#`
  * and `<<` are literal pattern bytes there, while quotes, escapes and every
  * substitution stay active, as Bash expands them inside a pattern. */
@@ -6416,6 +6565,7 @@ static int run_source(int argc, char **argv) {
   source_conditional_opener_needs_a_word_boundary();
   source_command_word_subscript();
   source_boundary_regressions();
+  source_redirect_fragment_graph_contracts();
   source_extglob_body_is_pattern_text();
   source_dollar_pair_does_not_open_a_parameter();
   source_ansi_byte_source();
