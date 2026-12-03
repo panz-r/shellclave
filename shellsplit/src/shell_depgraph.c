@@ -19524,6 +19524,27 @@ static bool dep_static_test_observation_valid(const shell_dep_graph_t *graph,
   return true;
 }
 
+/* A static unary operand contributes at most one FILE_TEST observation,
+ * even when a missing suffix or dynamic neighboring word prevents replaying
+ * the entire test grammar. Dynamic fields can share a source occurrence. */
+static bool dep_static_test_file_occurrence_valid(const shell_dep_cmd_t *cmd,
+                                                  const shell_dep_doc_t *doc,
+                                                  uint64_t *used) {
+  if (cmd->token_count > SHELL_DEP_MAX_TOKENS || !doc->path ||
+      shell_source_argument_has_dynamic_syntax(doc->path, doc->path_len))
+    return true;
+  for (uint32_t i = 0; i < cmd->token_count; ++i) {
+    if (cmd->tokens[i] != doc->path || cmd->token_lens[i] != doc->path_len)
+      continue;
+    uint64_t bit = UINT64_C(1) << i;
+    if (*used & bit)
+      return false;
+    *used |= bit;
+    break;
+  }
+  return true;
+}
+
 /* The numeric conditional adapter records direct scalar reads. With only
  * literal arithmetic operands, callback-derived names and opaque expansions
  * cannot justify a reference to a different variable. */
@@ -19616,11 +19637,9 @@ static bool dep_direct_parameter_read_valid(const shell_dep_graph_t *graph,
   return !proved || match.matched;
 }
 
-/* Return the last retained source span of a list predecessor. Missing argv
- * cannot establish a boundary, but a retained group/expression or argv word
- * cannot be part of the successor's prefix assignment. */
-static const char *dep_assignment_predecessor_span(const shell_dep_node_t *node,
-                                                   uint32_t *length) {
+/* Return the last retained source span of an execution endpoint. */
+static const char *dep_execution_last_span(const shell_dep_node_t *node,
+                                           uint32_t *length) {
   *length = 0;
   if (!node)
     return NULL;
@@ -19653,35 +19672,71 @@ static const char *dep_assignment_predecessor_span(const shell_dep_node_t *node,
  * predecessor establish the contradiction. */
 static SHELL_NONNULL(1, 2, 3) bool dep_assignment_owner_span_valid(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const shell_dep_doc_t *doc, const shell_dep_node_t *predecessor) {
-  if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
-      !cmd->tokens[0] || !doc->name || !doc->value)
+    const shell_dep_doc_t *doc, const shell_dep_node_t *predecessor,
+    const char *successor_start) {
+  if (!doc->name || !doc->value)
     return true;
   uintptr_t start = (uintptr_t)doc->name, value = (uintptr_t)doc->value;
+  /* An omitted export operand cannot belong to a later list member. */
+  uintptr_t end = (uintptr_t)successor_start;
+  if (successor_start &&
+      (start >= end || value > end || doc->value_len > end - value))
+    return false;
+  if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
+      !cmd->tokens[0])
+    return true;
   uintptr_t first = (uintptr_t)cmd->tokens[0];
   if (value > start && value <= first && doc->value_len <= first - value) {
     /* The predecessor's last retained word or compound span bounds this
      * prefix. Do not infer boundaries absent from a truncated graph. */
     uint32_t length;
-    const char *span = dep_assignment_predecessor_span(predecessor, &length);
+    const char *span = dep_execution_last_span(predecessor, &length);
     uintptr_t bound = (uintptr_t)span;
     return !span || (start >= bound && start - bound >= length);
   }
+  if (value <= start || value - start > UINT32_MAX ||
+      doc->value_len > UINT32_MAX - (value - start))
+    return false;
+  uint32_t length = (uint32_t)(value - start) + doc->value_len;
+  uint32_t matched = UINT32_MAX;
+  for (uint32_t i = 0; i < cmd->token_count; ++i) {
+    if (!cmd->tokens[i] || !cmd->token_lens[i])
+      continue;
+    uintptr_t word = (uintptr_t)cmd->tokens[i];
+    if (start == word && length == cmd->token_lens[i])
+      matched = i;
+    else if (start <= word ? word - start < length
+                           : start - word < cmd->token_lens[i])
+      return false;
+  }
+  bool truncated = (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
   uint32_t target = cmd->effective_command_token;
   if (!cmd->effective_command_known || target >= cmd->token_count ||
-      !cmd->tokens[target])
-    return (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
-  if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
-      shell_source_static_builtin_kind(cmd->tokens[target],
-                                       cmd->token_lens[target]) !=
-          SHELL_SOURCE_BUILTIN_EXPORT ||
-      value <= start)
-    return false;
-  for (uint32_t i = target + 1; i < cmd->token_count; ++i)
-    if (cmd->tokens[i] == doc->name && value - start <= cmd->token_lens[i] &&
-        doc->value_len == cmd->token_lens[i] - (value - start))
+      !cmd->tokens[target]) {
+    dep_token_t retained;
+    if (!truncated)
+      return false;
+    if (!dep_validation_retained_builtin(cmd, &retained))
       return true;
-  return (graph->status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+    if (shell_source_static_builtin_kind(retained.start, retained.len) !=
+        SHELL_SOURCE_BUILTIN_EXPORT)
+      return false;
+    for (target = 0; target < cmd->token_count; ++target)
+      if (cmd->tokens[target] == retained.start &&
+          cmd->token_lens[target] == retained.len)
+        break;
+  } else if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+             shell_source_static_builtin_kind(cmd->tokens[target],
+                                              cmd->token_lens[target]) !=
+                 SHELL_SOURCE_BUILTIN_EXPORT) {
+    return false;
+  }
+  if (matched != UINT32_MAX)
+    return matched > target;
+  /* A missing argument must still follow the retained export target. */
+  return truncated && target < cmd->token_count &&
+         start >= (uintptr_t)cmd->tokens[target] &&
+         start - (uintptr_t)cmd->tokens[target] >= cmd->token_lens[target];
 }
 
 /* ARG is the command-to-path association. Other document kinds have distinct
@@ -19690,7 +19745,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_assignment_owner_span_valid(
 static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edge,
     shell_dep_node_type_t from, shell_dep_node_type_t to,
-    uint64_t used_tokens[SHELL_DEP_MAX_NODES], const char *successor_start) {
+    uint64_t used_tokens[SHELL_DEP_MAX_NODES],
+    uint64_t physical_tokens[SHELL_DEP_MAX_NODES],
+    uint64_t resolved_tokens[SHELL_DEP_MAX_NODES],
+    const char *successor_start) {
   const shell_dep_cmd_t *cmd;
   const shell_dep_doc_t *doc;
   uint32_t owner;
@@ -19721,28 +19779,34 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
     return false;
   if (!doc->path)
     return false;
-  /* A retained unresolved spelling represents one argument occurrence.
-   * A resolved dynamic word may supply multiple pathname fields. Match
-   * equal spellings as a multiset rather than requiring identical borrowed
-   * pointer addresses. */
+  /* A physical occurrence cannot be split or reused, even if another
+   * retained word has identical bytes. Keep physical accounting independent
+   * of the spelling multiset, which also accepts separately borrowed copies.
+   * A resolved dynamic word may supply multiple pathname fields, but not
+   * both resolved and unresolved representations. */
   bool single_field = !(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
-  if (graph->status & SHELL_DEP_STATUS_TRUNCATED) {
-    /* Only account for an established physical occurrence here: a missing
-     * suffix can contain other equal spellings, but cannot duplicate this
-     * retained word. Resolved words may still yield multiple fields. */
-    if (single_field)
-      for (uint32_t token = 1; token < cmd->token_count; ++token) {
-        if (doc->path != cmd->tokens[token] ||
-            doc->path_len != cmd->token_lens[token])
-          continue;
-        uint64_t bit = UINT64_C(1) << token;
-        if (used_tokens[owner] & bit)
-          return false;
-        used_tokens[owner] |= bit;
-        break;
-      }
-    return true;
+  uintptr_t start = (uintptr_t)doc->path;
+  for (uint32_t token = 1; token < cmd->token_count; ++token) {
+    if (!cmd->tokens[token] || !cmd->token_lens[token])
+      continue;
+    uintptr_t word = (uintptr_t)cmd->tokens[token];
+    size_t length = cmd->token_lens[token];
+    if (start == word && doc->path_len == length) {
+      uint64_t bit = UINT64_C(1) << token;
+      if ((physical_tokens[owner] & bit) ||
+          (single_field && (resolved_tokens[owner] & bit)))
+        return false;
+      if (single_field)
+        physical_tokens[owner] |= bit;
+      else
+        resolved_tokens[owner] |= bit;
+    } else if (doc->path_len && (start <= word ? word - start < doc->path_len
+                                               : start - word < length)) {
+      return false;
+    }
   }
+  if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
+    return true;
   for (uint32_t token = 1; token < cmd->token_count; token++) {
     uint64_t bit = UINT64_C(1) << token;
     if (cmd->tokens[token] && cmd->token_lens[token] == doc->path_len &&
@@ -20398,8 +20462,10 @@ static SHELL_NONNULL(1, 2) bool dep_execution_source_order_valid(
     return true;
   if ((uintptr_t)a >= (uintptr_t)b)
     return false;
-  return from->type != SHELL_NODE_GROUP ||
-         (uintptr_t)b - (uintptr_t)a >= from->group.length;
+  uint32_t length;
+  const char *last = dep_execution_last_span(from, &length);
+  return !last || ((uintptr_t)b >= (uintptr_t)last &&
+                   (uintptr_t)b - (uintptr_t)last >= length);
 }
 
 static SHELL_NONNULL(1) uint32_t
@@ -21295,6 +21361,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
   uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
+  uint64_t physical_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
+  uint64_t resolved_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
+  uint64_t physical_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_compare_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_conditional_observations[SHELL_DEP_MAX_NODES]
@@ -22870,11 +22939,22 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                          index.list_predecessors[e->to] == 1 &&
                                  index.list_predecessor_node[e->to]
                              ? &g->nodes[index.list_predecessor_node[e->to] - 1]
-                             : NULL));
+                             : NULL,
+                         index.list_successor_start[e->to]));
+      if (ok && e->flags == 0 && index.command_group[e->to]) {
+        const shell_dep_group_t *group =
+            &g->nodes[index.command_group[e->to] - 1].group;
+        const shell_dep_doc_t *doc = &g->nodes[e->from].doc;
+        ok = dep_validation_span_contains(group->start, group->length,
+                                          doc->name, doc->name_len) &&
+             dep_validation_span_contains(group->start, group->length,
+                                          doc->value, doc->value_len);
+      }
       break;
     case SHELL_EDGE_ARG:
       ok = dep_arg_edge_endpoints_valid(
-               g, e, ft, tt, used_argument_tokens,
+               g, e, ft, tt, used_argument_tokens, physical_argument_tokens,
+               resolved_argument_tokens,
                index.list_successor_start[ft == SHELL_NODE_CMD ? e->from
                                                                : e->to]) &&
            !dep_expansion_failed_document(g, e->from) &&
@@ -22934,9 +23014,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
             used_conditional_observations[e->from]);
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE)
-        ok = dep_static_test_observation_valid(
-            g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
-            &used_test_file_operands[e->from]);
+        ok = dep_static_test_file_occurrence_valid(
+                 &g->nodes[e->from].cmd, &g->nodes[e->to].doc,
+                 &physical_test_file_operands[e->from]) &&
+             dep_static_test_observation_valid(
+                 g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL,
+                 e->flags, &used_test_file_operands[e->from]);
       if (ok) {
         /* An empty pathname is false without observing the filesystem.
          * Keep unresolved dynamic names conservative. */

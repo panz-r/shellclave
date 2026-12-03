@@ -1561,11 +1561,13 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * its command's CWD facts, cannot also be a file-open or content-flow
  * resource, and in a nontruncated graph its pathname spelling matches a
  * retained argv word after the first. Static ARG documents consume distinct
- * retained argument occurrences; even under truncation an unresolved ARG
- * cannot duplicate a retained physical argv occurrence. A resolved dynamic
- * word may supply multiple pathname fields. Resolved ARG values satisfy the
- * same decoded pathname
- * heuristic as retained unresolved argument spellings. Ordinary FILE
+ * retained argument occurrences; an unresolved ARG cannot duplicate a retained
+ * physical argv occurrence, even if a different word has equal spelling.
+ * An ARG pathname cannot partially overlap a retained argv word, including
+ * under truncation. A resolved dynamic word may supply multiple pathname
+ * fields, but cannot also retain an unresolved ARG for that same physical
+ * occurrence. Resolved ARG values satisfy the same decoded pathname heuristic
+ * as retained unresolved argument spellings. Ordinary FILE
  * documents used by ARG,
  * descriptor routes, or file-reading substitutions retain unresolved
  * dynamic-name classification unless resolved; ordinary FILE paths marked
@@ -1582,7 +1584,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * DYNAMIC_NAME. Simple-command predicate observations with fully static
  * retained argv agree with the modeled test/[ grammar within the bounded
  * verification budget and consume distinct operand occurrences of each
- * observation kind. They belong to a modeled test/[ builtin; only truncation
+ * observation kind. A static retained unary operand cannot supply duplicate
+ * FILE_TEST observations even when full grammar replay is unavailable. They
+ * belong to a modeled test/[ builtin; only truncation
  * permits a missing effective target. A retained static wrapper prefix must
  * agree with that owner.
  * Retained delimiter spellings that establish quoting (including an empty
@@ -1652,10 +1656,13 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * A retained assignment precedes its owner's argv or belongs to a modeled
  * export argument. A retained list predecessor cannot intervene between a
  * prefix assignment and its owner; a prefix cannot overlap or precede
- * that predecessor's last retained argv word or compound span. Under
- * truncation, target or assignment
- * metadata may be missing, and retained placement must agree with a known
- * non-export target.
+ * that predecessor's last retained argv word or compound span. An assignment
+ * ends before or at the retained list successor's first source occurrence.
+ * A retained containing group bounds the assignment source span. An
+ * assignment overlapping retained argv must occupy a complete export argument
+ * after its target. Under truncation, target or assignment metadata may be
+ * missing, but retained static wrapper/target prefixes still constrain
+ * assignment ownership.
  * A command that opens a
  * document requires explicit redirection metadata, and FILE setup agrees with
  * that command's CWD facts. Document setup edges belong to a single execution
@@ -1714,8 +1721,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * container. Even under truncation it cannot connect endpoints with two
  * different retained immediate containers. List connectors and effective pipe
  * endpoint pairs proceed in source order when both occurrences are retained.
- * A successor starts at or after the end of its preceding GROUP. Retained
- * pipe pairs agree on containment (when both containers are retained),
+ * A successor starts at or after the end of its predecessor's last retained
+ * argv, expression, or group span. Retained pipe pairs agree on containment
+ * (when both containers are retained),
  * negation count, timing mode and retained timing owner, and, for two CMD
  * stages, background state. A retained list connector cannot leave the
  * producer or enter the consumer of such a syntactic pipe pair. A definite
