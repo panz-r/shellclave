@@ -16900,6 +16900,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   bool prebuilt_group_tail[SHELL_MAX_SUBCOMMANDS] = {false};
   dep_group_redirect_event_t group_events[SHELL_DEP_MAX_EDGES];
   uint32_t group_event_count = 0;
+  bool prebuilt_group_heredoc = false;
   for (uint32_t si = 0; si < fast_result.count; si++) {
     const shell_range_t *range = &fast_result.cmds[si];
     if ((range->type & (SHELL_TYPE_HEREDOC | SHELL_TYPE_HERESTRING)) != 0)
@@ -17025,7 +17026,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       }
       if (!added) {
         if (out->status & SHELL_DEP_STATUS_TRUNCATED)
-          return SHELL_DEP_ETRUNC;
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         out->node_count = 0;
         out->edge_count = 0;
         out->status = SHELL_DEP_STATUS_ERROR;
@@ -17073,7 +17074,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                              SHELL_DEP_DOC_FLAG_NONE, &out->status, &document,
                              true)) {
         if (out->status & SHELL_DEP_STATUS_TRUNCATED)
-          return SHELL_DEP_ETRUNC;
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         out->node_count = 0;
         out->edge_count = 0;
         out->status = SHELL_DEP_STATUS_ERROR;
@@ -17126,7 +17127,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                            content, content_length, target_fd, flags,
                            &out->status, &document, true)) {
       if (out->status & SHELL_DEP_STATUS_TRUNCATED)
-        return SHELL_DEP_ETRUNC;
+        return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
       out->node_count = 0;
       out->edge_count = 0;
       out->status = SHELL_DEP_STATUS_ERROR;
@@ -17142,6 +17143,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                        fd_name_len);
     }
     hd->document_built = true;
+    prebuilt_group_heredoc = true;
     if (!hd->literal && content_length != 0 &&
         !dep_group_event_append(
             group_events, &group_event_count,
@@ -17538,8 +17540,11 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
 
     if (out->node_count >= max_nodes) {
       /* Earlier substitutions may still have private route markers awaiting
-       * final resolution. An incomplete construction cannot expose them. */
-      if (process_routes.private_edges)
+       * final resolution. Compound redirects have also been prebuilt before
+       * entry evaluation: their provisional edges may represent failed or
+       * unreached setup. Neither is safe to publish before reconciliation. */
+      if (process_routes.private_edges || group_event_count ||
+          prebuilt_group_heredoc)
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
       dep_convert_expression_io_to_fd_open(out, node_range);
       out->status |= SHELL_DEP_STATUS_TRUNCATED;

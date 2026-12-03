@@ -13928,6 +13928,33 @@ TEST(validation_rejects_partial_retained_test_operand) {
   pass_count++;
 }
 
+TEST(truncated_group_redirect_prepass_is_not_published) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    uint32_t nodes, edges;
+  } cases[] = {{"a; { :; } <\"\"", 2, SHELL_DEP_MAX_EDGES},
+               {"a; ( : ) <\"\"", 2, SHELL_DEP_MAX_EDGES},
+               {"a; case x in x) :;; esac <\"\"", 2, SHELL_DEP_MAX_EDGES},
+               {"a; { :; } <<'EOF'\nbody\nEOF\n", 2, SHELL_DEP_MAX_EDGES},
+               {"a; { :; } <\"\" <f", SHELL_DEP_MAX_NODES, 1},
+               {"a; { :; } <f <<<x", SHELL_DEP_MAX_NODES, 1},
+               {"a; { :; } <f <<EOF\nbody\nEOF\n", SHELL_DEP_MAX_NODES, 1}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.max_nodes = cases[i].nodes;
+    limits.max_edges = cases[i].edges;
+    ASSERT(shell_dep_graph_parse(cases[i].source, strlen(cases[i].source), ".",
+                                 &limits, &graph) == SHELL_DEP_ETRUNC);
+    ASSERT(graph.status & SHELL_DEP_STATUS_TRUNCATED);
+    ASSERT(!(graph.status & SHELL_DEP_STATUS_ERROR));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.node_count == 0 && graph.edge_count == 0 &&
+           graph.cwd_buf.len == 0);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -14283,6 +14310,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_assignment_inside_predecessor);
   RUN(validation_rejects_shared_static_comparison_span);
   RUN(validation_rejects_partial_retained_test_operand);
+  RUN(truncated_group_redirect_prepass_is_not_published);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);
