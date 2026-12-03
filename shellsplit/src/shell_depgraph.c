@@ -19642,12 +19642,11 @@ static bool dep_static_test_observation_valid(const shell_dep_graph_t *graph,
   return true;
 }
 
-/* A static unary operand contributes at most one FILE_TEST observation,
- * even when a missing suffix or dynamic neighboring word prevents replaying
- * the entire test grammar. Dynamic fields can share a source occurrence. */
-static bool dep_static_test_file_occurrence_valid(const shell_dep_cmd_t *cmd,
-                                                  const shell_dep_doc_t *doc,
-                                                  uint64_t *used) {
+/* A retained static unary operand or comparison left operand contributes
+ * at most one observation of its kind, even without full grammar replay.
+ * Dynamic fields can share a source occurrence. */
+static SHELL_NONNULL(1, 2, 3) bool dep_static_test_operand_occurrence_valid(
+    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc, uint64_t *used) {
   if (cmd->token_count > SHELL_DEP_MAX_TOKENS || !doc->path ||
       shell_source_argument_has_dynamic_syntax(doc->path, doc->path_len))
     return true;
@@ -20476,8 +20475,9 @@ typedef struct {
   uint32_t list_predecessors[SHELL_DEP_MAX_NODES];
   uint32_t list_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
   const char *list_successor_start[SHELL_DEP_MAX_NODES];
-  const char *pipe_successor_start[SHELL_DEP_MAX_NODES];
+  uint32_t pipe_successor_node[SHELL_DEP_MAX_NODES];   /* node id plus one */
   uint32_t pipe_predecessor_node[SHELL_DEP_MAX_NODES]; /* node id plus one */
+  bool pipe_neighbor_conflict;
   uint8_t list_successors[SHELL_DEP_MAX_NODES];
   bool duplicate_list_successor[SHELL_DEP_MAX_NODES];
   uint16_t cwd_transitions[SHELL_DEP_MAX_NODES];
@@ -20686,17 +20686,15 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_pipe_pair(
   if (from >= graph->node_count || to >= graph->node_count ||
       !dep_is_execution_node(graph, from) || !dep_is_execution_node(graph, to))
     return;
-  const char *start = dep_execution_occurrence(&graph->nodes[to]);
-  const char **successor = &index->pipe_successor_start[from];
-  if (start && (!*successor || (uintptr_t)start < (uintptr_t)*successor))
-    *successor = start;
+  uint32_t *successor = &index->pipe_successor_node[from];
   uint32_t *predecessor = &index->pipe_predecessor_node[to];
-  uint32_t length;
-  const char *last = dep_execution_last_span(&graph->nodes[from], &length);
-  if (last && (!*predecessor ||
-               (uintptr_t)last > (uintptr_t)dep_execution_last_span(
-                                     &graph->nodes[*predecessor - 1], &length)))
-    *predecessor = from + 1;
+  if ((*successor && *successor != to + 1) ||
+      (*predecessor && *predecessor != from + 1)) {
+    index->pipe_neighbor_conflict = true;
+    return;
+  }
+  *successor = to + 1;
+  *predecessor = from + 1;
 }
 
 /* This is the validation boundary for caller-supplied graph contents. Build
@@ -21448,11 +21446,14 @@ static bool dep_validation_span_contains(const char *outer, size_t outer_len,
 }
 
 /* Use the earliest retained stage after the owner as its upper bound. */
-static SHELL_NONNULL(1) const
-    char *dep_validation_successor_start(const dep_validation_index_t *index,
+static SHELL_NONNULL(1, 2) const
+    char *dep_validation_successor_start(const shell_dep_graph_t *g,
+                                         const dep_validation_index_t *index,
                                          uint32_t owner) {
   const char *list = index->list_successor_start[owner];
-  const char *pipe = index->pipe_successor_start[owner];
+  uint32_t next = index->pipe_successor_node[owner];
+  const char *pipe =
+      next ? dep_execution_occurrence(&g->nodes[next - 1]) : NULL;
   return !list || (pipe && (uintptr_t)pipe < (uintptr_t)list) ? pipe : list;
 }
 
@@ -21506,7 +21507,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_validation_setup_operand(
   if (!word || !word_len ||
       !dep_validation_group_contains(g, index, owner, word, word_len) ||
       !dep_operand_before_successor(
-          &span, dep_validation_successor_start(index, owner)))
+          &span, dep_validation_successor_start(g, index, owner)))
     return false;
   uintptr_t start = (uintptr_t)word;
   uint32_t length;
@@ -21645,10 +21646,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
 
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
+  if (index.pipe_neighbor_conflict)
+    dep_validation_error(&r, "conflicting syntactic pipe neighbors");
   uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
   uint64_t physical_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
   uint64_t resolved_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
   uint64_t physical_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
+  uint64_t physical_test_compare_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_compare_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_conditional_observations[SHELL_DEP_MAX_NODES]
@@ -22633,7 +22637,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               (!dep_validation_group_contains(g, &index, owner, doc->path,
                                               doc->path_len) ||
                !dep_operand_before_successor(
-                   doc, dep_validation_successor_start(&index, owner)) ||
+                   doc, dep_validation_successor_start(g, &index, owner)) ||
                (g->nodes[owner].cmd.kind == SHELL_COMMAND_CONDITIONAL
                     ? !dep_conditional_file_name_valid(doc)
                     : (!dep_predicate_path_classification_valid(
@@ -23213,32 +23217,28 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              dep_doc_env_read_valid(&g->nodes[e->from].doc);
         break;
       }
-      ok =
-          ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
-          g->nodes[e->from].doc.kind == SHELL_DOC_ENVVAR &&
-          e->source_fd == SHELL_DEP_FD_NONE &&
-          e->target_fd == SHELL_DEP_FD_NONE &&
-          (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-               ? dep_env_observer_valid(
-                     &g->nodes[e->to].cmd,
-                     (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
-                     g->nodes[e->from].doc.value == NULL &&
-                     g->nodes[e->from].doc.flags == 0 &&
-                     dep_static_arithmetic_read_valid(&g->nodes[e->to].cmd,
+      ok = ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
+           g->nodes[e->from].doc.kind == SHELL_DOC_ENVVAR &&
+           e->source_fd == SHELL_DEP_FD_NONE &&
+           e->target_fd == SHELL_DEP_FD_NONE &&
+           (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
+                ? dep_env_observer_valid(
+                      &g->nodes[e->to].cmd,
+                      (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
+                      g->nodes[e->from].doc.value == NULL &&
+                      g->nodes[e->from].doc.flags == 0 &&
+                      dep_static_arithmetic_read_valid(
+                          &g->nodes[e->to].cmd, &g->nodes[e->from].doc) &&
+                      dep_direct_parameter_read_valid(g, &g->nodes[e->to].cmd,
                                                       &g->nodes[e->from].doc) &&
-                     dep_direct_parameter_read_valid(g, &g->nodes[e->to].cmd,
-                                                     &g->nodes[e->from].doc) &&
-                     dep_compound_env_read_valid(&g->nodes[e->to].cmd,
-                                                 &g->nodes[e->from].doc)
-               : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
-                     g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
-                     dep_assignment_owner_span_valid(
-                         g, &g->nodes[e->to].cmd, &g->nodes[e->from].doc,
-                         index.list_predecessors[e->to] == 1 &&
-                                 index.list_predecessor_node[e->to]
-                             ? &g->nodes[index.list_predecessor_node[e->to] - 1]
-                             : NULL,
-                         index.list_successor_start[e->to]));
+                      dep_compound_env_read_valid(&g->nodes[e->to].cmd,
+                                                  &g->nodes[e->from].doc)
+                : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
+                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
+                      dep_assignment_owner_span_valid(
+                          g, &g->nodes[e->to].cmd, &g->nodes[e->from].doc,
+                          dep_validation_predecessor(g, &index, e->to),
+                          dep_validation_successor_start(g, &index, e->to)));
       if (ok && e->flags == 0 && index.command_group[e->to]) {
         const shell_dep_group_t *group =
             &g->nodes[index.command_group[e->to] - 1].group;
@@ -23254,7 +23254,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                g, e, ft, tt, used_argument_tokens, physical_argument_tokens,
                resolved_argument_tokens,
                dep_validation_successor_start(
-                   &index, ft == SHELL_NODE_CMD ? e->from : e->to)) &&
+                   g, &index, ft == SHELL_NODE_CMD ? e->from : e->to)) &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
       if (ok) {
@@ -23301,7 +23301,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                                &g->nodes[e->to].doc))) &&
            dep_operand_before_successor(
                &g->nodes[e->to].doc,
-               dep_validation_successor_start(&index, e->from)) &&
+               dep_validation_successor_start(g, &index, e->from)) &&
            dep_validation_group_contains(g, &index, e->from,
                                          g->nodes[e->to].doc.path,
                                          g->nodes[e->to].doc.path_len) &&
@@ -23323,7 +23323,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
             used_conditional_observations[e->from]);
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE)
-        ok = dep_static_test_file_occurrence_valid(
+        ok = dep_static_test_operand_occurrence_valid(
                  &g->nodes[e->from].cmd, &g->nodes[e->to].doc,
                  &physical_test_file_operands[e->from]) &&
              dep_static_test_observation_valid(
@@ -23398,11 +23398,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         uint32_t right = index.comparison_right_doc[e->to];
         if (left && right && g->nodes[left - 1].type == SHELL_NODE_DOC &&
             g->nodes[right - 1].type == SHELL_NODE_DOC)
-          ok = dep_static_test_observation_valid(
-              g, &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
-              &g->nodes[right - 1].doc,
-              g->nodes[e->to].file_comparison.predicates,
-              &used_test_compare_operands[e->from]);
+          ok = dep_static_test_operand_occurrence_valid(
+                   &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
+                   &physical_test_compare_operands[e->from]) &&
+               dep_static_test_observation_valid(
+                   g, &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
+                   &g->nodes[right - 1].doc,
+                   g->nodes[e->to].file_comparison.predicates,
+                   &used_test_compare_operands[e->from]);
       }
       break;
     case SHELL_EDGE_FILE_LEFT:

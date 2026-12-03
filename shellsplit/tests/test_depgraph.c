@@ -14525,6 +14525,211 @@ TEST(validation_rejects_foreign_file_capture_operand) {
   pass_count++;
 }
 
+TEST(validation_rejects_branching_syntactic_pipe_pairs) {
+  shell_dep_graph_t graph;
+  for (unsigned join = 0; join < 2; ++join) {
+    ASSERT(parse("a | b | c", &graph) == SHELL_DEP_OK);
+    int a = find_nth_cmd(&graph, 0), b = find_nth_cmd(&graph, 1);
+    int c = find_nth_cmd(&graph, 2);
+    ASSERT(a >= 0 && b >= 0 && c >= 0);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    /* Remove a routed edge, not its retained peer's source metadata. */
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; ++i)
+      if (graph.edges[i].type == SHELL_EDGE_PIPE &&
+          graph.edges[i].from == (uint32_t)(join ? a : b)) {
+        edge = i;
+        break;
+      }
+    ASSERT(edge != UINT32_MAX);
+    memmove(&graph.edges[edge], &graph.edges[edge + 1],
+            (graph.edge_count - edge - 1) * sizeof(graph.edges[0]));
+    --graph.edge_count;
+    if (join) {
+      graph.nodes[b].cmd.pipe_stdin_source = UINT32_MAX;
+      graph.nodes[b].cmd.pipe_stdin_target = UINT32_MAX;
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      graph.nodes[a].cmd.pipe_stdout_target = (uint32_t)c;
+    } else {
+      graph.nodes[b].cmd.pipe_stdout_source = UINT32_MAX;
+      graph.nodes[b].cmd.pipe_stdout_target = UINT32_MAX;
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+      graph.nodes[c].cmd.pipe_stdin_source = (uint32_t)a;
+    }
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* Multiple effective bindings may legitimately identify the same pair. */
+  ASSERT(parse("a | { b; c; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("a >out | b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_cross_pipe_assignment) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"export x=1 | b", "export x=1 >out | b",
+                                        "export x=1 | export y=2"};
+  for (unsigned k = 0; k < sizeof(sources) / sizeof(sources[0]); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    int first = find_nth_cmd(&graph, 0), second = find_nth_cmd(&graph, 1);
+    ASSERT(first >= 0 && second >= 0);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; ++i)
+      if (graph.edges[i].type == SHELL_EDGE_ENV &&
+          graph.edges[i].to == (uint32_t)(k == 2 ? second : first)) {
+        edge = i;
+        break;
+      }
+    ASSERT(edge != UINT32_MAX);
+    if (k == 2)
+      graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    graph.edges[edge].to = (uint32_t)(k == 2 ? first : second);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("x=1 a | y=2 b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_cross_group_file_operands) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "{ echo /a; }; { echo /b; }", "(test -f /a); (test -f /b)",
+      "{ test /a -nt /b; }; { test /c -nt /d; }"};
+  static const shell_dep_edge_type_t types[] = {
+      SHELL_EDGE_ARG, SHELL_EDGE_FILE_TEST, SHELL_EDGE_FILE_COMPARE};
+  for (unsigned k = 0; k < sizeof(types) / sizeof(types[0]); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    int first = find_nth_cmd(&graph, 0), second = find_nth_cmd(&graph, 1);
+    ASSERT(first >= 0 && second >= 0);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; ++i)
+      if (graph.edges[i].type == types[k] &&
+          graph.edges[i].from == (uint32_t)second) {
+        edge = i;
+        break;
+      }
+    ASSERT(edge != UINT32_MAX);
+    graph.edges[edge].from = (uint32_t)first;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_static_file_comparison) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("test /a -nt /b", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t compare = round4_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  uint32_t left = round4_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  uint32_t right = round4_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(compare != UINT32_MAX && left != UINT32_MAX && right != UINT32_MAX);
+  ASSERT(graph.node_count <= SHELL_DEP_MAX_NODES - 3 &&
+         graph.edge_count <= SHELL_DEP_MAX_EDGES - 3);
+  uint32_t comparison_copy = graph.node_count++;
+  uint32_t left_copy = graph.node_count++, right_copy = graph.node_count++;
+  graph.nodes[comparison_copy] = graph.nodes[graph.edges[compare].to];
+  graph.nodes[left_copy] = graph.nodes[graph.edges[left].to];
+  graph.nodes[right_copy] = graph.nodes[graph.edges[right].to];
+  graph.edges[graph.edge_count] = graph.edges[compare];
+  graph.edges[graph.edge_count++].to = comparison_copy;
+  graph.edges[graph.edge_count] = graph.edges[left];
+  graph.edges[graph.edge_count].from = comparison_copy;
+  graph.edges[graph.edge_count++].to = left_copy;
+  graph.edges[graph.edge_count] = graph.edges[right];
+  graph.edges[graph.edge_count].from = comparison_copy;
+  graph.edges[graph.edge_count++].to = right_copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test /a -nt /b -a /a -nt /b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_fixed_bash_stdin_mode_conflict) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "bash -ns --", "command bash -n -s --", "exec bash -s --",
+      "bash -s -o noexec argument", "bash -s -n +n --"};
+  static const shell_dep_stdin_code_t modes[] = {
+      SHELL_DEP_STDIN_CODE_PARSES, SHELL_DEP_STDIN_CODE_PARSES,
+      SHELL_DEP_STDIN_CODE_EXECUTES, SHELL_DEP_STDIN_CODE_PARSES,
+      SHELL_DEP_STDIN_CODE_EXECUTES};
+  for (unsigned k = 0; k < sizeof(modes) / sizeof(modes[0]); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    int owner = find_first_cmd(&graph);
+    ASSERT(owner >= 0 && graph.nodes[owner].cmd.stdin_code == modes[k]);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    graph.nodes[owner].cmd.stdin_code = modes[k] == SHELL_DEP_STDIN_CODE_PARSES
+                                            ? SHELL_DEP_STDIN_CODE_EXECUTES
+                                            : SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* Before option processing ends, an omitted +n or -n can change mode. */
+  ASSERT(parse("bash -ns", &graph) == SHELL_DEP_OK);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  graph.nodes[find_first_cmd(&graph)].cmd.stdin_code =
+      SHELL_DEP_STDIN_CODE_EXECUTES;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_foreign_file_setup_operand) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"{ a >f x >g; }; { b >h; }",
+                                        "a >f x >g; b >h", "a <f x <g; b <h",
+                                        "a >f x >g | b >h"};
+  for (unsigned k = 0; k < sizeof(sources) / sizeof(sources[0]); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int second = find_nth_cmd(&graph, 1);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_FD_OPEN);
+    ASSERT(second >= 0 && edge != UINT32_MAX);
+    if (graph.nodes[graph.edges[edge].from].type == SHELL_NODE_CMD)
+      graph.edges[edge].from = (uint32_t)second;
+    else
+      graph.edges[edge].to = (uint32_t)second;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("exec 3>f; a >&3; b >&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_argv_as_file_setup_operand) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {"a >f x >g", "a <f x <g"};
+  for (unsigned k = 0; k < sizeof(sources) / sizeof(sources[0]); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_first_cmd(&graph);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_FD_OPEN);
+    ASSERT(owner >= 0 && edge != UINT32_MAX);
+    uint32_t document = graph.edges[edge].from == (uint32_t)owner
+                            ? graph.edges[edge].to
+                            : graph.edges[edge].from;
+    ASSERT(graph.nodes[document].type == SHELL_NODE_DOC &&
+           graph.nodes[owner].cmd.token_count == 2);
+    graph.nodes[document].doc.path = graph.nodes[owner].cmd.tokens[1];
+    graph.nodes[document].doc.path_len = graph.nodes[owner].cmd.token_lens[1];
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* An identical spelling at a distinct source occurrence is legitimate. */
+  ASSERT(parse("a >x x >g", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -14903,6 +15108,14 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_required_bash_stdin_absence);
   RUN(validation_rejects_inspection_wrapper_stdin_code);
   RUN(validation_rejects_foreign_file_capture_operand);
+
+  RUN(validation_rejects_branching_syntactic_pipe_pairs);
+  RUN(validation_rejects_cross_pipe_assignment);
+  RUN(validation_rejects_cross_group_file_operands);
+  RUN(validation_rejects_duplicate_static_file_comparison);
+  RUN(validation_rejects_fixed_bash_stdin_mode_conflict);
+  RUN(validation_rejects_foreign_file_setup_operand);
+  RUN(validation_rejects_argv_as_file_setup_operand);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

@@ -1585,8 +1585,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * DYNAMIC_NAME. Simple-command predicate observations with fully static
  * retained argv agree with the modeled test/[ grammar within the bounded
  * verification budget and consume distinct operand occurrences of each
- * observation kind. A static retained unary operand cannot supply duplicate
- * FILE_TEST observations even when full grammar replay is unavailable. They
+ * observation kind. A retained static unary operand or comparison left
+ * operand cannot supply duplicate observations of its kind, even when full
+ * grammar replay is unavailable. They
  * belong to a modeled test/[ builtin; only truncation
  * permits a missing effective target. A retained static wrapper prefix must
  * agree with that owner.
@@ -1666,6 +1667,7 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * prefix assignment and its owner; a prefix cannot overlap or precede
  * that predecessor's last retained argv word or compound span. An assignment
  * ends before or at the retained list successor's first source occurrence.
+ * Retained syntactic pipe neighbors impose the same assignment boundaries.
  * A retained containing group bounds the assignment source span. An
  * assignment overlapping retained argv must occupy a complete export argument
  * after its target. Under truncation, target or assignment metadata may be
@@ -1739,7 +1741,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * (when both containers are retained),
  * negation count, timing mode and retained timing owner, and, for two CMD
  * stages, background state. A retained list connector cannot leave the
- * producer or enter the consumer of such a syntactic pipe pair. A definite
+ * producer or enter the consumer of such a syntactic pipe pair. Each stage
+ * has at most one distinct retained syntactic predecessor and successor.
+ * Multiple descriptor bindings may identify the same pair. A definite
  * fd-0/1 pipe binding excludes retained nonpipe document or inherited FD
  * byte routes at that descriptor, including under truncation. A local pipe
  * binding on a CMD without explicit redirects also excludes a process-
