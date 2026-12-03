@@ -390,6 +390,17 @@ static inline bool shell_source_process_substitution_open(const char *input,
   return shell_source_logical_next_is(input, length, position, '(', open);
 }
 
+/* A received final < or > may still become a process-substitution opener,
+ * including across removed or unfinished physical line continuations.
+ * This is a draft boundary fact, not complete-source punctuation. */
+static inline SHELL_NONNULL(1) bool shell_source_pending_process_opener(
+    const char *input, size_t length, size_t position) {
+  if (position == length || (input[position] != '<' && input[position] != '>'))
+    return false;
+  size_t next = shell_source_logical_following(input, length, position);
+  return next == length || (next + 1 == length && input[next] == '\\');
+}
+
 /* Brace group delimiters, for every parser path. A `{` or `}` is a delimiter
  * only as a whole word, so both of these must hold: the byte before it is a
  * boundary, and the word ends right after it. input[0..length) is immutable

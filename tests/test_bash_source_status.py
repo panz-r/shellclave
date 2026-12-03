@@ -473,7 +473,6 @@ class SourceStatusContract(unittest.TestCase):
             b": |\n#comment\ntime :", b": |& #comment \\\ntime :",
             b": |&\n\\\ntime :", b"echo before; : |&\ntime -p -- :",
             b"echo $(: |&\ntime :)", b"cat <(: |\n\ntime :)",
-            b": |&\ntime",
             b"cat /workspace/before.txt\ncat <<\ncat /workspace/not-a-read.txt",
             b"cat >\nfile", b"cat <<#comment", b"echo && ;",
             b"echo $(echo &&)", b"{ :; )", b"echo )",
@@ -494,6 +493,13 @@ class SourceStatusContract(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertNotEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), 2)
+
+    def test_post_pipe_time_draft_prefix(self):
+        source = b": |&\ntime"
+        self.assertNotEqual(self.syntax(source), 0)
+        self.assertEqual(self.classify(source), 1)
+        self.assertEqual(self.syntax(source + b"x"), 0)
+        self.assertEqual(self.classify(source + b"x"), 0)
 
     def test_heredoc_data_encoding_preserves_failures(self):
         for body in (b"ascii", "é".encode(), "日本".encode()):

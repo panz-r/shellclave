@@ -565,6 +565,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                   out->headers[current].redirect_count == 0))
             ? shell_source_keyword(source, length, start, &keyword_end)
             : NULL;
+    if (structure && current == UINT32_MAX &&
+        shell_source_pending_process_opener(source, length, keyword_end))
+      structure = NULL;
     if (structure && current != UINT32_MAX &&
         (structure->kind == SHELL_KEYWORD_IF ||
          structure->kind == SHELL_KEYWORD_CASE))
@@ -626,13 +629,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     bool keyword_escape;
     if (current != UINT32_MAX && out->headers[current].compound &&
         out->headers[current].redirect_count == 0 && group_count &&
-        group_kind[group_count - 1] == SHELL_GROUP_IF &&
+        (group_kind[group_count - 1] == SHELL_GROUP_IF ||
+         group_kind[group_count - 1] == SHELL_GROUP_CASE) &&
         (token.type == SHELL_TOKEN_COMMAND ||
          token.type == SHELL_TOKEN_ARGUMENT) &&
-        shell_source_pending_if_keyword(source, length, start,
-                                        group_role[group_count - 1],
-                                        &keyword_escape)) {
-      /* The unfinished keyword belongs to the enclosing if, not to the
+        shell_source_pending_list_keyword(source, length, start,
+                                          group_role[group_count - 1],
+                                          &keyword_escape)) {
+      /* The unfinished keyword belongs to the enclosing list, not to the
        * completed compound's argv or trailing redirection list. */
       if (!out->headers[current].source.length)
         header_finish(collector, current, base + start);
@@ -943,7 +947,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
        * word still open at the end of a draft. Every other reserved word is
        * unsupported once complete. A lone unmatched `}` has the same draft
        * property: an appended suffix can still make it an ordinary word. */
-      if (keyword && word_end != length)
+      if (keyword && word_end != length &&
+          !shell_source_pending_process_opener(source, length, word_end))
         return false;
       header->complete = false;
     }

@@ -56,14 +56,14 @@ const shell_keyword_t *shell_source_keyword(const char *input, size_t end,
                                             size_t position, size_t *after)
     SHELL_NONNULL(1);
 
-/* The received word after a compound may still complete an if-list keyword.
- * Only a keyword legal for this list qualifies; a complete fi already closes
- * the list and is not pending unless a final escape is unresolved.
+/* The received word after a compound may still complete an if/case-list
+ * keyword. Only a keyword legal for this list qualifies; complete fi and
+ * esac already close their lists unless a final escape is unresolved.
  * On a match, escape identifies a final backslash awaiting LF. Caller
  * establishes an unquoted word start. */
-bool shell_source_pending_if_keyword(const char *input, size_t end,
-                                     size_t position, uint8_t role,
-                                     bool *escape) SHELL_NONNULL(1, 5);
+bool shell_source_pending_list_keyword(const char *input, size_t end,
+                                       size_t position, uint8_t role,
+                                       bool *escape) SHELL_NONNULL(1, 5);
 
 #ifdef __cplusplus
 }

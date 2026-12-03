@@ -1880,6 +1880,10 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
     header->selector_end = length;
     return SHELL_SOURCE_CASE_INCOMPLETE;
   }
+  if (shell_source_pending_process_opener(input, length, end)) {
+    header->selector_end = length;
+    return SHELL_SOURCE_CASE_INCOMPLETE;
+  }
   if (end == position)
     return SHELL_SOURCE_CASE_INVALID;
   header->selector_end = end;
@@ -1912,9 +1916,18 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
     header->end = after;
     return SHELL_SOURCE_CASE_COMPLETE;
   }
-  if (keyword == length ||
-      (input[keyword] == 'i' &&
-       shell_source_logical_following(input, length, keyword) == length))
+  /* A final backslash can still acquire LF before, within, or after the
+   * reserved word. Do not accept a mismatching received byte as a prefix. */
+  size_t cursor = keyword;
+  for (const char *expected = "in"; *expected; ++expected) {
+    cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+    if (cursor == length || (cursor + 1 == length && input[cursor] == '\\'))
+      return SHELL_SOURCE_CASE_INCOMPLETE;
+    if (input[cursor++] != *expected)
+      return SHELL_SOURCE_CASE_INVALID;
+  }
+  cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+  if (cursor + 1 == length && input[cursor] == '\\')
     return SHELL_SOURCE_CASE_INCOMPLETE;
   return SHELL_SOURCE_CASE_INVALID;
 }
@@ -1969,7 +1982,8 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
       *arm = (shell_source_case_arm_t){start, patterns, position + 1};
       return SHELL_SOURCE_CASE_ARM_BODY;
     }
-    if (position == length)
+    if (position == length ||
+        (position + 1 == length && input[position] == '\\'))
       return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
     if (input[position] != '|')
       return SHELL_SOURCE_CASE_ARM_UNFRAMED;

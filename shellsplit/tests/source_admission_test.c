@@ -647,6 +647,54 @@ static void case_sequences(void) {
   }
 }
 
+/* Every received prefix of an admitted source has a known append completion.
+ * Include physical continuations at both case grammar boundaries. */
+static void case_append_completion(void) {
+  static const char *const complete[] = {
+      "case x in x) ;; esac",
+      "case x in x) ;\\\n; esac",
+      "case x \\\nin esac",
+      "case x i\\\nn esac",
+      "case x in\\\n esac",
+      "echo $(case x in x) ;\\\n; esac)",
+      "{ case x in x) ;; esac; }",
+      "(case x in x) ;; esac)",
+      "if case x in x) ;; esac; then :; fi",
+      "case x in x) case y in y) ;; esac ;; esac",
+  };
+  for (size_t i = 0; i < sizeof(complete) / sizeof(*complete); ++i) {
+    size_t length = strlen(complete[i]);
+    CHECK(shell_parse_draft(complete[i], length, NULL, &status_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    for (size_t end = 0; end < length; ++end) {
+      shell_source_status_t status =
+          shell_parse_draft(complete[i], end, NULL, &status_draft);
+      if (status == SHELL_SOURCE_INVALID)
+        fprintf(stderr, "false INVALID case prefix: %.*s\n", (int)end,
+                complete[i]);
+      CHECK(status != SHELL_SOURCE_INVALID);
+    }
+  }
+  static const char *const incomplete[] = {
+      "case x in x) ;", "case x in x) ;\\", "case x in x) ;\\\n",
+      "case x \\",      "case x i\\",       "case x in\\",
+  };
+  for (size_t i = 0; i < sizeof(incomplete) / sizeof(*incomplete); ++i) {
+    CHECK(shell_parse_draft(incomplete[i], strlen(incomplete[i]), NULL,
+                            &status_draft) == SHELL_SOURCE_INCOMPLETE);
+    CHECK(status_draft.invalid_at == UINT32_MAX &&
+          status_draft.need != SHELL_SOURCE_NEEDS_NONE);
+  }
+  static const char *const invalid[] = {
+      "case x in x) ; ",   "case x in x) ;\\\n ", "case x in x) : && ;",
+      "case x in x) : >;", "case x ix\\",         "case x inx\\",
+      "case x i\\x",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL,
+                            &status_draft) == SHELL_SOURCE_INVALID);
+}
+
 static void case_draft_projection(void) {
   const char complete[] =
       "case \"$(printf x)\" in ''|x) : ;; *) ;; esac >report";
@@ -798,6 +846,7 @@ static int run_status(int argc, char **argv) {
   case_fast_projection();
   case_sequences();
   case_draft_projection();
+  case_append_completion();
   case_resolver_scalar_contract();
   status_heredoc_failure_domains();
   status_case_heredoc_separator_prefix();
@@ -839,7 +888,8 @@ static int run_status(int argc, char **argv) {
       {"echo $(: |&\ntime :)", SHELL_SOURCE_INVALID},
       {"cat <(: |\n\ntime :)", SHELL_SOURCE_INVALID},
       {"echo $(: |\ntime {)", SHELL_SOURCE_COMPLETE},
-      {": |&\ntime", SHELL_SOURCE_INVALID},
+      /* The uncommitted final word may still become timeX. */
+      {": |&\ntime", SHELL_SOURCE_INCOMPLETE},
       {": |\ntime", SHELL_SOURCE_COMPLETE},
       {"", SHELL_SOURCE_COMPLETE},
       {"cat /workspace/before.txt\ncat <<\ncat /workspace/not-a-read.txt",
@@ -1761,10 +1811,10 @@ static void source_command_word_subscript(void) {
     size_t first_word_length;
     unsigned headers;
   } spans[] = {
-      {"a[ # ] x", strlen("a[ # ]"), 1},
-      {"a[;]$(echo hi) x", strlen("a[;]$(echo hi)"), 2},
-      {"a[foo $(echo x)] z", strlen("a[foo $(echo x)]"), 2},
-      {"a[\n] x", strlen("a[\n]"), 1},
+      {"a[ # ] x", sizeof("a[ # ]") - 1, 1},
+      {"a[;]$(echo hi) x", sizeof("a[;]$(echo hi)") - 1, 2},
+      {"a[foo $(echo x)] z", sizeof("a[foo $(echo x)]") - 1, 2},
+      {"a[\n] x", sizeof("a[\n]") - 1, 1},
   };
   for (size_t c = 0; c < sizeof(spans) / sizeof(spans[0]); ++c) {
     CHECK(shell_parse_draft(spans[c].source, strlen(spans[c].source), NULL,
@@ -2537,6 +2587,12 @@ static void source_keyword_recovery(void) {
           CHECK(source_draft.prefix_length == strlen("echo before;"));
         } else
           CHECK(!source_draft.prefix_length && !source_draft.prefix.count);
+      } else if (!strcmp(boundaries[b], ">")) {
+        /* Appending ( makes the adjacent > part of an ordinary word. */
+        status_check(source, strlen(source), SHELL_SOURCE_INCOMPLETE);
+        size_t length = strlen(source);
+        snprintf(source + length, sizeof(source) - length, "(:)");
+        status_check(source, strlen(source), SHELL_SOURCE_COMPLETE);
       } else if (!family) {
         CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
               SHELL_SOURCE_UNSUPPORTED);
@@ -3089,6 +3145,62 @@ static void source_unfinished_extglob_is_appendable(void) {
 
 /* A received prefix must not commit an if keyword to argv or expose
  * punctuation inside an unfinished word as a separate group. */
+/* A prefix of a supported complete source cannot prove invalid syntax. */
+static void source_followup_append_boundaries(void) {
+  static const struct {
+    const char *prefix, *suffix;
+  } cases[] = {
+      {"case <", "(:) in x) :;; esac"},
+      {"case >", "(:) in esac"},
+      {"case <\\", "\n(:) in esac"},
+      {"case x<\\\n", "(:) in esac"},
+      {"case x in (x \\", "\n| y) :;; esac"},
+      {"case x in (x \\", "\n) :;; esac"},
+      {"case x in x) ( : ) e", "sac"},
+      {"case x in x) { :; } es", "ac"},
+      {"case x in x) if :; then :; fi esa", "c"},
+      {"case x in x) [[ x ]] esac\\", "\n"},
+      {"then<", "(:)"},
+      {"fi<\\", "\n(:)"},
+      {"case>", "(:)"},
+      {"}<", "(:)"},
+      {": |&\ntime", "X"},
+      {": |&\ntime\\\n", "X"},
+      {": |&\ntime<", "(:)"},
+      {"echo $(case <", "(:) in esac)"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char complete[128];
+    size_t length = strlen(cases[i].prefix);
+    int n = snprintf(complete, sizeof(complete), "%s%s", cases[i].prefix,
+                     cases[i].suffix);
+    CHECK(n > 0 && (size_t)n < sizeof(complete));
+    status_check(complete, length, SHELL_SOURCE_INCOMPLETE);
+    CHECK(status_draft.invalid_at == UINT32_MAX);
+    status_check(complete, (size_t)n, SHELL_SOURCE_COMPLETE);
+    for (size_t prefix = 0; prefix < (size_t)n; ++prefix) {
+      shell_source_status_t status =
+          shell_parse_draft(complete, prefix, NULL, &status_draft);
+      if (status == SHELL_SOURCE_INVALID)
+        fprintf(stderr, "invalid prefix of %s: %.*s\n", complete, (int)prefix,
+                complete);
+      CHECK(status != SHELL_SOURCE_INVALID);
+    }
+  }
+  static const char *const invalid[] = {
+      "case < ",
+      "case x< ",
+      "case x in (x \\x)",
+      "case x in x) ( : ) e ",
+      "then< ",
+      "fi< ",
+      ": |&\ntime ",
+      "echo $(case x in x) ( : ) e)",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+    status_check(invalid[i], strlen(invalid[i]), SHELL_SOURCE_INVALID);
+}
+
 static void source_appendable_boundary_regressions(void) {
   static const struct {
     const char *prefix, *suffix;
@@ -6582,6 +6694,7 @@ static int run_source(int argc, char **argv) {
   source_compound_redirect_continuations();
   source_unfinished_extglob_is_appendable();
   source_appendable_boundary_regressions();
+  source_followup_append_boundaries();
   source_compound_command_before_if_keyword();
   source_extglob_heredoc_delimiters();
   source_unfinished_parameter_colon();

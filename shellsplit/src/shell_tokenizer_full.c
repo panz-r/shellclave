@@ -2506,6 +2506,32 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     }
     bool redirect_word = state.redirect_operand;
 
+    /* The final punctuation may become a word-forming process substitution.
+     * In a received stage, a keyword immediately before it is not committed
+     * to reserved syntax yet. A closed child cannot acquire that opener. */
+    if (draft && can_append && state.needs_stage && at_command &&
+        !literal_token) {
+      size_t word_end = token.position + token.length;
+      const shell_keyword_t *keyword =
+          shell_source_keyword(input, input_length, token.position, &word_end);
+      bool reserved = keyword && keyword->kind != SHELL_KEYWORD_TEST_OPEN;
+      if (!reserved && token_is_plain_word(input, input_length, &token, "}")) {
+        word_end =
+            shell_source_logical_following(input, input_length, token.position);
+        reserved = true;
+      }
+      if (reserved &&
+          shell_source_pending_process_opener(input, input_length, word_end)) {
+        size_t next =
+            shell_source_logical_following(input, input_length, word_end);
+        bool escape = next != input_length;
+        draft->need = escape ? SHELL_SOURCE_NEEDS_ESCAPE
+                             : SHELL_SOURCE_NEEDS_SUBSTITUTION;
+        draft->incomplete_at = (uint32_t)(escape ? next : word_end);
+        return SHELL_OK;
+      }
+    }
+
     /* Diagnostic lexing keeps an unmatched '}' as a word, including in
      * unsupported function syntax. In modeled list grammar its reserved
      * command-position role nevertheless proves an unmatched close. */
@@ -2750,9 +2776,12 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         bool keyword_escape;
         if (state.group_redirect_operator_end == 0 && group_count &&
             control_token_is_word(&token) &&
-            shell_source_pending_if_keyword(input, input_length, token.position,
-                                            groups[group_count - 1].if_role,
-                                            &keyword_escape)) {
+            shell_source_pending_list_keyword(
+                input, input_length, token.position,
+                groups[group_count - 1].case_phase == LIST_CASE_BODY
+                    ? SHELL_RANGE_ROLE_CASE
+                    : groups[group_count - 1].if_role,
+                &keyword_escape)) {
           draft->need = keyword_escape ? SHELL_SOURCE_NEEDS_ESCAPE
                                        : SHELL_SOURCE_NEEDS_GROUP;
           draft->incomplete_at =
@@ -2937,8 +2966,18 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
      * an executable command named time, and Bash rejects it here. */
     if (!literal_token && state.needs_stage && !state.pipeline_start &&
         tokenizer.lexical_command_position &&
-        token_is_plain_word(input, input_length, &token, "time"))
+        token_is_plain_word(input, input_length, &token, "time")) {
+      size_t end = shell_source_skip_escaped_line_endings(
+          input, input_length, token.position + token.length);
+      if (draft && can_append &&
+          (end == input_length ||
+           shell_source_pending_process_opener(input, input_length, end))) {
+        draft->need = SHELL_SOURCE_NEEDS_COMMAND;
+        draft->incomplete_at = (uint32_t)token.position;
+        return SHELL_OK;
+      }
       return list_invalid_at(draft, token.position);
+    }
 
     if (!literal_token && state.needs_stage && state.pipeline_start) {
       shell_pipeline_prefix_step_t step = shell_pipeline_prefix_step(
@@ -2988,12 +3027,19 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         if (draft && can_append && frame &&
             frame->case_phase == LIST_CASE_BODY && state.may_end &&
             !state.redirect_operand && !state.group_redirect_operand &&
-            token.type == SHELL_TOKEN_SEMICOLON && token.length == 1 &&
-            token.start[0] == ';' &&
-            token.position + token.length == input_length) {
-          draft->need = SHELL_SOURCE_NEEDS_GROUP;
-          draft->incomplete_at = (uint32_t)frame->opening_position;
-          break;
+            token.type == SHELL_TOKEN_SEMICOLON &&
+            !shell_list_token_is_newline(&token)) {
+          size_t following = shell_source_logical_following(input, input_length,
+                                                            token.position);
+          if (following == input_length ||
+              (following + 1 == input_length && input[following] == '\\')) {
+            bool escape = following != input_length;
+            draft->need =
+                escape ? SHELL_SOURCE_NEEDS_ESCAPE : SHELL_SOURCE_NEEDS_GROUP;
+            draft->incomplete_at =
+                (uint32_t)(escape ? following : frame->opening_position);
+            break;
+          }
         }
         /* At received EOF a lone & can still become &> or &>>.  A
          * committed background operator cannot supply a missing stage. */
