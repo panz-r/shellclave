@@ -7,7 +7,8 @@
 Shellclave is a C11 toolkit for **analyzing and classifying shell commands**.
 It identifies commands and their dependencies, matches their arguments against
 policy rules, and reports modeled I/O routes, unresolved expansions, and
-statistical anomalies.
+statistical anomalies. See the [supported shell model](#supported-shell-model)
+for the reference Bash version and syntax coverage.
 
 An application screening commands from an AI agent can use Shellclave to
 classify a proposed command, inspect its file and substitution dependencies,
@@ -33,62 +34,46 @@ these operations with optional anomaly scoring.
 
 ## Security model and limitations
 
-An `ALLOW` verdict means that every command included in policy evaluation
-matched an allow policy and no installed policy gave a more restrictive
-outcome. A gate holds an ordered list of policies, each installed with an
-outcome (`ALLOW`, `AUDIT`, `DISCOURAGE`, `REVIEW`, `NEEDS_REASON`, `DENY`,
-`DENY_ESCALATE`); every policy is evaluated, and the verdict is the most
-restrictive outcome among the matches. The library defines their order, not
-what the application does for each. A more specific policy can override a
-broader one: each relation (`sg_gate_add_override`) is its own object between
-two policies, and the application chooses how many results the gate gives.
-Each declared output (`sg_gate_add_output`) is one verdict per subcommand,
-rooted at a policy and decided by the first matching policy along the
-relations it names, so the same policies can form different chains in
-different outputs and a gate can answer with one verdict or a vector. The
-scalar `verdict` is the most restrictive output. The
-[policy coverage rules](#what-policy-rules-cover) below define which commands
-participate. The fields below identify incomplete coverage and unresolved
-argument, pathname or conditional-string expansions.
+Check the return code, `truncated`, and `short_circuited` before using the
+verdict for a whole-input decision.
+Check `requirements` and `unresolved_expansion_flags` even when the verdict is
+`ALLOW`. Verdict names abbreviate the public `SG_VERDICT_*` constants.
 
-First check the return code and completeness flags. Then interpret the verdict
-and any `requirements`, which Shellsplit states and the gate passes on
-unchanged, or unresolved-expansion information. These conditions can occur
-together; a verdict never absorbs them. Verdict names here abbreviate the public
-`SG_VERDICT_*` constants.
+The [policy coverage rules](#what-policy-rules-cover) define which commands
+participate.
 
-A shell word is a syntactic unit whose expansion can produce zero or more
-arguments. Substitution inspection concerns bytes supplied by substitution
-routes and incorporated into a shell word. The `requirements` bit
-`SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD` identifies that requirement, and
-`SHELL_DEP_EDGE_FLAG_REQUIRED` a redirection open that must succeed. The broader
-`has_dynamic_substitution_io` flag also covers process-substitution streams and
-dynamic filenames. Those I/O roles are distinct from shell-word inspection;
-the receiving role determines how the application must inspect the data.
+In argument position, a shell word can expand to zero or more arguments.
+`has_dynamic_substitution_io` reports the presence of dynamic substitution
+routes, including process-substitution streams and pathnames supplied by
+substitutions. When substitution bytes become shell-word content,
+`SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD` in `requirements` marks the inspection
+requirement. `SHELL_DEP_EDGE_FLAG_REQUIRED` marks a redirection open that must
+succeed. A pathname left unresolved by a parameter is reported through
+`unresolved_expansion_flags`.
 
 | Result or condition | Application action |
 |---|---|
 | `SG_OK` and `ALLOW` | Check completeness, unresolved values, and application-specific requirements |
-| Nonzero `requirements` | Satisfy each before executing: inspect generated shell-word content in its receiving context, and check or provide a required open. Use Shellsplit's graph to locate the routes and edges |
+| Nonzero `requirements` | Before executing, inspect generated shell-word content in its receiving context and ensure each required redirection can be opened. Use Shellsplit's graph to locate the routes and edges |
 | `AUDIT` | Permitted like `ALLOW`; record the command |
-| `DISCOURAGE` | A weak allow, not a denial: advise the agent not to run it, and let it proceed if it persists; the advice stays on the subcommand's `reject_reason` and `matched_policies` |
+| `DISCOURAGE` | Advise the agent against running the command. Permit execution if it persists. `reject_reason` carries the advice, and `matched_policies` identifies the matching policies |
 | `REVIEW` | Have a reviewer decide |
 | `NEEDS_REASON` | Refuse until the reason to run it has been explained and audited |
 | `DENY` | Refuse according to the explicit deny-policy match |
-| `DENY_ESCALATE` | Refuse harder than `DENY`: stop the agent and escalate to its parent agent or the user |
+| `DENY_ESCALATE` | Refuse execution, stop the agent, and escalate to its parent agent or the user |
 | `REJECT` | Refuse execution because the source is malformed, uses unsupported semantics, or contains a feature prohibited by the gate configuration |
-| `UNDETERMINED` | Keep the execution decision pending until the reason for the indeterminate result has been resolved |
+| `UNDETERMINED` | Defer execution until the cause is resolved |
 | Any evaluation error | Withhold authorization; diagnose the error or retry within resource limits |
 | `truncated` or `short_circuited` | Treat the result as incomplete for a full-command decision |
 | Nonzero `unresolved_expansion_flags` | Resolve the relevant values or apply an explicit application rule for uncertainty |
 
-Choose `SG_EVAL_ALL` to evaluate all argv-policy subjects in the modeled input.
-Early-stop modes can return an `ALLOW` describing only the evaluated prefix.
-For unresolved arguments or paths, matching may use their processed source
-spelling rather than their final runtime values. Check
-`unresolved_expansion_flags` when that distinction affects the application's
-decision. Full-input policy evaluation covers argument matching; execution
-authorization also depends on effects and application controls.
+Use `SG_EVAL_ALL` for full-input policy evaluation. When a configured stop
+mode leaves subcommands unevaluated, the verdict covers only the evaluated
+prefix.
+Policy matching may use processed source spelling for unresolved arguments.
+Unresolved redirect pathnames affect I/O analysis. Check
+`unresolved_expansion_flags` when unresolved values affect the application's
+decision.
 
 Scalar-presence queries such as `[[ -v CONFIG ]]` can remain UNKNOWN with no
 unresolved-expansion flag. Applications requiring presence certainty inspect
@@ -98,12 +83,14 @@ FILE_COMPARISON nodes identify possible metadata checks for separate application
 authorization.
 
 Numeric conditions retain direct shell-variable reads as ENV dependencies.
-Unknown variable contents can introduce further arithmetic interpretation;
-`SG_EXPANSION_UNRESOLVED_ARITHMETIC` then blocks ALLOW and reports UNDETERMINED.
+Unknown variable contents can introduce further arithmetic interpretation.
+`SG_EXPANSION_UNRESOLVED_ARITHMETIC` yields `UNDETERMINED` unless a stricter
+verdict takes precedence.
 Applications may supply dependency-resolved pure values through the arithmetic
 resolver purpose or apply an explicit exact-source approval rule. Shellsplit's
-matching graph-status flag qualifies incomplete semantic coverage: later lexical
-commands remain visible, but downstream state and effect proofs are unavailable.
+`SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC` marks incomplete semantic coverage.
+The graph retains later command syntax. Downstream state and effect analysis
+remains incomplete.
 
 ### What policy rules cover
 
@@ -120,16 +107,16 @@ their effects alongside the command.
 | `VALUE=example git status --short` | One subject: `git status --short` | Prefix assignment effects |
 | `>report.txt` | No subject; `UNDETERMINED` | Redirection setup |
 | `VALUE=example` | No subject; `UNDETERMINED` | Shell-state assignment |
-| `# comment` | No subject; `ALLOW`, status `SG_BLANK` | Policy-neutral source |
-| `[[ -n word ]]` | No subject; `ALLOW` when conditionals are enabled | String truth and substitution dependencies |
-| `[[ -v CONFIG ]]` | No subject; `ALLOW` when conditionals are enabled | Scalar presence; an empty assigned value is set |
-| `[[ -f config.json ]]` | No subject; `ALLOW` when conditionals are enabled | Possible filesystem metadata check |
+| `# comment` | No subject; `ALLOW`, status `SG_BLANK` | No command or shell-state effects |
+| `[[ -n word ]]` | No subject; `ALLOW` when the feature filter permits conditional commands | String truth and substitution dependencies |
+| `[[ -v CONFIG ]]` | No subject; `ALLOW` when the feature filter permits conditional commands | Scalar presence; an empty assigned value is set |
+| `[[ -f config.json ]]` | No subject; `ALLOW` when the feature filter permits conditional commands | Possible filesystem metadata check |
 | `test -v CONFIG` / `[ -v CONFIG ]` | Ordinary argv-policy subject | Presence and compound-test outcomes refine continuations |
-| `[[ "$mode" == "release" ]]` | No subject; `ALLOW` when conditionals are enabled | Exact comparison; unresolved values and substitutions |
-| `[[ "$mode" == release-"$arch" ]]` | No subject; `ALLOW` when conditionals are enabled | Literal composition; quoted expansion results remain literal |
-| `[[ "$file" == *.txt ]]` | No subject; `ALLOW` when conditionals and globs are enabled | Static star pattern; unresolved left value |
-| `(( 2 + 3 ))` | No subject; `ALLOW` when arithmetic is enabled | Expression truth and status |
-| `(( 1 )) >report.txt` | No subject; `UNDETERMINED` when arithmetic is enabled | File setup; no stdout byte flow |
+| `[[ "$mode" == "release" ]]` | No subject; `ALLOW` when the feature filter permits conditional commands | Exact comparison; unresolved values and substitutions |
+| `[[ "$mode" == release-"$arch" ]]` | No subject; `ALLOW` when the feature filter permits conditional commands | Literal composition; quoted expansion results remain literal |
+| `[[ "$file" == *.txt ]]` | No subject; `ALLOW` when the feature filter permits conditional commands and globs | Static star pattern; unresolved left value |
+| `(( 2 + 3 ))` | No subject; `ALLOW` when the feature filter permits arithmetic | Expression truth and status |
+| `(( 1 )) >report.txt` | No subject; `UNDETERMINED` when the feature filter permits arithmetic | File setup; no stdout byte flow |
 | `cd /tmp` | One subject: `cd /tmp`; requires a matching rule | CWD changes and command I/O |
 | `echo "$(whoami)"` | Two subjects: `echo` with its argument, and `whoami` | Generated shell-word content and substitution routes |
 
@@ -143,8 +130,6 @@ An assignment-only or redirect-only operation leaves policy coverage
 undetermined even alongside an allowed command; an explicit deny or rejection
 still takes precedence. Assignment and redirection effects require authorization
 beyond argv matching.
-Comment-only input introduces no command or shell-state effects and can return
-`ALLOW` with zero subjects.
 
 ### I/O effects and additional signals
 
@@ -163,10 +148,10 @@ CMD[git status --short] --WRITE(source_fd=1)--> FILE[report.txt]
 CMD[git status --short] --WRITE(source_fd=2)--> FD(2)
 ```
 
-`FD(n)` is an inherited full-command descriptor resource. These edges describe
-possible byte-flow routes; program behavior determines whether bytes travel.
-Opening `report.txt` during redirection setup can create or truncate it even
-when no bytes traverse the `WRITE` edge. Obtain these facts through Shellsplit's
+`FD(n)` represents file descriptor `n` inherited at the start of the submitted
+source. These edges describe possible byte-flow routes. Program behavior
+determines whether bytes travel.
+Obtain these facts through Shellsplit's
 [`shell_depgraph.h`](shellsplit/include/shell_depgraph.h)
 interfaces, using the same source and initial CWD. Use
 `shell_dep_graph_parse_resolved()` when supplying word-resolution facts, keeping
@@ -174,15 +159,12 @@ those facts consistent with policy evaluation. The
 [graph guide](shellsplit/README.md#graph-io-and-state-facts) distinguishes byte
 routes from setup effects, including overwritten redirects.
 
-Anomaly scores measure how unusual an execution-stage
-sequence is relative to the learned model. Its entries include simple commands
-in lists and nested substitutions, plus redirect-only operations, arithmetic
-and conditional commands, and empty timed pipelines. This analysis sequence
-differs from runtime scheduling and from the
-commands eligible for argv-policy evaluation. Applications can use higher scores
-to prioritize additional risk analysis. This signal has a separate meaning
-from the policy verdict. Which commands or paths are dangerous is application
-policy, decided with the graph and argument rules.
+Anomaly scores measure how unusual the analyzed sequence of execution stages
+is relative to the learned model. The sequence includes simple commands in
+lists and nested substitutions, plus redirect-only operations, arithmetic and
+conditional commands, and empty timed pipelines. It differs from runtime
+scheduling and from the set of commands eligible for argv-policy evaluation.
+Applications can use higher scores to prioritize review.
 
 Execution must use the pinned Bash version with the documented startup state.
 The [security model](SECURITY.md) defines executor preparation, substitution
@@ -197,16 +179,16 @@ pre-push verification use that same reference.
 
 | Area | Current analysis support |
 |---|---|
-| Composition | Lists, `&&`, `\|\|`, pipelines including `\|&`, `!`, `time`, background execution, `if`/`elif`/`else` constructs, literal-only `(( expression ))` commands, compound `[[ … ]]` conditions with string, presence and filesystem predicates, and compound `test`/`[` expressions |
+| Composition | Lists, `&&`, `\|\|`, pipelines including `\|&`, `!`, `time`, background execution, `if`/`elif`/`else` constructs, ordered `case` dispatch (literal patterns or one run of active `*` characters with optional literal text on either side), literal-only `(( expression ))` commands, compound `[[ … ]]` conditions with string, presence and filesystem predicates, and compound `test`/`[` expressions |
 | Groups and I/O | Brace and subshell groups, redirects, descriptor copies, moves and closes, named file descriptors, heredocs and here-strings |
 | Expansions | Quoting, parameters, substitutions, globs/extglob, arithmetic restricted to numeric literals and operators with bounded nesting |
-| Unsupported constructs | Loops, `case`, `select`, `coproc`, functions, arrays, wider `[[ … ]]` predicates, dynamic or mutating arithmetic, and unsupported builtin forms |
-| Runtime uncertainty | Represents multiple possible outcomes and reports unresolved arguments, paths and conditional strings explicitly |
+| Unsupported constructs | Loops, `select`, `coproc`, functions, arrays, wider `[[ … ]]` predicates, dynamic or mutating arithmetic, and unsupported builtin forms |
+| Runtime uncertainty | Represents multiple possible outcomes and reports unresolved arguments, paths, conditional strings, and case selectors |
 
 Shellgate's default rejection mask additionally rejects arithmetic, conditional
-commands, heredocs, and here-strings. An application may adjust that mask for
-supported constructs; unsupported semantics still cause rejection. Extglob requires executor startup
-configuration before Bash parses the command.
+commands, heredocs, here-strings, and `case` syntax. An application may adjust
+that mask for supported constructs; unsupported semantics still cause rejection.
+Extglob requires executor startup configuration before Bash parses the command.
 
 Ordinary word content retains non-ASCII bytes in unquoted, escaped, and quoted
 fragments, including ANSI-C quotes and filenames. For example, `cat résumé.txt`
@@ -222,8 +204,8 @@ no UTF-8 validation or normalization. Analysis and token classification use
 fixed byte rules, independent of the application's locale. The executor uses a
 fixed C/POSIX or UTF-8 locale, established through the
 [startup contract](SECURITY.md#executor-startup).
-Comments admit the same literal bytes: `cat résumé.txt # 説明` analyzes the
-command while retaining its original source offsets.
+Shellsplit preserves the comment bytes and source offsets in
+`cat résumé.txt # 説明`.
 
 Updates to the reference Bash version include conformance tests and the
 required model adaptations.
@@ -265,12 +247,8 @@ see [Contributing](CONTRIBUTING.md).
 
 ## Gate example: inspect evaluation results
 
-The [complete program](examples/gate_policy.c) builds small illustrative policies
-and analyzes ten submitted inputs. It reports the policy verdict and each
-independent analysis condition, including cases where several occur together.
-An application combines these results with graph-based I/O checks and its
-execution controls before authorizing execution. This program only analyzes
-and reports the inputs.
+The [example program](examples/gate_policy.c) builds an allow policy and a deny
+policy, then reports verdicts and analysis diagnostics for ten inputs.
 
 The rule strings use CPL, Shelltype's human-readable policy notation for argument
 sequences. Bare words specify literal arguments, and `*` matches exactly one
@@ -289,11 +267,34 @@ cmake --build build --target shellclave_gate_example --parallel 2
 ./build/shellclave_gate_example
 ```
 
+Example output:
+
+```text
+git status --short: argv policy ALLOW
+git reset --hard: argv policy DENY
+git log --oneline: argv policy UNDETERMINED
+while true; do :; done: argv policy REJECT
+echo "$(whoami)": argv policy ALLOW; substitution inspection required; unresolved argv; dynamic substitution I/O present
+echo "$VALUE": argv policy ALLOW; unresolved argv
+echo ok >"$OUT": argv policy ALLOW; unresolved pathname
+git status --short >report.txt: argv policy ALLOW
+echo "$(whoami)" >"$OUT": argv policy ALLOW; substitution inspection required; unresolved argv; unresolved pathname; dynamic substitution I/O present
+echo ok < <(whoami): argv policy ALLOW; dynamic substitution I/O present
+```
+
+The redirected `git status` command receives `ALLOW` because its arguments match
+the policy. Creating or truncating `report.txt` requires separate application
+authorization before execution.
+
+In `echo ok < <(whoami)`, Shellgate matches the nested `whoami` command. The
+graph routes its output to `echo`'s standard input. In
+`echo "$(whoami)" >"$OUT"`, the application must both inspect the generated
+shell-word content and address the unresolved pathname.
+
 The result-reporting excerpt below checks errors before accessing metadata and
 marks incomplete coverage before presenting the reported verdict. The complete
 source includes policy construction, the `sg_gate_evaluate()` calls, and result
-buffer cleanup. The executable's exit status reports whether the demonstration
-completed.
+buffer cleanup.
 
 <!-- gate-example:start -->
 ```c
@@ -331,33 +332,6 @@ static SHELL_NONNULL(1, 2, 4) void report_analysis(FILE *output,
 ```
 <!-- gate-example:end -->
 
-Example output:
-
-```text
-git status --short: argv policy ALLOW
-git reset --hard: argv policy DENY
-git log --oneline: argv policy UNDETERMINED
-while true; do :; done: argv policy REJECT
-echo "$(whoami)": argv policy ALLOW; substitution inspection required; unresolved argv; dynamic substitution I/O present
-echo "$VALUE": argv policy ALLOW; unresolved argv
-echo ok >"$OUT": argv policy ALLOW; unresolved pathname
-git status --short >report.txt: argv policy ALLOW
-echo "$(whoami)" >"$OUT": argv policy ALLOW; substitution inspection required; unresolved argv; unresolved pathname; dynamic substitution I/O present
-echo ok < <(whoami): argv policy ALLOW; dynamic substitution I/O present
-```
-
-The redirected `git status` command receives `ALLOW` because its arguments match
-the policy. Creating or truncating `report.txt` requires separate application
-authorization before execution.
-
-The process-substitution case has dynamic I/O without shell-word inspection.
-The nested `whoami` command participates in argv-policy matching, while its
-process-substitution stream introduces a separate I/O relationship.
-`has_dynamic_substitution_io` identifies topology; the application determines
-the receiving role and its authorization requirements. The combined substitution
-and pathname case retains every condition, so inspecting generated word content
-alone leaves the unresolved pathname to be addressed separately.
-
 Check the return code before interpreting result metadata. If evaluation failed
 because the supplied buffer was too small, enlarge it within application limits
 and retry. Exceeding a fixed parser or graph limit requires reducing or refusing
@@ -370,13 +344,11 @@ public headers specify ownership, supported inputs, and concurrency requirements
 
 ## Component interfaces
 
-Use each component directly for the operation it owns:
-
-For pre-dispatch syntax rejection with a separate review path for unsupported
-source, use Shellsplit's [typed source admission](shellsplit/README.md#classifying-input-before-dispatch).
-The [compiled example](examples/source_admission.c) distinguishes these cases
-from incomplete input and resource failures. Unsupported analysis requires an
-application decision; it does not establish valid Bash or execution permission.
+Use Shellsplit's [typed source admission](shellsplit/README.md#classifying-input-before-dispatch)
+to distinguish invalid syntax, incomplete input, unsupported analysis, and
+resource exhaustion. The [compiled example](examples/source_admission.c) shows
+how to report those outcomes. `SHELL_SOURCE_UNSUPPORTED` leaves Bash syntax
+unclassified. Execution permission remains an application decision.
 
 | Component | Main interfaces | Reference |
 |---|---|---|
@@ -384,6 +356,19 @@ application decision; it does not establish valid Bash or execution permission.
 | Shelltype | Argument type classification, pattern learning, policy construction, matching and persistence | [Public API](shelltype/include/shelltype.h) |
 | Shellgate | Combined evaluation, policy verdicts, advisory findings, anomaly integration | [Public API](shellgate/include/shellgate.h) |
 | Anomaly API | Models, scoring, calibration and persistence | [Anomaly guide](shellgate/docs/ANOMALY.md) |
+
+A gate holds an ordered list of policies, each installed with an
+outcome (`ALLOW`, `AUDIT`, `DISCOURAGE`, `REVIEW`, `NEEDS_REASON`, `DENY`,
+`DENY_ESCALATE`). The gate evaluates every installed policy for each subcommand
+it reaches. A gate with no declared outputs returns the most restrictive
+matching outcome.
+The library orders outcomes. The application decides how to act on them.
+An explicitly configured relation (`sg_gate_add_override`) lets one policy
+override another. Each declared output (`sg_gate_add_output`) starts at a root
+policy and uses the outcome of the first matching policy in a depth-first
+traversal of its configured relations. The same policies can form different
+chains in different outputs. Each output takes its most restrictive verdict
+across the subcommands. The scalar `verdict` is the most restrictive output.
 
 Netstrings encode byte payloads with explicit lengths. A netargv concatenates
 one netstring per argument. A netsequence concatenates outer netstrings; in an
