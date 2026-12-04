@@ -2063,6 +2063,174 @@ TEST(bash_stdin_code_mutated_exported_startup_files) {
   pass_count++;
 }
 
+/* Static descriptor-zero paths can be relative to a known or executor-supplied
+ * CWD, and Linux also exposes the current thread's descriptors under
+ * /proc/thread-self/fd. Neither route proves a successful open, but neither
+ * permits a definite claim of no stdin-backed shell source. */
+TEST(bash_stdin_code_relative_and_thread_aliases) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"bash /proc/thread-self/fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/thread-self/fd/./0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/thread-self/fd//0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ./dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ./dev/fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ./proc/self/fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/proc/thread-self/fd/0 bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=./dev/stdin bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /proc/thread-self/fd/0 -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/thread-self/fd/01", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/fd/1", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/stdin/.", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/../stdin", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+/* Bash declaration builtins bundle their flags, and options are subject to
+ * shell quote removal. A prior export is not needed for `declare -gx` to
+ * make BASH_ENV visible to a later Bash process. */
+TEST(bash_stdin_code_combined_declaration_flags) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"declare -gx BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -xg BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare '-gx' BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare \"-xg\" BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"typeset -gx BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"typeset -xg BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -lx BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -xl BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -tx BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -gx ENV=/dev/stdin; bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -g BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"declare +x BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+/* A one-word script name also aliases fd zero when the known CWD is /dev
+ * or /proc/.../fd. After a cd which may fail, the execution CWD is unknown;
+ * neither `stdin` nor `0` can then prove absence of stdin shell source. */
+TEST(bash_stdin_code_cwd_descriptor_aliases) {
+  static const struct {
+    const char *input;
+    const char *cwd;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"bash stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash 0", "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash 0", "/proc/self/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash 0", "/proc/thread-self/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -- stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ./stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ././stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -- ./stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ./0", "/proc/self/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -n stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile stdin -i -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"cd /dev; bash stdin", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"cd /proc/self/fd; bash 0", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash stdin", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -c : stdin", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -c : ./stdin", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile stdin -c :", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"cd /dev; bash ordinary.sh", "/", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse_cwd(cases[i].input, cases[i].cwd, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+/* Startup-file variables are filenames resolved by the future Bash process,
+ * not by the command that exported them. Under /dev, a bare "stdin" or
+ * leading-./ spelling reads fd zero even if -c supplies the main command.
+ * Unknown future cwd also cannot prove that the name is safe. */
+TEST(bash_stdin_code_startup_relative_names) {
+  static const struct {
+    const char *input;
+    const char *cwd;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"BASH_ENV=stdin bash -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=stdin bash --posix -i -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=stdin; bash -c :", "/dev",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=stdin; bash --posix -i -c :", "/dev",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=./stdin bash -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=./stdin; bash -c :", "/dev",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=0 bash -c :", "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=./0; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=stdin bash -c :", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=stdin bash -i -c :", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; bash -c :", "/dev",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse_cwd(cases[i].input, cases[i].cwd, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -15056,6 +15224,10 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_prior_exported_startup_files);
   RUN(bash_stdin_code_quoted_export_operands);
   RUN(bash_stdin_code_mutated_exported_startup_files);
+  RUN(bash_stdin_code_relative_and_thread_aliases);
+  RUN(bash_stdin_code_combined_declaration_flags);
+  RUN(bash_stdin_code_cwd_descriptor_aliases);
+  RUN(bash_stdin_code_startup_relative_names);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);

@@ -442,16 +442,20 @@ typedef enum {
  * while Bash still scans options is UNKNOWN, as is a static option word longer
  * than the 32 bytes examined, although such a word may in fact be an option
  * error. Conventional script-file aliases for fd 0 (/dev/stdin, /dev/fd/0,
- * /proc/self/fd/0), including repeated-slash and standalone-dot path
- * spellings, are UNKNOWN too: they may make Bash parse inherited stdin,
- * depending on the executor's filesystem and descriptor state. An explicit
+ * /proc/self/fd/0 and Linux /proc/thread-self/fd/0), including
+ * repeated-slash and standalone-dot path spellings, are UNKNOWN too, as are
+ * relative forms that may resolve to those paths under the executor's CWD.
+ * These aliases may make Bash parse inherited stdin, depending on filesystem
+ * and descriptor state. Relative startup filenames such as "stdin" and
+ * "./0" can also become descriptor aliases in the future Bash CWD. An explicit
  * interactive --rcfile or --init-file naming such an alias likewise leaves
  * stdin-code consumption UNKNOWN, even when -c or a separate script supplies
  * the main source. A preceding BASH_ENV assignment that can name such a
  * source also makes noninteractive stdin-code consumption UNKNOWN. In
  * interactive POSIX mode an explicit ENV assignment has the analogous effect.
- * A retained earlier `export`, `declare -x`, or `typeset -x` can establish
- * those variables for a later Bash command as well. The export attribute can
+ * A retained earlier `export`, `declare -x`, or `typeset -x` (including
+ * bundled/quote-removed declaration flags such as `-gx`) can establish those
+ * variables for a later Bash command as well. The export attribute can
  * survive a later scalar assignment, `declare`/`typeset` assignment without
  * `-x`, `printf -v`, or `read`; a later write can invalidate a previously
  * safe startup-file value. Quoted and escaped builtin export operands are

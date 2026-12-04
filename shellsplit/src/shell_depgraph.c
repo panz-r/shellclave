@@ -1160,6 +1160,13 @@ static SHELL_NONNULL(1, 2) bool dep_skip_nonargument(
 /* A decoded static word: its length, first bytes and last bytes. Words of
  * interest (option bundles, long options, interpreter names) need no more. */
 enum { DEP_WORD_HEAD = 32, DEP_WORD_TAIL = 8 };
+/* Detect static script/startup paths which may resolve to descriptor zero.
+ * Rootless names may be absolute after resolving the command's CWD. A path
+ * fact cannot prove that they do not alias stdin in the executor. */
+static const char *const dep_stdin_alias_paths[] = {
+    "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0",
+    "dev/stdin",  "dev/fd/0",  "proc/self/fd/0",  "proc/thread-self/fd/0"};
+enum { DEP_STDIN_ALIAS_MASK = (1u << 8) - 1u };
 typedef struct {
   char head[DEP_WORD_HEAD];
   char tail[DEP_WORD_TAIL];
@@ -1176,12 +1183,12 @@ typedef struct {
 
 static SHELL_NONNULL(1) void dep_static_word_alias_byte(dep_static_word_t *word,
                                                         unsigned char byte) {
-  static const char *const paths[] = {"/dev/stdin", "/dev/fd/0",
-                                      "/proc/self/fd/0"};
-  for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i)
+  for (size_t i = 0;
+       i < sizeof(dep_stdin_alias_paths) / sizeof(dep_stdin_alias_paths[0]);
+       ++i)
     if ((word->fd_zero_aliases & (1u << i)) &&
-        (word->fd_zero_length >= strlen(paths[i]) ||
-         (unsigned char)paths[i][word->fd_zero_length] != byte))
+        (word->fd_zero_length >= strlen(dep_stdin_alias_paths[i]) ||
+         (unsigned char)dep_stdin_alias_paths[i][word->fd_zero_length] != byte))
       word->fd_zero_aliases &= (uint8_t)~(1u << i);
   word->fd_zero_length++;
   word->fd_zero_slash = byte == '/';
@@ -1201,10 +1208,15 @@ static SHELL_NONNULL(3) bool dep_static_word_byte(unsigned char byte,
       word->fd_zero_pending_dot = false;
       if (byte != '/')
         dep_static_word_alias_byte(word, '.');
+      else if (word->fd_zero_length == 0) {
+        /* A leading './' names the same relative path. */
+        word->fd_zero_slash = true;
+        return true;
+      }
     }
     if (byte == '/' && word->fd_zero_slash)
       return true;
-    if (byte == '.' && word->fd_zero_slash) {
+    if (byte == '.' && (word->fd_zero_slash || !word->fd_zero_length)) {
       word->fd_zero_pending_dot = true;
       return true;
     }
@@ -1216,7 +1228,7 @@ static SHELL_NONNULL(3) bool dep_static_word_byte(unsigned char byte,
 /* Decode tok when it is static; false for a dynamic word. */
 static SHELL_NONNULL(1, 2) bool dep_static_word(const dep_token_t *tok,
                                                 dep_static_word_t *word) {
-  *word = (dep_static_word_t){.fd_zero_aliases = 7};
+  *word = (dep_static_word_t){.fd_zero_aliases = DEP_STDIN_ALIAS_MASK};
   size_t length = 0;
   if (!shell_visit_static_word(tok->start, tok->len, dep_static_word_byte, word,
                                &length))
@@ -1251,14 +1263,39 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
  * on every executor, so even a static spelling does not prove availability. */
 static SHELL_NONNULL(1) bool dep_stdin_fd_zero_alias(
     const dep_static_word_t *word) {
-  static const size_t path_lengths[] = {sizeof("/dev/stdin") - 1,
-                                        sizeof("/dev/fd/0") - 1,
-                                        sizeof("/proc/self/fd/0") - 1};
-  for (size_t i = 0; i < sizeof(path_lengths) / sizeof(path_lengths[0]); i++)
+  for (size_t i = 0;
+       i < sizeof(dep_stdin_alias_paths) / sizeof(dep_stdin_alias_paths[0]);
+       ++i)
     if ((word->fd_zero_aliases & (1u << i)) &&
-        word->fd_zero_length == path_lengths[i])
+        word->fd_zero_length == strlen(dep_stdin_alias_paths[i]))
       return true;
   return false;
+}
+
+/* A leading sequence of literal ./ components does not change a basename
+ * in the execution CWD; reject other prefixes rather than treating an
+ * unrelated path ending in /stdin as that same CWD-local name. */
+static SHELL_NONNULL(1, 2) bool dep_stdin_cwd_basename(
+    const dep_static_word_t *word, const char *name) {
+  if (word->length > DEP_WORD_HEAD)
+    return false;
+  size_t start = 0;
+  while (start + 2 <= word->length && word->head[start] == '.' &&
+         word->head[start + 1] == '/')
+    start += 2;
+  size_t length = strlen(name);
+  return word->length - start == length &&
+         memcmp(word->head + start, name, length) == 0;
+}
+
+/* A startup filename is expanded in the future Bash process's CWD. A bare
+ * `stdin` (or `0`), including leading ./ components, may therefore resolve
+ * to descriptor zero even when its assigning command's CWD is elsewhere. */
+static SHELL_NONNULL(1) bool dep_startup_filename_may_fd_zero(
+    const dep_static_word_t *word) {
+  return dep_stdin_fd_zero_alias(word) ||
+         dep_stdin_cwd_basename(word, "stdin") ||
+         dep_stdin_cwd_basename(word, "0");
 }
 
 /* Explicit startup-file assignments can supply stdin code even when -c or
@@ -1291,7 +1328,7 @@ static SHELL_NONNULL(1) dep_bash_startup_env_t
                          token->len - assignment.equals - 1};
     dep_static_word_t decoded;
     bool possible = assignment.append || !dep_static_word(&value, &decoded) ||
-                    dep_stdin_fd_zero_alias(&decoded);
+                    dep_startup_filename_may_fd_zero(&decoded);
     if (is_bash_env)
       result.bash_env = possible;
     else
@@ -1545,7 +1582,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_startup_export_operand(
     const dep_token_t *token, dep_startup_export_operand_t *operand,
     bool *dynamic) {
   *operand = (dep_startup_export_operand_t){0};
-  operand->value.fd_zero_aliases = 7;
+  operand->value.fd_zero_aliases = DEP_STDIN_ALIAS_MASK;
   size_t length = 0;
   *dynamic = !shell_visit_static_word(
       token->start, token->len, dep_startup_export_byte, operand, &length);
@@ -1553,7 +1590,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_startup_export_operand(
     /* The decoder retains expansion spelling; only a known literal name
      * preceding '=' may be relied on. Its value stays possibly fd zero. */
     *operand = (dep_startup_export_operand_t){0};
-    operand->value.fd_zero_aliases = 7;
+    operand->value.fd_zero_aliases = DEP_STDIN_ALIAS_MASK;
     if (shell_process_visit_word_value(token->start, token->len,
                                        dep_startup_export_byte, operand,
                                        &length) != SHELL_PROCESS_OK)
@@ -1600,7 +1637,8 @@ static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
   if (!*exported)
     return;
   if (operand.equals)
-    *possible |= dynamic || append || dep_stdin_fd_zero_alias(&operand.value);
+    *possible |=
+        dynamic || append || dep_startup_filename_may_fd_zero(&operand.value);
   else if (exports)
     *possible = true; /* The preexisting value is not known to be safe. */
 }
@@ -1650,7 +1688,7 @@ static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
         dep_static_word_t decoded;
         bool possible = (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) ||
                         !dep_static_word(&value, &decoded) ||
-                        dep_stdin_fd_zero_alias(&decoded);
+                        dep_startup_filename_may_fd_zero(&decoded);
         if (possible && state.bash_env_exported &&
             shell_dep_doc_env_name_equals(doc, "BASH_ENV", 8))
           state.bash_env_possible = true;
@@ -1672,6 +1710,41 @@ static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
     dep_static_word_t decoded;
     if (!dep_static_word(&executable, &decoded))
       continue;
+    /* Replay Bash's option grammar once with possible fd-zero basenames
+     * replaced by an alias. They remain non-option words, so only a script
+     * filename or a startup-file operand can change the stdin fact. */
+    if (cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE &&
+        (dep_static_word_names(&decoded, "bash") ||
+         dep_static_word_names(&decoded, "rbash"))) {
+      const char *cwd = graph->cwd_buf.data + cmd->cwd_offset;
+      bool uncertain_cwd = !cmd->cwd_known || !cmd->cwd_absolute;
+      dep_token_list_t argv = {.count = cmd->token_count};
+      bool replaced = false;
+      for (uint32_t t = 0; t < argv.count; ++t) {
+        dep_token_t original = {cmd->tokens[t], cmd->token_lens[t]};
+        argv.tokens[t] = original;
+        dep_static_word_t operand;
+        if (t <= cmd->effective_command_token ||
+            !dep_static_word(&original, &operand))
+          continue;
+        bool possible = (dep_stdin_cwd_basename(&operand, "stdin") &&
+                         (uncertain_cwd || strcmp(cwd, "/dev") == 0)) ||
+                        (dep_stdin_cwd_basename(&operand, "0") &&
+                         (uncertain_cwd || strcmp(cwd, "/dev/fd") == 0 ||
+                          strcmp(cwd, "/proc/self/fd") == 0 ||
+                          strcmp(cwd, "/proc/thread-self/fd") == 0));
+        if (!possible)
+          continue;
+        static const char fd_zero_path[] = "/dev/stdin";
+        argv.tokens[t] = (dep_token_t){fd_zero_path, sizeof(fd_zero_path) - 1};
+        replaced = true;
+      }
+      if (replaced &&
+          dep_bash_stdin_code(&argv, cmd->effective_command_token, false,
+                              NULL) == SHELL_DEP_STDIN_CODE_UNKNOWN)
+        cmd->stdin_code = SHELL_DEP_STDIN_CODE_UNKNOWN;
+    }
+
     if (cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE &&
         (dep_static_word_names(&decoded, "bash") ||
          dep_static_word_names(&decoded, "rbash")) &&
@@ -1690,8 +1763,21 @@ static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
       for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
            ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
-        if (dep_token_static_equals(&word, "-x"))
+        if (declaration) {
+          /* Bash permits bundled declaration flags (such as -gx and -xg)
+           * and quote-removed option spelling. A subsequent +x cancels the
+           * export attribute in the same option list. */
+          dep_static_word_t option;
+          if (dep_static_word(&word, &option) && option.length > 1 &&
+              option.length <= DEP_WORD_HEAD &&
+              (option.head[0] == '-' || option.head[0] == '+')) {
+            for (size_t j = 1; j < option.length; ++j)
+              if (option.head[j] == 'x')
+                exports = option.head[0] == '-';
+          }
+        } else if (dep_token_static_equals(&word, "-x")) {
           exports = true;
+        }
         if (export_builtin && dep_token_static_equals(&word, "-n"))
           disables_export = true;
       }
