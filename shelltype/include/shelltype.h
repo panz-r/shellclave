@@ -715,7 +715,9 @@ st_error_t st_policy_save(const st_policy_t *policy, const char *path)
 st_error_t st_policy_load(st_policy_t *policy, const char *path,
                           bool clear_first) SHELL_NONNULL(1, 2);
 /* Rebuild active patterns to reclaim storage. A nonempty policy sharing its
- * context with another policy returns ST_ERR_INVALID without mutation. */
+ * context with another policy, or with multiple retained caller references,
+ * returns ST_ERR_INVALID without mutation. The sole policy may compact after
+ * the caller has released its context reference. */
 st_error_t st_policy_compact(st_policy_t *policy) SHELL_NONNULL(1);
 st_error_t st_policy_clear(st_policy_t *policy) SHELL_NONNULL(1);
 

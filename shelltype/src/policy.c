@@ -1167,7 +1167,7 @@ st_policy_t *st_policy_new(st_policy_ctx_t *ctx) {
   }
 
   /* Retain context to prevent reset while policy is alive */
-  st_policy_ctx_retain(ctx);
+  st_policy_ctx_retain_policy(ctx);
 
   return policy;
 }
@@ -1196,7 +1196,7 @@ void st_policy_free(st_policy_t *policy) {
     free(policy->len_buckets);
   }
   /* Release context reference */
-  st_policy_ctx_release(policy->ctx);
+  st_policy_ctx_release_policy(policy->ctx);
   free(policy);
 }
 

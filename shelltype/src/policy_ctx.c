@@ -42,8 +42,6 @@ typedef struct str_chunk {
   char data[];
 } str_chunk_t;
 
-#define HASH_EMPTY 0
-
 static bool str_pool_init(str_pool_t *p) {
   p->capacity = STR_POOL_INIT_CAP;
   p->slots = calloc(p->capacity, sizeof(const char *));
@@ -61,8 +59,6 @@ static bool str_pool_init(str_pool_t *p) {
     return false;
   }
   p->count = 0;
-  for (size_t i = 0; i < p->capacity; i++)
-    p->hashes[i] = HASH_EMPTY;
   return true;
 }
 
@@ -117,12 +113,10 @@ static bool str_pool_grow(str_pool_t *p) {
     free(new_slots);
     return false;
   }
-  for (size_t i = 0; i < new_cap; i++)
-    new_hashes[i] = HASH_EMPTY;
   for (size_t i = 0; i < p->capacity; i++) {
-    if (p->hashes[i] != HASH_EMPTY) {
+    if (p->slots[i] != NULL) {
       size_t pos = p->hashes[i] % new_cap;
-      while (new_hashes[pos] != HASH_EMPTY) {
+      while (new_slots[pos] != NULL) {
         pos = (pos + 1) % new_cap;
       }
       new_slots[pos] = p->slots[i];
@@ -148,6 +142,7 @@ struct st_policy_ctx {
   size_t chunk_size;
   pthread_mutex_t lock;
   _Atomic unsigned refcount; /* Reference count for safe cleanup */
+  size_t policy_count; /* Protected by lock; excludes caller references. */
 };
 
 static char *str_chunks_alloc(st_policy_ctx_t *ctx, size_t size) {
@@ -207,6 +202,7 @@ st_policy_ctx_t *st_policy_ctx_new_with_arena(size_t arena_size) {
   }
 
   atomic_init(&ctx->refcount, 1);
+  ctx->policy_count = 0;
   return ctx;
 }
 
@@ -233,6 +229,28 @@ void st_policy_ctx_release(st_policy_ctx_t *ctx) {
   }
 }
 
+/* Policies and callers own separate kinds of reference. A total reference
+ * count alone cannot identify how many policies share interned storage. */
+void st_policy_ctx_retain_policy(st_policy_ctx_t *ctx) {
+  pthread_mutex_lock(&ctx->lock);
+  ctx->policy_count++;
+  atomic_fetch_add(&ctx->refcount, 1);
+  pthread_mutex_unlock(&ctx->lock);
+}
+
+void st_policy_ctx_release_policy(st_policy_ctx_t *ctx) {
+  pthread_mutex_lock(&ctx->lock);
+  ctx->policy_count--;
+  pthread_mutex_unlock(&ctx->lock);
+  st_policy_ctx_release(ctx);
+}
+
+static bool context_is_exclusive_locked(const st_policy_ctx_t *ctx) {
+  /* Keep the existing guard against additional retained caller references,
+   * but allow the policy to own the sole remaining reference. */
+  return ctx->policy_count == 1 && atomic_load(&ctx->refcount) <= 2;
+}
+
 /*
  * Reset the context for reuse, clearing all interned strings and freeing the
  * arena. Use this before loading a new policy into a cleared context.
@@ -248,7 +266,8 @@ static st_error_t context_reset_with_refcount(st_policy_ctx_t *ctx,
     return ST_ERR_MEMORY;
 
   pthread_mutex_lock(&ctx->lock);
-  if (atomic_load(&ctx->refcount) != expected_refcount) {
+  if (ctx->policy_count != 0 ||
+      atomic_load(&ctx->refcount) != expected_refcount) {
     pthread_mutex_unlock(&ctx->lock);
     context_storage_free(&replacement);
     return ST_ERR_INVALID;
@@ -269,8 +288,8 @@ st_error_t st_policy_ctx_swap_storage(st_policy_ctx_t *destination,
                                       st_policy_ctx_t *replacement) {
   pthread_mutex_lock(&destination->lock);
   pthread_mutex_lock(&replacement->lock);
-  if (atomic_load(&destination->refcount) != 2 ||
-      atomic_load(&replacement->refcount) != 2) {
+  if (!context_is_exclusive_locked(destination) ||
+      !context_is_exclusive_locked(replacement)) {
     pthread_mutex_unlock(&replacement->lock);
     pthread_mutex_unlock(&destination->lock);
     return ST_ERR_INVALID;
@@ -289,13 +308,11 @@ st_error_t st_policy_ctx_swap_storage(st_policy_ctx_t *destination,
   return ST_OK;
 }
 
-bool st_policy_ctx_is_exclusive(const st_policy_ctx_t *ctx) {
-  /* Context is exclusive if exactly one policy is using it (refcount == 2).
-   * refcount = 1: no policies (just ctx)
-   * refcount = 2: one policy (safe to compact)
-   * refcount > 2: multiple policies (not exclusive)
-   * Compact requires exclusive context so it can safely rebuild the trie. */
-  return atomic_load(&ctx->refcount) == 2;
+bool st_policy_ctx_is_exclusive(st_policy_ctx_t *ctx) {
+  pthread_mutex_lock(&ctx->lock);
+  bool exclusive = context_is_exclusive_locked(ctx);
+  pthread_mutex_unlock(&ctx->lock);
+  return exclusive;
 }
 
 const char *st_policy_ctx_intern_view(st_policy_ctx_t *ctx, const char *str,
@@ -307,7 +324,7 @@ const char *st_policy_ctx_intern_view(st_policy_ctx_t *ctx, const char *str,
   uint64_t h = filter_hash_fnv1a(str, len);
   size_t pos = h % ctx->str_pool.capacity;
 
-  while (ctx->str_pool.hashes[pos] != HASH_EMPTY) {
+  while (ctx->str_pool.slots[pos] != NULL) {
     if (ctx->str_pool.hashes[pos] == h) {
       const char *existing = ctx->str_pool.slots[pos];
       if (ctx->str_pool.lengths[pos] == len &&
@@ -325,7 +342,7 @@ const char *st_policy_ctx_intern_view(st_policy_ctx_t *ctx, const char *str,
       return NULL;
     }
     pos = h % ctx->str_pool.capacity;
-    while (ctx->str_pool.hashes[pos] != HASH_EMPTY) {
+    while (ctx->str_pool.slots[pos] != NULL) {
       pos = (pos + 1) % ctx->str_pool.capacity;
     }
   }

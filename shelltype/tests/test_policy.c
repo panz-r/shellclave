@@ -3,6 +3,7 @@
  * pointer. */
 #define _POSIX_C_SOURCE 200809L
 #include "../../tests/atomic_file_fixture.h"
+#include "filter_hash.h"
 #include "metadata.h"
 #include "policy_ctx.h"
 #include "shelltype.h"
@@ -840,6 +841,62 @@ static int policy_test_context_and_compaction_transitions(void) {
   st_policy_free(p1);
   st_policy_ctx_release(ctx);
   ASSERT(st_policy_ctx_new_with_arena(SIZE_MAX) == NULL);
+  return 1;
+}
+
+/* A caller may release its context reference while policies remain alive.
+ * Compaction must count policies, not infer ownership from total references. */
+static int policy_test_compact_after_caller_release(void) {
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  st_policy_t *first = context ? st_policy_new(context) : NULL;
+  st_policy_t *second = context ? st_policy_new(context) : NULL;
+  ASSERT(first && second);
+  ASSERT_OK(test_st_policy_add(first, "alpha first"));
+  ASSERT_OK(test_st_policy_add(second, "beta second"));
+  st_policy_ctx_release(context);
+  ASSERT(st_policy_compact(first) == ST_ERR_INVALID);
+  ASSERT(policy_policy_matches(first, "alpha first", true));
+  ASSERT(policy_policy_matches(second, "beta second", true));
+  st_policy_free(second);
+  ASSERT_OK(st_policy_compact(first));
+  ASSERT(policy_policy_matches(first, "alpha first", true));
+  st_policy_free(first);
+  return 1;
+}
+
+/* A real 113-byte FNV-1a zero preimage, including embedded NUL. The intern
+ * operation must deduplicate it both before and after a pool rehash. */
+static int policy_test_zero_hash_interning(void) {
+  static const char hex[] =
+      "24b2b30001b301b301b3000001b30001b301b2b301b30001b301b2b301b2b301b301"
+      "b2b2b2b2b2b301b2b301b301b30001b2b2b2b3000001b2b30001b301b301b30000"
+      "01b2b2b2b301b2b301b301b301b30001b301b301b300000001b301b2b2b2b2b2b3"
+      "01b30001b2b301b3000001b300";
+  unsigned char key[(sizeof(hex) - 1) / 2];
+  for (size_t i = 0; i < sizeof(key); i++) {
+    unsigned byte;
+    ASSERT(sscanf(hex + 2 * i, "%2x", &byte) == 1);
+    key[i] = (unsigned char)byte;
+  }
+  ASSERT(sizeof(key) == 113);
+  ASSERT(filter_hash_fnv1a(key, sizeof(key)) == 0);
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  ASSERT(context != NULL);
+  const char *first =
+      st_policy_ctx_intern_view(context, (const char *)key, sizeof(key));
+  ASSERT(first != NULL);
+  ASSERT(st_policy_ctx_intern_view(context, (const char *)key, sizeof(key)) ==
+         first);
+  for (size_t i = 0; i < 1024; i++) {
+    char value[64];
+    int length = snprintf(value, sizeof(value), "zero-hash-growth-%zu", i);
+    ASSERT(length > 0 && (size_t)length < sizeof(value));
+    ASSERT(st_policy_ctx_intern_view(context, value, (size_t)length) != NULL);
+  }
+  ASSERT(st_policy_ctx_intern_view(context, (const char *)key, sizeof(key)) ==
+         first);
+  ASSERT(memcmp(first, key, sizeof(key)) == 0);
+  st_policy_ctx_release(context);
   return 1;
 }
 
@@ -2307,6 +2364,8 @@ static int run_policy(int argc, char **argv) {
 
   printf("\nContext and validation:\n");
   TEST(policy_test_context_and_compaction_transitions);
+  TEST(policy_test_compact_after_caller_release);
+  TEST(policy_test_zero_hash_interning);
   TEST(policy_test_context_allocation_failures_preserve_storage);
   TEST(policy_test_policy_contract_matrix);
   TEST(policy_test_pattern_validation_matrix);

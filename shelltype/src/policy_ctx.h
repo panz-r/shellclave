@@ -18,8 +18,12 @@ st_error_t st_policy_ctx_swap_storage(st_policy_ctx_t *destination,
  * framing or pointer-validation boundary. */
 const char *st_policy_ctx_intern_view(st_policy_ctx_t *ctx, const char *data,
                                       size_t length) SHELL_NONNULL(1);
-/* Required live context. True when the caller reference and exactly one policy
+/* Internal policy lifetime references, distinct from public caller references.
+ */
+void st_policy_ctx_retain_policy(st_policy_ctx_t *ctx) SHELL_NONNULL(1);
+void st_policy_ctx_release_policy(st_policy_ctx_t *ctx) SHELL_NONNULL(1);
+/* Required live context. True when exactly one policy and at most one caller
  * reference remain; a snapshot, not a reservation of exclusive ownership. */
-bool st_policy_ctx_is_exclusive(const st_policy_ctx_t *ctx) SHELL_NONNULL(1);
+bool st_policy_ctx_is_exclusive(st_policy_ctx_t *ctx) SHELL_NONNULL(1);
 
 #endif
