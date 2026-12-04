@@ -4321,6 +4321,9 @@ static void presence_check_projected_test_alternatives(void) {
       {6, {"-e", NULL, "-e", "-a", "-f", "target"}},
       {6, {"-n", NULL, "-a", "(", "''", ")"}},
       {7, {"(", NULL, "target", ")", "-a", "-e", "other"}},
+      /* A counted-group fallback consumes the first candidate closer. The
+       * actual closer remains dynamic and can resolve to valid syntax. */
+      {7, {"(", "(", "1", "=", "1", ")", NULL}},
       {8, {"(", "-e", NULL, "-e", "-a", "-f", "target", ")"}},
       {6, {"-e", NULL, "x", "-a", "-e", "="}},
       {6, {"-e", NULL, "-e", "-o", "!", "-e"}},

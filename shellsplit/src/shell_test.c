@@ -223,8 +223,14 @@ static SHELL_NONNULL(1, 2) uint16_t
     }
     if (parser->failed)
       return child;
-    if (*position == end || !is_word(p, *position, ")"))
+    if (*position == end || !is_word(p, *position, ")")) {
+      /* General fallback can consume past the counted candidate closer.
+       * Its actual closer may be unresolved even if the bounded candidate
+       * scan saw only known words. Do not prove an argument error yet. */
+      if (*position < end && !p->words[*position].known)
+        parser->uncertain = true;
       return parse_error(parser);
+    }
     ++*position;
     return child;
   }
