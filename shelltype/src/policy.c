@@ -3783,10 +3783,9 @@ void st_policy_get_stats(const st_policy_t *policy, st_policy_stats_t *stats) {
 
 /* --- DOT GRAPH EXPORT --- */
 
-static bool dot_write_label(FILE *fp, const char *label, size_t length) {
+static bool dot_write_label_bytes(FILE *fp, const char *label, size_t length,
+                                  bool literal_braces) {
   if (!label && length != 0)
-    return false;
-  if (fputc('"', fp) == EOF)
     return false;
   for (size_t i = 0; i < length; i++) {
     unsigned char byte = (unsigned char)label[i];
@@ -3800,7 +3799,8 @@ static bool dot_write_label(FILE *fp, const char *label, size_t length) {
     if (byte == '"') {
       if (fputc('\\', fp) == EOF)
         return false;
-    } else if (byte < 0x20 || byte >= 0x7f) {
+    } else if (byte < 0x20 || byte >= 0x7f ||
+               (literal_braces && (byte == '{' || byte == '}'))) {
       /* Render arbitrary bytes as ASCII, not Graphviz escape sequences or
        * potentially invalid UTF-8. */
       if (fprintf(fp, "\\\\x%02x", byte) < 0)
@@ -3810,7 +3810,33 @@ static bool dot_write_label(FILE *fp, const char *label, size_t length) {
     if (fputc(byte, fp) == EOF)
       return false;
   }
-  return fputc('"', fp) != EOF;
+  return true;
+}
+
+static bool dot_write_label(FILE *fp, const char *label, size_t length) {
+  return fputc('"', fp) != EOF &&
+         dot_write_label_bytes(fp, label, length, false) &&
+         fputc('"', fp) != EOF;
+}
+
+/* A compound's display text alone does not identify which braces delimit the
+ * capture. Escape literal braces in its affixes, retaining the actual capture
+ * marker and the existing escaping of arbitrary bytes and backslashes. */
+static bool dot_write_transition_label(FILE *fp, const child_entry_t *child) {
+  if (!child->compound) {
+    const char *label = child->text ? child->text : st_type_symbol[child->type];
+    size_t length = child->text ? child->text_length : strlen(label);
+    return dot_write_label(fp, label, length);
+  }
+  size_t prefix = child->compound_prefix_length;
+  size_t marker = (size_t)child->compound_capture_length + 2;
+  size_t suffix = child->text_length - prefix - marker;
+  return fputc('"', fp) != EOF &&
+         dot_write_label_bytes(fp, child->text, prefix, true) &&
+         dot_write_label_bytes(fp, child->text + prefix, marker, false) &&
+         dot_write_label_bytes(fp, child->text + prefix + marker, suffix,
+                               true) &&
+         fputc('"', fp) != EOF;
 }
 
 st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
@@ -3888,12 +3914,9 @@ st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
       /* Emit child node */
       /* Classified command tokens are stored as literal children with text;
        * only plain wildcard children omit text. */
-      const char *label = c->text ? c->text : st_type_symbol[c->type];
-      size_t label_length =
-          c->text ? c->text_length : strlen(st_type_symbol[c->type]);
       policy_state_t *child = &policy->states.states[c->target];
       if (fprintf(fp, "  n%d [label=", next_id) < 0 ||
-          !dot_write_label(fp, label, label_length) ||
+          !dot_write_transition_label(fp, c) ||
           fprintf(fp, "%s%s];\n",
                   c->compound ? ", shape=diamond"
                               : (i >= node->literal_count ? ", shape=box" : ""),

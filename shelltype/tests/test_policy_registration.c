@@ -141,6 +141,36 @@ static void clear_generalized_index(void) {
   st_policy_ctx_release(ctx);
 }
 
+static void dot_compound_boundaries(void) {
+  st_policy_ctx_t *ctx = st_policy_ctx_new();
+  CHECK(ctx != NULL);
+  st_policy_t *policy = st_policy_new(ctx);
+  CHECK(policy != NULL);
+  CHECK(add(policy, "tool \"{#n}\"{#n}") == ST_OK);
+  CHECK(add(policy, "tool {#n}\"{#n}\"") == ST_OK);
+  CHECK(st_policy_rule_count(policy) == 2);
+  char path[] = "/tmp/shelltype-dot-affixes-XXXXXX";
+  int fd = mkstemp(path);
+  CHECK(fd >= 0 && close(fd) == 0);
+  CHECK(st_policy_dump_dot(policy, path) == ST_OK);
+  FILE *fp = fopen(path, "r");
+  CHECK(fp != NULL);
+  char line[1024];
+  bool prefix = false, suffix = false;
+  while (fgets(line, sizeof(line), fp)) {
+    if (strstr(line, "shape=diamond")) {
+      prefix |= strstr(line, "label=\"\\\\x7b#n\\\\x7d{#n}\"") != NULL;
+      suffix |= strstr(line, "label=\"{#n}\\\\x7b#n\\\\x7d\"") != NULL;
+    }
+  }
+  CHECK(fclose(fp) == 0);
+  CHECK(unlink(path) == 0);
+  st_policy_free(policy);
+  st_policy_ctx_release(ctx);
+  CHECK(prefix && suffix);
+  puts("DOT compound boundaries passed");
+}
+
 static void wide_node(void) {
   st_policy_ctx_t *ctx = st_policy_ctx_new();
   CHECK(ctx != NULL);
@@ -171,6 +201,7 @@ int main(void) {
   rollback("tool --output={#path} c d", "4:tool,15:--output=/tmp/x,1:c,");
   dot_kinds();
   clear_generalized_index();
+  dot_compound_boundaries();
   wide_node();
   return 0;
 }
