@@ -383,6 +383,19 @@ int main(int argc, char **argv) {
     return 0;
   }
 
+  /* The library returns zero before computing evidence for values below
+   * eight bytes, even if the user's screening threshold is shorter. */
+  if (strlen(value) < 8) {
+    print_banner("6. BAYESIAN SCORING");
+    printf("%sValue is below the library scoring minimum (8 bytes)\n", INDENT);
+    printf("%sFINAL SCORE: 0.0000\n", INDENT);
+    print_threshold_decision(0.0, threshold);
+    print_summary(name, value, 0.0, false, true, threshold);
+    free(name);
+    free(value);
+    return 0;
+  }
+
   double suffix_entropy = 0;
   bool has_prefix =
       shell_env_screener_check_secret_prefix(value, &suffix_entropy);

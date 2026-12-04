@@ -45,3 +45,13 @@ execute_process(
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "env_screener_demo rejected valid options: ${error}")
 endif()
+
+# A custom minimum below eight must not explain a different Bayesian score
+# from the scoring function's unconditional short-value result.
+execute_process(
+  COMMAND "${SHELLCLAVE_ENV_SCREENER_DEMO}" -m 1 TEST=abcde
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT result EQUAL 0 OR NOT output MATCHES "FINAL SCORE: 0[.]0000\n" OR
+   NOT output MATCHES "\n  Score: 0[.]0000\n")
+  message(FATAL_ERROR "short value score differs from library: ${output}${error}")
+endif()

@@ -21,7 +21,7 @@ typedef struct {
   size_t fail_at, allocations, live, opens, closes, cwd_calls, expansions;
   void *owned[6];
   const char *expected_cwd;
-  bool missing, read_error, close_error, unknown_cwd;
+  bool missing, read_error, partial_read, delivered, close_error, unknown_cwd;
 } cli_fixture_t;
 static cli_fixture_t fixture;
 static char *environment_entries[] = {"CLI_TEST=one", NULL};
@@ -78,8 +78,13 @@ static SHELL_NONNULL(1) char *cli_getcwd(char *buffer, size_t capacity) {
 static SHELL_NONNULL(2) ssize_t
     failed_read(void *cookie, char *buffer, size_t capacity) {
   (void)cookie;
-  (void)buffer;
-  (void)capacity;
+  if (fixture.partial_read && !fixture.delivered) {
+    static const char partial[] = "echo ./sample";
+    CHECK(capacity >= sizeof(partial) - 1);
+    memcpy(buffer, partial, sizeof(partial) - 1);
+    fixture.delivered = true;
+    return sizeof(partial) - 1;
+  }
   errno = EIO;
   return -1;
 }
@@ -155,13 +160,14 @@ typedef enum {
 } input_kind_t;
 
 static void run_case(unsigned cwd_mode, input_kind_t input_kind, size_t fail_at,
-                     bool missing, bool read_error, bool close_error) {
+                     bool missing, unsigned read_error, bool close_error) {
   fixture = (cli_fixture_t){
       .fail_at = fail_at,
       .expected_cwd = cwd_mode == 2 ? NULL : "/workspace",
       .unknown_cwd = cwd_mode == 2,
       .missing = missing,
-      .read_error = read_error,
+      .read_error = read_error != 0,
+      .partial_read = read_error == 2,
       .close_error = close_error,
   };
   char *args[10] = {"abstract-cli"};
@@ -209,6 +215,8 @@ static void run_case(unsigned cwd_mode, input_kind_t input_kind, size_t fail_at,
   CHECK(fixture.live == 0 && fixture.opens == fixture.closes);
   if (fail_at)
     CHECK(fixture.allocations == fail_at && fixture.expansions == 0);
+  if (read_error)
+    CHECK(fixture.expansions == 0);
   if (!failure && input_kind != HELP) {
     CHECK(fixture.expansions == 1);
     CHECK(fixture.cwd_calls == (cwd_mode != 0));
@@ -313,6 +321,8 @@ int main(void) {
     run_case(cwd_mode, FILE_INPUT, 0, true, false, false);
     run_case(cwd_mode, FILE_INPUT, 0, false, true, false);
     run_case(cwd_mode, STDIN_INPUT, 0, false, true, false);
+    run_case(cwd_mode, FILE_INPUT, 0, false, 2, false);
+    run_case(cwd_mode, STDIN_INPUT, 0, false, 2, false);
     run_case(cwd_mode, FILE_INPUT, 0, false, false, true);
     run_case(cwd_mode, HELP, 0, false, false, false);
     run_case(cwd_mode, BAD_OPTION, 0, false, false, false);

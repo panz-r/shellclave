@@ -99,6 +99,7 @@ static bool lookup_parameter(shell_abstract_type_t type, const char *name,
 typedef enum {
   LINE_OK,
   LINE_EOF,
+  LINE_IO,
   LINE_NUL,
   LINE_TOO_LONG,
   LINE_MEMORY,
@@ -111,7 +112,8 @@ typedef enum {
 /* Read one physical line of stream into *line (capacity *capacity) without its
  * newline and report its exact length, so a NUL byte is a byte of the source,
  * not its end. A line with a NUL or beyond MAX_LINE_BYTES is consumed to its
- * newline and reported, leaving the stream at the next line. */
+ * newline and reported, leaving the stream at the next line. A read error
+ * discards the partial line instead of reporting it as a complete source. */
 static line_status_t read_line(FILE *stream, char **line, size_t *capacity,
                                size_t *length) {
   size_t used = 0;
@@ -119,6 +121,8 @@ static line_status_t read_line(FILE *stream, char **line, size_t *capacity,
   for (;;) {
     int current = fgetc(stream);
     if (current == EOF) {
+      if (ferror(stream))
+        return LINE_IO;
       if (used == 0 && status == LINE_OK)
         return LINE_EOF;
       break;
@@ -355,6 +359,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Memory error\n");
         goto cleanup;
       }
+      if (line_status == LINE_IO) {
+        fprintf(stderr, "Error: Cannot read file '%s'\n", filename);
+        goto cleanup;
+      }
       if (line_status != LINE_OK) {
         fprintf(stderr, "Error: line %zu %s\n", line_number,
                 line_problem(line_status));
@@ -406,6 +414,10 @@ int main(int argc, char **argv) {
       line_number++;
       if (line_status == LINE_MEMORY) {
         fprintf(stderr, "Memory error\n");
+        goto cleanup;
+      }
+      if (line_status == LINE_IO) {
+        fprintf(stderr, "Error: Cannot read stdin\n");
         goto cleanup;
       }
       if (line_status != LINE_OK) {
