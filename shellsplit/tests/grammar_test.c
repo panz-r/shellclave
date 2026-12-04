@@ -18508,6 +18508,36 @@ TEST(empty_compound_pipeline_time_word) {
   return true;
 }
 
+TEST(compound_heredoc_group_features) {
+  static const struct {
+    const char *source;
+    uint32_t wanted;
+  } cases[] = {
+      {"{ :; } <<E\n$(if :; then :; fi)\nE",
+       SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF},
+      {"case x in esac <<E\n$(if :; then :; fi)\nE",
+       SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF},
+      {"{ :; } <<'E'\n$(if :; then :; fi)\nE", 0},
+      {"{ :; } <<E\n$value\nE", SHELL_FEAT_VARS},
+  };
+  const uint32_t mask = SHELL_FEAT_IF | SHELL_FEAT_SUBSHELL | SHELL_FEAT_VARS;
+  for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
+    shell_parse_result_t parsed = {0};
+    CHECK(shell_parse_fast(cases[i].source, strlen(cases[i].source), NULL,
+                           &parsed) == SHELL_OK);
+    CHECK(parsed.group_count == 1 &&
+          (parsed.groups[0].features & SHELL_FEAT_HEREDOC));
+    CHECK((parsed.groups[0].features & mask) == cases[i].wanted);
+  }
+  /* Do not attribute a body command's document to its enclosing compound. */
+  const char inner[] = "{ cat <<E\n$(echo x)\nE\n}";
+  shell_parse_result_t parsed = {0};
+  CHECK(shell_parse_fast(inner, strlen(inner), NULL, &parsed) == SHELL_OK);
+  CHECK(parsed.group_count == 1 &&
+        !(parsed.groups[0].features & SHELL_FEAT_SUBSHELL));
+  return true;
+}
+
 TEST(scalar_extglob_pathname_context) {
   static const struct {
     const char *source;
@@ -18563,6 +18593,7 @@ static int run_corpus(int argc, char **argv) {
   RUN(public_iterator_case_roles);
   RUN(unsupported_conditional_lexical_identity);
   RUN(empty_compound_pipeline_time_word);
+  RUN(compound_heredoc_group_features);
   RUN(scalar_extglob_pathname_context);
   printf("\n%u passed, %u failed\n", corpus_passed, corpus_failed);
   return corpus_failed == 0 ? 0 : 1;

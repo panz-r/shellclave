@@ -1239,9 +1239,9 @@ static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
 /* Deferred bodies and declaration operators have the same source order.
  * Merge only into retained declaration ranges, in one monotonic sweep; a
  * truncated parse need not have retained a later document's declaration. */
-static SHELL_NONNULL(1, 2) void merge_heredoc_features(
+static SHELL_NONNULL(1, 2, 4) void merge_heredoc_features(
     shell_parse_result_t *result, const heredoc_body_span_t *bodies,
-    uint32_t body_count) {
+    uint32_t body_count, const shell_execution_map_t *execution) {
   uint32_t range = 0;
   for (uint32_t h = 0; h < body_count; h++) {
     uint32_t position = bodies[h].operator_position;
@@ -1250,18 +1250,24 @@ static SHELL_NONNULL(1, 2) void merge_heredoc_features(
       range++;
     if (range == result->count)
       break;
-    if (result->cmds[range].start <= position)
+    if (result->cmds[range].start <= position) {
       result->cmds[range].features |= bodies[h].features;
+      uint16_t group = execution->pipeline.trailing_group[range];
+      if (group != UINT16_MAX)
+        result->groups[group].features |= bodies[h].features;
+    }
   }
 }
 
 /* Complete metadata that depends on the full set of recorded ranges. This is
  * also used on truncation so retained ranges have the same metadata as they
  * would in an otherwise identical complete parse. */
-static void normalize_result_metadata(const char *cmd, size_t cmd_len,
-                                      shell_parse_result_t *result) {
+static SHELL_NONNULL(1, 3, 4) void normalize_result_metadata(
+    const char *cmd, size_t cmd_len, shell_parse_result_t *result,
+    const heredoc_body_span_t *bodies, uint32_t body_count) {
   shell_execution_map_t execution;
   shell_execution_map_build(cmd, cmd_len, result, &execution);
+  merge_heredoc_features(result, bodies, body_count, &execution);
   for (uint32_t i = 0; i < result->count; i++) {
     /* A document suffix remains ordinary argument syntax. */
     if (execution.owner[i] == i && execution.stage[i]) {
@@ -3400,7 +3406,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         result->status = SHELL_STATUS_ERROR;
         return SHELL_EPARSE;
       }
-      normalize_result_metadata(cmd, cmd_len, result);
+      normalize_result_metadata(cmd, cmd_len, result, heredoc_bodies,
+                                heredoc_body_count);
       result->status = SHELL_STATUS_OK;
       return SHELL_OK;
     }
@@ -3461,8 +3468,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     result->status = SHELL_STATUS_ERROR;
     return SHELL_EPARSE;
   }
-  merge_heredoc_features(result, heredoc_bodies, heredoc_body_count);
-  normalize_result_metadata(cmd, cmd_len, result);
+  normalize_result_metadata(cmd, cmd_len, result, heredoc_bodies,
+                            heredoc_body_count);
   result->status = SHELL_STATUS_OK;
   return SHELL_OK;
 
@@ -3472,8 +3479,8 @@ truncated:
     result->status = SHELL_STATUS_ERROR;
     return SHELL_EPARSE;
   }
-  merge_heredoc_features(result, heredoc_bodies, heredoc_body_count);
-  normalize_result_metadata(cmd, cmd_len, result);
+  normalize_result_metadata(cmd, cmd_len, result, heredoc_bodies,
+                            heredoc_body_count);
   result->status = SHELL_STATUS_TRUNCATED;
   return SHELL_ETRUNC;
 }
