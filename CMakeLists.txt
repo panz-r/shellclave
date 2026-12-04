@@ -945,6 +945,14 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/verify-push)
     set_tests_properties(shellclave_verify_push_sources PROPERTIES
       LABELS cmake TIMEOUT 60)
+    add_test(NAME shellclave_pre_push_verification
+      COMMAND ${SHELLCLAVE_BASH}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pre_push_verification.sh
+        ${CMAKE_CURRENT_BINARY_DIR}/pre-push-verification-test
+        ${CMAKE_CURRENT_SOURCE_DIR}/scripts/verify-push
+        ${CMAKE_CURRENT_SOURCE_DIR}/scripts/pre-push)
+    set_tests_properties(shellclave_pre_push_verification PROPERTIES
+      LABELS cmake TIMEOUT 120)
     add_test(NAME shellsplit_memory_watchdog
       COMMAND ${SHELLCLAVE_BASH}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_memory_watchdog.sh

@@ -20,6 +20,30 @@ stamp_digest() {
 }
 
 require_clean_sources() {
+  # Both index flags suppress worktree inspection. A verification stamp must
+  # identify the bytes in the committed tree, not a locally hidden edit.
+  local index_entries entry
+  if ! index_entries=$(git ls-files -v); then
+    echo "verify-push: cannot inspect index flags" >&2
+    return 1
+  fi
+  while IFS= read -r entry; do
+    case "$entry" in
+      [abcdefghijklmnopqrstuvwxyzS]" "*)
+        echo "verify-push: hidden index entry: $entry" >&2
+        return 1
+        ;;
+    esac
+  done <<< "$index_entries"
+  if ! git submodule foreach --quiet --recursive '
+    entries=$(git ls-files -v) || exit 1
+    printf "%s\n" "$entries" | while IFS= read -r entry; do
+      case "$entry" in [abcdefghijklmnopqrstuvwxyzS]" "*) exit 1;; esac
+    done'; then
+    echo "verify-push: cannot verify submodule index flags" >&2
+    return 1
+  fi
+
   # A submodule revision is part of the committed tree: a staged or unstaged
   # change of it is not ignored here, or the stamp for HEAD would certify
   # tests run against another dependency.
@@ -63,6 +87,7 @@ reference_bash=$("$repo_root/scripts/prepare-reference-bash" "$build_root/refere
 
 echo "verify-push: configuring normal build"
 cmake -S . -B "$normal_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
+  -DSHELLCLAVE_BUILD_TOOLS=ON \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
 cmake --build "$normal_build"
 cmake --build "$normal_build" --target format-check clang-analyze
@@ -70,6 +95,7 @@ ctest --test-dir "$normal_build" --output-on-failure --no-tests=error
 
 echo "verify-push: configuring sanitizer build"
 cmake -S . -B "$asan_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
+  -DSHELLCLAVE_BUILD_TOOLS=ON \
   -DSHELLCLAVE_ENABLE_SANITIZERS=ON \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
 cmake --build "$asan_build"
@@ -93,13 +119,18 @@ if [ "$(git rev-parse --verify HEAD^{commit})" != "$verified_commit" ]; then
   exit 1
 fi
 
+if ! digest=$(stamp_digest "$verified_commit") ||
+  [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "verify-push: cannot compute verification digest" >&2
+  exit 1
+fi
 stamp_directory=$(dirname "$stamp_path")
 mkdir -p "$stamp_directory"
 temporary_stamp=$(mktemp "$stamp_path.XXXXXX")
 cleanup() { rm -f "$temporary_stamp"; }
 trap cleanup EXIT INT TERM
 printf '%s %s %s\n' "$stamp_version" "$verified_commit" \
-  "$(stamp_digest "$verified_commit")" >"$temporary_stamp"
+  "$digest" >"$temporary_stamp"
 mv "$temporary_stamp" "$stamp_path"
 trap - EXIT INT TERM
 

@@ -38,13 +38,15 @@ require_stamp() {
     exit 1
   fi
 
-  local extra=
+  local extra= actual_digest
   read -r signed_version signed_commit signed_digest extra <<<"${lines[0]}"
   if [ "$signed_version" != "$stamp_version" ] || [ -n "$extra" ] ||
     [ "${#signed_commit}" -ne "${#zero_oid}" ] ||
     [[ ! "$signed_commit" =~ ^[0-9a-f]+$ ]] ||
     ! git cat-file -e "$signed_commit^{commit}" 2>/dev/null ||
-    [ "$signed_digest" != "$(stamp_digest "$signed_commit")" ]; then
+    [[ ! "$signed_digest" =~ ^[0-9a-f]{64}$ ]] ||
+    ! actual_digest=$(stamp_digest "$signed_commit") ||
+    [ "$signed_digest" != "$actual_digest" ]; then
     echo "pre-push: invalid verification stamp; run ./scripts/verify-push" >&2
     exit 1
   fi

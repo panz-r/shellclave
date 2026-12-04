@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Real Git and CTest regressions, without downloading the reference Bash.
+set -euo pipefail
+[ "$#" -eq 3 ] || { echo "usage: $0 <work-directory> <verify-push> <pre-push>" >&2; exit 2; }
+mkdir -p "$1"
+work=$(mktemp -d "$(cd "$1" && pwd)/run.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+verify=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+hook=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+export LC_ALL=C
+# The fixture uses no C or C++ language. Where Clang is not installed, these
+# names satisfy the script's presence check without pretending to compile.
+mkdir "$work/compilers"
+for compiler in clang clang++; do
+  if ! command -v "$compiler" >/dev/null 2>&1; then
+    printf '#!/bin/sh\nexit 1\n' > "$work/compilers/$compiler"
+    chmod +x "$work/compilers/$compiler"
+  fi
+done
+export PATH="$work/compilers:$PATH"
+status=0
+expect_failure() {
+  local description=$1
+  shift
+  if "$@"; then
+    echo "FAIL: $description" >&2
+    status=1
+  fi
+}
+g() { git -c protocol.file.allow=always -c init.defaultBranch=main "$@"; }
+g init -q "$work/dep"
+(cd "$work/dep" && echo a > source && g add source && g commit -qm initial)
+g init -q "$work/super"
+cd "$work/super"
+g submodule -q add "$work/dep" dep
+mkdir scripts
+cat > scripts/prepare-reference-bash <<'SH'
+#!/bin/sh
+printf '%s\n' /bin/bash
+SH
+chmod +x scripts/prepare-reference-bash
+# These options and conditional registration mirror the relevant part of
+# the real project. A failure in a tool test must prevent verification.
+cat > CMakeLists.txt <<'CMAKE'
+cmake_minimum_required(VERSION 3.20)
+project(verify_fixture NONE)
+include(CTest)
+option(SHELLCLAVE_BUILD_TOOLS "Build tools" ON)
+option(SHELLCLAVE_ENABLE_SANITIZERS "Sanitizers" OFF)
+option(SHELLCLAVE_ENABLE_TSAN "TSan" OFF)
+option(SHELLCLAVE_ENABLE_COVERAGE "Coverage" OFF)
+option(SHELLCLAVE_BUILD_FUZZERS "Fuzzers" OFF)
+add_custom_target(format-check)
+add_custom_target(clang-analyze)
+add_custom_target(fuzz-smoke)
+add_test(NAME baseline COMMAND ${CMAKE_COMMAND} -E true)
+if(SHELLCLAVE_BUILD_TOOLS)
+  add_test(NAME tool COMMAND ${CMAKE_COMMAND} -E false)
+endif()
+CMAKE
+echo original > source
+g add .
+g commit -qm initial
+function_text=$(sed -n '/^require_clean_sources() {/,/^}/p' "$verify")
+[ -n "$function_text" ]
+check_sources() { (eval "$function_text"; require_clean_sources); }
+check_sources
+for flag in assume-unchanged skip-worktree; do
+  g update-index --"$flag" source
+  echo modified > source
+  expect_failure "root $flag concealed modified source" check_sources
+  g update-index --no-"$flag" source
+  g restore source
+  g -C dep update-index --"$flag" source
+  echo modified > dep/source
+  expect_failure "submodule $flag concealed modified source" check_sources
+  g -C dep update-index --no-"$flag" source
+  g -C dep restore source
+  check_sources
+done
+
+commit=$(g rev-parse HEAD)
+zero=$(g hash-object --stdin </dev/null | tr '0-9a-f' 0)
+stamp=$(g rev-parse --git-path shellclave-pre-push-verification)
+digest=$(printf '%s\n' shellclave-pre-push-v1 "$commit" fuzz-runs=1000 fuzz-max-len=8192 | sha256sum | awk '{print $1}')
+mkdir "$work/bin"
+cat > "$work/bin/sha256sum" <<'SH'
+#!/bin/sh
+cat >/dev/null
+[ -z "${TEST_DIGEST:-}" ] || printf '%s  -\n' "$TEST_DIGEST"
+exit 1
+SH
+chmod +x "$work/bin/sha256sum"
+run_hook() {
+  printf 'refs/heads/main %s refs/heads/main %s\n' "$commit" "$zero" | "$hook"
+}
+printf 'shellclave-pre-push-v1 %s %s\n' "$commit" "$digest" > "$stamp"
+run_hook
+printf 'shellclave-pre-push-v1 %s\n' "$commit" > "$stamp"
+expect_failure 'missing digest accepted after hash failure' env PATH="$work/bin:$PATH" bash -c 'printf "refs/heads/main %s refs/heads/main %s\n" "$1" "$2" | "$3"' bash "$commit" "$zero" "$hook"
+printf 'shellclave-pre-push-v1 %s %s\n' "$commit" "$digest" > "$stamp"
+expect_failure 'hash output accepted despite nonzero hash exit' env PATH="$work/bin:$PATH" TEST_DIGEST="$digest" bash -c 'printf "refs/heads/main %s refs/heads/main %s\n" "$1" "$2" | "$3"' bash "$commit" "$zero" "$hook"
+rm -f "$stamp"
+
+export SHELLCLAVE_PREPUSH_BUILD_ROOT="$work/build"
+for stage in normal asan; do
+  cmake -S . -B "$SHELLCLAVE_PREPUSH_BUILD_ROOT/$stage" -DSHELLCLAVE_BUILD_TOOLS=OFF >/dev/null
+done
+# Both cached builds omit the failing tool test unless verification explicitly
+# enables it. Do not rely on the default value of the CMake option.
+expect_failure 'verification certified a build with tool tests disabled' "$verify"
+if [ -e "$stamp" ]; then
+  echo 'FAIL: stamp published despite failing tool test' >&2
+  status=1
+  rm -f "$stamp"
+fi
+# The sanitizer configuration must independently restore the tool tests.
+sed 's/if(SHELLCLAVE_BUILD_TOOLS)/if(SHELLCLAVE_BUILD_TOOLS AND SHELLCLAVE_ENABLE_SANITIZERS)/' CMakeLists.txt > "$work/CMakeLists.txt"
+mv "$work/CMakeLists.txt" CMakeLists.txt
+g commit -qam 'fail only in sanitizer tool test'
+expect_failure 'sanitizer verification omitted its tool test' "$verify"
+if [ -e "$stamp" ]; then
+  echo 'FAIL: stamp published despite failing sanitizer tool test' >&2
+  status=1
+  rm -f "$stamp"
+fi
+# With the tool test fixed, the script reaches stamp generation. Hash failures
+# must not publish a malformed stamp, even if they print plausible output.
+sed 's/-E false)/-E true)/' CMakeLists.txt > "$work/CMakeLists.txt"
+mv "$work/CMakeLists.txt" CMakeLists.txt
+g commit -qam 'repair tool test'
+expect_failure 'verification published stamp despite hash failure' \
+  env PATH="$work/bin:$PATH" TEST_DIGEST="$digest" "$verify"
+if [ -e "$stamp" ]; then
+  echo 'FAIL: stamp exists after digest failure' >&2
+  status=1
+fi
+"$verify"
+commit=$(g rev-parse HEAD)
+run_hook
+exit "$status"
