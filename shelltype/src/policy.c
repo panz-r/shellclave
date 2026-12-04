@@ -932,8 +932,16 @@ static SHELL_NONNULL(1, 3, 5, 7) bool compound_matches_text(
  *   - #path.cfg does NOT subsume #path (specific does not subsume generic)
  *   - #path.cfg does NOT subsume #path.log (different params are incomparable)
  */
+#ifdef SHELLTYPE_TEST_ALLOCATOR
+static _Thread_local size_t policy_subsumption_work;
+size_t st_test_policy_subsumption_work(void) { return policy_subsumption_work; }
+#endif
+
 static bool pattern_subsumes(const st_token_t *a, size_t a_len,
                              const st_token_t *b, size_t b_len) {
+#ifdef SHELLTYPE_TEST_ALLOCATOR
+  policy_subsumption_work++;
+#endif
   if (a_len != b_len)
     return false;
 
@@ -1242,6 +1250,9 @@ static void remove_child_from_node(policy_state_t *node, st_policy_t *policy,
 static SHELL_NONNULL(1) st_error_t
     st_policy_add_locked_view(st_policy_t *policy,
                               st_netpattern_view_t pattern) {
+#ifdef SHELLTYPE_TEST_ALLOCATOR
+  policy_subsumption_work = 0;
+#endif
   if (!pattern.data || pattern.length == 0)
     return ST_ERR_INVALID;
 
@@ -2141,8 +2152,10 @@ st_error_t st_policy_clear(st_policy_t *policy) {
          policy->patterns.capacity * sizeof(*policy->patterns.entries));
   policy->patterns.count = 0;
 
-  for (size_t i = 0; i < policy->num_buckets; i++)
+  for (size_t i = 0; i < policy->num_buckets; i++) {
     policy->len_buckets[i].count = 0;
+    policy->len_buckets[i].generalized_count = 0;
+  }
 
   policy->pattern_count = 0;
   policy->children_count = 0;

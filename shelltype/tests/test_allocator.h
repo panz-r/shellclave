@@ -23,4 +23,7 @@ size_t st_test_learner_support_work(void);
  * on this thread, including subsequent codec work in the same conversion. */
 size_t st_test_cpl_parse_work(void);
 
+/* Subsumption comparisons during the most recent policy insertion. */
+size_t st_test_policy_subsumption_work(void);
+
 #endif

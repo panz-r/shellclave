@@ -123,6 +123,24 @@ static void dot_kinds(void) {
   puts("DOT transition kinds passed");
 }
 
+static void clear_generalized_index(void) {
+  st_policy_ctx_t *ctx = st_policy_ctx_new();
+  CHECK(ctx != NULL);
+  st_policy_t *policy = st_policy_new(ctx);
+  CHECK(policy != NULL);
+  CHECK(add(policy, "tool #n") == ST_OK);
+  CHECK(st_policy_clear(policy) == ST_OK);
+  CHECK(add(policy, "tool a") == ST_OK);
+  CHECK(add(policy, "tool b") == ST_OK);
+  CHECK(add(policy, "tool c") == ST_OK);
+  size_t work = st_test_policy_subsumption_work();
+  printf("literal insertion after clear: %zu subsumption comparisons\n", work);
+  CHECK(work == 0);
+  CHECK(st_policy_rule_count(policy) == 3);
+  st_policy_free(policy);
+  st_policy_ctx_release(ctx);
+}
+
 static void wide_node(void) {
   st_policy_ctx_t *ctx = st_policy_ctx_new();
   CHECK(ctx != NULL);
@@ -152,6 +170,7 @@ int main(void) {
   rollback("tool #n c d", "4:tool,3:123,1:c,");
   rollback("tool --output={#path} c d", "4:tool,15:--output=/tmp/x,1:c,");
   dot_kinds();
+  clear_generalized_index();
   wide_node();
   return 0;
 }
