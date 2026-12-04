@@ -169,7 +169,8 @@ static bool shellsplit_test_depgraph_invariants(
        (graph->status & ~SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC) !=
            SHELL_DEP_STATUS_OK) ||
       (error == SHELL_DEP_ETRUNC &&
-       (graph->status & ~SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC) !=
+       (graph->status & ~(SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |
+                          SHELL_DEP_STATUS_WORK_LIMIT)) !=
            SHELL_DEP_STATUS_TRUNCATED) ||
       ((error == SHELL_DEP_EINPUT || error == SHELL_DEP_EPARSE ||
         error == SHELL_DEP_EWORKSPACE || error == SHELL_DEP_EEXPAND ||

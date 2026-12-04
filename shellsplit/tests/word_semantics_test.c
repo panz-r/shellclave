@@ -5099,6 +5099,131 @@ static void semantics_test_graph_source_byte_domain(void) {
   shellsplit_graph_fixture_destroy(&fixture);
 }
 
+/* Retained source spans must describe words that actually survive lexical
+ * framing, and argv must exclude wholly elided process-substitution words.
+ * Mutate only graph metadata; the original source storage remains immutable. */
+static void semantics_test_graph_word_roles(void) {
+  static const struct {
+    const char *source, *trivia;
+    int doc_kind; /* -1 selects argv[1]. */
+  } cases[] = {{"echo x #comment", "#comment", -1},
+               {"echo x \\\n#comment", "\\\n#comment", -1},
+               {"echo x \\\n", "\\\n", -1},
+               {"echo x <()", "<()", -1},
+               {"echo x <()<()", "<()<()", -1},
+               {"echo >out #comment", "#comment", SHELL_DOC_FILE},
+               {"cat <<<x #comment", "#comment", SHELL_DOC_HERESTRING}};
+  shellsplit_graph_fixture_t fixture;
+  CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_SOURCE, 128,
+                                      1, false, 0));
+  shell_dep_graph_t *graph = fixture.graph[0];
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    const char *trivia = strstr(source, cases[i].trivia);
+    uint32_t length = (uint32_t)strlen(cases[i].trivia);
+    CHECK(trivia != NULL);
+    CHECK(shell_dep_graph_parse(source, strlen(source), "/tmp", &fixture.limits,
+                                graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(graph).valid);
+    bool changed = false;
+    for (uint32_t j = 0; j < graph->node_count; ++j) {
+      shell_dep_node_t *node = &graph->nodes[j];
+      if (cases[i].doc_kind == -1 && node->type == SHELL_NODE_CMD) {
+        CHECK(node->cmd.token_count == 2);
+        node->cmd.tokens[1] = trivia;
+        node->cmd.token_lens[1] = length;
+        changed = true;
+        break;
+      }
+      if (node->type == SHELL_NODE_DOC &&
+          (int)node->doc.kind == cases[i].doc_kind) {
+        if (node->doc.kind == SHELL_DOC_FILE) {
+          node->doc.path = trivia;
+          node->doc.path_len = length;
+        } else {
+          node->doc.value = trivia;
+          node->doc.value_len = length;
+        }
+        changed = true;
+        break;
+      }
+    }
+    CHECK(changed && !shell_dep_graph_validate(graph).valid);
+    graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    CHECK(!shell_dep_graph_validate(graph).valid);
+  }
+  /* Quoting, escaping and nonempty literal fragments establish a word. */
+  static const char *const valid[] = {"echo '#comment'",
+                                      "echo \\#comment",
+                                      "echo ''#comment",
+                                      "echo a#b",
+                                      "echo ''",
+                                      "echo <()''",
+                                      "echo a<()",
+                                      "echo >'#comment'",
+                                      "cat <<<\\#comment",
+                                      "cat <<<''",
+                                      "case x in x) :;; esac",
+                                      "case \"$x\" in x) :;; esac",
+                                      "case '*' in x) :;; esac"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    CHECK(shell_dep_graph_parse(valid[i], strlen(valid[i]), "/tmp",
+                                &fixture.limits, graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(graph).valid);
+  }
+  const char selector[] = "case x in x) :;; esac";
+  CHECK(shell_dep_graph_parse(selector, sizeof(selector) - 1, "/tmp",
+                              &fixture.limits, graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(graph).valid);
+  bool changed = false;
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type != SHELL_NODE_GROUP || node->group.kind != SHELL_GROUP_CASE)
+      continue;
+    CHECK(!node->group.case_selector_unresolved);
+    node->group.case_selector_unresolved = true;
+    CHECK(!shell_dep_graph_validate(graph).valid);
+    node->group.case_selection_approximate = true;
+    CHECK(!shell_dep_graph_validate(graph).valid);
+    changed = true;
+    break;
+  }
+  CHECK(changed);
+  shellsplit_graph_fixture_destroy(&fixture);
+}
+
+/* The constructor's work-limit result is an empty, structurally valid
+ * truncated graph, not an unknown status or a partially qualified prefix. */
+static void semantics_test_graph_work_limit_validation(void) {
+  const char source[] = "echo ok";
+  size_t length = sizeof(source) - 1;
+  shellsplit_graph_fixture_t fixture;
+  CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_SOURCE,
+                                      length, 1, false, 0));
+  shell_dep_graph_t *graph = fixture.graph[0];
+  shell_source_work_begin(length);
+  shell_source_work_limit(0);
+  shell_dep_error_t error =
+      shell_dep_graph_parse(source, length, "/tmp", &fixture.limits, graph);
+  shell_source_work_end();
+  CHECK(error == SHELL_DEP_ETRUNC);
+  CHECK(graph->status ==
+        (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT));
+  CHECK(graph->node_count == 0 && graph->edge_count == 0 &&
+        graph->cwd_buf.len == 0);
+  CHECK(shell_dep_graph_validate(graph).valid);
+  CHECK(shellsplit_test_depgraph_invariants(source, length, error, graph,
+                                            &fixture.limits));
+  graph->status = SHELL_DEP_STATUS_WORK_LIMIT;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  CHECK(shell_dep_graph_parse(source, length, "/tmp", &fixture.limits, graph) ==
+        SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(graph).valid);
+  graph->status |= SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT;
+  CHECK(!shell_dep_graph_validate(graph).valid);
+  shellsplit_graph_fixture_destroy(&fixture);
+}
+
 /* The static predicate must establish the complete value even when an
  * application requests only a prefix. A low-level decoded visitor retains
  * its deliberately weaker successful-prefix contract. */
@@ -5543,9 +5668,313 @@ static void semantics_test_processed_group_context(void) {
   }
 }
 
+/* A descriptor operand has the same ordinary-word abstraction whether or
+ * not the enclosing compound contributes a flattened lexical record. */
+static void semantics_test_detached_descriptor_abstraction(void) {
+  static const struct {
+    const char *operand;
+    shell_abstract_type_t type;
+  } cases[] = {{"\"$fd\"", SHELL_ABSTRACT_EV}, {"$1", SHELL_ABSTRACT_PV},
+               {"$?", SHELL_ABSTRACT_SV},      {"$(echo 1)", SHELL_ABSTRACT_CS},
+               {"$((1))", SHELL_ABSTRACT_AR},  {"\"1\"", SHELL_ABSTRACT_STR},
+               {"*", SHELL_ABSTRACT_GB},       {"/tmp/a", SHELL_ABSTRACT_AP},
+               {"./a", SHELL_ABSTRACT_RP},     {"~/a", SHELL_ABSTRACT_HP}};
+  static const char *const prefixes[] = {
+      "case x in esac ", "case x in x) :;; esac ", "{ case x in esac; } ",
+      "{ echo x; } "};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char simple[128], grouped[128];
+    snprintf(simple, sizeof(simple), "echo 2>&%s", cases[i].operand);
+    shell_abstract_command_t *expected = semantics_parse_abstract(simple);
+    CHECK(expected->element_count == 1 &&
+          expected->elements[0]->type == cases[i].type);
+    for (size_t j = 0; j < sizeof(prefixes) / sizeof(prefixes[0]); ++j) {
+      snprintf(grouped, sizeof(grouped), "%s2>&%s", prefixes[j],
+               cases[i].operand);
+      shell_abstract_command_t *actual = semantics_parse_abstract(grouped);
+      CHECK(actual->element_count == 1 &&
+            actual->elements[0]->type == cases[i].type &&
+            strcmp(actual->elements[0]->original, cases[i].operand) == 0 &&
+            actual->elements[0]->start == strlen(prefixes[j]) + 3 &&
+            actual->elements[0]->end == strlen(grouped) &&
+            strcmp(actual->elements[0]->abstraction,
+                   expected->elements[0]->abstraction) == 0 &&
+            actual->has_variables == expected->has_variables &&
+            actual->has_pos_vars == expected->has_pos_vars &&
+            actual->has_special_vars == expected->has_special_vars &&
+            actual->has_cmd_subst == expected->has_cmd_subst &&
+            actual->has_arithmetic == expected->has_arithmetic &&
+            actual->has_strings == expected->has_strings &&
+            actual->has_globs == expected->has_globs &&
+            actual->has_paths == expected->has_paths &&
+            actual->has_abs_paths == expected->has_abs_paths &&
+            actual->has_rel_paths == expected->has_rel_paths &&
+            actual->has_home_paths == expected->has_home_paths &&
+            actual->has_redirects);
+      shell_abstract_command_free(actual);
+    }
+    shell_abstract_command_free(expected);
+  }
+  shell_abstract_command_t *ordered =
+      semantics_parse_abstract("case x in esac >&$fd; echo \"$x\" >out");
+  CHECK(ordered->element_count == 3 &&
+        strcmp(ordered->display_text,
+               "case x in esac >&$EV_1; echo $EV_2 >$RD_1") == 0);
+  shell_abstract_command_free(ordered);
+  shell_abstract_command_t *path =
+      semantics_parse_abstract("case x in esac >&/tmp/a");
+  CHECK(path->element_count == 1 &&
+        path->elements[0]->type == SHELL_ABSTRACT_REDIR && !path->has_paths);
+  shell_abstract_command_free(path);
+}
+
+/* The precollected renderers are also used directly by the gate. They must
+ * reject exhaustion themselves, not rely on the public sequence wrappers. */
+static void semantics_test_stage_render_work_budget(void) {
+  const char source[] = "echo /tmp/a /tmp/b /tmp/c";
+  size_t length = sizeof(source) - 1;
+  shell_anomaly_stages_t stages = {0};
+  CHECK(shell_anomaly_stages_parse(source, length, NULL, &stages) ==
+        SHELL_PROCESS_OK);
+  for (unsigned paired = 0; paired < 2; ++paired) {
+    bool success = false, exhausted = false;
+    for (size_t budget = 0; budget < 512; ++budget) {
+      shell_netstring_buffer_t raw = {0}, typed = {0};
+      size_t count = SIZE_MAX;
+      CHECK(shell_source_operation_begin_owned(source, length));
+      shell_source_work_limit(budget);
+      shell_process_status_t status =
+          paired ? shell_build_anomaly_netseqs_from_stages(&stages, NULL, &raw,
+                                                           &typed, &count)
+                 : shell_build_command_netseq_from_stages(&stages, NULL, &raw,
+                                                          &count);
+      bool failed =
+          shell_source_work_exhausted() || shell_source_scratch_exhausted();
+      shell_source_operation_end();
+      if (failed) {
+        exhausted = true;
+        CHECK(status == SHELL_PROCESS_EOUTPUT_LIMIT && !raw.data &&
+              !raw.length && !typed.data && !typed.length && count == 0);
+      } else if (status == SHELL_PROCESS_OK) {
+        CHECK(count == 1 && raw.length == sizeof("4:echo,") - 1 &&
+              memcmp(raw.data, "4:echo,", raw.length) == 0);
+        if (paired)
+          CHECK(typed.length == sizeof("22:4:echo,2:AP,2:AP,2:AP,,") - 1 &&
+                memcmp(typed.data, "22:4:echo,2:AP,2:AP,2:AP,,",
+                       typed.length) == 0);
+        success = true;
+      }
+      shell_netstring_buffer_free(&raw);
+      shell_netstring_buffer_free(&typed);
+      if (success)
+        break;
+    }
+    CHECK(success && exhausted);
+  }
+  shell_anomaly_stages_free(&stages);
+}
+
+/* Empty compound stages do not occupy flattened command slots. A later
+ * simple stage still has its local pipeline connector and argv identity. */
+static void semantics_test_empty_compound_pipeline_identity(void) {
+  static const struct {
+    const char *source, *range, *argv, *command;
+  } cases[] = {
+      {"case x in esac | time", "time", "4:time,", "time"},
+      {"case x in esac | time :", "time :", "4:time,1::,", "time"},
+      {"case x in esac |& time :", "time :", "4:time,1::,", "time"},
+      {"{ case x in esac | time :; }", "time :", "4:time,1::,", "time"},
+      {"(case x in esac | time :)", "time :", "4:time,1::,", "time"},
+      {"case x in x) case y in esac | time :;; esac", "time :", "4:time,1::,",
+       "time"},
+      {"{ case x in esac | cat; }", "cat", "3:cat,", "cat"},
+      {"{ case x in esac |& cat; }", "cat", "3:cat,", "cat"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_parse_result_t fast;
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK &&
+          fast.count == 1);
+    CHECK(fast.cmds[0].len == strlen(cases[i].range) &&
+          memcmp(source + fast.cmds[0].start, cases[i].range,
+                 fast.cmds[0].len) == 0 &&
+          fast.cmds[0].pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+          !fast.cmds[0].pipeline_time_direct);
+    shell_processed_commands_t structured = {0};
+    shell_command_info_t *flat = NULL;
+    size_t count = 0;
+    CHECK(shell_process_command(source, length, NULL, &flat, &count) ==
+              SHELL_PROCESS_OK &&
+          count == 1);
+    CHECK(shell_process_commands(source, length, NULL, &structured) ==
+              SHELL_PROCESS_OK &&
+          structured.command_count == 1);
+    const shell_command_info_t *infos[] = {flat, structured.commands};
+    for (size_t j = 0; j < sizeof(infos) / sizeof(infos[0]); ++j) {
+      shell_netstring_buffer_t argv = {0};
+      CHECK(infos[j]->has_pipe_input && !infos[j]->has_pipe_output &&
+            infos[j]->pipeline_time_mode == SHELL_PIPE_TIME_NONE);
+      CHECK(shell_render_netargv_buffer(infos[j], NULL, &argv) ==
+                SHELL_PROCESS_OK &&
+            argv.length == strlen(cases[i].argv) &&
+            memcmp(argv.data, cases[i].argv, argv.length) == 0);
+      shell_netstring_buffer_free(&argv);
+    }
+    shell_command_infos_free(flat, count);
+    shell_processed_commands_free(&structured);
+    shellsplit_graph_fixture_t fixture;
+    CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_SOURCE,
+                                        length, 1, false, 0));
+    shell_dep_graph_t *graph = fixture.graph[0];
+    CHECK(shell_dep_graph_parse(source, length, "/tmp", &fixture.limits,
+                                graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(graph).valid);
+    size_t commands = 0;
+    for (uint32_t j = 0; j < graph->node_count; ++j) {
+      CHECK(graph->nodes[j].type != SHELL_NODE_TIME);
+      if (graph->nodes[j].type != SHELL_NODE_CMD)
+        continue;
+      const shell_dep_cmd_t *cmd = &graph->nodes[j].cmd;
+      CHECK(cmd->token_count > 0 &&
+            cmd->token_lens[0] == strlen(cases[i].command) &&
+            memcmp(cmd->tokens[0], cases[i].command, cmd->token_lens[0]) == 0);
+      ++commands;
+    }
+    CHECK(commands == 1);
+    shellsplit_graph_fixture_destroy(&fixture);
+  }
+  /* A true compound pipeline member gets its pipe at the group boundary,
+   * while a reserved time prefix inside its body remains a local modifier. */
+  const char control[] = "echo x | { time :; }";
+  shell_processed_commands_t structured = {0};
+  CHECK(shell_process_commands(control, sizeof(control) - 1, NULL,
+                               &structured) == SHELL_PROCESS_OK &&
+        structured.command_count == 2);
+  CHECK(!structured.commands[1].has_pipe_input &&
+        structured.commands[1].pipeline_time_mode == SHELL_PIPE_TIME_DEFAULT);
+  shell_processed_commands_free(&structured);
+}
+
+/* The enclosing brace shares the first retained range index with the empty
+ * case's successor, but is not a member of its nested syntactic pipeline. */
+static void semantics_test_empty_compound_pipeline_modifiers(void) {
+  static const struct {
+    const char *source, *timed_span;
+    size_t members;
+    shell_pipeline_time_mode_t mode;
+    uint32_t negation;
+  } cases[] = {
+      {"{ time case x in esac | cat; echo unrelated; }", "case x in esac | cat",
+       1, SHELL_PIPE_TIME_DEFAULT, 0},
+      {"{ time case x in esac | cat | echo x; }",
+       "case x in esac | cat | echo x", 2, SHELL_PIPE_TIME_DEFAULT, 0},
+      {"{ ! case x in esac | cat; echo unrelated; }", NULL, 1,
+       SHELL_PIPE_TIME_NONE, 1},
+      {"{ ! case x in esac | cat | echo x; }", NULL, 2, SHELL_PIPE_TIME_NONE,
+       1},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_parse_result_t fast;
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK &&
+          fast.count == 2 && fast.group_count == 2);
+    CHECK(fast.groups[0].pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+          fast.groups[0].pipeline_negation_count == 0);
+    CHECK(fast.groups[1].pipeline_time_mode == cases[i].mode &&
+          fast.groups[1].pipeline_negation_count == cases[i].negation);
+    for (uint32_t j = 0; j < fast.count; ++j) {
+      bool member = j < cases[i].members;
+      CHECK(fast.cmds[j].pipeline_time_mode ==
+                (member ? cases[i].mode : SHELL_PIPE_TIME_NONE) &&
+            fast.cmds[j].pipeline_negation_count ==
+                (member ? cases[i].negation : 0));
+    }
+    shellsplit_graph_fixture_t fixture;
+    CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_SOURCE,
+                                        length, 1, false, 0));
+    shell_dep_graph_t *graph = fixture.graph[0];
+    CHECK(shell_dep_graph_parse(source, length, "/tmp", &fixture.limits,
+                                graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(graph).valid);
+    uint32_t owner = 0;
+    for (uint32_t j = 0; j < graph->node_count; ++j) {
+      if (graph->nodes[j].type != SHELL_NODE_TIME)
+        continue;
+      CHECK(cases[i].timed_span != NULL && owner == 0);
+      const shell_dep_time_t *time = &graph->nodes[j].time;
+      CHECK(time->length == strlen(cases[i].timed_span) &&
+            memcmp(time->start, cases[i].timed_span, time->length) == 0);
+      owner = j + 1;
+    }
+    CHECK((owner != 0) == (cases[i].timed_span != NULL));
+    size_t commands = 0, groups = 0;
+    for (uint32_t j = 0; j < graph->node_count; ++j) {
+      const shell_dep_node_t *node = &graph->nodes[j];
+      if (node->type == SHELL_NODE_GROUP) {
+        bool member = node->group.kind == SHELL_GROUP_CASE;
+        CHECK(node->group.pipeline_time_id == (member ? owner : 0) &&
+              node->group.pipeline_negation_count ==
+                  (member ? cases[i].negation : 0));
+        ++groups;
+      } else if (node->type == SHELL_NODE_CMD) {
+        bool member = commands < cases[i].members;
+        CHECK(node->cmd.pipeline_time_id == (member ? owner : 0) &&
+              node->cmd.pipeline_negation_count ==
+                  (member ? cases[i].negation : 0));
+        ++commands;
+      }
+    }
+    CHECK(commands == 2 && groups == 2);
+    shellsplit_graph_fixture_destroy(&fixture);
+  }
+}
+
+static void semantics_test_processed_collector_work_budget(void) {
+  const char source[] = "echo a; case x in esac >a >b";
+  const shell_process_limits_t limits = {
+      .max_string_bytes = SIZE_MAX,
+      .max_total_bytes = SIZE_MAX,
+      .max_group_io_ops = 100,
+  };
+  bool success = false, exhausted = false;
+  for (size_t budget = 0; budget <= 8192; budget += 8) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_source_work_begin(sizeof(source) - 1);
+    shell_source_work_limit(budget);
+    shell_process_status_t status = shell_processed_commands_parse(
+        source, sizeof(source) - 1, &limits, &commands, &count);
+    bool hit_limit = shell_source_work_exhausted();
+    shell_source_work_end();
+    if (hit_limit) {
+      CHECK(status == SHELL_PROCESS_EOUTPUT_LIMIT && commands == NULL &&
+            count == 0);
+      exhausted = true;
+    } else if (status == SHELL_PROCESS_OK) {
+      CHECK(count == 1 && commands != NULL);
+      success = true;
+    }
+    shell_commands_free(commands, count);
+    if (success)
+      break;
+  }
+  CHECK(success && exhausted);
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
+  semantics_test_empty_compound_pipeline_identity();
+  semantics_test_empty_compound_pipeline_modifiers();
+  semantics_test_processed_collector_work_budget();
+  semantics_test_detached_descriptor_abstraction();
+  semantics_test_stage_render_work_budget();
   semantics_test_empty_compound_adapter();
   semantics_test_processed_group_context();
   semantics_test_standalone_word_metadata();
@@ -5553,6 +5982,8 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_static_word_boundaries();
   semantics_test_arithmetic_command_escape();
   semantics_test_graph_source_byte_domain();
+  semantics_test_graph_word_roles();
+  semantics_test_graph_work_limit_validation();
   semantics_test_static_prefix_admission();
   semantics_test_graph_nested_document_validation();
   semantics_test_nested_background_metadata();
