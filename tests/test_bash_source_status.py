@@ -161,6 +161,18 @@ class SourceStatusContract(unittest.TestCase):
                 self.assertEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), expected)
 
+    def test_empty_timing_background_matches_reference_bash(self):
+        # Bash 5.3 admits '&' as a null-command terminator (POSIX
+        # interpretation 267). A timed null command is supported; an
+        # untimed null negation remains outside the modeled subset.
+        cases = (b"time &", b"time -p &", b"time -- &",
+                 b"! time &", b"time ! &", b"time time &",
+                 b": && time &", b": || time &")
+        for source in cases:
+            with self.subTest(source=source):
+                self.assertEqual(self.syntax(source), 0)
+                self.assertEqual(self.classify(source), 0)
+
     def test_case_literal_open_brackets(self):
         cases = (b"case 'x[' in x[) printf match;; esac",
                  b"case 'x[' in x*[) printf match;; esac",
