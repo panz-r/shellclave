@@ -445,6 +445,8 @@ typedef enum {
  * /proc/self/fd/0 and Linux /proc/thread-self/fd/0), including
  * repeated-slash and standalone-dot path spellings, are UNKNOWN too, as are
  * relative forms that may resolve to those paths under the executor's CWD.
+ * Paths of up to 32 decoded bytes that reduce lexically through parent
+ * components to a possible descriptor alias also yield UNKNOWN.
  * These aliases may make Bash parse inherited stdin, depending on filesystem
  * and descriptor state. Relative startup filenames such as "stdin" and
  * "./0" can also become descriptor aliases in the future Bash CWD. An explicit
@@ -459,9 +461,12 @@ typedef enum {
  * survive a later scalar assignment, `declare`/`typeset` assignment without
  * `-x`, `printf -v`, or `read`; a later write can invalidate a previously
  * safe startup-file value. Quoted and escaped builtin export operands are
- * also recognized after quote removal. Since reachability and runtime
- * environment effects are not proven, such a possibility makes the later
- * command UNKNOWN rather than a definite NONE.
+ * also recognized after quote removal. Since Bash re-expands a stored
+ * BASH_ENV/ENV filename at startup, even a literal, quote-removed value
+ * containing parameter/command substitution syntax or a leading tilde may
+ * acquire an fd-zero spelling. Such values are likewise UNKNOWN. Since
+ * reachability and runtime environment effects are not proven, such a
+ * possibility makes the later command UNKNOWN rather than a definite NONE.
  * Other commands are NONE. This fact does not follow external wrappers
  * such as `env` or `sudo`. */
 typedef enum {

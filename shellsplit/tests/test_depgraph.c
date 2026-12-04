@@ -1927,6 +1927,62 @@ TEST(bash_stdin_code_alias_dot_components) {
   pass_count++;
 }
 
+/* Do not resolve '..' through an executor filesystem in the parser. For a
+ * may-consume-stdin fact, though, lexical parent components can reveal a
+ * possible conventional descriptor alias. A definite NONE is unsound for
+ * paths such as /dev/../dev/stdin (the known Linux layout reads fd zero). */
+TEST(bash_stdin_code_parent_components_may_alias) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"bash /dev/../dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /tmp/../dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /etc/../dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /dev/../dev/fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/self/fd/../fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/thread-self/fd/../fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/./self/fd/../fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /dev/./../dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /dev/../../dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ../dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ../../dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ../dev/fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=../dev/stdin bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile ../dev/stdin -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/../dev/stdin bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/../dev/stdin bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /dev/../dev/stdin -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --init-file /dev/../dev/fd/0 -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Do not merely look for a suffix: these paths do not lexically
+       * reduce to any descriptor-zero alias. */
+      {"bash /dev/../stdin", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/stdin/..", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/../dev/stdin/..", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /tmp/../dev/null", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/../stdin bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash ../dev/null", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash ../ordinary.sh", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    if (graph.nodes[last_command].cmd.stdin_code != cases[i].expected)
+      printf("\n    parent alias: %s => %d\n", cases[i].input,
+             graph.nodes[last_command].cmd.stdin_code);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(bash_stdin_code_prior_exported_startup_files) {
   static const struct {
     const char *input;
@@ -2225,6 +2281,85 @@ TEST(bash_stdin_code_startup_relative_names) {
       if (graph.nodes[j].type == SHELL_NODE_CMD)
         last_command = (int)j;
     ASSERT(last_command >= 0);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+/* Bash processes BASH_ENV/ENV *again* when the child starts, after the
+ * parent has removed quoting from the assigned value. The static spelling
+ * of '$FILE', '$(...)', backticks or '~/...' does not prove a safe filename.
+ * These cases are accepted shell commands, not requests to execute anything
+ * in the inspection frontend. */
+TEST(bash_stdin_code_startup_value_reexpansion) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"TARGET=/dev/stdin BASH_ENV='$TARGET' bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV='${TARGET}' TARGET=/dev/stdin bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV='${TARGET:-/dev/stdin}' bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"TARGET=on BASH_ENV='${TARGET:+/dev/stdin}' bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV='$(printf /dev/stdin)' bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV='`printf /dev/stdin`' bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"HOME=/dev BASH_ENV='~/stdin' bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"HOME=/dev BASH_ENV='~/fd/0' bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV='${TARGET:-/dev/fd/0}' bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV='$(printf /dev/stdin)'; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -x 'BASH_ENV=$(printf /dev/stdin)'; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export TARGET=/dev/stdin; export BASH_ENV='$TARGET'; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV='$(printf /dev/stdin)'; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; declare BASH_ENV='$(printf /dev/stdin)'; "
+       "bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV='~/stdin' HOME=/dev; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV='$(printf /dev/stdin)' bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV='`printf /dev/stdin`' bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV='${TARGET:-/dev/stdin}' bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"HOME=/dev ENV='~/stdin' bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV='$(printf /dev/stdin)'; bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV='~/stdin' HOME=/dev; bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Bash does not source BASH_ENV in an interactive shell, nor ENV in a
+       * non-POSIX invocation. Literal non-expanding names remain safe. */
+      {"BASH_ENV='$(printf /dev/stdin)' bash -i -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV='$(printf /dev/stdin)' bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV='/dev/null' bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV='$(printf /dev/stdin)' bash --help",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"HOME=/dev BASH_ENV='/tmp/has~tilde' bash -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    if (graph.nodes[last_command].cmd.stdin_code != cases[i].expected)
+      printf("\n    reexpanded startup: %s => %d\n", cases[i].input,
+             graph.nodes[last_command].cmd.stdin_code);
     ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
     ASSERT(shell_dep_graph_validate(&graph).valid);
   }
@@ -15221,6 +15356,7 @@ int main(int argc, char **argv) {
   RUN(continued_descriptor_close_marker);
   RUN(dump_shows_an_unknown_cwd);
   RUN(bash_stdin_code_alias_dot_components);
+  RUN(bash_stdin_code_parent_components_may_alias);
   RUN(bash_stdin_code_prior_exported_startup_files);
   RUN(bash_stdin_code_quoted_export_operands);
   RUN(bash_stdin_code_mutated_exported_startup_files);
@@ -15228,6 +15364,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_combined_declaration_flags);
   RUN(bash_stdin_code_cwd_descriptor_aliases);
   RUN(bash_stdin_code_startup_relative_names);
+  RUN(bash_stdin_code_startup_value_reexpansion);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);

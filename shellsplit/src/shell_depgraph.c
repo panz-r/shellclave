@@ -1171,14 +1171,16 @@ typedef struct {
   char head[DEP_WORD_HEAD];
   char tail[DEP_WORD_TAIL];
   size_t length;
-  /* Conventional fd-zero script aliases, after collapsing only repeated
-   * separators and standalone "." components. Never collapse "..": it may
-   * traverse a symlink and change the referent. Keep this summary while
-   * decoding so arbitrarily many harmless /./ components remain visible. */
+  /* Match exact fd-zero aliases while collapsing repeated separators and
+   * standalone "." components. Parent components are considered separately
+   * as a possible alias because symlinks can change their meaning. */
   uint8_t fd_zero_aliases;
   size_t fd_zero_length;
   bool fd_zero_slash;
   bool fd_zero_pending_dot;
+  /* Bash re-expands BASH_ENV/ENV when it starts. A quote-removed literal
+   * containing expansion syntax can then become a stdin-backed pathname. */
+  bool startup_reexpansion_possible;
 } dep_static_word_t;
 
 static SHELL_NONNULL(1) void dep_static_word_alias_byte(dep_static_word_t *word,
@@ -1203,6 +1205,8 @@ static SHELL_NONNULL(3) bool dep_static_word_byte(unsigned char byte,
   memmove(word->tail, word->tail + 1, DEP_WORD_TAIL - 1);
   word->tail[DEP_WORD_TAIL - 1] = (char)byte;
   word->length = position + 1;
+  if (byte == '$' || byte == '`' || (byte == '~' && position == 0))
+    word->startup_reexpansion_possible = true;
   if (word->fd_zero_aliases) {
     if (word->fd_zero_pending_dot) {
       word->fd_zero_pending_dot = false;
@@ -1258,6 +1262,63 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
          (word->length == length || end[-(ptrdiff_t)length - 1] == '/');
 }
 
+/* When a static path has parent components, its lexical spelling can still
+ * reach a known descriptor-zero alias: /dev/../dev/stdin is an example.
+ * This normalization is used only for a *may* fact, not to assert an actual
+ * resolved path. Real resolution may differ at symlinks, so never use this
+ * candidate to establish path identity or definite stdin consumption. */
+static SHELL_NONNULL(1) bool dep_stdin_dotdot_may_alias(
+    const dep_static_word_t *word) {
+  if (word->length > DEP_WORD_HEAD)
+    return false;
+  size_t starts[DEP_WORD_HEAD], lengths[DEP_WORD_HEAD], count = 0;
+  bool absolute = word->length && word->head[0] == '/';
+  bool saw_parent = false, unresolved_parent = false;
+  for (size_t p = 0; p < word->length;) {
+    while (p < word->length && word->head[p] == '/')
+      ++p;
+    size_t start = p;
+    while (p < word->length && word->head[p] != '/')
+      ++p;
+    size_t n = p - start;
+    if (!n || (n == 1 && word->head[start] == '.'))
+      continue;
+    if (n == 2 && word->head[start] == '.' && word->head[start + 1] == '.') {
+      saw_parent = true;
+      if (count)
+        --count;
+      else if (!absolute)
+        unresolved_parent = true;
+    } else {
+      starts[count] = start;
+      lengths[count++] = n;
+    }
+  }
+  if (!saw_parent)
+    return false;
+  char normalized[DEP_WORD_HEAD + 1];
+  size_t used = 0;
+  if (absolute)
+    normalized[used++] = '/';
+  for (size_t i = 0; i < count; ++i) {
+    if (used && normalized[used - 1] != '/')
+      normalized[used++] = '/';
+    memcpy(normalized + used, word->head + starts[i], lengths[i]);
+    used += lengths[i];
+  }
+  for (size_t i = 0;
+       i < sizeof(dep_stdin_alias_paths) / sizeof(dep_stdin_alias_paths[0]);
+       ++i) {
+    size_t length = strlen(dep_stdin_alias_paths[i]);
+    if (used == length && !memcmp(normalized, dep_stdin_alias_paths[i], used))
+      return true;
+  }
+  /* A leading ../ may reach a conventional relative alias from the future
+   * execution CWD; do not make a definite negative claim from source text. */
+  return unresolved_parent && ((used == 5 && !memcmp(normalized, "stdin", 5)) ||
+                               (used == 1 && normalized[0] == '0'));
+}
+
 /* Standard fd-0 spellings can cause a named input file to consume the
  * process's inherited stdin as shell source. These names are not guaranteed
  * on every executor, so even a static spelling does not prove availability. */
@@ -1269,7 +1330,7 @@ static SHELL_NONNULL(1) bool dep_stdin_fd_zero_alias(
     if ((word->fd_zero_aliases & (1u << i)) &&
         word->fd_zero_length == strlen(dep_stdin_alias_paths[i]))
       return true;
-  return false;
+  return dep_stdin_dotdot_may_alias(word);
 }
 
 /* A leading sequence of literal ./ components does not change a basename
@@ -1288,12 +1349,14 @@ static SHELL_NONNULL(1, 2) bool dep_stdin_cwd_basename(
          memcmp(word->head + start, name, length) == 0;
 }
 
-/* A startup filename is expanded in the future Bash process's CWD. A bare
- * `stdin` (or `0`), including leading ./ components, may therefore resolve
- * to descriptor zero even when its assigning command's CWD is elsewhere. */
+/* Bash expands the *stored* BASH_ENV/ENV value again at process startup.
+ * Thus a literal value such as '$FILE', '$(printf /dev/stdin)', or '~/stdin'
+ * may name fd 0 even if quote removal left a static, non-alias filename.
+ * Do not interpret these expansions in the parser: report a conservative
+ * possibility instead. Relative names can also resolve through Bash's CWD. */
 static SHELL_NONNULL(1) bool dep_startup_filename_may_fd_zero(
     const dep_static_word_t *word) {
-  return dep_stdin_fd_zero_alias(word) ||
+  return word->startup_reexpansion_possible || dep_stdin_fd_zero_alias(word) ||
          dep_stdin_cwd_basename(word, "stdin") ||
          dep_stdin_cwd_basename(word, "0");
 }
