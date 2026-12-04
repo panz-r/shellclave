@@ -18418,6 +18418,33 @@ TEST(public_iterator_case_roles) {
   return true;
 }
 
+/* Incomplete case framing falls back to the ordinary diagnostic stream. An
+ * enclosing brace closer after the malformed fragment must therefore retain
+ * its structural role instead of becoming an argv word. */
+TEST(public_iterator_malformed_case_group_recovery) {
+  static const char *const cases[] = {
+      "{ \"\";case \"\"''\"\";}",
+      "{ :; case x in broken;}",
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); ++i) {
+    const char *input = cases[i];
+    size_t length = strlen(input);
+    shell_tokenizer_state_t state;
+    shell_token_t token = {0};
+    CHECK(shell_tokenizer_init(&state, input, length, NULL));
+    bool saw_closer = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.position == length - 1) {
+        CHECK(token.length == 1 && token.start[0] == '}' &&
+              token.type == SHELL_TOKEN_GROUP_END);
+        saw_closer = true;
+      }
+    }
+    CHECK(saw_closer && state.brace_group_depth == 0 && state.case_depth == 1);
+  }
+  return true;
+}
+
 /* A lexically framed wider predicate still belongs to [[ ]]. Its Boolean
  * connectors and operands are not outer list operators or reserved words. */
 TEST(unsupported_conditional_lexical_identity) {
@@ -18690,6 +18717,7 @@ static int run_corpus(int argc, char **argv) {
   RUN(redirect_separator_boundaries);
   RUN(descriptor_graph_routes_and_identities);
   RUN(public_iterator_case_roles);
+  RUN(public_iterator_malformed_case_group_recovery);
   RUN(unsupported_conditional_lexical_identity);
   RUN(empty_compound_pipeline_time_word);
   RUN(empty_compound_group_io_budget);

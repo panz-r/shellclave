@@ -1263,7 +1263,6 @@ enum {
   LEXICAL_CASE_HEADER,
   LEXICAL_CASE_ARM,
   LEXICAL_CASE_PATTERN,
-  LEXICAL_CASE_UNFRAMED,
 };
 
 /* The public iterator retains each raw token, but uses the same case-word
@@ -1291,14 +1290,17 @@ static bool lexical_case_data(shell_tokenizer_state_t *state) {
       state->lexical_case_phase = LEXICAL_CASE_PATTERN;
       state->lexical_case_data_end = arm.end;
     } else {
-      state->lexical_case_phase = LEXICAL_CASE_UNFRAMED;
-      state->lexical_case_data_end = state->length;
+      /* Diagnostic structured tokenization falls back to the ordinary stream
+       * when the case grammar is incomplete. Resume the same forward lexical
+       * roles here so an enclosing group closer after malformed case source
+       * remains structural rather than becoming an argv word. */
+      state->lexical_case_phase = LEXICAL_CASE_NONE;
+      state->lexical_case_data_end = 0;
     }
     state->lexical_operand_end = 0;
   }
   return state->lexical_case_phase == LEXICAL_CASE_HEADER ||
-         state->lexical_case_phase == LEXICAL_CASE_PATTERN ||
-         state->lexical_case_phase == LEXICAL_CASE_UNFRAMED;
+         state->lexical_case_phase == LEXICAL_CASE_PATTERN;
 }
 
 /* Probe the header without committing the heredoc skip: the public iterator
@@ -1313,9 +1315,9 @@ static void lexical_case_open(shell_tokenizer_state_t *state) {
   state->pending_heredoc_count = pending;
   state->lexical_case_phase = status == SHELL_SOURCE_CASE_COMPLETE
                                   ? LEXICAL_CASE_HEADER
-                                  : LEXICAL_CASE_UNFRAMED;
+                                  : LEXICAL_CASE_NONE;
   state->lexical_case_data_end =
-      status == SHELL_SOURCE_CASE_COMPLETE ? header.end : state->length;
+      status == SHELL_SOURCE_CASE_COMPLETE ? header.end : 0;
   state->lexical_command_position = false;
   state->lexical_prefix = 0;
 }
