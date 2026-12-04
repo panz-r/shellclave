@@ -6040,6 +6040,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
   size_t previous_end = 0;
   std::vector<shell_token_t> iterated;
   std::vector<tokenizer_structural_prefix_span> structural_prefixes;
+  std::vector<int> case_entry_if_depths;
   bool expect_command = true;
   bool prefix_allowed = true;
   size_t stage_token = 0;
@@ -6048,6 +6049,8 @@ static int test_tokenizer_state(const char *input, size_t length) {
   bool terminated = false;
   while (steps++ <= length + 32) {
     shell_token_t token = {};
+    int case_depth_before = state.case_depth;
+    const int if_depth_before = state.if_depth;
     const bool group_command_position =
         state.lexical_command_position && !state.lexical_redirect_operand;
     const bool after_compound = state.lexical_compound_end;
@@ -6058,6 +6061,15 @@ static int test_tokenizer_state(const char *input, size_t length) {
         return tokenizer_invariant_failure("iterator end token", previous_end);
       terminated = true;
       break;
+    }
+    while (state.case_depth > case_depth_before) {
+      case_entry_if_depths.push_back(if_depth_before);
+      ++case_depth_before;
+    }
+    while (state.case_depth < case_depth_before &&
+           !case_entry_if_depths.empty()) {
+      case_entry_if_depths.pop_back();
+      --case_depth_before;
     }
     if (token.type < SHELL_TOKEN_COMMAND || token.type == SHELL_TOKEN_END ||
         token.type >= SHELL_TOKEN_TYPE_COUNT || token.position > length ||
@@ -6095,6 +6107,14 @@ static int test_tokenizer_state(const char *input, size_t length) {
     shell_keyword_kind_t keyword = SHELL_KEYWORD_NONE;
     if (expect_command || after_compound || group_command_position)
       keyword = tokenizer_if_keyword(input, length, token);
+    /* A pending case body blocks then/elif/else from an if outside that case.
+     * The diagnostic allocator retains such a word in its current command.
+     * An if opened inside the innermost case still owns its delimiters. */
+    if (!case_entry_if_depths.empty() &&
+        if_depth_before <= case_entry_if_depths.back() &&
+        (keyword == SHELL_KEYWORD_THEN || keyword == SHELL_KEYWORD_ELIF ||
+         keyword == SHELL_KEYWORD_ELSE))
+      keyword = SHELL_KEYWORD_NONE;
     tokenizer_structural_prefix_span prefix = {};
     bool modifier_only = (token.type == SHELL_TOKEN_GROUP_START ||
                           keyword == SHELL_KEYWORD_IF) &&
@@ -7986,6 +8006,8 @@ static void run_fixed_oracles() {
       "case x in x) time { :; };; esac",
       "case x in x) :;; esac >out\n:",
       "case x in x) case y in y) :;; esac >out;; esac",
+      ("if true; case value in v0lue) echo match;; then echo yes; fi; "
+       "case value in v0lue) echo match;; esac\n"),
   };
   for (const char *source : iterator_boundaries)
     if (test_tokenizer_state(source, strlen(source))) {
