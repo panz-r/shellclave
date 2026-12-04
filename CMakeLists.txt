@@ -922,6 +922,12 @@ if(SHELLCLAVE_BUILD_TOOLS)
     add_dependencies(shelltype_tool_binary_input_test shelltype_tool)
     add_test(NAME shelltype_tool_binary_input
       COMMAND shelltype_tool_binary_input_test $<TARGET_FILE:shelltype_tool>)
+    shellclave_add_standalone_test(shelltype_tool_render_failure_test
+      shelltype/tests/test_tool_render_failure.c shelltype_test)
+    target_include_directories(shelltype_tool_render_failure_test PRIVATE
+      shelltype/src)
+    set_tests_properties(shelltype_tool_render_failure_test PROPERTIES
+      LABELS shelltype)
   endif()
   foreach(tool IN ITEMS anomaly_demo anomaly_calibrate)
     add_executable(${tool} shellgate/tools/${tool}.c)

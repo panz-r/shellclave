@@ -11,7 +11,6 @@
  */
 
 #define _GNU_SOURCE
-#define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
 #include <getopt.h>
@@ -21,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "shell_netstring.h"
 #include "shelltype.h"
@@ -136,6 +136,49 @@ static bool parse_confidence(const char *text, double *value) {
          *value >= 0.0 && *value <= 1.0;
 }
 
+/* Compare directory identity as well as file identity, so aliases of a
+ * destination that has not been created yet are also detected. */
+static SHELL_NONNULL(1, 2) bool output_parent_stat(const char *path,
+                                                   struct stat *status) {
+  const char *slash = strrchr(path, '/');
+  if (!slash)
+    return stat(".", status) == 0;
+  if (slash == path)
+    return stat("/", status) == 0;
+  char *parent = strndup(path, (size_t)(slash - path));
+  if (!parent)
+    return false;
+  bool ok = stat(parent, status) == 0;
+  free(parent);
+  return ok;
+}
+
+static SHELL_NONNULL(1, 2) bool distinct_outputs(const char *report,
+                                                 const char *state) {
+  struct stat left, right, link_status;
+  if (strcmp(report, state) == 0)
+    return false;
+  bool report_exists = stat(report, &left) == 0;
+  bool state_exists = stat(state, &right) == 0;
+  if (report_exists && state_exists && left.st_dev == right.st_dev &&
+      left.st_ino == right.st_ino)
+    return false;
+  /* fopen follows symlinks, including dangling ones. Do not create an
+   * unknown report target that might alias the future state destination. */
+  if (!report_exists && lstat(report, &link_status) == 0 &&
+      S_ISLNK(link_status.st_mode))
+    return false;
+  const char *left_name = strrchr(report, '/');
+  const char *right_name = strrchr(state, '/');
+  left_name = left_name ? left_name + 1 : report;
+  right_name = right_name ? right_name + 1 : state;
+  if (strcmp(left_name, right_name) != 0)
+    return true;
+  return output_parent_stat(report, &left) &&
+         output_parent_stat(state, &right) &&
+         (left.st_dev != right.st_dev || left.st_ino != right.st_ino);
+}
+
 static void print_usage(const char *prog) {
   fprintf(stderr, "Usage: %s [options]\n", prog);
   fprintf(stderr, "\n");
@@ -190,6 +233,7 @@ int main(int argc, char *argv[]) {
   const char *stats_file = NULL;
   const char *classify_cmd = NULL;
   bool do_suggest = false;
+  bool learner_tuning = false;
   uint32_t min_support = ST_DEFAULT_MIN_SUPPORT;
   double min_confidence = ST_DEFAULT_MIN_CONFIDENCE;
   size_t max_suggestions = ST_DEFAULT_MAX_SUGGESTIONS;
@@ -222,6 +266,7 @@ int main(int argc, char *argv[]) {
       do_suggest = true;
       break;
     case 'm': {
+      learner_tuning = true;
       unsigned long long value;
       if (!parse_unsigned(optarg, UINT32_MAX, &value)) {
         fprintf(stderr, "Error: --min-support must be a number up to %u\n",
@@ -232,12 +277,14 @@ int main(int argc, char *argv[]) {
       break;
     }
     case 'c':
+      learner_tuning = true;
       if (!parse_confidence(optarg, &min_confidence)) {
         fprintf(stderr, "Error: --min-confidence must be a number in [0, 1]\n");
         return 1;
       }
       break;
     case 'x': {
+      learner_tuning = true;
       unsigned long long value;
       if (!parse_unsigned(optarg, SIZE_MAX, &value)) {
         fprintf(stderr, "Error: --max-suggestions must be a non-negative "
@@ -281,6 +328,22 @@ int main(int argc, char *argv[]) {
       print_usage(argv[0]);
       return 1;
     }
+  }
+
+  unsigned int primary_modes = (classify_cmd != NULL) + (validate_pat != NULL) +
+                               (stats_file != NULL) + (policy_file != NULL);
+  bool learner_requested = input_file || load_file || do_suggest ||
+                           output_file || save_file || learner_tuning;
+  if (optind != argc || primary_modes > 1 ||
+      (primary_modes && learner_requested) ||
+      ((policy_file != NULL) != (verify_cmd != NULL || verify_file != NULL)) ||
+      (verify_cmd && verify_file) || (output_file && !do_suggest)) {
+    fprintf(stderr, "Error: conflicting or unused input/mode options\n");
+    return 1;
+  }
+  if (output_file && save_file && !distinct_outputs(output_file, save_file)) {
+    fprintf(stderr, "Error: --output and --save must name distinct files\n");
+    return 1;
   }
 
   /* Classify mode */
@@ -587,6 +650,7 @@ int main(int argc, char *argv[]) {
       }
     }
 
+    bool rendered = true;
     if (sug_count == 0) {
       fprintf(out, "No suggestions (min_support=%u, min_confidence=%.2f)\n",
               min_support, min_confidence);
@@ -596,14 +660,19 @@ int main(int argc, char *argv[]) {
               sug_count, min_support, min_confidence);
       for (size_t i = 0; i < sug_count; i++) {
         char *cpl = NULL;
-        if (st_netpattern_to_cpl_view(
-                (st_netpattern_view_t){.data = suggestions[i].pattern,
-                                       .length = suggestions[i].pattern_length},
-                &cpl) != ST_OK)
-          cpl = strdup("<invalid netpattern>");
-        fprintf(out, "%3zu. %-50s (count=%u, confidence=%.2f)\n", i + 1,
-                cpl ? cpl : "<allocation failure>", suggestions[i].count,
-                suggestions[i].confidence);
+        st_error_t error = st_netpattern_to_cpl_view(
+            (st_netpattern_view_t){.data = suggestions[i].pattern,
+                                   .length = suggestions[i].pattern_length},
+            &cpl);
+        if (error != ST_OK) {
+          fprintf(stderr, "Error: cannot render suggestion %zu (%d)\n", i + 1,
+                  error);
+          free(cpl);
+          rendered = false;
+          break;
+        }
+        fprintf(out, "%3zu. %-50s (count=%u, confidence=%.2f)\n", i + 1, cpl,
+                suggestions[i].count, suggestions[i].confidence);
         free(cpl);
       }
     }
@@ -613,9 +682,10 @@ int main(int argc, char *argv[]) {
     if (out != stdout && fclose(out) != 0)
       delivered = false;
     st_suggestion_list_free(suggestions, sug_count);
-    if (!delivered) {
+    if (!delivered)
       fprintf(stderr, "Error: cannot write the suggestions to '%s'\n",
               output_file ? output_file : "standard output");
+    if (!delivered || !rendered) {
       st_learner_free(learner);
       return 1;
     }

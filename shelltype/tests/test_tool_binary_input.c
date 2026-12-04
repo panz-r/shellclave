@@ -331,6 +331,85 @@ static bool test_report_open_failure(const char *tool) {
   return ok;
 }
 
+/* Primary modes are alternatives; none of the requested work may silently
+ * disappear through the dispatcher. */
+static bool test_conflicting_modes(const char *tool) {
+  const char *cases[][7] = {
+      {tool, "--classify", "4:echo,", "--validate", "echo", NULL},
+      {tool, "--validate", "echo", "--input", "/nonexistent/input", NULL},
+      {tool, "--classify", "4:echo,", "extra", NULL},
+      {tool, "--validate", "echo", "--verify", "4:echo,", NULL},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    char output[4096];
+    int status = -1;
+    if (!run_tool(cases[i], output, sizeof(output), &status) || status != 1)
+      return false;
+  }
+  return true;
+}
+
+/* A suggestion report and binary learner state are distinct outputs. The
+ * tool must not truncate an old report and then replace it with its state. */
+static bool test_conflicting_output_paths(const char *tool) {
+  char directory[] = "/tmp/shelltype-output-alias-XXXXXX";
+  if (!mkdtemp(directory))
+    return false;
+  char input[sizeof(directory) + 32], output_path[sizeof(directory) + 32];
+  char alias[sizeof(directory) + 32];
+  snprintf(input, sizeof(input), "%s/input", directory);
+  snprintf(output_path, sizeof(output_path), "%s/result", directory);
+  snprintf(alias, sizeof(alias), "%s/./result", directory);
+  int fd = open(input, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  bool ok = fd >= 0;
+  if (ok) {
+    ok = write_all(fd, binary_netargv_record, sizeof(binary_netargv_record)) ==
+         0;
+    ok = close(fd) == 0 && ok;
+  }
+  for (size_t i = 0; ok && i < 2; i++) {
+    const char *args[] = {
+        tool, "--input",  input,       "--suggest", "--min-support",
+        "1",  "--output", output_path, "--save",    i ? alias : output_path,
+        NULL};
+    char output[4096];
+    int status = -1;
+    ok = run_tool(args, output, sizeof(output), &status) && status == 1 &&
+         access(output_path, F_OK) != 0;
+  }
+  if (ok) {
+    static const char sentinel[] = "previous report";
+    fd = open(output_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    ok = fd >= 0;
+    if (ok) {
+      ok = write_all(fd, (const unsigned char *)sentinel,
+                     sizeof(sentinel) - 1) == 0;
+      ok = close(fd) == 0 && ok;
+    }
+    snprintf(alias, sizeof(alias), "%s/hardlink", directory);
+    ok = ok && link(output_path, alias) == 0;
+    const char *args[] = {
+        tool, "--input",  input,       "--suggest", "--min-support",
+        "1",  "--output", output_path, "--save",    alias,
+        NULL};
+    char output[4096];
+    int status = -1;
+    ok = ok && run_tool(args, output, sizeof(output), &status) && status == 1;
+    FILE *fp = fopen(output_path, "rb");
+    char actual[sizeof(sentinel)];
+    ok = ok && fp &&
+         fread(actual, 1, sizeof(actual), fp) == sizeof(sentinel) - 1 &&
+         memcmp(actual, sentinel, sizeof(sentinel) - 1) == 0 && feof(fp);
+    if (fp)
+      fclose(fp);
+    unlink(alias);
+  }
+  unlink(output_path);
+  unlink(input);
+  rmdir(directory);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) {
     fprintf(stderr, "usage: %s <shelltype-tool>\n", argv[0]);
@@ -342,7 +421,9 @@ int main(int argc, char **argv) {
                  test_report_write_failure(argv[1]) &&
                  test_classify_escapes_arguments(argv[1]) &&
                  test_all_report_write_failures(argv[1]) &&
-                 test_report_open_failure(argv[1])
+                 test_report_open_failure(argv[1]) &&
+                 test_conflicting_modes(argv[1]) &&
+                 test_conflicting_output_paths(argv[1])
              ? 0
              : 1;
 }
