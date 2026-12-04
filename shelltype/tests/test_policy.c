@@ -640,6 +640,35 @@ static int policy_test_policy_load_rejects_signed_fields(void) {
   return 1;
 }
 
+/* A valid count does not establish that the advertised records exist. */
+static int policy_test_truncated_header_allocation(void) {
+  char path[] = "/tmp/shelltype-policy-count-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT(fd >= 0);
+  FILE *file = fdopen(fd, "wb");
+  ASSERT(file != NULL);
+  ASSERT(fprintf(file, "# shelltype-policy v3\n# patterns: %u\n",
+                 (unsigned)ST_MAX_POLICY_PATTERNS) > 0);
+  ASSERT(fclose(file) == 0);
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  st_policy_t *policy = context ? st_policy_new(context) : NULL;
+  ASSERT(policy != NULL);
+  ASSERT_OK(test_st_policy_add(policy, "preserve value"));
+  st_test_alloc_reset();
+  st_error_t result = st_policy_load(policy, path, true);
+  size_t bytes = st_test_alloc_bytes();
+  st_test_alloc_reset();
+  ASSERT(unlink(path) == 0);
+  ASSERT(result == ST_ERR_FORMAT);
+  ASSERT(st_policy_rule_count(policy) == 1);
+  ASSERT(policy_policy_matches(policy, "preserve value", true));
+  st_policy_free(policy);
+  st_policy_ctx_release(context);
+  printf("(header allocation: %zu bytes) ", bytes);
+  ASSERT(bytes < 4096);
+  return 1;
+}
+
 /* Basic evaluation outcomes share one contract: non-matches and empty input
  * are successful evaluations, while the result pointer is optional. */
 static int policy_test_evaluation_contract_matrix(void) {
@@ -2549,6 +2578,7 @@ static int run_policy(int argc, char **argv) {
   TEST(policy_test_append_load_subsumption_failures_are_atomic);
   TEST(policy_test_policy_load_rejects_binary_and_overlong_lines);
   TEST(policy_test_policy_load_rejects_signed_fields);
+  TEST(policy_test_truncated_header_allocation);
 
   printf("\nEvaluation and suggestions:\n");
   TEST(policy_test_evaluation_contract_matrix);

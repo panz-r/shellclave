@@ -3395,6 +3395,7 @@ st_error_t st_policy_load(st_policy_t *policy, const char *path,
   /* Dynamic array of pattern lines */
   st_netpattern_t *pattern_lines = NULL;
   size_t pattern_count = 0;
+  size_t pattern_capacity = 0;
 
   char line[4096];
   uint32_t expected_crc = 0;
@@ -3441,13 +3442,6 @@ st_error_t st_policy_load(st_policy_t *policy, const char *path,
     declared_count = (size_t)count_value;
     got_pattern_count = true;
 
-    if (declared_count != 0) {
-      pattern_lines = calloc(declared_count, sizeof(*pattern_lines));
-      if (!pattern_lines) {
-        pass1_error = ST_ERR_MEMORY;
-        goto pass1_fail;
-      }
-    }
     for (size_t record_index = 0; record_index < declared_count;
          record_index++) {
       unsigned char *record = NULL;
@@ -3496,6 +3490,22 @@ st_error_t st_policy_load(st_policy_t *policy, const char *path,
         if (decode_error == ST_ERR_MEMORY)
           pass1_error = ST_ERR_MEMORY;
         goto pass1_fail;
+      }
+      /* A declared count alone is not evidence that records exist. Grow
+       * only after validating an actual record, bounded by the header. */
+      if (pattern_count == pattern_capacity) {
+        size_t capacity = pattern_capacity ? pattern_capacity * 2 : 16;
+        if (capacity > declared_count)
+          capacity = declared_count;
+        st_netpattern_t *grown =
+            realloc(pattern_lines, capacity * sizeof(*pattern_lines));
+        if (!grown) {
+          free(payload);
+          pass1_error = ST_ERR_MEMORY;
+          goto pass1_fail;
+        }
+        pattern_lines = grown;
+        pattern_capacity = capacity;
       }
       pattern_lines[pattern_count++] =
           (st_netpattern_t){.data = payload, .length = payload_len};
