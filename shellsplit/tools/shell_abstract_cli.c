@@ -268,6 +268,11 @@ int main(int argc, char **argv) {
       filename = optarg;
       break;
     case 'e':
+      if (!strchr(optarg, '=') || optarg[0] == '=') {
+        fprintf(stderr,
+                "Error: -e requires a nonempty name followed by =value\n");
+        goto cleanup;
+      }
       if (env_count == env_capacity) {
         fprintf(stderr, "Error: at most %d -e options\n", env_capacity);
         status = EXIT_FAILURE;
@@ -279,6 +284,11 @@ int main(int argc, char **argv) {
       cwd = optarg;
       break;
     case 'p':
+      if (!strchr(optarg, '=') || optarg[0] == '=') {
+        fprintf(stderr,
+                "Error: -p requires a nonempty name followed by =value\n");
+        goto cleanup;
+      }
       if (parameters.count == MAX_PARAMETERS) {
         fprintf(stderr, "Error: at most %d -p options\n", (int)MAX_PARAMETERS);
         status = EXIT_FAILURE;

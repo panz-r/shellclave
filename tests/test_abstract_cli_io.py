@@ -17,6 +17,16 @@ with tempfile.TemporaryDirectory() as work:
         if result.returncode == 0 or result.stdout:
             print(f"FAIL: ambiguous source accepted: {args}", file=sys.stderr)
             failures += 1
+    for option in ("-e", "-p"):
+        for binding in ("missing-equals", "=missing-name", ""):
+            args = [option, binding, "echo ok"]
+            result = subprocess.run([cli, *args], capture_output=True, timeout=10)
+            if result.returncode == 0 or result.stdout:
+                print(f"FAIL: malformed binding accepted: {args}", file=sys.stderr)
+                failures += 1
+    result = subprocess.run([cli, "-e", "EMPTY=", "-p", "1=", "echo ok"],
+                            capture_output=True, timeout=10)
+    assert result.returncode == 0 and b"echo ok" in result.stdout
     result = subprocess.run([cli, "-f", str(source)], capture_output=True, timeout=10)
     assert result.returncode == 0 and b"echo from-file" in result.stdout
     result = subprocess.run([cli, "echo from-argument"], capture_output=True, timeout=10)
