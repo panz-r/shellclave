@@ -155,4 +155,21 @@ g -C dep config --unset filter.review.smudge
 rm dep/source
 g -C dep checkout -- source
 check || { echo "FAIL: restored filtered dependency was refused" >&2; status=1; }
+# core.filemode=false suppresses mode differences in Git status, but
+# the executable bit affects the actual scripts used by verification.
+g init -q "$work/filemode"
+cd "$work/filemode"
+printf '#!/bin/sh\nexit 0\n' > executable
+chmod 755 executable
+g add executable
+g commit -qm 'executable source'
+g config core.filemode false
+chmod 644 executable
+g diff --quiet
+if check; then
+    echo "FAIL: core.filemode concealed changed executable mode" >&2
+    status=1
+fi
+chmod 755 executable
+check || { echo "FAIL: restored executable mode was refused" >&2; status=1; }
 exit "$status"
