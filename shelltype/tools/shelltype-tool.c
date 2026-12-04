@@ -562,6 +562,11 @@ int main(int argc, char *argv[]) {
     }
 
     fprintf(stderr, "Fed %d commands (%d errors)\n", record_count, error_count);
+    if (error_count != 0) {
+      fprintf(stderr, "Error: refusing to publish an incomplete learner\n");
+      st_learner_free(learner);
+      return 1;
+    }
     fprintf(stderr, "Total commands in trie: %u\n",
             learner->trie.total_commands);
   }

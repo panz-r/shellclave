@@ -106,6 +106,42 @@ static bool test_binary_input(const char *tool) {
   return ok;
 }
 
+/* Valid outer framing must not hide an invalid inner netargv record. */
+static bool test_malformed_inner_record(const char *tool) {
+  char input[] = "/tmp/shelltype-tool-bad-input-XXXXXX";
+  char model[] = "/tmp/shelltype-tool-bad-model-XXXXXX";
+  int fd = mkstemp(input);
+  int model_fd = mkstemp(model);
+  bool ok = false;
+  const unsigned char records[] = "7:4:echo,,3:bad,";
+  const unsigned char sentinel[] = "previous model";
+  char output[4096];
+  int status = -1;
+  const char *args[] = {tool, "--input", input, "--save", model, NULL};
+  if (fd >= 0 && model_fd >= 0 &&
+      write_all(fd, records, sizeof(records) - 1) == 0 &&
+      write_all(model_fd, sentinel, sizeof(sentinel) - 1) == 0 &&
+      run_tool(args, output, sizeof(output), &status) && status == 1) {
+    unsigned char actual[sizeof(sentinel)];
+    FILE *fp = fopen(model, "rb");
+    if (fp) {
+      size_t length = fread(actual, 1, sizeof(actual), fp);
+      ok = length == sizeof(sentinel) - 1 &&
+           memcmp(actual, sentinel, length) == 0 && feof(fp) && !ferror(fp);
+      fclose(fp);
+    }
+  }
+  if (fd >= 0) {
+    close(fd);
+    unlink(input);
+  }
+  if (model_fd >= 0) {
+    close(model_fd);
+    unlink(model);
+  }
+  return ok;
+}
+
 static bool test_validation_details(const char *tool) {
   static const size_t lengths[] = {125, 126, 255};
   char pattern[5 + 2 * 255 + 4 + 1], output[4096];
@@ -300,7 +336,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: %s <shelltype-tool>\n", argv[0]);
     return 2;
   }
-  return test_binary_input(argv[1]) && test_validation_details(argv[1]) &&
+  return test_binary_input(argv[1]) && test_malformed_inner_record(argv[1]) &&
+                 test_validation_details(argv[1]) &&
                  test_numeric_options(argv[1]) &&
                  test_report_write_failure(argv[1]) &&
                  test_classify_escapes_arguments(argv[1]) &&
