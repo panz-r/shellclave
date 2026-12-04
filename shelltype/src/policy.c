@@ -2994,7 +2994,10 @@ static bool nfa_add_wildcard(nfa_ctx_t *c, uint32_t from,
     uint32_t token = nfa_new_state(c);
     if (token == UINT32_MAX)
       return false;
-    for (int byte = 1; byte < 256; byte++) {
+    /* ANY occupies one argument, which may have an empty payload or NUL. */
+    if (!nfa_add_trans(c, from, VSYM_EPS, target))
+      return false;
+    for (int byte = 0; byte < 256; byte++) {
       if (byte == ' ' || byte == '\t')
         continue;
       if (!nfa_add_trans(c, from, byte, token) ||
@@ -3109,68 +3112,69 @@ static bool nfa_build(nfa_ctx_t *c, st_policy_t *policy, uint32_t trie_idx,
 }
 
 /* Pass 2: write the NFA-DSL file */
-static bool nfa_write(nfa_ctx_t *c, FILE *fp) {
+static st_error_t nfa_write(nfa_ctx_t *c, FILE *fp) {
   if (fprintf(fp, "NFA_ALPHABET\n") < 0)
-    return false;
+    return ST_ERR_IO;
   if (fprintf(fp, "Identifier: %s\n", c->identifier) < 0)
-    return false;
+    return ST_ERR_IO;
   if (fprintf(fp, "AlphabetSize: 261\n") < 0)
-    return false;
+    return ST_ERR_IO;
   if (fprintf(fp, "States: %u\n", c->state_count) < 0)
-    return false;
+    return ST_ERR_IO;
   if (fprintf(fp, "Initial: 0\n\n") < 0)
-    return false;
+    return ST_ERR_IO;
 
   if (fprintf(fp, "Alphabet:\n") < 0)
-    return false;
+    return ST_ERR_IO;
   for (int i = 0; i < 256; i++) {
     if (fprintf(fp, "  Symbol %d: %d-%d\n", i, i, i) < 0)
-      return false;
+      return ST_ERR_IO;
   }
   if (fprintf(fp, "  Symbol 256: 0-255 (special)\n") < 0)
-    return false;
+    return ST_ERR_IO;
   if (fprintf(fp, "  Symbol 257: 1-1 (special)\n") < 0)
-    return false;
+    return ST_ERR_IO;
   if (fprintf(fp, "  Symbol 258: 5-5 (special)\n") < 0)
-    return false;
+    return ST_ERR_IO;
   if (fprintf(fp, "  Symbol 259: 32-32 (special)\n") < 0)
-    return false;
+    return ST_ERR_IO;
   if (fprintf(fp, "  Symbol 260: 9-9 (special)\n\n") < 0)
-    return false;
+    return ST_ERR_IO;
 
   for (uint32_t s = 0; s < c->state_count; s++) {
     nfa_state_t *si = &c->states[s];
     if (fprintf(fp, "State %u:\n", s) < 0)
-      return false;
+      return ST_ERR_IO;
     if (fprintf(fp, "  CategoryMask: 0x%02x\n",
                 si->is_accepting ? si->category_mask : 0) < 0)
-      return false;
+      return ST_ERR_IO;
     if (fprintf(fp, "  PatternId: %u\n", si->pattern_id) < 0)
-      return false;
+      return ST_ERR_IO;
     if (fprintf(fp, "  EosTarget: %s\n", si->is_accepting ? "yes" : "no") < 0)
-      return false;
+      return ST_ERR_IO;
     if (si->tag) {
       char *cpl_tag = NULL;
-      if (st_netpattern_to_cpl_view(
-              (st_netpattern_view_t){.data = si->tag, .length = si->tag_length},
-              &cpl_tag) != ST_OK)
-        return false;
+      st_error_t error = st_netpattern_to_cpl_view(
+          (st_netpattern_view_t){.data = si->tag, .length = si->tag_length},
+          &cpl_tag);
+      if (error != ST_OK)
+        return error;
       int written = fprintf(fp, "  Tags: %s\n", cpl_tag);
       free(cpl_tag);
       if (written < 0)
-        return false;
+        return ST_ERR_IO;
     }
     if (fprintf(fp, "  Transitions: %u\n", si->trans_count) < 0)
-      return false;
+      return ST_ERR_IO;
     for (uint32_t t = 0; t < si->trans_count; t++) {
       if (fprintf(fp, "    Symbol %d -> %u\n", si->trans[t].symbol,
                   si->trans[t].target) < 0)
-        return false;
+        return ST_ERR_IO;
     }
     if (fprintf(fp, "\n") < 0)
-      return false;
+      return ST_ERR_IO;
   }
-  return true;
+  return ST_OK;
 }
 
 st_error_t st_policy_render_nfa(const st_policy_t *policy, const char *path,
@@ -3188,6 +3192,21 @@ st_error_t st_policy_render_nfa(const st_policy_t *policy, const char *path,
       pattern_id_base > UINT32_MAX - (policy->pattern_count - 1)) {
     pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
     return ST_ERR_LIMIT;
+  }
+
+  /* The provisional interchange has no capture predicate for an argument
+   * containing both literal affixes and a classified span. Never export its
+   * display spelling as if it were the matched literal. */
+  for (size_t i = 0; i < policy->patterns.count; i++) {
+    const pattern_entry_t *entry = &policy->patterns.entries[i];
+    if (!entry->active)
+      continue;
+    for (size_t j = 0; j < entry->token_count; j++) {
+      if (entry->tokens[j].compound) {
+        pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
+        return ST_ERR_INVALID;
+      }
+    }
   }
 
   uint32_t num_trie = (uint32_t)((st_policy_t *)policy)->states.count;
@@ -3216,11 +3235,12 @@ st_error_t st_policy_render_nfa(const st_policy_t *policy, const char *path,
     return ST_ERR_MEMORY;
   }
 
-  bool ok = nfa_build(c, (st_policy_t *)policy, 0, 0, false, trie_map);
-  bool io_error = false;
+  st_error_t result = nfa_build(c, (st_policy_t *)policy, 0, 0, false, trie_map)
+                          ? ST_OK
+                          : ST_ERR_MEMORY;
 
   st_atomic_output_t output = {0};
-  if (ok) {
+  if (result == ST_OK) {
     st_atomic_output_result_t begin = st_atomic_output_begin(path, &output);
     if (begin != ST_ATOMIC_OUTPUT_OK) {
       nfa_ctx_free(c);
@@ -3228,13 +3248,11 @@ st_error_t st_policy_render_nfa(const st_policy_t *policy, const char *path,
       pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
       return begin == ST_ATOMIC_OUTPUT_MEMORY ? ST_ERR_MEMORY : ST_ERR_IO;
     }
-    ok = nfa_write(c, output.stream);
-    if (!ok)
-      io_error = true;
-    if (ok && st_atomic_output_commit(&output) != 0) {
-      ok = false;
-      io_error = true;
-    } else if (!ok) {
+    result = nfa_write(c, output.stream);
+    if (result == ST_OK) {
+      if (st_atomic_output_commit(&output) != 0)
+        result = ST_ERR_IO;
+    } else {
       st_atomic_output_discard(&output);
     }
   }
@@ -3242,7 +3260,7 @@ st_error_t st_policy_render_nfa(const st_policy_t *policy, const char *path,
   nfa_ctx_free(c);
   free(trie_map);
   pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
-  return ok ? ST_OK : (io_error ? ST_ERR_IO : ST_ERR_MEMORY);
+  return result;
 }
 
 /* --- SERIALIZATION ---
@@ -3412,11 +3430,13 @@ st_error_t st_policy_load(st_policy_t *policy, const char *path,
     while (count_len > 0 &&
            (line[count_len - 1] == '\n' || line[count_len - 1] == '\r'))
       line[--count_len] = '\0';
-    if (strncmp(line, "# patterns:", 11) != 0)
+    if (count_len <= 12 || strncmp(line, "# patterns: ", 12) != 0 ||
+        strspn(line + 12, "0123456789") != count_len - 12)
       goto pass1_fail;
     char *count_end = NULL;
-    unsigned long long count_value = strtoull(line + 11, &count_end, 10);
-    if (count_end == line + 11 || *count_end != '\0' ||
+    errno = 0;
+    unsigned long long count_value = strtoull(line + 12, &count_end, 10);
+    if (errno == ERANGE || *count_end != '\0' ||
         count_value > ST_MAX_POLICY_PATTERNS)
       goto pass1_fail;
     declared_count = (size_t)count_value;
@@ -3492,6 +3512,8 @@ st_error_t st_policy_load(st_policy_t *policy, const char *path,
            (line[footer_len - 1] == '\n' || line[footer_len - 1] == '\r'))
       line[--footer_len] = '\0';
     if (strncmp(line, "# CRC32: ", 9) != 0 || footer_len != 17)
+      goto pass1_fail;
+    if (strspn(line + 9, "0123456789abcdefABCDEF") != 8)
       goto pass1_fail;
     char *crc_end = NULL;
     unsigned long crc_value = strtoul(line + 9, &crc_end, 16);

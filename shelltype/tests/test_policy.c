@@ -533,6 +533,41 @@ static int policy_test_policy_load_rejects_binary_and_overlong_lines(void) {
   return 1;
 }
 
+/* A signed count or signed/prefixed checksum is not a serialized numeric
+ * field. In particular a malformed empty file must not clear live rules. */
+static int policy_test_policy_load_rejects_signed_fields(void) {
+  static const char *const invalid[][2] = {
+      {"-0", "00000000"}, {"+0", "00000000"}, {"0", "+0000000"},
+      {"0", "0x000000"},  {"0", "-0000000"},
+  };
+  char path[] = "/tmp/shelltype-policy-numbers-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT(fd >= 0 && close(fd) == 0);
+  snprintf(policy_policy_temp_paths[0], sizeof(policy_policy_temp_paths[0]),
+           "%s", path);
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  st_policy_t *policy = context ? st_policy_new(context) : NULL;
+  ASSERT(policy != NULL);
+  ASSERT_OK(test_st_policy_add(policy, "preserve value"));
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+    FILE *file = fopen(path, "wb");
+    ASSERT(file != NULL);
+    ASSERT(fprintf(file,
+                   "# shelltype-policy v3\n# patterns: %s\n"
+                   "# CRC32: %s\n",
+                   invalid[i][0], invalid[i][1]) > 0);
+    ASSERT(fclose(file) == 0);
+    ASSERT(st_policy_load(policy, path, true) == ST_ERR_FORMAT);
+    ASSERT(st_policy_rule_count(policy) == 1);
+    ASSERT(policy_policy_matches(policy, "preserve value", true));
+  }
+  st_policy_free(policy);
+  st_policy_ctx_release(context);
+  ASSERT(unlink(path) == 0);
+  policy_policy_temp_paths[0][0] = '\0';
+  return 1;
+}
+
 /* Basic evaluation outcomes share one contract: non-matches and empty input
  * are successful evaluations, while the result pointer is optional. */
 static int policy_test_evaluation_contract_matrix(void) {
@@ -2356,6 +2391,7 @@ static int run_policy(int argc, char **argv) {
   TEST(policy_test_policy_load_read_failures_preserve_state);
   TEST(policy_test_append_load_subsumption_failures_are_atomic);
   TEST(policy_test_policy_load_rejects_binary_and_overlong_lines);
+  TEST(policy_test_policy_load_rejects_signed_fields);
 
   printf("\nEvaluation and suggestions:\n");
   TEST(policy_test_evaluation_contract_matrix);
@@ -2665,10 +2701,11 @@ static void compact_epsilon_closure(const compact_parsed_nfa_t *nfa,
   } while (changed);
 }
 
-static size_t compact_parsed_nfa_matches(const compact_parsed_nfa_t *nfa,
-                                         const char *input,
-                                         const char **matches,
-                                         size_t capacity) {
+static size_t compact_parsed_nfa_matches_bytes(const compact_parsed_nfa_t *nfa,
+                                               const char *input,
+                                               size_t input_length,
+                                               const char **matches,
+                                               size_t capacity) {
   bool *active = calloc(nfa->count, sizeof(bool));
   bool *next = calloc(nfa->count, sizeof(bool));
   if (!active || !next) {
@@ -2678,16 +2715,18 @@ static size_t compact_parsed_nfa_matches(const compact_parsed_nfa_t *nfa,
   }
   active[nfa->initial] = true;
   compact_epsilon_closure(nfa, active);
-  for (const unsigned char *p = (const unsigned char *)input; *p; p++) {
+  for (size_t offset = 0; offset < input_length; offset++) {
+    unsigned char byte = (unsigned char)input[offset];
     memset(next, 0, nfa->count * sizeof(bool));
     for (size_t i = 0; i < nfa->count; i++) {
       if (!active[i])
         continue;
       for (size_t j = 0; j < nfa->states[i].count; j++) {
         compact_parsed_transition_t transition = nfa->states[i].transitions[j];
-        bool accepts = transition.symbol == *p || (transition.symbol == 256) ||
-                       (transition.symbol == 259 && *p == ' ') ||
-                       (transition.symbol == 260 && *p == '\t');
+        bool accepts = transition.symbol == byte ||
+                       (transition.symbol == 256) ||
+                       (transition.symbol == 259 && byte == ' ') ||
+                       (transition.symbol == 260 && byte == '\t');
         if (accepts)
           next[transition.target] = true;
       }
@@ -2707,6 +2746,14 @@ static size_t compact_parsed_nfa_matches(const compact_parsed_nfa_t *nfa,
   free(active);
   free(next);
   return count;
+}
+
+static size_t compact_parsed_nfa_matches(const compact_parsed_nfa_t *nfa,
+                                         const char *input,
+                                         const char **matches,
+                                         size_t capacity) {
+  return compact_parsed_nfa_matches_bytes(nfa, input, strlen(input), matches,
+                                          capacity);
 }
 
 typedef struct {
@@ -2982,6 +3029,80 @@ static int compact_test_nfa_binary_literal_rendering(void) {
   return 1;
 }
 
+/* Compound capture semantics cannot be faithfully represented by treating
+ * the display string as a literal. Do not publish such an NFA. */
+static int compact_test_nfa_rejects_compounds(void) {
+  char path[] = "/tmp/shelltype-compound-nfa-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT(fd >= 0 && close(fd) == 0);
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  st_policy_t *policy = context ? st_policy_new(context) : NULL;
+  ASSERT(policy != NULL);
+  ASSERT(test_st_policy_add(policy, "tool --output={#path}") == ST_OK);
+  bool matches = false;
+  ASSERT(test_st_policy_match(policy, "tool --output=/tmp/file", &matches) ==
+             ST_OK &&
+         matches);
+  ASSERT(test_st_policy_match(policy, "tool '--output={#path}'", &matches) ==
+             ST_OK &&
+         !matches);
+  FILE *file = fopen(path, "wb");
+  ASSERT(file != NULL && fputs("previous NFA\n", file) >= 0);
+  ASSERT(fclose(file) == 0);
+  ASSERT(st_policy_render_nfa(policy, path, NULL) == ST_ERR_INVALID);
+  char *contents = compact_read_file(path);
+  ASSERT(contents && strcmp(contents, "previous NFA\n") == 0);
+  free(contents);
+  ASSERT(test_st_policy_remove(policy, "tool --output={#path}") == ST_OK);
+  ASSERT(st_policy_render_nfa(policy, path, NULL) == ST_OK);
+  ASSERT(unlink(path) == 0);
+  st_policy_free(policy);
+  st_policy_ctx_release(context);
+  return 1;
+}
+
+/* A wildcard consumes one argument, not necessarily one or more bytes. */
+static int compact_test_nfa_any_binary_payloads(void) {
+  char path[] = "/tmp/shelltype-any-nfa-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT(fd >= 0 && close(fd) == 0);
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  st_policy_t *policy = context ? st_policy_new(context) : NULL;
+  ASSERT(policy != NULL);
+  ASSERT(test_st_policy_add(policy, "tool *") == ST_OK);
+  ASSERT(st_policy_render_nfa(policy, path, NULL) == ST_OK);
+  compact_parsed_nfa_t nfa = {0};
+  ASSERT(compact_parsed_nfa_load(path, &nfa));
+  static const struct {
+    const char *argv;
+    size_t argv_length;
+    const char *input;
+    size_t input_length;
+    bool matches;
+  } cases[] = {
+      {"4:tool,", sizeof("4:tool,") - 1, "tool", 4, false},
+      {"4:tool,0:,", sizeof("4:tool,0:,") - 1, "tool ", 5, true},
+      {"4:tool,1:\0,", sizeof("4:tool,1:\0,") - 1, "tool \0", 6, true},
+      {"4:tool,1:x,1:y,", sizeof("4:tool,1:x,1:y,") - 1, "tool x y", 8, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    bool matches = false;
+    ASSERT(st_policy_match_view(
+               policy, (st_netargv_view_t){cases[i].argv, cases[i].argv_length},
+               &matches) == ST_OK);
+    ASSERT(matches == cases[i].matches);
+    const char *found[2] = {0};
+    size_t count = compact_parsed_nfa_matches_bytes(
+        &nfa, cases[i].input, cases[i].input_length, found, 2);
+    ASSERT(count == (matches ? 1u : 0u));
+  }
+  compact_parsed_nfa_free(&nfa);
+  ASSERT(unlink(path) == 0);
+  st_policy_free(policy);
+  st_policy_ctx_release(context);
+  return 1;
+}
+
 static int compact_test_nfa_lattice_transition_matrix(void) {
   const char *path = "/tmp/shelltype-nfa-lattice.nfa";
   st_policy_ctx_t *context = st_policy_ctx_new();
@@ -3241,6 +3362,42 @@ static int compact_test_nfa_allocation_failures(void) {
   return 1;
 }
 
+/* A failing CPL tag allocation is not an output-file error. With a valid
+ * destination and only allocator fault injection, every failure is MEMORY. */
+static int compact_test_nfa_tag_allocation_errors(void) {
+  char path[] = "/tmp/shelltype-nfa-tag-failure-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT(fd >= 0 && close(fd) == 0);
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  st_policy_t *policy = context ? st_policy_new(context) : NULL;
+  ASSERT(policy != NULL);
+  ASSERT(test_st_policy_add(policy, "tool *") == ST_OK);
+  st_nfa_render_opts_t options = {
+      .category_mask = 1, .pattern_id_base = 1, .include_tags = true};
+  st_test_alloc_reset();
+  ASSERT(st_policy_render_nfa(policy, path, &options) == ST_OK);
+  size_t allocations = st_test_alloc_count();
+  ASSERT(allocations > 0);
+  for (size_t i = 1; i <= allocations; i++) {
+    FILE *file = fopen(path, "wb");
+    ASSERT(file != NULL && fputs("previous NFA\n", file) >= 0);
+    ASSERT(fclose(file) == 0);
+    st_test_alloc_fail_at(i);
+    st_error_t error = st_policy_render_nfa(policy, path, &options);
+    st_test_alloc_reset();
+    ASSERT(error == ST_OK || error == ST_ERR_MEMORY);
+    if (error == ST_ERR_MEMORY) {
+      char *contents = compact_read_file(path);
+      ASSERT(contents && strcmp(contents, "previous NFA\n") == 0);
+      free(contents);
+    }
+  }
+  ASSERT(unlink(path) == 0);
+  st_policy_free(policy);
+  st_policy_ctx_release(context);
+  return 1;
+}
+
 static int compact_test_dot_allocation_failures_are_clean(void) {
   st_policy_ctx_t *context = st_policy_ctx_new();
   st_policy_t *policy = context ? st_policy_new(context) : NULL;
@@ -3288,9 +3445,12 @@ static int run_compact(int argc, char **argv) {
   TEST(compact_test_compaction_allocation_failures_are_atomic);
   TEST(compact_test_nfa_rendering_contract);
   TEST(compact_test_nfa_binary_literal_rendering);
+  TEST(compact_test_nfa_rejects_compounds);
+  TEST(compact_test_nfa_any_binary_payloads);
   TEST(compact_test_nfa_lattice_transition_matrix);
   TEST(compact_test_nfa_same_prefix_metadata_cross_product);
   TEST(compact_test_nfa_allocation_failures);
+  TEST(compact_test_nfa_tag_allocation_errors);
   TEST(compact_test_dot_allocation_failures_are_clean);
   printf("\nResults: %d/%d passed, %d failed\n", compact_tests_passed,
          compact_tests_run, compact_tests_failed);

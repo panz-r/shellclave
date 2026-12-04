@@ -687,7 +687,9 @@ st_error_t st_policy_visit_matches_view(const st_policy_t *policy,
  * concrete token text. The interchange format is not yet stable. Successful
  * renders use synchronized same-directory atomic replacement with the same
  * pathname-length, destination-type, mode and failure semantics as
- * st_policy_save. NULL opts
+ * st_policy_save. Active compound rules cannot yet be represented in this
+ * interchange; rendering them returns ST_ERR_INVALID without changing path.
+ * NULL opts
  * selects the default render options. */
 st_error_t st_policy_render_nfa(const st_policy_t *policy, const char *path,
                                 const st_nfa_render_opts_t *opts)
