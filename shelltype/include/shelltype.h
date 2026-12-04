@@ -327,6 +327,14 @@ st_error_t st_learner_feed_tokens(st_learner_t *learner,
  * produced from the supplied learner. */
 st_suggestion_t *st_learner_suggest(st_learner_t *learner, size_t *out_count)
     SHELL_NONNULL(1, 2);
+/* Status-bearing form of st_learner_suggest(). Empty successful results
+ * return ST_OK with NULL/zero outputs. Collection/accounting failure returns
+ * ST_ERR_FAILED; result-array allocation failure returns ST_ERR_MEMORY.
+ * On failure both outputs are cleared, and no partial batch is published.
+ * The caller supplies distinct writable output storage owning no live list. */
+st_error_t st_learner_suggest_checked(st_learner_t *learner,
+                                      st_suggestion_t **out_suggestions,
+                                      size_t *out_count) SHELL_NONNULL(1, 2, 3);
 void st_suggestion_list_free(st_suggestion_t *suggestions, size_t count);
 
 /* --- BLACKLIST --- */

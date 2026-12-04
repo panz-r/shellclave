@@ -637,7 +637,15 @@ int main(int argc, char *argv[]) {
   /* Generate suggestions */
   if (do_suggest) {
     size_t sug_count = 0;
-    st_suggestion_t *suggestions = st_learner_suggest(learner, &sug_count);
+    st_suggestion_t *suggestions = NULL;
+    st_error_t suggest_error =
+        st_learner_suggest_checked(learner, &suggestions, &sug_count);
+    if (suggest_error != ST_OK) {
+      fprintf(stderr, "Error: cannot generate suggestions (%d)\n",
+              suggest_error);
+      st_learner_free(learner);
+      return 1;
+    }
 
     FILE *out = stdout;
     if (output_file) {

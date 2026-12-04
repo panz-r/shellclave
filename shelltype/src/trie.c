@@ -1318,7 +1318,10 @@ static size_t deduplicate(st_candidate_t *candidates, size_t count) {
   return write;
 }
 
-st_suggestion_t *st_learner_suggest(st_learner_t *learner, size_t *out_count) {
+st_error_t st_learner_suggest_checked(st_learner_t *learner,
+                                      st_suggestion_t **out_suggestions,
+                                      size_t *out_count) {
+  *out_suggestions = NULL;
   *out_count = 0;
 #ifdef SHELLTYPE_TEST_ALLOCATOR
   support_work = 0;
@@ -1339,12 +1342,12 @@ st_suggestion_t *st_learner_suggest(st_learner_t *learner, size_t *out_count) {
     for (size_t i = 0; i < ctx.count; i++)
       st_netpattern_free(&ctx.candidates[i].pattern);
     free(ctx.candidates);
-    return NULL;
+    return ST_ERR_FAILED;
   }
 
   if (ctx.count == 0) {
     free(ctx.candidates);
-    return NULL;
+    return ST_OK;
   }
 
   qsort(ctx.candidates, ctx.count, sizeof(st_candidate_t),
@@ -1360,7 +1363,7 @@ st_suggestion_t *st_learner_suggest(st_learner_t *learner, size_t *out_count) {
     for (size_t i = 0; i < ctx.count; i++)
       st_netpattern_free(&ctx.candidates[i].pattern);
     free(ctx.candidates);
-    return NULL;
+    return ST_OK;
   }
 
   st_suggestion_t *result = calloc(result_count, sizeof(st_suggestion_t));
@@ -1368,7 +1371,7 @@ st_suggestion_t *st_learner_suggest(st_learner_t *learner, size_t *out_count) {
     for (size_t i = 0; i < ctx.count; i++)
       st_netpattern_free(&ctx.candidates[i].pattern);
     free(ctx.candidates);
-    return NULL;
+    return ST_ERR_MEMORY;
   }
 
   for (size_t i = 0; i < result_count; i++) {
@@ -1383,8 +1386,15 @@ st_suggestion_t *st_learner_suggest(st_learner_t *learner, size_t *out_count) {
   }
   free(ctx.candidates);
 
+  *out_suggestions = result;
   *out_count = result_count;
-  return result;
+  return ST_OK;
+}
+
+st_suggestion_t *st_learner_suggest(st_learner_t *learner, size_t *out_count) {
+  st_suggestion_t *suggestions = NULL;
+  (void)st_learner_suggest_checked(learner, &suggestions, out_count);
+  return suggestions;
 }
 
 void st_suggestion_list_free(st_suggestion_t *suggestions, size_t count) {

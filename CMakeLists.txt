@@ -932,6 +932,12 @@ if(SHELLCLAVE_BUILD_TOOLS)
       shelltype/src)
     set_tests_properties(shelltype_tool_render_failure_test PROPERTIES
       LABELS shelltype)
+    shellclave_add_standalone_test(shelltype_tool_suggest_failure_test
+      shelltype/tests/test_tool_suggest_failure.c shelltype_test)
+    target_include_directories(shelltype_tool_suggest_failure_test PRIVATE
+      shelltype/src)
+    set_tests_properties(shelltype_tool_suggest_failure_test PROPERTIES
+      LABELS shelltype)
   endif()
   foreach(tool IN ITEMS anomaly_demo anomaly_calibrate)
     add_executable(${tool} shellgate/tools/${tool}.c)
