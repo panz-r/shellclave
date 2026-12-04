@@ -3333,6 +3333,30 @@ typedef struct {
   bool complete;
 } shell_source_glob_probe_t;
 
+/* Return the end of an opaque expansion, or position for a literal byte.
+ * An unfinished expansion owns the remaining source for this probe. */
+static SHELL_NONNULL(1) inline size_t
+    shell_source_glob_expansion_end(const char *input, size_t length,
+                                    size_t position) {
+  char c = input[position];
+  size_t after, open;
+  if (c == '$' || c == '`') {
+    bool recognized;
+    if (!shell_source_skip_double_quote_expansion(input, length, position,
+                                                  &recognized, &after))
+      return length;
+    if (recognized ||
+        shell_source_skip_variable_expansion(input, length, position, &after))
+      return after;
+  } else if ((c == '<' || c == '>') && shell_source_process_substitution_open(
+                                           input, length, position, &open)) {
+    return shell_source_find_balanced_parentheses(input, length, open, &after)
+               ? after
+               : length;
+  }
+  return position;
+}
+
 /* Required source at an opening '['. The probe is linear, but a failed probe
  * must not be repeated at another opener before its examined endpoint. Word
  * classifiers use the streaming recognizer above instead. Quoted and ANSI-C
@@ -3375,6 +3399,12 @@ static SHELL_NONNULL(1) inline shell_source_glob_probe_t
       cursor = quoted;
       continue;
     }
+    size_t expansion_end =
+        shell_source_glob_expansion_end(input, length, cursor);
+    if (expansion_end != cursor) {
+      cursor = expansion_end;
+      continue;
+    }
     if (shell_source_space((unsigned char)c) || strchr("|&;<>()", c))
       break;
     if (c == '[' && cursor + 1 < length &&
@@ -3393,6 +3423,11 @@ static SHELL_NONNULL(1) inline shell_source_glob_probe_t
             shell_source_logical_next_is(input, length, cursor, ']', &close)) {
           cursor = close + 1;
           break;
+        }
+        expansion_end = shell_source_glob_expansion_end(input, length, cursor);
+        if (expansion_end != cursor) {
+          cursor = expansion_end;
+          continue;
         }
         if (input[cursor] == '\\' && cursor + 1 < length)
           cursor++;

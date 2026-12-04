@@ -1148,13 +1148,13 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       // test command are not globs. A failed probe has examined its word, so
       // no opener inside that span repeats it.
       if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
-          i >= bracket_examined && i >= pathname_suppressed_until) {
+          !(*features & SHELL_FEAT_GLOBS) && i >= bracket_examined &&
+          i >= pathname_suppressed_until) {
         shell_source_glob_probe_t probe =
             shell_source_probe_glob_bracket(p, len, i);
+        bracket_examined = probe.after;
         if (probe.complete)
           *features |= SHELL_FEAT_GLOBS;
-        else
-          bracket_examined = probe.after;
       }
       break;
     default:

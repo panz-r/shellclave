@@ -2083,6 +2083,90 @@ static void source_redirect_fragment_graph_contracts(void) {
             memcmp(command->cmd.tokens[t], expected, strlen(expected)) == 0);
     }
   }
+  /* A redirection operand is not a command-position word, even if it
+   * contains an open subscript-looking bracket. A following ordinary `[` may
+   * be the command name. Keep the redirect target and argv spans separate. */
+  static const struct {
+    const char *source;
+    const char *target;
+    unsigned argv_count;
+    const char *argv[7];
+  } raw_brackets[] = {
+      {">f[ x ]", "f[", 2, {"x", "]"}},
+      {">f[ x ] cmd", "f[", 3, {"x", "]", "cmd"}},
+      {">f[ x ] [ x ]", "f[", 5, {"x", "]", "[", "x", "]"}},
+      {"&>>f[ x ] [ x ]", "f[", 5, {"x", "]", "[", "x", "]"}},
+      {"<f[ x ] [ x ]", "f[", 5, {"x", "]", "[", "x", "]"}},
+      {"cmd >f[ x ] [ x ]", "f[", 6, {"cmd", "x", "]", "[", "x", "]"}},
+  };
+  for (size_t c = 0; c < sizeof(raw_brackets) / sizeof(*raw_brackets); ++c) {
+    const char *source = raw_brackets[c].source;
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(source_draft.header_count == 1 &&
+          source_draft.headers[0].redirect_count ==
+              (strncmp(source, "&>>", 3) == 0 ? 2u : 1u));
+    const shell_source_redirect_t *redirect =
+        &source_draft.redirects[source_draft.headers[0].first_redirect];
+    CHECK(redirect->io.operand_end - redirect->io.operand_start ==
+          strlen(raw_brackets[c].target));
+    CHECK(!memcmp(source + redirect->io.operand_start, raw_brackets[c].target,
+                  strlen(raw_brackets[c].target)));
+    CHECK(shell_dep_graph_parse(source, length, "/workspace", &limits,
+                                &source_graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&source_graph).valid);
+    CHECK(source_graph_command_nodes() == 1);
+    const shell_dep_cmd_t *command = NULL;
+    for (uint32_t n = 0; n < source_graph.node_count; ++n)
+      if (source_graph.nodes[n].type == SHELL_NODE_CMD)
+        command = &source_graph.nodes[n].cmd;
+    CHECK(command != NULL &&
+          command->token_count == raw_brackets[c].argv_count);
+    for (uint32_t a = 0; a < raw_brackets[c].argv_count; ++a) {
+      const char *expected = raw_brackets[c].argv[a];
+      CHECK(command->token_lens[a] == strlen(expected) &&
+            !memcmp(command->tokens[a], expected, strlen(expected)));
+    }
+  }
+
+  /* Glob metadata must follow source word roles across inline documents.
+   * A here-string operand is never pathname-expanded; a later ordinary `*`
+   * still is, even if a literal `[[` starts the resumed source fragment.
+   * `${a[0]}` inside a redirect cannot close an outer glob bracket. */
+  static const struct {
+    const char *source;
+    uint32_t required, forbidden;
+  } literal_word_globs[] = {
+      {"<<<x [[ *", SHELL_FEAT_GLOBS, SHELL_FEAT_CONDITIONALS},
+      {"<<<x [[ [ab]", SHELL_FEAT_GLOBS, SHELL_FEAT_CONDITIONALS},
+      {"cmd <<<x [[ a[b]c", SHELL_FEAT_GLOBS, SHELL_FEAT_CONDITIONALS},
+      {"cat <<E [[ *\nx\nE\n", SHELL_FEAT_GLOBS, SHELL_FEAT_CONDITIONALS},
+      {"<<<x* [[ *", SHELL_FEAT_GLOBS, SHELL_FEAT_CONDITIONALS},
+      {"<<<x* [[ x", 0, SHELL_FEAT_GLOBS | SHELL_FEAT_CONDITIONALS},
+      {"<<<x[ab] [[ x", 0, SHELL_FEAT_GLOBS | SHELL_FEAT_CONDITIONALS},
+      {">f[${a[0]}", SHELL_FEAT_ARRAY | SHELL_FEAT_VARS, SHELL_FEAT_GLOBS},
+      {"x=2 >f[${a[@]}", SHELL_FEAT_ARRAY | SHELL_FEAT_VARS, SHELL_FEAT_GLOBS},
+      {"cmd >f[${a[0]}", SHELL_FEAT_ARRAY | SHELL_FEAT_VARS, SHELL_FEAT_GLOBS},
+      {"echo [ab]", SHELL_FEAT_GLOBS, 0},
+      {"echo [${a[0]}]", SHELL_FEAT_GLOBS | SHELL_FEAT_ARRAY, 0},
+  };
+  for (size_t c = 0;
+       c < sizeof(literal_word_globs) / sizeof(*literal_word_globs); ++c) {
+    const char *source = literal_word_globs[c].source;
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_fast(source, length, NULL, &fast) == SHELL_OK);
+    uint32_t features = 0;
+    for (uint32_t r = 0; r < fast.count; ++r)
+      features |= fast.cmds[r].features;
+    CHECK((features & literal_word_globs[c].required) ==
+          literal_word_globs[c].required);
+    CHECK((features & literal_word_globs[c].forbidden) == 0);
+  }
+
   /* Never discard *real* features from executable substitutions inside an
    * expandable heredoc body while clearing the resumed argv's false ones. */
   const char *expanded_body = "cat <<E [[ a == a ]]\n$( [[ -n foo ]] )\nE\n";
