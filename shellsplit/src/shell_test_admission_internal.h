@@ -22,7 +22,7 @@ static inline SHELL_NONNULL(1) bool shell_test_dispatch_unsupported(
     return false;
   if (dispatch.count == 2)
     return local[0].dynamic && local[1].unsafe_lookup;
-  return local[0].dynamic &&
+  return (local[0].dynamic || (local[0].roles & SHELL_TEST_NOT)) &&
          (local[1].dynamic || (local[1].roles & SHELL_TEST_LOOKUP)) &&
          local[2].unsafe_lookup;
 }

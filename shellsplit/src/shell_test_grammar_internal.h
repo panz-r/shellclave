@@ -120,15 +120,27 @@ shell_test_terminal_operand(shell_test_roles_t roles, bool known, bool number,
 static inline SHELL_NONNULL(1) shell_test_roles_t
     shell_test_static_roles(const char *spelling, size_t length) {
   shell_test_roles_t roles = 0;
-  if (length == 1)
-    return spelling[0] == '!'           ? SHELL_TEST_NOT
-           : spelling[0] == '('         ? SHELL_TEST_OPEN
-           : spelling[0] == ')'         ? SHELL_TEST_CLOSE
-           : spelling[0] == ']'         ? SHELL_TEST_END
-           : strchr("=<>", spelling[0]) ? SHELL_TEST_BINARY
-                                        : 0;
+  if (length == 1) {
+    switch (spelling[0]) {
+    case '!':
+      return SHELL_TEST_NOT;
+    case '(':
+      return SHELL_TEST_OPEN;
+    case ')':
+      return SHELL_TEST_CLOSE;
+    case ']':
+      return SHELL_TEST_END;
+    case '=':
+    case '<':
+    case '>':
+      return SHELL_TEST_BINARY;
+    default:
+      return 0;
+    }
+  }
   if (length == 2) {
-    if (spelling[0] == '-' && strchr("abcdefghkLnNoOprRsStuvwxzG", spelling[1]))
+    if (spelling[0] == '-' && spelling[1] &&
+        strchr("abcdefghkLnNoOprRsStuvwxzG", spelling[1]))
       roles |= SHELL_TEST_UNARY;
     if (spelling[0] == '-' && spelling[1] == 'v')
       roles |= SHELL_TEST_LOOKUP;
@@ -232,6 +244,10 @@ static inline SHELL_NONNULL(1) shell_test_dispatch_t
         result.kind = local[1].roles & SHELL_TEST_JOIN
                           ? SHELL_TEST_DISPATCH_JOIN
                           : SHELL_TEST_DISPATCH_BINARY;
+      } else if (local[1].dynamic) {
+        /* A captured middle word may become a binary operator, which takes
+         * precedence over both the ! and parenthesized-string shortcuts. */
+        result.kind = SHELL_TEST_DISPATCH_UNKNOWN;
       } else if (local[0].roles & SHELL_TEST_NOT) {
         result.first++;
         result.count--;

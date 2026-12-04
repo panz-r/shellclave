@@ -3066,14 +3066,33 @@ static void conditional_check_binary_and_compound_conditions(void) {
         CHECK(graph->edges[e].type != SHELL_EDGE_SUBST);
   }
   conditional_parse("echo \"$( [[ first -ef second || -r third ]] )\"");
-  conditional_parse("test left \"$operator\" right");
-  unsigned comparisons_count = 0;
-  for (unsigned i = 0; i < graph->node_count; ++i)
-    if (graph->nodes[i].type == SHELL_NODE_FILE_COMPARISON) {
-      ++comparisons_count;
-      CHECK(graph->nodes[i].file_comparison.predicates == 7);
+  /* Unknown binary operators have priority over both three-argument
+   * structural shortcuts. Compare the projected graph with a captured
+   * operator, including the counted subexpression under a fourth ! word. */
+  static const char *const projected_comparisons[] = {
+      "test left \"$operator\" right", "test ! \"$operator\" target",
+      "test '(' \"$operator\" ')'",    "[ ! \"$operator\" target ]",
+      "[ '(' \"$operator\" ')' ]",     "test ! ! \"$operator\" target",
+      "test ! '(' \"$operator\" ')'",
+  };
+  for (unsigned c = 0;
+       c < sizeof(projected_comparisons) / sizeof(*projected_comparisons);
+       ++c) {
+    for (unsigned capture = 0; capture < 2; ++capture) {
+      if (capture)
+        conditional_parse_test_operator(projected_comparisons[c], "3:-nt,");
+      else
+        conditional_parse(projected_comparisons[c]);
+      unsigned comparisons_count = 0;
+      for (unsigned i = 0; i < graph->node_count; ++i)
+        if (graph->nodes[i].type == SHELL_NODE_FILE_COMPARISON) {
+          ++comparisons_count;
+          CHECK(graph->nodes[i].file_comparison.predicates ==
+                (capture ? SHELL_FILE_COMPARE_NEWER : 7));
+        }
+      CHECK(comparisons_count == 1);
     }
-  CHECK(comparisons_count == 1);
+  }
   conditional_current = "[[ -n \"$left\" && -n \"$right";
   CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
                           NULL, conditional_draft) == SHELL_SOURCE_INCOMPLETE);
@@ -4207,6 +4226,33 @@ static void presence_check_opaque_unsets(void) {
                        "[[ -v CONFIG ]]") == SHELL_CONDITIONAL_FALSE);
 }
 
+static void presence_check_test_operator_bytes(void) {
+  static const char nul[] = {0};
+  static const char dash_nul[] = {'-', 0};
+  static const struct {
+    const char *words[3];
+    size_t lengths[3], count;
+    unsigned expected;
+  } cases[] = {
+      {{"x", nul, "y"}, {1, 1, 1}, 3, SHELL_TEST_ERROR_RESULT},
+      {{dash_nul, "x", NULL}, {2, 1, 0}, 2, SHELL_TEST_ERROR_RESULT},
+      {{"x", "=", "x"}, {1, 1, 1}, 3, SHELL_TEST_TRUE},
+      {{"-n", "x", NULL}, {2, 1, 0}, 2, SHELL_TEST_TRUE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    CHECK(shell_source_operation_begin_owned("test", 4));
+    shell_test_value_t values[3] = {0};
+    for (size_t j = 0; j < cases[i].count; j++)
+      shell_test_set_value(&values[j], cases[i].words[j], cases[i].lengths[j]);
+    shell_test_program_t p = {0};
+    bool ok = shell_test_compile(values, cases[i].count, false, &p) &&
+              shell_test_evaluate(&p, unexpected_test_lookup, &p) ==
+                  cases[i].expected;
+    shell_source_operation_end();
+    CHECK(ok);
+  }
+}
+
 static void presence_check_prepared_test_values(void) {
   static const char *const operands[] = {"-n", "\"$VALUE\"", "-a", "'('",
                                          "''", "')'",        "]"};
@@ -4446,6 +4492,7 @@ static void presence_check_parenthesized_tests(void) {
   CHECK(presence_truth(source) == SHELL_CONDITIONAL_TRUE);
   CHECK(has_file_read("important.txt"));
   presence_check_prepared_test_values();
+  presence_check_test_operator_bytes();
   presence_check_projected_test_alternatives();
 }
 
@@ -4948,6 +4995,8 @@ static int run_presence(int argc, char **argv) {
                                 graph) == SHELL_DEP_EPARSE);
   }
   static const char *const unsafe_tests[] = {
+      "test ! \"$operator\" \"$name\"",
+      "[ ! ! \"$operator\" \"$name\" ]",
       "test -t -o -v 'a[$(printf marker)]'",
       "[ -t -o -v 'a[$(printf marker)]' ]",
       "test '(' -t -o -v 'a[$(printf marker)]' ')'",
