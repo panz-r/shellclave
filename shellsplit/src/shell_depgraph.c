@@ -20870,16 +20870,38 @@ static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
         return false;
     }
     size_t keyword_end;
+    if (!shell_source_match_plain_word(group->start, group->length, 0, "case",
+                                       4, &keyword_end))
+      return false;
+    uintptr_t base = (uintptr_t)group->start;
+    uintptr_t selector = (uintptr_t)group->case_selector;
+    if (!group->case_selector || !group->case_selector_length ||
+        selector < base || selector - base < keyword_end ||
+        selector - base >= position ||
+        group->case_selector_length >= position - (selector - base))
+      return false;
+    /* The selector may contain nested documents. Replay with private bounded
+     * scratch, not the ambient source operation (which may belong to a caller
+     * or have no workspace). Keep structural checks even on exhaustion. */
+    _Alignas(max_align_t) unsigned char scratch[16384];
+    shell_source_operation_t previous = shell_source_operation_suspend();
+    shell_source_operation_begin(group->start, group->length);
+    shell_source_workspace_scope_t scope =
+        shell_source_workspace_begin_retained(group->start, group->length,
+                                              scratch, sizeof(scratch));
     shell_source_case_header_t header;
-    return shell_source_match_plain_word(group->start, group->length, 0, "case",
-                                         4, &keyword_end) &&
-           shell_source_case_read_selector(group->start, group->length,
-                                           keyword_end, &header) ==
-               SHELL_SOURCE_CASE_COMPLETE &&
-           header.selector_end < position &&
-           group->case_selector == group->start + header.selector_start &&
-           group->case_selector_length ==
-               header.selector_end - header.selector_start;
+    shell_source_case_header_status_t status = shell_source_case_read_selector(
+        group->start, group->length, keyword_end, &header);
+    bool limited =
+        shell_source_scratch_exhausted() || shell_source_work_exhausted();
+    shell_source_workspace_end(scope);
+    shell_source_operation_end();
+    shell_source_operation_restore(previous);
+    return group->case_selector == group->start + header.selector_start &&
+           (limited || (status == SHELL_SOURCE_CASE_COMPLETE &&
+                        header.selector_end < position &&
+                        group->case_selector_length ==
+                            header.selector_end - header.selector_start));
   }
   default:
     return false;
@@ -21606,6 +21628,31 @@ static bool dep_word_has_process_input(const char *word, size_t length) {
   return false;
 }
 
+/* Negative source proofs in the public validator must not rely on the
+ * construction workspace, or mistake scratch exhaustion for absence of an
+ * expansion. Use private bounded storage as for other source replay checks. */
+static SHELL_NONNULL(1, 3) bool dep_validation_word_may_match(
+    const char *word, size_t length, bool (*matches)(const char *, size_t)) {
+  _Alignas(max_align_t) unsigned char scratch[16384];
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(word, length);
+  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
+      word, length, scratch, sizeof(scratch));
+  bool matched = matches(word, length);
+  bool limited =
+      shell_source_scratch_exhausted() || shell_source_work_exhausted();
+  shell_source_workspace_end(scope);
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return matched || limited;
+}
+
+static SHELL_NONNULL(1) bool dep_validation_word_may_substitute(
+    const char *word, size_t length) {
+  return dep_validation_word_may_match(
+      word, length, shell_source_word_has_executable_substitution);
+}
+
 /* A redirect-free simple command or conditional with no possible assignment
  * expansion needs a potentially reached expansion-bearing retained word to
  * receive substitution bytes. Assignment ownership is deliberately
@@ -21642,8 +21689,9 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
           if (offset >= 3 && offset - 3 <= cmd->conditional_expression_length &&
               node->primary.operand_lengths[side] <=
                   cmd->conditional_expression_length - (offset - 3) &&
-              has_substitution(cmd->conditional_expression + (offset - 3),
-                               node->primary.operand_lengths[side]))
+              dep_validation_word_may_match(
+                  cmd->conditional_expression + (offset - 3),
+                  node->primary.operand_lengths[side], has_substitution))
             return true;
         }
       }
@@ -21653,8 +21701,9 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
       return false;
     for (unsigned i = 0; i < cmd->conditional_operand_count; ++i)
       if (cmd->conditional_operands[i] &&
-          has_substitution(cmd->conditional_operands[i],
-                           cmd->conditional_operand_lengths[i]))
+          dep_validation_word_may_match(cmd->conditional_operands[i],
+                                        cmd->conditional_operand_lengths[i],
+                                        has_substitution))
         return true;
     return false;
   }
@@ -21662,7 +21711,9 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
       cmd->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
   for (uint32_t i = 0; i < cmd->token_count; i++)
-    if (cmd->tokens[i] && has_substitution(cmd->tokens[i], cmd->token_lens[i]))
+    if (cmd->tokens[i] &&
+        dep_validation_word_may_match(cmd->tokens[i], cmd->token_lens[i],
+                                      has_substitution))
       return true;
   return false;
 }
@@ -21701,14 +21752,19 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
 
 /* Expandable heredocs are not ordinary shell words: quotes are literal,
  * and process substitutions are suppressed. Match the construction scanner. */
-static bool dep_heredoc_word_consumer_valid(const shell_dep_doc_t *doc) {
-  if ((doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) || !doc->value)
-    return false;
+static SHELL_NONNULL(1) bool dep_heredoc_has_substitution(const char *word,
+                                                          size_t length) {
   shell_source_substitution_scan_t scan = {
       .scope = {.heredoc = true, .suppress_process = true}};
-  dep_token_t body = {doc->value, doc->value_len}, substitution;
+  dep_token_t body = {word, length}, substitution;
   return dep_next_word_substitution(&body, &scan, &substitution) ==
          SHELL_SOURCE_SCAN_FOUND;
+}
+
+static bool dep_heredoc_word_consumer_valid(const shell_dep_doc_t *doc) {
+  return !(doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) && doc->value &&
+         dep_validation_word_may_match(doc->value, doc->value_len,
+                                       dep_heredoc_has_substitution);
 }
 
 /* The single-primary evaluator uses offsets into one source.
@@ -22057,8 +22113,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_validation_file_capture_owner(
     if (doc->path_len < cmd->token_lens[i] &&
         dep_validation_span_contains(cmd->tokens[i], cmd->token_lens[i],
                                      doc->path, doc->path_len) &&
-        shell_source_word_has_executable_substitution(cmd->tokens[i],
-                                                      cmd->token_lens[i]))
+        dep_validation_word_may_substitute(cmd->tokens[i], cmd->token_lens[i]))
       return true;
   return false;
 }
@@ -23509,8 +23564,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
                SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)) != 0 &&
              g->nodes[e->to].doc.path &&
-             shell_source_word_has_executable_substitution(
-                 g->nodes[e->to].doc.path, g->nodes[e->to].doc.path_len) &&
+             dep_validation_word_may_substitute(g->nodes[e->to].doc.path,
+                                                g->nodes[e->to].doc.path_len) &&
              e->target_fd == SHELL_DEP_FD_NONE;
       } else if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0) {
         ok = ok &&
@@ -23523,7 +23578,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                  dep_heredoc_word_consumer_valid(&g->nodes[e->to].doc)) ||
                 (g->nodes[e->to].doc.kind == SHELL_DOC_HERESTRING &&
                  g->nodes[e->to].doc.value &&
-                 shell_source_word_has_executable_substitution(
+                 dep_validation_word_may_substitute(
                      g->nodes[e->to].doc.value,
                      g->nodes[e->to].doc.value_len))))) &&
              e->target_fd == SHELL_DEP_FD_NONE;

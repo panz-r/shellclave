@@ -343,8 +343,10 @@ shell_visit_decoded_word(const char *text, size_t length,
  * does not classify assignment-shaped argument/FILE-operand expansion (e.g.
  * Bash's `name=~`); semantic consumers
  * must establish the word's expansion context separately. Returns false for
- * a dynamic, malformed, or invalid word. The visitor and decoded_length have
- * the same successful-prefix and optional measurement semantics as above. */
+ * a dynamic, malformed, invalid, or unsupported word even when the visitor
+ * would stop before the problematic fragment. The full value is established
+ * before calling the visitor. The visitor and decoded_length have the same
+ * successful-prefix and optional measurement semantics as above. */
 bool shell_visit_static_word(const char *text, size_t length,
                              shell_decoded_word_visitor_t visitor,
                              void *context, size_t *decoded_length)

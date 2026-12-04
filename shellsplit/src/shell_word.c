@@ -140,9 +140,17 @@ bool shell_visit_static_word(const char *text, size_t length,
       shell_source_bytes_status(text, length) == SHELL_SOURCE_COMPLETE &&
       shell_source_skip_complete_shell_word(text, length, 0, &after) &&
       after == length &&
-      shell_word_visit_static_value(text, length,
-                                    visitor ? visit_application_byte : NULL,
-                                    &visit, decoded_length);
+      shell_word_visit_static_value(text, length, NULL, NULL, decoded_length);
+  /* A successful prefix is meaningful only after establishing that the
+   * complete static value exists. The low-level decoder deliberately permits
+   * early termination before a later unsupported ANSI-C escape. */
+  if (valid && visitor) {
+    valid = !shell_source_scratch_exhausted() &&
+            !shell_source_work_exhausted() &&
+            shell_process_visit_word_value(text, length, visit_application_byte,
+                                           &visit,
+                                           decoded_length) == SHELL_PROCESS_OK;
+  }
   shell_process_status_t status =
       finish_word_scope(valid ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE);
   free(index);

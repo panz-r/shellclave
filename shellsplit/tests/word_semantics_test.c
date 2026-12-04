@@ -5007,6 +5007,90 @@ static void semantics_test_static_word_boundaries(void) {
   }
 }
 
+/* The static predicate must establish the complete value even when an
+ * application requests only a prefix. A low-level decoded visitor retains
+ * its deliberately weaker successful-prefix contract. */
+static void semantics_test_static_prefix_admission(void) {
+  static const char *const invalid[] = {
+      "a$'\\u00e9'",
+      "a$'\\U00110000'",
+      "$'a\\u00e9'",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+    size_t length = SIZE_MAX;
+    CHECK(!shell_visit_static_word(invalid[i], strlen(invalid[i]), NULL, NULL,
+                                   &length) &&
+          length == 0);
+    semantics_source_capture_t capture = {.stop_after = 1};
+    CHECK(!shell_visit_static_word(invalid[i], strlen(invalid[i]),
+                                   semantics_capture_decoded_byte, &capture,
+                                   &length));
+    CHECK(length == 0 && capture.length == 0);
+  }
+  const char valid[] = "a$'\\u0042'c";
+  semantics_source_capture_t capture = {.stop_after = 1};
+  size_t length = SIZE_MAX;
+  CHECK(shell_visit_static_word(valid, sizeof(valid) - 1,
+                                semantics_capture_decoded_byte, &capture,
+                                &length));
+  CHECK(length == 1 && capture.length == 1 && capture.bytes[0] == 'a');
+  const char unsupported[] = "a$'\\u00e9'";
+  capture = (semantics_source_capture_t){.stop_after = 1};
+  CHECK(shell_visit_decoded_word(unsupported, sizeof(unsupported) - 1,
+                                 semantics_capture_decoded_byte, &capture,
+                                 &length) == SHELL_PROCESS_OK);
+  CHECK(length == 1 && capture.length == 1 && capture.bytes[0] == 'a');
+}
+
+/* Construction has source-sized scratch, whereas external validation uses
+ * bounded private storage. Long nested heredoc delimiters must not be
+ * mistaken for absent expansion or malformed case selectors. */
+static void semantics_test_graph_nested_document_validation(void) {
+  static const char *const formats[] = {
+      "echo $%s",
+      "echo >$%s",
+      "cat <<<$%s",
+      "cat <<EOF\n$%s\nEOF\n",
+      "cat <%s",
+      "[[ $%s == x ]]",
+      "case $%s in x) :;; esac",
+      "echo $(echo short) $%s$(<file)",
+  };
+  shellsplit_graph_fixture_t fixture;
+  CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_SOURCE, 4096,
+                                      1, false, 0));
+  for (size_t n = 10; n <= 300; n += 290) {
+    char delimiter[301];
+    memset(delimiter, 'D', n);
+    delimiter[n] = '\0';
+    char body[640];
+    int body_length = snprintf(body, sizeof(body), "(cat <<'%s'\nhi\n%s\n)",
+                               delimiter, delimiter);
+    CHECK(body_length > 0 && (size_t)body_length < sizeof(body));
+    for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i) {
+      char source[768];
+      int length = snprintf(source, sizeof(source), formats[i], body);
+      CHECK(length > 0 && (size_t)length < sizeof(source));
+      shell_dep_graph_t *graph = fixture.graph[0];
+      CHECK(shell_dep_graph_parse(source, (size_t)length, "/tmp",
+                                  &fixture.limits, graph) == SHELL_DEP_OK);
+      shell_dep_graph_validation_t validation = shell_dep_graph_validate(graph);
+      if (!validation.valid)
+        fprintf(stderr, "nested document validation case %zu length %zu: %s\n",
+                i, n, validation.errors[0].msg);
+      CHECK(validation.valid && validation.error_count == 0);
+      /* Retained source metadata is still checked when replay succeeds. */
+      if (i == 6) {
+        CHECK(graph->nodes[0].type == SHELL_NODE_GROUP);
+        graph->nodes[0].group.case_selector_length--;
+        CHECK(!shell_dep_graph_validate(graph).valid);
+        graph->nodes[0].group.case_selector_length++;
+      }
+    }
+  }
+  shellsplit_graph_fixture_destroy(&fixture);
+}
+
 static void semantics_test_nested_background_metadata(void) {
   static const struct {
     const char *source;
@@ -5242,6 +5326,8 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_standalone_word_metadata();
   semantics_test_expansion_escape_metadata();
   semantics_test_static_word_boundaries();
+  semantics_test_static_prefix_admission();
+  semantics_test_graph_nested_document_validation();
   semantics_test_nested_background_metadata();
   semantics_test_nested_group_metadata();
   semantics_test_static_word_source_bytes();
