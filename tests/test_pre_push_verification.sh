@@ -141,4 +141,27 @@ fi
 "$verify"
 commit=$(g rev-parse HEAD)
 run_hook
+
+# The real project registers consumer tests only in a non-instrumented
+# build. A cached coverage, sanitizer or fuzz configuration must not silently
+# turn the normal verification build into a profile that omits those tests.
+cat >> CMakeLists.txt <<'CMAKE'
+if(NOT SHELLCLAVE_ENABLE_SANITIZERS AND NOT SHELLCLAVE_ENABLE_TSAN
+    AND NOT SHELLCLAVE_ENABLE_COVERAGE AND NOT SHELLCLAVE_BUILD_FUZZERS)
+  add_test(NAME consumer COMMAND ${CMAKE_COMMAND} -E false)
+endif()
+CMAKE
+g commit -qam 'fail ordinary consumer integration test'
+for option in SHELLCLAVE_ENABLE_COVERAGE SHELLCLAVE_ENABLE_SANITIZERS SHELLCLAVE_ENABLE_TSAN SHELLCLAVE_BUILD_FUZZERS; do
+  rm -f "$stamp"
+  cmake -S . -B "$SHELLCLAVE_PREPUSH_BUILD_ROOT/normal" \
+    -DSHELLCLAVE_ENABLE_COVERAGE=OFF -DSHELLCLAVE_ENABLE_SANITIZERS=OFF \
+    -DSHELLCLAVE_ENABLE_TSAN=OFF -DSHELLCLAVE_BUILD_FUZZERS=OFF >/dev/null
+  cmake -S . -B "$SHELLCLAVE_PREPUSH_BUILD_ROOT/normal" -D"$option"=ON >/dev/null
+  expect_failure "cached $option bypassed consumer tests" "$verify"
+  if [ -e "$stamp" ]; then
+    echo "FAIL: stamp published with cached $option" >&2
+    status=1
+  fi
+done
 exit "$status"

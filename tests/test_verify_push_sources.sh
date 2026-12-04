@@ -83,4 +83,34 @@ if (
     echo "FAIL: failed submodule worktree status was accepted" >&2
     status=1
 fi
+# A replacement commit makes ordinary Git status consider different bytes
+# clean under the original commit's object ID. Certification must ignore it.
+# verify-push exports this setting to CTest. Enable replacements for the
+# fixture so the check must disable them itself.
+unset GIT_NO_REPLACE_OBJECTS
+g init -q "$work/replaced"
+cd "$work/replaced"
+echo original > source
+g add source
+g commit -q -m original
+original=$(g rev-parse HEAD)
+echo replacement > source
+g commit -q -am replacement
+replacement=$(g rev-parse HEAD)
+g replace "$original" "$replacement"
+g update-ref HEAD "$original"
+[ "$(g rev-parse HEAD)" = "$original" ]
+[ "$(cat source)" = replacement ]
+replacement_status=$(g status --porcelain)
+if [ -n "$replacement_status" ]; then
+    echo "FAIL: the replacement ref did not make the fixture appear clean" >&2
+    exit 1
+fi
+if check; then
+    echo "FAIL: a replacement commit concealed modified sources" >&2
+    status=1
+fi
+g replace -d "$original" >/dev/null
+g restore --source="$original" --staged --worktree source
+check || { echo "FAIL: original source tree was refused" >&2; status=1; }
 exit "$status"

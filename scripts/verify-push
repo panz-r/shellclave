@@ -20,6 +20,10 @@ stamp_digest() {
 }
 
 require_clean_sources() {
+  # Replacement refs can make Git inspect a different tree under HEAD's
+  # original object ID. Verify the actual committed objects, including in
+  # submodule subprocesses, not a local replacement view.
+  export GIT_NO_REPLACE_OBJECTS=1
   # Both index flags suppress worktree inspection. A verification stamp must
   # identify the bytes in the committed tree, not a locally hidden edit.
   local index_entries entry
@@ -88,6 +92,8 @@ reference_bash=$("$repo_root/scripts/prepare-reference-bash" "$build_root/refere
 echo "verify-push: configuring normal build"
 cmake -S . -B "$normal_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
   -DSHELLCLAVE_BUILD_TOOLS=ON \
+  -DSHELLCLAVE_ENABLE_SANITIZERS=OFF -DSHELLCLAVE_ENABLE_TSAN=OFF \
+  -DSHELLCLAVE_ENABLE_COVERAGE=OFF -DSHELLCLAVE_BUILD_FUZZERS=OFF \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
 cmake --build "$normal_build"
 cmake --build "$normal_build" --target format-check clang-analyze
@@ -96,7 +102,8 @@ ctest --test-dir "$normal_build" --output-on-failure --no-tests=error
 echo "verify-push: configuring sanitizer build"
 cmake -S . -B "$asan_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
   -DSHELLCLAVE_BUILD_TOOLS=ON \
-  -DSHELLCLAVE_ENABLE_SANITIZERS=ON \
+  -DSHELLCLAVE_ENABLE_SANITIZERS=ON -DSHELLCLAVE_ENABLE_TSAN=OFF \
+  -DSHELLCLAVE_ENABLE_COVERAGE=OFF -DSHELLCLAVE_BUILD_FUZZERS=OFF \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
 cmake --build "$asan_build"
 ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=1} \
@@ -107,6 +114,8 @@ echo "verify-push: configuring fuzz build"
 cmake -S . -B "$fuzz_build" -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DSHELLCLAVE_BUILD_FUZZERS=ON \
+  -DSHELLCLAVE_ENABLE_SANITIZERS=OFF -DSHELLCLAVE_ENABLE_TSAN=OFF \
+  -DSHELLCLAVE_ENABLE_COVERAGE=OFF \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash" \
   -DSHELLCLAVE_FUZZ_RUNS="$fuzz_runs" \
   -DSHELLCLAVE_FUZZ_MAX_LEN="$fuzz_max_len"
