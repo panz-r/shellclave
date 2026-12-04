@@ -56,6 +56,14 @@ static void print_usage(const char *prog) {
   printf("  -h          Show this help\n");
 }
 
+static bool finish_report(void) {
+  if (fflush(stdout) != 0 || ferror(stdout)) {
+    fprintf(stderr, "Error: could not write anomaly report\n");
+    return false;
+  }
+  return true;
+}
+
 static void print_result(const char *cmd, double score, bool detected,
                          bool updated) {
   printf("[%s] score=%.2f", cmd, score);
@@ -169,7 +177,7 @@ int main(int argc, char **argv) {
       do_compact = true;
     } else if (strcmp(argv[i], "-h") == 0) {
       print_usage(argv[0]);
-      return 0;
+      return finish_report() ? 0 : 1;
     } else {
       fprintf(stderr, "Unknown option: %s\n", argv[i]);
       print_usage(argv[0]);
@@ -272,6 +280,8 @@ int main(int argc, char **argv) {
                                         : "longer than the line buffer");
         if (learning)
           not_learned++;
+        else
+          input_failed = true;
         continue;
       }
       /* The line is the source exactly as read: trailing blanks can be an
@@ -293,6 +303,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Could not parse command sequence\n");
         if (learning)
           not_learned++;
+        else
+          input_failed = true;
         continue;
       }
 
@@ -366,5 +378,6 @@ int main(int argc, char **argv) {
   }
 
   sg_anomaly_model_free(model);
-  return save_failed || input_failed || not_learned != 0 ? 1 : 0;
+  bool output_ok = finish_report();
+  return save_failed || input_failed || not_learned != 0 || !output_ok ? 1 : 0;
 }

@@ -910,6 +910,10 @@ if(SHELLCLAVE_BUILD_TOOLS)
       shellsplit/tests/test_env_screener_demo_error.c shellsplit_test)
     set_tests_properties(shellsplit_env_screener_demo_error_test PROPERTIES
       LABELS shellsplit)
+    shellclave_add_standalone_test(shellsplit_relative_entropy_demo_error_test
+      shellsplit/tests/test_relative_entropy_demo_error.c shellsplit_test)
+    set_tests_properties(shellsplit_relative_entropy_demo_error_test PROPERTIES
+      LABELS shellsplit)
   endif()
   add_executable(shelltype_tool shelltype/tools/shelltype-tool.c)
   shellclave_project_target(shelltype_tool)
@@ -950,6 +954,13 @@ if(SHELLCLAVE_BUILD_TOOLS)
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_anomaly_demo.cmake)
     set_tests_properties(shellgate_anomaly_demo_training PROPERTIES
       LABELS shellgate)
+    add_test(NAME shellclave_demo_io
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_demo_io.py"
+        $<TARGET_FILE:env_screener_demo> $<TARGET_FILE:relative_entropy_demo>
+        $<TARGET_FILE:anomaly_demo>)
+    set_tests_properties(shellclave_demo_io PROPERTIES
+      LABELS "shellsplit;shellgate" TIMEOUT 60)
   endif()
 endif()
 

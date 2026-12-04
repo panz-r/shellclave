@@ -265,6 +265,14 @@ void print_usage(const char *prog) {
   fprintf(stderr, "  %s MY_SECRET=randomHighEntropyString\n", prog);
 }
 
+static int finish_report(void) {
+  if (fflush(stdout) != 0 || ferror(stdout)) {
+    fprintf(stderr, "Error: could not write screening report\n");
+    return 1;
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   const char *var_eq_value = NULL;
   double threshold = SHELL_ENV_SCREENER_POSTERIOR_THRESHOLD;
@@ -305,8 +313,8 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (optind >= argc) {
-    fprintf(stderr, "Error: VAR=VALUE argument required\n\n");
+  if (argc - optind != 1) {
+    fprintf(stderr, "Error: exactly one VAR=VALUE argument required\n\n");
     print_usage(argv[0]);
     return 1;
   }
@@ -355,7 +363,7 @@ int main(int argc, char **argv) {
     print_summary(name, value, 0.0, true, false, threshold);
     free(name);
     free(value);
-    return 0;
+    return finish_report();
   }
 
   if (is_empty_value(value)) {
@@ -363,7 +371,7 @@ int main(int argc, char **argv) {
     print_summary(name, value, 0.0, false, false, threshold);
     free(name);
     free(value);
-    return 0;
+    return finish_report();
   }
 
   bool passes_min_length = (int)strlen(value) >= min_length;
@@ -373,7 +381,7 @@ int main(int argc, char **argv) {
     print_summary(name, value, 0.0, false, false, threshold);
     free(name);
     free(value);
-    return 0;
+    return finish_report();
   }
 
   /* The library returns zero before computing evidence for values below
@@ -386,7 +394,7 @@ int main(int argc, char **argv) {
     print_summary(name, value, 0.0, false, true, threshold);
     free(name);
     free(value);
-    return 0;
+    return finish_report();
   }
 
   double suffix_entropy = 0;
@@ -428,5 +436,5 @@ int main(int argc, char **argv) {
   free(name);
   free(value);
 
-  return 0;
+  return finish_report();
 }
