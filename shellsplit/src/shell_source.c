@@ -77,7 +77,8 @@ static SHELL_NONNULL(1, 2, 3) shell_process_status_t
   source_collector_t *collector = context;
   shell_source_result_t *out = collector->result;
   collector->redirect_word = *word;
-  if (out->redirect_count == SHELL_SOURCE_MAX_REDIRECTS ||
+  if (word->remaining_operations >
+          SHELL_SOURCE_MAX_REDIRECTS - out->redirect_count ||
       (op->kind == SHELL_GROUP_IO_HEREDOC &&
        out->heredoc_count == SHELL_SOURCE_MAX_HEREDOCS)) {
     collector->failure = SHELL_SOURCE_TRUNCATED;

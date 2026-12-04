@@ -1718,10 +1718,12 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
                 : move_target  ? SHELL_GROUP_IO_MOVE_FD
                                : SHELL_GROUP_IO_DUP_FD;
     }
+    word.remaining_operations = combined ? 2 : 1;
     shell_process_status_t status = visitor(context, &op, &word);
     if (status != SHELL_PROCESS_OK)
       return status;
     if (combined) {
+      word.remaining_operations = 1;
       op.fd = 2;
       status = visitor(context, &op, &word);
       if (status != SHELL_PROCESS_OK)

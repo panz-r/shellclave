@@ -275,6 +275,46 @@ static bool process_substitution_pattern_scope(void) {
   return true;
 }
 
+/* A combined redirect must not be published as a partial pair. */
+static bool combined_redirect_capacity(void) {
+  static const char *const forms[] = {" &>f", " &>>f", " >&file", " 1>&file"};
+  char source[3 * SHELL_SOURCE_MAX_REDIRECTS + 16];
+  for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); ++i) {
+    size_t end = 0;
+    source[end++] = ':';
+    for (unsigned j = 0; j < SHELL_SOURCE_MAX_REDIRECTS - 1; ++j) {
+      memcpy(source + end, " >f", 3);
+      end += 3;
+    }
+    size_t suffix = strlen(forms[i]);
+    memcpy(source + end, forms[i], suffix);
+    CHECK(shell_parse_draft(source, end + suffix, NULL, &draft) ==
+          SHELL_SOURCE_TRUNCATED);
+    CHECK(!draft.work_limit_exceeded && draft.header_count == 1 &&
+          draft.redirect_count == SHELL_SOURCE_MAX_REDIRECTS - 1);
+    CHECK(draft.headers[0].redirect_count == draft.redirect_count &&
+          draft.headers[0].first_redirect == 0 &&
+          draft.redirects[draft.redirect_count - 1].next == UINT32_MAX &&
+          draft.redirects[draft.redirect_count - 1].io.source_end == end);
+    /* Two available slots must still admit the complete pair. */
+    end -= 3;
+    memcpy(source + end, forms[i], suffix);
+    CHECK(shell_parse_draft(source, end + suffix, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.redirect_count == SHELL_SOURCE_MAX_REDIRECTS &&
+          draft.headers[0].redirect_count == draft.redirect_count);
+    const shell_source_redirect_t *first =
+        &draft.redirects[draft.redirect_count - 2];
+    const shell_source_redirect_t *second = first + 1;
+    CHECK(first->io.fd == 1 && second->io.fd == 2 &&
+          first->io.source_start == second->io.source_start &&
+          first->io.source_end == second->io.source_end &&
+          first->next == draft.redirect_count - 1 &&
+          second->next == UINT32_MAX);
+  }
+  return true;
+}
+
 /* Punctuation inside a parameter value does not end the shell word. */
 static bool parameter_value_punctuation_globs(void) {
   static const struct {
@@ -316,6 +356,7 @@ int main(void) {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"combined redirect capacity", combined_redirect_capacity},
       {"parameter value punctuation globs", parameter_value_punctuation_globs},
       {"fragmented glob features", fragmented_glob_features},
       {"fragmented glob abstraction", fragmented_glob_abstraction},

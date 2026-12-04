@@ -118,7 +118,9 @@ typedef struct {
  * All io source offsets are relative to this source. heredoc is the associated
  * framing index, or UINT32_MAX for another kind of redirection. Dynamic DUP_FD
  * targets which are not exact scalar names retain target_fd NONE, empty name
- * spans, and their full source operand. This is lexical classification, not
+ * spans, and their full source operand. Combined redirects retain their two
+ * operations together; exhaustion of the redirect table cannot split a pair.
+ * This is lexical classification, not
  * routing: unresolved legacy >&word may become combined pathname output at
  * execution. No concrete target or effective byte flow is implied. */
 typedef struct {

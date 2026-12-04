@@ -13,6 +13,8 @@
 typedef struct {
   uint32_t start, end;
   bool complete;
+  /* Operations still to be visited for this redirect, including this one. */
+  unsigned remaining_operations;
 } shell_redirect_word_t;
 
 /* Visit a preframed redirect list using the processor's shared classifier.
