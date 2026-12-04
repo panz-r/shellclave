@@ -1008,9 +1008,10 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         (c == '?' || c == '*' || c == '+' || c == '@' || c == '!')) {
       size_t extglob_after = 0;
       if (shell_source_skip_extglob(p, len, i, &extglob_after)) {
-        *features |= SHELL_FEAT_EXTGLOB;
-        /* Pattern punctuation is literal here; active expansions still run.
-         * Their executable children establish independent command contexts. */
+        /* Scalar assignment values suppress pathname expansion, but
+         * substitutions within them still have their own command context. */
+        if (i >= pathname_suppressed_until)
+          *features |= SHELL_FEAT_EXTGLOB;
         detect_expansion_features(p + i, extglob_after - i, false, false,
                                   features, false);
         i = (uint32_t)extglob_after;

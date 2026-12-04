@@ -18470,6 +18470,45 @@ TEST(unsupported_conditional_lexical_identity) {
   return true;
 }
 
+TEST(scalar_extglob_pathname_context) {
+  static const struct {
+    const char *source;
+    bool glob;
+  } cases[] = {
+      {"x=*(a)", false},
+      {"export x=*(a)", false},
+      {"export >f x=@(a)", false},
+      {"export <<<x x=@(a)", false},
+      {"echo $(x=*(a))", false},
+      {"echo $(export x=*(a))", false},
+      {"echo $(x=@($(echo x)))", false},
+      {"echo x=@(a)", true},
+      {"echo $(echo @(a))", true},
+      {"x=@($(echo *))", true},
+      {"echo $(x=@($(echo @(a))))", true},
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
+    const char *source = cases[i].source;
+    shell_parse_result_t parsed = {0};
+    CHECK(shell_parse_fast(source, strlen(source), NULL, &parsed) == SHELL_OK);
+    uint32_t features = 0;
+    for (uint32_t j = 0; j < parsed.count; j++)
+      features |= parsed.cmds[j].features;
+    CHECK(((features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0) ==
+          cases[i].glob);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool glob = false;
+    for (size_t j = 0; j < count; j++)
+      glob |= commands[j].has_globs;
+    shell_commands_free(commands, count);
+    CHECK(glob == cases[i].glob);
+  }
+  return true;
+}
+
 static int run_corpus(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -18485,6 +18524,7 @@ static int run_corpus(int argc, char **argv) {
   RUN(descriptor_graph_routes_and_identities);
   RUN(public_iterator_case_roles);
   RUN(unsupported_conditional_lexical_identity);
+  RUN(scalar_extglob_pathname_context);
   printf("\n%u passed, %u failed\n", corpus_passed, corpus_failed);
   return corpus_failed == 0 ? 0 : 1;
 }
