@@ -739,6 +739,11 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestCommandFixtureType.cmake")
   set_tests_properties(shellclave_command_fixture_type
     PROPERTIES WILL_FAIL TRUE LABELS "fixtures")
+  add_test(NAME shellclave_command_fixture_json
+    COMMAND "${CMAKE_COMMAND}" -P
+      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestCommandFixtureJSON.cmake")
+  set_tests_properties(shellclave_command_fixture_json
+    PROPERTIES LABELS "fixtures")
   add_test(NAME shellclave_command_fixture_escaping
     COMMAND "${CMAKE_COMMAND}" -P
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestCommandFixtureEscaping.cmake")

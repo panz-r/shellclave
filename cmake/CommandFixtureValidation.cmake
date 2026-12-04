@@ -2,6 +2,22 @@
 # Test corpora intentionally model executable shell source, not arbitrary byte
 # streams: each entry must be a non-empty, printable one-line ASCII command.
 function(shellclave_read_command_fixture output fixture_data fixture_index)
+  string(JSON shellclave_commands_type ERROR_VARIABLE shellclave_fixture_error
+    TYPE "${fixture_data}" commands)
+  if(NOT shellclave_fixture_error STREQUAL "NOTFOUND" OR
+      NOT shellclave_commands_type STREQUAL "ARRAY")
+    message(FATAL_ERROR "Command fixtures must be a JSON array")
+  endif()
+  # CMake's scalar JSON GET truncates strings at a decoded NUL. Getting the
+  # containing array instead preserves the JSON escapes, including \u0000.
+  # An even number of preceding backslashes leaves the NUL escape active;
+  # an odd number means the fixture contains a literal backslash instead.
+  string(JSON shellclave_commands GET "${fixture_data}" commands)
+  string(REGEX MATCH [=[(^|[^\\])(\\\\)*\\u0000]=]
+    shellclave_nul_escape "${shellclave_commands}")
+  if(NOT "${shellclave_nul_escape}" STREQUAL "")
+    message(FATAL_ERROR "Command fixtures must not contain NUL bytes")
+  endif()
   string(JSON shellclave_fixture_type ERROR_VARIABLE shellclave_fixture_error
     TYPE "${fixture_data}" commands ${fixture_index})
   if(NOT shellclave_fixture_error STREQUAL "NOTFOUND")
