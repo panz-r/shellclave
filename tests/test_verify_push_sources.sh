@@ -44,4 +44,43 @@ if check; then
     echo "FAIL: a staged submodule revision was accepted" >&2
     status=1
 fi
+# Restore a genuinely clean tree before injecting only the git failure.
+g -C dep checkout -q "$revision_a"
+g add dep
+check || { echo "FAIL: restored recorded revision was refused" >&2; status=1; }
+
+if (
+    git() {
+        if [ "$1" = submodule ] && [ "$2" = status ]; then
+            return 42
+        fi
+        command git "$@"
+    }
+    eval "$function_text"
+    require_clean_sources
+) >/dev/null 2>&1; then
+    echo "FAIL: failed submodule status was accepted" >&2
+    status=1
+fi
+
+# Execute the actual foreach predicate with a status command that fails. The
+# wrapper changes no other check and leaves the working tree clean.
+if (
+    git() {
+        if [ "$1" = submodule ] && [ "$2" = foreach ]; then
+            (
+                predicate=${!#}
+                git() { return 42; }
+                eval "$predicate"
+            )
+        else
+            command git "$@"
+        fi
+    }
+    eval "$function_text"
+    require_clean_sources
+) >/dev/null 2>&1; then
+    echo "FAIL: failed submodule worktree status was accepted" >&2
+    status=1
+fi
 exit "$status"
