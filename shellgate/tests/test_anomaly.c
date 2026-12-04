@@ -474,6 +474,33 @@ TEST(higher_order_distributions_are_normalized) {
   sg_anomaly_model_free(model);
 }
 
+TEST(subnormal_alpha_backoff_preserves_mass) {
+  sg_anomaly_model_t *model = test_model_with_config(DBL_TRUE_MIN);
+  ASSERT(model != NULL);
+  const char training[] = "1:a,1:a,1:a,1:a,";
+  for (size_t i = 0; i < 4; i++)
+    ASSERT_EQ_INT(
+        sg_anomaly_model_update_netseq(model, training, sizeof(training) - 1),
+        SG_ANOMALY_OK);
+  ASSERT_EQ_INT(sg_anomaly_model_decay(model, 0.5), SG_ANOMALY_OK);
+  ASSERT_EQ_INT(sg_anomaly_model_unknown_count(model), 0);
+  ASSERT_EQ_INT(sg_anomaly_model_total_unigrams(model), 8);
+  ASSERT_EQ_INT(sg_anomaly_model_total_bigrams(model), 6);
+  ASSERT_EQ_INT(sg_anomaly_model_total_trigrams(model), 4);
+  const char query[] = "1:a,1:a,1:z,";
+  double score;
+  ASSERT_EQ_INT(
+      sg_anomaly_model_score_netseq(model, query, sizeof(query) - 1, &score),
+      SG_ANOMALY_OK);
+  /* P(z|a,a) = (0.5/4) * (0.5/6) * alpha/(8 + 2*alpha).
+   * Derive its log without ever materializing the subnormal probability. */
+  double expected =
+      -log2(DBL_TRUE_MIN) + log2(8.0) + log2(6.0 / 0.5) + log2(4.0 / 0.5);
+  ASSERT(isfinite(score));
+  ASSERT_EQ_DBL(score, expected, 1e-8);
+  sg_anomaly_model_free(model);
+}
+
 TEST(extreme_alpha_scores_are_finite) {
   static const double alphas[] = {DBL_TRUE_MIN, DBL_MIN, 0.1, DBL_MAX};
   static const char learned[] = "1:a,1:b,1:c,";
@@ -2910,6 +2937,7 @@ int main(void) {
   RUN(unigram_distribution_is_normalized);
   RUN(higher_order_distributions_are_normalized);
   RUN(extreme_alpha_scores_are_finite);
+  RUN(subnormal_alpha_backoff_preserves_mass);
   RUN(unseen_stage_score_follows_smoothing_and_counts);
   RUN(update_count_matrix);
   RUN(count_views_preserve_exact_binary_spans);

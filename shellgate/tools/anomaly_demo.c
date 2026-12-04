@@ -270,6 +270,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Skipped a line %s\n",
                 line_status == LINE_NUL ? "with a NUL byte"
                                         : "longer than the line buffer");
+        if (learning)
+          not_learned++;
         continue;
       }
       /* The line is the source exactly as read: trailing blanks can be an
@@ -289,6 +291,8 @@ int main(int argc, char **argv) {
         continue;
       if (sequence_status != SHELL_PROCESS_OK || !netseq.data) {
         fprintf(stderr, "Could not parse command sequence\n");
+        if (learning)
+          not_learned++;
         continue;
       }
 
@@ -299,6 +303,10 @@ int main(int argc, char **argv) {
       if (score_status != SG_ANOMALY_OK) {
         shell_netstring_buffer_free(&netseq);
         fprintf(stderr, "Could not score command sequence\n");
+        if (learning)
+          not_learned++;
+        else
+          input_failed = true;
         continue;
       }
 

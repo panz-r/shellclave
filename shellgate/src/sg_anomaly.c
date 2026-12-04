@@ -443,19 +443,14 @@ static double kn_level_logprob(const sg_anomaly_model_t *m, size_t n_count,
   if (disc_count < 0)
     disc_count = 0;
 
-  /* Interpolation weight (probability mass for lower-order) */
-  double lambda = D * (double)context.continuations / ctx_total;
-
-  /* Combined probability */
-  double p_observed = disc_count / ctx_total;
-  double p_lower = lambda * exp(lower_logprob * M_LN2); /* convert bits->prob */
-
-  double p_total = p_observed + p_lower;
-  if (p_total <= 0)
-    return unigram_logprob(m, 0);
-  if (p_total > 1.0)
-    p_total = 1.0;
-  return log(p_total) / M_LN2;
+  /* Keep the interpolation in the log domain: finite positive smoothing
+   * can produce probabilities smaller than the smallest positive double.
+   * Dividing or exponentiating first would discard the discounted mass. */
+  double observed = disc_count > 0.0 ? log(disc_count) : -INFINITY;
+  double lower =
+      log(D) + log((double)context.continuations) + lower_logprob * M_LN2;
+  double logprob = (log_add_positive(observed, lower) - log(ctx_total)) / M_LN2;
+  return fmin(logprob, 0.0);
 }
 
 static double kn_logprob(const sg_anomaly_model_t *m, const anomaly_bytes_t *p3,

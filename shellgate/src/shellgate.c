@@ -741,12 +741,12 @@ sg_error_t sg_gate_set_anomaly_weights(sg_gate_t *gate, double weight_raw,
 /* The configured, armed rolling window is full. All retained scores are
  * finite and were measured in the current effective score regime. */
 static SHELL_NONNULL(1) void adaptive_recompute_threshold(sg_gate_t *gate) {
-  /* Compute mean */
-  double sum = 0.0;
+  /* An online mean avoids overflow in the sum and keeps a constant window's
+   * threshold exactly equal to its scores. */
+  double mean = 0.0;
   size_t n = gate->anomaly_window_size;
   for (size_t i = 0; i < n; i++)
-    sum += gate->anomaly_score_buf[i];
-  double mean = sum / (double)n;
+    mean += (gate->anomaly_score_buf[i] - mean) / (double)(i + 1);
 
   /* Compute stddev */
   double var_sum = 0.0;

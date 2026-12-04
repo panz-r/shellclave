@@ -132,3 +132,28 @@ execute_process(
 if(result EQUAL 0 OR NOT EXISTS "${partial_model}")
   message(FATAL_ERROR "anomaly_demo -k did not keep the partial model")
 endif()
+
+# A physically overlong line or a non-blank source that could not be parsed
+# also loses an observation, even though no update was attempted.
+string(REPEAT "x" 4096 overlong_line)
+foreach(rejected IN ITEMS "${overlong_line}" "echo '")
+  file(WRITE "${long_commands}" "echo ok\n${rejected}\n")
+  file(WRITE "${partial_model}" "preserve me")
+  execute_process(
+    COMMAND "${SHELLCLAVE_ANOMALY_DEMO}" -u -s "${partial_model}"
+    INPUT_FILE "${long_commands}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  file(READ "${partial_model}" after)
+  if(result EQUAL 0 OR NOT error MATCHES "1 command[(]s[)] were not learned" OR
+     NOT after STREQUAL "preserve me")
+    message(FATAL_ERROR "anomaly_demo published an incomplete model: ${result} ${output}${error}")
+  endif()
+  execute_process(
+    COMMAND "${SHELLCLAVE_ANOMALY_DEMO}" -u -k -s "${partial_model}"
+    INPUT_FILE "${long_commands}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  file(READ "${partial_model}" after LIMIT 19)
+  if(result EQUAL 0 OR NOT after MATCHES "^# anomaly-model-v8")
+    message(FATAL_ERROR "anomaly_demo did not keep the requested partial model")
+  endif()
+endforeach()
