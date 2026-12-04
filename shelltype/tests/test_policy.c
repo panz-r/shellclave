@@ -1450,6 +1450,45 @@ static int policy_policy_eval_is(st_policy_t *policy, const char *command,
              : result.matching_pattern == NULL;
 }
 
+/* A compound can subsume a concrete argv word. The dry run, both insertion
+ * orders, and the matcher must agree even for metadata-refined captures. */
+static int policy_test_compound_literal_subsumption(void) {
+  st_policy_ctx_t *ctx = st_policy_ctx_new();
+  ASSERT(ctx != NULL);
+  const char *compound = "dd bs={#size.MiB}";
+  const char *literal = "dd bs=10MiB";
+  const char *mismatch = "dd bs=10KiB";
+  st_netpattern_t proposal = {0};
+  ASSERT_OK(st_netpattern_from_cpl_owned(literal, &proposal));
+  for (size_t order = 0; order < 2; order++) {
+    st_policy_t *policy = st_policy_new(ctx);
+    ASSERT(policy != NULL);
+    if (order)
+      ASSERT_OK(test_st_policy_add(policy, literal));
+    ASSERT_OK(test_st_policy_add(policy, compound));
+    ASSERT(policy_policy_eval_is(policy, literal, compound));
+    bool redundant = false;
+    st_netpattern_view_t conflict = {0};
+    ASSERT_OK(st_policy_simulate_add_netpattern_view(
+        policy, (st_netpattern_view_t){proposal.data, proposal.length},
+        &redundant, &conflict));
+    ASSERT(redundant && test_pattern_is_cpl(conflict, compound));
+    ASSERT_OK(test_st_policy_add(policy, literal));
+    ASSERT(st_policy_rule_count(policy) == 1);
+    ASSERT_OK(test_st_policy_add(policy, mismatch));
+    ASSERT(st_policy_rule_count(policy) == 2);
+    ASSERT(policy_policy_eval_is(policy, mismatch, mismatch));
+    ASSERT_OK(test_st_policy_remove(policy, compound));
+    ASSERT(st_policy_rule_count(policy) == 1);
+    ASSERT_OK(test_st_policy_add(policy, literal));
+    ASSERT(st_policy_rule_count(policy) == 2);
+    st_policy_free(policy);
+  }
+  st_netpattern_free(&proposal);
+  st_policy_ctx_release(ctx);
+  return 1;
+}
+
 /* Subsumption for parametrized types. */
 static int policy_test_param_subsumption_matrix(void) {
   static const struct {
@@ -2605,6 +2644,7 @@ static int run_policy(int argc, char **argv) {
 
   printf("\nParametrized wildcard matching and subsumption:\n");
   TEST(policy_test_param_subsumption_matrix);
+  TEST(policy_test_compound_literal_subsumption);
 
   printf("\nParameter validation:\n");
 

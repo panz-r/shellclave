@@ -390,7 +390,7 @@ typedef struct {
   uint16_t *indices;
   size_t count;
   size_t capacity;
-  size_t explicit_wildcard_count;
+  size_t generalized_count;
 } len_bucket_t;
 
 static void len_bucket_free(len_bucket_t *b) {
@@ -398,7 +398,7 @@ static void len_bucket_free(len_bucket_t *b) {
   b->indices = NULL;
   b->count = 0;
   b->capacity = 0;
-  b->explicit_wildcard_count = 0;
+  b->generalized_count = 0;
 }
 
 static bool len_bucket_reserve(len_bucket_t *b, size_t additional) {
@@ -888,20 +888,29 @@ static bool is_explicit_wildcard(const char *text, st_token_type_t type) {
   return false;
 }
 
-static bool pattern_has_explicit_wildcard(const st_token_t *tokens,
-                                          size_t count) {
+static bool pattern_has_generalization(const st_token_t *tokens, size_t count) {
   for (size_t i = 0; i < count; i++)
-    if (is_explicit_wildcard(tokens[i].text, tokens[i].type))
+    if (tokens[i].compound ||
+        is_explicit_wildcard(tokens[i].text, tokens[i].type))
       return true;
   return false;
 }
 
-static bool pattern_is_plain_literal(const st_token_t *tokens, size_t count) {
-  for (size_t i = 0; i < count; i++)
-    if (tokens[i].compound ||
-        is_explicit_wildcard(tokens[i].text, tokens[i].type))
-      return false;
-  return true;
+/* Compound captures are classified in isolation, regardless of the preceding
+ * argv token. Use the same span matcher for subsumption and runtime matching.
+ */
+static SHELL_NONNULL(1, 3, 5, 7) bool compound_matches_text(
+    const char *text, size_t text_length, const char *prefix,
+    size_t prefix_length, const char *suffix, size_t suffix_length,
+    const char *symbol, size_t symbol_length, st_token_type_t wild_type) {
+  const char *capture;
+  size_t capture_length;
+  if (!st_pattern_capture_span(text, text_length, prefix, prefix_length, suffix,
+                               suffix_length, &capture, &capture_length))
+    return false;
+  return st_pattern_wildcard_matches(capture, capture_length,
+                                     st_token_classify(capture, capture_length),
+                                     symbol, symbol_length, wild_type);
 }
 
 /**
@@ -934,6 +943,15 @@ static bool pattern_subsumes(const st_token_t *a, size_t a_len,
         const char *b_param = wildcard_param(b[i].capture, b[i].capture_type);
         if ((a_param && !b_param) ||
             (a_param && b_param && strcmp(a_param, b_param) != 0))
+          return false;
+        continue;
+      }
+      if (a[i].compound && !b[i].compound &&
+          !is_explicit_wildcard(b[i].text, b[i].type)) {
+        if (!compound_matches_text(b[i].text, token_text_length(&b[i]),
+                                   a[i].prefix, a[i].prefix_length, a[i].suffix,
+                                   a[i].suffix_length, a[i].capture,
+                                   a[i].capture_length, a[i].capture_type))
           return false;
         continue;
       }
@@ -1229,9 +1247,8 @@ static SHELL_NONNULL(1) st_error_t
   }
   /* --- Incremental subsumption check --- */
   len_bucket_t *bucket = &policy->len_buckets[token_count];
-  bool has_explicit_wildcard =
-      pattern_has_explicit_wildcard(tokens, token_count);
-  bool is_plain_literal = pattern_is_plain_literal(tokens, token_count);
+  bool has_generalization = pattern_has_generalization(tokens, token_count);
+  bool is_plain_literal = !has_generalization;
 
   /* Find the first absent trie edge before checking subsumption. This also
    * detects an exact duplicate in the literal-only fast path below. */
@@ -1254,10 +1271,10 @@ static SHELL_NONNULL(1) st_error_t
 
   /* Concrete rules can only subsume, or be subsumed by, an identical concrete
    * rule. The trie detects that duplicate directly. Compound rules are not
-   * concrete here, and any explicit wildcard in the bucket retains the full
+   * concrete here, and any generalized rule in the bucket retains the full
    * subsumption scan. */
   bool needs_subsumption_scan =
-      !is_plain_literal || bucket->explicit_wildcard_count != 0;
+      !is_plain_literal || bucket->generalized_count != 0;
   if (!needs_subsumption_scan && first_missing == token_count &&
       policy->states.states[probe].pattern_id != UINT16_MAX) {
     free_pattern_tokens(tokens, token_count);
@@ -1434,8 +1451,8 @@ static SHELL_NONNULL(1) st_error_t
      * Commit the reserved entry without allocating or checking capacity again.
      */
     bucket->indices[bucket->count++] = pid;
-    if (has_explicit_wildcard)
-      bucket->explicit_wildcard_count++;
+    if (has_generalization)
+      bucket->generalized_count++;
   }
 
   /* Only now remove rules subsumed by the successfully published pattern.
@@ -1618,9 +1635,9 @@ static st_error_t remove_pattern_by_id_locked(st_policy_t *policy,
   /* Remove from length bucket */
   if (entry->token_count < policy->num_buckets) {
     len_bucket_t *bucket = &policy->len_buckets[entry->token_count];
-    if (pattern_has_explicit_wildcard(entry->tokens, entry->token_count)) {
-      assert(bucket->explicit_wildcard_count != 0);
-      bucket->explicit_wildcard_count--;
+    if (pattern_has_generalization(entry->tokens, entry->token_count)) {
+      assert(bucket->generalized_count != 0);
+      bucket->generalized_count--;
     }
     len_bucket_remove(bucket, pid);
   }
@@ -2312,17 +2329,10 @@ static bool compound_child_matches(const child_entry_t *child, const char *text,
   size_t close = open + 1 + symbol_length;
   size_t suffix_offset = close + 1;
   size_t suffix_length = child->text_length - suffix_offset;
-  const char *capture;
-  size_t capture_length;
-  if (!st_pattern_capture_span(text, text_length, child->text, prefix_length,
+  return compound_matches_text(text, text_length, child->text, prefix_length,
                                child->text + suffix_offset, suffix_length,
-                               &capture, &capture_length))
-    return false;
-  st_token_type_t wild_type = (st_token_type_t)child->compound_capture_type;
-  st_token_type_t concrete_type = st_token_classify(capture, capture_length);
-  return st_pattern_wildcard_matches(capture, capture_length, concrete_type,
-                                     child->text + open + 1, symbol_length,
-                                     wild_type);
+                               child->text + open + 1, symbol_length,
+                               (st_token_type_t)child->compound_capture_type);
 }
 
 static st_error_t matching_walk_locked(const st_policy_t *policy,
