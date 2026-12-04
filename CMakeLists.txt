@@ -894,6 +894,12 @@ if(SHELLCLAVE_BUILD_TOOLS)
     target_link_libraries(${tool} PRIVATE shellsplit)
   endforeach()
   if(BUILD_TESTING)
+    add_test(NAME shellsplit_abstract_cli_io
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_abstract_cli_io.py"
+        $<TARGET_FILE:shell_abstract_cli>)
+    set_tests_properties(shellsplit_abstract_cli_io PROPERTIES
+      LABELS shellsplit TIMEOUT 60)
     add_test(NAME shellsplit_env_screener_demo
       COMMAND ${CMAKE_COMMAND}
         -DSHELLCLAVE_ENV_SCREENER_DEMO=$<TARGET_FILE:env_screener_demo>

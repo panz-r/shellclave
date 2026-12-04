@@ -261,6 +261,10 @@ int main(int argc, char **argv) {
   while ((opt = getopt(argc, argv, "f:e:c:p:xh")) != -1) {
     switch (opt) {
     case 'f':
+      if (filename) {
+        fprintf(stderr, "Error: only one input file may be supplied\n");
+        goto cleanup;
+      }
       filename = optarg;
       break;
     case 'e':
@@ -291,6 +295,11 @@ int main(int argc, char **argv) {
       status = opt == 'h' ? EXIT_SUCCESS : EXIT_FAILURE;
       goto cleanup;
     }
+  }
+
+  if (filename && optind < argc) {
+    fprintf(stderr, "Error: cannot combine -f with a command argument\n");
+    goto cleanup;
   }
 
   // Build runtime context
@@ -447,5 +456,9 @@ cleanup:
   free(env_add);
   free(env);
 
+  if (fflush(stdout) != 0 || ferror(stdout)) {
+    fprintf(stderr, "Error: Cannot write output\n");
+    status = EXIT_FAILURE;
+  }
   return status;
 }
