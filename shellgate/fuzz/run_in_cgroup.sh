@@ -22,14 +22,15 @@ fi
 cleanup_cgroup() {
     if [ "$CGROUP_VERSION" = "2" ]; then
         if [ -d "/sys/fs/cgroup/$CGROUP_NAME" ]; then
-            # Kill all processes first
-            if [ -f "/sys/fs/cgroup/$CGROUP_NAME/cgroup.kill" ]; then
-                echo 1 > "/sys/fs/cgroup/$CGROUP_NAME/cgroup.kill" 2>/dev/null || true
+            # Prefer the kernel's atomic cgroup-wide kill. Older kernels may
+            # not have cgroup.kill, and the write can fail. Never release a
+            # surviving workload into the unrestricted parent.
+            if ! { [ -f "/sys/fs/cgroup/$CGROUP_NAME/cgroup.kill" ] &&
+                   echo 1 2>/dev/null > "/sys/fs/cgroup/$CGROUP_NAME/cgroup.kill"; }; then
+                for pid in $(cat "/sys/fs/cgroup/$CGROUP_NAME/cgroup.procs" 2>/dev/null || true); do
+                    kill -KILL "$pid" 2>/dev/null || true
+                done
             fi
-            # Move any survivors out
-            for pid in $(cat "/sys/fs/cgroup/$CGROUP_NAME/cgroup.procs" 2>/dev/null || true); do
-                echo "$pid" > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
-            done
             rmdir "/sys/fs/cgroup/$CGROUP_NAME" 2>/dev/null || true
         fi
     else
@@ -47,7 +48,9 @@ cleanup_cgroup() {
 }
 
 # Cleanup on exit
-trap cleanup_cgroup EXIT INT TERM
+trap cleanup_cgroup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 setup_cgroup_v2() {
     local limit_bytes high_bytes
@@ -91,6 +94,12 @@ setup_cgroup_v1() {
     local limit_bytes
     limit_bytes=$(numfmt --from=iec "$MEMORY_LIMIT" 2>/dev/null || echo "$MEMORY_LIMIT")
 
+    # CPU-only isolation does not enforce the advertised memory limit.
+    if [ ! -d /sys/fs/cgroup/memory ]; then
+        echo "ERROR: cgroup v1 memory controller is unavailable" >&2
+        return 1
+    fi
+
     # Create cgroups in relevant controllers
     for ctrl in memory cpu; do
         if [ -d "/sys/fs/cgroup/$ctrl" ]; then
@@ -99,12 +108,10 @@ setup_cgroup_v1() {
     done
 
     # Set memory limits
-    if [ -d "/sys/fs/cgroup/memory/$CGROUP_NAME" ]; then
-        echo "$limit_bytes" > "/sys/fs/cgroup/memory/$CGROUP_NAME/memory.limit_in_bytes"
-        echo "0" > "/sys/fs/cgroup/memory/$CGROUP_NAME/memory.swappiness"
-        # memory.oom_control stays as it is: writing 1 to it would disable
-        # the cgroup OOM killer and leave tasks blocked at the limit.
-    fi
+    echo "$limit_bytes" > "/sys/fs/cgroup/memory/$CGROUP_NAME/memory.limit_in_bytes"
+    echo "0" > "/sys/fs/cgroup/memory/$CGROUP_NAME/memory.swappiness"
+    # memory.oom_control stays as it is: writing 1 to it would disable
+    # the cgroup OOM killer and leave tasks blocked at the limit.
 
     # Set CPU limit (prevent CPU exhaustion)
     if [ -d "/sys/fs/cgroup/cpu/$CGROUP_NAME" ]; then
@@ -124,7 +131,9 @@ setup_cgroup_v1() {
 # cgroup.
 run_in_cgroup_v2() {
     (
-        echo "$BASHPID" > "/sys/fs/cgroup/$CGROUP_NAME/cgroup.procs"
+        # The function is called in an OR-list, which disables errexit.
+        # Explicitly abort before exec if membership could not be established.
+        echo "$BASHPID" > "/sys/fs/cgroup/$CGROUP_NAME/cgroup.procs" || exit 1
         echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
         exec "$@"
     ) &
@@ -136,11 +145,10 @@ run_in_cgroup_v2() {
 
 run_in_cgroup_v1() {
     (
-        for ctrl in memory cpu; do
-            if [ -d "/sys/fs/cgroup/$ctrl/$CGROUP_NAME" ]; then
-                echo "$BASHPID" > "/sys/fs/cgroup/$ctrl/$CGROUP_NAME/tasks"
-            fi
-        done
+        echo "$BASHPID" > "/sys/fs/cgroup/memory/$CGROUP_NAME/tasks" || exit 1
+        if [ -d "/sys/fs/cgroup/cpu/$CGROUP_NAME" ]; then
+            echo "$BASHPID" > "/sys/fs/cgroup/cpu/$CGROUP_NAME/tasks" || exit 1
+        fi
         echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
         exec "$@"
     ) &

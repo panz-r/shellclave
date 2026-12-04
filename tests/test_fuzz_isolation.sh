@@ -1,0 +1,222 @@
+#!/bin/bash
+# Exercise the cgroup wrappers against a fake filesystem and the launchers
+# against small mock workloads. No real cgroup or OOM setting is changed.
+set -u
+[ $# -eq 2 ] || { echo "usage: $0 <work-directory> <repository>" >&2; exit 2; }
+mkdir -p "$1"
+work=$(cd "$1" && pwd)
+repo=$(cd "$2" && pwd)
+status=0
+check() {
+    local label=$1
+    shift
+    if "$@"; then echo "PASS: $label"; else echo "FAIL: $label" >&2; status=1; fi
+}
+# A reparented dead child may remain a zombie on systems without a reaper.
+live() {
+    local state
+    [ -n "$1" ] && [ "$1" -gt 1 ] &&
+        state=$(ps -o stat= -p "$1" 2>/dev/null) && [[ "$state" != Z* ]]
+}
+stopped() { ! live "$1"; }
+no_file() { [ ! -e "$1" ]; }
+nonzero() { [ "$1" -ne 0 ]; }
+
+for component in shellsplit shellgate; do
+    tree="$work/$component"
+    rm -rf "$tree"
+    mkdir -p "$tree/bin"
+    # The mock id permits the root-only branch even for unprivileged tests.
+    printf '#!/bin/bash\necho 0\n' > "$tree/bin/id"
+    cat > "$tree/bin/mkdir" <<'MOCK'
+#!/bin/bash
+/bin/mkdir "$@" || exit $?
+for path in "$@"; do
+    case "$path" in
+        */readonlybox_fuzz_*)
+            if [ "${FAIL_JOIN:-}" = 1 ]; then
+                /bin/mkdir "$path/${JOIN_FILE:?}"
+            fi ;;
+    esac
+done
+MOCK
+    cat > "$tree/bin/numfmt" <<'MOCK'
+#!/bin/bash
+if [ "${SEND_TERM:-}" = 1 ] && [ "$1" = --from=iec ]; then
+    kill -TERM "$TEST_SUPERVISOR_PID"
+fi
+exec /usr/bin/numfmt "$@"
+MOCK
+    chmod +x "$tree/bin/"*
+    fake="$tree/cgroup"
+    wrapper="$tree/wrapper.sh"
+    sed -e "s|/sys/fs/cgroup|$fake|g" \
+        -e "s|/proc/self/oom_score_adj|$tree/oom_score_adj|g" \
+        -e '/^set -e$/a export TEST_SUPERVISOR_PID=$$' \
+        "$repo/$component/fuzz/run_in_cgroup.sh" > "$wrapper"
+
+    for version in 1 2; do
+        rm -rf "$fake" "$tree/started"
+        mkdir -p "$fake"
+        if [ "$version" = 1 ]; then
+            mkdir -p "$fake/memory" "$fake/cpu"
+            join=tasks
+        else
+            touch "$fake/cgroup.controllers"
+            join=cgroup.procs
+        fi
+        PATH="$tree/bin:$PATH" FAIL_JOIN=1 JOIN_FILE=$join \
+            bash "$wrapper" touch "$tree/started" >"$tree/join-$version.log" 2>&1
+        code=$?
+        check "$component v$version failed membership returns error" nonzero "$code"
+        check "$component v$version failed membership prevents exec" no_file "$tree/started"
+    done
+
+    rm -rf "$fake" "$tree/started"
+    mkdir -p "$fake/cpu"
+    PATH="$tree/bin:$PATH" bash "$wrapper" touch "$tree/started" >"$tree/no-memory.log" 2>&1
+    code=$?
+    check "$component v1 missing memory controller returns error" nonzero "$code"
+    check "$component v1 missing memory controller prevents exec" no_file "$tree/started"
+
+    rm -rf "$fake" "$tree/started"
+    mkdir -p "$fake"
+    touch "$fake/cgroup.controllers"
+    PATH="$tree/bin:$PATH" SEND_TERM=1 \
+        bash "$wrapper" touch "$tree/started" >"$tree/term.log" 2>&1
+    code=$?
+    check "$component TERM during setup returns 143" test "$code" -eq 143
+    check "$component TERM during setup prevents exec" no_file "$tree/started"
+
+    # Simulate the absence of cgroup.kill, recording a real test child in the
+    # synthetic cgroup.procs. Do not send signals to any unrelated process.
+    rm -rf "$fake"
+    mkdir -p "$fake/test"
+    touch "$fake/cgroup.controllers"
+    sleep 300 &
+    child=$!
+    echo "$child" > "$fake/test/cgroup.procs"
+    sed '/^# Main$/,$d' "$wrapper" > "$tree/cleanup.sh"
+    printf '\nCGROUP_NAME=test\ncleanup_cgroup\ntrap - EXIT\n' >> "$tree/cleanup.sh"
+    bash "$tree/cleanup.sh" >"$tree/cleanup.log" 2>&1
+    sleep 0.1
+    check "$component v2 cleanup kills survivors without cgroup.kill" stopped "$child"
+    check "$component v2 cleanup never migrates survivors" no_file "$fake/cgroup.procs"
+    kill -KILL "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+
+    # The normal success path and the workload's exit status still work.
+    rm -rf "$fake" "$tree/started"
+    mkdir -p "$fake"
+    touch "$fake/cgroup.controllers"
+    PATH="$tree/bin:$PATH" bash "$wrapper" bash -c 'exit 42' >"$tree/status.log" 2>&1
+    code=$?
+    check "$component preserves workload status" test "$code" -eq 42
+
+    # Launcher fixtures: private build directory and a mock fuzzer which writes
+    # the same relative worker-log filename libFuzzer uses with -jobs.
+    rm -rf "$tree/bin"
+    mkdir -p "$tree/bin" "$tree/build" "$tree/$component/fuzz/smoke-seeds"
+    printf '#!/bin/bash\nexit 0\n' > "$tree/bin/cmake"
+    cp "$repo/$component/fuzz/run_fuzzing_4h.sh" "$tree/$component/fuzz/"
+    launcher="$tree/$component/fuzz/run_fuzzing_4h.sh"
+    cat > "$tree/build/fuzz_$component" <<'MOCK'
+#!/bin/bash
+case "$*" in *-help=1*) exit 0 ;; esac
+printf '%s\n' "$MOCK_RUN" > fuzz-0.log
+case "$MOCK_RUN" in
+    orphan)
+        sleep 300 </dev/null >/dev/null 2>&1 &
+        echo $! > "$FIXTURE/orphan.pid" ;;
+    watchdog)
+        for i in {1..100}; do
+            [ ! -s "$FIXTURE/watchdog.pid" ] || exit 0
+            sleep 0.05
+        done
+        exit 1 ;;
+    timeout)
+        trap '' TERM
+        echo "$$" > "$FIXTURE/timeout-fuzzer.pid"
+        exec sleep 300 ;;
+esac
+exit 0
+MOCK
+    chmod +x "$tree/bin/cmake" "$tree/build/fuzz_$component"
+    launch() {
+        (cd "$tree" && PATH="$tree/bin:$PATH" FIXTURE="$tree" MOCK_RUN=$1 \
+            FUZZ_BUILD_DIR=build bash "$launcher" 1 1) >"$tree/launch-$1.log" 2>&1
+    }
+    for run in first second; do
+        check "$component $run session exits successfully" launch "$run"
+    done
+    log_root="$tree/$component/fuzz/logs"
+    log_count=$(find "$log_root" -name fuzz-0.log | wc -l)
+    check "$component has a private worker log per session" test "$log_count" -eq 2
+    check "$component first worker log retained" grep -rqlx first "$log_root" --include=fuzz-0.log
+    check "$component second worker log retained" grep -rqlx second "$log_root" --include=fuzz-0.log
+    check "$component no worker log leaked into caller cwd" no_file "$tree/fuzz-0.log"
+
+    if [ "$component" = shellsplit ]; then
+        check "$component orphan session exits successfully" launch orphan
+        orphan=$(cat "$tree/orphan.pid" 2>/dev/null || echo 0)
+        check "$component orphan was started" test "$orphan" -gt 1
+        check "$component normal exit kills residual process group" stopped "$orphan"
+        live "$orphan" && kill -KILL "$orphan" 2>/dev/null
+    else
+        cat > "$tree/$component/fuzz/memory_watchdog.sh" <<'MOCK'
+#!/bin/bash
+echo "$$" > "$FIXTURE/watchdog.pid"
+exec sleep 300
+MOCK
+        chmod +x "$tree/$component/fuzz/memory_watchdog.sh"
+        launch watchdog &
+        runner=$!
+        for _ in {1..100}; do
+            [ -s "$tree/watchdog.pid" ] && ! live "$runner" && break
+            sleep 0.05
+        done
+        watchdog=$(cat "$tree/watchdog.pid" 2>/dev/null || echo 0)
+        check "$component watchdog started" test "$watchdog" -gt 1
+        check "$component cleanup stops actual watchdog" stopped "$watchdog"
+        check "$component watchdog cleanup does not hang launcher" stopped "$runner"
+        live "$watchdog" && kill -KILL "$watchdog" 2>/dev/null
+        wait "$runner"
+        code=$?
+        check "$component watchdog session exits successfully" test "$code" -eq 0
+        rm -f "$tree/$component/fuzz/memory_watchdog.sh"
+
+        # Shorten GNU timeout's durations without changing its signal policy.
+        # The old launcher leaves a TERM-ignoring workload running forever.
+        cat > "$tree/bin/timeout" <<'MOCK'
+#!/bin/bash
+if [ "${MOCK_RUN:-}" != timeout ] || [ "$1" = -s ]; then
+    exec /usr/bin/timeout "$@"
+fi
+echo "$$" > "$FIXTURE/timeout.pid"
+opts=()
+if [[ "$1" == --kill-after=* ]]; then
+    opts+=(--kill-after=0.2s)
+    shift
+fi
+shift
+exec /usr/bin/timeout "${opts[@]}" 0.5s "$@"
+MOCK
+        chmod +x "$tree/bin/timeout"
+        launch timeout &
+        runner=$!
+        for _ in {1..60}; do
+            [ -s "$tree/timeout-fuzzer.pid" ] && break
+            sleep 0.05
+        done
+        sleep 1.5
+        timed=$(cat "$tree/timeout-fuzzer.pid" 2>/dev/null || echo 0)
+        check "$component timeout workload started" test "$timed" -gt 1
+        check "$component timeout escalates past ignored TERM" stopped "$timed"
+        # Clean up the old behavior too, so this regression never leaks jobs.
+        timeout_pid=$(cat "$tree/timeout.pid" 2>/dev/null || echo 0)
+        if live "$timed"; then kill -KILL "$timed" 2>/dev/null || true; fi
+        if live "$timeout_pid"; then kill -KILL "$timeout_pid" 2>/dev/null || true; fi
+        wait "$runner" 2>/dev/null || true
+    fi
+done
+exit "$status"

@@ -18,6 +18,10 @@ SESSION_DIR=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${FUZZ_BUILD_DIR:-$REPO_ROOT/build-fuzz}"
+# libFuzzer's -jobs logs are relative to its working directory. Resolve the
+# build path before changing into the private session log directory.
+mkdir -p "$BUILD_DIR"
+BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"
 
 # A timestamp alone repeats within a second: the unique suffix keeps two
 # sessions' logs apart.
@@ -43,7 +47,9 @@ cleanup() {
     echo "Fuzzing session ending"
     echo "========================================"
     if [ -n "$WATCHDOG_PID" ]; then
-        kill "$WATCHDOG_PID" 2>/dev/null || true
+        # Fall back to the child PID if setsid has not yet established its group.
+        kill -TERM -- "-$WATCHDOG_PID" 2>/dev/null ||
+            kill -TERM "$WATCHDOG_PID" 2>/dev/null || true
         wait "$WATCHDOG_PID" 2>/dev/null || true
     fi
     # The fuzzer was started in a process group of its own, so this session's
@@ -123,19 +129,21 @@ if [ -f "$SCRIPT_DIR/run_in_cgroup.sh" ]; then
         ISOLATION=systemd
     fi
 fi
+cd "$LOG_DIR"
 if [ -n "$ISOLATION" ]; then
     echo "Memory limit $MEMORY_LIMIT enforced through $ISOLATION"
-    setsid timeout "$DURATION" "$SCRIPT_DIR/run_in_cgroup.sh" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
+    setsid timeout --kill-after=5s "$DURATION" "$SCRIPT_DIR/run_in_cgroup.sh" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 else
     echo "WARNING: memory limit $MEMORY_LIMIT is NOT enforced (no cgroup or" \
         "systemd scope available); only libFuzzer's rss_limit_mb applies"
-    setsid timeout "$((DURATION + 60))" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
+    setsid timeout --kill-after=5s "$((DURATION + 60))" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 fi
 FUZZER_PID=$!
 
 # Start memory watchdog if available
 if [ -f "$SCRIPT_DIR/memory_watchdog.sh" ]; then
-    WATCHDOG_TARGET_PID=$FUZZER_PID "$SCRIPT_DIR/memory_watchdog.sh" 2>&1 | tee "$LOG_DIR/watchdog.log" &
+    # Track the watchdog itself, not the last process in a tee pipeline.
+    WATCHDOG_TARGET_PID=$FUZZER_PID setsid "$SCRIPT_DIR/memory_watchdog.sh" > "$LOG_DIR/watchdog.log" 2>&1 &
     WATCHDOG_PID=$!
     echo "Watchdog PID: $WATCHDOG_PID"
 fi

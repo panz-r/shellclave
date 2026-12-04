@@ -951,6 +951,13 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(shellclave_fuzz_launchers PROPERTIES
       LABELS shellsplit TIMEOUT 120)
+    add_test(NAME shellclave_fuzz_isolation
+      COMMAND ${SHELLCLAVE_BASH}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fuzz_isolation.sh
+        ${CMAKE_CURRENT_BINARY_DIR}/fuzz-isolation-test
+        ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(shellclave_fuzz_isolation PROPERTIES
+      LABELS shellsplit TIMEOUT 120)
   endif()
 endif()
 

@@ -8,6 +8,10 @@ DURATION="${2:-14400}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${FUZZ_BUILD_DIR:-$REPO_ROOT/build-fuzz}"
+# libFuzzer's -jobs logs are relative to its working directory. Resolve the
+# build path before changing into the private session log directory.
+mkdir -p "$BUILD_DIR"
+BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"
 # A timestamp alone repeats within a second: the unique suffix keeps two
 # sessions' logs apart.
 mkdir -p "$SCRIPT_DIR/logs"
@@ -59,10 +63,11 @@ FUZZER_ARGS=(
 )
 
 echo "Running $FUZZER_BIN for $DURATION seconds with $WORKERS workers"
+cd "$LOG_DIR"
 LOG="$LOG_DIR/fuzzer.log" setsid bash -c 'set -o pipefail; "$@" 2>&1 | tee "$LOG"' _ "$FUZZER_BIN" \
   "${FUZZER_ARGS[@]}" &
 FUZZER_PID=$!
 fuzzer_status=0
 wait "$FUZZER_PID" || fuzzer_status=$?
-FUZZER_PID=""
+# Keep the process-group ID for EXIT cleanup even if its leader has exited.
 exit "$fuzzer_status"
