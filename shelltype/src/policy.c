@@ -3750,16 +3750,20 @@ static bool dot_write_label(FILE *fp, const char *label, size_t length) {
     return false;
   for (size_t i = 0; i < length; i++) {
     unsigned char byte = (unsigned char)label[i];
-    if (byte == '"' || byte == '\\') {
-      if (fputc('\\', fp) == EOF)
-        return false;
-    } else if (byte == '\n' || byte == '\r' || byte == '\t') {
-      if (fputc('\\', fp) == EOF ||
-          fputc(byte == '\n' ? 'n' : (byte == '\r' ? 'r' : 't'), fp) == EOF)
+    if (byte == '\\') {
+      /* Two displayed slashes distinguish a literal slash from an escape.
+       * Graphviz consumes one layer of backslash quoting. */
+      if (fputs("\\\\\\\\", fp) == EOF)
         return false;
       continue;
-    } else if (byte < 0x20 || byte == 0x7f) {
-      if (fprintf(fp, "\\x%02x", byte) < 0)
+    }
+    if (byte == '"') {
+      if (fputc('\\', fp) == EOF)
+        return false;
+    } else if (byte < 0x20 || byte >= 0x7f) {
+      /* Render arbitrary bytes as ASCII, not Graphviz escape sequences or
+       * potentially invalid UTF-8. */
+      if (fprintf(fp, "\\\\x%02x", byte) < 0)
         return false;
       continue;
     }

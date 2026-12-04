@@ -1222,6 +1222,23 @@ static int policy_test_dot_export(void) {
              (st_netpattern_view_t){.data = (const char *)binary_pattern.data,
                                     .length = binary_pattern.length}) == ST_OK);
 
+  /* A binary byte, literal escape, and escape without a slash must remain
+   * distinguishable after Graphviz interprets the quoted label. */
+  const char *literal_words[] = {"a{#n}x00z", "a{#n}\\x00z", "\xff"};
+  for (size_t i = 0; i < sizeof(literal_words) / sizeof(*literal_words); i++) {
+    st_token_t literal_tokens[] = {
+        {.text = "echo", .type = ST_TYPE_LITERAL},
+        {.text = literal_words[i],
+         .text_length = strlen(literal_words[i]),
+         .type = ST_TYPE_LITERAL},
+    };
+    st_netpattern_t literal_pattern = {0};
+    ASSERT_OK(st_netpattern_encode_owned(literal_tokens, 2, &literal_pattern));
+    ASSERT_OK(st_policy_add_netpattern_view(
+        policy,
+        (st_netpattern_view_t){literal_pattern.data, literal_pattern.length}));
+    st_netpattern_free(&literal_pattern);
+  }
   ASSERT(st_policy_dump_dot(policy, path) == ST_OK);
 
   FILE *fp = fopen(path, "r");
@@ -1236,7 +1253,10 @@ static int policy_test_dot_export(void) {
   ASSERT(strstr(output, "status") != NULL);
   ASSERT(strstr(output, "commit") != NULL);
   ASSERT(strstr(output, "a\\\"b") != NULL);
-  ASSERT(strstr(output, "a{#n}\\x00z") != NULL);
+  ASSERT(strstr(output, "label=\"a{#n}\\\\x00z\"") != NULL);
+  ASSERT(strstr(output, "label=\"a{#n}x00z\"") != NULL);
+  ASSERT(strstr(output, "label=\"a{#n}\\\\\\\\x00z\"") != NULL);
+  ASSERT(strstr(output, "label=\"\\\\xff\"") != NULL);
   ASSERT(unlink(path) == 0);
 
   st_netpattern_free(&binary_pattern);
