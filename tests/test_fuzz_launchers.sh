@@ -42,6 +42,18 @@ esac
 exit 0
 MOCK
     chmod +x "$tree/bin/cmake"
+    # Zero disables libFuzzer's duration limit. Negative, nondecimal and
+    # oversized values must not reach either libFuzzer or timeout arithmetic.
+    for args in '1 0' '0 60' '1 -1' '1 08' '1 99999999999999999999999' '1 60 extra'; do
+        rm -rf "$tree/build"
+        rm -f "$tree/started"
+        MOCK_QUICK=1 PATH="$tree/bin:$PATH" FUZZ_BUILD_DIR="$tree/build" \
+            bash "$launcher" $args >"$tree/invalid.log" 2>&1
+        code=$?
+        [ "$code" -eq 2 ] || fail "$component: invalid arguments ($args) exited $code"
+        [ ! -e "$tree/build" ] || fail "$component: invalid arguments ($args) entered setup"
+        [ ! -e "$tree/started" ] || fail "$component: invalid arguments ($args) started workload"
+    done
     # An unrelated process whose command line resembles a session's.
     (exec -a "fuzz_$component fuzz-session-$component bystander" sleep 300) &
     bystander=$!

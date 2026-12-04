@@ -7,8 +7,16 @@
 
 set -euo pipefail
 
-WORKERS="${1:-2}"
-DURATION="${2:-14400}"
+WORKERS="${1-2}"
+DURATION="${2-14400}"
+# libFuzzer accepts signed integer options; zero disables the time limit.
+# Limit the values to nine decimal digits, leaving room for timeout's grace
+# period without overflow or Bash's leading-zero octal interpretation.
+if (( $# > 2 )) || [[ ! "$WORKERS" =~ ^[1-9][0-9]{0,8}$ ]] ||
+    [[ ! "$DURATION" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    echo "usage: $0 [workers] [duration_seconds] (positive decimal integers, at most 9 digits)" >&2
+    exit 2
+fi
 MEMORY_LIMIT="${FUZZ_MEMORY_LIMIT:-8G}"
 
 WATCHDOG_PID=""
