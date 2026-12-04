@@ -1971,83 +1971,84 @@ st_error_t st_policy_remove_netpattern_view(st_policy_t *policy,
 /*
  * Compact the policy by rebuilding from active patterns.
  * This reclaims arena memory after many add/remove cycles.
- * The context is reset and all trie nodes are rebuilt.
- *
- * NOTE: This function requires exclusive use of the context (no other policies
- * sharing the same context). If the context is shared, ST_ERR_INVALID is
- * returned.
+ * Nonempty policies require an exclusive context, whose storage is replaced.
+ * Empty policies have no live trie strings: rebuild their local storage while
+ * retaining the context, which may still be shared with other policies.
  */
 st_error_t st_policy_compact(st_policy_t *policy) {
-  if (policy->pattern_count == 0)
-    return ST_OK;
-
-  /* Check that context is not shared with other policies */
-  if (!st_policy_ctx_is_exclusive(policy->ctx)) {
+  /* Only a nonempty rebuild needs to replace the context's string pool. */
+  if (policy->pattern_count != 0 && !st_policy_ctx_is_exclusive(policy->ctx)) {
     return ST_ERR_INVALID;
   }
 
   pthread_rwlock_wrlock(&policy->rwlock);
 
-  st_netpattern_t *active = calloc(policy->pattern_count, sizeof(*active));
-  if (!active) {
-    pthread_rwlock_unlock(&policy->rwlock);
-    return ST_ERR_MEMORY;
-  }
-
-  size_t n_active = 0;
-  for (size_t i = 0; i < policy->patterns.count; i++) {
-    if (policy->patterns.entries[i].active) {
-      const pattern_entry_t *entry = &policy->patterns.entries[i];
-      active[n_active].data = bytes_dup(entry->pattern, entry->pattern_length);
-      active[n_active].length = entry->pattern_length;
-      if (!active[n_active].data) {
-        for (size_t j = 0; j < n_active; j++)
-          st_netpattern_free(&active[j]);
-        free(active);
-        pthread_rwlock_unlock(&policy->rwlock);
-        return ST_ERR_MEMORY;
-      }
-      n_active++;
+  st_policy_ctx_t *replacement_ctx = NULL;
+  st_policy_t *staged = NULL;
+  if (policy->pattern_count == 0) {
+    staged = st_policy_new(policy->ctx);
+    if (!staged) {
+      pthread_rwlock_unlock(&policy->rwlock);
+      return ST_ERR_MEMORY;
     }
-  }
+  } else {
+    st_netpattern_t *active = calloc(policy->pattern_count, sizeof(*active));
+    if (!active) {
+      pthread_rwlock_unlock(&policy->rwlock);
+      return ST_ERR_MEMORY;
+    }
 
-  if (n_active == 0) {
-    free(active);
-    pthread_rwlock_unlock(&policy->rwlock);
-    return ST_OK;
-  }
+    size_t n_active = 0;
+    for (size_t i = 0; i < policy->patterns.count; i++) {
+      if (policy->patterns.entries[i].active) {
+        const pattern_entry_t *entry = &policy->patterns.entries[i];
+        active[n_active].data =
+            bytes_dup(entry->pattern, entry->pattern_length);
+        active[n_active].length = entry->pattern_length;
+        if (!active[n_active].data) {
+          for (size_t j = 0; j < n_active; j++)
+            st_netpattern_free(&active[j]);
+          free(active);
+          pthread_rwlock_unlock(&policy->rwlock);
+          return ST_ERR_MEMORY;
+        }
+        n_active++;
+      }
+    }
 
-  st_policy_ctx_t *replacement_ctx = st_policy_ctx_new();
-  st_policy_t *staged = replacement_ctx ? st_policy_new(replacement_ctx) : NULL;
-  if (!staged) {
+    replacement_ctx = st_policy_ctx_new();
+    staged = replacement_ctx ? st_policy_new(replacement_ctx) : NULL;
+    if (!staged) {
+      for (size_t i = 0; i < n_active; i++)
+        st_netpattern_free(&active[i]);
+      free(active);
+      st_policy_ctx_release(replacement_ctx);
+      pthread_rwlock_unlock(&policy->rwlock);
+      return ST_ERR_MEMORY;
+    }
+
+    st_error_t build_error = ST_OK;
+    for (size_t i = 0; i < n_active; i++) {
+      build_error = st_policy_add_netpattern_view(
+          staged, (st_netpattern_view_t){.data = active[i].data,
+                                         .length = active[i].length});
+      if (build_error != ST_OK)
+        break;
+    }
     for (size_t i = 0; i < n_active; i++)
       st_netpattern_free(&active[i]);
     free(active);
-    st_policy_ctx_release(replacement_ctx);
-    pthread_rwlock_unlock(&policy->rwlock);
-    return ST_ERR_MEMORY;
-  }
-
-  st_error_t build_error = ST_OK;
-  for (size_t i = 0; i < n_active; i++) {
-    build_error = st_policy_add_netpattern_view(
-        staged, (st_netpattern_view_t){.data = active[i].data,
-                                       .length = active[i].length});
-    if (build_error != ST_OK)
-      break;
-  }
-  for (size_t i = 0; i < n_active; i++)
-    st_netpattern_free(&active[i]);
-  free(active);
-  if (build_error != ST_OK) {
-    st_policy_free(staged);
-    st_policy_ctx_release(replacement_ctx);
-    pthread_rwlock_unlock(&policy->rwlock);
-    return build_error;
+    if (build_error != ST_OK) {
+      st_policy_free(staged);
+      st_policy_ctx_release(replacement_ctx);
+      pthread_rwlock_unlock(&policy->rwlock);
+      return build_error;
+    }
   }
 
   st_error_t swap_error =
-      st_policy_ctx_swap_storage(policy->ctx, replacement_ctx);
+      replacement_ctx ? st_policy_ctx_swap_storage(policy->ctx, replacement_ctx)
+                      : ST_OK;
   if (swap_error != ST_OK) {
     st_policy_free(staged);
     st_policy_ctx_release(replacement_ctx);

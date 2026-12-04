@@ -1007,6 +1007,36 @@ static int policy_test_zero_hash_interning(void) {
   return 1;
 }
 
+/* An empty live rule set can still own dead trie states and arena blocks. */
+static int policy_test_compact_empty_policy_reclaims_storage(void) {
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  ASSERT(context != NULL);
+  st_policy_t *policy = st_policy_new(context);
+  ASSERT(policy != NULL);
+  size_t initial_states = st_policy_state_count(policy);
+  size_t initial_working_set = st_policy_working_set(policy);
+  /* Churn a shared context too: compaction must not invalidate another
+   * policy's interned strings, even after the caller releases its context. */
+  st_policy_t *other = st_policy_new(context);
+  ASSERT(other != NULL);
+  ASSERT_OK(test_st_policy_add(other, "other rule"));
+  st_policy_ctx_release(context);
+  ASSERT_OK(test_st_policy_add(policy, "echo x y z"));
+  ASSERT_OK(test_st_policy_remove(policy, "echo x y z"));
+  ASSERT(st_policy_rule_count(policy) == 0);
+  ASSERT(st_policy_state_count(policy) > initial_states);
+  ASSERT_OK(st_policy_compact(policy));
+  ASSERT(st_policy_state_count(policy) == initial_states);
+  ASSERT(st_policy_working_set(policy) == initial_working_set);
+  ASSERT(policy_policy_matches(other, "other rule", true));
+  ASSERT(policy_policy_matches(policy, "echo x y z", false));
+  ASSERT_OK(test_st_policy_add(policy, "new rule"));
+  ASSERT(policy_policy_matches(policy, "new rule", true));
+  st_policy_free(other);
+  st_policy_free(policy);
+  return 1;
+}
+
 static int policy_test_context_allocation_failures_preserve_storage(void) {
   st_test_alloc_reset();
   st_policy_ctx_t *probe = st_policy_ctx_new();
@@ -2532,6 +2562,7 @@ static int run_policy(int argc, char **argv) {
   TEST(policy_test_context_allocation_failures_preserve_storage);
   TEST(policy_test_policy_contract_matrix);
   TEST(policy_test_pattern_validation_matrix);
+  TEST(policy_test_compact_empty_policy_reclaims_storage);
 
   printf("\nDiagnostics and suggestions:\n");
   TEST(policy_test_statistics_transitions);
