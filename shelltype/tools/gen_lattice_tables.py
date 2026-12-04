@@ -376,25 +376,22 @@ def generate_compat_table(le_matrix: Dict[str, Dict[str, bool]]) -> str:
 # Diff helper
 # ------------------------------------------------------------------
 
-def parse_hand_coded_tables(c: str) -> tuple[Dict[str, List[str]], Dict[str, List[str]]]:
-    """Parse the hand-coded join and compat tables from a C source file."""
-    join_start = c.find("const st_token_type_t st_type_join[")
-    compat_start = c.find("const bool st_type_compatible[")
-    join_text = c[join_start:compat_start] if join_start >= 0 and compat_start >= 0 else ""
-    compat_text = c[compat_start:] if compat_start >= 0 else ""
+def parse_hand_coded_tables(c: str) -> tuple[List[List[str]], List[List[str]]]:
+    """Read positional initializers, not the non-semantic C row comments."""
+    def parse(name: str) -> List[List[str]]:
+        table = re.search(
+            rf"\b{name}\s*\[ST_TYPE_COUNT\]\s*\[ST_TYPE_COUNT\]\s*=\s*"
+            r"\{(.*?)\};", c, re.DOTALL)
+        if table is None:
+            raise ValueError(f"missing table {name}")
+        body = re.sub(r"/\*.*?\*/|//[^\n]*", "", table.group(1), flags=re.DOTALL)
+        row_pattern = r"\{([^{}]*)\}"
+        if re.sub(row_pattern, "", body).strip(" \t\r\n,"):
+            raise ValueError(f"unsupported initializer in {name}")
+        return [[value.strip() for value in row.split(",")]
+                for row in re.findall(row_pattern, body)]
 
-    join_pat = re.compile(r'/\*\s*ST_TYPE_(\w+)[^}]*?\{([^}]+)\}')
-    compat_pat = re.compile(r'/\*\s*ST_TYPE_(\w+)[^}]*?\{([^}]+)\}')
-
-    rows_j = {}
-    for m in join_pat.finditer(join_text):
-        rows_j[m.group(1)] = [x.strip() for x in m.group(2).split(',')]
-
-    rows_c = {}
-    for m in compat_pat.finditer(compat_text):
-        rows_c[m.group(1)] = [x.strip() for x in m.group(2).split(',')]
-
-    return rows_j, rows_c
+    return parse("st_type_join"), parse("st_type_compatible")
 
 
 def main() -> None:
@@ -407,7 +404,10 @@ def main() -> None:
         with open(path) as f:
             current = f.read()
 
-        cur_j, cur_c = parse_hand_coded_tables(current)
+        try:
+            cur_j, cur_c = parse_hand_coded_tables(current)
+        except ValueError as error:
+            sys.exit(str(error))
 
         failed = False
 
@@ -418,12 +418,15 @@ def main() -> None:
             zero-filled by C, and a long one is a compile error away from
             hiding a shifted column."""
             nonlocal failed
-            for a in TYPE_ORDER:
-                if a not in rows:
+            if len(rows) != len(TYPE_ORDER):
+                print(f"  {name}: {len(rows)} rows, expected {len(TYPE_ORDER)}")
+                failed = True
+            for ai, a in enumerate(TYPE_ORDER):
+                if ai >= len(rows):
                     print(f"  ST_TYPE_{a}: MISSING in current")
                     failed = True
                     continue
-                cur_vals = rows[a]
+                cur_vals = rows[ai]
                 gen_row = expected_row(a)
                 diffs = []
                 if len(cur_vals) != len(TYPE_ORDER):
