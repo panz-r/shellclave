@@ -206,6 +206,27 @@ static int policy_test_working_set_never_exceeds_memory(void) {
   return 1;
 }
 
+/* Pruning a four-edge path releases its live child entries as well as
+ * the owned tokens and the length-index entry. Reserved arena capacity
+ * and dead states remain allocated until compaction. */
+static int policy_test_working_set_pruned_edges(void) {
+  st_policy_ctx_t *ctx = st_policy_ctx_new();
+  st_policy_t *policy = st_policy_new(ctx);
+  ASSERT(ctx && policy);
+  ASSERT_OK(test_st_policy_add(policy, "tool x y z"));
+  size_t allocated = st_policy_memory_usage(policy);
+  size_t working = st_policy_working_set(policy);
+  ASSERT_OK(test_st_policy_remove(policy, "tool x y z"));
+  size_t allocated_after = st_policy_memory_usage(policy);
+  size_t working_after = st_policy_working_set(policy);
+  ASSERT(allocated >= allocated_after && working >= working_after);
+  ASSERT(working - working_after >=
+         allocated - allocated_after + sizeof(uint16_t) + 4);
+  st_policy_free(policy);
+  st_policy_ctx_release(ctx);
+  return 1;
+}
+
 /* The empty policy owns every allocation made by its constructor; the
  * pre-existing shared context is deliberately excluded. Removing a compound
  * rule releases the registry's token array and every owned component. */
@@ -2609,6 +2630,7 @@ static int run_policy(int argc, char **argv) {
   printf("Lifecycle and mutation:\n");
 
   TEST(policy_test_working_set_never_exceeds_memory);
+  TEST(policy_test_working_set_pruned_edges);
   TEST(policy_test_memory_accounting_owned_allocations);
   TEST(policy_test_compound_add_allocation_cleanup);
   printf("\nSerialisation:\n");

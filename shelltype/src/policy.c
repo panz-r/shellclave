@@ -1480,6 +1480,7 @@ static void remove_child_from_node(policy_state_t *node, st_policy_t *policy,
   memmove(children + child_idx, children + child_idx + 1,
           (total - child_idx - 1) * sizeof(child_entry_t));
   memset(children + total - 1, 0, sizeof(child_entry_t));
+  policy->children_count--;
 
   if (is_literal) {
     node->literal_count--;
