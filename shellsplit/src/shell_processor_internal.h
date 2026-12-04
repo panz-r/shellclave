@@ -93,7 +93,8 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
  * words requiring scratch for delimiter or subscript facts, keep the root
  * source operation and its borrowed arena active through collection AND
  * rendering; the public builders and gate orchestration establish this
- * lifetime. */
+ * lifetime. Both renderers reject source-work or scratch exhaustion before
+ * publishing a result. */
 shell_process_status_t shell_build_command_netseq_from_stages(
     const shell_anomaly_stages_t *stages, const shell_process_limits_t *limits,
     shell_netstring_buffer_t *sequence, size_t *subcommand_count)

@@ -2458,176 +2458,201 @@ static SHELL_NONNULL(1) size_t
   return stage->kind != SHELL_COMMAND_SIMPLE ? 8 : 3;
 }
 
+/* Measure one typed signature and the matching raw executable record. All
+ * source scanners can exhaust their operation budget, even after collection
+ * has completed. Never publish results derived from a failed scan. */
 static shell_process_status_t
-shell_build_type_netseq_impl(const char *command, size_t command_length,
-                             const shell_process_limits_t *limits,
-                             char **netseq, size_t *netseq_length,
-                             size_t *subcommand_count) {
-  *netseq = NULL;
-  if (netseq_length)
-    *netseq_length = 0;
-  *subcommand_count = 0;
-
-  shell_anomaly_stages_t stages = {0};
-  shell_process_status_t status =
-      shell_anomaly_stages_parse(command, command_length, limits, &stages);
-  if (status != SHELL_PROCESS_OK)
-    return status;
-
-  size_t outer_length = 0;
-  size_t rendered_count = 0;
-  for (size_t c = 0; c < stages.count; c++) {
-    shell_processed_word_iterator_t iterator;
-    shell_processed_argv_iterator_init(&iterator, &stages.commands[c]);
-    shell_token_t word;
-    if (!shell_processed_word_iterator_next(&iterator, &word)) {
-      /* A redirect-only simple command has no executable. Preserve it as an
-       * anomaly-only netargv whose argv[0] is the canonical empty word. */
-      size_t inner_length = empty_stage_signature_length(&stages.commands[c]);
-      size_t framed = 0;
-      if (shell_netstring_encoded_length(inner_length, &framed) !=
-              SHELL_NETSTRING_OK ||
-          outer_length > SIZE_MAX - framed) {
-        status = SHELL_PROCESS_EOVERFLOW;
-        goto fail_type_netseq;
-      }
-      outer_length += framed;
-      rendered_count++;
-      continue;
-    }
-    size_t inner_length = 0;
-    size_t decoded_length = 0;
-    status = shell_process_measure_word_value(word.start, word.length,
-                                              &decoded_length);
+measure_stage_signature(const shell_command_t *stage, size_t *raw_length,
+                        size_t *inner_length) {
+  shell_processed_word_iterator_t iterator;
+  shell_processed_argv_iterator_init(&iterator, stage);
+  shell_token_t word;
+  size_t executable_length = 0;
+  if (!shell_processed_word_iterator_next(&iterator, &word)) {
+    *raw_length = 3;
+    *inner_length = empty_stage_signature_length(stage);
+  } else {
+    shell_process_status_t status = shell_process_measure_word_value(
+        word.start, word.length, &executable_length);
     if (status != SHELL_PROCESS_OK)
-      goto fail_type_netseq;
-    if (decoded_length == 0) {
-      status = SHELL_PROCESS_EPARSE;
-      goto fail_type_netseq;
+      return status;
+    if (!executable_length)
+      return SHELL_PROCESS_EPARSE;
+    if (shell_netstring_encoded_length(executable_length, raw_length) !=
+        SHELL_NETSTRING_OK)
+      return SHELL_PROCESS_EOVERFLOW;
+    *inner_length = *raw_length;
+    shell_lex_word_view_t argument;
+    while (shell_processed_word_view_next(&iterator, &argument)) {
+      size_t framed = 0;
+      if (shell_netstring_encoded_length(strlen(token_abbreviation(&argument)),
+                                         &framed) != SHELL_NETSTRING_OK ||
+          *inner_length > SIZE_MAX - framed)
+        return SHELL_PROCESS_EOVERFLOW;
+      *inner_length += framed;
     }
-    if (shell_netstring_encoded_length(decoded_length, &inner_length) !=
-        SHELL_NETSTRING_OK) {
-      status = SHELL_PROCESS_EOVERFLOW;
-      goto fail_type_netseq;
+  }
+  return shell_source_work_exhausted() || shell_source_scratch_exhausted()
+             ? SHELL_PROCESS_EOUTPUT_LIMIT
+             : SHELL_PROCESS_OK;
+}
+
+/* The signature's inner destination is bounded by the measured outer record.
+ * The raw executable, if requested, is copied from that exact inner record.
+ * This keeps the two signatures aligned and avoids a second decode of argv[0].
+ */
+static shell_process_status_t
+write_stage_signature(const shell_command_t *stage, char *destination,
+                      size_t capacity, size_t raw_length) {
+  shell_processed_word_iterator_t iterator;
+  shell_processed_argv_iterator_init(&iterator, stage);
+  shell_token_t word;
+  size_t written = 0;
+  if (!shell_processed_word_iterator_next(&iterator, &word)) {
+    if (shell_netstring_write(destination, capacity, NULL, 0, &written) !=
+        SHELL_NETSTRING_OK)
+      return SHELL_PROCESS_EOUTPUT_LIMIT;
+    if (stage->kind != SHELL_COMMAND_SIMPLE) {
+      size_t marker = 0;
+      const char *type = stage->kind == SHELL_COMMAND_CONDITIONAL ? "CT" : "AR";
+      if (shell_netstring_write(destination + written, capacity - written, type,
+                                2, &marker) != SHELL_NETSTRING_OK)
+        return SHELL_PROCESS_EOUTPUT_LIMIT;
+      written += marker;
     }
+  } else {
+    size_t length = 0, record = 0, prefix = 0, payload = 0;
+    shell_process_status_t status =
+        shell_process_measure_word_value(word.start, word.length, &length);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    if (!length ||
+        shell_netstring_encoded_length(length, &record) != SHELL_NETSTRING_OK ||
+        record != raw_length || record > capacity)
+      return SHELL_PROCESS_EOUTPUT_LIMIT;
+    (void)shell_netstring_write_prefix(destination, record, length, &prefix);
+    status = shell_process_write_word_value(
+        word.start, word.length, destination + prefix, length, &payload);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    if (payload != length)
+      return SHELL_PROCESS_EPARSE;
+    destination[record - 1] = ',';
+    written = record;
     shell_lex_word_view_t argument;
     while (shell_processed_word_view_next(&iterator, &argument)) {
       const char *abbreviation = token_abbreviation(&argument);
-      size_t length = strlen(abbreviation);
       size_t framed = 0;
-      if (shell_netstring_encoded_length(length, &framed) !=
-              SHELL_NETSTRING_OK ||
-          inner_length > SIZE_MAX - framed) {
-        status = SHELL_PROCESS_EOVERFLOW;
-        goto fail_type_netseq;
-      }
-      inner_length += framed;
+      if (shell_netstring_write(destination + written, capacity - written,
+                                abbreviation, strlen(abbreviation),
+                                &framed) != SHELL_NETSTRING_OK)
+        return SHELL_PROCESS_EOUTPUT_LIMIT;
+      written += framed;
     }
+  }
+  return written != capacity || shell_source_work_exhausted() ||
+                 shell_source_scratch_exhausted()
+             ? SHELL_PROCESS_EOUTPUT_LIMIT
+             : SHELL_PROCESS_OK;
+}
+
+/* A NULL raw destination selects typed-only rendering. Both paths use the
+ * same measured records and bounded writer, with atomic output publication. */
+static shell_process_status_t
+build_typed_stages(const shell_anomaly_stages_t *stages,
+                   const shell_process_limits_t *limits,
+                   shell_netstring_buffer_t *command,
+                   shell_netstring_buffer_t *type, size_t *subcommand_count) {
+  *subcommand_count = 0;
+  size_t raw_lengths[SHELL_MAX_SUBCOMMANDS];
+  size_t inner_lengths[SHELL_MAX_SUBCOMMANDS];
+  size_t raw_total = 0, typed_total = 0;
+  shell_process_status_t status = SHELL_PROCESS_OK;
+  char *raw = NULL, *typed = NULL;
+  for (size_t c = 0; c < stages->count; ++c) {
+    status = measure_stage_signature(&stages->commands[c], &raw_lengths[c],
+                                     &inner_lengths[c]);
+    if (status != SHELL_PROCESS_OK)
+      goto fail;
     size_t framed = 0;
-    if (shell_netstring_encoded_length(inner_length, &framed) !=
-        SHELL_NETSTRING_OK) {
+    if (shell_netstring_encoded_length(inner_lengths[c], &framed) !=
+            SHELL_NETSTRING_OK ||
+        typed_total > SIZE_MAX - framed ||
+        (command && raw_total > SIZE_MAX - raw_lengths[c])) {
       status = SHELL_PROCESS_EOVERFLOW;
-      goto fail_type_netseq;
+      goto fail;
     }
-    if (outer_length > SIZE_MAX - framed) {
-      status = SHELL_PROCESS_EOVERFLOW;
-      goto fail_type_netseq;
+    typed_total += framed;
+    if (command)
+      raw_total += raw_lengths[c];
+  }
+  if ((limits && (raw_total > limits->max_string_bytes ||
+                  raw_total > limits->max_total_bytes ||
+                  typed_total > limits->max_string_bytes ||
+                  typed_total > limits->max_total_bytes)) ||
+      !shell_source_work_charge(raw_total) ||
+      !shell_source_work_charge(typed_total)) {
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    goto fail;
+  }
+  size_t allocation_size = 0;
+  if (command) {
+    status = shell_process_cstring_allocation_size(raw_total, &allocation_size);
+    if (status != SHELL_PROCESS_OK)
+      goto fail;
+    raw = malloc(allocation_size);
+    if (!raw) {
+      status = SHELL_PROCESS_ENOMEM;
+      goto fail;
     }
-    outer_length += framed;
-    rendered_count++;
   }
-  if (limits && (outer_length > limits->max_string_bytes ||
-                 outer_length > limits->max_total_bytes)) {
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-    goto fail_type_netseq;
-  }
-  if (!shell_source_work_charge(outer_length)) {
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-    goto fail_type_netseq;
-  }
-  size_t outer_allocation_size = 0;
-  status = shell_process_cstring_allocation_size(outer_length,
-                                                 &outer_allocation_size);
+  status = shell_process_cstring_allocation_size(typed_total, &allocation_size);
   if (status != SHELL_PROCESS_OK)
-    goto fail_type_netseq;
-  char *outer = malloc(outer_allocation_size);
-  if (!outer) {
+    goto fail;
+  typed = malloc(allocation_size);
+  if (!typed) {
     status = SHELL_PROCESS_ENOMEM;
-    goto fail_type_netseq;
+    goto fail;
   }
-  char *position = outer;
-  for (size_t c = 0; c < stages.count; c++) {
-    shell_processed_word_iterator_t iterator;
-    shell_processed_argv_iterator_init(&iterator, &stages.commands[c]);
-    shell_token_t word;
-    if (!shell_processed_word_iterator_next(&iterator, &word)) {
-      size_t inner_length = empty_stage_signature_length(&stages.commands[c]);
-      size_t outer_prefix = 0;
-      size_t argv0_prefix = 0;
-      (void)shell_netstring_write_prefix(position, SIZE_MAX, inner_length,
-                                         &outer_prefix);
-      position += outer_prefix;
-      (void)shell_netstring_write_prefix(position, SIZE_MAX, 0, &argv0_prefix);
-      position += argv0_prefix;
-      *position++ = ',';
-      if (stages.commands[c].kind != SHELL_COMMAND_SIMPLE) {
-        memcpy(position,
-               stages.commands[c].kind == SHELL_COMMAND_CONDITIONAL ? "2:CT,"
-                                                                    : "2:AR,",
-               5);
-        position += 5;
-      }
-      *position++ = ',';
-      continue;
+  size_t raw_offset = 0, typed_offset = 0;
+  for (size_t c = 0; c < stages->count; ++c) {
+    size_t prefix = 0;
+    (void)shell_netstring_write_prefix(typed + typed_offset,
+                                       typed_total - typed_offset,
+                                       inner_lengths[c], &prefix);
+    char *payload = typed + typed_offset + prefix;
+    status = write_stage_signature(&stages->commands[c], payload,
+                                   inner_lengths[c], raw_lengths[c]);
+    if (status != SHELL_PROCESS_OK)
+      goto fail;
+    payload[inner_lengths[c]] = ',';
+    typed_offset += prefix + inner_lengths[c] + 1;
+    if (command) {
+      memcpy(raw + raw_offset, payload, raw_lengths[c]);
+      raw_offset += raw_lengths[c];
     }
-    size_t inner_length = 0;
-    size_t decoded_length = 0;
-    (void)shell_process_measure_word_value(word.start, word.length,
-                                           &decoded_length);
-    (void)shell_netstring_encoded_length(decoded_length, &inner_length);
-    shell_processed_word_iterator_t sizing = iterator;
-    shell_lex_word_view_t argument;
-    while (shell_processed_word_view_next(&sizing, &argument)) {
-      size_t length = strlen(token_abbreviation(&argument));
-      size_t framed = 0;
-      (void)shell_netstring_encoded_length(length, &framed);
-      inner_length += framed;
-    }
-    size_t outer_prefix = 0, executable_prefix = 0;
-    (void)shell_netstring_write_prefix(position, SIZE_MAX, inner_length,
-                                       &outer_prefix);
-    position += outer_prefix;
-    (void)shell_netstring_write_prefix(position, SIZE_MAX, decoded_length,
-                                       &executable_prefix);
-    position += executable_prefix;
-    size_t written = 0;
-    (void)shell_process_write_word_value(word.start, word.length, position,
-                                         decoded_length, &written);
-    position += written;
-    *position++ = ',';
-    while (shell_processed_word_view_next(&iterator, &argument)) {
-      const char *abbreviation = token_abbreviation(&argument);
-      size_t length = strlen(abbreviation);
-      size_t prefix = 0;
-      (void)shell_netstring_write_prefix(position, SIZE_MAX, length, &prefix);
-      position += prefix;
-      memcpy(position, abbreviation, length);
-      position += length;
-      *position++ = ',';
-    }
-    *position++ = ',';
   }
-  *position = '\0';
-  shell_anomaly_stages_free(&stages);
-  *netseq = outer;
-  if (netseq_length)
-    *netseq_length = outer_length;
-  *subcommand_count = rendered_count;
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    goto fail;
+  }
+  typed[typed_total] = '\0';
+  type->data = (unsigned char *)typed;
+  type->length = typed_total;
+  if (command) {
+    raw[raw_total] = '\0';
+    command->data = (unsigned char *)raw;
+    command->length = raw_total;
+  }
+  *subcommand_count = stages->count;
   return SHELL_PROCESS_OK;
 
-fail_type_netseq:
-  shell_anomaly_stages_free(&stages);
-  return status;
+fail:
+  free(raw);
+  free(typed);
+  return shell_source_work_exhausted() || shell_source_scratch_exhausted()
+             ? SHELL_PROCESS_EOUTPUT_LIMIT
+             : status;
 }
 
 shell_process_status_t
@@ -2635,218 +2660,30 @@ shell_build_type_netseq_buffer(const char *command, size_t command_length,
                                const shell_process_limits_t *limits,
                                shell_netstring_buffer_t *sequence,
                                size_t *subcommand_count) {
-  char *encoded = NULL;
-  size_t length = 0;
   *subcommand_count = 0;
   if (!shell_source_operation_begin_owned(command, command_length))
     return SHELL_PROCESS_ENOMEM;
-  shell_process_status_t status = shell_build_type_netseq_impl(
-      command, command_length, limits, &encoded, &length, subcommand_count);
-  if (shell_source_work_exhausted()) {
-    free(encoded);
+  shell_anomaly_stages_t stages = {0};
+  shell_process_status_t status =
+      shell_anomaly_stages_parse(command, command_length, limits, &stages);
+  if (status == SHELL_PROCESS_OK)
+    status =
+        build_typed_stages(&stages, limits, NULL, sequence, subcommand_count);
+  shell_anomaly_stages_free(&stages);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+    shell_netstring_buffer_free(sequence);
     *subcommand_count = 0;
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   }
   shell_source_operation_end();
-  if (status != SHELL_PROCESS_OK)
-    return status;
-  sequence->data = (unsigned char *)encoded;
-  sequence->length = length;
-  return SHELL_PROCESS_OK;
+  return status;
 }
 
 shell_process_status_t shell_build_anomaly_netseqs_from_stages(
     const shell_anomaly_stages_t *stages, const shell_process_limits_t *limits,
     shell_netstring_buffer_t *command, shell_netstring_buffer_t *type,
     size_t *subcommand_count) {
-  *subcommand_count = 0;
-  shell_process_status_t status = SHELL_PROCESS_OK;
-
-  size_t command_total = 0;
-  size_t type_total = 0;
-  size_t rendered_count = 0;
-  for (size_t c = 0; c < stages->count; c++) {
-    shell_processed_word_iterator_t iterator;
-    shell_processed_argv_iterator_init(&iterator, &stages->commands[c]);
-    shell_token_t word;
-    if (!shell_processed_word_iterator_next(&iterator, &word)) {
-      size_t raw_record_length = 0;
-      size_t type_inner_length =
-          empty_stage_signature_length(&stages->commands[c]);
-      size_t type_record_length = 0;
-      if (shell_netstring_encoded_length(0, &raw_record_length) !=
-              SHELL_NETSTRING_OK ||
-          command_total > SIZE_MAX - raw_record_length ||
-          shell_netstring_encoded_length(
-              type_inner_length, &type_record_length) != SHELL_NETSTRING_OK ||
-          type_total > SIZE_MAX - type_record_length) {
-        status = SHELL_PROCESS_EOVERFLOW;
-        goto fail;
-      }
-      command_total += raw_record_length;
-      type_total += type_record_length;
-      rendered_count++;
-      continue;
-    }
-    size_t executable_length = 0;
-    status = shell_process_measure_word_value(word.start, word.length,
-                                              &executable_length);
-    if (status != SHELL_PROCESS_OK || executable_length == 0) {
-      if (status == SHELL_PROCESS_OK)
-        status = SHELL_PROCESS_EPARSE;
-      goto fail;
-    }
-    size_t raw_record_length = 0;
-    if (shell_netstring_encoded_length(executable_length, &raw_record_length) !=
-            SHELL_NETSTRING_OK ||
-        command_total > SIZE_MAX - raw_record_length) {
-      status = SHELL_PROCESS_EOVERFLOW;
-      goto fail;
-    }
-    command_total += raw_record_length;
-
-    size_t type_inner_length = raw_record_length;
-    shell_lex_word_view_t argument;
-    while (shell_processed_word_view_next(&iterator, &argument)) {
-      size_t abbreviation_length = strlen(token_abbreviation(&argument));
-      size_t record_length = 0;
-      if (shell_netstring_encoded_length(abbreviation_length, &record_length) !=
-              SHELL_NETSTRING_OK ||
-          type_inner_length > SIZE_MAX - record_length) {
-        status = SHELL_PROCESS_EOVERFLOW;
-        goto fail;
-      }
-      type_inner_length += record_length;
-    }
-    size_t type_record_length = 0;
-    if (shell_netstring_encoded_length(
-            type_inner_length, &type_record_length) != SHELL_NETSTRING_OK ||
-        type_total > SIZE_MAX - type_record_length) {
-      status = SHELL_PROCESS_EOVERFLOW;
-      goto fail;
-    }
-    type_total += type_record_length;
-    rendered_count++;
-  }
-  if (limits && (command_total > limits->max_string_bytes ||
-                 command_total > limits->max_total_bytes ||
-                 type_total > limits->max_string_bytes ||
-                 type_total > limits->max_total_bytes)) {
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-    goto fail;
-  }
-  if (!shell_source_work_charge(command_total) ||
-      !shell_source_work_charge(type_total))
-    return SHELL_PROCESS_EOUTPUT_LIMIT;
-
-  size_t raw_allocation_size = 0;
-  size_t typed_allocation_size = 0;
-  status = shell_process_cstring_allocation_size(command_total,
-                                                 &raw_allocation_size);
-  if (status != SHELL_PROCESS_OK)
-    goto fail;
-  status =
-      shell_process_cstring_allocation_size(type_total, &typed_allocation_size);
-  if (status != SHELL_PROCESS_OK)
-    goto fail;
-  char *raw = malloc(raw_allocation_size);
-  char *typed = malloc(typed_allocation_size);
-  if (!raw || !typed) {
-    free(raw);
-    free(typed);
-    status = SHELL_PROCESS_ENOMEM;
-    goto fail;
-  }
-
-  char *raw_position = raw;
-  char *type_position = typed;
-  for (size_t c = 0; c < stages->count; c++) {
-    shell_processed_word_iterator_t iterator;
-    shell_processed_argv_iterator_init(&iterator, &stages->commands[c]);
-    shell_token_t word;
-    if (!shell_processed_word_iterator_next(&iterator, &word)) {
-      size_t prefix_length = 0;
-      (void)shell_netstring_write_prefix(raw_position, SIZE_MAX, 0,
-                                         &prefix_length);
-      raw_position += prefix_length;
-      *raw_position++ = ',';
-
-      size_t type_inner_length =
-          empty_stage_signature_length(&stages->commands[c]);
-      (void)shell_netstring_write_prefix(type_position, SIZE_MAX,
-                                         type_inner_length, &prefix_length);
-      type_position += prefix_length;
-      (void)shell_netstring_write_prefix(type_position, SIZE_MAX, 0,
-                                         &prefix_length);
-      type_position += prefix_length;
-      *type_position++ = ',';
-      if (stages->commands[c].kind != SHELL_COMMAND_SIMPLE) {
-        memcpy(type_position,
-               stages->commands[c].kind == SHELL_COMMAND_CONDITIONAL ? "2:CT,"
-                                                                     : "2:AR,",
-               5);
-        type_position += 5;
-      }
-      *type_position++ = ',';
-      continue;
-    }
-    size_t executable_length = 0;
-    (void)shell_process_measure_word_value(word.start, word.length,
-                                           &executable_length);
-    size_t type_inner_length = 0;
-    (void)shell_netstring_encoded_length(executable_length, &type_inner_length);
-    shell_processed_word_iterator_t sizing = iterator;
-    shell_lex_word_view_t argument;
-    while (shell_processed_word_view_next(&sizing, &argument)) {
-      size_t abbreviation_length = strlen(token_abbreviation(&argument));
-      size_t record_length = 0;
-      (void)shell_netstring_encoded_length(abbreviation_length, &record_length);
-      type_inner_length += record_length;
-    }
-    size_t prefix_length = 0;
-    (void)shell_netstring_write_prefix(raw_position, SIZE_MAX,
-                                       executable_length, &prefix_length);
-    char *raw_payload = raw_position + prefix_length;
-    size_t written = 0;
-    (void)shell_process_write_word_value(word.start, word.length, raw_payload,
-                                         executable_length, &written);
-    raw_position = raw_payload + written;
-    *raw_position++ = ',';
-
-    size_t type_prefix_length = 0;
-    (void)shell_netstring_write_prefix(type_position, SIZE_MAX,
-                                       type_inner_length, &type_prefix_length);
-    type_position += type_prefix_length;
-    (void)shell_netstring_write_prefix(type_position, SIZE_MAX,
-                                       executable_length, &prefix_length);
-    char *type_payload = type_position + prefix_length;
-    (void)shell_process_write_word_value(word.start, word.length, type_payload,
-                                         executable_length, &written);
-    type_position = type_payload + written;
-    *type_position++ = ',';
-    while (shell_processed_word_view_next(&iterator, &argument)) {
-      const char *abbreviation = token_abbreviation(&argument);
-      size_t abbreviation_length = strlen(abbreviation);
-      (void)shell_netstring_write_prefix(type_position, SIZE_MAX,
-                                         abbreviation_length, &prefix_length);
-      type_position += prefix_length;
-      memcpy(type_position, abbreviation, abbreviation_length);
-      type_position += abbreviation_length;
-      *type_position++ = ',';
-    }
-    *type_position++ = ',';
-  }
-  *raw_position = '\0';
-  *type_position = '\0';
-  command->data = (unsigned char *)raw;
-  command->length = command_total;
-  type->data = (unsigned char *)typed;
-  type->length = type_total;
-  *subcommand_count = rendered_count;
-  return SHELL_PROCESS_OK;
-
-fail:
-  return status;
+  return build_typed_stages(stages, limits, command, type, subcommand_count);
 }
 
 shell_process_status_t shell_build_anomaly_netseqs_buffer(
@@ -2863,7 +2700,7 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
     status = shell_build_anomaly_netseqs_from_stages(&stages, limits, command,
                                                      type, subcommand_count);
   shell_anomaly_stages_free(&stages);
-  if (shell_source_work_exhausted()) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     shell_netstring_buffer_free(command);
     shell_netstring_buffer_free(type);
     *subcommand_count = 0;

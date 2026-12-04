@@ -1100,6 +1100,12 @@ shell_processed_commands_parse(const char *command_line, size_t command_length,
   shell_process_status_t status = shell_processed_commands_parse_impl(
       command_line, command_length, remaining != 0 ? &remaining : NULL,
       commands, count, true, false, NULL, NULL);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+    shell_commands_free(*commands, *count);
+    *commands = NULL;
+    *count = 0;
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  }
   shell_source_operation_end();
   return status;
 }
@@ -2716,36 +2722,51 @@ shell_process_status_t shell_build_command_netseq_from_stages(
     goto fail_commands;
   }
   char *position = encoded;
+  size_t remaining = total;
   for (size_t i = 0; i < stages->count; i++) {
     shell_processed_word_iterator_t iterator;
     shell_processed_argv_iterator_init(&iterator, &stages->commands[i]);
     shell_token_t token;
-    if (!shell_processed_word_iterator_next(&iterator, &token)) {
-      size_t prefix_length = 0;
-      (void)shell_netstring_write_prefix(position, SIZE_MAX, 0, &prefix_length);
-      position += prefix_length;
-      *position++ = ',';
-      continue;
+    bool present = shell_processed_word_iterator_next(&iterator, &token);
+    size_t length = 0, record = 0;
+    if (present) {
+      status =
+          shell_process_measure_word_value(token.start, token.length, &length);
+      if (status != SHELL_PROCESS_OK)
+        goto fail_emission;
+      if (!length) {
+        status = SHELL_PROCESS_EPARSE;
+        goto fail_emission;
+      }
     }
-    size_t length = 0;
-    (void)shell_process_measure_word_value(token.start, token.length, &length);
-    size_t prefix_length = 0;
-    (void)shell_netstring_write_prefix(position, SIZE_MAX, length,
-                                       &prefix_length);
-    position += prefix_length;
-    decoded_word_sink_t sink = {
-        .destination = position,
-        .destination_size = length,
-    };
-    status = decode_shell_word(token.start, token.length, &sink,
-                               SHELL_SOURCE_ANSI_WORD);
-    if (status != SHELL_PROCESS_OK || sink.output_length != length) {
-      free(encoded);
-      status = status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE : status;
-      goto fail_commands;
+    if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+      status = SHELL_PROCESS_EOUTPUT_LIMIT;
+      goto fail_emission;
     }
-    position += sink.output_length;
-    *position++ = ',';
+    if (shell_netstring_encoded_length(length, &record) != SHELL_NETSTRING_OK ||
+        record > remaining) {
+      status = SHELL_PROCESS_EOUTPUT_LIMIT;
+      goto fail_emission;
+    }
+    size_t prefix = 0;
+    (void)shell_netstring_write_prefix(position, record, length, &prefix);
+    if (present) {
+      size_t written = 0;
+      status = shell_process_write_word_value(
+          token.start, token.length, position + prefix, length, &written);
+      if (status != SHELL_PROCESS_OK || written != length) {
+        status = status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE : status;
+        goto fail_emission;
+      }
+    }
+    position[record - 1] = ',';
+    position += record;
+    remaining -= record;
+  }
+  if (remaining || shell_source_work_exhausted() ||
+      shell_source_scratch_exhausted()) {
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    goto fail_emission;
   }
   *position = '\0';
   sequence->data = (unsigned char *)encoded;
@@ -2753,8 +2774,12 @@ shell_process_status_t shell_build_command_netseq_from_stages(
   *subcommand_count = rendered_count;
   return SHELL_PROCESS_OK;
 
+fail_emission:
+  free(encoded);
 fail_commands:
-  return status;
+  return shell_source_work_exhausted() || shell_source_scratch_exhausted()
+             ? SHELL_PROCESS_EOUTPUT_LIMIT
+             : status;
 }
 
 shell_process_status_t shell_build_command_netseq_buffer(
