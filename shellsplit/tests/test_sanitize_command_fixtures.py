@@ -162,6 +162,23 @@ def main() -> None:
                         str(normalized_output), str(normalized_output),
                         "--verify", *deny], check=True)
 
+        # Repeated deny regexes retain independent capture numbering. Joining
+        # them with | silently changes the second pattern's backreference.
+        independent = root / "independent-deny.json"
+        independent.write_text(json.dumps([
+            {"command": "echo foofoo"},
+            {"command": "echo barbar"},
+            {"command": "echo safe"},
+        ]), encoding="utf-8")
+        deny_output = root / "independent-deny-fixtures.json"
+        deny_options = ["--deny", r"(foo)\1", "--deny", r"(bar)\1"]
+        subprocess.run([sys.executable, str(sanitizer), str(independent),
+                        str(deny_output), *deny_options], check=True)
+        assert json.loads(deny_output.read_text(encoding="utf-8"))[
+            "commands"] == ["echo safe"]
+        subprocess.run([sys.executable, str(sanitizer), str(deny_output),
+                        str(deny_output), "--verify", *deny_options], check=True)
+
         # An empty result is refused when generated, as the verifier refuses it.
         for records in ([], [{"command": "echo /home/$USER/file"}]):
             empty = root / "empty.json"

@@ -1,15 +1,95 @@
 #!/usr/bin/env python3
 """Regression cases for syntax-preserving fixture anonymization."""
 import importlib.util
-import re
 import sys
 
 spec = importlib.util.spec_from_file_location("sanitizer", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-deny = re.compile(r"(?!)")
+deny = ()
 
 cases = {
+    # Assignment syntax is determined by the unquoted name/operator, not
+    # by whether the value is a plain literal word.
+    'X="a b" ssh worker.internal': 'X="a b" ssh example.invalid',
+    'X=$value ssh worker.internal': 'X=$value ssh example.invalid',
+    'X+=foo ssh worker.internal': 'X+=foo ssh example.invalid',
+    'X="a b" Y=$value ssh worker.internal': 'X="a b" Y=$value ssh example.invalid',
+    # Separators in parameter-expansion operands are not command separators.
+    'echo ${v:-a;ssh worker.internal x}': 'echo ${v:-a;ssh worker.internal x}',
+    'echo ${v:-a;ssh worker.internal x}; ssh next.internal':
+        'echo ${v:-a;ssh worker.internal x}; ssh example.invalid',
+    'echo ${v:-${w:-a;ssh worker.internal x}}': None,
+    # Rsync clustered short options still consume the filter/remote operand.
+    'rsync -vf worker.internal:cache actual.internal:/file .':
+        'rsync -vf worker.internal:cache example.invalid:/file .',
+    'rsync -avM worker.internal:path actual.internal:/file .':
+        'rsync -avM worker.internal:path example.invalid:/file .',
+    'rsync -vfworker.internal:cache actual.internal:/file .':
+        'rsync -vfworker.internal:cache example.invalid:/file .',
+    # Attached transport arguments can contain identifying SSH settings too.
+    "rsync -e'ssh -l alice' worker.internal:/file .": None,
+    'rsync -e"ssh -o User=alice" worker.internal:/file .': None,
+    "rsync -ve'ssh -l alice' worker.internal:/file .": None,
+    "rsync -ve 'ssh -l alice' worker.internal:/file .": None,
+    'rsync -ve "ssh -o User=alice" worker.internal:/file .': None,
+    "rsync -e 'ssh -p 22' worker.internal:/file .":
+        "rsync -e 'ssh -p 22' example.invalid:/file .",
+    # An IPv6 match cannot end or begin in an unrelated identifier.
+    'echo foo::bar': 'echo foo::bar',
+    'echo x::y': 'echo x::y',
+    'echo é::a': 'echo _::a',
+    'echo abc::xyz': 'echo abc::xyz',
+    'echo 2001:db8:1234::42suffix': 'echo 2001:db8:1234::42suffix',
+    'echo --addr=2001:db8:1234::42': 'echo --addr=2001:db8::1',
+    'ping6 ::': 'ping6 2001:db8::1',
+    'rsync worker.internal::module .': 'rsync example.invalid::module .',
+    # A user-qualified daemon remote retains its two-colon protocol delimiter.
+    'rsync alice@worker.internal::module .': 'rsync user@example.invalid::org/repo .',
+    'rsync alice@worker.internal:/module .': 'rsync user@example.invalid:org/repo .',
+    # An unbraced parameter name is not a literal login name.
+    'echo "$login@worker.internal"': None,
+    'scp $login@worker.internal:/file .': None,
+    # An argument-taking short option terminates its cluster.
+    'ssh -vE trace.log worker.internal': 'ssh -vE trace.log example.invalid',
+    'ssh -vp 22 worker.internal': 'ssh -vp 22 example.invalid',
+    'ssh -vp22 worker.internal': 'ssh -vp22 example.invalid',
+    'ssh -vJ jump.internal worker.internal': None,
+    'ssh -voUser=alice worker.internal': None,
+    'sftp -vP 22 worker.internal': 'sftp -vP 22 example.invalid',
+    'scp -vS helper.internal:tool actual.internal:/file .':
+        'scp -vS helper.internal:tool example.invalid:/file .',
+    # Rsync's remote-only option argument is not a remote endpoint.
+    'rsync -M worker.internal:path actual.internal:/file .':
+        'rsync -M worker.internal:path example.invalid:/file .',
+    'rsync --remote-option worker.internal:path actual.internal:/file .':
+        'rsync --remote-option worker.internal:path example.invalid:/file .',
+    # Local directory options can legitimately contain a colon.
+    "rsync -b --backup-dir worker.internal:cache actual.internal:/file .":
+        "rsync -b --backup-dir worker.internal:cache example.invalid:/file .",
+    # Parameter transformations are not user@host spellings.
+    'echo "${x@Q}"': 'echo "${x@Q}"',
+    'echo "${!x@a}"': 'echo "${!x@a}"',
+    'echo alice@worker.internal': 'echo user@example.invalid',
+    # Brace expansion can create multiple option operands just like globbing.
+    'ssh -l alice{a,b} worker.internal': None,
+    'ssh -lalice{a,b} worker.internal': None,
+    'ssh -o User=alice{a,b} worker.internal': None,
+    "ssh -l 'alice{a,b}' worker.internal": "ssh -l 'user' example.invalid",
+    # ANSI-C quotes recognize escaped apostrophes, unlike ordinary quotes.
+    r"echo $'a\'b'; ssh worker.internal": r"echo $'a\'b'; ssh example.invalid",
+    r"echo $'a\'; ssh worker.internal; b'": r"echo $'a\'; ssh worker.internal; b'",
+    # An attached option can contain a separately quoted literal argument.
+    'ssh -l"alice" worker.internal': 'ssh -l"user" example.invalid',
+    'ssh -o"User alice" worker.internal': 'ssh -o"User user" example.invalid',
+    "scp -J'jump.internal' worker.internal:/file .": "scp -J'example.invalid' example.invalid:/file .",
+    # Bare reserved words can precede the actual command name.
+    'if ssh worker.internal; then ssh next.internal; fi':
+        'if ssh example.invalid; then ssh example.invalid; fi',
+    '! ssh worker.internal': '! ssh example.invalid',
+    'time -p ssh worker.internal': 'time -p ssh example.invalid',
+    "'if' ssh worker.internal": "'if' ssh worker.internal",
+    'echo if ssh worker.internal': 'echo if ssh worker.internal',
     # Braces do not delimit words, except for reserved-word syntax.
     "echo pre{ssh worker.internal": "echo pre{ssh worker.internal",
     "echo pre}ssh worker.internal": "echo pre}ssh worker.internal",
