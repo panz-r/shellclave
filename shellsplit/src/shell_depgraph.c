@@ -21653,6 +21653,14 @@ static SHELL_NONNULL(1) bool dep_validation_word_may_substitute(
       word, length, shell_source_word_has_executable_substitution);
 }
 
+/* The case selector does not undergo ordinary splitting or glob expansion.
+ * A source spelling proved static in its own context cannot have unresolved
+ * selector metadata. */
+static bool dep_case_selector_dynamic(const char *word, size_t length) {
+  return shell_source_word_has_dynamic_syntax_in_context(
+      word, length, SHELL_SOURCE_WORD_CASE);
+}
+
 /* A redirect-free simple command or conditional with no possible assignment
  * expansion needs a potentially reached expansion-bearing retained word to
  * receive substitution bytes. Assignment ownership is deliberately
@@ -21723,7 +21731,7 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
  * subscript can contain otherwise separating bytes, but its suffix remains
  * subject to the ordinary word boundary rules. */
 static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
-    const char *word, size_t length, bool command_word) {
+    const char *word, size_t length, bool command_word, bool retained_argv) {
   if (length > 4096)
     return true;
   /* The boundary scanner assumes admitted input. Externally supplied spans
@@ -21736,6 +21744,12 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
   }
   shell_source_operation_t previous = shell_source_operation_suspend();
   shell_source_operation_begin(word, length);
+  size_t first = shell_source_skip_escaped_line_endings(word, length, 0);
+  /* A leading comment or a span made solely of erased continuations is
+   * trivia, not a retained source word. Empty process words additionally
+   * vanish from argv, but not from all redirect operand contexts. */
+  bool has_word = first < length && word[first] != '#';
+  bool survives = !retained_argv || !shell_source_word_is_elided(word, length);
   size_t after = 0;
   bool complete =
       shell_source_skip_complete_shell_word(word, length, 0, &after);
@@ -21750,12 +21764,12 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
   bool limited = shell_source_scratch_exhausted();
   shell_source_operation_end();
   shell_source_operation_restore(previous);
-  return limited || (complete && after == length);
+  return has_word && survives && (limited || (complete && after == length));
 }
 
 static SHELL_NONNULL(1) bool dep_source_word_span_valid(const char *word,
                                                         size_t length) {
-  return dep_source_word_span_valid_context(word, length, false);
+  return dep_source_word_span_valid_context(word, length, false, false);
 }
 
 /* Expandable heredocs are not ordinary shell words: quotes are literal,
@@ -21995,7 +22009,8 @@ static SHELL_NONNULL(1, 3)
 /* The defined bits of shell_dep_graph_t.status. */
 #define DEP_KNOWN_STATUS                                                       \
   ((uint32_t)(SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_ERROR |            \
-              SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
+              SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |                         \
+              SHELL_DEP_STATUS_WORK_LIMIT))
 
 /* Compare only borrowed span addresses and lengths. Readability and the
  * lifetime of those spans remain caller preconditions. */
@@ -22189,6 +22204,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                            g->cwd_buf.len, SHELL_DEP_CWD_BUF_SIZE);
     return r;
   }
+
+  /* Work exhaustion, unlike ordinary capacity truncation, publishes no
+   * qualified prefix. Its status bit is defined only with TRUNCATED. */
+  if ((g->status & SHELL_DEP_STATUS_WORK_LIMIT) &&
+      (g->status !=
+           (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT) ||
+       g->node_count || g->edge_count || g->cwd_buf.len))
+    dep_validation_error(&r, "work limit status retains graph data or "
+                             "invalid status bits");
 
   /* A failed parse publishes no retained graph. The CWD pool is a sequence
    * of complete NUL-terminated entries, even if its tail has no owner. */
@@ -22520,7 +22544,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         }
         if (!dep_source_word_span_valid_context(
                 n->cmd.tokens[j], n->cmd.token_lens[j],
-                j == 0 && n->cmd.kind == SHELL_COMMAND_SIMPLE))
+                j == 0 && n->cmd.kind == SHELL_COMMAND_SIMPLE, true))
           dep_validation_error(&r, "CMD node %u: invalid argv word span", i);
       }
       const char *occurrence = dep_execution_occurrence(n);
@@ -23106,7 +23130,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             n->group.case_selection_approximate ||
             n->group.case_join_imprecise)) ||
           (n->group.case_selection_approximate &&
-           !n->group.case_selector_unresolved)) {
+           !n->group.case_selector_unresolved) ||
+          (n->group.kind == SHELL_GROUP_CASE &&
+           n->group.case_selector_unresolved &&
+           n->group.case_selector_length <= 4096 &&
+           !dep_validation_word_may_match(n->group.case_selector,
+                                          n->group.case_selector_length,
+                                          dep_case_selector_dynamic))) {
         dep_validation_error(&r, "GROUP node %u: inconsistent case metadata",
                              i);
         continue;
