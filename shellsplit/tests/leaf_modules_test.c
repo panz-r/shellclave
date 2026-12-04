@@ -1507,6 +1507,67 @@ static void structures_test_netstring_stream_reader_allocation_failures(void) {
   fclose(stream);
 }
 
+static void structures_test_netstring_stream_reader_incremental(void) {
+  FILE *stream = tmpfile();
+  unsigned char *record = NULL;
+  size_t length = 0;
+  TEST("open incremental stream", stream != NULL);
+  if (!stream)
+    return;
+
+  fputs("1000000:tiny", stream);
+  rewind(stream);
+  shellsplit_test_alloc_reset();
+  TEST("truncated record does not allocate its declared length",
+       shell_netstring_read_stream(stream, 0, &record, &length) ==
+               SHELL_NETSTRING_EFORMAT &&
+           record == NULL && length == 0 &&
+           shellsplit_test_alloc_max_request() <= 8192);
+  fclose(stream);
+
+  stream = tmpfile();
+  TEST("open large binary stream", stream != NULL);
+  if (!stream)
+    return;
+  enum { payload_size = 20000 };
+  unsigned char payload[payload_size];
+  for (size_t i = 0; i < sizeof(payload); i++)
+    payload[i] = (unsigned char)i;
+  fprintf(stream, "%zu:", sizeof(payload));
+  fwrite(payload, 1, sizeof(payload), stream);
+  fputs(",0:,", stream);
+  rewind(stream);
+  shellsplit_test_alloc_reset();
+  shell_netstring_view_t view;
+  shell_netstring_iter_t iter;
+  TEST("large binary stream round trip",
+       shell_netstring_read_stream(stream, 0, &record, &length) ==
+               SHELL_NETSTRING_OK &&
+           shell_netstring_iter_init(&iter, record, length) ==
+               SHELL_NETSTRING_OK &&
+           shell_netstring_iter_next(&iter, &view) == SHELL_NETSTRING_OK &&
+           view.payload_length == sizeof(payload) &&
+           memcmp(view.payload, payload, sizeof(payload)) == 0 &&
+           record[length] == 0);
+  size_t allocations = shellsplit_test_alloc_count();
+  free(record);
+  TEST("next record after large record",
+       shell_netstring_read_stream(stream, 0, &record, &length) ==
+               SHELL_NETSTRING_OK &&
+           length == 3 && memcmp(record, "0:,", 3) == 0);
+  free(record);
+  for (size_t i = 1; i <= allocations; i++) {
+    rewind(stream);
+    shellsplit_test_alloc_fail_at(i);
+    TEST("incremental reader clears outputs on allocation failure",
+         shell_netstring_read_stream(stream, 0, &record, &length) ==
+                 SHELL_NETSTRING_ENOMEM &&
+             record == NULL && length == 0);
+  }
+  shellsplit_test_alloc_reset();
+  fclose(stream);
+}
+
 static void
 structures_test_netstring_stream_reader_rejects_unallocatable_record(void) {
   FILE *stream = tmpfile();
@@ -1588,6 +1649,7 @@ static void structures_run_netstring(void) {
   structures_test_netstring_stream_reader();
   structures_test_netstring_stream_reader_bounds_prefix_digits();
   structures_test_netstring_stream_reader_allocation_failures();
+  structures_test_netstring_stream_reader_incremental();
   structures_test_netstring_stream_reader_rejects_unallocatable_record();
   structures_test_netstring_stream_reader_format_failures();
 }

@@ -4,13 +4,17 @@
 #include "test_allocator.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 static _Thread_local size_t fail_at;
 static _Thread_local size_t allocation_count;
+static _Thread_local size_t max_request;
 
-static int allocation_fails(void) {
+static int allocation_fails(size_t size) {
+  if (size > max_request)
+    max_request = size;
   allocation_count++;
   if (fail_at != 0 && allocation_count == fail_at) {
     errno = ENOMEM;
@@ -22,31 +26,37 @@ static int allocation_fails(void) {
 void shellsplit_test_alloc_fail_at(size_t allocation_index) {
   fail_at = allocation_index;
   allocation_count = 0;
+  max_request = 0;
 }
 
 void shellsplit_test_alloc_reset(void) {
   fail_at = 0;
   allocation_count = 0;
+  max_request = 0;
 }
 
 size_t shellsplit_test_alloc_count(void) { return allocation_count; }
 
+size_t shellsplit_test_alloc_max_request(void) { return max_request; }
+
 void *shellsplit_test_malloc(size_t size) {
-  return allocation_fails() ? NULL : malloc(size);
+  return allocation_fails(size) ? NULL : malloc(size);
 }
 
 void *shellsplit_test_calloc(size_t count, size_t size) {
-  return allocation_fails() ? NULL : calloc(count, size);
+  size_t bytes = size && count > SIZE_MAX / size ? SIZE_MAX : count * size;
+  return allocation_fails(bytes) ? NULL : calloc(count, size);
 }
 
 void *shellsplit_test_realloc(void *pointer, size_t size) {
-  return allocation_fails() ? NULL : realloc(pointer, size);
+  return allocation_fails(size) ? NULL : realloc(pointer, size);
 }
 
 char *shellsplit_test_strdup(const char *value) {
-  return allocation_fails() ? NULL : strdup(value);
+  return allocation_fails(strlen(value) + 1) ? NULL : strdup(value);
 }
 
 char *shellsplit_test_strndup(const char *value, size_t length) {
-  return allocation_fails() ? NULL : strndup(value, length);
+  return allocation_fails(strnlen(value, length) + 1) ? NULL
+                                                      : strndup(value, length);
 }

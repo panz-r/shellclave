@@ -193,15 +193,36 @@ shell_netstring_status_t shell_netstring_read_stream(FILE *stream,
           SHELL_NETSTRING_OK ||
       total == SIZE_MAX || (max_record_length && total > max_record_length))
     return SHELL_NETSTRING_EOVERFLOW;
-  unsigned char *out = malloc(total + 1);
+  /* A declared length is not evidence that the payload exists. Allocate a
+   * bounded initial buffer and grow only after consuming actual bytes. Keep
+   * space for both the comma and the convenience NUL at every step. */
+  size_t capacity = total + 1 < 4096 ? total + 1 : 4096;
+  unsigned char *out = malloc(capacity);
   if (!out)
     return SHELL_NETSTRING_ENOMEM;
-  size_t prefix = 0;
-  (void)shell_netstring_write_prefix(out, total, payload_length, &prefix);
-  if (payload_length &&
-      fread(out + prefix, 1, payload_length, stream) != payload_length) {
-    free(out);
-    return ferror(stream) ? SHELL_NETSTRING_EIO : SHELL_NETSTRING_EFORMAT;
+  size_t used = 0;
+  (void)shell_netstring_write_prefix(out, capacity, payload_length, &used);
+  size_t remaining = payload_length;
+  while (remaining) {
+    if (used == capacity - 2) {
+      size_t next = capacity > (total + 1) / 2 ? total + 1 : capacity * 2;
+      unsigned char *grown = realloc(out, next);
+      if (!grown) {
+        free(out);
+        return SHELL_NETSTRING_ENOMEM;
+      }
+      out = grown;
+      capacity = next;
+    }
+    size_t chunk = capacity - used - 2;
+    if (chunk > remaining)
+      chunk = remaining;
+    if (fread(out + used, 1, chunk, stream) != chunk) {
+      free(out);
+      return ferror(stream) ? SHELL_NETSTRING_EIO : SHELL_NETSTRING_EFORMAT;
+    }
+    used += chunk;
+    remaining -= chunk;
   }
   ch = fgetc(stream);
   if (ch != ',') {

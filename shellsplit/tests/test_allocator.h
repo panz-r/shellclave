@@ -6,5 +6,7 @@
 void shellsplit_test_alloc_fail_at(size_t allocation_index);
 void shellsplit_test_alloc_reset(void);
 size_t shellsplit_test_alloc_count(void);
+/* Largest single allocation request since the last reset. */
+size_t shellsplit_test_alloc_max_request(void);
 
 #endif
