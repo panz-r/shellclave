@@ -293,7 +293,8 @@ static bool expansion_header_has_escape(const char *input, size_t start,
     return true;
   size_t open = 0;
   if (shell_source_dollar_arithmetic_open(input, after, start, &open))
-    return open != start + 2;
+    return open != start + 2 || shell_source_skip_inline_continuations_backward(
+                                    input, after - 1) != after - 1;
   if (next < after && input[next] == '{') {
     size_t end = next + 1;
     bool indirect;
@@ -302,6 +303,128 @@ static bool expansion_header_has_escape(const char *input, size_t start,
       end = shell_source_skip_escaped_line_endings(input, after, end);
       return memchr(input + next + 1, '\\', end - next - 1) != NULL;
     }
+  }
+  return false;
+}
+
+/* The surrounding word owns the escapes in a pattern or parameter operand,
+ * but not those in a nested executable or arithmetic body. The caller has
+ * already framed the region. Use the same lexical quote/expansion boundaries
+ * for standalone fragments and fragments joined to a literal word. */
+static bool word_region_has_escape(const char *input, size_t start, size_t end,
+                                   bool inherited_double, bool parameter_word,
+                                   bool heredoc, unsigned depth);
+
+static bool expansion_has_escape(const char *input, size_t start, size_t after,
+                                 bool in_double, unsigned depth) {
+  if (!memchr(input + start, '\\', after - start))
+    return false;
+  if (expansion_header_has_escape(input, start, after))
+    return true;
+  if (input[start] != '$' || depth >= SHELL_MAX_SUBCOMMANDS)
+    return false;
+  size_t brace;
+  if (!shell_source_logical_next_is(input, after, start, '{', &brace)) {
+    size_t scalar_after;
+    return shell_source_skip_variable_expansion(input, after, start,
+                                                &scalar_after) &&
+           scalar_after == after;
+  }
+  size_t op, operand;
+  if (!shell_source_skip_parameter_selector(input, after, brace + 1, &op) ||
+      op >= after - 1 ||
+      !shell_source_parameter_word_operator(input, after, op, &operand))
+    return false;
+  if (memchr(input + op, '\\', operand - op))
+    return true;
+  shell_source_parameter_operand_t kind =
+      shell_source_parameter_operand(input, after, op);
+  if (kind == SHELL_SOURCE_PARAMETER_SUBSTRING)
+    return false; /* Arithmetic owns the substring expression. */
+  return word_region_has_escape(
+      input, operand, after - 1,
+      in_double && kind == SHELL_SOURCE_PARAMETER_WORD, true, false, depth + 1);
+}
+
+static bool word_region_has_escape(const char *input, size_t start, size_t end,
+                                   bool inherited_double, bool parameter_word,
+                                   bool heredoc, unsigned depth) {
+  if (start >= end || !memchr(input + start, '\\', end - start))
+    return false;
+  char quote = 0;
+  for (size_t pos = start; pos < end;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    char c = input[pos];
+    if (quote == '\'') {
+      if (c == '\'')
+        quote = 0;
+      pos++;
+      continue;
+    }
+    bool in_double = inherited_double || quote == '"';
+    if (c == '\\' && pos + 1 < end) {
+      char next = input[pos + 1];
+      if (!in_double || strchr("$`\"\\\n", next) ||
+          (parameter_word && next == '}'))
+        return true;
+    }
+    if (c == '"') {
+      quote = quote == '"' ? 0 : '"';
+      pos++;
+      continue;
+    }
+    if (c == '\'' && !in_double) {
+      quote = '\'';
+      pos++;
+      continue;
+    }
+    size_t after;
+    if (heredoc && (!in_double || c == '$') &&
+        shell_source_heredoc_fragment_open(input, end, pos)) {
+      after = pos;
+      if (shell_source_heredoc_fragment(input, end, &after) ==
+          SHELL_HEREDOC_WORD_COMPLETE) {
+        if (shell_source_logical_following(input, after, pos) != pos + 1 ||
+            expansion_header_has_escape(input, pos, after))
+          return true;
+        pos = after;
+        continue;
+      }
+    }
+    if (!quote && c == '$' && (!inherited_double || parameter_word) &&
+        shell_source_skip_complete_ansi_c_quote(input, end, pos, &after)) {
+      if (memchr(input + pos, '\\', after - pos))
+        return true;
+      pos = after;
+      continue;
+    }
+    if (!heredoc && c == '$' &&
+        shell_source_skip_variable_expansion(input, end, pos, &after)) {
+      if (expansion_has_escape(input, pos, after, in_double, depth))
+        return true;
+      pos = after;
+      continue;
+    }
+    bool recognized = false;
+    if ((c == '$' || c == '`') &&
+        shell_source_skip_double_quote_expansion(input, end, pos, &recognized,
+                                                 &after) &&
+        recognized) {
+      if (expansion_header_has_escape(input, pos, after))
+        return true;
+      pos = after;
+      continue;
+    }
+    size_t open;
+    if (!in_double && (c == '<' || c == '>') &&
+        shell_source_process_substitution_open(input, end, pos, &open) &&
+        shell_source_find_balanced_parentheses(input, end, open, &after)) {
+      if (open != pos + 1)
+        return true;
+      pos = after;
+      continue;
+    }
+    pos++;
   }
   return false;
 }
@@ -339,8 +462,8 @@ static bool parse_variable(shell_tokenizer_state_t *state,
     token->length = state->position - start;
     token->position = start;
     token->is_quoted = is_quoted;
-    token->is_escaped =
-        escaped || expansion_header_has_escape(state->input, start, after);
+    token->is_escaped = escaped || expansion_has_escape(state->input, start,
+                                                        after, is_quoted, 0);
     return true;
   }
 
@@ -502,7 +625,16 @@ static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
   token->is_quoted =
       is_quoted ||
       (delimiter_valid && shell_source_heredoc_delimiter_is_quoted(&parsed));
-  token->is_escaped = memchr(token->start, '\\', token->length) != NULL;
+  if (delimiter_valid) {
+    size_t delimiter_start = (size_t)(parsed.word - state->input);
+    token->is_escaped =
+        memchr(token->start, '\\', delimiter_start - start_pos) != NULL ||
+        word_region_has_escape(state->input, delimiter_start,
+                               delimiter_start + parsed.word_length, false,
+                               false, true, 0);
+  } else {
+    token->is_escaped = memchr(token->start, '\\', token->length) != NULL;
+  }
   if (!delimiter_valid ||
       state->pending_heredoc_count >= SHELL_MAX_SUBCOMMANDS) {
     state->heredoc_error = true;
@@ -749,8 +881,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
                   state->input, state->length, state->position, &recognized,
                   &after) &&
               recognized) {
-            word_had_escapes |= expansion_header_has_escape(
-                state->input, state->position, after);
+            word_had_escapes |= expansion_has_escape(
+                state->input, state->position, after, true, 0);
             state->position = after;
             continue;
           }
@@ -861,7 +993,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         token->length = after - start;
         token->position = start;
         token->is_quoted = false;
-        token->is_escaped = arithmetic_open != start + 2;
+        token->is_escaped =
+            expansion_header_has_escape(state->input, start, after);
         state->position = after;
         state->arith_depth = saved_arith_depth;
         state->in_arithmetic = saved_in_arithmetic;
@@ -903,7 +1036,10 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       *token = (shell_token_t){.type = SHELL_TOKEN_CONDITIONAL_COMMAND,
                                .start = state->input + state->position,
                                .position = state->position,
-                               .length = condition.after - state->position};
+                               .length = condition.after - state->position,
+                               .is_escaped =
+                                   condition.content != state->position + 2 ||
+                                   condition.after - condition.end > 2};
       state->position = condition.after;
       state->in_conditional = condition.frame == SHELL_CONDITIONAL_INCOMPLETE;
       state->conditional_invalid = condition.frame == SHELL_CONDITIONAL_INVALID;
@@ -981,7 +1117,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       token->length = after - state->position;
       token->position = state->position;
       token->is_quoted = false;
-      token->is_escaped = false;
+      token->is_escaped = word_region_has_escape(state->input, state->position,
+                                                 after, false, false, false, 0);
       state->position = after;
       return shell_token_return_current_group_context(state, token);
     }
@@ -1220,15 +1357,8 @@ ordinary_word:
                 state->input, state->length, state->position, &recognized,
                 &after) &&
             recognized) {
-          /* Preserve parameter operand metadata, but do not infer an outer
-           * escape from bytes in an opaque executable/arithmetic body. */
-          if (c == '$' && shell_source_logical_next_is(
-                              state->input, after, state->position, '{', NULL))
-            word_had_escapes |= memchr(state->input + state->position, '\\',
-                                       after - state->position) != NULL;
-          else
-            word_had_escapes |= expansion_header_has_escape(
-                state->input, state->position, after);
+          word_had_escapes |= expansion_has_escape(
+              state->input, state->position, after, true, 0);
           state->position = after;
           continue;
         }
@@ -1267,8 +1397,8 @@ ordinary_word:
         }
         if (shell_source_skip_variable_expansion(state->input, state->length,
                                                  state->position, &after)) {
-          word_had_escapes |= memchr(state->input + state->position, '\\',
-                                     after - state->position) != NULL;
+          word_had_escapes |= expansion_has_escape(
+              state->input, state->position, after, false, 0);
           state->position = after;
           continue;
         }
@@ -1276,8 +1406,9 @@ ordinary_word:
       size_t extglob_after = 0;
       if (shell_source_skip_extglob(state->input, state->length,
                                     state->position, &extglob_after)) {
-        word_had_escapes |= memchr(state->input + state->position, '\\',
-                                   extglob_after - state->position) != NULL;
+        word_had_escapes |=
+            word_region_has_escape(state->input, state->position, extglob_after,
+                                   false, false, false, 0);
         state->position = extglob_after;
         continue;
       }

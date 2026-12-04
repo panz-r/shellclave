@@ -4966,6 +4966,30 @@ static void semantics_test_expansion_escape_metadata(void) {
       {"$(\\\n(1))", SHELL_TOKEN_ARITHMETIC, true},
       {"$\\\n((1))", SHELL_TOKEN_ARITHMETIC, true},
       {"$((1))", SHELL_TOKEN_ARITHMETIC, false},
+      {"$((1)\\\n)", SHELL_TOKEN_ARITHMETIC, true},
+      {"\"$((1)\\\n)\"", SHELL_TOKEN_ARGUMENT, true},
+      {"\"$((1+2))\"", SHELL_TOKEN_ARGUMENT, false},
+      {"@(a\\*|b)", SHELL_TOKEN_EXTGLOB, true},
+      {"@\\\n(a|b)", SHELL_TOKEN_EXTGLOB, true},
+      {"@('a\\b'|c)", SHELL_TOKEN_EXTGLOB, false},
+      {"@(\"a\\q\"|c)", SHELL_TOKEN_EXTGLOB, false},
+      {"x@(a\\*|b)", SHELL_TOKEN_GLOB, true},
+      {"x@('a\\b'|c)", SHELL_TOKEN_GLOB, false},
+      {"x@(\"a\\q\"|c)", SHELL_TOKEN_GLOB, false},
+      {"x@($(printf a\\ b)|c)", SHELL_TOKEN_GLOB, false},
+      {"${x:-a\\ b}", SHELL_TOKEN_VARIABLE, true},
+      {"${x:\\\n-y}", SHELL_TOKEN_VARIABLE, true},
+      {"${x:-'a\\b'}", SHELL_TOKEN_VARIABLE, false},
+      {"${x:-$(printf a\\ b)}", SHELL_TOKEN_VARIABLE, false},
+      {"\"${x:-a\\\\b}\"", SHELL_TOKEN_VARIABLE_QUOTED, true},
+      {"\"${x:-a\\b}\"", SHELL_TOKEN_VARIABLE_QUOTED, false},
+      {"\"${x:-${y:-a\\\\b}}\"", SHELL_TOKEN_VARIABLE_QUOTED, true},
+      {"a${x:-'a\\b'}", SHELL_TOKEN_COMMAND, false},
+      {"a${x:-$(printf a\\ b)}", SHELL_TOKEN_COMMAND, false},
+      {"a${x:-a\\ b}", SHELL_TOKEN_COMMAND, true},
+      {"a\"${x:-a\\b}\"", SHELL_TOKEN_COMMAND, false},
+      {"a\"${x:-$(printf a\\ b)}\"", SHELL_TOKEN_COMMAND, false},
+      {"a\"${x:-a\\\\b}\"", SHELL_TOKEN_COMMAND, true},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     char source[128];
@@ -4986,6 +5010,52 @@ static void semantics_test_expansion_escape_metadata(void) {
           count == 1 && commands[0].token_count == 2);
     CHECK(commands[0].tokens[1].type == cases[i].type &&
           commands[0].tokens[1].is_escaped == cases[i].escaped);
+    shell_commands_free(commands, count);
+  }
+}
+
+/* Both continued punctuation and literal backslashes in a document
+ * declaration are properties of the physical token, not of its body. */
+static void semantics_test_framed_escape_metadata(void) {
+  static const struct {
+    const char *source;
+    size_t position;
+    shell_token_type_t type;
+    bool escaped;
+  } cases[] = {
+      {"[[ x == x ]]", 0, SHELL_TOKEN_CONDITIONAL_COMMAND, false},
+      {"[\\\n[ x == x ]]", 0, SHELL_TOKEN_CONDITIONAL_COMMAND, true},
+      {"[[ x == x ]\\\n]", 0, SHELL_TOKEN_CONDITIONAL_COMMAND, true},
+      {"[[ 'a\\b' == x ]]", 0, SHELL_TOKEN_CONDITIONAL_COMMAND, false},
+      {"cat <<'A\\B'\nbody\nA\\B\n", 4, SHELL_TOKEN_HEREDOC, false},
+      {"cat <<\"A\\q\"\nbody\nA\\q\n", 4, SHELL_TOKEN_HEREDOC, false},
+      {"cat <<A\\B\nbody\nAB\n", 4, SHELL_TOKEN_HEREDOC, true},
+      {"cat <<\"A\\\\B\"\nbody\nA\\B\n", 4, SHELL_TOKEN_HEREDOC, true},
+      {"cat <\\\n<EOF\nbody\nEOF\n", 4, SHELL_TOKEN_HEREDOC, true},
+      {"cat <<A\\\nB\nbody\nAB\n", 4, SHELL_TOKEN_HEREDOC, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    if (cases[i].position)
+      CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == cases[i].position && token.type == cases[i].type &&
+          token.is_escaped == cases[i].escaped);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 1);
+    size_t index = cases[i].position != 0;
+    CHECK(commands[0].token_count > index &&
+          commands[0].tokens[index].position == token.position &&
+          commands[0].tokens[index].length == token.length &&
+          commands[0].tokens[index].type == token.type &&
+          commands[0].tokens[index].is_escaped == cases[i].escaped);
     shell_commands_free(commands, count);
   }
 }
@@ -5979,6 +6049,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_processed_group_context();
   semantics_test_standalone_word_metadata();
   semantics_test_expansion_escape_metadata();
+  semantics_test_framed_escape_metadata();
   semantics_test_static_word_boundaries();
   semantics_test_arithmetic_command_escape();
   semantics_test_graph_source_byte_domain();
