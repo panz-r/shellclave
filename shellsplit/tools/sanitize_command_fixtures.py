@@ -49,6 +49,18 @@ def _identifying_path(replacement: str):
     def replace(match: re.Match[str]) -> str:
         if not LITERAL_COMPONENT.match(match.group(0)):
             raise _Unanonymizable
+        # A quote immediately after a matched component might introduce
+        # another fragment of the same username. Only permit an evident
+        # enclosing quote followed by a component or word boundary.
+        tail = match.string[match.end():]
+        if tail and tail[0] in "'\"":
+            opening = match.start() - 1
+            if (opening < 0 or match.string[opening] != tail[0]
+                    or (opening > 0 and not (match.string[opening - 1].isspace()
+                        or match.string[opening - 1] in "=;|&()<>"))
+                    or (len(tail) > 1 and not (tail[1].isspace()
+                        or tail[1] in "/;|&()<>"))):
+                raise _Unanonymizable
         return replacement
 
     return replace
@@ -316,7 +328,7 @@ def normalize_user_host(match: re.Match[str]) -> str:
 
 
 def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
-    """Skip a substitution or extended glob without exposing its operators.
+    """Skip a substitution, array value or extended glob as one region.
 
     This scanner is not a recursive shell parser. Reject complex regions
     and ambiguous endpoint text instead of partially rewriting them.
@@ -330,7 +342,8 @@ def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
         end = start + match.end()
         body = command[start + 1:end - 1]
     else:
-        index = start + 2
+        body_start = start + (1 if command[start] == "(" else 2)
+        index = body_start
         nesting = 1
         quote = ""
         ansi_c = False
@@ -372,7 +385,7 @@ def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
         if nesting != 0:
             raise _Unanonymizable
         end = index + 1
-        body = command[start + 2:index]
+        body = command[body_start:index]
     # Case patterns can contain unmatched closing parentheses. Network
     # commands in a nested language cannot be safely normalized here.
     names = NETWORK_HOST_COMMANDS | TRANSFER_COMMANDS | {"case"}
@@ -430,6 +443,11 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
                     quote = ""
                     ansi_c = False
                 index += 1
+                continue
+            # A compound array assignment contains words, not an outer
+            # command list. Keep the whole value in its assignment word.
+            if char == "(" and ASSIGNMENT.fullmatch(command[start:index]):
+                index = _opaque_substitution_end(command, index)
                 continue
             # Extended globs also contain parentheses and alternatives
             # within one word, not separate command lists.
@@ -784,7 +802,9 @@ def _normalize_contextual_endpoints(command: str) -> str:
                 command_start = False
                 continue
             value, quote = payload
-        command_name = value
+        # A literal executable pathname has the same endpoint operand
+        # positions as its basename (subject to the usual name heuristic).
+        command_name = value.rsplit("/", 1)[-1]
         command_start = False
         index += 1
 
@@ -984,6 +1004,10 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
     for original, replacement in PATH_REPLACEMENTS:
         command = command.replace(original, replacement)
     try:
+        # A component beginning with a quoted fragment is not matched by
+        # IDENTIFYING_PATHS at all. Refuse it instead of leaking the name.
+        if re.search(r"/(?:home|Users|w)/['\"]", command):
+            raise _Unanonymizable
         for pattern, replacement in IDENTIFYING_PATHS:
             command = pattern.sub(_identifying_path(replacement), command)
         for pattern, replacement in PROJECT_REPLACEMENTS:

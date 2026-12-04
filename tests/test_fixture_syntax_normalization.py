@@ -9,6 +9,23 @@ spec.loader.exec_module(module)
 deny = ()
 
 cases = {
+    # A quoted component must not be missed or partially replaced.
+    "echo /home/'alice'/file": None,
+    "echo /home/al'ice'/file": None,
+    "echo /Users/al'ice'/file": None,
+    'echo /w/"project"/file': None,
+    'echo "/home/alice"': 'echo "/home/user"',
+    'echo "/home/alice"/file': 'echo "/home/user"/file',
+    # Array elements are not outer commands. Keep simple array assignments
+    # opaque and refuse endpoint-like content in ambiguous nested regions.
+    'X=(ssh worker.internal)': None,
+    'declare -a X=(ssh worker.internal)': None,
+    'X=(one two); ssh worker.internal': 'X=(one two); ssh example.invalid',
+    # Literal executable paths still have the usual endpoint operands.
+    '/usr/bin/ssh worker.internal': '/usr/bin/ssh example.invalid',
+    'env /usr/bin/ssh worker.internal': 'env /usr/bin/ssh example.invalid',
+    '"/usr/bin/scp" worker.internal:/file .': '"/usr/bin/scp" example.invalid:/file .',
+    'echo /usr/bin/ssh worker.internal': 'echo /usr/bin/ssh worker.internal',
     # A regexp match must not start inside an escaped username or parameter.
     r'ssh ali\ce@worker.internal': None,
     r'scp al\ice@worker.internal:/file .': None,
