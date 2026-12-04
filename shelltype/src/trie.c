@@ -1746,8 +1746,14 @@ st_error_t st_learner_load(st_learner_t *learner, const char *path) {
     return ST_ERR_IO;
   st_error_t error = ST_ERR_FORMAT;
   st_node_t *new_root = node_new("", 0, ST_TYPE_LITERAL);
-  st_node_t **nodes = NULL;
-  uint16_t *depths = NULL;
+  /* Only validated records justify index storage. The declared count alone
+   * must not amplify a small malformed file into a huge allocation. */
+  typedef struct {
+    st_node_t *node;
+    uint16_t depth;
+  } load_entry_t;
+  load_entry_t *entries = NULL;
+  size_t entry_capacity = 0;
   if (!new_root) {
     fclose(fp);
     return ST_ERR_MEMORY;
@@ -1770,13 +1776,6 @@ st_error_t st_learner_load(st_learner_t *learner, const char *path) {
       node_count == UINT32_MAX)
     goto done;
 
-  nodes = calloc((size_t)node_count + 1, sizeof(*nodes));
-  depths = calloc((size_t)node_count + 1, sizeof(*depths));
-  if (!nodes || !depths) {
-    error = ST_ERR_MEMORY;
-    goto done;
-  }
-  nodes[0] = new_root;
   uint32_t computed_crc = 0;
   for (uint32_t expected_id = 1; expected_id <= node_count; expected_id++) {
     unsigned char *record = NULL;
@@ -1802,8 +1801,16 @@ st_error_t st_learner_load(st_learner_t *learner, const char *path) {
         (fields[2].payload[0] != 'L' && fields[2].payload[0] != 'T') ||
         !parse_u32_view(fields[3], &type_value) ||
         type_value >= ST_TYPE_COUNT || !parse_u32_view(fields[4], &count) ||
-        count == 0 || !parse_u32_view(fields[6], &observations) ||
-        !nodes[parent_id] || depths[parent_id] >= ST_MAX_CMD_TOKENS) {
+        count == 0 || !parse_u32_view(fields[6], &observations)) {
+      free(record);
+      error = ST_ERR_FORMAT;
+      goto done;
+    }
+    /* IDs are consecutive, so every smaller nonzero ID is already in the
+     * index. The root is implicit and needs no allocated entry. */
+    st_node_t *parent = parent_id ? entries[parent_id - 1].node : new_root;
+    uint16_t parent_depth = parent_id ? entries[parent_id - 1].depth : 0;
+    if (parent_depth >= ST_MAX_CMD_TOKENS) {
       free(record);
       error = ST_ERR_FORMAT;
       goto done;
@@ -1820,7 +1827,7 @@ st_error_t st_learner_load(st_learner_t *learner, const char *path) {
     const char *token =
         literal ? (const char *)fields[7].payload : st_type_symbol[type];
     size_t token_length = literal ? fields[7].payload_length : strlen(token);
-    if (node_find_child(nodes[parent_id], token, token_length, type)) {
+    if (node_find_child(parent, token, token_length, type)) {
       free(record);
       error = ST_ERR_FORMAT;
       goto done;
@@ -1847,6 +1854,26 @@ st_error_t st_learner_load(st_learner_t *learner, const char *path) {
       error = ST_ERR_FORMAT;
       goto done;
     }
+    if (expected_id > entry_capacity) {
+      size_t capacity = entry_capacity == 0               ? 16
+                        : entry_capacity > node_count / 2 ? node_count
+                                                          : entry_capacity * 2;
+      if (capacity > node_count)
+        capacity = node_count;
+      if (capacity > SIZE_MAX / sizeof(*entries)) {
+        free(record);
+        error = ST_ERR_LIMIT;
+        goto done;
+      }
+      load_entry_t *grown = realloc(entries, capacity * sizeof(*entries));
+      if (!grown) {
+        free(record);
+        error = ST_ERR_MEMORY;
+        goto done;
+      }
+      entries = grown;
+      entry_capacity = capacity;
+    }
     st_node_t *child = node_new(token, token_length, type);
     if (!child) {
       free(record);
@@ -1858,16 +1885,14 @@ st_error_t st_learner_load(st_learner_t *learner, const char *path) {
     child->metadata_observations = observations;
     child->common_metadata = common ? (uint16_t)common->id : ST_META_NONE;
     child->metadata_mixed = mixed;
-    if (!node_ensure_capacity(nodes[parent_id],
-                              nodes[parent_id]->num_children + 1)) {
+    if (!node_ensure_capacity(parent, parent->num_children + 1)) {
       node_free(child);
       free(record);
       error = ST_ERR_MEMORY;
       goto done;
     }
-    nodes[parent_id]->children[nodes[parent_id]->num_children++] = child;
-    nodes[id] = child;
-    depths[id] = depths[parent_id] + 1;
+    parent->children[parent->num_children++] = child;
+    entries[id - 1] = (load_entry_t){child, (uint16_t)(parent_depth + 1)};
     free(record);
   }
 
@@ -1896,8 +1921,7 @@ st_error_t st_learner_load(st_learner_t *learner, const char *path) {
     goto done;
   }
   fp = NULL;
-  free(nodes);
-  free(depths);
+  free(entries);
   st_node_t *old_root = learner->trie.root;
   learner->trie.root = new_root;
   learner->trie.total_commands = saved_total;
@@ -1907,8 +1931,7 @@ st_error_t st_learner_load(st_learner_t *learner, const char *path) {
 done:
   if (status == ST_LINE_IO)
     error = ST_ERR_IO;
-  free(nodes);
-  free(depths);
+  free(entries);
   node_free(new_root);
   if (fp && fclose(fp) != 0 && error == ST_ERR_FORMAT)
     error = ST_ERR_IO;

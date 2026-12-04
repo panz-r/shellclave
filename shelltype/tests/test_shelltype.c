@@ -845,6 +845,66 @@ static int unit_test_blacklist_allocation_failures_are_atomic(void) {
   return 1;
 }
 
+/* A declared node count is not evidence that the file contains any nodes.
+ * Do not allocate a huge index for a tiny truncated external file. */
+static int unit_test_learner_load_index_growth(void) {
+  char path[] = "/tmp/shelltype-load-index-XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT(fd >= 0);
+  snprintf(unit_learner_temp_path, sizeof(unit_learner_temp_path), "%s", path);
+  FILE *fp = fdopen(fd, "wb");
+  ASSERT(fp != NULL);
+  ASSERT(fputs("# shelltype-learner v5\n# total-commands: 1\n"
+               "# nodes: 1000000\n",
+               fp) >= 0);
+  ASSERT(fclose(fp) == 0);
+  st_learner_t *loaded = st_learner_new(NULL);
+  st_learner_t *source = st_learner_new(NULL);
+  ASSERT(loaded && source && test_st_feed(loaded, "keep command") == ST_OK);
+  st_test_alloc_reset();
+  ASSERT(st_learner_load(loaded, path) == ST_ERR_FORMAT);
+  size_t bytes = st_test_alloc_bytes();
+  st_test_alloc_reset();
+  printf("(truncated index: %zu requested bytes) ", bytes);
+  ASSERT(bytes < 65536);
+  ASSERT(loaded->trie.total_commands == 1 &&
+         unit_find_child(loaded->trie.root, "keep") != NULL);
+
+  /* A real stream crosses several index growth boundaries. */
+  for (size_t i = 0; i < 80; i++) {
+    char command[64];
+    snprintf(command, sizeof(command), "command%zu argument", i);
+    ASSERT(test_st_feed(source, command) == ST_OK);
+  }
+  ASSERT(st_learner_save(source, path) == ST_OK);
+  st_test_alloc_reset();
+  ASSERT(st_learner_load(loaded, path) == ST_OK);
+  size_t allocations = st_test_alloc_count();
+  st_test_alloc_reset();
+  ASSERT(loaded->trie.total_commands == 80);
+  for (size_t i = 0; i < 80; i++) {
+    char name[32];
+    snprintf(name, sizeof(name), "command%zu", i);
+    ASSERT(unit_find_child(loaded->trie.root, name) != NULL);
+  }
+  /* Every allocation failure must retain the previous live learner. */
+  for (size_t fail_at = 1; fail_at <= allocations; fail_at++) {
+    st_learner_t *old = st_learner_new(NULL);
+    ASSERT(old && test_st_feed(old, "keep command") == ST_OK);
+    st_test_alloc_fail_at(fail_at);
+    st_error_t error = st_learner_load(old, path);
+    st_test_alloc_reset();
+    ASSERT(error == ST_ERR_MEMORY && old->trie.total_commands == 1 &&
+           unit_find_child(old->trie.root, "keep") != NULL);
+    st_learner_free(old);
+  }
+  st_learner_free(source);
+  st_learner_free(loaded);
+  unlink(path);
+  unit_learner_temp_path[0] = '\0';
+  return 1;
+}
+
 static int unit_test_serialization_roundtrip_and_validation(void) {
   char path[] = "/tmp/shelltype-learner-XXXXXX";
   int fd = mkstemp(path);
@@ -1652,6 +1712,7 @@ static int run_unit(int argc, char **argv) {
   TEST(unit_test_confidence_ranking);
   TEST(unit_test_blacklist_filters_exact_suggestion);
   TEST(unit_test_blacklist_allocation_failures_are_atomic);
+  TEST(unit_test_learner_load_index_growth);
   TEST(unit_test_serialization_roundtrip_and_validation);
   TEST(unit_test_learner_numeric_fields_reject_hidden_bytes);
   TEST(unit_test_learner_save_io_failures_are_atomic);
