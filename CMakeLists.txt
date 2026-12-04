@@ -1,7 +1,15 @@
 cmake_minimum_required(VERSION 3.20)
 project(Shellclave VERSION 0.17.0 LANGUAGES C CXX)
 
-if(PROJECT_IS_TOP_LEVEL)
+# PROJECT_IS_TOP_LEVEL was added in CMake 3.21. Keep the advertised 3.20
+# minimum and avoid inheriting a parent project's top-level state.
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(SHELLCLAVE_IS_TOP_LEVEL ON)
+else()
+  set(SHELLCLAVE_IS_TOP_LEVEL OFF)
+endif()
+
+if(SHELLCLAVE_IS_TOP_LEVEL)
   set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 endif()
 
@@ -11,7 +19,7 @@ include(GNUInstallDirs)
 include(cmake/CommandFixtureValidation.cmake)
 include(cmake/SmokeSeedManifests.cmake)
 
-option(SHELLCLAVE_BUILD_TOOLS "Build command-line tools" ${PROJECT_IS_TOP_LEVEL})
+option(SHELLCLAVE_BUILD_TOOLS "Build command-line tools" ${SHELLCLAVE_IS_TOP_LEVEL})
 option(SHELLCLAVE_BUILD_BENCHMARKS "Build micro-benchmarks" OFF)
 option(SHELLCLAVE_BUILD_FUZZERS "Build libFuzzer harnesses" OFF)
 option(SHELLCLAVE_ENABLE_COVERAGE "Enable GCC/Clang coverage instrumentation" OFF)
@@ -421,6 +429,12 @@ if(BUILD_TESTING)
       "${CMAKE_COMMAND}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
   set_tests_properties(shellclave_fuzz_seed_staging PROPERTIES
     LABELS "cmake;fuzz" TIMEOUT 30)
+  add_test(NAME shellclave_cmake_top_level
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cmake_top_level.py"
+      "${CMAKE_COMMAND}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+  set_tests_properties(shellclave_cmake_top_level PROPERTIES
+    LABELS cmake TIMEOUT 30)
   set_tests_properties(shellclave_fuzz_supervisor_test PROPERTIES
     LABELS "fuzz;supervisor" TIMEOUT 30)
   if(SHELLCLAVE_ENABLE_SANITIZERS OR SHELLCLAVE_BUILD_FUZZERS)
@@ -880,7 +894,7 @@ if(BUILD_TESTING)
         -DSHELLCLAVE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
         -DSHELLCLAVE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_embedded.cmake)
-    if(PROJECT_IS_TOP_LEVEL)
+    if(SHELLCLAVE_IS_TOP_LEVEL)
       add_test(NAME shellgate_component_configure
         COMMAND ${CMAKE_COMMAND}
           -DSHELLCLAVE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
@@ -1195,7 +1209,7 @@ if(SHELLCLAVE_BUILD_FUZZERS)
     COMMENT "Running all repository fuzz smoke tests")
 endif()
 
-if(PROJECT_IS_TOP_LEVEL)
+if(SHELLCLAVE_IS_TOP_LEVEL)
   file(GLOB_RECURSE SHELLCLAVE_FORMAT_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/common/*.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c"
