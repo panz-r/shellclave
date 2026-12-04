@@ -5084,6 +5084,64 @@ static void semantics_test_framed_escape_metadata(void) {
   }
 }
 
+/* Array syntax is exposed by the lexical APIs even when the semantic
+ * admission boundary rejects array assignments. A command-position bracket
+ * word is not an assignment and follows ordinary quote/escape rules. */
+static void semantics_test_array_region_metadata(void) {
+  static const struct {
+    const char *source;
+    const char *word;
+    shell_token_type_t type;
+    bool quoted, escaped;
+  } cases[] = {
+      {"a=('a\\b')", "a=('a\\b')", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, false},
+      {"a=(\"a\\q\")", "a=(\"a\\q\")", SHELL_TOKEN_ARRAY_ASSIGNMENT, false,
+       false},
+      {"a=(a\\ b)", "a=(a\\ b)", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true},
+      {"a=( # '\n a\\ b\n)", "a=( # '\n a\\ b\n)", SHELL_TOKEN_ARRAY_ASSIGNMENT,
+       false, true},
+      {"a=( # \\\n x\n)", "a=( # \\\n x\n)", SHELL_TOKEN_ARRAY_ASSIGNMENT,
+       false, false},
+      {"a=(x#\\y)", "a=(x#\\y)", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true},
+      {"a=($(printf a\\ b))", "a=($(printf a\\ b))",
+       SHELL_TOKEN_ARRAY_ASSIGNMENT, false, false},
+      {"a['a\\b']=x", "a['a\\b']=", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, false},
+      {"a[a\\ b]=x", "a[a\\ b]=", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true},
+      {"a['b'] x", "a['b']", SHELL_TOKEN_GLOB, true, false},
+      {"a[\"b\"] x", "a[\"b\"]", SHELL_TOKEN_GLOB, true, false},
+      {"a['a\\b'] x", "a['a\\b']", SHELL_TOKEN_GLOB, true, false},
+      {"a[\"a\\q\"] x", "a[\"a\\q\"]", SHELL_TOKEN_GLOB, true, false},
+      {"a[a\\ b] x", "a[a\\ b]", SHELL_TOKEN_GLOB, false, true},
+      {"a[a\\ b'c'] x", "a[a\\ b'c']", SHELL_TOKEN_GLOB, true, true},
+      {"a[$(printf 'a\\b')] x", "a[$(printf 'a\\b')]", SHELL_TOKEN_GLOB, false,
+       false},
+      {"a[$'a\\n'] x", "a[$'a\\n']", SHELL_TOKEN_GLOB, true, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 0 && token.length == strlen(cases[i].word) &&
+          token.type == cases[i].type && token.is_quoted == cases[i].quoted &&
+          token.is_escaped == cases[i].escaped);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 1 && commands[0].token_count);
+    const shell_token_t *retained = &commands[0].tokens[0];
+    CHECK(retained->position == token.position &&
+          retained->length == strlen(cases[i].word) &&
+          retained->type == cases[i].type &&
+          retained->is_quoted == cases[i].quoted &&
+          retained->is_escaped == cases[i].escaped);
+    shell_commands_free(commands, count);
+  }
+}
+
 static void semantics_test_static_word_boundaries(void) {
   static const char *const invalid[] = {
       "a b",    "a;b", "a|b",     "a>b",      "a(b)",         "a)",
@@ -6074,6 +6132,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_standalone_word_metadata();
   semantics_test_expansion_escape_metadata();
   semantics_test_framed_escape_metadata();
+  semantics_test_array_region_metadata();
   semantics_test_static_word_boundaries();
   semantics_test_arithmetic_command_escape();
   semantics_test_graph_source_byte_domain();
