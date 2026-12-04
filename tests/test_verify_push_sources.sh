@@ -113,4 +113,46 @@ fi
 g replace -d "$original" >/dev/null
 g restore --source="$original" --staged --worktree source
 check || { echo "FAIL: original source tree was refused" >&2; status=1; }
+# Git applies configured clean filters before diffing. The raw bytes built
+# by the compiler can differ from the committed blob even with no diff.
+g init -q "$work/filtered"
+cd "$work/filtered"
+g config filter.review.clean 'sed s/modified-by-filter/original/'
+printf 'source filter=review\n' > .gitattributes
+printf 'original\n' > source
+printf 'unusual name\n' > $'line\nbreak'
+ln -s source link
+g add .
+g commit -qm 'filtered source'
+check || { echo "FAIL: pristine filtered worktree was refused" >&2; status=1; }
+printf 'modified-by-filter\n' > source
+g diff --quiet
+if check; then
+    echo "FAIL: clean filter concealed modified source bytes" >&2
+    status=1
+fi
+printf 'original\n' > source
+check || { echo "FAIL: restored filtered source was refused" >&2; status=1; }
+# A smudged checkout can have matching index stat data too, so both root
+# and submodule status may report clean despite different raw bytes.
+g init -q "$work/filtered-super"
+cd "$work/filtered-super"
+g submodule -q add "$work/filtered" dep
+g add .
+g commit -qm 'record filtered dependency'
+g -C dep config filter.review.clean 'sed s/modified-by-filter/original/'
+g -C dep config filter.review.smudge 'sed s/original/modified-by-filter/'
+rm dep/source
+g -C dep checkout -- source
+[ "$(cat dep/source)" = modified-by-filter ]
+[ -z "$(g -C dep status --porcelain)" ]
+g diff --quiet --ignore-submodules=none
+if check; then
+    echo "FAIL: smudge filter concealed modified dependency bytes" >&2
+    status=1
+fi
+g -C dep config --unset filter.review.smudge
+rm dep/source
+g -C dep checkout -- source
+check || { echo "FAIL: restored filtered dependency was refused" >&2; status=1; }
 exit "$status"

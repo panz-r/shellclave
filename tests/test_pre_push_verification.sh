@@ -142,6 +142,51 @@ fi
 commit=$(g rev-parse HEAD)
 run_hook
 
+# An inherited sanitizer environment must not disable failure detection
+# in the certification build. Use a real leaking binary when Clang/LSan
+# are available (the no-language fixture above also runs without Clang).
+cat > "$work/leak.c" <<'C'
+#include <stdlib.h>
+static __attribute__((noinline)) void leak(void) {
+  volatile unsigned char *p = malloc(64);
+  if (p) p[0] = 1;
+}
+int main(void) { leak(); return 0; }
+C
+if clang -O0 -fsanitize=address "$work/leak.c" -o "$work/leak-probe" 2>/dev/null &&
+   ASAN_OPTIONS=detect_leaks=0 LSAN_OPTIONS=detect_leaks=0 "$work/leak-probe" &&
+   ! ASAN_OPTIONS=detect_leaks=1:symbolize=0 LSAN_OPTIONS=detect_leaks=1 "$work/leak-probe" >"$work/leak.log" 2>&1 &&
+   grep -q 'LeakSanitizer: detected memory leaks' "$work/leak.log"; then
+  cp CMakeLists.txt "$work/no-leak.cmake"
+  cat >> CMakeLists.txt <<'CMAKE'
+if(SHELLCLAVE_ENABLE_SANITIZERS)
+  add_test(NAME leak COMMAND sh -c
+    [=[ASAN_OPTIONS="$ASAN_OPTIONS:symbolize=0" exec "$1"]=]
+    sh "$ENV{SHELLCLAVE_TEST_LEAK_PROBE}")
+  set_tests_properties(leak PROPERTIES TIMEOUT 15)
+endif()
+CMAKE
+  g commit -qam 'register leaking sanitizer test'
+  rm -f "$stamp"
+  expect_failure 'inherited sanitizer options hid a real memory leak' \
+    env ASAN_OPTIONS=detect_leaks=0 LSAN_OPTIONS=detect_leaks=0 \
+    SHELLCLAVE_TEST_LEAK_PROBE="$work/leak-probe" "$verify" >"$work/leak-verify.log" 2>&1
+  if ! grep -q 'LeakSanitizer: detected memory leaks' "$work/leak-verify.log"; then
+    cat "$work/leak-verify.log" >&2
+    echo 'FAIL: verification did not report the probe leak' >&2
+    status=1
+  fi
+  if [ -e "$stamp" ]; then
+    echo 'FAIL: stamp published despite suppressed memory leak' >&2
+    status=1
+    rm -f "$stamp"
+  fi
+  cp "$work/no-leak.cmake" CMakeLists.txt
+  g commit -qam 'remove leaking sanitizer test'
+else
+  echo 'SKIP: Clang/LeakSanitizer probe unavailable'
+fi
+
 # The real project registers consumer tests only in a non-instrumented
 # build. A cached coverage, sanitizer or fuzz configuration must not silently
 # turn the normal verification build into a profile that omits those tests.
