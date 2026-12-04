@@ -17,6 +17,14 @@ if [ -z "$TARGET_PID" ]; then
     exit 1
 fi
 
+# A watchdog may only target one real process, never PID 0, -1, a
+# negative process-group ID, or init. Bound the number before arithmetic.
+if ! [[ "$TARGET_PID" =~ ^[1-9][0-9]{0,9}$ ]] ||
+   (( TARGET_PID < 2 || TARGET_PID > 2147483647 )); then
+    echo "WATCHDOG_TARGET_PID must be a positive process ID greater than 1" >&2
+    exit 1
+fi
+
 # Percentage of its memory limit used by the cgroup of a PID; nothing when
 # that cgroup has no limit to compare with.
 get_cgroup_memory_percent() {

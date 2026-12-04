@@ -12,6 +12,25 @@ shift
 mkdir -p "$work"
 
 status=0
+# Intercept every kill in an isolated Bash process: invalid PID values
+# must be rejected before the watchdog even attempts to probe a process.
+cat > "$work/no-signal" <<'EOF'
+kill() { printf '%s\n' "unexpected kill: $*" >> "$WATCHDOG_KILL_LOG"; return 1; }
+sleep() { :; }
+EOF
+for watchdog in "$@"; do
+    for invalid in 0 1 -1 -123 bogus 2147483648; do
+        rm -f "$work/kill.log"
+        rc=0
+        WATCHDOG_TARGET_PID="$invalid" BASH_ENV="$work/no-signal" \
+            WATCHDOG_KILL_LOG="$work/kill.log" timeout 5 bash "$watchdog" \
+            >"$work/log" 2>&1 || rc=$?
+        if [ "$rc" -ne 1 ] || [ -e "$work/kill.log" ]; then
+            echo "FAIL: $watchdog accepted invalid target $invalid" >&2
+            status=1
+        fi
+    done
+done
 for watchdog in "$@"; do
     rm -f "$work/child" "$work/log"
     bash -c 'sleep 300 & echo $! > "$1"; wait' _ "$work/child" &
