@@ -1482,8 +1482,8 @@ abstract_command_parse_impl(const char *command, size_t command_length,
   shell_command_t *cmds = NULL;
   size_t cmd_count = 0;
 
-  switch (shell_tokenize_prevalidated_commands(command, command_length, true,
-                                               &cmds, &cmd_count, true, NULL)) {
+  switch (shell_tokenize_prevalidated_commands(
+      command, command_length, true, &cmds, &cmd_count, true, NULL, NULL)) {
   case SHELL_TOKENIZE_OK:
     break;
   case SHELL_TOKENIZE_EINPUT:

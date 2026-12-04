@@ -135,8 +135,10 @@ bool shell_visit_static_word(const char *text, size_t length,
   /* This public predicate establishes that the entire span is one word,
    * unlike the low-level decoded-word API which assumes isolated input. */
   size_t after = 0;
+  /* An erased continuation does not turn a leading comment into a word. */
+  size_t first = shell_source_skip_escaped_line_endings(text, length, 0);
   bool valid =
-      length != 0 &&
+      length != 0 && (first == length || text[first] != '#') &&
       shell_source_bytes_status(text, length) == SHELL_SOURCE_COMPLETE &&
       shell_source_skip_complete_shell_word(text, length, 0, &after) &&
       after == length &&

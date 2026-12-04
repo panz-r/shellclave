@@ -158,11 +158,13 @@ bool shell_tokenizer_compound_prefix_span(const char *input,
  * require_complete for consumers which cannot use an unfinished diagnostic
  * prefix; allow_initial_time is false for a slice known to begin after `|` or
  * `|&`. Validation precedes allocation and is performed with the selected
- * grammar policy rather than by a second caller-side scan. */
+ * grammar policy rather than by a second caller-side scan. On success,
+ * optional closed_group reports whether a closing compound delimiter was
+ * encountered, including a compound with no retained command records. */
 shell_tokenize_status_t shell_tokenize_supported_commands(
     const char *input, size_t input_length, bool allow_initial_time,
-    bool require_complete, shell_command_t **commands, size_t *command_count)
-    SHELL_NONNULL(1, 5, 6);
+    bool require_complete, shell_command_t **commands, size_t *command_count,
+    bool *closed_group) SHELL_NONNULL(1, 5, 6);
 
 /* Construct borrowed records from a supported, syntax-validated immutable
  * list (or nested executable body) within the current source operation. The
@@ -207,11 +209,14 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
 /* structure_case selects supported case grammar. selectors can be NULL;
  * otherwise it is an empty destination for source-ordered case selector spans
  * and compound closing delimiters (including braces, subshells and if).
+ * On success, optional closed_group reports a closing delimiter even when
+ * no flattened command is retained.
  */
 shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     shell_command_t **commands, size_t *command_count, bool structure_case,
-    shell_tokenized_compound_events_t *selectors) SHELL_NONNULL(1, 4, 5);
+    shell_tokenized_compound_events_t *selectors, bool *closed_group)
+    SHELL_NONNULL(1, 4, 5);
 
 /* Report an unescaped parameter expansion anywhere within one lexical token.
  * This includes a variable adjacent to literal word fragments, such as

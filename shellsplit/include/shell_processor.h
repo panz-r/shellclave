@@ -243,7 +243,8 @@ typedef struct {
  * For a complete supported compound group, it uses the structured group model
  * to omit group-owned redirect operands from returned text while retaining
  * their redirection flags on the final member with a surviving argument;
- * independent argv-less stages remain explicit.
+ * independent argv-less stages remain explicit. A complete compound with
+ * no lexical command records succeeds with NULL and zero outputs.
  * It otherwise retains the full tokenizer's tolerant lexical handling for
  * incomplete parenthesized source, but rejects impossible list-operator chains
  * just like the structured APIs. shell_process_commands() requires a complete
@@ -432,9 +433,11 @@ shell_process_status_t shell_render_netargv_buffer(
 
 /**
  * Check if a command uses shell operators, pipeline timing/negation,
- * redirections, or execution-bearing substitutions that require shell-aware
- * handling. Structural modifiers count even when their lexical prefix tokens
- * have been removed from the processed command.
+ * redirections, enclosing groups, or execution-bearing substitutions that
+ * require shell-aware handling. Structural modifiers count even when their
+ * lexical prefix tokens have been removed from the processed command. This
+ * describes one retained command, not omitted compounds or the complete
+ * source list; use shell_process_commands() for compound metadata.
  */
 bool shell_command_info_has_dangerous_features(const shell_command_info_t *info)
     SHELL_NONNULL(1);

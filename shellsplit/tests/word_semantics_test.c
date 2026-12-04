@@ -4934,6 +4934,18 @@ static void semantics_test_expansion_escape_metadata(void) {
     shell_token_type_t type;
     bool escaped;
   } cases[] = {
+      {"${FOO}", SHELL_TOKEN_VARIABLE, false},
+      {"${F\\\nOO}", SHELL_TOKEN_VARIABLE, true},
+      {"${?\\\n}", SHELL_TOKEN_VARIABLE, true},
+      {"\"$$\"", SHELL_TOKEN_VARIABLE_QUOTED, false},
+      {"\"$\\\n$\"", SHELL_TOKEN_VARIABLE_QUOTED, true},
+      {"\"${F\\\nOO}\"", SHELL_TOKEN_VARIABLE_QUOTED, true},
+      {"\"$\\\n(printf x)\"", SHELL_TOKEN_ARGUMENT, true},
+      {"\"$(\\\n(1))\"", SHELL_TOKEN_ARGUMENT, true},
+      {"\"$(printf 'a\\b')\"", SHELL_TOKEN_ARGUMENT, false},
+      {"a\"$(printf 'a\\b')\"", SHELL_TOKEN_COMMAND, false},
+      {"a\"$(printf a\\ b)\"", SHELL_TOKEN_COMMAND, false},
+      {"a\"$\\\n(printf x)\"", SHELL_TOKEN_COMMAND, true},
       {"$FOO", SHELL_TOKEN_VARIABLE, false},
       {"$\\\nFOO", SHELL_TOKEN_VARIABLE, true},
       {"$F\\\nOO", SHELL_TOKEN_VARIABLE, true},
@@ -4980,8 +4992,9 @@ static void semantics_test_expansion_escape_metadata(void) {
 
 static void semantics_test_static_word_boundaries(void) {
   static const char *const invalid[] = {
-      "a b", "a;b",     "a|b",     "a>b",     "a(b)", "a)",     " a",
-      "a\n", "\"a\" b", "a\\ b c", "\"a\";b", "a&&b", "a<file", "a&b",
+      "a b",    "a;b", "a|b",     "a>b",      "a(b)",         "a)",
+      " a",     "a\n", "\"a\" b", "a\\ b c",  "\"a\";b",      "a&&b",
+      "a<file", "a&b", "#",       "#comment", "\\\n#comment",
   };
   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
     semantics_source_capture_t capture = {0};
@@ -4993,9 +5006,18 @@ static void semantics_test_static_word_boundaries(void) {
   }
   static const struct {
     const char *word, *value;
-  } valid[] = {{"'a b'", "a b"},   {"a\\ b", "a b"}, {"a\\;b", "a;b"},
-               {"'a(b)'", "a(b)"}, {"a\\", "a\\"},   {"\\", "\\"},
-               {"''", ""},         {"\\\n", ""}};
+  } valid[] = {{"'a b'", "a b"},
+               {"a\\ b", "a b"},
+               {"a\\;b", "a;b"},
+               {"'a(b)'", "a(b)"},
+               {"a\\", "a\\"},
+               {"\\", "\\"},
+               {"''", ""},
+               {"\\\n", ""},
+               {"'#comment'", "#comment"},
+               {"\\#comment", "#comment"},
+               {"a#comment", "a#comment"},
+               {"''#comment", "#comment"}};
   for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
     semantics_source_capture_t capture = {0};
     size_t length = SIZE_MAX;
@@ -5005,6 +5027,76 @@ static void semantics_test_static_word_boundaries(void) {
     CHECK(length == strlen(valid[i].value) && capture.length == length &&
           memcmp(capture.bytes, valid[i].value, length) == 0);
   }
+}
+
+/* A continuation in the arithmetic command opener is part of the outer
+ * token's escape syntax, not the opaque arithmetic expression. */
+static void semantics_test_arithmetic_command_escape(void) {
+  static const char *const cases[] = {"((1))", "(\\\n(1))"};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    size_t length = strlen(cases[i]);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, cases[i], length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.type == SHELL_TOKEN_ARITHMETIC_COMMAND &&
+          token.length == length && token.is_escaped == (i != 0));
+    CHECK(!shell_tokenizer_next(&state, &token));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(cases[i], length, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 1 && commands[0].token_count == 1);
+    CHECK(commands[0].tokens[0].is_escaped == (i != 0));
+    shell_commands_free(commands, count);
+  }
+}
+
+/* The external integrity validator and ENVVAR name adapters must reject
+ * invalid raw bytes even if lexical boundaries have not changed. Corrupt
+ * already constructed borrowed spans solely for this negative test. */
+static void semantics_test_graph_source_byte_domain(void) {
+  static const char *const cases[] = {
+      "echo aXb", "x=aXb echo ok", "cat <<<aXb", "echo >aXb", "cat /aXb",
+  };
+  static const unsigned char invalid[] = {0, 1, 0x7f};
+  shellsplit_graph_fixture_t fixture;
+  CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_SOURCE, 128,
+                                      1, false, 0));
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char source[128];
+    strcpy(source, cases[i]);
+    size_t length = strlen(source);
+    char *bad = strchr(source, 'X');
+    shell_dep_graph_t *graph = fixture.graph[0];
+    CHECK(shell_dep_graph_parse(source, length, "/tmp", &fixture.limits,
+                                graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(graph).valid);
+    const shell_dep_doc_t *env = NULL;
+    for (uint32_t j = 0; j < graph->node_count; ++j)
+      if (graph->nodes[j].type == SHELL_NODE_DOC &&
+          graph->nodes[j].doc.kind == SHELL_DOC_ENVVAR &&
+          graph->nodes[j].doc.value)
+        env = &graph->nodes[j].doc;
+    CHECK((env != NULL) == (i == 1));
+    if (env)
+      CHECK(shell_dep_doc_env_name_equals(env, "x", 1));
+    for (size_t j = 0; j < sizeof(invalid); ++j) {
+      *bad = (char)invalid[j];
+      CHECK(!shell_dep_graph_validate(graph).valid);
+      if (env) {
+        char destination = 'Z';
+        size_t measured = SIZE_MAX, written = SIZE_MAX;
+        CHECK(!shell_dep_doc_env_name_length(env, &measured) && measured == 0);
+        CHECK(!shell_dep_doc_write_env_name(env, &destination, 1, &written) &&
+              written == 0 && destination == 'Z');
+        CHECK(!shell_dep_doc_env_name_equals(env, "x", 1));
+      }
+    }
+    *bad = 'X';
+    CHECK(shell_dep_graph_validate(graph).valid);
+  }
+  shellsplit_graph_fixture_destroy(&fixture);
 }
 
 /* The static predicate must establish the complete value even when an
@@ -5320,12 +5412,147 @@ static void semantics_test_standalone_nested_document(void) {
   shell_commands_free(commands, count);
 }
 
+/* Empty compounds remain grammar endpoints even without a flattened command. */
+static void semantics_test_empty_compound_adapter(void) {
+  static const char *const empty[] = {
+      "case x in esac",
+      "case x in x) ;; esac",
+      "{ case x in esac; }",
+      "case x in esac >out",
+  };
+  for (size_t i = 0; i < sizeof(empty) / sizeof(empty[0]); i++) {
+    shell_command_info_t *infos = NULL;
+    size_t count = SIZE_MAX;
+    CHECK(shell_process_command(empty[i], strlen(empty[i]), NULL, &infos,
+                                &count) == SHELL_PROCESS_OK &&
+          infos == NULL && count == 0);
+  }
+  shell_command_info_t *infos = NULL;
+  size_t count = SIZE_MAX;
+  static const char blank[] = " # comment\n\\\n";
+  CHECK(shell_process_command(blank, sizeof(blank) - 1, NULL, &infos, &count) ==
+            SHELL_PROCESS_BLANK &&
+        infos == NULL && count == 0);
+  const shell_process_limits_t limits = {
+      .max_string_bytes = SIZE_MAX,
+      .max_total_bytes = SIZE_MAX,
+      .max_group_io_ops = 1,
+  };
+  static const char *const limited[] = {
+      "case x in esac >a >b",
+      "echo x; case x in esac >a >b",
+      "case x in esac >a >b; echo x",
+      "echo x | case x in esac | cat",
+  };
+  for (size_t i = 0; i < sizeof(limited) / sizeof(limited[0]); i++) {
+    CHECK(shell_process_command(limited[i], strlen(limited[i]), &limits, &infos,
+                                &count) == SHELL_PROCESS_EOUTPUT_LIMIT &&
+          infos == NULL && count == 0);
+    shell_command_t *basic = NULL;
+    CHECK(shell_processed_commands_parse(limited[i], strlen(limited[i]),
+                                         &limits, &basic, &count) ==
+              SHELL_PROCESS_EOUTPUT_LIMIT &&
+          basic == NULL && count == 0);
+  }
+  static const char *const pipelines[] = {
+      "case x in esac | cat",
+      "case x in esac |& cat",
+      "{ case x in esac; } | cat",
+  };
+  for (size_t i = 0; i < sizeof(pipelines) / sizeof(pipelines[0]); i++) {
+    CHECK(shell_process_command(pipelines[i], strlen(pipelines[i]), NULL,
+                                &infos, &count) == SHELL_PROCESS_OK &&
+          count == 1 && infos[0].has_pipe_input && !infos[0].has_pipe_output &&
+          shell_command_info_has_dangerous_features(&infos[0]));
+    shell_command_infos_free(infos, count);
+  }
+  static const char unrelated[] = "echo x; case x in esac >out";
+  CHECK(shell_process_command(unrelated, sizeof(unrelated) - 1, &limits, &infos,
+                              &count) == SHELL_PROCESS_OK &&
+        count == 1 && !infos[0].has_redirections &&
+        !shell_command_info_has_dangerous_features(&infos[0]));
+  shell_command_infos_free(infos, count);
+}
+
+/* Rebuilding a stage from an isolated source slice must preserve its root
+ * command-group context on both arrays of owned tokens. */
+static void semantics_test_processed_group_context(void) {
+  static const struct {
+    const char *source;
+    size_t depth;
+    uint8_t kinds;
+  } cases[] = {
+      {"{ echo x >out; }", 1, SHELL_GROUP_BRACE},
+      {"(echo x >out)", 1, SHELL_GROUP_SUBSHELL},
+      {"if :; then echo x >out; fi", 1, SHELL_GROUP_IF},
+      {"case x in x) { echo x >out; };; esac", 2,
+       SHELL_GROUP_CASE | SHELL_GROUP_BRACE},
+      {"{ (echo x >out); }", 2, SHELL_GROUP_BRACE | SHELL_GROUP_SUBSHELL},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_processed_commands_t structured = {0};
+    shell_command_info_t *flat = NULL;
+    size_t count = 0, len = strlen(cases[i].source);
+    CHECK(shell_process_commands(cases[i].source, len, NULL, &structured) ==
+          SHELL_PROCESS_OK);
+    CHECK(shell_process_command(cases[i].source, len, NULL, &flat, &count) ==
+              SHELL_PROCESS_OK &&
+          count == structured.command_count && count > 0);
+    const shell_command_info_t *infos[] = {
+        &flat[count - 1],
+        &structured.commands[count - 1],
+    };
+    for (size_t j = 0; j < sizeof(infos) / sizeof(infos[0]); j++) {
+      const shell_command_info_t *info = infos[j];
+      CHECK(info->command_token_count == 2 && info->shell_token_count > 0);
+      for (size_t k = 0; k < info->command_token_count; k++) {
+        CHECK(info->command_tokens[k].group_depth == cases[i].depth &&
+              info->command_tokens[k].group_kinds == cases[i].kinds);
+      }
+      for (size_t k = 0; k < info->shell_token_count; k++) {
+        CHECK(info->shell_tokens[k].group_depth == cases[i].depth &&
+              info->shell_tokens[k].group_kinds == cases[i].kinds);
+      }
+    }
+    shell_command_infos_free(flat, count);
+    shell_processed_commands_free(&structured);
+  }
+  static const char *const modifiers[] = {
+      "(echo x); echo y",
+      "{ echo x; }; echo y",
+      "! (echo x); echo y",
+      "time (echo x); echo y",
+  };
+  for (size_t i = 0; i < sizeof(modifiers) / sizeof(modifiers[0]); i++) {
+    shell_command_info_t *flat = NULL;
+    size_t count = 0;
+    shell_processed_commands_t structured = {0};
+    size_t len = strlen(modifiers[i]);
+    CHECK(shell_process_command(modifiers[i], len, NULL, &flat, &count) ==
+              SHELL_PROCESS_OK &&
+          count == 2);
+    CHECK(shell_process_commands(modifiers[i], len, NULL, &structured) ==
+              SHELL_PROCESS_OK &&
+          structured.command_count == 2);
+    CHECK(shell_command_info_has_dangerous_features(&flat[0]) &&
+          !shell_command_info_has_dangerous_features(&flat[1]) &&
+          shell_command_info_has_dangerous_features(&structured.commands[0]) &&
+          !shell_command_info_has_dangerous_features(&structured.commands[1]));
+    shell_command_infos_free(flat, count);
+    shell_processed_commands_free(&structured);
+  }
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
+  semantics_test_empty_compound_adapter();
+  semantics_test_processed_group_context();
   semantics_test_standalone_word_metadata();
   semantics_test_expansion_escape_metadata();
   semantics_test_static_word_boundaries();
+  semantics_test_arithmetic_command_escape();
+  semantics_test_graph_source_byte_domain();
   semantics_test_static_prefix_admission();
   semantics_test_graph_nested_document_validation();
   semantics_test_nested_background_metadata();

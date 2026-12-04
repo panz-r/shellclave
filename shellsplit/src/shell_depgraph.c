@@ -21726,6 +21726,14 @@ static SHELL_NONNULL(1) bool dep_source_word_span_valid_context(
     const char *word, size_t length, bool command_word) {
   if (length > 4096)
     return true;
+  /* The boundary scanner assumes admitted input. Externally supplied spans
+   * must also satisfy the context-independent raw source byte domain. Do not
+   * apply context-sensitive high-byte admission to isolated argv operands. */
+  for (size_t i = 0; i < length; ++i) {
+    unsigned char byte = (unsigned char)word[i];
+    if ((byte < 0x20 && !shell_ascii_space(byte)) || byte == 0x7f)
+      return false;
+  }
   shell_source_operation_t previous = shell_source_operation_suspend();
   shell_source_operation_begin(word, length);
   size_t after = 0;

@@ -541,18 +541,19 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
         const char *command_line, size_t command_length,
         size_t *group_io_remaining, shell_command_t **commands, size_t *count,
         bool allow_initial_time, bool prevalidated,
-        shell_tokenized_compound_events_t *events) {
+        shell_tokenized_compound_events_t *events, bool *closed_group) {
   *commands = NULL;
   *count = 0;
+  bool closed = false;
 
   shell_tokenize_status_t tokenized =
       prevalidated
           ? shell_tokenize_prevalidated_commands(command_line, command_length,
                                                  allow_initial_time, commands,
-                                                 count, true, events)
+                                                 count, true, events, &closed)
           : shell_tokenize_supported_commands(command_line, command_length,
                                               allow_initial_time, false,
-                                              commands, count);
+                                              commands, count, &closed);
   switch (tokenized) {
   case SHELL_TOKENIZE_OK:
   case SHELL_TOKENIZE_BLANK:
@@ -574,9 +575,8 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
     return SHELL_PROCESS_EPARSE;
   }
   if (group_io_remaining &&
-      ((events && events->closing_count) ||
-       (*count != 0 &&
-        tokenized_commands_have_complete_group(*commands, *count)))) {
+      (closed || (*count != 0 &&
+                  tokenized_commands_have_complete_group(*commands, *count)))) {
     shell_process_status_t status = consume_group_io_budget(
         command_line, command_length, group_io_remaining, prevalidated);
     if (status != SHELL_PROCESS_OK) {
@@ -586,6 +586,8 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
       return status;
     }
   }
+  if (closed_group)
+    *closed_group = closed;
   return SHELL_PROCESS_OK;
 }
 
@@ -997,7 +999,7 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
       collect->limits && collect->limits->max_group_io_ops != 0
           ? &collect->group_io_remaining
           : NULL,
-      &commands, &count, true, true, &events);
+      &commands, &count, true, true, &events, NULL);
   if (status != SHELL_PROCESS_OK)
     goto done;
   anomaly_source_cursor_t cursor = {.source = source,
@@ -1097,7 +1099,7 @@ shell_processed_commands_parse(const char *command_line, size_t command_length,
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = shell_processed_commands_parse_impl(
       command_line, command_length, remaining != 0 ? &remaining : NULL,
-      commands, count, true, false, NULL);
+      commands, count, true, false, NULL, NULL);
   shell_source_operation_end();
   return status;
 }
@@ -1371,10 +1373,11 @@ validate_flat_command_limits(const shell_process_limits_t *limits,
 static shell_process_status_t
 shell_process_command_tokenize(const char *command_line, size_t command_length,
                                shell_command_t **basic_commands,
-                               size_t *basic_count, bool allow_initial_time) {
-  return shell_processed_commands_parse_impl(command_line, command_length, NULL,
-                                             basic_commands, basic_count,
-                                             allow_initial_time, false, NULL);
+                               size_t *basic_count, bool allow_initial_time,
+                               bool *closed_group) {
+  return shell_processed_commands_parse_impl(
+      command_line, command_length, NULL, basic_commands, basic_count,
+      allow_initial_time, false, NULL, closed_group);
 }
 
 /* Consume the tokenized command array. Ownership transfers to this helper on
@@ -1929,7 +1932,7 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
   const char *stage_source = command_line + range->start;
   shell_process_status_t status = shell_processed_commands_parse_impl(
       stage_source, range->len, NULL, &basic_commands, &basic_count,
-      allow_initial_time, true, NULL);
+      allow_initial_time, true, NULL, NULL);
   if (status != SHELL_PROCESS_OK)
     return status;
   status = shell_process_command_lexical_from_tokens(
@@ -1947,6 +1950,16 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
   }
   *info = one[0];
   free(one);
+  /* The local stage has no enclosing delimiters. Restore the root grammar
+   * context on its owned tokens, including redirect operators and operands. */
+  for (size_t i = 0; i < info->command_token_count; i++) {
+    info->command_tokens[i].group_depth = range->group_depth;
+    info->command_tokens[i].group_kinds = range->group_kinds;
+  }
+  for (size_t i = 0; i < info->shell_token_count; i++) {
+    info->shell_tokens[i].group_depth = range->group_depth;
+    info->shell_tokens[i].group_kinds = range->group_kinds;
+  }
   /* The strict fast parser removes leading `!` modifiers from ordinary ranges
    * and carries their exact count in range metadata. Preserve compatibility
    * with old caller-supplied fast results that have only the modifier bit. */
@@ -2188,21 +2201,28 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
    * directly from the lexical array. */
   shell_command_t *basic_commands = NULL;
   size_t basic_count = 0;
+  bool closed_group = false;
   shell_process_status_t lexical = shell_process_command_tokenize(
-      command_line, command_length, &basic_commands, &basic_count, true);
+      command_line, command_length, &basic_commands, &basic_count, true,
+      &closed_group);
   if (lexical != SHELL_PROCESS_OK)
     return lexical;
-  if (basic_count == 0 ||
-      !tokenized_commands_have_complete_group(basic_commands, basic_count))
+  if (!closed_group &&
+      (basic_count == 0 ||
+       !tokenized_commands_have_complete_group(basic_commands, basic_count)))
     return shell_process_command_lexical_from_tokens(
         command_line, limits, basic_commands, basic_count, command_infos,
         command_count);
 
   shell_parse_result_t parsed = {0};
   PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_STRICT_PARSE);
-  if (shell_process_validate_supported_source(command_line, command_length,
-                                              &parsed) == SHELL_PROCESS_OK &&
-      parsed.group_count != 0) {
+  shell_process_status_t strict = shell_process_validate_supported_source(
+      command_line, command_length, &parsed);
+  if (closed_group && strict == SHELL_PROCESS_EOUTPUT_LIMIT) {
+    shell_commands_free(basic_commands, basic_count);
+    return strict;
+  }
+  if (strict == SHELL_PROCESS_OK && parsed.group_count != 0) {
     shell_commands_free(basic_commands, basic_count);
     shell_processed_commands_t processed = {0};
     shell_process_status_t status = shell_process_commands_from_parse(
@@ -2454,10 +2474,13 @@ bool shell_command_info_has_dangerous_features(
       info->has_error_redirection || info->assignment_prefix_count != 0)
     return true;
 
-  /* Substitutions remain explicit netargv values. They can execute shell code,
-   * so callers must handle them explicitly. */
+  /* Enclosing groups require shell-aware handling even when their delimiters
+   * are not part of this stage. Substitutions remain explicit netargv values.
+   * They can execute shell code, so callers must handle them explicitly. */
   for (size_t i = 0; i < info->command_token_count; i++) {
     const shell_token_t *word = &info->command_tokens[i];
+    if (word->group_depth != 0)
+      return true;
     if (!shell_source_operation_begin_owned(word->start, word->length))
       return true; /* Cannot establish the absence of shell constructs. */
     bool requires_shell = shell_source_word_has_executable_substitution(
@@ -2500,8 +2523,9 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
     if (status != SHELL_PROCESS_OK)
       return status;
   }
-  status = shell_processed_commands_parse_impl(
-      command_line, command_length, NULL, &commands, &count, true, true, NULL);
+  status = shell_processed_commands_parse_impl(command_line, command_length,
+                                               NULL, &commands, &count, true,
+                                               true, NULL, NULL);
   if (status != SHELL_PROCESS_OK)
     return status;
 

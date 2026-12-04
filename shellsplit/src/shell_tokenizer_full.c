@@ -280,6 +280,32 @@ static bool handle_quotes(shell_tokenizer_state_t *state) {
   return false;
 }
 
+/* Metadata for a recognized expansion's outer introducer and scalar
+ * selector. Nested executable and arithmetic bodies own their own escapes;
+ * neither a literal backslash nor an escape in such a body is an outer
+ * word escape. The caller has already established the complete expansion. */
+static bool expansion_header_has_escape(const char *input, size_t start,
+                                        size_t after) {
+  if (input[start] != '$')
+    return false;
+  size_t next = shell_source_logical_following(input, after, start);
+  if (next != start + 1)
+    return true;
+  size_t open = 0;
+  if (shell_source_dollar_arithmetic_open(input, after, start, &open))
+    return open != start + 2;
+  if (next < after && input[next] == '{') {
+    size_t end = next + 1;
+    bool indirect;
+    if (shell_source_skip_parameter_head(input, after, end, &end, &indirect) ==
+        SHELL_SOURCE_PARAMETER_COMPLETE) {
+      end = shell_source_skip_escaped_line_endings(input, after, end);
+      return memchr(input + next + 1, '\\', end - next - 1) != NULL;
+    }
+  }
+  return false;
+}
+
 static bool parse_variable(shell_tokenizer_state_t *state,
                            shell_token_t *token) {
   if (state->position >= state->length)
@@ -313,7 +339,8 @@ static bool parse_variable(shell_tokenizer_state_t *state,
     token->length = state->position - start;
     token->position = start;
     token->is_quoted = is_quoted;
-    token->is_escaped = escaped;
+    token->is_escaped =
+        escaped || expansion_header_has_escape(state->input, start, after);
     return true;
   }
 
@@ -709,6 +736,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         if (state->quote_char == '"' &&
             shell_source_skip_pid_parameter(state->input, state->length,
                                             state->position, &pid_after)) {
+          word_had_escapes |= pid_after - state->position != 2;
           state->position = pid_after;
           continue;
         }
@@ -721,6 +749,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
                   state->input, state->length, state->position, &recognized,
                   &after) &&
               recognized) {
+            word_had_escapes |= expansion_header_has_escape(
+                state->input, state->position, after);
             state->position = after;
             continue;
           }
@@ -891,7 +921,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       token->start = state->input + state->position;
       token->position = state->position;
       token->length = after - state->position;
-      token->is_quoted = token->is_escaped = false;
+      token->is_quoted = false;
+      token->is_escaped = content != state->position + 2;
       state->position = after;
       state->in_arithmetic = frame == SHELL_ARITHMETIC_FRAME_INCOMPLETE;
       return shell_token_return_current_group_context(state, token);
@@ -1189,8 +1220,15 @@ ordinary_word:
                 state->input, state->length, state->position, &recognized,
                 &after) &&
             recognized) {
-          word_had_escapes |= memchr(state->input + state->position, '\\',
-                                     after - state->position) != NULL;
+          /* Preserve parameter operand metadata, but do not infer an outer
+           * escape from bytes in an opaque executable/arithmetic body. */
+          if (c == '$' && shell_source_logical_next_is(
+                              state->input, after, state->position, '{', NULL))
+            word_had_escapes |= memchr(state->input + state->position, '\\',
+                                       after - state->position) != NULL;
+          else
+            word_had_escapes |= expansion_header_has_escape(
+                state->input, state->position, after);
           state->position = after;
           continue;
         }
@@ -3630,8 +3668,8 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
     shell_tokenize_commands_impl(const char *input, size_t input_length,
                                  shell_command_t **commands,
                                  size_t *command_count, bool allow_initial_time,
-                                 bool require_complete,
-                                 bool reject_unsupported) {
+                                 bool require_complete, bool reject_unsupported,
+                                 bool *closed_group) {
   *commands = NULL;
   *command_count = 0;
   shell_source_status_t bytes = shell_source_bytes_status(input, input_length);
@@ -3675,7 +3713,7 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
 
   return shell_tokenize_prevalidated_commands(
       input, input_length, allow_initial_time, commands, command_count,
-      structure_case, NULL);
+      structure_case, NULL, closed_group);
 }
 
 /* A complete word token may contain several expansion forms regardless of its
@@ -3979,7 +4017,9 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
 shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     shell_command_t **commands, size_t *command_count, bool structure_case,
-    shell_tokenized_compound_events_t *selectors) {
+    shell_tokenized_compound_events_t *selectors, bool *closed_group) {
+  if (closed_group)
+    *closed_group = false;
   *commands = NULL;
   *command_count = 0;
 
@@ -4044,6 +4084,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
      * list ended in a separator. Its following redirects bind to that group;
      * they must not be counted as a new redirect-only command. */
     if (token.type == SHELL_TOKEN_GROUP_END) {
+      if (closed_group)
+        *closed_group = true;
       if (selectors && !cases.closed_case) {
         if (selectors->closing_count == SHELL_MAX_GROUPS)
           return SHELL_TOKENIZE_EOVERFLOW;
@@ -4797,7 +4839,7 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
     return SHELL_TOKENIZE_ENOMEM;
   }
   shell_tokenize_status_t status = shell_tokenize_commands_impl(
-      input, input_length, commands, command_count, true, false, false);
+      input, input_length, commands, command_count, true, false, false, NULL);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
@@ -4810,15 +4852,16 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
 
 shell_tokenize_status_t shell_tokenize_supported_commands(
     const char *input, size_t input_length, bool allow_initial_time,
-    bool require_complete, shell_command_t **commands, size_t *command_count) {
+    bool require_complete, shell_command_t **commands, size_t *command_count,
+    bool *closed_group) {
   if (!shell_source_operation_begin_owned(input, input_length)) {
     *commands = NULL;
     *command_count = 0;
     return SHELL_TOKENIZE_ENOMEM;
   }
-  shell_tokenize_status_t status =
-      shell_tokenize_commands_impl(input, input_length, commands, command_count,
-                                   allow_initial_time, require_complete, true);
+  shell_tokenize_status_t status = shell_tokenize_commands_impl(
+      input, input_length, commands, command_count, allow_initial_time,
+      require_complete, true, closed_group);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;

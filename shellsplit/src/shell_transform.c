@@ -512,7 +512,7 @@ static SHELL_NONNULL(1, 4, 5) shell_transform_status_t
   size_t cmd_count = 0;
 
   switch (shell_tokenize_supported_commands(command_line, command_length, true,
-                                            true, &cmds, &cmd_count)) {
+                                            true, &cmds, &cmd_count, NULL)) {
   case SHELL_TOKENIZE_OK:
     break;
   case SHELL_TOKENIZE_BLANK:
