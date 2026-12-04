@@ -202,9 +202,8 @@ static bool test_classify_escapes_arguments(const char *tool) {
          strstr(output, "[2] \"c\\r") != NULL && strchr(output, '\r') == NULL;
 }
 
-/* Classification output that cannot be written fails the run, though the
- * records are still in the stdio buffer when the loop ends. */
-static bool test_classify_write_failure(const char *tool) {
+/* A buffered report that cannot be written must not claim success. */
+static bool test_stdout_write_failure(const char *const *args) {
   int full = open("/dev/full", O_WRONLY);
   if (full < 0)
     return true; /* no such device here */
@@ -212,17 +211,88 @@ static bool test_classify_write_failure(const char *tool) {
   if (child == 0) {
     if (dup2(full, STDOUT_FILENO) < 0)
       _exit(127);
+    close(full);
     int silent = open("/dev/null", O_WRONLY);
-    if (silent >= 0)
+    if (silent >= 0) {
       dup2(silent, STDERR_FILENO);
-    execl(tool, tool, "--classify", "4:echo,1:a,", (char *)NULL);
+      close(silent);
+    }
+    execv(args[0], (char *const *)args);
     _exit(127);
   }
   close(full);
   int status = 0;
-  if (child < 0 || waitpid(child, &status, 0) < 0)
+  if (child < 0)
     return false;
+  while (waitpid(child, &status, 0) < 0)
+    if (errno != EINTR)
+      return false;
   return WIFEXITED(status) && WEXITSTATUS(status) == 1;
+}
+
+static bool test_all_report_write_failures(const char *tool) {
+  static const unsigned char policy[] =
+      "# shelltype-policy v3\n# patterns: 1\n"
+      "15:11:1:L,4:echo,,,\n# CRC32: 07f8cb8d\n";
+  static const unsigned char input[] = "7:4:echo,,";
+  char policy_path[] = "/tmp/shelltype-tool-policy-XXXXXX";
+  char input_path[] = "/tmp/shelltype-tool-verify-XXXXXX";
+  int policy_fd = mkstemp(policy_path);
+  if (policy_fd < 0)
+    return false;
+  int input_fd = mkstemp(input_path);
+  if (input_fd < 0) {
+    close(policy_fd);
+    unlink(policy_path);
+    return false;
+  }
+  bool ok = write_all(policy_fd, policy, sizeof(policy) - 1) == 0;
+  ok = (write_all(input_fd, input, sizeof(input) - 1) == 0) && ok;
+  ok = (close(policy_fd) == 0) && ok;
+  ok = (close(input_fd) == 0) && ok;
+  const char *const cases[][6] = {
+      {tool, "--classify", "4:echo,1:a,", NULL},
+      {tool, "--validate", "echo hi", NULL},
+      {tool, "--stats", policy_path, NULL},
+      {tool, "--policy", policy_path, "--verify", "4:echo,", NULL},
+      {tool, "--policy", policy_path, "--verify", "2:no,", NULL},
+      {tool, "--policy", policy_path, "--verify-file", input_path, NULL},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    /* Establish the fixture succeeds without an output failure. */
+    char output[4096];
+    int status = -1;
+    bool normal =
+        run_tool(cases[i], output, sizeof(output), &status) && status == 0;
+    bool failed_write = test_stdout_write_failure(cases[i]);
+    ok = normal && failed_write && ok;
+  }
+  unlink(policy_path);
+  unlink(input_path);
+  return ok;
+}
+
+/* The suggestions have already been allocated when opening the requested
+ * output fails. Sanitizer runs must not leak the list on that path. */
+static bool test_report_open_failure(const char *tool) {
+  char path[] = "/tmp/shelltype-tool-open-failure-XXXXXX";
+  int fd = mkstemp(path);
+  if (fd < 0)
+    return false;
+  bool ok =
+      write_all(fd, binary_netargv_record, sizeof(binary_netargv_record)) == 0;
+  ok = (close(fd) == 0) && ok;
+  char report[sizeof(path) + sizeof("/report")];
+  snprintf(report, sizeof(report), "%s/report", path);
+  const char *args[] = {tool, "--input",  path,   "--suggest", "--min-support",
+                        "1",  "--output", report, NULL};
+  char output[4096];
+  int status = -1;
+  ok = run_tool(args, output, sizeof(output), &status) && status == 1 &&
+       strstr(output, "cannot open") != NULL &&
+       strstr(output, "LeakSanitizer") == NULL && ok;
+  unlink(path);
+  return ok;
 }
 
 int main(int argc, char **argv) {
@@ -234,7 +304,8 @@ int main(int argc, char **argv) {
                  test_numeric_options(argv[1]) &&
                  test_report_write_failure(argv[1]) &&
                  test_classify_escapes_arguments(argv[1]) &&
-                 test_classify_write_failure(argv[1])
+                 test_all_report_write_failures(argv[1]) &&
+                 test_report_open_failure(argv[1])
              ? 0
              : 1;
 }

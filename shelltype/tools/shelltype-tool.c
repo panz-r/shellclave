@@ -61,6 +61,16 @@ static void free_policy(st_policy_t *policy, st_policy_ctx_t *context) {
   st_policy_ctx_release(context);
 }
 
+/* A successful report must have reached its destination, including buffered
+ * stdio output. */
+static int finish_stdout(void) {
+  if (fflush(stdout) != 0 || ferror(stdout)) {
+    fprintf(stderr, "Error: failed to write output\n");
+    return 1;
+  }
+  return 0;
+}
+
 static int print_match(const char *prefix, st_netpattern_view_t netpattern) {
   char *cpl = NULL;
   if (!netpattern.data ||
@@ -334,7 +344,7 @@ int main(int argc, char *argv[]) {
       }
     }
     st_token_array_free(&tokens);
-    return 0;
+    return finish_stdout();
   }
 
   /* Stats mode */
@@ -368,7 +378,7 @@ int main(int argc, char *argv[]) {
     printf("  Rebuild time:    %lu us\n",
            (unsigned long)stats.filter_rebuild_us);
     free_policy(policy, context);
-    return 0;
+    return finish_stdout();
   }
 
   /* Policy verify mode */
@@ -415,7 +425,7 @@ int main(int argc, char *argv[]) {
         printf("DENY\n");
       }
       free_policy(policy, context);
-      return 0;
+      return finish_stdout();
     }
 
     /* File verify */
@@ -479,7 +489,7 @@ int main(int argc, char *argv[]) {
       fprintf(stderr, "\nSummary: %d commands, %d ALLOW, %d DENY\n",
               record_count, allow_count, deny_count);
       free_policy(policy, context);
-      return 0;
+      return finish_stdout();
     }
 
     fprintf(stderr,
@@ -566,6 +576,7 @@ int main(int argc, char *argv[]) {
       out = fopen(output_file, "w");
       if (!out) {
         fprintf(stderr, "Error: cannot open '%s' for writing\n", output_file);
+        st_suggestion_list_free(suggestions, sug_count);
         st_learner_free(learner);
         return 1;
       }
