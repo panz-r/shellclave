@@ -1164,7 +1164,28 @@ typedef struct {
   char head[DEP_WORD_HEAD];
   char tail[DEP_WORD_TAIL];
   size_t length;
+  /* Conventional fd-zero script aliases, after collapsing only repeated
+   * separators and standalone "." components. Never collapse "..": it may
+   * traverse a symlink and change the referent. Keep this summary while
+   * decoding so arbitrarily many harmless /./ components remain visible. */
+  uint8_t fd_zero_aliases;
+  size_t fd_zero_length;
+  bool fd_zero_slash;
+  bool fd_zero_pending_dot;
 } dep_static_word_t;
+
+static SHELL_NONNULL(1) void dep_static_word_alias_byte(dep_static_word_t *word,
+                                                        unsigned char byte) {
+  static const char *const paths[] = {"/dev/stdin", "/dev/fd/0",
+                                      "/proc/self/fd/0"};
+  for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i)
+    if ((word->fd_zero_aliases & (1u << i)) &&
+        (word->fd_zero_length >= strlen(paths[i]) ||
+         (unsigned char)paths[i][word->fd_zero_length] != byte))
+      word->fd_zero_aliases &= (uint8_t)~(1u << i);
+  word->fd_zero_length++;
+  word->fd_zero_slash = byte == '/';
+}
 
 static SHELL_NONNULL(3) bool dep_static_word_byte(unsigned char byte,
                                                   size_t position,
@@ -1175,16 +1196,34 @@ static SHELL_NONNULL(3) bool dep_static_word_byte(unsigned char byte,
   memmove(word->tail, word->tail + 1, DEP_WORD_TAIL - 1);
   word->tail[DEP_WORD_TAIL - 1] = (char)byte;
   word->length = position + 1;
+  if (word->fd_zero_aliases) {
+    if (word->fd_zero_pending_dot) {
+      word->fd_zero_pending_dot = false;
+      if (byte != '/')
+        dep_static_word_alias_byte(word, '.');
+    }
+    if (byte == '/' && word->fd_zero_slash)
+      return true;
+    if (byte == '.' && word->fd_zero_slash) {
+      word->fd_zero_pending_dot = true;
+      return true;
+    }
+    dep_static_word_alias_byte(word, byte);
+  }
   return true;
 }
 
 /* Decode tok when it is static; false for a dynamic word. */
 static SHELL_NONNULL(1, 2) bool dep_static_word(const dep_token_t *tok,
                                                 dep_static_word_t *word) {
-  *word = (dep_static_word_t){0};
+  *word = (dep_static_word_t){.fd_zero_aliases = 7};
   size_t length = 0;
-  return shell_visit_static_word(tok->start, tok->len, dep_static_word_byte,
-                                 word, &length);
+  if (!shell_visit_static_word(tok->start, tok->len, dep_static_word_byte, word,
+                               &length))
+    return false;
+  if (word->fd_zero_pending_dot)
+    word->fd_zero_aliases = 0;
+  return true;
 }
 
 /* Whether word is exactly text, decoded. */
@@ -1212,9 +1251,14 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
  * on every executor, so even a static spelling does not prove availability. */
 static SHELL_NONNULL(1) bool dep_stdin_fd_zero_alias(
     const dep_static_word_t *word) {
-  return dep_static_word_is(word, "/dev/stdin") ||
-         dep_static_word_is(word, "/dev/fd/0") ||
-         dep_static_word_is(word, "/proc/self/fd/0");
+  static const size_t path_lengths[] = {sizeof("/dev/stdin") - 1,
+                                        sizeof("/dev/fd/0") - 1,
+                                        sizeof("/proc/self/fd/0") - 1};
+  for (size_t i = 0; i < sizeof(path_lengths) / sizeof(path_lengths[0]); i++)
+    if ((word->fd_zero_aliases & (1u << i)) &&
+        word->fd_zero_length == path_lengths[i])
+      return true;
+  return false;
 }
 
 /* Explicit startup-file assignments can supply stdin code even when -c or
@@ -1452,6 +1496,111 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
     if (dep_static_word_names(&name, shells[i]))
       return SHELL_DEP_STDIN_CODE_UNKNOWN;
   return SHELL_DEP_STDIN_CODE_NONE;
+}
+
+/* A temporary assignment on the Bash simple command is handled by
+ * dep_bash_stdin_code(). An earlier `export`/`declare -x`/`typeset -x` is
+ * different: it changes the environment of a *later* Bash process. The graph
+ * does not claim a complete exported-variable dataflow model, but must not
+ * publish a definite NONE after a retained, possibly reached startup-file
+ * export. This is a conservative post-construction proof invalidation. */
+static SHELL_NONNULL(1) void dep_stdin_note_export_word(
+    const dep_token_t *token, bool *bash_env, bool *posix_env) {
+  shell_source_assignment_word_t assignment;
+  if (shell_source_parse_scalar_assignment_word(token->start, token->len,
+                                                &assignment)) {
+    dep_token_t name = {token->start, (uint32_t)assignment.name_end};
+    bool bash = dep_token_static_equals(&name, "BASH_ENV");
+    bool posix = dep_token_static_equals(&name, "ENV");
+    if (!bash && !posix)
+      return;
+    dep_token_t value = {token->start + assignment.equals + 1,
+                         token->len - assignment.equals - 1};
+    dep_static_word_t decoded;
+    bool possible = assignment.append || !dep_static_word(&value, &decoded) ||
+                    dep_stdin_fd_zero_alias(&decoded);
+    if (bash)
+      *bash_env |= possible;
+    else
+      *posix_env |= possible;
+    return;
+  }
+  /* An exported name without a value may retain one from the preceding
+   * shell state. The exported startup filename is then not proved absent. */
+  if (dep_token_static_equals(token, "BASH_ENV"))
+    *bash_env = true;
+  else if (dep_token_static_equals(token, "ENV"))
+    *posix_env = true;
+}
+
+/* Reuse the reference Bash argument grammar with one synthetic startup
+ * assignment instead of maintaining a second parser for -c, -i and --posix.
+ * These are graph-owned borrowed argv spans, not the redirect operands. */
+static SHELL_NONNULL(1, 2) bool dep_prior_export_may_feed_bash(
+    const shell_dep_cmd_t *cmd, const char *assignment) {
+  uint32_t first = cmd->effective_command_token;
+  if (first >= cmd->token_count ||
+      cmd->token_count - first >= SHELL_DEP_MAX_TOKENS)
+    return true; /* Cannot establish NONE within the bounded replay. */
+  dep_token_list_t argv = {0};
+  argv.tokens[argv.count++] =
+      (dep_token_t){assignment, (uint32_t)strlen(assignment)};
+  for (uint32_t i = first; i < cmd->token_count; ++i)
+    argv.tokens[argv.count++] =
+        (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
+  return dep_bash_stdin_code(&argv, 1, false, NULL) !=
+         SHELL_DEP_STDIN_CODE_NONE;
+}
+
+static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
+    shell_dep_graph_t *graph) {
+  bool bash_env = false, posix_env = false;
+  for (uint32_t node = 0; node < graph->node_count; ++node) {
+    if (graph->nodes[node].type != SHELL_NODE_CMD)
+      continue;
+    shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
+    if (!cmd->effective_command_known ||
+        cmd->effective_command_token >= cmd->token_count)
+      continue;
+    dep_token_t executable = {cmd->tokens[cmd->effective_command_token],
+                              cmd->token_lens[cmd->effective_command_token]};
+    dep_static_word_t decoded;
+    if (!dep_static_word(&executable, &decoded))
+      continue;
+    if (cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE &&
+        (dep_static_word_names(&decoded, "bash") ||
+         dep_static_word_names(&decoded, "rbash")) &&
+        ((bash_env &&
+          dep_prior_export_may_feed_bash(cmd, "BASH_ENV=/dev/stdin")) ||
+         (posix_env && dep_prior_export_may_feed_bash(cmd, "ENV=/dev/stdin"))))
+      cmd->stdin_code = SHELL_DEP_STDIN_CODE_UNKNOWN;
+
+    /* These commands can persistently export values for a later invocation.
+     * Their invocation is bounded/qualified by the source parser; even if
+     * their runtime reachability is uncertain, UNKNOWN is the safe join. */
+    bool export_builtin = dep_token_static_equals(&executable, "export");
+    bool declaration = dep_token_static_equals(&executable, "declare") ||
+                       dep_token_static_equals(&executable, "typeset");
+    if (!export_builtin && !declaration)
+      continue;
+    bool exports = export_builtin;
+    bool disables_export = false;
+    for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
+         ++i) {
+      dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
+      if (dep_token_static_equals(&word, "-x"))
+        exports = true;
+      if (export_builtin && dep_token_static_equals(&word, "-n"))
+        disables_export = true;
+    }
+    if (!exports || disables_export)
+      continue;
+    for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
+         ++i) {
+      dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
+      dep_stdin_note_export_word(&word, &bash_env, &posix_env);
+    }
+  }
 }
 
 typedef enum {
@@ -18805,6 +18954,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
   }
   if (streams->external_use_count)
     dep_publish_external_routes(graph, streams, limits);
+  dep_stdin_code_prior_exports(graph);
   if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
     status = SHELL_DEP_ETRUNC;
   uint32_t retained_reports[SHELL_DEP_MAX_NODES] = {0};

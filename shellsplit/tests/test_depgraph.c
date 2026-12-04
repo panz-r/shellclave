@@ -1896,6 +1896,85 @@ TEST(dump_shows_an_unknown_cwd) {
   pass_count++;
 }
 
+TEST(bash_stdin_code_alias_dot_components) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"bash /dev/./stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /dev//stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /dev/fd/./0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /dev/fd//0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/self/fd/./0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/self/fd//0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /dev/./stdin -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --init-file /dev/fd/./0 -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/./stdin bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev//stdin bash --posix -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Do not remove `..` across potential symlinks or a terminal slash. */
+      {"bash /dev/stdin/.", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/../stdin", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/./stdin -c :", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int command = find_first_cmd(&graph);
+    ASSERT(command >= 0);
+    ASSERT(graph.nodes[command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(bash_stdin_code_prior_exported_startup_files) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"export BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -x BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"typeset -x BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin; export BASH_ENV; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/stdin && bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/stdin; bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/fd/0; bash /dev/null",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/fd/0; bash -o posix -i /dev/null",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"command export BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"builtin export BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/stdin; exec bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Negative controls preserve definite absence when the startup file
+       * is ordinary or when that particular variable is ignored. */
+      {"export BASH_ENV=/dev/null; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"export ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; bash -i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; bash --help", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; echo not-a-shell",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int command = -1;
+    for (uint32_t j = 0; j < graph.node_count; j++)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        command = (int)j;
+    ASSERT(command >= 0);
+    ASSERT(graph.nodes[command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -14885,6 +14964,8 @@ int main(int argc, char **argv) {
   RUN(named_descriptor_clobber_redirect);
   RUN(continued_descriptor_close_marker);
   RUN(dump_shows_an_unknown_cwd);
+  RUN(bash_stdin_code_alias_dot_components);
+  RUN(bash_stdin_code_prior_exported_startup_files);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);
