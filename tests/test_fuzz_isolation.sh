@@ -175,6 +175,22 @@ MOCK
     code=$?
     check "$component preserves workload status" test "$code" -eq 42
 
+    # The unprivileged systemd scope must use the same validated watermark
+    # as a directly managed cgroup. Only intercept arguments; never create a
+    # real scope in this test.
+    printf '#!/bin/bash\necho 1234\n' > "$tree/bin/id"
+    cat > "$tree/bin/systemd-run" <<'MOCK'
+#!/bin/bash
+printf '%s\n' "$@"
+MOCK
+    chmod +x "$tree/bin/systemd-run"
+    PATH="$tree/bin:$PATH" FUZZ_MEMORY_LIMIT=64M FUZZ_MEMORY_HIGH=50% \
+        bash "$wrapper" true >"$tree/systemd.log" 2>&1
+    code=$?
+    check "$component systemd scope accepted" test "$code" -eq 0
+    check "$component systemd hard limit" grep -qx -- '--property=MemoryMax=67108864' "$tree/systemd.log"
+    check "$component systemd high watermark" grep -qx -- '--property=MemoryHigh=33554432' "$tree/systemd.log"
+
     # Launcher fixtures: private build directory and a mock fuzzer which writes
     # the same relative worker-log filename libFuzzer uses with -jobs.
     rm -rf "$tree/bin"

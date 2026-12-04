@@ -32,6 +32,8 @@ case "\$*" in
 #!/bin/bash
 case "\$*" in *-help=1*) exit 0 ;; esac
 echo started >> "$tree/started"
+# Check the actual environment of the launched workload.
+printf '%s\n' "\${ASAN_OPTIONS:-}" "\${LSAN_OPTIONS:-}" "\${UBSAN_OPTIONS:-}" > "$tree/sanitizer-options"
 echo \$\$ > "$tree/fuzzer.pid"
 echo "run \$MOCK_RUN" 
 [ -z "\${MOCK_QUICK:-}" ] || exit 0
@@ -104,6 +106,16 @@ DATE
     logs=$(find "$tree/$component/fuzz/logs" -name fuzzer.log | wc -l)
     [ "$logs" -eq 2 ] || fail "$component: $logs session logs for two runs"
     rm -f "$tree/bin/date"
+
+    # Explicitly inherited exitcode=0 must not turn a sanitizer failure
+    # into a successful session. The real runtime uses the last setting.
+    ASAN_OPTIONS=exitcode=0 LSAN_OPTIONS=exitcode=0 UBSAN_OPTIONS=exitcode=0 \
+        MOCK_QUICK=1 PATH="$tree/bin:$PATH" FUZZ_BUILD_DIR="$tree/build" \
+        bash "$launcher" 1 60 >"$tree/sanitizer.log" 2>&1 ||
+        fail "$component: sanitizer options run failed"
+    if [ "$(grep -c 'exitcode=1$' "$tree/sanitizer-options")" -ne 3 ]; then
+        fail "$component: inherited sanitizer exitcode was not overridden"
+    fi
 
     # An unprivileged shellgate session goes through a systemd scope when one
     # is available, and says so when it is not; it never silently shows a

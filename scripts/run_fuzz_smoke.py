@@ -123,8 +123,11 @@ def fuzz_environment():
     for name, options in (
             ("ASAN_OPTIONS", ":".join(filter(None, (
                 default_leaks, "min_uar_stack_size_log=16",
-                "max_uar_stack_size_log=16")))),
-            ("LSAN_OPTIONS", default_leaks)):
+                "max_uar_stack_size_log=16", "halt_on_error=1",
+                "exitcode=1")))),
+            ("LSAN_OPTIONS", ":".join(filter(None, (
+                default_leaks, "exitcode=1")))),
+            ("UBSAN_OPTIONS", "halt_on_error=1:exitcode=1")):
         previous = environment.get(name, "")
         if options:
             environment[name] = f"{previous}:{options}" if previous else options

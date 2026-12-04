@@ -1,5 +1,5 @@
-/* Only the watchdog regression runs this executable. It hangs before
- * libFuzzer has installed its per-input timeout, never calling a library API.
+/* Supervisor regression probe. Exercise a startup hang or a genuine ASan
+ * failure without invoking any library API.
  */
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +8,15 @@
 #include <unistd.h>
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***) {
+  if (std::getenv("SHELLCLAVE_STARTUP_PROBE_ASAN")) {
+    // Deliberate out-of-bounds store in an instrumentation fixture. Keep
+    // the index runtime-dependent so optimization cannot remove the test.
+    volatile size_t index = 1;
+    auto *bytes = new uint8_t[1];
+    static_cast<volatile uint8_t *>(bytes)[index] = 0;
+    delete[] bytes;
+    return 0;
+  }
   const char *ready = std::getenv("SHELLCLAVE_STARTUP_PROBE_READY");
   if (!ready)
     return 1;

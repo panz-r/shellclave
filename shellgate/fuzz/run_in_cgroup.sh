@@ -203,6 +203,7 @@ if [ "$(id -u)" != "0" ]; then
     exec systemd-run \
         --scope \
         --property=MemoryMax="$LIMIT_BYTES" \
+        --property=MemoryHigh="$HIGH_BYTES" \
         --property=MemorySwapMax=0 \
         --property=CPUQuota=80% \
         --user \

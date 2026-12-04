@@ -60,6 +60,7 @@ def fake_fuzzer():
         "arguments": sys.argv[1:], "corpus": str(corpus),
         "asan": os.environ.get("ASAN_OPTIONS"),
         "lsan": os.environ.get("LSAN_OPTIONS"),
+        "ubsan": os.environ.get("UBSAN_OPTIONS"),
     }))
     (corpus / "discovery").write_text("temporary")
     Path(artifact + "crash-fixture").write_text("preserved")
@@ -74,8 +75,9 @@ def supervised_fixture(directory, mode):
     os.environ["FUZZ_SUPERVISOR_TEST_MODE"] = (
         "resistant" if mode == "cancel" else
         "orphan" if mode == "cancel-after-exit" else mode)
-    os.environ["ASAN_OPTIONS"] = "symbolize=0"
-    os.environ["LSAN_OPTIONS"] = "verbosity=0"
+    os.environ["ASAN_OPTIONS"] = "symbolize=0:halt_on_error=0:exitcode=0"
+    os.environ["LSAN_OPTIONS"] = "verbosity=0:exitcode=0"
+    os.environ["UBSAN_OPTIONS"] = "halt_on_error=0:exitcode=0"
     return supervisor.run_smoke(
         str(directory / "fuzzer"), str(directory / "seeds"),
         str(directory / "work/corpus"), "1000", "8192",
@@ -158,8 +160,13 @@ class SupervisorTests(unittest.TestCase):
                          ["-runs=1000", "-max_len=8192", "-timeout=10",
                           "-rss_limit_mb=1024"])
         self.assertTrue(invocation["asan"].startswith("symbolize=0:"))
-        self.assertTrue(invocation["asan"].endswith("max_uar_stack_size_log=16"))
-        self.assertEqual(invocation["lsan"], "verbosity=0:detect_leaks=0")
+        self.assertTrue(invocation["asan"].endswith(
+            "max_uar_stack_size_log=16:halt_on_error=1:exitcode=1"))
+        self.assertEqual(
+            invocation["lsan"],
+            "verbosity=0:exitcode=0:detect_leaks=0:exitcode=1")
+        self.assertTrue(
+            invocation["ubsan"].endswith("halt_on_error=1:exitcode=1"))
         self.assert_no_live_workers()
 
     def test_success_and_diagnostic_passthrough(self):
@@ -301,6 +308,20 @@ class SupervisorTests(unittest.TestCase):
                 self.assertIn("detect_leaks=1:exitcode=1", environment[name])
                 for setting in ("ASAN_OPTIONS", "LSAN_OPTIONS"):
                     self.assertNotIn("detect_leaks=0", environment[setting])
+
+    def test_actual_libfuzzer_sanitizer_failure(self):
+        if self.probe is None:
+            self.skipTest("the libFuzzer probe is built only in fuzz builds")
+        environment = os.environ.copy()
+        environment["SHELLCLAVE_STARTUP_PROBE_ASAN"] = "1"
+        environment["ASAN_OPTIONS"] = "halt_on_error=0:exitcode=0"
+        result = subprocess.run(
+            [sys.executable, str(RUNNER), "startup", self.probe,
+             str(self.directory / "artifacts/asan_")],
+            env=environment, capture_output=True, text=True, timeout=10)
+        self.assertIn("ERROR: AddressSanitizer: heap-buffer-overflow",
+                      result.stderr)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_actual_libfuzzer_initialization_timeout(self):
         if self.probe is None:

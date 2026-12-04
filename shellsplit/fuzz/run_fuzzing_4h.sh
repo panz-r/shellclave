@@ -3,6 +3,12 @@
 
 set -euo pipefail
 
+# A detected sanitizer defect must fail the session, even when the caller's
+# environment specifies a successful exit status or recovery.
+export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}halt_on_error=1:exitcode=1"
+export LSAN_OPTIONS="${LSAN_OPTIONS:+$LSAN_OPTIONS:}exitcode=1"
+export UBSAN_OPTIONS="${UBSAN_OPTIONS:+$UBSAN_OPTIONS:}halt_on_error=1:exitcode=1"
+
 WORKERS="${1-2}"
 DURATION="${2-14400}"
 # libFuzzer accepts signed integer options; zero disables the time limit.
