@@ -669,6 +669,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
   char current_char = state->input[start_pos];
   bool is_quoted = state->in_quotes;
   bool word_had_quotes = false;
+  bool quoted_escape = false;
   /* Set when the word begins `NAME[...]` where Bash reads that subscript as
    * part of the word; the scan below steps over it. Zero means none. */
   size_t word_subscript_open = 0, word_subscript_after = 0;
@@ -722,6 +723,10 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
             continue;
           }
         }
+        if (state->quote_char == '"' && state->input[state->position] == '\\' &&
+            state->position + 1 < state->length &&
+            strchr("$`\"\\\n", state->input[state->position + 1]))
+          quoted_escape = true;
         if (handle_quotes(state)) {
           if (!state->in_quotes)
             break;
@@ -743,7 +748,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         token->length = state->position - start_pos;
         token->position = start_pos;
         token->is_quoted = true;
-        token->is_escaped = false;
+        token->is_escaped = quoted_escape;
         /* Variables expand anywhere inside double quotes. Classifying the
          * whole shell word as variable-bearing lets downstream transformation
          * remain conservative without splitting one argument into several. */
@@ -1460,12 +1465,25 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     return true;
   size_t after = 0;
   bool at_command = state->lexical_command_position;
+  if (frame_cases && !at_command && token->type == SHELL_TOKEN_PIPE_NEGATE)
+    token->type = SHELL_TOKEN_ARGUMENT;
   if (at_command || after_compound) {
     const shell_keyword_t *keyword = shell_source_keyword(
         state->input, state->length, token->position, &after);
     if (keyword && after == token->position + token->length) {
       if (at_command || keyword->delta < 0)
         check_keyword(state, keyword);
+      if (frame_cases && at_command && keyword->kind == SHELL_KEYWORD_IF) {
+        state->if_group_depth++;
+        state->group_kinds |= SHELL_GROUP_IF;
+        shell_token_return_current_group_context(state, token);
+      } else if (frame_cases && keyword->kind == SHELL_KEYWORD_FI &&
+                 state->if_group_depth > 0) {
+        /* A closing keyword still belongs to the group it closes. */
+        shell_token_return_current_group_context(state, token);
+        if (--state->if_group_depth == 0)
+          state->group_kinds &= (uint8_t)~SHELL_GROUP_IF;
+      }
       if (frame_cases && at_command && keyword->kind == SHELL_KEYWORD_CASE) {
         lexical_case_open(state);
         return true;
@@ -1550,8 +1568,23 @@ static bool shell_tokenizer_next_impl(shell_tokenizer_state_t *state,
   shell_source_iterator_scope_t previous = shell_source_iterator_begin(
       state->input, state->length, &state->workspace, &state->workspace_size,
       false);
+  int case_depth_before = state->case_depth;
   bool found = !shell_source_work_exhausted() &&
                shell_tokenizer_next_body(state, token, frame_cases);
+  if (found && frame_cases) {
+    /* Case framing deliberately leaves raw token types unchanged. Include
+     * the case being opened or closed in the keyword's own group context. */
+    int depth = state->case_depth > case_depth_before ? state->case_depth
+                                                      : case_depth_before;
+    if (depth > 0) {
+      token->group_depth += (size_t)depth;
+      token->group_kinds |= SHELL_GROUP_CASE;
+    }
+    if (state->case_depth > 0)
+      state->group_kinds |= SHELL_GROUP_CASE;
+    else
+      state->group_kinds &= (uint8_t)~SHELL_GROUP_CASE;
+  }
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     state->heredoc_error = true;
     state->position = state->length;

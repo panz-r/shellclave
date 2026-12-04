@@ -163,8 +163,8 @@ typedef struct {
   int paren_depth;         // Parentheses depth
   int brace_depth;         // Brace depth for ${VAR}
   int brace_group_depth;   // POSIX brace-group nesting depth
-  /* Nesting of `if` ... `fi` lists that the command collector has recognized
-   * at command position; a word spelled `if` elsewhere is no group. */
+  /* Nesting of `if` ... `fi` lists recognized at command position by the
+   * public iterator or command collector; literal `if` words are no group. */
   int if_group_depth;
   uint8_t group_kinds;      // shell_group_kind_t bitset of enclosing groups
   bool in_conditional;      // Received unfinished conditional command

@@ -20,6 +20,15 @@ bool fuzz_source_substitution_boundary(const char *input, size_t length,
   return found;
 }
 
+size_t fuzz_source_pipeline_prefix_end(const char *input, size_t length,
+                                       size_t start) {
+  shell_source_pipeline_prefix_t prefix =
+      shell_source_parse_pipeline_prefix(input, start, length);
+  return prefix.valid && prefix.has_modifier && prefix.prefix_start == start
+             ? prefix.stage_start
+             : start;
+}
+
 size_t fuzz_source_compound_redirect_end(const char *input, size_t length,
                                          size_t compound_end) {
   return shell_source_parse_compound_tail(input, length, compound_end)

@@ -67,6 +67,9 @@ static SHELL_NONNULL(1) inline shell_lex_word_view_t
     const shell_token_t *next = &command->tokens[view.after];
     if (!shell_lex_fragments_share_word(&view.span, next))
       break;
+    /* A nonempty gap was proved to contain only erased continuations. */
+    view.span.is_escaped |=
+        next->position != view.span.position + view.span.length;
     view.span.length = next->position + next->length - view.span.position;
     view.span.is_quoted |= next->is_quoted;
     view.span.is_escaped |= next->is_escaped;

@@ -5795,10 +5795,9 @@ static int tokenizer_invariant_failure(const char *check, size_t position = 0) {
   return 1;
 }
 
-static bool
-tokenizer_token_in_omitted_compound_redirect(const char *input, size_t length,
-                                             const shell_parse_result_t &fast,
-                                             const shell_token_t &token) {
+static bool tokenizer_token_in_omitted_compound_redirect(
+    const char *input, size_t length, const shell_parse_result_t &fast,
+    const shell_token_t &token, bool &stage_open) {
   for (uint32_t g = 0; g < fast.group_count; ++g) {
     const shell_group_t &group = fast.groups[g];
     if (group.kind != SHELL_GROUP_CASE && group.command_count != 0)
@@ -5806,34 +5805,13 @@ tokenizer_token_in_omitted_compound_redirect(const char *input, size_t length,
     size_t redirect_end =
         fuzz_source_compound_redirect_end(input, length, group.end);
     if (token.position >= group.end && token.position < redirect_end &&
-        token.length <= redirect_end - token.position)
+        token.length <= redirect_end - token.position) {
+      /* The compound owns these bytes rather than its flattened body record,
+       * but a redirect still completes the stage before the next separator.
+       * Empty compounds have no body record to receive that separator. */
+      stage_open = group.command_count != 0;
       return true;
-  }
-  return false;
-}
-
-static bool
-tokenizer_case_arm_has_retained_range(const char *input, size_t length,
-                                      const shell_parse_result_t &fast,
-                                      const shell_case_clause_t &arm) {
-  for (uint32_t group = 0; group < fast.group_count; ++group) {
-    const shell_group_t &candidate = fast.groups[group];
-    if (candidate.command_count == 0 && candidate.start >= arm.body_start &&
-        candidate.start < arm.body_end &&
-        fuzz_source_compound_operator_at(input, length, candidate.end,
-                                         arm.body_end))
-      return false;
-  }
-  for (uint32_t range = 0; range < fast.count; ++range) {
-    const shell_range_t &candidate = fast.cmds[range];
-    if (candidate.start < arm.body_start || candidate.start >= arm.body_end)
-      continue;
-    shell_token_t token = {};
-    token.position = candidate.start;
-    token.length = candidate.len;
-    if (!tokenizer_token_in_omitted_compound_redirect(input, length, fast,
-                                                      token))
-      return true;
+    }
   }
   return false;
 }
@@ -5858,8 +5836,7 @@ static bool tokenizer_case_arm_contains_token(const char *input, size_t length,
     size_t end;
     if (shell_source_match_logical_punctuation(input, length, token.position,
                                                spelling, &end) &&
-        token.length == end - token.position &&
-        tokenizer_case_arm_has_retained_range(input, length, fast, arm))
+        token.length == end - token.position)
       return true;
   }
   return false;
@@ -5897,9 +5874,7 @@ tokenizer_case_projection_for(const char *input, size_t length,
                               const shell_parse_result_t &fast,
                               const shell_token_t &token) {
   bool in_arm_body = false;
-  if (tokenizer_token_in_omitted_compound_redirect(input, length, fast,
-                                                   token) ||
-      tokenizer_token_follows_empty_compound(input, length, fast, token))
+  if (tokenizer_token_follows_empty_compound(input, length, fast, token))
     return tokenizer_case_projection::omitted;
   for (uint32_t g = 0; g < fast.group_count; ++g) {
     const shell_group_t &group = fast.groups[g];
@@ -5912,6 +5887,19 @@ tokenizer_case_projection_for(const char *input, size_t length,
   }
   return in_arm_body ? tokenizer_case_projection::arm_body
                      : tokenizer_case_projection::outside;
+}
+
+static bool tokenizer_token_is_case_terminator(const shell_token_t &token) {
+  return token.type == SHELL_TOKEN_CASE_TERMINATE ||
+         token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+         token.type == SHELL_TOKEN_CASE_TEST_NEXT;
+}
+
+static bool tokenizer_case_token_in_fast_range(const shell_token_t &token) {
+  return tokenizer_token_starts_command(token) ||
+         token.type == SHELL_TOKEN_PIPE_NEGATE ||
+         token.type == SHELL_TOKEN_PIPE_TIME ||
+         token.type == SHELL_TOKEN_PIPE_TIME_OPTION;
 }
 
 static bool tokenizer_matches_case_projection(
@@ -5928,19 +5916,57 @@ static bool tokenizer_matches_case_projection(
   };
   std::vector<const shell_token_t *> expected;
   uint32_t range = 0;
+  bool stage_open = false;
+  size_t prefix_end = 0;
+  bool prefix_is_compound = false;
   for (const auto &token : iterated) {
     if (tokenizer_token_is_structural_prefix(token, structural_prefixes))
       continue;
+    if (tokenizer_token_in_omitted_compound_redirect(input, length, fast, token,
+                                                     stage_open))
+      continue;
     tokenizer_case_projection projection =
         tokenizer_case_projection_for(input, length, fast, token);
+    if (projection == tokenizer_case_projection::omitted)
+      continue;
     bool in_range = tokenizer_token_in_fast_range(fast, token, range);
-    if (projection == tokenizer_case_projection::arm_body ||
-        (projection == tokenizer_case_projection::outside && in_range &&
-         tokenizer_token_starts_command(token)))
-      expected.push_back(&token);
+    /* The fast parser strips modifiers from a nonempty pipeline's range.
+     * Prove their ownership by matching the independently parsed prefix's
+     * endpoint to a fast range or group, not by inspecting allocator types. */
+    if (!in_range && token.position >= prefix_end &&
+        (token_logically_equals(token, "time") ||
+         token_logically_equals(token, "!"))) {
+      size_t end =
+          fuzz_source_pipeline_prefix_end(input, length, token.position);
+      if (end > token.position) {
+        prefix_is_compound = std::any_of(
+            fast.groups, fast.groups + fast.group_count,
+            [end](const shell_group_t &group) { return group.start == end; });
+        if (prefix_is_compound ||
+            (range < fast.count && fast.cmds[range].start == end))
+          prefix_end = end;
+      }
+    }
+    bool in_prefix = token.position < prefix_end &&
+                     token.length <= prefix_end - token.position;
+    if (in_prefix && prefix_is_compound)
+      continue;
+    bool terminator = tokenizer_token_is_case_terminator(token);
+    bool connector = tokenizer_token_is_list_operator(token);
+    if (projection == tokenizer_case_projection::outside && !connector &&
+        !in_prefix && !(in_range && tokenizer_case_token_in_fast_range(token)))
+      continue;
+    /* A physical LF before the first body token is structural, as is an arm
+     * terminator after a list which already supplied its separator. Decide
+     * this from the lexical projection, never from allocator record spans.
+     * A subshell ending in a bare word (without a separator) still retains
+     * its outer arm terminator. */
+    if ((terminator || tokenizer_token_is_newline(token)) && !stage_open)
+      continue;
+    expected.push_back(&token);
+    stage_open = !connector && !terminator;
   }
   size_t next = 0;
-  range = 0;
   for (size_t i = 0; i < command_count; ++i) {
     const shell_command_t &command = commands[i];
     for (size_t j = 0; j < command.token_count; ++j) {
@@ -5949,23 +5975,6 @@ static bool tokenizer_matches_case_projection(
           token.position > command.end_pos ||
           token.length > command.end_pos - token.position)
         return mismatch("case token outside command record", token.position);
-      tokenizer_case_projection projection =
-          tokenizer_case_projection_for(input, length, fast, token);
-      bool in_range = tokenizer_token_in_fast_range(fast, token, range);
-      bool prefix =
-          tokenizer_token_is_structural_prefix(token, structural_prefixes);
-      if (projection == tokenizer_case_projection::omitted)
-        return mismatch("allocator retained structural case token",
-                        token.position);
-      bool compare = projection == tokenizer_case_projection::arm_body ||
-                     (projection == tokenizer_case_projection::outside &&
-                      in_range && tokenizer_token_starts_command(token));
-      if (!compare) {
-        if (!prefix && tokenizer_token_starts_command(token))
-          return mismatch("case token lacks a fast-parser range",
-                          token.position);
-        continue;
-      }
       if (next == expected.size() ||
           expected[next]->position != token.position ||
           expected[next]->length != token.length ||
@@ -5977,7 +5986,7 @@ static bool tokenizer_matches_case_projection(
     }
   }
   return next == expected.size() ||
-         mismatch("allocator omitted case body token",
+         mismatch("allocator omitted case projection token",
                   expected[next]->position);
 }
 
@@ -6094,7 +6103,12 @@ static int test_tokenizer_state(const char *input, size_t length) {
                          tokenizer_structural_prefix_starts_at(
                              input, length, iterated[stage_token], &prefix) &&
                          prefix.end == token.position;
-    if (!(expect_command || after_compound || modifier_only))
+    /* Case header/pattern tokens are lexical data, not flattened command
+     * words. The public iterator already knows the first body command role
+     * even if the diagnostic stage above still contains header tokens. */
+    bool case_body_command = group_command_position && state.case_depth > 0;
+    if (!(expect_command || after_compound || modifier_only ||
+          case_body_command))
       keyword = SHELL_KEYWORD_NONE;
     if (keyword == SHELL_KEYWORD_IF)
       token.type = SHELL_TOKEN_GROUP_START;
@@ -6113,7 +6127,8 @@ static int test_tokenizer_state(const char *input, size_t length) {
        * `foo() { }`). Only a proved compound-owned modifier prefix starts a
        * fresh empty inner record here. Track its first token directly, not by
        * rescanning all preceding lexical tokens at each opener. */
-      if (group_command_position && (expect_command || modifier_only)) {
+      if (group_command_position &&
+          (expect_command || modifier_only || case_body_command)) {
         prefix_allowed = true;
         expect_command = true;
         stage_token = iterated.size();
@@ -6319,9 +6334,8 @@ static bool tokenizer_case_coverage_oracle() {
   return valid;
 }
 
-static bool tokenizer_case_connector_coverage_oracle() {
-  const char source[] = "case x in x) printf x; echo y ;; esac";
-  const size_t length = sizeof(source) - 1;
+static bool tokenizer_case_connector_coverage_oracle(const char *source) {
+  const size_t length = strlen(source);
   shell_limits_t limits = SHELL_LIMITS_DEFAULT;
   limits.strict_mode = true;
   shell_parse_result_t fast = {};
@@ -6338,7 +6352,7 @@ static bool tokenizer_case_connector_coverage_oracle() {
   size_t count = 0;
   if (shell_tokenize_commands(source, length, &commands, &count) !=
           SHELL_TOKENIZE_OK ||
-      count != 2 ||
+      count == 0 ||
       !tokenizer_matches_case_projection(source, length, fast, iterated,
                                          commands, count)) {
     shell_commands_free(commands, count);
@@ -6347,6 +6361,7 @@ static bool tokenizer_case_connector_coverage_oracle() {
   std::vector<shell_command_t> records(commands, commands + count);
   std::vector<std::vector<shell_token_t>> tokens(count);
   bool removed = false;
+  bool rejected_replacement = false;
   for (size_t command = 0; command < count; ++command) {
     tokens[command].assign(records[command].tokens,
                            records[command].tokens +
@@ -6358,15 +6373,20 @@ static bool tokenizer_case_connector_coverage_oracle() {
                               item.length == 1 && item.start[0] == ';';
                      });
     if (!removed && separator != tokens[command].end()) {
+      records[command].tokens = tokens[command].data();
+      separator->type = SHELL_TOKEN_AND;
+      rejected_replacement = !tokenizer_matches_case_projection(
+          source, length, fast, iterated, records.data(), records.size());
       tokens[command].erase(separator);
       removed = true;
     }
     records[command].tokens = tokens[command].data();
     records[command].token_count = tokens[command].size();
   }
-  bool valid = removed && !tokenizer_matches_case_projection(
-                              source, length, fast, iterated, records.data(),
-                              records.size());
+  bool valid =
+      removed && rejected_replacement &&
+      !tokenizer_matches_case_projection(source, length, fast, iterated,
+                                         records.data(), records.size());
   shell_commands_free(commands, count);
   return valid;
 }
@@ -7933,7 +7953,10 @@ static void fixed_oracle_phase(const char *name) {
 /* Fixed sweeps belong to startup, not one fuzz input's timeout budget. */
 static void run_fixed_oracles() {
   if (!tokenizer_case_coverage_oracle() ||
-      !tokenizer_case_connector_coverage_oracle()) {
+      !tokenizer_case_connector_coverage_oracle(
+          "case x in x) printf x; echo y ;; esac") ||
+      !tokenizer_case_connector_coverage_oracle(
+          "echo a; echo b; case x in x) :;; esac")) {
     fprintf(stderr, "case token coverage oracle failed\n");
     abort();
   }
@@ -7945,6 +7968,24 @@ static void run_fixed_oracles() {
       "case x in x) printf '%s' word ;; esac >out; :",
       "{ case x in esac; } <<<data | :",
       "case x in x) { case y in esac; } >out; printf x ;; esac",
+      "case x in esac; time",
+      "time; case x in esac",
+      "case x in esac; time -p",
+      "case x in x) :;; esac; time",
+      "case x in x) { :; };; esac",
+      "case x in x) ( : );; esac",
+      "case x in x) :; ;; esac",
+      "case x in x) if :; then :; fi;; esac",
+      "case x in x) if :; then :; fi esac",
+      "case x in x) case y in y) :;; esac;; esac",
+      "case x in x)\n:;; esac",
+      "time -p echo a; case x in esac",
+      "! echo a; case x in esac",
+      "time case x in x) :;; esac",
+      "case x in x) time case y in y) :;; esac;; esac",
+      "case x in x) time { :; };; esac",
+      "case x in x) :;; esac >out\n:",
+      "case x in x) case y in y) :;; esac >out;; esac",
   };
   for (const char *source : iterator_boundaries)
     if (test_tokenizer_state(source, strlen(source))) {

@@ -18418,6 +18418,67 @@ TEST(public_iterator_case_roles) {
   return true;
 }
 
+/* The public iterator exposes reserved words, but their enclosing-group
+ * metadata must agree with the retained words in the allocating tokenizer. */
+TEST(public_iterator_compound_group_metadata) {
+  static const struct {
+    const char *source;
+    size_t depth;
+    uint8_t kinds;
+  } cases[] = {
+      {"if :; then echo inside; fi; echo outside", 1, SHELL_GROUP_IF},
+      {"case x in (if) echo inside;; esac; echo outside", 1, SHELL_GROUP_CASE},
+      {"case x in x) { echo inside; };; esac; echo outside", 2,
+       SHELL_GROUP_CASE | SHELL_GROUP_BRACE},
+      {"case x in x) if :; then (echo inside); fi;; esac; echo outside", 3,
+       SHELL_GROUP_CASE | SHELL_GROUP_IF | SHELL_GROUP_SUBSHELL},
+      {"case x in x) case y in y) echo inside;; esac;; esac; echo outside", 2,
+       SHELL_GROUP_CASE},
+      {"echo if case inside; echo outside", 0, SHELL_GROUP_NONE},
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    size_t inside = (size_t)(strstr(source, "inside") - source);
+    size_t outside = (size_t)(strstr(source, "outside") - source);
+    unsigned seen = 0;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.position == inside || token.position == outside) {
+        CHECK(token.group_depth ==
+                  (token.position == inside ? cases[i].depth : 0) &&
+              token.group_kinds ==
+                  (token.position == inside ? cases[i].kinds : 0));
+        seen++;
+      }
+    }
+    CHECK(seen == 2 && state.group_kinds == SHELL_GROUP_NONE &&
+          state.if_group_depth == 0 && state.case_depth == 0);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    seen = 0;
+    bool matches = true;
+    for (size_t c = 0; c < count; ++c)
+      for (size_t t = 0; t < commands[c].token_count; ++t) {
+        const shell_token_t *item = &commands[c].tokens[t];
+        if (item->position == inside || item->position == outside) {
+          matches &= item->group_depth ==
+                         (item->position == inside ? cases[i].depth : 0) &&
+                     item->group_kinds ==
+                         (item->position == inside ? cases[i].kinds : 0);
+          seen++;
+        }
+      }
+    shell_commands_free(commands, count);
+    CHECK(matches && seen == 2);
+  }
+  return true;
+}
+
 /* Incomplete case framing falls back to the ordinary diagnostic stream. An
  * enclosing brace closer after the malformed fragment must therefore retain
  * its structural role instead of becoming an argv word. */
@@ -18717,6 +18778,7 @@ static int run_corpus(int argc, char **argv) {
   RUN(redirect_separator_boundaries);
   RUN(descriptor_graph_routes_and_identities);
   RUN(public_iterator_case_roles);
+  RUN(public_iterator_compound_group_metadata);
   RUN(public_iterator_malformed_case_group_recovery);
   RUN(unsupported_conditional_lexical_identity);
   RUN(empty_compound_pipeline_time_word);
