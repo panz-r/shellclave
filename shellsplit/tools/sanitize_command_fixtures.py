@@ -94,7 +94,9 @@ NESTED_SSH_IDENTITY = re.compile(
     re.IGNORECASE,
 )
 
-SSH_USER_OPTION = re.compile(r"(?i:user)=(?P<value>[^\s]*)\Z")
+SSH_USER_OPTION = re.compile(
+    r"(?i:user)(?:[ \t]*=[ \t]*|[ \t]+)(?P<value>[^\s]*)\Z"
+)
 
 # Reject URI userinfo before rewriting a remote. This intentionally catches an
 # empty password too: a fixture set should never retain credential syntax.
@@ -191,8 +193,6 @@ HOST_OPTION_ARITY = {
             "-S",
             "-W",
             "-w",
-            "-X",
-            "-x",
         }
     ),
     "sftp": frozenset(
@@ -225,7 +225,24 @@ def _remote_suffix(path: str | None) -> str:
     return ".git" if path and path.rstrip("/").endswith(".git") else ""
 
 
+def _require_literal_endpoint(match: re.Match[str]) -> None:
+    # Replacing an endpoint must not consume escape/expansion syntax or
+    # unquoted shell operators. A regular expression does not know the quote
+    # context, so reject ambiguous spellings rather than change the fixture.
+    start, end = match.span("host")
+    host = match.group("host")
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            raise _Unanonymizable from None
+    outside_host = match.string[match.start():start] + match.string[end:match.end()]
+    if re.search(r"[\\$`*?\[\]{};|&()<>\"']", outside_host):
+        raise _Unanonymizable
+
+
 def normalize_uri_endpoint(match: re.Match[str]) -> str:
+    _require_literal_endpoint(match)
     return (
         f"{match.group('scheme').lower()}://example.invalid/org/repo"
         f"{_remote_suffix(match.group('path'))}"
@@ -233,6 +250,7 @@ def normalize_uri_endpoint(match: re.Match[str]) -> str:
 
 
 def normalize_scp_endpoint(match: re.Match[str]) -> str:
+    _require_literal_endpoint(match)
     return f"user@example.invalid:org/repo{_remote_suffix(match.group('path'))}"
 
 
@@ -327,7 +345,7 @@ def _next_operand(words: list[tuple[int, int, str]], index: int) -> int:
 
 
 def _replace_ssh_user_option(value: str) -> str | None:
-    """Normalize an SSH config `User=` option without changing its spelling."""
+    """Normalize either SSH config User spelling, preserving its separator."""
     match = SSH_USER_OPTION.fullmatch(value)
     if not match:
         return None
@@ -479,12 +497,12 @@ def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
     try:
         for pattern, replacement in IDENTIFYING_PATHS:
             command = pattern.sub(_identifying_path(replacement), command)
+        for pattern, replacement in PROJECT_REPLACEMENTS:
+            command = pattern.sub(replacement, command)
+        command = URI_ENDPOINT.sub(normalize_uri_endpoint, command)
+        command = SCP_ENDPOINT.sub(normalize_scp_endpoint, command)
     except _Unanonymizable:
         return None
-    for pattern, replacement in PROJECT_REPLACEMENTS:
-        command = pattern.sub(replacement, command)
-    command = URI_ENDPOINT.sub(normalize_uri_endpoint, command)
-    command = SCP_ENDPOINT.sub(normalize_scp_endpoint, command)
     command = USER_HOST.sub("user@example.invalid", command)
     command = IPV4_ADDRESS.sub("192.0.2.1", command)
     command = _normalize_ipv6_literals(command)
