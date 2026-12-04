@@ -177,7 +177,7 @@ typedef struct {
   shell_tokenized_case_selector_t items[SHELL_MAX_GROUPS];
   size_t closing_ends[SHELL_MAX_GROUPS];
   uint32_t count, closing_count;
-} shell_tokenized_case_selectors_t;
+} shell_tokenized_compound_events_t;
 
 /* A complete-grammar cursor gives case headers and arm boundaries their
  * structural roles while retaining ordinary lexer tokens for each body.
@@ -187,7 +187,7 @@ typedef struct {
   bool enabled, saw_case, failed, closed_case, case_terminator;
   size_t depth;
   bool arm_pending;
-  shell_tokenized_case_selectors_t *selectors;
+  shell_tokenized_compound_events_t *selectors;
 } shell_tokenizer_case_cursor_t;
 
 typedef struct {
@@ -205,13 +205,13 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
     SHELL_NONNULL(1, 2, 3);
 
 /* structure_case selects supported case grammar. selectors can be NULL;
- * otherwise it is an empty destination for the source-ordered selector spans
- * and closing delimiters. Nested case groups close in source order too.
+ * otherwise it is an empty destination for source-ordered case selector spans
+ * and compound closing delimiters (including braces, subshells and if).
  */
 shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     shell_command_t **commands, size_t *command_count, bool structure_case,
-    shell_tokenized_case_selectors_t *selectors) SHELL_NONNULL(1, 4, 5);
+    shell_tokenized_compound_events_t *selectors) SHELL_NONNULL(1, 4, 5);
 
 /* Report an unescaped parameter expansion anywhere within one lexical token.
  * This includes a variable adjacent to literal word fragments, such as

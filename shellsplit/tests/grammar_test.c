@@ -8034,6 +8034,7 @@ static void tokenizer_test_prevalidated_anomaly_stages(void) {
        "4:exec,4:read,", true},
       {"exec {fd}<<<payload && echo \"$(read -p\"$fd\" -u \"$fd\" value)\"",
        "4:exec,4:read,4:echo,", true},
+      {"{ case x in esac; } >$(echo x); :", "4:echo,1::,", false},
   };
   shell_dep_graph_t *graph = malloc(sizeof(*graph));
   bool valid = graph != NULL;
@@ -8047,9 +8048,10 @@ static void tokenizer_test_prevalidated_anomaly_stages(void) {
       break;
     }
     shell_anomaly_stages_t stages = {0};
+    shell_process_limits_t limits = {SIZE_MAX, SIZE_MAX, 1};
     shellsplit_test_source_scan_reset();
     shell_process_status_t collected =
-        shell_anomaly_stages_collect_prevalidated(source, length, NULL, NULL,
+        shell_anomaly_stages_collect_prevalidated(source, length, &limits, NULL,
                                                   &stages);
     valid = collected == SHELL_PROCESS_OK &&
             shellsplit_test_metadata_work(
@@ -18470,6 +18472,9 @@ TEST(unsupported_conditional_lexical_identity) {
   return true;
 }
 
+/* Regression coverage for empty compounds, deferred document features and
+ * metadata agreement. These assertions run in production and instrumented
+ * builds; the graph-validated anomaly tests also check zero byte rescans. */
 TEST(empty_compound_pipeline_time_word) {
   static const struct {
     const char *source;
@@ -18505,6 +18510,100 @@ TEST(empty_compound_pipeline_time_word) {
   CHECK(shell_parse_fast(inner, strlen(inner), NULL, &parsed) == SHELL_OK);
   CHECK(parsed.count == 2 && parsed.cmds[1].pipeline_time_direct &&
         parsed.cmds[1].pipeline_time_mode == SHELL_PIPE_TIME_POSIX);
+  return true;
+}
+
+TEST(empty_compound_group_io_budget) {
+  static const char *const cases[] = {
+      "case x in esac >a >b",
+      "case x in esac >a >b; :",
+      "{ case x in esac; } >a >b; :",
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
+    shell_netstring_buffer_t argv = {0};
+    size_t count = 0;
+    bool features = false;
+    shell_process_limits_t limits = {SIZE_MAX, SIZE_MAX, 1};
+    CHECK(shell_build_netargv_sequence_buffer(
+              cases[i], strlen(cases[i]), &limits, &argv, &count, &features) ==
+          SHELL_PROCESS_EOUTPUT_LIMIT);
+    CHECK(argv.data == NULL && argv.length == 0 && count == 0 && !features);
+    limits.max_group_io_ops = 2;
+    CHECK(shell_build_netargv_sequence_buffer(cases[i], strlen(cases[i]),
+                                              &limits, &argv, &count,
+                                              &features) == SHELL_PROCESS_OK);
+    shell_netstring_buffer_free(&argv);
+    CHECK(features);
+  }
+  return true;
+}
+
+TEST(compound_tail_anomaly_substitutions) {
+  static const struct {
+    const char *source, *expected;
+    size_t count;
+  } cases[] = {
+      {"{ case x in esac; } >$(echo x)", "4:echo,", 1},
+      {"( case x in esac ) >$(echo x)", "4:echo,", 1},
+      {"if case x in esac; then case x in esac; fi >$(echo x)", "4:echo,", 1},
+      {"{ case x in esac; } <<E\n$(echo x)\nE", "4:echo,", 1},
+      {"{ case x in esac; } <<<$(echo x)", "4:echo,", 1},
+      {"{ case x in esac; } >$(echo x); :", "4:echo,1::,", 2},
+      {"case x in esac >$(echo x); :", "4:echo,1::,", 2},
+      {"{ :; } >$(echo x); :", "4:echo,1::,1::,", 3},
+      {"{ :; case x in esac; } >$(echo x); :", "1::,4:echo,1::,", 3},
+      {"{ case x in esac; } <<'E'\n$(echo x)\nE", "", 0},
+      {"{ case x in esac; } >$(echo x) >$(printf y); :", "4:echo,6:printf,1::,",
+       3},
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
+    shell_netstring_buffer_t commands = {0}, types = {0};
+    size_t count = 0;
+    CHECK(shell_build_anomaly_netseqs_buffer(
+              cases[i].source, strlen(cases[i].source), NULL, &commands, &types,
+              &count) == SHELL_PROCESS_OK);
+    size_t length = strlen(cases[i].expected);
+    bool valid =
+        count == cases[i].count && commands.length == length &&
+        (!length || memcmp(commands.data, cases[i].expected, length) == 0);
+    shell_netstring_buffer_free(&commands);
+    shell_netstring_buffer_free(&types);
+    CHECK(valid);
+  }
+  return true;
+}
+
+TEST(empty_compound_tail_no_phantom_command) {
+  static const char *const cases[] = {
+      "{ case x in esac; } >a >b; :",
+      "( case x in esac ) >a; :",
+      "if case x in esac; then case x in esac; fi >a; :",
+      "{ case x in esac; } <<<x; :",
+      "{ case x in esac; } <<E\nx\nE\n:",
+      "{ case x in esac; } >a | :",
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
+    const char *source = cases[i];
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool valid = count == 1 && commands[0].token_count == 1 &&
+                 commands[0].tokens[0].length == 1 &&
+                 commands[0].tokens[0].start[0] == ':' &&
+                 commands[0].group_depth == 0;
+    shell_commands_free(commands, count);
+    CHECK(valid);
+    shell_netstring_buffer_t argv = {0};
+    bool features = false;
+    CHECK(shell_build_netargv_sequence_buffer(source, strlen(source), NULL,
+                                              &argv, &count,
+                                              &features) == SHELL_PROCESS_OK);
+    valid =
+        count == 1 && argv.length == 7 && memcmp(argv.data, "4:1::,,", 7) == 0;
+    shell_netstring_buffer_free(&argv);
+    CHECK(valid && features);
+  }
   return true;
 }
 
@@ -18593,6 +18692,9 @@ static int run_corpus(int argc, char **argv) {
   RUN(public_iterator_case_roles);
   RUN(unsupported_conditional_lexical_identity);
   RUN(empty_compound_pipeline_time_word);
+  RUN(empty_compound_group_io_budget);
+  RUN(compound_tail_anomaly_substitutions);
+  RUN(empty_compound_tail_no_phantom_command);
   RUN(compound_heredoc_group_features);
   RUN(scalar_extglob_pathname_context);
   printf("\n%u passed, %u failed\n", corpus_passed, corpus_failed);

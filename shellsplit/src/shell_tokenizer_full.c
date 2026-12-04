@@ -3865,7 +3865,7 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
         return false;
       }
       if (cursor->selectors) {
-        shell_tokenized_case_selectors_t *selectors = cursor->selectors;
+        shell_tokenized_compound_events_t *selectors = cursor->selectors;
         if (selectors->count == SHELL_MAX_GROUPS) {
           cursor->failed = true;
           return false;
@@ -3902,7 +3902,11 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
     token->group_kinds |= SHELL_GROUP_CASE;
   }
   if (closing && cursor->selectors) {
-    shell_tokenized_case_selectors_t *selectors = cursor->selectors;
+    shell_tokenized_compound_events_t *selectors = cursor->selectors;
+    if (selectors->closing_count == SHELL_MAX_GROUPS) {
+      cursor->failed = true;
+      return false;
+    }
     selectors->closing_ends[selectors->closing_count++] =
         token->position + token->length;
   }
@@ -3914,7 +3918,7 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
 shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     shell_command_t **commands, size_t *command_count, bool structure_case,
-    shell_tokenized_case_selectors_t *selectors) {
+    shell_tokenized_compound_events_t *selectors) {
   *commands = NULL;
   *command_count = 0;
 
@@ -3979,6 +3983,12 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
      * list ended in a separator. Its following redirects bind to that group;
      * they must not be counted as a new redirect-only command. */
     if (token.type == SHELL_TOKEN_GROUP_END) {
+      if (selectors && !cases.closed_case) {
+        if (selectors->closing_count == SHELL_MAX_GROUPS)
+          return SHELL_TOKENIZE_EOVERFLOW;
+        selectors->closing_ends[selectors->closing_count++] =
+            token.position + token.length;
+      }
       expect_command = false;
       pipeline_start = false;
       pipeline_prefix = shell_pipeline_prefix_state_initial(false);
@@ -4116,8 +4126,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   bool saw_case = false;
   bool closed_group_at_end = false;
   bool group_tail_active = false;
-  bool case_tail_active = false;
-  size_t case_redirect_end = 0;
+  bool detached_tail_active = false;
+  size_t detached_redirect_end = 0;
   heredoc_body_features_t heredoc_notes = {.count = 0};
   size_t heredoc_notes_after = 0, heredoc_notes_used = 0;
 
@@ -4156,10 +4166,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       }
       heredoc_notes_used++;
     }
-    /* A case owns its redirects even when every arm is empty. The lexer
-     * still consumes these tokens to frame operands and heredoc data, but
-     * they belong to the compound rather than the flattened command list. */
-    if (case_tail_active && token.position < case_redirect_end) {
+    /* A case or a compound with no current body record owns its redirects.
+     * Frame operands and heredoc data without creating a synthetic record. */
+    if (detached_tail_active && token.position < detached_redirect_end) {
       if (token_is_expandable_word(token.type) ||
           token.type == SHELL_TOKEN_SUBSHELL ||
           token.type == SHELL_TOKEN_PROCESS_SUB)
@@ -4171,7 +4180,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
      * list. A preceding command can already have its own list separator. */
     if ((cases.case_terminator &&
          (expect_command || current_cmd->token_count == 0)) ||
-        (case_tail_active && current_cmd->token_count == 0 &&
+        (detached_tail_active && current_cmd->token_count == 0 &&
          shell_token_type_is_separator(token.type))) {
       expect_command = true;
       pipeline_start =
@@ -4186,7 +4195,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         current_cmd->end_pos = current_cmd->start_pos;
       }
       pipeline_modifier_token_count = 0;
-      group_tail_active = case_tail_active = false;
+      group_tail_active = detached_tail_active = false;
       continue;
     }
     if (expect_command && shell_list_token_is_newline(&token)) {
@@ -4201,7 +4210,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         pipeline_modifier_token_count = 0;
       }
       group_tail_active = false;
-      case_tail_active = false;
+      detached_tail_active = false;
       if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE)
         continue;
     }
@@ -4217,7 +4226,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       pipeline_scope_negation_count = 0;
       pipeline_modifier_token_count = 0;
       group_tail_active = false;
-      case_tail_active = false;
+      detached_tail_active = false;
       closed_group_at_end = false;
       continue;
     }
@@ -4230,9 +4239,11 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     if (token.type == SHELL_TOKEN_GROUP_START ||
         token.type == SHELL_TOKEN_GROUP_END) {
       group_tail_active = token.type == SHELL_TOKEN_GROUP_END;
-      case_tail_active = cases.closed_case;
-      if (case_tail_active)
-        case_redirect_end =
+      detached_tail_active =
+          cases.closed_case || (structure_case && group_tail_active &&
+                                current_cmd->token_count == 0);
+      if (detached_tail_active)
+        detached_redirect_end =
             shell_source_parse_compound_tail(input, input_length,
                                              token.position + token.length)
                 .redirect_end;
@@ -4644,7 +4655,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       }
       pipeline_modifier_token_count = 0;
       group_tail_active = false;
-      case_tail_active = false;
+      detached_tail_active = false;
     }
   }
 

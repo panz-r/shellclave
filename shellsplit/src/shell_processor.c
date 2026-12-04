@@ -474,6 +474,11 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
     consume_group_io_budget(const char *command_line, size_t command_length,
                             size_t *remaining, bool prevalidated);
 
+/* parsed describes this same source after a successful supported parse. */
+static SHELL_NONNULL(1, 3, 4) shell_process_status_t
+    charge_group_io(const char *command_line, uint32_t command_length,
+                    const shell_parse_result_t *parsed, size_t *remaining);
+
 static SHELL_NONNULL(1) shell_process_status_t
     validate_supported_source(const char *command_line, size_t command_length,
                               shell_parse_result_t *parsed) {
@@ -536,7 +541,7 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
         const char *command_line, size_t command_length,
         size_t *group_io_remaining, shell_command_t **commands, size_t *count,
         bool allow_initial_time, bool prevalidated,
-        shell_tokenized_case_selectors_t *selectors) {
+        shell_tokenized_compound_events_t *events) {
   *commands = NULL;
   *count = 0;
 
@@ -544,7 +549,7 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
       prevalidated
           ? shell_tokenize_prevalidated_commands(command_line, command_length,
                                                  allow_initial_time, commands,
-                                                 count, true, selectors)
+                                                 count, true, events)
           : shell_tokenize_supported_commands(command_line, command_length,
                                               allow_initial_time, false,
                                               commands, count);
@@ -569,7 +574,7 @@ static SHELL_NONNULL(1, 4, 5) shell_process_status_t
     return SHELL_PROCESS_EPARSE;
   }
   if (group_io_remaining &&
-      ((selectors && selectors->count) ||
+      ((events && events->closing_count) ||
        (*count != 0 &&
         tokenized_commands_have_complete_group(*commands, *count)))) {
     shell_process_status_t status = consume_group_io_budget(
@@ -867,7 +872,7 @@ static SHELL_NONNULL(1, 4, 5) bool anomaly_collect_document(
 typedef struct {
   const char *source;
   size_t length;
-  const shell_tokenized_case_selectors_t *cases;
+  const shell_tokenized_compound_events_t *events;
   shell_anomaly_stage_collect_t *collect;
   anomaly_heredoc_queue_t heredocs;
   uint32_t selector, closing;
@@ -877,8 +882,9 @@ typedef struct {
 /* The redirect classifier may publish two operations for the same source
  * word. Expand it once, alongside the other words in lexical order. */
 static SHELL_NONNULL(1, 2, 3) shell_process_status_t
-    anomaly_collect_case_redirect(void *context, const shell_group_io_op_t *op,
-                                  const shell_redirect_word_t *word) {
+    anomaly_collect_compound_redirect(void *context,
+                                      const shell_group_io_op_t *op,
+                                      const shell_redirect_word_t *word) {
   anomaly_source_cursor_t *cursor = context;
   if (op->source_end <= cursor->redirect_end)
     return SHELL_PROCESS_OK;
@@ -903,24 +909,24 @@ static SHELL_NONNULL(1, 2, 3) shell_process_status_t
 }
 
 /* Case selectors and compound-owned redirects can appear between retained
- * command tokens, even when the case has no lexical body command. Merge
+ * command tokens, even when a compound has no lexical body command. Merge
  * both ordered inventories into that token stream without re-reading bodies. */
-static SHELL_NONNULL(1) bool anomaly_collect_case_events(
+static SHELL_NONNULL(1) bool anomaly_collect_compound_events(
     anomaly_source_cursor_t *cursor, size_t boundary) {
-  const shell_tokenized_case_selectors_t *cases = cursor->cases;
+  const shell_tokenized_compound_events_t *events = cursor->events;
   for (;;) {
-    size_t opening = cursor->selector < cases->count
-                         ? cases->items[cursor->selector].group_start
+    size_t opening = cursor->selector < events->count
+                         ? events->items[cursor->selector].group_start
                          : SIZE_MAX;
-    size_t closing = cursor->closing < cases->closing_count
-                         ? cases->closing_ends[cursor->closing]
+    size_t closing = cursor->closing < events->closing_count
+                         ? events->closing_ends[cursor->closing]
                          : SIZE_MAX;
     size_t position = opening < closing ? opening : closing;
     if (position > boundary)
       return true;
     if (opening < closing) {
       const shell_tokenized_case_selector_t *selector =
-          &cases->items[cursor->selector++];
+          &events->items[cursor->selector++];
       if (!anomaly_collect_substitutions(cursor->source + selector->start,
                                          selector->end - selector->start, false,
                                          cursor->collect))
@@ -930,7 +936,7 @@ static SHELL_NONNULL(1) bool anomaly_collect_case_events(
       bool found;
       shell_process_status_t status = shell_process_visit_redirects(
           cursor->source, (uint32_t)position, (uint32_t)cursor->length, 0,
-          false, anomaly_collect_case_redirect, cursor, &found);
+          false, anomaly_collect_compound_redirect, cursor, &found);
       if (status != SHELL_PROCESS_OK &&
           (found || status != SHELL_PROCESS_EPARSE)) {
         cursor->collect->status = status;
@@ -950,8 +956,12 @@ static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
      * position does not move the body command past the case's redirects. */
     if (shell_token_type_is_separator(token->type))
       continue;
-    if (!anomaly_collect_case_events(cursor, token->position))
+    if (!anomaly_collect_compound_events(cursor, token->position))
       return false;
+    /* Compound tail events own these redirect operands even when the
+     * allocating tokenizer retained them on the final body record. */
+    if (token->position < cursor->redirect_end)
+      continue;
     if (token->type == SHELL_TOKEN_HEREDOC) {
       size_t operator_position;
       if (!anomaly_heredoc_operator_position(token, &operator_position) ||
@@ -981,18 +991,18 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
       shell_source_scope_begin(source, source_length);
   shell_command_t *commands = NULL;
   size_t count = 0;
-  shell_tokenized_case_selectors_t selectors = {0};
+  shell_tokenized_compound_events_t events = {0};
   shell_process_status_t status = shell_processed_commands_parse_impl(
       source, source_length,
       collect->limits && collect->limits->max_group_io_ops != 0
           ? &collect->group_io_remaining
           : NULL,
-      &commands, &count, true, true, &selectors);
+      &commands, &count, true, true, &events);
   if (status != SHELL_PROCESS_OK)
     goto done;
   anomaly_source_cursor_t cursor = {.source = source,
                                     .length = source_length,
-                                    .cases = &selectors,
+                                    .events = &events,
                                     .collect = collect};
   for (size_t i = 0; i < count; i++) {
     if (!anomaly_collect_command_substitutions(&commands[i], &cursor) ||
@@ -1002,7 +1012,7 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
       goto done;
     }
   }
-  if (!anomaly_collect_case_events(&cursor, source_length)) {
+  if (!anomaly_collect_compound_events(&cursor, source_length)) {
     status = collect->status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE
                                                  : collect->status;
     goto done;
@@ -1060,6 +1070,7 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
     const shell_process_limits_t *limits, const shell_limits_t *source_limits,
     shell_anomaly_stages_t *stages) {
   shell_source_operation_begin(command_line, command_length);
+  shell_source_operation_prechecked();
   shell_source_workspace_scope_t previous = shell_source_workspace_begin(
       command_line, command_length,
       source_limits ? source_limits->workspace : NULL,
@@ -1851,12 +1862,19 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
   if (error != SHELL_OK)
     return error == SHELL_ETRUNC ? SHELL_PROCESS_EOUTPUT_LIMIT
                                  : SHELL_PROCESS_EPARSE;
+  return charge_group_io(command_line, (uint32_t)command_length, &parsed,
+                         remaining);
+}
+
+static SHELL_NONNULL(1, 3, 4) shell_process_status_t
+    charge_group_io(const char *command_line, uint32_t command_length,
+                    const shell_parse_result_t *parsed, size_t *remaining) {
   shell_processed_commands_t result = {0};
   shell_pipeline_index_t pipeline;
-  shell_pipeline_index_build(command_line, command_length, &parsed, &pipeline);
-  for (uint32_t i = 0; i < parsed.group_count; i++) {
+  shell_pipeline_index_build(command_line, command_length, parsed, &pipeline);
+  for (uint32_t i = 0; i < parsed->group_count; i++) {
     shell_process_status_t status = scan_group_io(
-        command_line, (uint32_t)command_length, &parsed.groups[i], &pipeline,
+        command_line, command_length, &parsed->groups[i], &pipeline,
         (uint16_t)i, &result, *remaining != 0 ? *remaining : 1);
     if (status != SHELL_PROCESS_OK) {
       shell_processed_commands_free(&result);
@@ -2421,9 +2439,14 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
   shell_command_t *commands = NULL;
   size_t count = 0;
   size_t remaining = limits ? limits->max_group_io_ops : 0;
+  if (remaining && parsed.group_count) {
+    status = charge_group_io(command_line, (uint32_t)command_length, &parsed,
+                             &remaining);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+  }
   status = shell_processed_commands_parse_impl(
-      command_line, command_length, remaining != 0 ? &remaining : NULL,
-      &commands, &count, true, true, NULL);
+      command_line, command_length, NULL, &commands, &count, true, true, NULL);
   if (status != SHELL_PROCESS_OK)
     return status;
 
