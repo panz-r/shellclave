@@ -131,6 +131,8 @@ typedef struct {
 /* A header and its ordered redirect bind every document to its source owner.
  * An unfinished declaration without a complete delimiter has redirect
  * UINT32_MAX: no typed complete I/O operation has been established yet.
+ * Its content flags retain the established <<- operator even before the
+ * delimiter is complete.
  * delimiter_word preserves spelling; closing_delimiter includes its final LF
  * when present and can cover joined physical lines. content borrows the whole
  * received body prefix and is accepted by shell_dep_doc_content_*(). The

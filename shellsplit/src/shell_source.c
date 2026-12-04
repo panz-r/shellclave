@@ -912,7 +912,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           .declaration = {(uint32_t)(base + start), (uint32_t)(length - start)},
           .delimiter_word = {(uint32_t)(base + (size_t)(partial.word - source)),
                              (uint32_t)partial.word_length},
-          .content = {.kind = SHELL_DOC_HEREDOC}};
+          .content = {.kind = SHELL_DOC_HEREDOC,
+                      .flags = partial.strip_tabs
+                                   ? SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS
+                                   : 0}};
       need(body, SHELL_SOURCE_NEEDS_HEREDOC_HEADER, base + start);
       out->headers[current].complete = false;
       break;

@@ -1,5 +1,14 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "shell_abstract.h"
+#include "shell_sequence.h"
 #include "shell_source.h"
+#include <stdlib.h>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -351,6 +360,207 @@ static bool parameter_value_punctuation_globs(void) {
   return true;
 }
 
+/* The canonical type sequence must see glob syntax spanning fragments. */
+static bool fragmented_glob_type_sequence(void) {
+  static const struct {
+    const char *source, *expected;
+    size_t stages;
+  } cases[] = {
+      {"echo \"\"[$(echo x)]\"\"", "13:4:echo,3:STR,,12:4:echo,2:GB,,", 2},
+      {"echo $(echo x)[$(echo y)]",
+       "13:4:echo,3:STR,,13:4:echo,3:STR,,12:4:echo,2:GB,,", 3},
+      {"echo $((1))[$(echo x)]", "13:4:echo,3:STR,,12:4:echo,2:GB,,", 2},
+      {"echo \"\"[<(echo x)]\"\"", "13:4:echo,3:STR,,12:4:echo,2:GB,,", 2},
+      {"echo $(echo x)", "13:4:echo,3:STR,,12:4:echo,2:CS,,", 2},
+      {"echo \"[$(echo x)]\"", "13:4:echo,3:STR,,13:4:echo,3:STR,,", 2},
+      {"echo \\[$(echo x)]", "13:4:echo,3:STR,,13:4:echo,3:STR,,", 2},
+      {"export a=[$(echo x)]", "13:4:echo,3:STR,,15:6:export,3:STR,,", 2},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_netstring_buffer_t type = {0}, raw = {0}, paired = {0};
+    const char *source = cases[i].source, *expected = cases[i].expected;
+    size_t count = 0, paired_count = 0, length = strlen(source);
+    bool ok =
+        shell_build_type_netseq_buffer(source, length, NULL, &type, &count) ==
+            SHELL_PROCESS_OK &&
+        shell_build_anomaly_netseqs_buffer(source, length, NULL, &raw, &paired,
+                                           &paired_count) == SHELL_PROCESS_OK &&
+        count == cases[i].stages && paired_count == count &&
+        type.length == strlen(expected) && paired.length == type.length &&
+        !memcmp(type.data, expected, type.length) &&
+        !memcmp(type.data, paired.data, type.length);
+    shell_netstring_buffer_free(&type);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&paired);
+    CHECK(ok);
+  }
+  return true;
+}
+
+/* A deferred heredoc cannot repair a missing operand on the declaration line.
+ */
+static bool heredoc_does_not_mask_missing_redirect(void) {
+  static const char *const invalid[] = {
+      "cat <<Q >#comment", "cat <<Q > #comment", "cat <<Q; { :; } >#comment"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+  static const char *const pending[] = {"cat <<Q >", "cat <<Q; { :; } >"};
+  for (size_t i = 0; i < sizeof(pending) / sizeof(pending[0]); ++i) {
+    CHECK(shell_parse_draft(pending[i], strlen(pending[i]), NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(draft.need == SHELL_SOURCE_NEEDS_REDIRECT);
+  }
+  CHECK(shell_parse_draft("cat <<Q", 7, NULL, &draft) ==
+            SHELL_SOURCE_INCOMPLETE &&
+        draft.need == SHELL_SOURCE_NEEDS_HEREDOC_HEADER);
+  CHECK(shell_parse_draft("cat <<Q\n", 8, NULL, &draft) ==
+            SHELL_SOURCE_INCOMPLETE &&
+        draft.need == SHELL_SOURCE_NEEDS_HEREDOC_BODY);
+  static const char complete[] = "cat <<Q >f\nQ\n";
+  CHECK(shell_parse_draft(complete, sizeof(complete) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  return true;
+}
+
+static bool env_name_rejects_embedded_nul(void) {
+  static const char bad[] = {'X', '=', 'a', '\0', 'b'};
+  static const char good[] = "X=a";
+  shell_dep_doc_t doc = {.kind = SHELL_DOC_ENVVAR,
+                         .name = bad,
+                         .name_len = 1,
+                         .value = bad + 2,
+                         .value_len = 3};
+  size_t measured = 123, written = 123;
+  char destination = '!';
+  CHECK(!shell_dep_doc_env_name_length(&doc, &measured) && measured == 0);
+  CHECK(!shell_dep_doc_write_env_name(&doc, &destination, 1, &written) &&
+        written == 0 && destination == '!');
+  CHECK(!shell_dep_doc_env_name_equals(&doc, "X", 1));
+  doc.name = good;
+  doc.value = good + 2;
+  doc.value_len = 1;
+  CHECK(shell_dep_doc_env_name_length(&doc, &measured) && measured == 1);
+  CHECK(shell_dep_doc_write_env_name(&doc, &destination, 1, &written) &&
+        written == 1 && destination == 'X');
+  CHECK(shell_dep_doc_env_name_equals(&doc, "X", 1));
+  return true;
+}
+
+static bool incomplete_heredoc_retains_strip_tabs(void) {
+  static const struct {
+    const char *source;
+    bool strip;
+  } cases[] = {
+      {"cat <<-", true}, {"cat <<-\"Q", true}, {"cat <<-$(echo", true},
+      {"cat <<", false}, {"cat <<\"Q", false}, {"cat <<$(echo", false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(draft.heredoc_count == 1 && !draft.heredocs[0].header_complete &&
+          draft.heredocs[0].redirect == UINT32_MAX &&
+          !!(draft.heredocs[0].content.flags &
+             SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS) == cases[i].strip);
+  }
+  return true;
+}
+
+/* An external graph's delimiter storage is required to cover only name_len
+ * bytes. Use a guard page where available, and exact-sized storage otherwise
+ * (also suitable for sanitizer builds). */
+static bool malformed_heredoc_name_bounds(void) {
+  static shell_dep_graph_t graph;
+  static const char source[] = "cat <<Q\nQ\n";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  size_t bytes, extra, alignment = shell_dep_workspace_alignment();
+  CHECK(shell_dep_workspace_size(&limits, &bytes) &&
+        shell_source_workspace_size(sizeof(source) - 1, &extra));
+  bytes = (bytes + extra + alignment - 1) / alignment * alignment;
+  limits.workspace = aligned_alloc(alignment, bytes);
+  CHECK(limits.workspace);
+  limits.workspace_size = bytes;
+  bool parsed = shell_dep_graph_parse(source, sizeof(source) - 1, "/tmp",
+                                      &limits, &graph) == SHELL_DEP_OK &&
+                shell_dep_graph_validate(&graph).valid;
+  CHECK(parsed);
+  shell_dep_doc_t *doc = NULL;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_HEREDOC) {
+      doc = &graph.nodes[i].doc;
+      break;
+    }
+  CHECK(doc);
+#if defined(MAP_ANONYMOUS)
+  long page_size = sysconf(_SC_PAGESIZE);
+  CHECK(page_size >= 2);
+  size_t page = (size_t)page_size;
+  char *mapping = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(mapping != MAP_FAILED);
+  CHECK(mprotect(mapping + page, page, PROT_NONE) == 0);
+  char *bad = mapping + page - 2;
+#else
+  char *bad = malloc(2);
+  CHECK(bad);
+#endif
+  bad[0] = '"';
+  bad[1] = '\\';
+  doc->name = bad;
+  doc->name_len = 2;
+  bool valid = shell_dep_graph_validate(&graph).valid;
+#if defined(MAP_ANONYMOUS)
+  munmap(mapping, 2 * page);
+#else
+  free(bad);
+#endif
+  free(limits.workspace);
+  CHECK(!valid);
+  return true;
+}
+
+/* The byte-domain pass also uses the lexical framer. An unfinished child can
+ * expose comment bytes in a tentative outer token stream; a delimiter found
+ * by that stream is not a framing fact for the real child's declaration. */
+static bool heredoc_cache_declaration_identity(void) {
+  static const char *const incomplete[] = {
+      "echo \"$(cat <<A; case x #\"<<B\nB\nin x) esac)\" # e",
+      "echo \"$(cat <<A; case x #\"<<B\nB\nin x) esac)\" # \xc3\xa9",
+      "echo \"$(cat <<A; case x #\xc3\xa9\"<<B\nB\nin x) esac)\"",
+      "echo \"$(cat <<'\xc3\xa9'; case x #\"<<B\nB\nin x) esac)\"",
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  for (size_t i = 0; i < sizeof(incomplete) / sizeof(incomplete[0]); ++i) {
+    const char *source = incomplete[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(draft.heredoc_count == 1 && draft.heredocs[0].header_complete &&
+          draft.heredocs[0].body_started && !draft.heredocs[0].complete &&
+          draft.prefix_length == 0);
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_EPARSE);
+  }
+  static const char *const complete[] = {
+      "echo \"$(cat <<A; case x #\"<<B\nB\nA\nin x) esac)\" # \xc3\xa9",
+      "echo \"$(cat <<'\xc3\xa9'; case x #\"<<B\nB\n\xc3\xa9\nin x) esac)\"",
+  };
+  for (size_t i = 0; i < sizeof(complete) / sizeof(complete[0]); ++i) {
+    const char *source = complete[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.heredoc_count == 1 && draft.heredocs[0].complete &&
+          draft.heredocs[0].content.value_len == 2 &&
+          !memcmp(source + draft.heredocs[0].body_start, "B\n", 2));
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -381,6 +591,15 @@ int main(void) {
        later_combined_append_open_subscript},
       {"later combined append subscript boundaries",
        later_combined_append_subscript_boundaries},
+      {"fragmented glob type sequence", fragmented_glob_type_sequence},
+      {"heredoc does not mask missing redirect",
+       heredoc_does_not_mask_missing_redirect},
+      {"env name rejects embedded NUL", env_name_rejects_embedded_nul},
+      {"incomplete heredoc retains strip tabs",
+       incomplete_heredoc_retains_strip_tabs},
+      {"malformed heredoc name bounds", malformed_heredoc_name_bounds},
+      {"heredoc cache declaration identity",
+       heredoc_cache_declaration_identity},
   };
   unsigned failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

@@ -29,6 +29,8 @@ enum {
   SHELL_SOURCE_INDEX_UNCLOSED_EXTGLOB,
   SHELL_SOURCE_INDEX_ADJACENT_PROCESS,
   SHELL_SOURCE_INDEX_UNCLOSED_ADJACENT_PROCESS,
+  /* A match at a bounded view's end may depend on that exact EOF. */
+  SHELL_SOURCE_INDEX_HEREDOC_BODY_EOF,
 };
 typedef struct {
   uintptr_t begin, end, frontier;
@@ -37,7 +39,7 @@ typedef struct {
  * workspace; allocation-free defaults lease the bounded TLS instance. */
 #define SHELL_SOURCE_INDEX_CAPACITY 4096u
 typedef struct {
-  uintptr_t key;
+  uintptr_t key, context;
   size_t value, height;
   unsigned kind, generation;
 } shell_source_index_entry_t;
@@ -173,6 +175,18 @@ bool shell_source_index_get(const char *input, size_t length, size_t position,
 void shell_source_index_put(const char *input, size_t length, size_t position,
                             unsigned kind, size_t value, size_t height)
     SHELL_NONNULL(1);
+/* A body boundary also depends on which declaration is being framed. A
+ * tentative lexical view can encounter the same body start with a different
+ * pending declaration. The complete delimiter word's source address identifies
+ * the declaration; it and body_start belong to this immutable source. */
+bool shell_source_heredoc_index_get(const char *input, size_t length,
+                                    size_t body_start, const char *word,
+                                    size_t *body_end, size_t *delimiter_length)
+    SHELL_NONNULL(1, 4, 5, 6);
+void shell_source_heredoc_index_put(const char *input, size_t length,
+                                    size_t body_start, const char *word,
+                                    size_t body_end, size_t delimiter_length)
+    SHELL_NONNULL(1, 4);
 /* opening identifies a known opening bracket in this workspace's immutable
  * source view. NULL reports unavailable bookkeeping scratch, not a syntax
  * error. Returned storage lasts through the operation and is not evicted. */

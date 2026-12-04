@@ -137,6 +137,33 @@ static void status_case_heredoc_separator_prefix(void) {
   status_check(pending_and, strlen(pending_and), SHELL_SOURCE_INVALID);
 }
 
+/* A contained lexical view shares its parent's index, but not its EOF.
+ * The same immutable delimiter declaration can have different framing in
+ * those two views. A successful cached match must respect the current end. */
+static void status_heredoc_cache_view_end(void) {
+  static const char source[] = "cat <<E\nEX\nE\n";
+  const size_t length = sizeof(source) - 1;
+  const size_t body = sizeof("cat <<E\n") - 1;
+  for (unsigned short_first = 0; short_first < 2; ++short_first) {
+    shell_source_operation_begin(source, length);
+    shell_source_pending_heredoc_t pending;
+    size_t cursor = sizeof("cat <<") - 1;
+    CHECK(shell_source_probe_heredoc_delimiter(source, length, &cursor,
+                                               &pending) ==
+          SHELL_HEREDOC_WORD_COMPLETE);
+    size_t views[] = {short_first ? body + 1 : length,
+                      short_first ? length : body + 1, body};
+    for (size_t i = 0; i < sizeof(views) / sizeof(views[0]); ++i) {
+      shell_source_heredoc_frame_t frame =
+          shell_source_frame_heredoc(source, views[i], body, &pending);
+      CHECK(frame.after == views[i]);
+      CHECK(frame.complete == (views[i] != body));
+      CHECK(frame.body_end == (views[i] == length ? body + 3 : body));
+    }
+    shell_source_operation_end();
+  }
+}
+
 static void status_redirect_operator_boundaries(void) {
   const char *const prefixes[] = {"", "2", "{fd}"};
   const char *const invalid[] = {"<<<<x", "<<<>x", ">>&x",
@@ -850,6 +877,7 @@ static int run_status(int argc, char **argv) {
   case_resolver_scalar_contract();
   status_heredoc_failure_domains();
   status_case_heredoc_separator_prefix();
+  status_heredoc_cache_view_end();
   status_redirect_operator_boundaries();
   status_appendable_pipeline_and_descriptor_words();
   status_strict_unsupported_control_completeness();

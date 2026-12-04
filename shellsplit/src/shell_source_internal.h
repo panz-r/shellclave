@@ -544,6 +544,13 @@ static inline SHELL_NONNULL(1, 3, 4) size_t
         *position = continued;
         continue;
       }
+      /* Graph validation also visits externally supplied delimiter spans,
+       * which need not have a byte following a terminal backslash. */
+      if (cursor + 1 == length) {
+        *quoted = true;
+        *position = length;
+        return length;
+      }
       if (!quote || word[cursor + 1] == '$' || word[cursor + 1] == '`' ||
           word[cursor + 1] == '"' || word[cursor + 1] == '\\') {
         *quoted = true;
@@ -1135,9 +1142,8 @@ static inline SHELL_NONNULL(1, 4) shell_source_heredoc_frame_t
                                         .delimiter_end = length,
                                         .after = length};
   size_t body_end, delimiter_length;
-  if (shell_source_index_get(input, length, body_start,
-                             SHELL_SOURCE_INDEX_HEREDOC_BODY, &body_end,
-                             &delimiter_length)) {
+  if (shell_source_heredoc_index_get(input, length, body_start, pending->word,
+                                     &body_end, &delimiter_length)) {
     frame.body_end = frame.confirmed_end = frame.delimiter_start = body_end;
     frame.delimiter_end = frame.after = body_end + delimiter_length;
     frame.complete = true;
@@ -1158,9 +1164,8 @@ static inline SHELL_NONNULL(1, 4) shell_source_heredoc_frame_t
       frame.body_end = frame.confirmed_end = frame.delimiter_start = line;
       frame.delimiter_end = frame.after = after;
       frame.complete = true;
-      shell_source_index_put(input, length, body_start,
-                             SHELL_SOURCE_INDEX_HEREDOC_BODY, line,
-                             after - line);
+      shell_source_heredoc_index_put(input, length, body_start, pending->word,
+                                     line, after - line);
       break;
     }
     if (prefix) {

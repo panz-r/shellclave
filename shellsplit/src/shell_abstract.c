@@ -2417,8 +2417,10 @@ static SHELL_NONNULL(1) const
   const shell_token_t *token = &word->span;
   bool suppress_glob = shell_lex_word_suppresses_pathname(word);
   if (!suppress_glob &&
-      (word->fragment_kinds & ((UINT64_C(1) << SHELL_TOKEN_GLOB) |
-                               (UINT64_C(1) << SHELL_TOKEN_EXTGLOB))))
+      ((word->fragment_kinds & ((UINT64_C(1) << SHELL_TOKEN_GLOB) |
+                                (UINT64_C(1) << SHELL_TOKEN_EXTGLOB))) ||
+       (word->after > word->first + 1 &&
+        shell_source_word_has_glob(token->start, token->length))))
     return "GB";
   /* Active glob syntax takes precedence over option spelling, as in
    * shell_classify_raw_token(): only an ordinary option-shaped word is an
