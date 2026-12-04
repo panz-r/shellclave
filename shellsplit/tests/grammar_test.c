@@ -18470,6 +18470,44 @@ TEST(unsupported_conditional_lexical_identity) {
   return true;
 }
 
+TEST(empty_compound_pipeline_time_word) {
+  static const struct {
+    const char *source;
+    const char *word;
+    shell_pipeline_time_mode_t mode;
+  } cases[] = {
+      {"case x in esac | time -p :", "time -p :", SHELL_PIPE_TIME_NONE},
+      {"time case x in esac | time -p :", "time -p :", SHELL_PIPE_TIME_DEFAULT},
+      {"case x in esac | time", "time", SHELL_PIPE_TIME_NONE},
+      {"case x in esac | case y in esac | time :", "time :",
+       SHELL_PIPE_TIME_NONE},
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_parse_result_t parsed = {0};
+    CHECK(shell_parse_fast(source, length, NULL, &parsed) == SHELL_OK);
+    CHECK(parsed.count == 1);
+    const shell_range_t *range = &parsed.cmds[0];
+    CHECK(range->len == strlen(cases[i].word) &&
+          memcmp(source + range->start, cases[i].word, range->len) == 0);
+    CHECK(!range->pipeline_time_direct &&
+          range->pipeline_time_mode == cases[i].mode);
+    shell_dep_graph_t graph = {0};
+    CHECK(shell_dep_graph_parse(source, length, ".", NULL, &graph) ==
+          SHELL_DEP_OK);
+    bool valid = shell_dep_graph_validate(&graph).valid;
+    CHECK(valid);
+  }
+  /* A real timed inner pipeline is not a later member of the outer one. */
+  const char inner[] = ": | { time -p :; }";
+  shell_parse_result_t parsed = {0};
+  CHECK(shell_parse_fast(inner, strlen(inner), NULL, &parsed) == SHELL_OK);
+  CHECK(parsed.count == 2 && parsed.cmds[1].pipeline_time_direct &&
+        parsed.cmds[1].pipeline_time_mode == SHELL_PIPE_TIME_POSIX);
+  return true;
+}
+
 TEST(scalar_extglob_pathname_context) {
   static const struct {
     const char *source;
@@ -18524,6 +18562,7 @@ static int run_corpus(int argc, char **argv) {
   RUN(descriptor_graph_routes_and_identities);
   RUN(public_iterator_case_roles);
   RUN(unsupported_conditional_lexical_identity);
+  RUN(empty_compound_pipeline_time_word);
   RUN(scalar_extglob_pathname_context);
   printf("\n%u passed, %u failed\n", corpus_passed, corpus_failed);
   return corpus_failed == 0 ? 0 : 1;

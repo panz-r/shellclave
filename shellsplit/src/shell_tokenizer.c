@@ -1429,7 +1429,7 @@ static bool normalize_pipeline_modifiers(const char *cmd, size_t cmd_len,
     if ((first->modifiers & SHELL_CMD_MOD_PIPE_NEGATED) != 0 &&
         first->pipeline_negation_count == 0)
       return false;
-    if (i != 0 && first->type == SHELL_TYPE_PIPELINE)
+    if (execution.pipeline.range_connector[i] == SHELL_TYPE_PIPELINE)
       continue;
     propagate_pipeline_modifiers(
         cmd, cmd_len, result, &execution.pipeline, i + 1,
@@ -1472,7 +1472,7 @@ static bool normalize_pipeline_modifiers(const char *cmd, size_t cmd_len,
      * and `cmd | time x` execute no supported modifier in that position. */
     bool begins_compound_member =
         shell_pipeline_group_at(result, &execution.pipeline, i) != NULL;
-    if (i != 0 && first->type == SHELL_TYPE_PIPELINE &&
+    if (execution.pipeline.range_connector[i] == SHELL_TYPE_PIPELINE &&
         !begins_compound_member) {
       if (prefix.time_mode != SHELL_PIPE_TIME_NONE)
         continue;
