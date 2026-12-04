@@ -67,6 +67,8 @@ void shell_interop_free(shell_interop_handle_t *handle);
  * `cmd` points to exactly `cmd_len` bytes and need not be null-terminated.
  * Embedded NUL bytes are rejected because they are not valid shell input.
  * On success, `subcommand_count` receives the number of parsed subcommands.
+ * A subcommand view from the preceding successful parse on this handle may
+ * be supplied as input; it is consumed before its backing buffer is reused.
  * Every call clears the previous result before validating input. A pipeline
  * range's `pipe_input_mode` distinguishes normal stdout-only `|` from Bash
  * `|&`, which sends both stdout and stderr to the next stage.
@@ -87,7 +89,8 @@ bool shell_interop_subcommand_range(const shell_interop_handle_t *handle,
     SHELL_NONNULL(1, 3);
 
 /* Return a borrowed, non-NUL-terminated subcommand view. It remains valid
- * until the next parse on handle or shell_interop_free(handle). */
+ * until the next parse on handle or shell_interop_free(handle). It may be
+ * passed as input to that next parse, but not accessed after it. */
 bool shell_interop_subcommand_view(const shell_interop_handle_t *handle,
                                    size_t index, const char **data,
                                    size_t *length) SHELL_NONNULL(1, 3, 4);

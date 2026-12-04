@@ -66,6 +66,40 @@ static void test_parse_and_views(void) {
   shell_interop_free(handle);
 }
 
+static void test_reparse_borrowed_views(void) {
+  static const char input[] = "echo first; echo second";
+  static const char *const expected[] = {"echo first", "echo second"};
+  shell_interop_handle_t *handle = shell_interop_new();
+  CHECK(handle);
+  for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+    size_t count = 0;
+    const char *view = NULL;
+    size_t length = 0;
+    CHECK(parse(handle, input, sizeof(input) - 1, &count) == SHELL_OK &&
+          count == 2);
+    CHECK(shell_interop_subcommand_view(handle, i, &view, &length));
+    CHECK(length == strlen(expected[i]) &&
+          memcmp(view, expected[i], length) == 0);
+    CHECK(parse(handle, view, length, &count) == SHELL_OK && count == 1);
+    CHECK(shell_interop_subcommand_view(handle, 0, &view, &length));
+    CHECK(length == strlen(expected[i]) &&
+          memcmp(view, expected[i], length) == 0);
+  }
+  /* Exercise a genuinely overlapping move from a nonzero offset. */
+  static const char overlap[] = ":; echo a longer second command";
+  size_t count = 0;
+  const char *view = NULL;
+  size_t length = 0;
+  CHECK(parse(handle, overlap, sizeof(overlap) - 1, &count) == SHELL_OK &&
+        count == 2);
+  CHECK(shell_interop_subcommand_view(handle, 1, &view, &length));
+  CHECK(parse(handle, view, length, &count) == SHELL_OK && count == 1);
+  CHECK(shell_interop_subcommand_view(handle, 0, &view, &length));
+  CHECK(length == sizeof("echo a longer second command") - 1 &&
+        memcmp(view, "echo a longer second command", length) == 0);
+  shell_interop_free(handle);
+}
+
 static void test_failures_clear_state(void) {
   shell_interop_handle_t *handle = shell_interop_new();
   size_t count = 99;
@@ -196,6 +230,7 @@ static void test_allocation_boundaries(void) {
 
 int main(void) {
   test_parse_and_views();
+  test_reparse_borrowed_views();
   test_failures_clear_state();
   test_formatters();
   test_allocation_boundaries();

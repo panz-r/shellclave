@@ -29,23 +29,29 @@ shell_error_t shell_interop_parse(shell_interop_handle_t *handle,
   *subcommand_count = 0;
 
   memset(&handle->result, 0, sizeof(handle->result));
-  handle->cmd_buffer[0] = '\0';
 
-  if (cmd_len == 0)
+  if (cmd_len == 0) {
+    handle->cmd_buffer[0] = '\0';
     return SHELL_EINPUT;
+  }
 
   /* Reject commands that exceed buffer capacity */
-  if (cmd_len >= sizeof(handle->cmd_buffer))
+  if (cmd_len >= sizeof(handle->cmd_buffer)) {
+    handle->cmd_buffer[0] = '\0';
     return SHELL_ETRUNC;
+  }
 
   /* Shell commands cannot contain NUL bytes.  Reject them before copying so
    * the length-based parser and string-returning accessors share one view of
    * the input. */
-  if (memchr(cmd, '\0', cmd_len) != NULL)
+  if (memchr(cmd, '\0', cmd_len) != NULL) {
+    handle->cmd_buffer[0] = '\0';
     return SHELL_EINPUT;
+  }
 
-  /* Copy command to buffer (null-terminate) */
-  memcpy(handle->cmd_buffer, cmd, cmd_len);
+  /* The caller may reparse a subcommand view from this handle. Validate
+   * before modifying the buffer and allow overlapping source/destination. */
+  memmove(handle->cmd_buffer, cmd, cmd_len);
   handle->cmd_buffer[cmd_len] = '\0';
 
   /* Use default limits */
