@@ -1,6 +1,7 @@
 #ifndef SHELLSPLIT_FUZZ_SOURCE_WORD_PROBE_H
 #define SHELLSPLIT_FUZZ_SOURCE_WORD_PROBE_H
 
+#include "shell_contract.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -16,6 +17,13 @@ bool fuzz_source_word_parameter_name(const char *input, size_t length,
                                      const char **name, size_t *name_length);
 bool fuzz_source_substitution_boundary(const char *input, size_t length,
                                        size_t open, size_t *after);
+/* compound_end is the end of a complete compound in this immutable source. */
+size_t fuzz_source_compound_redirect_end(const char *input, size_t length,
+                                         size_t compound_end) SHELL_NONNULL(1);
+/* position is the start of a list or case-arm operator after that compound. */
+bool fuzz_source_compound_operator_at(const char *input, size_t length,
+                                      size_t compound_end, size_t position)
+    SHELL_NONNULL(1);
 
 #ifdef __cplusplus
 }

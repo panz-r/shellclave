@@ -19,3 +19,23 @@ bool fuzz_source_substitution_boundary(const char *input, size_t length,
   shell_source_operation_end();
   return found;
 }
+
+size_t fuzz_source_compound_redirect_end(const char *input, size_t length,
+                                         size_t compound_end) {
+  return shell_source_parse_compound_tail(input, length, compound_end)
+      .redirect_end;
+}
+
+bool fuzz_source_compound_operator_at(const char *input, size_t length,
+                                      size_t compound_end, size_t position) {
+  shell_source_compound_tail_t tail =
+      shell_source_parse_compound_tail(input, length, compound_end);
+  if (tail.has_pipeline)
+    return position >= tail.redirect_end && position < tail.next_stage &&
+           position < length && input[position] == '|';
+  size_t separator =
+      shell_source_skip_inline_continuations(input, length, tail.redirect_end);
+  return position == separator && position < length &&
+         (input[position] == '\n' || input[position] == ';' ||
+          input[position] == '&' || input[position] == '|');
+}

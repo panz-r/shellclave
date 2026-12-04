@@ -50,6 +50,7 @@ extern "C" {
 #include "../src/shell_depgraph_internal.h"
 #include "../src/shell_keywords_internal.h"
 #include "../src/shell_semantics_internal.h"
+#include "../src/shell_source_admission_internal.h"
 #include "../src/shell_source_lexical_internal.h"
 #include "../src/shell_source_runtime_internal.h"
 #include "../src/shell_tokenizer_full_internal.h"
@@ -119,6 +120,11 @@ static shell_keyword_kind_t tokenizer_if_keyword(const char *input,
 
 static bool tokenizer_semantic_type_matches(const shell_token_t &lexical,
                                             const shell_token_t &structured) {
+  if (structured.type == SHELL_TOKEN_SEMICOLON &&
+      (lexical.type == SHELL_TOKEN_CASE_TERMINATE ||
+       lexical.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+       lexical.type == SHELL_TOKEN_CASE_TEST_NEXT))
+    return true;
   if (structured.type == SHELL_TOKEN_PIPE_NEGATE)
     return (lexical.type == SHELL_TOKEN_PIPE_NEGATE ||
             lexical.type == SHELL_TOKEN_COMMAND ||
@@ -255,8 +261,9 @@ static void tokenizer_observe_process(const char *word, size_t length,
   (void)context;
 }
 
-static bool tokenizer_unsupported_semantics_rejected(const char *input,
-                                                     size_t length) {
+static bool
+tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
+                                         bool require_rejection = true) {
   shell_processed_commands_t processed = {};
   shell_netstring_buffer_t sequence = {};
   size_t sequence_count = 0;
@@ -306,6 +313,9 @@ static bool tokenizer_unsupported_semantics_rejected(const char *input,
     shell_source_workspace_end(previous);
     shell_source_operation_end();
   }
+  if (!require_rejection &&
+      (!semantic_scan_complete || !definitely_unsupported))
+    return true;
   const shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   shell_dep_error_t graph_status =
       fuzz_dep_graph_parse(input, length, ".", &limits, &graph);
@@ -5641,8 +5651,7 @@ static int test_full_parser(const char *input, size_t length) {
     for (size_t i = 0; i < command_count; i++) {
       shell_command_t *cmd = &commands[i];
       if (cmd->start_pos > length || cmd->end_pos < cmd->start_pos ||
-          cmd->end_pos > length ||
-          (cmd->tokens == NULL) != (cmd->token_count == 0)) {
+          cmd->end_pos > length || !cmd->tokens || cmd->token_count == 0) {
         if (g_verbose)
           fprintf(stderr,
                   "full parser invalid command range: %zu..%zu tokens=%p/%zu\n",
@@ -5653,9 +5662,10 @@ static int test_full_parser(const char *input, size_t length) {
       }
       for (size_t j = 0; j < cmd->token_count; j++) {
         const shell_token_t *tok = &cmd->tokens[j];
-        if (tok->type < SHELL_TOKEN_COMMAND ||
-            tok->type >= SHELL_TOKEN_TYPE_COUNT || tok->position > length ||
-            tok->length > length - tok->position ||
+        if (tok->type < SHELL_TOKEN_COMMAND || tok->type == SHELL_TOKEN_END ||
+            tok->type >= SHELL_TOKEN_TYPE_COUNT || tok->length == 0 ||
+            tok->position < cmd->start_pos || tok->position > cmd->end_pos ||
+            tok->length > cmd->end_pos - tok->position ||
             tok->start != input + tok->position) {
           if (g_verbose)
             fprintf(stderr,
@@ -5747,13 +5757,190 @@ static bool tokenizer_token_is_line_continuation(const shell_token_t &token) {
   return token.start[1] == '\n' && token.length == 2;
 }
 
-/* The raw iterator exposes case syntax as diagnostic tokens and does not
- * reset its command position at a pattern's closing parenthesis. Check
- * the allocating projection against the fast parser's case spans instead.
- * The ordinary iterator differential still applies to non-case sources. */
-static bool tokenizer_matches_case_projection(const shell_parse_result_t &fast,
-                                              const shell_command_t *commands,
-                                              size_t command_count) {
+/* Diagnostic loop/function framing can admit a body without validating
+ * the pipeline inside it. A pipe followed only by negation before a list
+ * separator cannot supply the command required by the allocating tokenizer. */
+static bool tokenizer_has_empty_negated_pipe_stage(
+    const std::vector<shell_token_t> &tokens) {
+  for (size_t i = 1; i < tokens.size(); ++i) {
+    if ((tokens[i - 1].type != SHELL_TOKEN_PIPE &&
+         tokens[i - 1].type != SHELL_TOKEN_PIPE_BOTH) ||
+        tokens[i].type != SHELL_TOKEN_PIPE_NEGATE)
+      continue;
+    do {
+      ++i;
+    } while (i < tokens.size() && tokens[i].type == SHELL_TOKEN_PIPE_NEGATE);
+    if (i == tokens.size() || tokenizer_token_is_list_operator(tokens[i]))
+      return true;
+  }
+  return false;
+}
+
+static bool tokenizer_token_in_fast_range(const shell_parse_result_t &fast,
+                                          const shell_token_t &token,
+                                          uint32_t &range) {
+  while (range < fast.count &&
+         size_t(fast.cmds[range].start) + fast.cmds[range].len <=
+             token.position)
+    ++range;
+  if (range == fast.count || token.position < fast.cmds[range].start)
+    return false;
+  return token.length <=
+         size_t(fast.cmds[range].start) + fast.cmds[range].len - token.position;
+}
+
+static int tokenizer_invariant_failure(const char *check, size_t position = 0) {
+  fprintf(stderr, "tokenizer invariant: %s (source byte %zu)\n", check,
+          position);
+  return 1;
+}
+
+static bool
+tokenizer_token_in_omitted_compound_redirect(const char *input, size_t length,
+                                             const shell_parse_result_t &fast,
+                                             const shell_token_t &token) {
+  for (uint32_t g = 0; g < fast.group_count; ++g) {
+    const shell_group_t &group = fast.groups[g];
+    if (group.kind != SHELL_GROUP_CASE && group.command_count != 0)
+      continue;
+    size_t redirect_end =
+        fuzz_source_compound_redirect_end(input, length, group.end);
+    if (token.position >= group.end && token.position < redirect_end &&
+        token.length <= redirect_end - token.position)
+      return true;
+  }
+  return false;
+}
+
+static bool
+tokenizer_case_arm_has_retained_range(const char *input, size_t length,
+                                      const shell_parse_result_t &fast,
+                                      const shell_case_clause_t &arm) {
+  for (uint32_t group = 0; group < fast.group_count; ++group) {
+    const shell_group_t &candidate = fast.groups[group];
+    if (candidate.command_count == 0 && candidate.start >= arm.body_start &&
+        candidate.start < arm.body_end &&
+        fuzz_source_compound_operator_at(input, length, candidate.end,
+                                         arm.body_end))
+      return false;
+  }
+  for (uint32_t range = 0; range < fast.count; ++range) {
+    const shell_range_t &candidate = fast.cmds[range];
+    if (candidate.start < arm.body_start || candidate.start >= arm.body_end)
+      continue;
+    shell_token_t token = {};
+    token.position = candidate.start;
+    token.length = candidate.len;
+    if (!tokenizer_token_in_omitted_compound_redirect(input, length, fast,
+                                                      token))
+      return true;
+  }
+  return false;
+}
+
+static bool tokenizer_case_arm_contains_token(const char *input, size_t length,
+                                              const shell_parse_result_t &fast,
+                                              const shell_group_t &group,
+                                              const shell_token_t &token) {
+  for (uint16_t clause = group.case_first_clause; clause != UINT16_MAX;
+       clause = fast.case_clauses[clause].next) {
+    const shell_case_clause_t &arm = fast.case_clauses[clause];
+    if (token.position >= arm.body_start && token.position < arm.body_end &&
+        token.length <= arm.body_end - token.position)
+      return true;
+    if (token.position != arm.body_end ||
+        arm.terminator == SHELL_CASE_END_IMPLICIT)
+      continue;
+    const char *spelling = arm.terminator == SHELL_CASE_END_BREAK ? ";;"
+                           : arm.terminator == SHELL_CASE_END_FALLTHROUGH
+                               ? ";&"
+                               : ";;&";
+    size_t end;
+    if (shell_source_match_logical_punctuation(input, length, token.position,
+                                               spelling, &end) &&
+        token.length == end - token.position &&
+        tokenizer_case_arm_has_retained_range(input, length, fast, arm))
+      return true;
+  }
+  return false;
+}
+
+static bool
+tokenizer_token_follows_empty_compound(const char *input, size_t length,
+                                       const shell_parse_result_t &fast,
+                                       const shell_token_t &token) {
+  if (!tokenizer_token_is_list_operator(token))
+    return false;
+  for (uint32_t g = 0; g < fast.group_count; ++g) {
+    const shell_group_t &group = fast.groups[g];
+    if (group.command_count != 0)
+      continue;
+    if (fuzz_source_compound_operator_at(input, length, group.end,
+                                         token.position))
+      return true;
+  }
+  return false;
+}
+
+enum class tokenizer_case_projection {
+  omitted,
+  arm_body,
+  outside,
+};
+
+/* The public iterator exposes case headers and pattern punctuation. Derive
+ * their omission from the fast parser's case clauses. Case redirects are
+ * structural; another compound's redirects are retained by its final body
+ * record, and therefore omitted when that compound has no body record. */
+static tokenizer_case_projection
+tokenizer_case_projection_for(const char *input, size_t length,
+                              const shell_parse_result_t &fast,
+                              const shell_token_t &token) {
+  bool in_arm_body = false;
+  if (tokenizer_token_in_omitted_compound_redirect(input, length, fast,
+                                                   token) ||
+      tokenizer_token_follows_empty_compound(input, length, fast, token))
+    return tokenizer_case_projection::omitted;
+  for (uint32_t g = 0; g < fast.group_count; ++g) {
+    const shell_group_t &group = fast.groups[g];
+    if (group.kind != SHELL_GROUP_CASE || token.position < group.start ||
+        token.position >= group.end)
+      continue;
+    if (!tokenizer_case_arm_contains_token(input, length, fast, group, token))
+      return tokenizer_case_projection::omitted;
+    in_arm_body = true;
+  }
+  return in_arm_body ? tokenizer_case_projection::arm_body
+                     : tokenizer_case_projection::outside;
+}
+
+static bool tokenizer_matches_case_projection(
+    const char *input, size_t length, const shell_parse_result_t &fast,
+    const std::vector<shell_token_t> &iterated, const shell_command_t *commands,
+    size_t command_count,
+    const std::vector<tokenizer_structural_prefix_span> &structural_prefixes =
+        {},
+    bool diagnose = false) {
+  auto mismatch = [diagnose](const char *reason, size_t position) {
+    if (diagnose)
+      tokenizer_invariant_failure(reason, position);
+    return false;
+  };
+  std::vector<const shell_token_t *> expected;
+  uint32_t range = 0;
+  for (const auto &token : iterated) {
+    if (tokenizer_token_is_structural_prefix(token, structural_prefixes))
+      continue;
+    tokenizer_case_projection projection =
+        tokenizer_case_projection_for(input, length, fast, token);
+    bool in_range = tokenizer_token_in_fast_range(fast, token, range);
+    if (projection == tokenizer_case_projection::arm_body ||
+        (projection == tokenizer_case_projection::outside && in_range &&
+         tokenizer_token_starts_command(token)))
+      expected.push_back(&token);
+  }
+  size_t next = 0;
+  range = 0;
   for (size_t i = 0; i < command_count; ++i) {
     const shell_command_t &command = commands[i];
     for (size_t j = 0; j < command.token_count; ++j) {
@@ -5761,34 +5948,43 @@ static bool tokenizer_matches_case_projection(const shell_parse_result_t &fast,
       if (token.position < command.start_pos ||
           token.position > command.end_pos ||
           token.length > command.end_pos - token.position)
-        return false;
-      for (uint32_t g = 0; g < fast.group_count; ++g) {
-        const shell_group_t &group = fast.groups[g];
-        if (group.kind != SHELL_GROUP_CASE || token.position < group.start ||
-            token.position >= group.end)
-          continue;
-        uint16_t clause = group.case_first_clause;
-        for (; clause != UINT16_MAX; clause = fast.case_clauses[clause].next) {
-          const shell_case_clause_t &arm = fast.case_clauses[clause];
-          if (token.position >= arm.body_start &&
-              (token.position < arm.body_end ||
-               (token.position == arm.body_end &&
-                arm.terminator != SHELL_CASE_END_IMPLICIT &&
-                token.type == SHELL_TOKEN_SEMICOLON)))
-            break;
-        }
-        if (clause == UINT16_MAX)
-          return false;
+        return mismatch("case token outside command record", token.position);
+      tokenizer_case_projection projection =
+          tokenizer_case_projection_for(input, length, fast, token);
+      bool in_range = tokenizer_token_in_fast_range(fast, token, range);
+      bool prefix =
+          tokenizer_token_is_structural_prefix(token, structural_prefixes);
+      if (projection == tokenizer_case_projection::omitted)
+        return mismatch("allocator retained structural case token",
+                        token.position);
+      bool compare = projection == tokenizer_case_projection::arm_body ||
+                     (projection == tokenizer_case_projection::outside &&
+                      in_range && tokenizer_token_starts_command(token));
+      if (!compare) {
+        if (!prefix && tokenizer_token_starts_command(token))
+          return mismatch("case token lacks a fast-parser range",
+                          token.position);
+        continue;
       }
+      if (next == expected.size() ||
+          expected[next]->position != token.position ||
+          expected[next]->length != token.length ||
+          !tokenizer_semantic_type_matches(*expected[next], token) ||
+          expected[next]->is_quoted != token.is_quoted ||
+          expected[next]->is_escaped != token.is_escaped)
+        return mismatch("case token differs from iterator", token.position);
+      ++next;
     }
   }
-  return true;
+  return next == expected.size() ||
+         mismatch("allocator omitted case body token",
+                  expected[next]->position);
 }
 
 static int test_tokenizer_state(const char *input, size_t length) {
   size_t workspace_size;
   if (!shell_source_workspace_size(length, &workspace_size))
-    return 1;
+    return tokenizer_invariant_failure("workspace size");
   /* Reuse storage, but initialize independent operations for predicates and
    * lexical iteration. All compared paths need sufficient delimiter/array
    * scratch: exhaustion in a small default buffer is not a syntax result.
@@ -5801,21 +5997,35 @@ static int test_tokenizer_state(const char *input, size_t length) {
   shell_source_operation_begin(input, length);
   shell_source_workspace_scope_t previous = shell_source_workspace_begin(
       input, length, workspace.data(), workspace_size);
-  bool unsupported = shell_tokenizer_has_unsupported_semantics(input, length);
-  bool syntax_valid = shell_tokenizer_list_syntax_valid(input, length);
-  bool control_framing = shell_tokenizer_control_syntax(input, length) !=
-                         SHELL_CONTROL_SYNTAX_NONE;
-  bool exhausted = shell_source_scratch_exhausted();
+  shell_source_status_t bytes = shell_source_bytes_status(input, length);
+  shell_error_t syntax =
+      bytes == SHELL_SOURCE_COMPLETE
+          ? shell_tokenizer_syntax_status(input, length, false)
+          : SHELL_EPARSE;
   shell_source_workspace_end(previous);
   shell_source_operation_end();
-  if (exhausted)
-    return 1;
-
   shell_tokenizer_state_t state = {};
   shell_limits_t limits = SHELL_LIMITS_DEFAULT;
   limits.workspace = workspace.data();
   limits.workspace_size = workspace_size;
-  shell_tokenizer_init(&state, input, length, &limits);
+  bool initialized = shell_tokenizer_init(&state, input, length, &limits);
+  if (bytes == SHELL_SOURCE_TRUNCATED)
+    return 0;
+  if (initialized != (bytes == SHELL_SOURCE_COMPLETE))
+    return tokenizer_invariant_failure("iterator byte admission");
+  if (!initialized) {
+    shell_command_t *commands = nullptr;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(input, length, &commands, &count);
+    bool cleared = !commands && count == 0;
+    shell_commands_free(commands, count);
+    return cleared && (status == SHELL_TOKENIZE_EINPUT ||
+                       status == SHELL_TOKENIZE_EOVERFLOW ||
+                       status == SHELL_TOKENIZE_ENOMEM)
+               ? 0
+               : tokenizer_invariant_failure("allocator byte admission");
+  }
 
   size_t steps = 0;
   size_t previous_end = 0;
@@ -5833,15 +6043,19 @@ static int test_tokenizer_state(const char *input, size_t length) {
         state.lexical_command_position && !state.lexical_redirect_operand;
     const bool after_compound = state.lexical_compound_end;
     bool produced = shell_tokenizer_next(&state, &token);
-    if (!produced || token.type == SHELL_TOKEN_END) {
+    if (!produced) {
+      if (token.type != SHELL_TOKEN_END || token.start || token.length ||
+          token.position)
+        return tokenizer_invariant_failure("iterator end token", previous_end);
       terminated = true;
       break;
     }
-    if (token.type < SHELL_TOKEN_COMMAND ||
+    if (token.type < SHELL_TOKEN_COMMAND || token.type == SHELL_TOKEN_END ||
         token.type >= SHELL_TOKEN_TYPE_COUNT || token.position > length ||
-        token.length > length - token.position ||
+        token.length == 0 || token.length > length - token.position ||
         token.start != input + token.position || token.position < previous_end)
-      return 1;
+      return tokenizer_invariant_failure("iterator token span or type",
+                                         token.position);
     if (tokenizer_token_is_line_continuation(token)) {
       previous_end = token.position + token.length;
       continue;
@@ -5938,10 +6152,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
     previous_end = token.position + token.length;
   }
   if (!terminated)
-    return 1;
-
-  if (unsupported && !tokenizer_unsupported_semantics_rejected(input, length))
-    return 1;
+    return tokenizer_invariant_failure("iterator progress", previous_end);
 
   shell_command_t *commands = NULL;
   size_t command_count = 0;
@@ -5958,29 +6169,45 @@ static int test_tokenizer_state(const char *input, size_t length) {
   if (full_status != SHELL_TOKENIZE_OK) {
     bool outputs_cleared = commands == NULL && command_count == 0;
     shell_commands_free(commands, command_count);
-    /* Malformed input has no complete command stream to reconcile. A valid
-     * source with visible tokens may only take this escape for the documented
-     * output-capacity limit. Comment/continuation-only source has no command
-     * to return and is reported as BLANK, which is valid only when no
-     * diagnostic token is visible. All other valid grammar, including
-     * unsupported semantics, must yield diagnostic records. Deferred
-     * control-flow classification checks framing rather than complete body
-     * grammar, so its true result cannot override a local tokenizer rejection.
-     */
-    bool blank = full_status == SHELL_TOKENIZE_BLANK && syntax_valid &&
-                 !unsupported && iterated.empty();
-    return outputs_cleared && (!syntax_valid || blank ||
-                               (full_status == SHELL_TOKENIZE_EPARSE &&
-                                (!lexical_complete || control_framing)) ||
-                               full_status == SHELL_TOKENIZE_EOVERFLOW)
-               ? 0
-               : 1;
+    if (!outputs_cleared)
+      return tokenizer_invariant_failure("allocator retained failed output");
+    if (full_status == SHELL_TOKENIZE_EOVERFLOW ||
+        full_status == SHELL_TOKENIZE_ENOMEM)
+      return 0;
+    if (full_status == SHELL_TOKENIZE_BLANK && syntax == SHELL_OK &&
+        iterated.empty())
+      return 0;
+    if (full_status == SHELL_TOKENIZE_EPARSE &&
+        (syntax != SHELL_OK || !lexical_complete))
+      return 0;
+    if (full_status == SHELL_TOKENIZE_EPARSE) {
+      if (shell_tokenizer_syntax_status(input, length, true) != SHELL_OK)
+        return 0;
+      if (tokenizer_has_empty_negated_pipe_stage(iterated) &&
+          shell_tokenizer_control_syntax(input, length) !=
+              SHELL_CONTROL_SYNTAX_NONE)
+        return 0;
+    }
+    fprintf(stderr, "tokenizer statuses: list=%d allocator=%d\n", syntax,
+            full_status);
+    return tokenizer_invariant_failure(
+        "allocator status disagrees with syntax");
   }
-  if (!syntax_valid) {
+  if ((commands == nullptr) != (command_count == 0)) {
     shell_commands_free(commands, command_count);
-    return 1;
+    return tokenizer_invariant_failure("allocator command pointer/count");
   }
-  if (control_framing || command_count == 0) {
+  if (syntax == SHELL_EPARSE) {
+    shell_commands_free(commands, command_count);
+    return tokenizer_invariant_failure("allocator accepted rejected list");
+  }
+  if (syntax == SHELL_ETRUNC || state.heredoc_error) {
+    shell_commands_free(commands, command_count);
+    return 0;
+  }
+  if (state.case_depth || command_count == 0 ||
+      shell_tokenizer_control_syntax(input, length) !=
+          SHELL_CONTROL_SYNTAX_NONE) {
     shell_parse_result_t fast;
     limits.strict_mode = true;
     if (shell_parse_fast(input, length, &limits, &fast) == SHELL_OK &&
@@ -5988,16 +6215,17 @@ static int test_tokenizer_state(const char *input, size_t length) {
                     [](const shell_group_t &group) {
                       return group.kind == SHELL_GROUP_CASE;
                     })) {
-      bool matches =
-          tokenizer_matches_case_projection(fast, commands, command_count);
+      bool matches = tokenizer_matches_case_projection(
+          input, length, fast, iterated, commands, command_count,
+          structural_prefixes, true);
       shell_commands_free(commands, command_count);
       return matches ? 0 : 1;
     }
   }
-  /* OK guarantees at least one command; command-free source reports BLANK. */
+  /* The documented OK-without-records exception is handled above. */
   if (command_count == 0) {
     shell_commands_free(commands, command_count);
-    return 1;
+    return tokenizer_invariant_failure("allocator returned no command records");
   }
   /* Unsupported semantics do not excuse a disappearing diagnostic token.
    * Reconcile both streams with the same source-proven structural omissions. */
@@ -6018,7 +6246,129 @@ static int test_tokenizer_state(const char *input, size_t length) {
     }
   }
   shell_commands_free(commands, command_count);
-  return streams_match ? 0 : 1;
+  return streams_match
+             ? 0
+             : tokenizer_invariant_failure("ordered token projection");
+}
+
+static bool tokenizer_case_coverage_oracle() {
+  const char source[] = "case x in x) printf '%s' word ;\\\n; esac";
+  const size_t length = sizeof(source) - 1;
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t fast = {};
+  if (shell_parse_fast(source, length, &limits, &fast) != SHELL_OK ||
+      fast.group_count != 1 || fast.case_clause_count != 1)
+    return false;
+  shell_tokenizer_state_t state = {};
+  if (!shell_tokenizer_init(&state, source, length, NULL))
+    return false;
+  std::vector<shell_token_t> iterated;
+  shell_token_t token = {};
+  while (shell_tokenizer_next(&state, &token))
+    if (!tokenizer_token_is_line_continuation(token))
+      iterated.push_back(token);
+  shell_command_t *commands = nullptr;
+  size_t count = 0;
+  if (shell_tokenize_commands(source, length, &commands, &count) !=
+      SHELL_TOKENIZE_OK)
+    return false;
+  bool valid = count == 1 &&
+               tokenizer_matches_case_projection(source, length, fast, iterated,
+                                                 commands, count) &&
+               !tokenizer_matches_case_projection(source, length, fast,
+                                                  iterated, nullptr, 0);
+  if (valid) {
+    shell_command_t record = commands[0];
+    std::vector<shell_token_t> tokens(record.tokens,
+                                      record.tokens + record.token_count);
+    auto word = std::find_if(tokens.begin(), tokens.end(),
+                             [](const shell_token_t &item) {
+                               return token_logically_equals(item, "word");
+                             });
+    auto terminator = std::find_if(
+        tokens.begin(), tokens.end(), [&fast](const shell_token_t &item) {
+          return item.position == fast.case_clauses[0].body_end;
+        });
+    valid = word != tokens.end() && terminator != tokens.end();
+    if (valid) {
+      record.tokens = tokens.data();
+      const size_t original_length = word->length;
+      record.end_pos = length;
+      word->length = fast.case_clauses[0].body_end - word->position + 1;
+      valid = !tokenizer_matches_case_projection(source, length, fast, iterated,
+                                                 &record, 1);
+      word->length = original_length;
+      const size_t word_index = size_t(word - tokens.begin());
+      const size_t terminator_index = size_t(terminator - tokens.begin());
+      std::vector<shell_token_t> missing = tokens;
+      missing.erase(missing.begin() + word_index);
+      record.tokens = missing.data();
+      record.token_count = missing.size();
+      valid = valid && !tokenizer_matches_case_projection(source, length, fast,
+                                                          iterated, &record, 1);
+      missing = tokens;
+      missing.erase(missing.begin() + terminator_index);
+      record.tokens = missing.data();
+      record.token_count = missing.size();
+      valid = valid && !tokenizer_matches_case_projection(source, length, fast,
+                                                          iterated, &record, 1);
+    }
+  }
+  shell_commands_free(commands, count);
+  return valid;
+}
+
+static bool tokenizer_case_connector_coverage_oracle() {
+  const char source[] = "case x in x) printf x; echo y ;; esac";
+  const size_t length = sizeof(source) - 1;
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t fast = {};
+  if (shell_parse_fast(source, length, &limits, &fast) != SHELL_OK)
+    return false;
+  shell_tokenizer_state_t state = {};
+  if (!shell_tokenizer_init(&state, source, length, NULL))
+    return false;
+  std::vector<shell_token_t> iterated;
+  shell_token_t token = {};
+  while (shell_tokenizer_next(&state, &token))
+    iterated.push_back(token);
+  shell_command_t *commands = nullptr;
+  size_t count = 0;
+  if (shell_tokenize_commands(source, length, &commands, &count) !=
+          SHELL_TOKENIZE_OK ||
+      count != 2 ||
+      !tokenizer_matches_case_projection(source, length, fast, iterated,
+                                         commands, count)) {
+    shell_commands_free(commands, count);
+    return false;
+  }
+  std::vector<shell_command_t> records(commands, commands + count);
+  std::vector<std::vector<shell_token_t>> tokens(count);
+  bool removed = false;
+  for (size_t command = 0; command < count; ++command) {
+    tokens[command].assign(records[command].tokens,
+                           records[command].tokens +
+                               records[command].token_count);
+    auto separator =
+        std::find_if(tokens[command].begin(), tokens[command].end(),
+                     [](const shell_token_t &item) {
+                       return item.type == SHELL_TOKEN_SEMICOLON &&
+                              item.length == 1 && item.start[0] == ';';
+                     });
+    if (!removed && separator != tokens[command].end()) {
+      tokens[command].erase(separator);
+      removed = true;
+    }
+    records[command].tokens = tokens[command].data();
+    records[command].token_count = tokens[command].size();
+  }
+  bool valid = removed && !tokenizer_matches_case_projection(
+                              source, length, fast, iterated, records.data(),
+                              records.size());
+  shell_commands_free(commands, count);
+  return valid;
 }
 
 static int test_interop(const char *input, size_t length) {
@@ -7582,6 +7932,25 @@ static void fixed_oracle_phase(const char *name) {
 
 /* Fixed sweeps belong to startup, not one fuzz input's timeout budget. */
 static void run_fixed_oracles() {
+  if (!tokenizer_case_coverage_oracle() ||
+      !tokenizer_case_connector_coverage_oracle()) {
+    fprintf(stderr, "case token coverage oracle failed\n");
+    abort();
+  }
+  const char *const iterator_boundaries[] = {
+      "echo \x01",
+      "echo $((\xee))",
+      "echo \xee",
+      "{ \"\";case \"\"''\"\";}",
+      "case x in x) printf '%s' word ;; esac >out; :",
+      "{ case x in esac; } <<<data | :",
+      "case x in x) { case y in esac; } >out; printf x ;; esac",
+  };
+  for (const char *source : iterator_boundaries)
+    if (test_tokenizer_state(source, strlen(source))) {
+      fprintf(stderr, "fixed iterator boundary oracle failed\n");
+      abort();
+    }
   /* CI's background_operator.txt selects this generated pending redirector.
    * Keep the exact pair independently of corpus staging and mutation. */
   if (test_draft_redirector_prefix(99, 109))
@@ -10282,6 +10651,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                                    size > 1 && (data[1] & 1)));
   run_check("full parser", test_full_parser(input, text_length));
   run_check("tokenizer iterator", test_tokenizer_state(input, text_length));
+  run_check(
+      "unsupported syntax consumers",
+      !tokenizer_unsupported_semantics_rejected(input, text_length, false));
   run_check("transformer", test_transformer(input, text_length));
   run_check("processor", test_processor(input, text_length));
   run_check("output limits", test_output_limits(input, text_length));
