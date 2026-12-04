@@ -279,7 +279,10 @@ size_t st_learner_suggest_token_variants(const st_learner_t *learner,
 
   /* Add remaining observed types in a deterministic linear extension of the
    * lattice.  Truncation therefore cannot depend on feed order. */
-  while (observed_types && out_count < ST_MAX_TOKEN_VARIANTS - 1) {
+  bool allow_any = st_pattern_token_type_allowed(&pattern->tokens[edit_pos],
+                                                 edit_pos, ST_TYPE_ANY);
+  size_t observed_limit = ST_MAX_TOKEN_VARIANTS - (allow_any ? 1 : 0);
+  while (observed_types && out_count < observed_limit) {
     st_token_type_t selected = most_specific_remaining(observed_types);
     if (selected == ST_TYPE_COUNT)
       break;
@@ -292,9 +295,7 @@ size_t st_learner_suggest_token_variants(const st_learner_t *learner,
   /* Reserve the final slot for exactly one wildcard, the most general type.
    * A leading wildcard is not valid policy grammar, so never suggest it for
    * the command position. */
-  if (st_pattern_token_type_allowed(&pattern->tokens[edit_pos], edit_pos,
-                                    ST_TYPE_ANY) &&
-      out_count < ST_MAX_TOKEN_VARIANTS) {
+  if (allow_any && out_count < ST_MAX_TOKEN_VARIANTS) {
     out_variants[out_count].type = ST_TYPE_ANY;
     out_variants[out_count].type_symbol = "*";
     out_count++;

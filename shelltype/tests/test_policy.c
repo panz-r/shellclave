@@ -2107,6 +2107,39 @@ static int policy_test_variant_order_includes_general_categories(void) {
   return 1;
 }
 
+static int policy_test_command_variants_use_all_slots(void) {
+  static const char *const commands[] = {
+      "42",         "/tmp/file",
+      "./file",     "https://host.example/",
+      "1.2.3",      "00:11:22:33:44:55",
+      "2020-01-01", "10MiB",
+      "500ms",      "550e8400-e29b-41d4-a716-446655440000",
+      "127.0.0.1"};
+  st_learner_t *learner = st_learner_new(NULL);
+  ASSERT(learner != NULL);
+  for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); i++) {
+    char framed[128];
+    int length = snprintf(framed, sizeof(framed), "%zu:%s,",
+                          strlen(commands[i]), commands[i]);
+    ASSERT(length > 0 && (size_t)length < sizeof(framed));
+    ASSERT_OK(st_learner_feed_netargv_view(
+        learner, (st_netargv_view_t){framed, (size_t)length}));
+  }
+  const char *head[] = {"#n"};
+  st_token_variant_t variants[ST_MAX_TOKEN_VARIANTS];
+  size_t count =
+      st_policy_suggest_token_variants(learner, head, 1, 0, variants);
+  ASSERT(count == ST_MAX_TOKEN_VARIANTS);
+  ASSERT(variants[0].type == ST_TYPE_NUMBER);
+  for (size_t i = 0; i < count; i++) {
+    ASSERT(variants[i].type != ST_TYPE_ANY);
+    for (size_t j = 0; j < i; j++)
+      ASSERT(variants[i].type != variants[j].type);
+  }
+  st_learner_free(learner);
+  return 1;
+}
+
 static int policy_test_variant_queries_are_allocation_free(void) {
   static const struct {
     const char *cpl;
@@ -2528,6 +2561,7 @@ static int run_policy(int argc, char **argv) {
   printf("\nToken variant suggestion (st_policy_suggest_token_variants):\n");
   TEST(policy_test_token_variant_matrix);
   TEST(policy_test_variant_order_includes_general_categories);
+  TEST(policy_test_command_variants_use_all_slots);
   TEST(policy_test_variant_queries_are_allocation_free);
 
   printf("\nApply type at position (st_policy_apply_type_at):\n");
