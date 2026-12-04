@@ -429,6 +429,12 @@ if(BUILD_TESTING)
       "${CMAKE_COMMAND}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
   set_tests_properties(shellclave_fuzz_seed_staging PROPERTIES
     LABELS "cmake;fuzz" TIMEOUT 30)
+  add_test(NAME shellclave_format_targets
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_format_targets.py"
+      "${CMAKE_COMMAND}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+  set_tests_properties(shellclave_format_targets PROPERTIES
+    LABELS cmake TIMEOUT 30)
   add_test(NAME shellclave_cmake_top_level
     COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cmake_top_level.py"
@@ -1232,12 +1238,14 @@ if(SHELLCLAVE_IS_TOP_LEVEL)
   if(SHELLCLAVE_CLANG_FORMAT)
     add_custom_target(format
       COMMAND ${SHELLCLAVE_CLANG_FORMAT} -i ${SHELLCLAVE_FORMAT_SOURCES}
+      VERBATIM
       COMMENT "Formatting first-party C and C++ sources")
     add_custom_target(format-check
       COMMAND ${CMAKE_COMMAND}
         -DCLANG_FORMAT_EXECUTABLE=${SHELLCLAVE_CLANG_FORMAT}
         -DSHELLCLAVE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckClangFormat.cmake
+      VERBATIM
       COMMENT "Checking first-party C and C++ formatting")
   else()
     foreach(target IN ITEMS format format-check)
