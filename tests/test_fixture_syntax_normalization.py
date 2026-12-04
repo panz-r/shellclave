@@ -9,6 +9,47 @@ spec.loader.exec_module(module)
 deny = ()
 
 cases = {
+    # Single-label network aliases are identifying too.
+    'ssh build-worker': 'ssh example.invalid',
+    'scp build-worker:/file .': 'scp example.invalid:/file .',
+    'sftp build-worker:/file': 'sftp example.invalid:/file',
+    'rsync build-worker::module .': 'rsync example.invalid::module .',
+    'ping -c 1 build-worker': 'ping -c 1 example.invalid',
+    'echo build-worker': 'echo build-worker',
+    'scp ./local:cache .': 'scp ./local:cache .',
+    'rsync rsync://worker.internal/module .': 'rsync rsync://example.invalid/org/repo .',
+    # Nested spellings can assemble a literal network executable.
+    r'echo $(s\sh worker.internal)': None,
+    "echo $('s'sh worker.internal)": None,
+    r'echo `s\sh worker.internal`': None,
+    "echo $(printf '%s' ok)": "echo $(printf '%s' ok)",
+    # env options with operands precede the invoked executable.
+    'env -u DEBUG ssh worker.internal': 'env -u DEBUG ssh example.invalid',
+    'env --unset=DEBUG ssh worker.internal': 'env --unset=DEBUG ssh example.invalid',
+    'env -C /tmp ssh worker.internal': 'env -C /tmp ssh example.invalid',
+    'env -uDEBUG -i ssh worker.internal': 'env -uDEBUG -i ssh example.invalid',
+    'env -u ssh echo worker.internal': 'env -u ssh echo worker.internal',
+    'env --unset ssh echo worker.internal': 'env --unset ssh echo worker.internal',
+    # Nested parameter operand quotes are not outer word boundaries.
+    'echo "${x:-"a;ssh worker.internal x"}"': None,
+    'echo "${x:-"a;ssh worker.internal x"}"; ssh other.internal': None,
+    'echo "${x:-foo}"; ssh worker.internal': 'echo "${x:-foo}"; ssh example.invalid',
+    'echo "${x:-a;ssh worker.internal x}"': 'echo "${x:-a;ssh worker.internal x}"',
+    # Path substitutions must not introduce parameter substitution delimiters.
+    'echo "${x//outbox/inbox}"': None,
+    'echo "${x//outbox/workspace}"': None,
+    'echo "${x//foo/bar}"': 'echo "${x//foo/bar}"',
+    'echo /outbox/a': 'echo /reports/outgoing/a',
+    # Unicode whitespace belongs to the shell word, not the grammar.
+    'ssh\u00a0worker.internal': 'ssh_worker.internal',
+    'echo café; ssh worker.internal': 'echo caf_; ssh example.invalid',
+    # Reject identity keys after static quote removal as well as before it.
+    "git -c user.e'mail'=alice status": None,
+    'git config --global "user."email alice': None,
+    r'git config --global user.e\mail alice': None,
+    r"g\it -c user.e'mail'=alice status": None,
+    'git -c core.editor=vi status': 'git -c core.editor=vi status',
+
     # Project name replacements must not rename shell parameters.
     'echo "$LinkedList"': None,
     'echo ${linked_list}': None,
@@ -255,7 +296,7 @@ cases = {
     "ssh -o ProxyJump=jump.internal worker.internal": "ssh -o ProxyJump=example.invalid example.invalid",
     "ssh -J jump*.internal worker.internal": None,
     "ssh -J 'jump.internal,jump2.internal:22' worker.internal": "ssh -J 'example.invalid,example.invalid:22' example.invalid",
-    "ssh -o 'HostName worker.internal' alias": "ssh -o 'HostName example.invalid' alias",
+    "ssh -o 'HostName worker.internal' alias": "ssh -o 'HostName example.invalid' example.invalid",
     "echo $é": None,
     "echo $nameé": None,
     "é=foo echo bar": None,
@@ -276,7 +317,7 @@ cases = {
     # is not itself a network endpoint.
     'ssh "$host" build.log': 'ssh "$host" build.log',
     'ssh -l "$user" worker.internal': 'ssh -l "$user" example.invalid',
-    "ssh 'work''er' build.log": "ssh 'work''er' build.log",
+    "ssh 'work''er' build.log": None,
     # After -- an option-looking filename is an operand, not an option.
     "rsync -- -e worker.internal:/file": "rsync -- -e example.invalid:/file",
     "scp -- -P worker.internal:/file": "scp -- -P example.invalid:/file",

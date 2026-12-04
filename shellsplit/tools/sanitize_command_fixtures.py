@@ -156,11 +156,15 @@ IPV4_ADDRESS = re.compile(
 # network-endpoint role.  Replacing every dotted word would corrupt useful test
 # data such as filenames, package names, and deliberately literal arguments.
 HOSTNAME = re.compile(
-    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"(?![0-9]+\.?\Z)"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?\Z"
 )
 TRANSFER_ENDPOINT = re.compile(
-    r"(?P<host>(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    # Single-label aliases are also remote destinations. Do not mistake a
+    # URI scheme or the first numeric group of an IPv6 literal for a host.
+    r"(?!(?i:https?|ssh|sftp|git|rsync)://)(?![0-9]+\.?:)"
+    r"(?P<host>(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?):(?P<path>.*)\Z"
 )
 
@@ -415,8 +419,11 @@ def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
     # Case patterns can contain unmatched closing parentheses. Network
     # commands in a nested language cannot be safely normalized here.
     names = NETWORK_HOST_COMMANDS | TRANSFER_COMMANDS | {"case"}
-    if re.search(r"(?<![A-Za-z0-9_])(?:" + "|".join(sorted(names)) +
-                 r")(?![A-Za-z0-9_])", body):
+    pattern = r"(?<![A-Za-z0-9_])(?:" + "|".join(sorted(names)) + r")(?![A-Za-z0-9_])"
+    # This is deliberately only a rejection check, not a nested parser.
+    # Literal quote removal can assemble an executable name from fragments.
+    spelling = re.sub(r"\\(.)", r"\1", body).replace("'", "").replace('"', "")
+    if re.search(pattern, body) or re.search(pattern, spelling):
         raise _Unanonymizable
     return end
 
@@ -438,7 +445,7 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
     )
     index = 0
     while index < len(command):
-        if command[index].isspace():
+        if command[index] in " \t\n":
             index += 1
             continue
         # An unquoted # at the beginning of a word starts a comment, not
@@ -462,6 +469,15 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
         ansi_c = False
         while index < len(command):
             char = command[index]
+            if quote == '"' and command.startswith("${", index):
+                # Inner quotes in a parameter operand are not the outer
+                # word's closing quote. Refuse complex expansions that this
+                # scanner cannot delimit, just as in unquoted words.
+                expansion = re.match(r"\$\{[^{}'\"\\`$]*\}", command[index:])
+                if expansion is None:
+                    raise _Unanonymizable
+                index += expansion.end()
+                continue
             if quote == '"' and (command.startswith("$(", index) or char == "`"):
                 index = _opaque_substitution_end(command, index)
                 continue
@@ -507,7 +523,7 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
             if char == "\\" and index + 1 < len(command):
                 index += 2
                 continue
-            if char.isspace() or char in ";|&()<>":
+            if char in " \t\n;|&()<>":
                 break
             index += 1
         words.append((start, index, "word"))
@@ -556,7 +572,7 @@ def _literal_word_value(word: str) -> str | None:
                 parts.append(char)
         elif char in "'\"":
             quote = char
-        elif char in "$`*?[]{}~;|&()<>" or char.isspace():
+        elif char in "$`*?[]{}~;|&()<>" or char in " \t\n":
             return None
         else:
             parts.append(char)
@@ -819,6 +835,15 @@ def _rsync_short_operand(value: str) -> bool | None:
 def _normalize_contextual_endpoints(command: str) -> str:
     """Anonymize endpoint operands without treating arbitrary dots as hosts."""
     tokens = _shell_words(command)
+    # Identity keys can be assembled by ordinary static quote removal.
+    # Apply the same conservative rejection policy to decoded words as to
+    # raw source (including escaped or quoted Git executable names).
+    literals = [value for start, end, kind in tokens if kind == "word"
+                if (value := _literal_word_value(command[start:end])) is not None]
+    if ("git" in command.lower() or
+            any(value.rsplit("/", 1)[-1].lower() == "git" for value in literals)):
+        if any(GIT_IDENTITY_KEY.search(value) for value in literals):
+            raise _Unanonymizable
     words: list[tuple[int, int, str]] = []
     token_index = 0
     while token_index < len(tokens):
@@ -898,10 +923,22 @@ def _normalize_contextual_endpoints(command: str) -> str:
             # longer necessarily the Bash builtin.
             env_invocation = env_invocation or value == "env"
             index += 1
-            flags = {"-p"} if value == "command" else {"-i", "--ignore-environment"}
-            while (index < len(words) and words[index][2] == "word"
-                   and command[words[index][0]:words[index][1]] in flags):
-                index += 1
+            flags = {"-p"} if value == "command" else {"-", "-i", "--ignore-environment", "-v", "--debug"}
+            env_operands = {"-u", "--unset", "-C", "--chdir", "-a", "--argv0"}
+            while index < len(words) and words[index][2] == "word":
+                option = _literal_word_value(command[words[index][0]:words[index][1]])
+                if option in flags:
+                    index += 1
+                elif value == "env" and option in env_operands:
+                    if index + 1 >= len(words) or words[index + 1][2] != "word":
+                        break
+                    index += 2
+                elif (value == "env" and option is not None and
+                      (option.startswith(("--unset=", "--chdir=", "--argv0="))
+                       or (len(option) > 2 and option[:2] in {"-u", "-C", "-a"}))):
+                    index += 1
+                else:
+                    break
             if (index < len(words) and words[index][2] == "word"
                     and command[words[index][0]:words[index][1]] == "--"):
                 index += 1
@@ -1137,6 +1174,12 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
         return None
 
     for original, replacement in PATH_REPLACEMENTS:
+        # In a parameter substitution, inserting a slash may introduce a
+        # pattern/replacement delimiter. Do not rewrite these ambiguous
+        # commands without a full expansion parser.
+        if ("${" in command and original in command
+                and replacement.count("/") > original.count("/")):
+            return None
         command = command.replace(original, replacement)
     try:
         # A component beginning with a quoted fragment is not matched by
@@ -1218,6 +1261,15 @@ def verify_fixture(source: object, deny: tuple[re.Pattern[str], ...]) -> None:
         seen.add(command)
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="JSON export containing command records")
@@ -1236,7 +1288,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    source = json.loads(args.input.read_text(encoding="utf-8"))
+    try:
+        source = json.loads(args.input.read_text(encoding="utf-8"),
+                            object_pairs_hook=_unique_json_object)
+    except ValueError as error:
+        parser.error(f"invalid JSON input: {error}")
     try:
         deny = tuple(re.compile(pattern, re.IGNORECASE) for pattern in args.deny)
     except re.error as error:

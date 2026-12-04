@@ -108,6 +108,22 @@ def main() -> None:
             )
             assert unsafe.returncode != 0, repr(extra)
 
+        # Duplicate keys can hide unverified commands or identifying
+        # metadata from a last-wins JSON decoder.
+        for document in (
+            '{"format":"shellclave-command-fixtures-v1",'
+            '"commands":["ssh worker.internal"],"commands":["echo safe"]}',
+            '{"format":"private identity","format":"shellclave-command-fixtures-v1",'
+            '"commands":["echo safe"]}',
+        ):
+            unsafe_fixture.write_text(document, encoding="utf-8")
+            unsafe = subprocess.run(
+                [sys.executable, str(sanitizer), str(unsafe_fixture), str(output),
+                 "--verify"], check=False, capture_output=True, text=True,
+            )
+            assert unsafe.returncode != 0, document
+            assert "duplicate JSON object key" in unsafe.stderr
+
         # Paths whose spelling cannot be anonymized without changing the
         # shell syntax are refused, and a non-ASCII byte never becomes glob
         # syntax.
