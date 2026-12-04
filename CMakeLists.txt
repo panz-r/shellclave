@@ -560,6 +560,10 @@ if(BUILD_TESTING)
   shellclave_add_production_test(shellsplit_word_semantics_production_test
     shellsplit/tests/word_semantics_test.c shellsplit)
   set_property(TEST shellsplit_word_semantics_test APPEND PROPERTY LABELS shellsplit)
+  shellclave_add_production_test(shellsplit_parser_regressions_test
+    shellsplit/tests/parser_regressions_test.c shellsplit STANDALONE)
+  shellclave_add_production_test(shellsplit_case_abstraction_test
+    shellsplit/tests/case_abstraction_test.c shellsplit STANDALONE)
   shellclave_add_test(shellsplit_evaluation_test shellsplit/tests/evaluation_test.c shellsplit_test)
   target_compile_definitions(shellsplit_evaluation_test PRIVATE SHELLSPLIT_TEST_SOURCE_SCANS)
   set_property(TEST shellsplit_evaluation_test APPEND PROPERTY LABELS shellsplit)

@@ -903,14 +903,12 @@ static SHELL_NONNULL(1) bool token_needs_compound_abstraction(
                                               &start, &after);
 }
 
-/* A diagnostic pattern token in assignment context contains literal pattern
- * bytes. Let ordinary fragment inspection expose its active expansions. Both
- * the sizing and emission passes must use this same projection. */
+/* Without pathname expansion a pattern token contains literal pattern bytes.
+ * Use ordinary fragment inspection to expose any active expansions. */
 static const shell_token_t *
-abstract_assignment_token(const shell_token_t *token,
-                          const shell_lex_word_view_t *word,
-                          shell_token_t *projected) {
-  if (shell_lex_word_suppresses_pathname(word) &&
+abstract_literal_pattern_token(const shell_token_t *token, bool suppress_glob,
+                               shell_token_t *projected) {
+  if (suppress_glob &&
       (token->type == SHELL_TOKEN_GLOB || token->type == SHELL_TOKEN_EXTGLOB)) {
     *projected = *token;
     projected->type = SHELL_TOKEN_ARGUMENT;
@@ -1311,18 +1309,11 @@ static SHELL_NONNULL(1, 2) bool abstract_token_home_prefix(
          has_expanding_tilde_prefix(word->span.start, word->span.length);
 }
 
-/* The flattened lexical view omits case selectors/patterns and some
- * compound-owned redirect lists. Inspect their grammar spans separately;
- * neither a case selector nor a pattern is an ordinary argv word. */
+/* Case patterns do not enter the abstraction token stream. Inspect the
+ * individual alternatives for active glob syntax. */
 static SHELL_NONNULL(1, 2, 3) void abstract_case_features(
     shell_abstract_command_t *command, const char *source,
     const shell_parse_result_t *parsed) {
-  for (uint32_t i = 0; i < parsed->group_count; ++i) {
-    const shell_group_t *group = &parsed->groups[i];
-    if (group->kind == SHELL_GROUP_CASE)
-      abstract_region_features(command, source + group->case_selector_start,
-                               group->case_selector_length, false, false);
-  }
   for (uint16_t i = 0; i < parsed->case_clause_count; ++i) {
     const shell_case_clause_t *clause = &parsed->case_clauses[i];
     size_t end = clause->body_start - 1; /* excludes closing ')' */
@@ -1373,96 +1364,109 @@ static bool abstract_retained_redirect(const shell_command_t *commands,
          shell_token_type_is_redirection(record->tokens[lo].type);
 }
 
-typedef struct {
-  shell_abstract_command_t *command;
-  const char *source;
-  const shell_command_t *records;
-  size_t record_count;
-  size_t *capacity, *redirect_index;
-  size_t last_operator;
-} abstract_redirect_context_t;
-
-static SHELL_NONNULL(1, 2, 3) shell_process_status_t
-    abstract_collect_group_redirect(void *context,
-                                    const shell_group_io_op_t *op,
-                                    const shell_redirect_word_t *word) {
-  abstract_redirect_context_t *ctx = context;
-  shell_abstract_command_t *command = ctx->command;
-  command->has_redirects = true;
-  /* Combined output redirects yield two descriptor operations for one word. */
-  if (ctx->last_operator == op->source_start)
-    return SHELL_PROCESS_OK;
-  ctx->last_operator = op->source_start;
-  if (abstract_retained_redirect(ctx->records, ctx->record_count,
-                                 op->source_start) ||
-      op->kind == SHELL_GROUP_IO_HEREDOC)
-    return SHELL_PROCESS_OK;
-  bool descriptor = op->kind == SHELL_GROUP_IO_DUP_FD ||
-                    op->kind == SHELL_GROUP_IO_MOVE_FD ||
-                    op->kind == SHELL_GROUP_IO_CLOSE_FD ||
-                    op->kind == SHELL_GROUP_IO_FAILED_REDIRECT;
-  abstract_region_features(command, ctx->source + word->start,
-                           word->end - word->start, false, !descriptor);
-  if (descriptor)
-    return SHELL_PROCESS_OK;
-
-  /* Match the ordinary redirect-target representation. The delimiter of a
-   * heredoc and descriptor operands are not path/word target elements. */
-  if (command->element_count == *ctx->capacity) {
-    size_t max = SIZE_MAX / sizeof(*command->elements);
-    if (*ctx->capacity == max)
-      return SHELL_PROCESS_EOUTPUT_LIMIT;
-    size_t capacity = *ctx->capacity > max / 2 ? max : *ctx->capacity * 2;
-    if (capacity == 0)
-      capacity = 1;
-    shell_abstract_element_t **elements =
-        realloc(command->elements, capacity * sizeof(*elements));
-    if (!elements)
-      return SHELL_PROCESS_ENOMEM;
-    command->elements = elements;
-    *ctx->capacity = capacity;
+/* The complete parse retains compound-owned words that deliberately do not
+ * belong to any simple-command record. Give the abstraction passes the same
+ * lexical fragments without changing the public allocating tokenizer's argv
+ * projection. The bounds come from the already validated source. */
+static SHELL_NONNULL(1, 4) shell_abstract_status_t
+    abstract_append_record(const char *source, size_t start, size_t end,
+                           shell_command_t *record) {
+  shell_tokenizer_state_t lexer;
+  shell_tokenizer_init_prechecked(&lexer, source, end);
+  lexer.position = start;
+  lexer.lexical_command_position = false;
+  lexer.lexical_prefix = 0;
+  record->start_pos = start;
+  record->end_pos = end;
+  size_t capacity = 0;
+  shell_token_t token;
+  while (shell_tokenizer_next_unstructured(&lexer, &token)) {
+    if (shell_source_is_escaped_line_ending(source, token.position,
+                                            token.position + token.length))
+      continue;
+    if (record->token_count == capacity) {
+      if (capacity > SIZE_MAX / 2 / sizeof(*record->tokens))
+        return SHELL_ABSTRACT_EOVERFLOW;
+      capacity = capacity ? capacity * 2 : 8;
+      shell_token_t *tokens =
+          realloc(record->tokens, capacity * sizeof(*tokens));
+      if (!tokens)
+        return SHELL_ABSTRACT_ENOMEM;
+      record->tokens = tokens;
+    }
+    record->tokens[record->token_count++] = token;
   }
-  shell_abstract_element_t *element = calloc(1, sizeof(*element));
-  if (!element)
-    return SHELL_PROCESS_ENOMEM;
-  element->type = SHELL_ABSTRACT_REDIR;
-  element->start = word->start;
-  element->end = word->end;
-  element->original =
-      strndup(ctx->source + word->start, word->end - word->start);
-  element->abstraction =
-      make_abstraction(SHELL_ABSTRACT_REDIR, ++*ctx->redirect_index);
-  if (!element->original || !element->abstraction) {
-    free_abstract_element(element);
-    return SHELL_PROCESS_ENOMEM;
-  }
-  command->elements[command->element_count++] = element;
-  return SHELL_PROCESS_OK;
+  return SHELL_ABSTRACT_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4) shell_process_status_t
-    abstract_collect_group_features(abstract_redirect_context_t *ctx,
-                                    const char *source, size_t length,
-                                    const shell_parse_result_t *parsed) {
-  abstract_case_features(ctx->command, source, parsed);
-  for (uint32_t i = 0; i < parsed->group_count; ++i) {
+/* The groups are retained in opening-delimiter order. Advance past each
+ * selector once per pass through the sorted abstraction records. */
+static SHELL_NONNULL(1, 2, 3) bool abstract_case_selector(
+    const shell_parse_result_t *parsed, const shell_command_t *record,
+    uint32_t *group_index) {
+  while (*group_index < parsed->group_count) {
+    const shell_group_t *group = &parsed->groups[*group_index];
+    if (group->kind == SHELL_GROUP_CASE &&
+        group->case_selector_start >= record->start_pos)
+      return group->case_selector_start == record->start_pos;
+    ++*group_index;
+  }
+  return false;
+}
+
+static int abstract_compare_records(const void *left, const void *right) {
+  size_t a = ((const shell_command_t *)left)->start_pos;
+  size_t b = ((const shell_command_t *)right)->start_pos;
+  return (a > b) - (a < b);
+}
+
+static SHELL_NONNULL(1, 3, 4, 5) shell_abstract_status_t
+    abstract_retain_compound_words(const char *source, size_t length,
+                                   const shell_parse_result_t *parsed,
+                                   shell_command_t **commands, size_t *count) {
+  if (!parsed->group_count)
+    return SHELL_ABSTRACT_OK;
+  size_t original_count = *count;
+  size_t extra = 2 * (size_t)parsed->group_count;
+  if (original_count > SIZE_MAX / sizeof(**commands) - extra)
+    return SHELL_ABSTRACT_EOVERFLOW;
+  shell_command_t *records =
+      realloc(*commands, (original_count + extra) * sizeof(*records));
+  if (!records)
+    return SHELL_ABSTRACT_ENOMEM;
+  *commands = records;
+  for (uint32_t i = 0; i < parsed->group_count; i++) {
     const shell_group_t *group = &parsed->groups[i];
-    /* The fast group includes its selector, patterns and redirects, including
-     * expandable heredoc bodies that have no lexical command record. */
-    ctx->command->has_cmd_subst |=
-        (group->features & (SHELL_FEAT_SUBSHELL | SHELL_FEAT_PROCESS_SUB)) != 0;
-    shell_source_compound_tail_t tail =
-        shell_source_parse_compound_tail(source, length, group->end);
-    if (tail.redirect_end == group->end)
+    if (group->kind == SHELL_GROUP_CASE) {
+      shell_command_t *record = &records[(*count)++];
+      *record = (shell_command_t){0};
+      shell_abstract_status_t status = abstract_append_record(
+          source, group->case_selector_start,
+          (size_t)group->case_selector_start + group->case_selector_length,
+          record);
+      if (status != SHELL_ABSTRACT_OK)
+        return status;
+    }
+    size_t tail_end =
+        shell_source_parse_compound_tail(source, length, group->end)
+            .redirect_end;
+    if (tail_end == group->end)
       continue;
-    bool found;
-    shell_process_status_t status = shell_process_visit_redirects(
-        source, group->end, (uint32_t)tail.redirect_end, (uint16_t)i, true,
-        abstract_collect_group_redirect, ctx, &found);
-    if (status != SHELL_PROCESS_OK)
+    size_t start =
+        shell_source_skip_inline_continuations(source, tail_end, group->end);
+    if (abstract_retained_redirect(records, original_count, start))
+      continue;
+
+    shell_command_t *record = &records[(*count)++];
+    *record = (shell_command_t){0};
+    shell_abstract_status_t status =
+        abstract_append_record(source, start, tail_end, record);
+    if (status != SHELL_ABSTRACT_OK)
       return status;
   }
-  return SHELL_PROCESS_OK;
+  if (*count != original_count)
+    qsort(records, *count, sizeof(*records), abstract_compare_records);
+  return SHELL_ABSTRACT_OK;
 }
 
 /* --- MAIN ABSTRACTION FUNCTION --- */
@@ -1499,6 +1503,12 @@ abstract_command_parse_impl(const char *command, size_t command_length,
     shell_commands_free(cmds, cmd_count);
     return SHELL_ABSTRACT_EPARSE;
   }
+  shell_abstract_status_t compound_status = abstract_retain_compound_words(
+      command, command_length, parsed, &cmds, &cmd_count);
+  if (compound_status != SHELL_ABSTRACT_OK) {
+    shell_commands_free(cmds, cmd_count);
+    return compound_status;
+  }
 
   // Allocate output structure for the transformed command result.
   shell_abstract_command_t *abst = calloc(1, sizeof(shell_abstract_command_t));
@@ -1516,6 +1526,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
 
   // Count abstractable tokens first
   size_t max_elements = 0;
+  uint32_t selector_group = 0;
   for (size_t c = 0; c < cmd_count; c++) {
     if (cmds[c].token_count > SIZE_MAX - max_elements) {
       shell_commands_free(cmds, cmd_count);
@@ -1529,13 +1540,18 @@ abstract_command_parse_impl(const char *command, size_t command_length,
     abst->has_cmd_subst |= cmds[c].has_subshells;
     shell_lex_word_iterator_t words;
     shell_lex_word_iterator_init(&words, &cmds[c]);
+    bool selector = abstract_case_selector(parsed, &cmds[c], &selector_group);
+    if (selector)
+      words.prefix_open = false;
     shell_lex_word_view_t word = {0};
     for (size_t i = 0; i < cmds[c].token_count; i++) {
       if (i == word.after)
         (void)shell_lex_word_next(&words, &word);
       shell_token_t projected;
-      const shell_token_t *token =
-          abstract_assignment_token(&cmds[c].tokens[i], &word, &projected);
+      bool suppress_glob =
+          selector || shell_lex_word_suppresses_pathname(&word);
+      const shell_token_t *token = abstract_literal_pattern_token(
+          &cmds[c].tokens[i], suppress_glob, &projected);
       /* Use the emission predicate, including multi-expansion quoted words.
        * Filtering only COMMAND/ARGUMENT undercounts VARIABLE_QUOTED tokens. */
       if (!token_needs_compound_abstraction(token))
@@ -1586,10 +1602,17 @@ abstract_command_parse_impl(const char *command, size_t command_length,
   // Process every command stage. Token positions remain absolute offsets into
   // the original expression, so one sorted element list can represent the
   // complete pipeline or conditional sequence.
+  selector_group = 0;
   for (size_t c = 0; c < cmd_count; c++) {
     shell_command_t *cmd = &cmds[c];
     shell_lex_word_iterator_t words;
     shell_lex_word_iterator_init(&words, cmd);
+    bool selector = abstract_case_selector(parsed, cmd, &selector_group);
+    if (selector) {
+      words.prefix_open = false;
+      abstract_region_features(abst, command + cmd->start_pos,
+                               cmd->end_pos - cmd->start_pos, false, false);
+    }
     shell_lex_word_view_t word = {0};
     bool redirect_operand = false;
     for (size_t i = 0; i < cmd->token_count; i++) {
@@ -1616,14 +1639,16 @@ abstract_command_parse_impl(const char *command, size_t command_length,
       }
 
       shell_token_t projected;
-      tok = abstract_assignment_token(tok, &word, &projected);
-      bool suppress_glob = shell_lex_word_suppresses_pathname(&word);
+      bool suppress_glob =
+          selector || shell_lex_word_suppresses_pathname(&word);
+      tok = abstract_literal_pattern_token(tok, suppress_glob, &projected);
 
       /* A simple word may combine a literal path prefix with one or more
        * parameters. Extract those spans independently without turning the
        * containing argv word into separate shell tokens. */
       if (!redirect_operand && token_needs_compound_abstraction(tok)) {
-        abstract_word_features(abst, tok, false, suppress_glob);
+        if (!selector)
+          abstract_word_features(abst, tok, false, suppress_glob);
         bool home_prefix = abstract_token_home_prefix(tok, &word);
         compound_indices[SHELL_ABSTRACT_EV] = idx_ev;
         compound_indices[SHELL_ABSTRACT_PV] = idx_pv;
@@ -1703,7 +1728,7 @@ abstract_command_parse_impl(const char *command, size_t command_length,
       bool abstractable =
           redirect_operand ||
           try_abstract_type(tok->type, tok->start, tok->length, &ab_type);
-      if (abstractable)
+      if (abstractable && !selector)
         abstract_word_features(abst, tok, redirect_operand, suppress_glob);
       if (suppress_glob && ab_type == SHELL_ABSTRACT_GB)
         abstractable = false;
@@ -1928,25 +1953,11 @@ abstract_command_parse_impl(const char *command, size_t command_length,
   abst->elements = elements;
   abst->element_count = element_count;
 
-  abstract_redirect_context_t structural = {.command = abst,
-                                            .source = command,
-                                            .records = cmds,
-                                            .record_count = cmd_count,
-                                            .capacity = &max_elements,
-                                            .redirect_index = &idx_rd,
-                                            .last_operator = SIZE_MAX};
-  shell_process_status_t structural_status = abstract_collect_group_features(
-      &structural, command, command_length, parsed);
-  if (structural_status != SHELL_PROCESS_OK) {
-    shell_commands_free(cmds, cmd_count);
-    shell_abstract_command_free(abst);
-    return structural_status == SHELL_PROCESS_ENOMEM ? SHELL_ABSTRACT_ENOMEM
-           : structural_status == SHELL_PROCESS_EOUTPUT_LIMIT
-               ? SHELL_ABSTRACT_EOVERFLOW
-               : SHELL_ABSTRACT_EPARSE;
-  }
-  elements = abst->elements;
-  element_count = abst->element_count;
+  abstract_case_features(abst, command, parsed);
+  for (uint32_t i = 0; i < parsed->group_count; i++)
+    abst->has_cmd_subst |= (parsed->groups[i].features &
+                            (SHELL_FEAT_SUBSHELL | SHELL_FEAT_PROCESS_SUB |
+                             SHELL_FEAT_SUBSHELL_FILE)) != 0;
 
   // Sort elements by start position
   if (element_count > 0) {
@@ -1958,30 +1969,6 @@ abstract_command_parse_impl(const char *command, size_t command_length,
         j--;
       }
       elements[j] = key;
-    }
-  }
-
-  /* Detached redirect targets were appended after the body records. Keep
-   * their placeholder numbering in source order, just like ordinary targets. */
-  if (structural.last_operator != SIZE_MAX) {
-    size_t index = 0;
-    for (size_t i = 0; i < element_count; ++i) {
-      shell_abstract_element_t *element = elements[i];
-      if (element->type != SHELL_ABSTRACT_REDIR)
-        continue;
-      ++index;
-      char expected[sizeof(size_t) * 3 + 5];
-      snprintf(expected, sizeof(expected), "$RD_%zu", index);
-      if (strcmp(element->abstraction, expected) == 0)
-        continue;
-      char *label = strdup(expected);
-      if (!label) {
-        shell_commands_free(cmds, cmd_count);
-        shell_abstract_command_free(abst);
-        return SHELL_ABSTRACT_ENOMEM;
-      }
-      free(element->abstraction);
-      element->abstraction = label;
     }
   }
 

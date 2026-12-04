@@ -135,10 +135,10 @@ typedef struct {
    * classification and are not counted as argument variables/arithmetic. The
    * operand of a descriptor duplication (`>&$fd`, `<&$fd`) and an unresolved
    * operand of bare `>&` are not redirect targets: they keep their ordinary
-   * classification and are counted. Case selectors and patterns contribute
-   * their semantic flags even when their structural source is left verbatim
-   * in the diagnostic display. Compound-owned redirect targets are included
-   * even when the flattened lexical records omit them. */
+   * classification and are counted. Case selectors contribute elements and
+   * expansion flags without pathname expansion. Case patterns contribute
+   * glob flags and remain verbatim in the display. Compound-owned redirect
+   * operands are included even when the flattened lexical records omit them. */
   bool has_variables;
   bool has_pos_vars;
   bool has_special_vars;
