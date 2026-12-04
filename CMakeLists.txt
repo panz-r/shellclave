@@ -889,6 +889,10 @@ if(SHELLCLAVE_BUILD_TOOLS)
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_env_screener_demo.cmake)
     set_tests_properties(shellsplit_env_screener_demo PROPERTIES
       LABELS shellsplit)
+    shellclave_add_standalone_test(shellsplit_env_screener_demo_error_test
+      shellsplit/tests/test_env_screener_demo_error.c shellsplit_test)
+    set_tests_properties(shellsplit_env_screener_demo_error_test PROPERTIES
+      LABELS shellsplit)
   endif()
   add_executable(shelltype_tool shelltype/tools/shelltype-tool.c)
   shellclave_project_target(shelltype_tool)

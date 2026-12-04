@@ -70,30 +70,23 @@ void print_min_length_check(const char *value, int min_length) {
          (int)strlen(value) >= min_length ? "YES (continue)" : "NO (skip)");
 }
 
-void print_entropy_analysis(const char *value, bool has_prefix,
-                            double suffix_entropy) {
+void print_entropy_analysis(bool has_prefix, double shannon,
+                            double rel_conditional, double rel_ratio_2gram) {
   print_banner("4. ENTROPY ANALYSIS");
 
-  double shannon;
   if (has_prefix) {
     printf("%sHas secret prefix: YES\n", INDENT);
     printf("%sUsing suffix entropy (after prefix): %.4f bits\n", INDENT,
-           suffix_entropy);
-    shannon = suffix_entropy;
+           shannon);
   } else {
     printf("%sHas secret prefix: NO\n", INDENT);
-    printf("%sShannon entropy (full value): %.4f bits/char\n", INDENT,
-           shell_env_screener_calculate_entropy(value));
-    shannon = shell_env_screener_calculate_entropy(value);
+    printf("%sShannon entropy (full value): %.4f bits/char\n", INDENT, shannon);
   }
 
   printf("%sMaximum possible entropy: 8.0 bits/char\n", INDENT);
   printf("%sNormalized (0-1): %.4f\n", INDENT, shannon / 8.0);
 
   printf("\n%sRelative Permutation Entropy (5 permutations):\n", INDENT);
-
-  double rel_conditional = shell_rpe_relative_conditional_entropy(value, 5);
-  double rel_ratio_2gram = shell_rpe_relative_entropy_ratio(value, 5, 2);
 
   printf("%s  - Conditional entropy ratio: %.4f\n", INDENT, rel_conditional);
   if (rel_conditional > 1.0) {
@@ -410,7 +403,15 @@ int main(int argc, char **argv) {
   double rel_conditional = shell_rpe_relative_conditional_entropy(value, 5);
   double rel_ratio_2gram = shell_rpe_relative_entropy_ratio(value, 5, 2);
 
-  print_entropy_analysis(value, has_prefix, suffix_entropy);
+  double score = shell_env_screener_combined_score_name(name, value);
+  if (!isfinite(shannon) || !isfinite(rel_conditional) ||
+      !isfinite(rel_ratio_2gram) || !isfinite(score)) {
+    fprintf(stderr, "Error: could not measure environment score\n");
+    free(name);
+    free(value);
+    return 1;
+  }
+  print_entropy_analysis(has_prefix, shannon, rel_conditional, rel_ratio_2gram);
 
   bool has_name_pattern = shell_env_screener_is_secret_pattern(name);
   bool is_path = shell_env_screener_looks_like_path(value);
@@ -419,7 +420,6 @@ int main(int argc, char **argv) {
   print_bayesian_scoring(shannon, rel_conditional, rel_ratio_2gram, has_prefix,
                          has_name_pattern, is_path);
 
-  double score = shell_env_screener_combined_score_name(name, value);
   print_threshold_decision(score, threshold);
   print_summary(name, value, score, false, true, threshold);
 
