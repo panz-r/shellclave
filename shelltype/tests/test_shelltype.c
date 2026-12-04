@@ -734,6 +734,14 @@ static int unit_test_suggestion_thresholds_and_limit(void) {
   ASSERT(st_learner_set_config(learner, &learner_config) == ST_OK);
   count = 17;
   ASSERT(st_learner_suggest(learner, &count) == NULL && count == 0);
+  count = 17;
+  suggestions = NULL;
+  st_test_alloc_fail_at(1);
+  st_error_t status = st_learner_suggest_checked(learner, &suggestions, &count);
+  size_t allocations = st_test_alloc_count();
+  st_test_alloc_reset();
+  ASSERT(status == ST_OK && !suggestions && count == 0);
+  ASSERT(allocations == 0);
   st_learner_free(learner);
   return 1;
 }

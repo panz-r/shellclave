@@ -1326,6 +1326,8 @@ st_error_t st_learner_suggest_checked(st_learner_t *learner,
 #ifdef SHELLTYPE_TEST_ALLOCATOR
   support_work = 0;
 #endif
+  if (learner->config.max_suggestions == 0)
+    return ST_OK;
 
   dfs_ctx_t ctx = {
       .candidates = NULL,
