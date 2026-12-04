@@ -2265,46 +2265,92 @@ static SHELL_NONNULL(1, 2) char *render_word_into(const shell_token_t *token,
   return destination + written;
 }
 
+/* The command info owns a copy of the lexical words, independent of the
+ * original parse operation. A word can contain a nested document requiring
+ * source-sized scratch. Measure and emit under that same backing, and never
+ * turn a failed second pass into a shorter successful netstring. */
+static shell_process_status_t netargv_word(const shell_token_t *token,
+                                           char *destination, size_t capacity,
+                                           size_t *written) {
+  *written = 0;
+  if (!shell_source_operation_begin_owned(token->start, token->length))
+    return SHELL_PROCESS_ENOMEM;
+  shell_process_status_t status = SHELL_PROCESS_OK;
+  size_t length = 0, record = 0;
+  if (shell_source_word_is_elided(token->start, token->length))
+    goto done;
+  status =
+      shell_process_measure_word_value(token->start, token->length, &length);
+  if (status != SHELL_PROCESS_OK)
+    goto done;
+  if (shell_netstring_encoded_length(length, &record) != SHELL_NETSTRING_OK) {
+    status = SHELL_PROCESS_EOVERFLOW;
+    goto done;
+  }
+  if (destination) {
+    if (capacity < record) {
+      status = SHELL_PROCESS_EOUTPUT_LIMIT;
+      goto done;
+    }
+    size_t prefix = 0, payload = 0;
+    if (shell_netstring_write_prefix(destination, capacity, length, &prefix) !=
+        SHELL_NETSTRING_OK) {
+      status = SHELL_PROCESS_EOUTPUT_LIMIT;
+      goto done;
+    }
+    status = shell_process_write_word_value(
+        token->start, token->length, destination + prefix, length, &payload);
+    if (status != SHELL_PROCESS_OK)
+      goto done;
+    if (payload != length) {
+      status = SHELL_PROCESS_EPARSE;
+      goto done;
+    }
+    destination[record - 1] = ',';
+  }
+done:
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  shell_source_operation_end();
+  if (status == SHELL_PROCESS_OK)
+    *written = record;
+  return status;
+}
+
 shell_process_status_t shell_measure_netargv(const shell_command_info_t *info,
                                              size_t *total) {
   *total = 0;
+  size_t sum = 0;
   for (size_t i = info->assignment_prefix_count; i < info->command_token_count;
        i++) {
-    const shell_token_t *token = &info->command_tokens[i];
-    if (shell_source_word_is_elided(token->start, token->length))
-      continue;
-    size_t length = 0;
+    size_t record = 0;
     shell_process_status_t status =
-        shell_measure_processed_word(token->start, token->length, &length);
+        netargv_word(&info->command_tokens[i], NULL, 0, &record);
     if (status != SHELL_PROCESS_OK)
       return status;
-    size_t record_length = 0;
-    if (shell_netstring_encoded_length(length, &record_length) !=
-            SHELL_NETSTRING_OK ||
-        *total > SIZE_MAX - record_length)
+    if (sum > SIZE_MAX - record)
       return SHELL_PROCESS_EOVERFLOW;
-    *total += record_length;
+    sum += record;
   }
+  *total = sum;
   return SHELL_PROCESS_OK;
 }
 
-static SHELL_NONNULL(1, 2) char *write_netargv_unchecked(
-    const shell_command_info_t *info, char *position) {
+static shell_process_status_t
+write_netargv_records(const shell_command_info_t *info, char *destination,
+                      size_t total) {
+  size_t offset = 0;
   for (size_t i = info->assignment_prefix_count; i < info->command_token_count;
        i++) {
-    const shell_token_t *token = &info->command_tokens[i];
-    if (shell_source_word_is_elided(token->start, token->length))
-      continue;
-    size_t length = 0;
-    (void)shell_measure_processed_word(token->start, token->length, &length);
-    size_t prefix_length = 0;
-    (void)shell_netstring_write_prefix(position, SIZE_MAX, length,
-                                       &prefix_length);
-    position += prefix_length;
-    position = render_word_into(token, position);
-    *position++ = ',';
+    size_t record = 0;
+    shell_process_status_t status =
+        netargv_word(&info->command_tokens[i], destination + offset,
+                     total - offset, &record);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    offset += record;
   }
-  return position;
+  return offset == total ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE;
 }
 
 shell_process_status_t shell_write_netargv(const shell_command_info_t *info,
@@ -2319,8 +2365,12 @@ shell_process_status_t shell_write_netargv(const shell_command_info_t *info,
     return status;
   if (total == SIZE_MAX || destination_size <= total)
     return SHELL_PROCESS_EOUTPUT_LIMIT;
-  char *end = write_netargv_unchecked(info, destination);
-  *end = '\0';
+  status = write_netargv_records(info, destination, total);
+  if (status != SHELL_PROCESS_OK) {
+    destination[0] = '\0';
+    return status;
+  }
+  destination[total] = '\0';
   *written = total;
   return SHELL_PROCESS_OK;
 }
@@ -2381,15 +2431,14 @@ shell_render_netargv_buffer(const shell_command_info_t *info,
   if (!shell_source_work_charge(total))
     return SHELL_PROCESS_EOUTPUT_LIMIT;
 
-  /* Keep a valid zero-length base pointer: write_netargv_unchecked() verifies
-   * its final position even for an argv with no records. */
+  /* Keep a valid base pointer even for an argv with no records. */
   unsigned char *data = malloc(total == 0 ? 1 : total);
   if (!data)
     return SHELL_PROCESS_ENOMEM;
-  char *position = write_netargv_unchecked(info, (char *)data);
-  if (position != (char *)data + total) {
+  status = write_netargv_records(info, (char *)data, total);
+  if (status != SHELL_PROCESS_OK) {
     free(data);
-    return SHELL_PROCESS_EPARSE;
+    return status;
   }
   buffer->data = data;
   buffer->length = total;
@@ -2409,8 +2458,14 @@ bool shell_command_info_has_dangerous_features(
    * so callers must handle them explicitly. */
   for (size_t i = 0; i < info->command_token_count; i++) {
     const shell_token_t *word = &info->command_tokens[i];
-    if (shell_source_word_has_executable_substitution(word->start,
-                                                      word->length))
+    if (!shell_source_operation_begin_owned(word->start, word->length))
+      return true; /* Cannot establish the absence of shell constructs. */
+    bool requires_shell = shell_source_word_has_executable_substitution(
+        word->start, word->length);
+    requires_shell |=
+        shell_source_work_exhausted() || shell_source_scratch_exhausted();
+    shell_source_operation_end();
+    if (requires_shell)
       return true;
   }
   return false;

@@ -1434,6 +1434,53 @@ static void semantics_test_processed_command_conveniences(void) {
                                  &decoded_length) == SHELL_PROCESS_OK &&
         decoded_length == 2 && decoded.length == 2 && decoded.bytes[0] == 'a' &&
         decoded.bytes[1] == ' ');
+  /* The second dollar in $$ is already owned by a special parameter. A
+   * following ordinary quote must not acquire ANSI-C semantics. */
+  static const struct {
+    const char *word;
+    const char *expected;
+  } pid_words[] = {
+      {"$$'\\n'", "$$\\n"},       {"$$'\\e'", "$$\\e"},
+      {"$$'\\x00'", "$$\\x00"},   {"$$'\\u00e9'", "$$\\u00e9"},
+      {"$\\\n$'\\n'", "$$\\n"},   {"$$$'\\n'", "$$\n"},
+      {"\\$$'\\n'", "$\n"},       {"\"$$'\\n'\"", "$$'\\n'"},
+      {"$$\"a\\\"b\"", "$$a\"b"},
+  };
+  for (size_t i = 0; i < sizeof(pid_words) / sizeof(pid_words[0]); ++i) {
+    const char *word = pid_words[i].word;
+    size_t length = strlen(word), expected = strlen(pid_words[i].expected);
+    char bytes[64];
+    size_t measured = 0, written = 0;
+    CHECK(shell_measure_decoded_word(word, length, &measured) ==
+              SHELL_PROCESS_OK &&
+          measured == expected);
+    CHECK(shell_write_decoded_word(word, length, bytes, sizeof(bytes),
+                                   &written) == SHELL_PROCESS_OK &&
+          written == expected &&
+          !memcmp(bytes, pid_words[i].expected, written));
+    CHECK(shell_measure_processed_word(word, length, &measured) ==
+              SHELL_PROCESS_OK &&
+          measured == expected);
+    CHECK(shell_write_processed_word(word, length, bytes, sizeof(bytes),
+                                     &written) == SHELL_PROCESS_OK &&
+          written == expected &&
+          !memcmp(bytes, pid_words[i].expected, written));
+    CHECK(shell_process_write_word_value(word, length, bytes, sizeof(bytes),
+                                         &written) == SHELL_PROCESS_OK &&
+          written == expected &&
+          !memcmp(bytes, pid_words[i].expected, written));
+    decoded = (semantics_source_capture_t){0};
+    CHECK(shell_visit_decoded_word(word, length, semantics_capture_decoded_byte,
+                                   &decoded,
+                                   &decoded_length) == SHELL_PROCESS_OK &&
+          decoded_length == expected && decoded.length == expected &&
+          !memcmp(decoded.bytes, pid_words[i].expected, expected));
+  }
+  decoded = (semantics_source_capture_t){.stop_after = 1};
+  CHECK(shell_visit_decoded_word("$$'\\n'", strlen("$$'\\n'"),
+                                 semantics_capture_decoded_byte, &decoded,
+                                 &decoded_length) == SHELL_PROCESS_OK &&
+        decoded_length == 1 && decoded.length == 1 && decoded.bytes[0] == '$');
   /* Bash treats a word ending inside a quote as a syntax error, so it has no
    * value; a final unquoted backslash is a literal byte. A visitor that
    * stops before the end never reaches the open quote. */
@@ -4836,9 +4883,154 @@ static void semantics_test_raw_composite_expansions(void) {
   CHECK(shell_path_category_from_path("/etc/../tmp") == SHELL_PATH_ETC);
 }
 
+static void semantics_test_standalone_word_metadata(void) {
+  static const struct {
+    const char *source;
+    shell_token_type_t type;
+    bool escaped;
+  } cases[] = {
+      {"echo !", SHELL_TOKEN_ARGUMENT, false},
+      {"x=y !", SHELL_TOKEN_ARGUMENT, false},
+      {"! !", SHELL_TOKEN_PIPE_NEGATE, false},
+      {"echo \"a\\\"b\"", SHELL_TOKEN_ARGUMENT, true},
+      {"echo \"a\\\\b\"", SHELL_TOKEN_ARGUMENT, true},
+      {"echo \"a\\b\"", SHELL_TOKEN_ARGUMENT, false},
+      {"echo 'a\\b'", SHELL_TOKEN_ARGUMENT, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, cases[i].source, strlen(cases[i].source),
+                               NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.type == cases[i].type && token.is_escaped == cases[i].escaped);
+  }
+  static const char continued[] = "echo \"a\"\\\n$x";
+  shell_command_info_t *infos = NULL;
+  size_t count = 0;
+  CHECK(shell_process_command(continued, sizeof(continued) - 1, NULL, &infos,
+                              &count) == SHELL_PROCESS_OK);
+  CHECK(count == 1 && infos[0].command_token_count == 2 &&
+        infos[0].command_tokens[1].is_escaped);
+  shell_command_infos_free(infos, count);
+
+  size_t length = 99;
+  semantics_source_capture_t capture = {0};
+  CHECK(!shell_visit_static_word("a\0b", 3, semantics_capture_decoded_byte,
+                                 &capture, &length));
+  CHECK(length == 0 && capture.length == 0);
+  CHECK(shell_visit_static_word("$'a\\0b'", strlen("$'a\\0b'"),
+                                semantics_capture_decoded_byte, &capture,
+                                &length));
+  CHECK(length == 1 && capture.length == 1 && capture.bytes[0] == 'a');
+}
+
+static bool semantics_reenter_word_visitor(unsigned char byte, size_t offset,
+                                           void *context) {
+  size_t *calls = context;
+  CHECK(byte == 'a' + offset);
+  shell_parse_result_t result;
+  CHECK(shell_parse_fast("echo yes", strlen("echo yes"), NULL, &result) ==
+            SHELL_OK &&
+        result.count == 1);
+  ++*calls;
+  return true;
+}
+
+static void semantics_test_standalone_nested_document(void) {
+  char delimiter[301];
+  memset(delimiter, 'X', sizeof(delimiter) - 1);
+  delimiter[sizeof(delimiter) - 1] = '\0';
+  char word[800], source[850], output[900];
+  int n = snprintf(word, sizeof(word), "$(cat <<'%s'\nhi\n%s\n)", delimiter,
+                   delimiter);
+  CHECK(n > 0 && (size_t)n < sizeof(word));
+  size_t length = (size_t)n, written = 0;
+  CHECK(shell_measure_decoded_word(word, length, &written) ==
+            SHELL_PROCESS_OK &&
+        written == length);
+  CHECK(shell_write_decoded_word(word, length, output, sizeof(output),
+                                 &written) == SHELL_PROCESS_OK &&
+        written == length && memcmp(output, word, length) == 0);
+  CHECK(shell_measure_processed_word(word, length, &written) ==
+            SHELL_PROCESS_OK &&
+        written == length);
+  CHECK(shell_write_processed_word(word, length, output, sizeof(output),
+                                   &written) == SHELL_PROCESS_OK &&
+        written == length && memcmp(output, word, length) == 0);
+  char *owned = NULL;
+  CHECK(shell_decode_word(word, length, &owned, &written) == SHELL_PROCESS_OK &&
+        written == length && memcmp(owned, word, length) == 0 &&
+        owned[length] == '\0');
+  free(owned);
+  size_t calls = 0;
+  CHECK(shell_visit_decoded_word("abc", 3, semantics_reenter_word_visitor,
+                                 &calls, &written) == SHELL_PROCESS_OK &&
+        written == 3 && calls == 3);
+
+  n = snprintf(source, sizeof(source), "echo %s", word);
+  CHECK(n > 0 && (size_t)n < sizeof(source));
+  shell_command_info_t *infos = NULL;
+  size_t count = 0;
+  CHECK(shell_process_command(source, (size_t)n, NULL, &infos, &count) ==
+            SHELL_PROCESS_OK &&
+        count == 1);
+  CHECK(shell_command_info_has_dangerous_features(&infos[0]));
+  shell_netstring_buffer_t buffer = {0};
+  CHECK(shell_render_netargv_buffer(&infos[0], NULL, &buffer) ==
+        SHELL_PROCESS_OK);
+  shell_netstring_iter_t iter;
+  shell_netstring_view_t view;
+  CHECK(shell_netstring_iter_init(&iter, buffer.data, buffer.length) ==
+        SHELL_NETSTRING_OK);
+  CHECK(shell_netstring_iter_next(&iter, &view) == SHELL_NETSTRING_OK &&
+        view.payload_length == 4 && memcmp(view.payload, "echo", 4) == 0);
+  CHECK(shell_netstring_iter_next(&iter, &view) == SHELL_NETSTRING_OK &&
+        view.payload_length == length &&
+        memcmp(view.payload, word, length) == 0);
+  CHECK(shell_netstring_iter_next(&iter, &view) == SHELL_NETSTRING_DONE);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_alloc_reset();
+#endif
+  CHECK(shell_write_netargv(&infos[0], output, sizeof(output), &written) ==
+            SHELL_PROCESS_OK &&
+        written == buffer.length && memcmp(output, buffer.data, written) == 0);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t allocations = shellsplit_test_alloc_count();
+  for (size_t fail_at = 1; fail_at <= allocations; ++fail_at) {
+    output[0] = '\0';
+    written = 1;
+    shellsplit_test_alloc_fail_at(fail_at);
+    shell_process_status_t status =
+        shell_write_netargv(&infos[0], output, sizeof(output), &written);
+    shellsplit_test_alloc_reset();
+    CHECK(status == SHELL_PROCESS_ENOMEM && written == 0 && output[0] == '\0');
+  }
+#endif
+  shell_netstring_buffer_free(&buffer);
+  shell_command_infos_free(infos, count);
+
+  n = snprintf(source, sizeof(source), "echo \"%s\"", word);
+  CHECK(n > 0 && (size_t)n < sizeof(source));
+  shell_command_t *commands = NULL;
+  CHECK(shell_tokenize_commands(source, (size_t)n, &commands, &count) ==
+            SHELL_TOKENIZE_OK &&
+        count == 1);
+  shell_transformed_command_t *transformed = NULL;
+  CHECK(shell_transform_command(commands, NULL, &transformed) ==
+            SHELL_TRANSFORM_OK &&
+        transformed->has_shell_syntax &&
+        transformed->tokens[1].is_shell_construct);
+  shell_transformed_command_free(transformed);
+  shell_commands_free(commands, count);
+}
+
 static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
+  semantics_test_standalone_word_metadata();
+  semantics_test_standalone_nested_document();
   semantics_test_shared_lexical_views();
   semantics_test_lexical_projection_regressions();
   semantics_test_implicit_if_boundaries();

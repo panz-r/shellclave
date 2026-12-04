@@ -283,10 +283,10 @@ static bool transform_word_has_arithmetic(const shell_token_t *token,
   return status == SHELL_SOURCE_SCAN_DONE && scan.has_arithmetic;
 }
 
-shell_transform_status_t
-shell_transform_command(const shell_command_t *cmd,
-                        const shell_transform_limits_t *limits,
-                        shell_transformed_command_t **transformed_cmd) {
+static shell_transform_status_t
+transform_command_body(const shell_command_t *cmd,
+                       const shell_transform_limits_t *limits,
+                       shell_transformed_command_t **transformed_cmd) {
   *transformed_cmd = NULL;
 
   size_t orig_length = cmd->end_pos - cmd->start_pos;
@@ -477,6 +477,27 @@ output_limit:
 overflow:
   shell_transformed_command_free(tcmd);
   return SHELL_TRANSFORM_EOVERFLOW;
+}
+
+shell_transform_status_t
+shell_transform_command(const shell_command_t *cmd,
+                        const shell_transform_limits_t *limits,
+                        shell_transformed_command_t **transformed_cmd) {
+  *transformed_cmd = NULL;
+  const shell_token_t *first = &cmd->tokens[0];
+  const char *source = first->start - (first->position - cmd->start_pos);
+  size_t length = cmd->end_pos - cmd->start_pos;
+  if (!shell_source_operation_begin_owned(source, length))
+    return SHELL_TRANSFORM_ENOMEM;
+  shell_transform_status_t status =
+      transform_command_body(cmd, limits, transformed_cmd);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+    shell_transformed_command_free(*transformed_cmd);
+    *transformed_cmd = NULL;
+    status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+  }
+  shell_source_operation_end();
+  return status;
 }
 
 static SHELL_NONNULL(1, 4, 5) shell_transform_status_t

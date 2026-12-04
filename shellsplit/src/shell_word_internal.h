@@ -45,4 +45,11 @@ shell_process_write_word_value(const char *text, size_t length,
                                char *destination, size_t destination_size,
                                size_t *written) SHELL_NONNULL(1, 3, 5);
 
+/* Internal graph callers already own source scratch; their visitors are
+ * implementation callbacks rather than application reentry boundaries. */
+bool shell_word_visit_static_value(const char *text, size_t length,
+                                   shell_decoded_word_visitor_t visitor,
+                                   void *context, size_t *decoded_length)
+    SHELL_NONNULL(1, 5);
+
 #endif

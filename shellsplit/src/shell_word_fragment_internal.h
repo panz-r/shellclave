@@ -496,6 +496,14 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
       position = after;
       continue;
     }
+    if (quote != '\'' && c == '$' &&
+        shell_source_skip_pid_parameter(word, word_length, position, &after)) {
+      if (!visitor('$', quote != 0, context) ||
+          !visitor('$', quote != 0, context))
+        return false;
+      position = after;
+      continue;
+    }
     if (quote == '\0' && c == '$' &&
         shell_source_logical_next_is(word, word_length, position, '\'', NULL)) {
       size_t after = position;

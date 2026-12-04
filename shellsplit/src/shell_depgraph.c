@@ -1110,9 +1110,9 @@ static SHELL_NONNULL(1, 2) bool dep_token_static_equals(const dep_token_t *tok,
       .matches = true,
   };
   size_t decoded_length = 0;
-  return shell_visit_static_word(tok->start, tok->len,
-                                 dep_static_word_match_byte, &match,
-                                 &decoded_length) &&
+  return shell_word_visit_static_value(tok->start, tok->len,
+                                       dep_static_word_match_byte, &match,
+                                       &decoded_length) &&
          match.matches && match.position == match.expected_length &&
          decoded_length == match.expected_length;
 }
@@ -1136,9 +1136,9 @@ static SHELL_NONNULL(1) bool dep_token_static_starts_dash(
     const dep_token_t *tok) {
   dep_static_dash_word_t word = {0};
   size_t decoded_length = 0;
-  return shell_visit_static_word(tok->start, tok->len,
-                                 dep_static_dash_word_byte, &word,
-                                 &decoded_length) &&
+  return shell_word_visit_static_value(tok->start, tok->len,
+                                       dep_static_dash_word_byte, &word,
+                                       &decoded_length) &&
          word.length == decoded_length && word.length > 0 && word.starts_dash;
 }
 
@@ -1234,8 +1234,8 @@ static SHELL_NONNULL(1, 2) bool dep_static_word(const dep_token_t *tok,
                                                 dep_static_word_t *word) {
   *word = (dep_static_word_t){.fd_zero_aliases = DEP_STDIN_ALIAS_MASK};
   size_t length = 0;
-  if (!shell_visit_static_word(tok->start, tok->len, dep_static_word_byte, word,
-                               &length))
+  if (!shell_word_visit_static_value(tok->start, tok->len, dep_static_word_byte,
+                                     word, &length))
     return false;
   if (word->fd_zero_pending_dot)
     word->fd_zero_aliases = 0;
@@ -1647,7 +1647,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_startup_export_operand(
   *operand = (dep_startup_export_operand_t){0};
   operand->value.fd_zero_aliases = DEP_STDIN_ALIAS_MASK;
   size_t length = 0;
-  *dynamic = !shell_visit_static_word(
+  *dynamic = !shell_word_visit_static_value(
       token->start, token->len, dep_startup_export_byte, operand, &length);
   if (*dynamic) {
     /* The decoder retains expansion spelling; only a known literal name
@@ -1961,8 +1961,9 @@ static SHELL_NONNULL(1, 3, 4) dep_cd_target_t
     if (!end_options && !dynamic_word) {
       dep_cd_option_t option = {.physical = *physical};
       size_t decoded_length = 0;
-      if (shell_visit_static_word(token->start, token->len, dep_cd_option_byte,
-                                  &option, &decoded_length) &&
+      if (shell_word_visit_static_value(token->start, token->len,
+                                        dep_cd_option_byte, &option,
+                                        &decoded_length) &&
           option.valid && decoded_length > 1) {
         if (option.attributes)
           return DEP_CD_DYNAMIC;

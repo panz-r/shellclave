@@ -42,12 +42,66 @@ static SHELL_NONNULL(1, 5) shell_process_status_t
   return status;
 }
 
+/* Standalone allocating adapters need the same lexical backing as a complete
+ * source parse. Internal semantic consumers already own their operation. */
+static shell_process_status_t finish_word_scope(shell_process_status_t status) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  shell_source_operation_end();
+  return status;
+}
+
+typedef struct {
+  shell_decoded_word_visitor_t visitor;
+  void *context;
+} public_word_visitor_t;
+
+static bool visit_application_byte(unsigned char byte, size_t offset,
+                                   void *context) {
+  public_word_visitor_t *visit = context;
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  bool next = visit->visitor(byte, offset, visit->context);
+  shell_source_operation_restore(previous);
+  return next;
+}
+
+/* The application visitor may reenter another parser. Give this operation its
+ * own index so the callback can lease the usual default backing independently.
+ */
+static bool begin_public_word_visit(const char *text, size_t length,
+                                    shell_decoded_word_visitor_t visitor,
+                                    shell_source_index_t **index) {
+  *index = NULL;
+  if (!shell_source_operation_begin_owned(text, length))
+    return false;
+  if (visitor) {
+    *index = malloc(sizeof(**index));
+    if (!*index) {
+      shell_source_operation_end();
+      return false;
+    }
+    shell_source_operation_index(*index);
+  }
+  return true;
+}
+
 shell_process_status_t
 shell_visit_decoded_word(const char *text, size_t length,
                          shell_decoded_word_visitor_t visitor, void *context,
                          size_t *decoded_length) {
-  return visit_word_mode(text, length, visitor, context, decoded_length,
-                         SHELL_SOURCE_ANSI_BYTES);
+  *decoded_length = 0;
+  shell_source_index_t *index;
+  if (!begin_public_word_visit(text, length, visitor, &index))
+    return SHELL_PROCESS_ENOMEM;
+  public_word_visitor_t visit = {visitor, context};
+  shell_process_status_t status =
+      visit_word_mode(text, length, visitor ? visit_application_byte : NULL,
+                      &visit, decoded_length, SHELL_SOURCE_ANSI_BYTES);
+  status = finish_word_scope(status);
+  free(index);
+  if (status != SHELL_PROCESS_OK)
+    *decoded_length = 0;
+  return status;
 }
 
 shell_process_status_t
@@ -58,14 +112,34 @@ shell_process_visit_word_value(const char *text, size_t length,
                          SHELL_SOURCE_ANSI_WORD);
 }
 
+bool shell_word_visit_static_value(const char *text, size_t length,
+                                   shell_decoded_word_visitor_t visitor,
+                                   void *context, size_t *decoded_length) {
+  *decoded_length = 0;
+  if (memchr(text, '\0', length) ||
+      shell_source_complete_word_is_dynamic(text, length))
+    return false;
+  return shell_process_visit_word_value(text, length, visitor, context,
+                                        decoded_length) == SHELL_PROCESS_OK;
+}
+
 bool shell_visit_static_word(const char *text, size_t length,
                              shell_decoded_word_visitor_t visitor,
                              void *context, size_t *decoded_length) {
   *decoded_length = 0;
-  if (shell_source_complete_word_is_dynamic(text, length))
+  shell_source_index_t *index;
+  if (!begin_public_word_visit(text, length, visitor, &index))
     return false;
-  return shell_process_visit_word_value(text, length, visitor, context,
-                                        decoded_length) == SHELL_PROCESS_OK;
+  public_word_visitor_t visit = {visitor, context};
+  bool valid = shell_word_visit_static_value(
+      text, length, visitor ? visit_application_byte : NULL, &visit,
+      decoded_length);
+  shell_process_status_t status =
+      finish_word_scope(valid ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE);
+  free(index);
+  if (status != SHELL_PROCESS_OK)
+    *decoded_length = 0;
+  return status == SHELL_PROCESS_OK;
 }
 
 shell_process_status_t shell_measure_decoded_word(const char *text,
@@ -81,15 +155,14 @@ shell_process_measure_word_value(const char *text, size_t length,
                                         decoded_length);
 }
 
-shell_process_status_t shell_write_decoded_word(const char *text, size_t length,
-                                                char *destination,
-                                                size_t destination_size,
-                                                size_t *written) {
+static shell_process_status_t
+write_decoded_word_body(const char *text, size_t length, char *destination,
+                        size_t destination_size, size_t *written) {
   *written = 0;
 
   size_t decoded_length = 0;
-  shell_process_status_t status =
-      shell_measure_decoded_word(text, length, &decoded_length);
+  shell_process_status_t status = visit_word_mode(
+      text, length, NULL, NULL, &decoded_length, SHELL_SOURCE_ANSI_BYTES);
   if (status != SHELL_PROCESS_OK)
     return status;
   if (destination_size < decoded_length)
@@ -103,6 +176,20 @@ shell_process_status_t shell_write_decoded_word(const char *text, size_t length,
     return status;
   *written = sink.output_length;
   return SHELL_PROCESS_OK;
+}
+
+shell_process_status_t shell_write_decoded_word(const char *text, size_t length,
+                                                char *destination,
+                                                size_t destination_size,
+                                                size_t *written) {
+  *written = 0;
+  if (!shell_source_operation_begin_owned(text, length))
+    return SHELL_PROCESS_ENOMEM;
+  shell_process_status_t status = finish_word_scope(write_decoded_word_body(
+      text, length, destination, destination_size, written));
+  if (status != SHELL_PROCESS_OK)
+    *written = 0;
+  return status;
 }
 
 shell_process_status_t shell_process_write_word_value(const char *text,
@@ -129,70 +216,28 @@ render_processed_word(const char *text, size_t length, char *destination,
   if ((destination == NULL) && (destination_size != 0))
     return SHELL_PROCESS_EINPUT;
 
-  size_t out = 0;
-  char quote = '\0';
-  for (size_t i = 0; i < length;) {
-    char c = text[i];
-    size_t empty_after;
-    if (!quote && (c == '<' || c == '>') &&
-        shell_source_empty_process_fragment(text, length, i, &empty_after)) {
-      i = empty_after;
-      continue;
-    }
-    if (quote == '\0' && c == '$' &&
-        shell_source_logical_next_is(text, length, i, '\'', NULL)) {
-      decoded_word_sink_t sink = {
-          .destination = destination,
-          .destination_size = destination_size,
-          .output_length = out,
-      };
-      shell_process_status_t status =
-          ansi_decode_quote(text, length, &i, &sink, SHELL_SOURCE_ANSI_WORD);
-      if (status != SHELL_PROCESS_OK)
-        return status;
-      out = sink.output_length;
-      continue;
-    }
-    size_t dynamic_after = i;
-    bool dynamic =
-        shell_word_dynamic_region(text, length, i, quote, &dynamic_after);
-    if (dynamic) {
-      size_t dynamic_length = dynamic_after - i;
-      if (out > SIZE_MAX - dynamic_length)
-        return SHELL_PROCESS_EOVERFLOW;
-      if (destination) {
-        if (out > destination_size || dynamic_length > destination_size - out)
-          return SHELL_PROCESS_EOUTPUT_LIMIT;
-        memcpy(destination + out, text + i, dynamic_length);
-      }
-      out += dynamic_length;
-      i = dynamic_after;
-      continue;
-    }
-    unsigned char byte;
-    bool protected_byte;
-    if (!shell_word_literal_step(text, length, &i, &quote, &byte,
-                                 &protected_byte))
-      continue;
-    if (out == SIZE_MAX)
-      return SHELL_PROCESS_EOVERFLOW;
-    if (destination) {
-      if (out == destination_size)
-        return SHELL_PROCESS_EOUTPUT_LIMIT;
-      destination[out] = (char)byte;
-    }
-    out++;
-  }
-  if (quote != '\0')
-    return SHELL_PROCESS_EPARSE; /* An unterminated quote has no value. */
-  *written = out;
-  return SHELL_PROCESS_OK;
+  decoded_word_sink_t sink = {
+      .destination = destination,
+      .destination_size = destination_size,
+  };
+  shell_process_status_t status =
+      decode_shell_word(text, length, &sink, SHELL_SOURCE_ANSI_WORD);
+  if (status == SHELL_PROCESS_OK)
+    *written = sink.output_length;
+  return status;
 }
 
 shell_process_status_t shell_measure_processed_word(const char *text,
                                                     size_t length,
                                                     size_t *processed_length) {
-  return render_processed_word(text, length, NULL, 0, processed_length);
+  *processed_length = 0;
+  if (!shell_source_operation_begin_owned(text, length))
+    return SHELL_PROCESS_ENOMEM;
+  shell_process_status_t status = finish_word_scope(
+      render_processed_word(text, length, NULL, 0, processed_length));
+  if (status != SHELL_PROCESS_OK)
+    *processed_length = 0;
+  return status;
 }
 
 shell_process_status_t
@@ -200,18 +245,23 @@ shell_write_processed_word(const char *text, size_t length, char *destination,
                            size_t destination_size, size_t *written) {
   *written = 0;
 
-  return render_processed_word(text, length, destination, destination_size,
-                               written);
+  if (!shell_source_operation_begin_owned(text, length))
+    return SHELL_PROCESS_ENOMEM;
+  shell_process_status_t status = finish_word_scope(render_processed_word(
+      text, length, destination, destination_size, written));
+  if (status != SHELL_PROCESS_OK)
+    *written = 0;
+  return status;
 }
 
-shell_process_status_t shell_decode_word(const char *text, size_t length,
-                                         char **decoded,
-                                         size_t *decoded_length) {
+static shell_process_status_t decode_word_body(const char *text, size_t length,
+                                               char **decoded,
+                                               size_t *decoded_length) {
   *decoded = NULL;
   *decoded_length = 0;
 
-  shell_process_status_t status =
-      shell_measure_decoded_word(text, length, decoded_length);
+  shell_process_status_t status = visit_word_mode(
+      text, length, NULL, NULL, decoded_length, SHELL_SOURCE_ANSI_BYTES);
   if (status != SHELL_PROCESS_OK)
     return status;
   if (*decoded_length == SIZE_MAX) {
@@ -238,4 +288,21 @@ shell_process_status_t shell_decode_word(const char *text, size_t length,
   }
   (*decoded)[sink.output_length] = '\0';
   return SHELL_PROCESS_OK;
+}
+
+shell_process_status_t shell_decode_word(const char *text, size_t length,
+                                         char **decoded,
+                                         size_t *decoded_length) {
+  *decoded = NULL;
+  *decoded_length = 0;
+  if (!shell_source_operation_begin_owned(text, length))
+    return SHELL_PROCESS_ENOMEM;
+  shell_process_status_t status = finish_word_scope(
+      decode_word_body(text, length, decoded, decoded_length));
+  if (status != SHELL_PROCESS_OK) {
+    free(*decoded);
+    *decoded = NULL;
+    *decoded_length = 0;
+  }
+  return status;
 }

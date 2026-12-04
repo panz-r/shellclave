@@ -116,6 +116,20 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
       i = after;
       continue;
     }
+    /* Both dollars belong to the PID parameter. The second cannot open an
+     * ANSI-C quote or another expansion. Remove intervening continuations. */
+    if (quote != '\'' && c == '$' &&
+        shell_source_skip_pid_parameter(text, length, i, &after)) {
+      for (unsigned dollar = 0; dollar < 2; ++dollar) {
+        shell_process_status_t status = decoded_word_emit(sink, '$');
+        if (status != SHELL_PROCESS_OK)
+          return status;
+        if (sink->stopped)
+          return SHELL_PROCESS_OK;
+      }
+      i = after;
+      continue;
+    }
     if (quote == 0 && c == '$' &&
         shell_source_logical_next_is(text, length, i, '\'', NULL)) {
       size_t position = i;
