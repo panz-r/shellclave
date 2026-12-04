@@ -1975,6 +1975,94 @@ TEST(bash_stdin_code_prior_exported_startup_files) {
   pass_count++;
 }
 
+/* Quoting the entire operand is legal for the export/declare builtin, even
+ * though it is not a shell assignment prefix. The retained CMD words must be
+ * decoded before the exported startup-file name can be classified. */
+TEST(bash_stdin_code_quoted_export_operands) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"export 'BASH_ENV=/dev/stdin'; bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export \"BASH_ENV=/dev/stdin\"; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV\\=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export \"BASH_ENV\"=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -x \"BASH_ENV=/dev/stdin\"; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"typeset -x 'BASH_ENV=/dev/stdin'; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export 'ENV=/dev/stdin'; bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export \"BASH_ENV=$X\"; bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export 'BASH_ENV=/dev/null'; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -x 'BASH_ENV=/dev/null'; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"export 'ENV=/dev/stdin'; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; j++)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+/* The export attribute persists on the variable when a later command writes
+ * its value. This differs from a temporary assignment on the Bash command. */
+TEST(bash_stdin_code_mutated_exported_startup_files) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; declare BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; typeset BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf -v BASH_ENV %s /dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; read BASH_ENV <<< /dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; read -r BASH_ENV <<< /dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; ENV=/dev/stdin; bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; read ENV <<< /dev/stdin; bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Do not convert a still-known, safe startup name into UNKNOWN. */
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null; bash -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; declare BASH_ENV=/dev/null; bash -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; printf -v OTHER %s /dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; read OTHER <<< /dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"declare BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"read BASH_ENV <<< /dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; j++)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -14966,6 +15054,8 @@ int main(int argc, char **argv) {
   RUN(dump_shows_an_unknown_cwd);
   RUN(bash_stdin_code_alias_dot_components);
   RUN(bash_stdin_code_prior_exported_startup_files);
+  RUN(bash_stdin_code_quoted_export_operands);
+  RUN(bash_stdin_code_mutated_exported_startup_files);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);

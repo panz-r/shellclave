@@ -451,9 +451,13 @@ typedef enum {
  * source also makes noninteractive stdin-code consumption UNKNOWN. In
  * interactive POSIX mode an explicit ENV assignment has the analogous effect.
  * A retained earlier `export`, `declare -x`, or `typeset -x` can establish
- * those variables for a later Bash command as well. Since reachability and
- * runtime environment effects are not proven, such a possibility makes the
- * later command UNKNOWN rather than a definite NONE.
+ * those variables for a later Bash command as well. The export attribute can
+ * survive a later scalar assignment, `declare`/`typeset` assignment without
+ * `-x`, `printf -v`, or `read`; a later write can invalidate a previously
+ * safe startup-file value. Quoted and escaped builtin export operands are
+ * also recognized after quote removal. Since reachability and runtime
+ * environment effects are not proven, such a possibility makes the later
+ * command UNKNOWN rather than a definite NONE.
  * Other commands are NONE. This fact does not follow external wrappers
  * such as `env` or `sudo`. */
 typedef enum {

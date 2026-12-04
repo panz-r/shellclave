@@ -1499,38 +1499,122 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
 }
 
 /* A temporary assignment on the Bash simple command is handled by
- * dep_bash_stdin_code(). An earlier `export`/`declare -x`/`typeset -x` is
- * different: it changes the environment of a *later* Bash process. The graph
- * does not claim a complete exported-variable dataflow model, but must not
- * publish a definite NONE after a retained, possibly reached startup-file
- * export. This is a conservative post-construction proof invalidation. */
-static SHELL_NONNULL(1) void dep_stdin_note_export_word(
-    const dep_token_t *token, bool *bash_env, bool *posix_env) {
-  shell_source_assignment_word_t assignment;
-  if (shell_source_parse_scalar_assignment_word(token->start, token->len,
-                                                &assignment)) {
-    dep_token_t name = {token->start, (uint32_t)assignment.name_end};
-    bool bash = dep_token_static_equals(&name, "BASH_ENV");
-    bool posix = dep_token_static_equals(&name, "ENV");
-    if (!bash && !posix)
-      return;
-    dep_token_t value = {token->start + assignment.equals + 1,
-                         token->len - assignment.equals - 1};
-    dep_static_word_t decoded;
-    bool possible = assignment.append || !dep_static_word(&value, &decoded) ||
-                    dep_stdin_fd_zero_alias(&decoded);
-    if (bash)
-      *bash_env |= possible;
-    else
-      *posix_env |= possible;
-    return;
+ * dep_bash_stdin_code(). Earlier exported startup variables are stateful:
+ * quote-removed export operands may establish them, and later writes can
+ * change their values without repeating the export attribute. Track only a
+ * conservative possibility of a descriptor-zero startup file, never execute
+ * expansion or infer definite environment values across commands. */
+typedef struct {
+  bool bash_env_exported;
+  bool posix_env_exported;
+  bool bash_env_possible;
+  bool posix_env_possible;
+} dep_prior_startup_state_t;
+
+typedef struct {
+  char name[10];
+  size_t name_length;
+  bool equals;
+  dep_static_word_t value;
+} dep_startup_export_operand_t;
+
+/* Decode the *whole* export operand, not just an unquoted source prefix.
+ * `export 'BASH_ENV=/dev/stdin'` is a valid assignment to the builtin;
+ * shell_source_parse_scalar_assignment_word() alone does not recognize it.
+ * Keep only the bounded variable identifier and descriptor-alias state. */
+static SHELL_NONNULL(3) bool dep_startup_export_byte(unsigned char byte,
+                                                     size_t position,
+                                                     void *context) {
+  dep_startup_export_operand_t *operand = context;
+  (void)position;
+  if (!operand->equals) {
+    if (byte == '=') {
+      operand->equals = true;
+    } else {
+      if (operand->name_length < sizeof(operand->name))
+        operand->name[operand->name_length] = (char)byte;
+      operand->name_length++;
+    }
+  } else {
+    return dep_static_word_byte(byte, operand->value.length, &operand->value);
   }
-  /* An exported name without a value may retain one from the preceding
-   * shell state. The exported startup filename is then not proved absent. */
-  if (dep_token_static_equals(token, "BASH_ENV"))
-    *bash_env = true;
-  else if (dep_token_static_equals(token, "ENV"))
-    *posix_env = true;
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool dep_startup_export_operand(
+    const dep_token_t *token, dep_startup_export_operand_t *operand,
+    bool *dynamic) {
+  *operand = (dep_startup_export_operand_t){0};
+  operand->value.fd_zero_aliases = 7;
+  size_t length = 0;
+  *dynamic = !shell_visit_static_word(
+      token->start, token->len, dep_startup_export_byte, operand, &length);
+  if (*dynamic) {
+    /* The decoder retains expansion spelling; only a known literal name
+     * preceding '=' may be relied on. Its value stays possibly fd zero. */
+    *operand = (dep_startup_export_operand_t){0};
+    operand->value.fd_zero_aliases = 7;
+    if (shell_process_visit_word_value(token->start, token->len,
+                                       dep_startup_export_byte, operand,
+                                       &length) != SHELL_PROCESS_OK)
+      return false;
+  }
+  if (operand->value.fd_zero_pending_dot)
+    operand->value.fd_zero_aliases = 0;
+  return true;
+}
+
+/* Classify only the exact ASCII identifiers. A '+' immediately before '='
+ * is Bash's append operator, whose resulting value cannot be proven from
+ * the appended fragment alone. */
+static SHELL_NONNULL(1, 2) unsigned dep_startup_operand_name(
+    const dep_startup_export_operand_t *operand, bool *append) {
+  size_t length = operand->name_length;
+  *append = operand->equals && length && length <= sizeof(operand->name) &&
+            operand->name[length - 1] == '+';
+  if (*append)
+    length--;
+  if (length == 8 && !memcmp(operand->name, "BASH_ENV", 8))
+    return 1;
+  if (length == 3 && !memcmp(operand->name, "ENV", 3))
+    return 2;
+  return 0;
+}
+
+static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
+    const dep_token_t *token, dep_prior_startup_state_t *state, bool exports) {
+  dep_startup_export_operand_t operand;
+  bool dynamic;
+  if (!dep_startup_export_operand(token, &operand, &dynamic))
+    return;
+  bool append = false;
+  unsigned name = dep_startup_operand_name(&operand, &append);
+  if (!name)
+    return;
+  bool *exported =
+      name == 1 ? &state->bash_env_exported : &state->posix_env_exported;
+  bool *possible =
+      name == 1 ? &state->bash_env_possible : &state->posix_env_possible;
+  if (exports)
+    *exported = true;
+  if (!*exported)
+    return;
+  if (operand.equals)
+    *possible |= dynamic || append || dep_stdin_fd_zero_alias(&operand.value);
+  else if (exports)
+    *possible = true; /* The preexisting value is not known to be safe. */
+}
+
+/* Read/printf -v can mutate an already exported variable without mentioning
+ * -x or an assignment word. The graph does not resolve builtin side effects;
+ * invalidate only a definite absence, not the command's syntax or reachability.
+ */
+static SHELL_NONNULL(1, 2) void dep_stdin_note_written_name(
+    const dep_token_t *word, dep_prior_startup_state_t *state) {
+  if (state->bash_env_exported && dep_token_static_equals(word, "BASH_ENV"))
+    state->bash_env_possible = true;
+  if (state->posix_env_exported && dep_token_static_equals(word, "ENV"))
+    state->posix_env_possible = true;
 }
 
 /* Reuse the reference Bash argument grammar with one synthetic startup
@@ -1554,11 +1638,32 @@ static SHELL_NONNULL(1, 2) bool dep_prior_export_may_feed_bash(
 
 static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
     shell_dep_graph_t *graph) {
-  bool bash_env = false, posix_env = false;
+  dep_prior_startup_state_t state = {0};
+  bool assignment_only = false;
   for (uint32_t node = 0; node < graph->node_count; ++node) {
+    if (graph->nodes[node].type == SHELL_NODE_DOC) {
+      const shell_dep_doc_t *doc = &graph->nodes[node].doc;
+      /* An argv-less scalar assignment can replace an exported value. Its
+       * ENVVAR document follows its CMD, so preserve that command context. */
+      if (assignment_only && doc->kind == SHELL_DOC_ENVVAR && doc->value) {
+        dep_token_t value = {doc->value, doc->value_len};
+        dep_static_word_t decoded;
+        bool possible = (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) ||
+                        !dep_static_word(&value, &decoded) ||
+                        dep_stdin_fd_zero_alias(&decoded);
+        if (possible && state.bash_env_exported &&
+            shell_dep_doc_env_name_equals(doc, "BASH_ENV", 8))
+          state.bash_env_possible = true;
+        if (possible && state.posix_env_exported &&
+            shell_dep_doc_env_name_equals(doc, "ENV", 3))
+          state.posix_env_possible = true;
+      }
+      continue;
+    }
     if (graph->nodes[node].type != SHELL_NODE_CMD)
       continue;
     shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
+    assignment_only = !cmd->effective_command_known && !cmd->token_count;
     if (!cmd->effective_command_known ||
         cmd->effective_command_token >= cmd->token_count)
       continue;
@@ -1570,35 +1675,55 @@ static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
     if (cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE &&
         (dep_static_word_names(&decoded, "bash") ||
          dep_static_word_names(&decoded, "rbash")) &&
-        ((bash_env &&
+        ((state.bash_env_possible &&
           dep_prior_export_may_feed_bash(cmd, "BASH_ENV=/dev/stdin")) ||
-         (posix_env && dep_prior_export_may_feed_bash(cmd, "ENV=/dev/stdin"))))
+         (state.posix_env_possible &&
+          dep_prior_export_may_feed_bash(cmd, "ENV=/dev/stdin"))))
       cmd->stdin_code = SHELL_DEP_STDIN_CODE_UNKNOWN;
 
-    /* These commands can persistently export values for a later invocation.
-     * Their invocation is bounded/qualified by the source parser; even if
-     * their runtime reachability is uncertain, UNKNOWN is the safe join. */
     bool export_builtin = dep_token_static_equals(&executable, "export");
     bool declaration = dep_token_static_equals(&executable, "declare") ||
                        dep_token_static_equals(&executable, "typeset");
-    if (!export_builtin && !declaration)
+    if (export_builtin || declaration) {
+      bool exports = export_builtin;
+      bool disables_export = false;
+      for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
+           ++i) {
+        dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
+        if (dep_token_static_equals(&word, "-x"))
+          exports = true;
+        if (export_builtin && dep_token_static_equals(&word, "-n"))
+          disables_export = true;
+      }
+      if (disables_export)
+        continue;
+      for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
+           ++i) {
+        dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
+        dep_stdin_note_export_word(&word, &state, exports);
+      }
       continue;
-    bool exports = export_builtin;
-    bool disables_export = false;
-    for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
-         ++i) {
-      dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
-      if (dep_token_static_equals(&word, "-x"))
-        exports = true;
-      if (export_builtin && dep_token_static_equals(&word, "-n"))
-        disables_export = true;
     }
-    if (!exports || disables_export)
-      continue;
-    for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
-         ++i) {
-      dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
-      dep_stdin_note_export_word(&word, &bash_env, &posix_env);
+
+    if (dep_token_static_equals(&executable, "read")) {
+      /* Without evaluating the input bytes, any reached read target can
+       * become a descriptor-zero startup pathname. */
+      for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
+           ++i) {
+        dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
+        dep_stdin_note_written_name(&word, &state);
+      }
+    } else if (dep_token_static_equals(&executable, "printf")) {
+      /* printf -v NAME formats into the variable NAME instead of stdout. */
+      for (uint32_t i = cmd->effective_command_token + 1;
+           i + 1 < cmd->token_count; ++i) {
+        dep_token_t option = {cmd->tokens[i], cmd->token_lens[i]};
+        if (!dep_token_static_equals(&option, "-v"))
+          continue;
+        dep_token_t name = {cmd->tokens[i + 1], cmd->token_lens[i + 1]};
+        dep_stdin_note_written_name(&name, &state);
+        break;
+      }
     }
   }
 }
