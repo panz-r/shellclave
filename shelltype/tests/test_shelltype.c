@@ -5,6 +5,7 @@
 #include "../../tests/atomic_file_fixture.h"
 #include "arena.h"
 #include "crc32.h"
+#include "metadata.h"
 #include "shell_processor.h"
 #include "shelltype.h"
 #include "test_allocator.h"
@@ -246,6 +247,34 @@ static int unit_test_learner_state_transitions(void) {
   };
   ASSERT(st_learner_feed_tokens(learner, &oversized) == ST_ERR_INVALID);
   ASSERT(learner->trie.total_commands == 6);
+  st_learner_free(learner);
+  return 1;
+}
+
+static int unit_test_short_uuid_span(void) {
+  st_learner_t *learner = st_learner_new(NULL);
+  ASSERT(learner != NULL);
+  /* An exact-size allocation exposes the overread under AddressSanitizer. */
+  char *span = malloc(1);
+  ASSERT(span != NULL);
+  span[0] = 'x';
+  st_token_t token = {.text = span, .text_length = 1, .type = ST_TYPE_UUID};
+  st_token_array_t typed = {.tokens = &token, .count = 1};
+  ASSERT(st_learner_feed_tokens(learner, &typed) == ST_OK);
+  free(span);
+  ASSERT(learner->trie.root->num_children == 1);
+  st_node_t *node = learner->trie.root->children[0];
+  ASSERT(node->common_metadata == ST_META_NONE && node->metadata_mixed);
+  /* A readable version-like byte is not enough to establish UUID metadata. */
+  char short_version[] = "xxxxxxxxxxxxxx4";
+  token.text = short_version;
+  token.text_length = sizeof(short_version) - 1;
+  st_learner_free(learner);
+  learner = st_learner_new(NULL);
+  ASSERT(learner != NULL);
+  ASSERT(st_learner_feed_tokens(learner, &typed) == ST_OK);
+  node = learner->trie.root->children[0];
+  ASSERT(node->common_metadata == ST_META_NONE && node->metadata_mixed);
   st_learner_free(learner);
   return 1;
 }
@@ -1615,6 +1644,7 @@ static int run_unit(int argc, char **argv) {
   printf("Running shelltype unit tests...\n\n");
   TEST(unit_test_learner_state_transitions);
   TEST(unit_test_learner_input_boundaries);
+  TEST(unit_test_short_uuid_span);
   TEST(unit_test_learner_configuration_boundaries);
   TEST(unit_test_learner_stats_contract);
   TEST(unit_test_independent_two_token_learner_oracle);

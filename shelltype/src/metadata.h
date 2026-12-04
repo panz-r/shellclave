@@ -145,10 +145,11 @@ st_metadata_lookup(st_token_type_t type, const char *name) {
   return name ? st_metadata_lookup_span(type, name, strlen(name)) : NULL;
 }
 
-/* Derive closed metadata from an already-classified concrete value. The caller
- * supplies a valid type and the correct classification for NUL-free values;
- * text references length readable bytes, even when length is zero. No syntax
- * parsing, classification or token-size validation is repeated here.
+/* Derive closed metadata from a concrete value. The caller supplies a valid
+ * type and text references length readable bytes, even when length is zero.
+ * Internal classifiers supply matching types; public token feeds may supply
+ * caller classifications. Fixed-offset metadata validates its required span,
+ * but syntax parsing and classification are not repeated here.
  *
  * This is the shared definition used by runtime parameter matching and learner
  * evidence. Metadata is textual: a caller-classified binary token has no value
@@ -173,6 +174,9 @@ static inline SHELL_NONNULL(2) st_metadata_id_t
     return metadata ? metadata->id : ST_META_NONE;
   }
   case ST_TYPE_UUID:
+    /* UUID version metadata requires the canonical 36-byte span. */
+    if (length != 36)
+      return ST_META_NONE;
     return text[14] == '4'   ? ST_META_UUID_V4
            : text[14] == '5' ? ST_META_UUID_V5
                              : ST_META_NONE;
