@@ -1975,6 +1975,52 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"bash -s -c 'echo C'", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -c \"$cmd\"", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -- script.sh", SHELL_DEP_STDIN_CODE_NONE},
+      /* File arguments can name the process's input descriptor. In that case
+       * Bash reads or parses stdin as its script, depending on -n and other
+       * options. The resource aliases are not guaranteed on every executor,
+       * so the safe answer is UNKNOWN rather than NONE. */
+      {"bash /dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -- /dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Bash can also source an explicit interactive startup file from fd 0,
+       * even when a -c command or separate script supplies its main code. */
+      {"bash --rcfile /dev/stdin -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --init-file /dev/fd/0 -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /dev/stdin -i /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /dev/stdin -i -n -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* An rcfile is not read as startup shell code without -i. */
+      {"bash --rcfile /dev/stdin -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --norc --rcfile /dev/stdin -i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/stdin -i +i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/stdin --rcfile /dev/null -i -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/stdin -i -s", SHELL_DEP_STDIN_CODE_EXECUTES},
+      /* Noninteractive Bash also sources BASH_ENV before -c or a script. */
+      {"BASH_ENV=/dev/stdin bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/fd/0 bash /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=\"/dev/stdin\" bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=$startup bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin bash -c \"$cmd\"", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin bash -s", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"BASH_ENV=/dev/null bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin BASH_ENV=/dev/null bash -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin bash -i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      /* In interactive POSIX mode Bash reads ENV instead of BASH_ENV. */
+      {"ENV=/dev/stdin bash --posix -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/fd/0 bash -o posix -i /dev/null",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=$startup bash --posix -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin bash --posix -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin bash -i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin bash --posix -i +o posix -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin ENV=/dev/null bash --posix -i -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -n /dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /dev/fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /proc/self/fd/0", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"exec bash /dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"command bash /dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash script.sh", SHELL_DEP_STDIN_CODE_NONE},
       {"bash - script.sh", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -n script.sh", SHELL_DEP_STDIN_CODE_NONE},
@@ -2021,6 +2067,7 @@ TEST(bash_stdin_code_invocation_grammar) {
       printf("\n    stdin code: %s => %d\n", source,
              graph.nodes[consumer].cmd.stdin_code);
     ASSERT(graph.nodes[consumer].cmd.stdin_code == cases[i].code);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
     ASSERT(graph.nodes[0].type != SHELL_NODE_CMD ||
            graph.nodes[0].cmd.stdin_code == SHELL_DEP_STDIN_CODE_NONE ||
            consumer == 0);

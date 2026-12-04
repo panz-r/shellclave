@@ -1207,6 +1207,55 @@ static SHELL_NONNULL(1, 2) bool dep_static_word_names(
          (word->length == length || end[-(ptrdiff_t)length - 1] == '/');
 }
 
+/* Standard fd-0 spellings can cause a named input file to consume the
+ * process's inherited stdin as shell source. These names are not guaranteed
+ * on every executor, so even a static spelling does not prove availability. */
+static SHELL_NONNULL(1) bool dep_stdin_fd_zero_alias(
+    const dep_static_word_t *word) {
+  return dep_static_word_is(word, "/dev/stdin") ||
+         dep_static_word_is(word, "/dev/fd/0") ||
+         dep_static_word_is(word, "/proc/self/fd/0");
+}
+
+/* Explicit startup-file assignments can supply stdin code even when -c or
+ * a script filename supplies the command body. The last scalar assignment to
+ * each variable wins. Dynamic values and appends remain possibly fd 0. */
+typedef struct {
+  bool bash_env;
+  bool posix_env;
+} dep_bash_startup_env_t;
+
+static SHELL_NONNULL(1) dep_bash_startup_env_t
+    dep_bash_startup_env(const dep_token_list_t *tokens, uint32_t command) {
+  dep_bash_startup_env_t result = {0};
+  for (uint32_t i = 0; i < command; i++) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *token = &tokens->tokens[i];
+    shell_source_assignment_word_t assignment;
+    /* The first ordinary command word (including a wrapper) ends its prefix. */
+    if (!shell_source_parse_scalar_assignment_word(token->start, token->len,
+                                                   &assignment))
+      break;
+    bool is_bash_env =
+        assignment.name_end == 8 && memcmp(token->start, "BASH_ENV", 8) == 0;
+    bool is_posix_env =
+        assignment.name_end == 3 && memcmp(token->start, "ENV", 3) == 0;
+    if (!is_bash_env && !is_posix_env)
+      continue;
+    dep_token_t value = {token->start + assignment.equals + 1,
+                         token->len - assignment.equals - 1};
+    dep_static_word_t decoded;
+    bool possible = assignment.append || !dep_static_word(&value, &decoded) ||
+                    dep_stdin_fd_zero_alias(&decoded);
+    if (is_bash_env)
+      result.bash_env = possible;
+    else
+      result.posix_env = possible;
+  }
+  return result;
+}
+
 /* The reference Bash's invocation grammar for the executed command at index
  * command of tokens (see shell_dep_stdin_code_t). Leading arguments are first
  * matched against Bash's long option names with one or two hyphens, so
@@ -1231,7 +1280,9 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       "noprofile", "norc",       "posix",           "pretty-print",
       "rcfile",    "restricted", "verbose",         "version"};
   bool longs = true, command_string = false, stdin_flag = false, noexec = false,
-       dump_strings = false, pretty_print = false, interactive = false;
+       dump_strings = false, pretty_print = false, interactive = false,
+       startup_stdin_possible = false, posix_mode = false, norc = false;
+  dep_bash_startup_env_t env = dep_bash_startup_env(tokens, command);
   bool options_ended = false;
   uint32_t i = command + 1;
   for (; i < tokens->count; i++) {
@@ -1239,8 +1290,10 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       continue;
     dep_static_word_t word;
     if (!dep_static_word(&tokens->tokens[i], &word))
-      return command_string ? SHELL_DEP_STDIN_CODE_NONE
-                            : SHELL_DEP_STDIN_CODE_UNKNOWN;
+      return command_string && !startup_stdin_possible && !env.bash_env &&
+                     !env.posix_env
+                 ? SHELL_DEP_STDIN_CODE_NONE
+                 : SHELL_DEP_STDIN_CODE_UNKNOWN;
     if (dep_static_word_is(&word, "-") || dep_static_word_is(&word, "--")) {
       options_ended = true;
       i++;
@@ -1271,6 +1324,10 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
           dump_strings = true;
         else if (!strcmp(name, "pretty-print"))
           pretty_print = true;
+        else if (!strcmp(name, "posix"))
+          posix_mode = true;
+        else if (!strcmp(name, "norc"))
+          norc = true;
         else if (!strcmp(name, "rcfile") || !strcmp(name, "init-file")) {
           uint32_t operand = i + 1;
           while (operand < tokens->count &&
@@ -1284,6 +1341,10 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
           dep_static_word_t file;
           if (!dep_static_word(&tokens->tokens[operand], &file))
             return SHELL_DEP_STDIN_CODE_UNKNOWN;
+          /* An interactive Bash sources its explicit rcfile before running a
+           * -c command or a named script. That rcfile can itself be fd 0,
+           * irrespective of which source supplies the main command. */
+          startup_stdin_possible = dep_stdin_fd_zero_alias(&file);
           i = operand;
         }
         continue;
@@ -1316,8 +1377,10 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
         if (operand < tokens->count) {
           dep_static_word_t name;
           if (!dep_static_word(&tokens->tokens[operand], &name))
-            return command_string ? SHELL_DEP_STDIN_CODE_NONE
-                                  : SHELL_DEP_STDIN_CODE_UNKNOWN;
+            return command_string && !startup_stdin_possible && !env.bash_env &&
+                           !env.posix_env
+                       ? SHELL_DEP_STDIN_CODE_NONE
+                       : SHELL_DEP_STDIN_CODE_UNKNOWN;
           /* No option name is longer than the head kept of a word. */
           if (name.length > DEP_WORD_HEAD ||
               !(letter == 'o'
@@ -1326,27 +1389,37 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
             return SHELL_DEP_STDIN_CODE_NONE;
           if (letter == 'o' && dep_static_word_is(&name, "noexec"))
             noexec = minus;
+          if (letter == 'o' && dep_static_word_is(&name, "posix"))
+            posix_mode = minus;
           i = operand;
         }
       } else if (!memchr("lrabefhkmptuvxBCEHPT", letter, 20))
         return SHELL_DEP_STDIN_CODE_NONE;
     }
   }
-  if (command_string)
-    return SHELL_DEP_STDIN_CODE_NONE;
   bool operand = false;
-  for (; !stdin_flag && i < tokens->count; i++) {
+  for (; !command_string && !stdin_flag && i < tokens->count; i++) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     dep_static_word_t word;
     /* A dynamic operand may expand to no word at all. */
     if (!dep_static_word(&tokens->tokens[i], &word))
       return SHELL_DEP_STDIN_CODE_UNKNOWN;
+    /* A script-file operand normally replaces stdin as the script source,
+     * but these conventional descriptor paths can refer to the inherited
+     * fd 0 itself. They are subject to the executor's filesystem and fd
+     * state; do not conclude that stdin cannot be shell code. */
+    if (dep_stdin_fd_zero_alias(&word))
+      return SHELL_DEP_STDIN_CODE_UNKNOWN;
     operand = true;
     break;
   }
-  if (operand)
-    return SHELL_DEP_STDIN_CODE_NONE;
+  if (command_string || operand)
+    return (startup_stdin_possible && interactive && !posix_mode && !norc) ||
+                   (env.bash_env && !interactive && !posix_mode) ||
+                   (env.posix_env && interactive && posix_mode)
+               ? SHELL_DEP_STDIN_CODE_UNKNOWN
+               : SHELL_DEP_STDIN_CODE_NONE;
   if (incomplete && !options_ended)
     return SHELL_DEP_STDIN_CODE_UNKNOWN;
   if (stdin_required)
