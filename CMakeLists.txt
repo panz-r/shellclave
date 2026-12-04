@@ -763,6 +763,12 @@ if(BUILD_TESTING)
       "${shellclave_command_fixture_json}")
   set_tests_properties(shellsplit_sanitize_command_fixtures
     PROPERTIES LABELS "fixtures;shellsplit")
+  add_test(NAME shellsplit_fixture_syntax_normalization
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fixture_syntax_normalization.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/shellsplit/tools/sanitize_command_fixtures.py")
+  set_tests_properties(shellsplit_fixture_syntax_normalization PROPERTIES
+    LABELS "fixtures;shellsplit")
   target_compile_definitions(shellgate_io_test PRIVATE
     SHELLGATE_TEST_ALLOCATOR SHELLGATE_TEST_IO)
   target_include_directories(shellgate_io_test PRIVATE

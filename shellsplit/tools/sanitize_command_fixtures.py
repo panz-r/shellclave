@@ -121,7 +121,7 @@ SCP_ENDPOINT = re.compile(
 )
 
 USER_HOST = re.compile(
-    r"\b[A-Za-z0-9_.-]+@(?:\[[^\]\s]+\]|[A-Za-z0-9.-]+)"
+    r"\b[A-Za-z0-9_.-]+@(?P<host>\[[^\]\s]+\]|[A-Za-z0-9.-]+)"
 )
 
 IPV4_ADDRESS = re.compile(
@@ -216,9 +216,10 @@ HOST_OPTION_ARITY = {
     "ncat": frozenset({"-e", "-i", "-l", "-p", "-s", "-w"}),
     "netcat": frozenset({"-e", "-I", "-i", "-P", "-p", "-s", "-T", "-w", "-X", "-x"}),
 }
-TRANSFER_OPTION_ARITY = frozenset(
-    {"-e", "-T", "-S", "-P", "--rsh", "--rsync-path", "--port"}
-)
+TRANSFER_OPTION_ARITY = {
+    "scp": frozenset({"-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-S", "-X"}),
+    "rsync": frozenset({"-e", "-T", "--rsh", "--rsync-path", "--port"}),
+}
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*\Z")
 
 
@@ -253,6 +254,22 @@ def normalize_uri_endpoint(match: re.Match[str]) -> str:
 def normalize_scp_endpoint(match: re.Match[str]) -> str:
     _require_literal_endpoint(match)
     return f"user@example.invalid:org/repo{_remote_suffix(match.group('path'))}"
+
+
+def normalize_user_host(match: re.Match[str]) -> str:
+    host = match.group("host")
+    if host.startswith("["):
+        # Arbitrary bracket contents can contain a glob or shell operator.
+        # A scope identifier may also contain such bytes. Refuse ambiguous
+        # spellings; preserve the brackets of a literal IPv6 address.
+        if not re.fullmatch(r"[0-9A-Fa-f:.]+", host[1:-1]):
+            raise _Unanonymizable
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            raise _Unanonymizable from None
+        return "user@[2001:db8::1]"
+    return "user@example.invalid"
 
 
 def _shell_words(command: str) -> list[tuple[int, int, str]]:
@@ -462,7 +479,7 @@ def _normalize_contextual_endpoints(command: str) -> str:
                 if operand is None:
                     continue
                 value, quote = operand
-                if value in TRANSFER_OPTION_ARITY:
+                if value in TRANSFER_OPTION_ARITY[command_name]:
                     index = _next_operand(words, index)
                     continue
                 if value.startswith("-"):
@@ -502,6 +519,12 @@ def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
     ):
         return None
 
+    # Transliteration can introduce identifier characters, turning a literal
+    # into a parameter reference or assignment. Without full shell context,
+    # refuse these ambiguous combinations instead of changing their syntax.
+    if not command.isascii() and any(char in command for char in "$="):
+        return None
+
     for original, replacement in PATH_REPLACEMENTS:
         command = command.replace(original, replacement)
     try:
@@ -511,9 +534,9 @@ def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
             command = pattern.sub(replacement, command)
         command = URI_ENDPOINT.sub(normalize_uri_endpoint, command)
         command = SCP_ENDPOINT.sub(normalize_scp_endpoint, command)
+        command = USER_HOST.sub(normalize_user_host, command)
     except _Unanonymizable:
         return None
-    command = USER_HOST.sub("user@example.invalid", command)
     # Match the entire mixed IPv6/IPv4 spelling before rewriting standalone
     # IPv4 addresses. Rewriting its dotted tail first would corrupt the IPv6.
     command = _normalize_ipv6_literals(command)
