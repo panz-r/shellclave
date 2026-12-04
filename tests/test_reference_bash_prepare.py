@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Exercise the reference-Bash checksum paths without downloading Bash."""
+
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    scripts = root / "repo/scripts"
+    scripts.mkdir(parents=True)
+    script = scripts / "prepare-reference-bash"
+    shutil.copy2(sys.argv[1], script)
+    source = root / "bash-5.3"
+    source.mkdir()
+    configure = source / "configure"
+    configure.write_text('#!/bin/sh\nprintf "%s" "${1#--prefix=}" > prefix\n')
+    configure.chmod(0o700)
+    archive = root / "bash-5.3.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(source, arcname=source.name)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (scripts / "reference-bash.sha256").write_text(
+        f"# version=5.3.20\n{digest}  {archive.name}\n")
+    tools = root / "bin"
+    tools.mkdir()
+    # Only the download and build steps are substitutes. The script runs its
+    # actual checksum, cache, locking, extraction and version-check logic.
+    curl = tools / "curl"
+    curl.write_text('''#!/bin/bash
+set -eu
+[ "${FAIL_DOWNLOAD:-0}" = 0 ] || exit 1
+while [ "$1" != --output ]; do shift; done
+cp "$TEST_ARCHIVE" "$2"
+''')
+    make = tools / "make"
+    make.write_text('''#!/bin/bash
+set -eu
+if [ "$1" = install ]; then
+    prefix=$(cat prefix)
+    mkdir -p "$prefix/bin"
+    printf '#!/bin/sh\\nprintf 5.3.20\\n' > "$prefix/bin/bash"
+    chmod +x "$prefix/bin/bash"
+fi
+''')
+    for tool in (curl, make):
+        tool.chmod(0o700)
+    env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+               TEST_ARCHIVE=str(archive))
+    for name in ("ordinary", "cache\nwith newline", "cache trailing\n",
+                 r"cache\with backslash"):
+        cache = root / name
+        result = subprocess.run([str(script), str(cache)], env=env,
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, (name, result.stderr)
+        executable = Path(result.stdout.rstrip("\n"))
+        assert executable.is_file(), executable
+        assert cache in executable.parents, executable
+        # Force a rebuild but retain the valid downloaded archive. No new
+        # download may be needed merely because of the cache pathname.
+        shutil.rmtree(executable.parent.parent)
+        result = subprocess.run([str(script), str(cache)],
+                                env=dict(env, FAIL_DOWNLOAD="1"),
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, (name, result.stderr)
+        assert Path(result.stdout.rstrip("\n")).is_file()
+        shutil.rmtree(executable.parent.parent)
+        (cache / "downloads" / archive.name).write_bytes(b"corrupt")
+        result = subprocess.run([str(script), str(cache)],
+                                env=dict(env, FAIL_DOWNLOAD="1"),
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode != 0, name
+    # A bad download must also fail the checksum before attempting extraction.
+    bad = root / "wrong-download"
+    bad.write_bytes(b"corrupt")
+    result = subprocess.run([str(script), str(root / "bad-cache")],
+                            env=dict(env, TEST_ARCHIVE=str(bad)),
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0
+    assert "checksum mismatch" in result.stderr

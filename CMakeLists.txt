@@ -469,6 +469,11 @@ if(BUILD_TESTING)
       -DSHELLCLAVE_BASH_EXECUTABLE=${SHELLCLAVE_BASH_EXECUTABLE}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_reference_bash.cmake)
   set_tests_properties(shellclave_reference_bash_contract PROPERTIES LABELS cmake)
+  add_test(NAME shellclave_reference_bash_prepare
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_bash_prepare.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare-reference-bash")
+  set_tests_properties(shellclave_reference_bash_prepare PROPERTIES LABELS cmake TIMEOUT 30)
   if(SHELLCLAVE_BASH_EXECUTABLE)
     add_test(NAME shellsplit_bash_async_stdin
       COMMAND ${CMAKE_COMMAND}

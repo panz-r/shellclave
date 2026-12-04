@@ -19,7 +19,9 @@ for command in curl sha256sum tar patch make cc flock; do
   fi
 done
 mkdir -p "$cache_root"
-cache_root=$(cd "$cache_root" && pwd)
+# Preserve a trailing newline in a directory name across command substitution.
+cache_root=$(CDPATH= cd -- "$cache_root" && printf '%s.' "$PWD")
+cache_root=${cache_root%.}
 # Serialize builders sharing this cache. The recipe digest invalidates a
 # cached build when either its source pin or build instructions change.
 exec 9>"$cache_root/.lock"
@@ -34,6 +36,14 @@ if [ -x "$executable" ] &&
   exit 0
 fi
 
+# Hash through stdin so filenames containing newlines or backslashes cannot
+# be interpreted as part of a checksum-file record by sha256sum --check.
+verify_artifact() {
+  local actual
+  actual=$(sha256sum < "$1") || return 1
+  [ "${actual%% *}" = "$2" ]
+}
+
 downloads="$cache_root/downloads"
 mkdir -p "$downloads"
 while read -r checksum filename; do
@@ -42,7 +52,7 @@ while read -r checksum filename; do
   fi
   artifact="$downloads/$filename"
   if [ -f "$artifact" ] &&
-     printf '%s  %s\n' "$checksum" "$artifact" | sha256sum --check --status; then
+     verify_artifact "$artifact" "$checksum"; then
     continue
   fi
   case "$filename" in
@@ -52,7 +62,10 @@ while read -r checksum filename; do
   esac
   curl --fail --location --silent --show-error --retry 3 --max-time 120 \
     "$url" --output "$artifact"
-  printf '%s  %s\n' "$checksum" "$artifact" | sha256sum --check >&2
+  if ! verify_artifact "$artifact" "$checksum"; then
+    echo "prepare-reference-bash: checksum mismatch for $filename" >&2
+    exit 1
+  fi
 done <"$manifest"
 
 build_directory=$(mktemp -d "$cache_root/build.XXXXXX")
