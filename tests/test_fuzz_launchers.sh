@@ -122,7 +122,7 @@ SYSTEMD
             FUZZ_BUILD_DIR="$tree/build" FUZZ_MEMORY_LIMIT=64M \
             bash "$launcher" 1 60 >"$tree/scope.log" 2>&1 ||
             fail "$component: scoped run failed"
-        grep -q "MemoryMax=64M" "$tree/systemd-run.log" 2>/dev/null ||
+        grep -q "MemoryMax=67108864" "$tree/systemd-run.log" 2>/dev/null ||
             fail "$component: the memory limit did not reach systemd-run"
         grep -q "enforced through systemd" "$tree/scope.log" ||
             fail "$component: the isolation was not reported"

@@ -97,13 +97,75 @@ MOCK
     child=$!
     echo "$child" > "$fake/test/cgroup.procs"
     sed '/^# Main$/,$d' "$wrapper" > "$tree/cleanup.sh"
-    printf '\nCGROUP_NAME=test\ncleanup_cgroup\ntrap - EXIT\n' >> "$tree/cleanup.sh"
+    printf '\nCGROUP_NAME=test\nOWNED_V2=true\ncleanup_cgroup\ntrap - EXIT\n' >> "$tree/cleanup.sh"
     bash "$tree/cleanup.sh" >"$tree/cleanup.log" 2>&1
     sleep 0.1
     check "$component v2 cleanup kills survivors without cgroup.kill" stopped "$child"
     check "$component v2 cleanup never migrates survivors" no_file "$fake/cgroup.procs"
     kill -KILL "$child" 2>/dev/null || true
     wait "$child" 2>/dev/null || true
+
+    # A stale PID-named directory belongs to another session. Refuse it
+    # without changing its settings or asking the kernel to kill its members.
+    # The v1 CPU collision happens after creating our own memory directory.
+    for controller in v2 memory cpu; do
+        rm -rf "$fake" "$tree/started" "$tree/stale-path"
+        mkdir -p "$fake/memory" "$fake/cpu"
+        [ "$controller" != v2 ] || touch "$fake/cgroup.controllers"
+        cat > "$tree/preexisting.sh" <<'MOCK'
+if [ "$STALE_CONTROLLER" = v2 ]; then
+    stale="$FAKE_CGROUP/$CGROUP_NAME"
+else
+    stale="$FAKE_CGROUP/$STALE_CONTROLLER/$CGROUP_NAME"
+fi
+/bin/mkdir "$stale"
+printf '%s' "$stale" > "$STALE_PATH"
+printf 'unchanged\n' > "$stale/cgroup.kill"
+printf 'unchanged\n' > "$stale/tasks"
+# The synthetic controller must not deliver signals to any real PID.
+kill() { :; }
+MOCK
+        sed '/^CGROUP_NAME=/r '"$tree/preexisting.sh" "$wrapper" > "$tree/stale.sh"
+        PATH="$tree/bin:$PATH" STALE_CONTROLLER=$controller FAKE_CGROUP="$fake" \
+            STALE_PATH="$tree/stale-path" bash "$tree/stale.sh" \
+            touch "$tree/started" >"$tree/stale-$controller.log" 2>&1
+        code=$?
+        stale=$(cat "$tree/stale-path")
+        check "$component $controller existing cgroup returns error" nonzero "$code"
+        check "$component $controller existing cgroup prevents exec" no_file "$tree/started"
+        check "$component $controller leaves foreign kill control alone" grep -qx unchanged "$stale/cgroup.kill"
+        check "$component $controller leaves foreign tasks alone" grep -qx unchanged "$stale/tasks"
+    done
+
+    # Invalid settings must not start a workload, even on a fake controller
+    # whose ordinary files accept writes a real kernel might reject. Disable
+    # signaling in this isolated variant of the wrapper.
+    sed '/^# Main$/a kill() { :; }' "$wrapper" > "$tree/memory-settings.sh"
+    for spec in "max 80%" "64M nonsense" "64M 101%" "64M 128M" \
+                "0 80%" "9223372036854775808 80%"; do
+        read -r limit high <<< "$spec"
+        rm -rf "$fake" "$tree/started"
+        mkdir -p "$fake"
+        touch "$fake/cgroup.controllers"
+        PATH="$tree/bin:$PATH" FUZZ_MEMORY_LIMIT="$limit" FUZZ_MEMORY_HIGH="$high" \
+            bash "$tree/memory-settings.sh" touch "$tree/started" >"$tree/memory-settings.log" 2>&1
+        code=$?
+        check "$component rejects memory settings $spec" nonzero "$code"
+        check "$component invalid memory settings prevent exec $spec" no_file "$tree/started"
+    done
+    # Large finite limits must not overflow the percentage calculation.
+    for spec in "64M 80% 53687091" "9223372036854775807 100% 9223372036854775807"; do
+        read -r limit high expected <<< "$spec"
+        rm -rf "$fake" "$tree/started"
+        mkdir -p "$fake"
+        touch "$fake/cgroup.controllers"
+        PATH="$tree/bin:$PATH" FUZZ_MEMORY_LIMIT="$limit" FUZZ_MEMORY_HIGH="$high" \
+            bash "$tree/memory-settings.sh" touch "$tree/started" >"$tree/memory-settings.log" 2>&1
+        code=$?
+        check "$component accepts memory settings $limit $high" test "$code" -eq 0
+        actual=$(cat "$fake"/readonlybox_fuzz_*/memory.high 2>/dev/null)
+        check "$component calculates watermark $limit $high" test "$actual" = "$expected"
+    done
 
     # The normal success path and the workload's exit status still work.
     rm -rf "$fake" "$tree/started"
@@ -184,10 +246,11 @@ MOCK
         code=$?
         check "$component watchdog session exits successfully" test "$code" -eq 0
         rm -f "$tree/$component/fuzz/memory_watchdog.sh"
+    fi
 
-        # Shorten GNU timeout's durations without changing its signal policy.
-        # The old launcher leaves a TERM-ignoring workload running forever.
-        cat > "$tree/bin/timeout" <<'MOCK'
+    # Shorten GNU timeout's durations without changing its signal policy.
+    # The old launcher leaves a TERM-ignoring workload running forever.
+    cat > "$tree/bin/timeout" <<'MOCK'
 #!/bin/bash
 if [ "${MOCK_RUN:-}" != timeout ] || [ "$1" = -s ]; then
     exec /usr/bin/timeout "$@"
@@ -201,22 +264,21 @@ fi
 shift
 exec /usr/bin/timeout "${opts[@]}" 0.5s "$@"
 MOCK
-        chmod +x "$tree/bin/timeout"
-        launch timeout &
-        runner=$!
-        for _ in {1..60}; do
-            [ -s "$tree/timeout-fuzzer.pid" ] && break
-            sleep 0.05
-        done
-        sleep 1.5
-        timed=$(cat "$tree/timeout-fuzzer.pid" 2>/dev/null || echo 0)
-        check "$component timeout workload started" test "$timed" -gt 1
-        check "$component timeout escalates past ignored TERM" stopped "$timed"
-        # Clean up the old behavior too, so this regression never leaks jobs.
-        timeout_pid=$(cat "$tree/timeout.pid" 2>/dev/null || echo 0)
-        if live "$timed"; then kill -KILL "$timed" 2>/dev/null || true; fi
-        if live "$timeout_pid"; then kill -KILL "$timeout_pid" 2>/dev/null || true; fi
-        wait "$runner" 2>/dev/null || true
-    fi
+    chmod +x "$tree/bin/timeout"
+    launch timeout &
+    runner=$!
+    for _ in {1..60}; do
+        [ -s "$tree/timeout-fuzzer.pid" ] && break
+        sleep 0.05
+    done
+    sleep 1.5
+    timed=$(cat "$tree/timeout-fuzzer.pid" 2>/dev/null || echo 0)
+    check "$component timeout workload started" test "$timed" -gt 1
+    check "$component timeout escalates past ignored TERM" stopped "$timed"
+    # Clean up the old behavior too, so this regression never leaks jobs.
+    timeout_pid=$(cat "$tree/timeout.pid" 2>/dev/null || echo 0)
+    if live "$timed"; then kill -KILL "$timed" 2>/dev/null || true; fi
+    if live "$timeout_pid"; then kill -KILL "$timeout_pid" 2>/dev/null || true; fi
+    wait "$runner" 2>/dev/null || true
 done
 exit "$status"

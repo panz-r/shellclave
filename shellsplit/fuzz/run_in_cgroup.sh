@@ -9,6 +9,10 @@ MEMORY_LIMIT="${FUZZ_MEMORY_LIMIT:-8G}"
 # High-water mark for early kill (80% of limit)
 MEMORY_HIGH="${FUZZ_MEMORY_HIGH:-80%}"
 CGROUP_NAME="readonlybox_fuzz_$$"
+# A PID-derived name can already exist after a crashed session or PID reuse.
+# Only directories created by this invocation belong to its EXIT handler.
+OWNED_V2=false
+OWNED_V1=()
 
 # OOM score adjustment - make fuzzer processes more likely to be killed
 OOM_SCORE_ADJ=1000
@@ -21,7 +25,7 @@ fi
 
 cleanup_cgroup() {
     if [ "$CGROUP_VERSION" = "2" ]; then
-        if [ -d "/sys/fs/cgroup/$CGROUP_NAME" ]; then
+        if [ "$OWNED_V2" = true ] && [ -d "/sys/fs/cgroup/$CGROUP_NAME" ]; then
             # Prefer the kernel's atomic cgroup-wide kill. Older kernels may
             # not have cgroup.kill, and the write can fail. Never release a
             # surviving workload into the unrestricted parent.
@@ -35,7 +39,7 @@ cleanup_cgroup() {
         fi
     else
         # cgroup v1
-        for ctrl in memory cpu; do
+        for ctrl in "${OWNED_V1[@]}"; do
             if [ -d "/sys/fs/cgroup/$ctrl/$CGROUP_NAME" ]; then
                 # Kill all processes
                 for pid in $(cat "/sys/fs/cgroup/$ctrl/$CGROUP_NAME/tasks" 2>/dev/null || true); do
@@ -52,21 +56,39 @@ trap cleanup_cgroup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-setup_cgroup_v2() {
-    local limit_bytes high_bytes
-    # Convert to bytes
-    limit_bytes=$(numfmt --from=iec "$MEMORY_LIMIT" 2>/dev/null || echo "$MEMORY_LIMIT")
-
-    # Calculate high watermark (80% of limit for early pressure)
-    if [[ "$MEMORY_HIGH" == *% ]]; then
-        local pct="${MEMORY_HIGH%\%}"
-        high_bytes=$((limit_bytes * pct / 100))
-    else
-        high_bytes=$(numfmt --from=iec "$MEMORY_HIGH" 2>/dev/null || echo "$limit_bytes")
+# Require finite, nonnegative values representable by Bash arithmetic.
+# numfmt alone also accepts values larger than a signed 64-bit integer.
+parse_memory_settings() {
+    local LC_ALL=C pct
+    if ! LIMIT_BYTES=$(numfmt --from=iec -- "$MEMORY_LIMIT" 2>/dev/null) ||
+       ! [[ "$LIMIT_BYTES" =~ ^[1-9][0-9]{0,18}$ ]] ||
+       { [ "${#LIMIT_BYTES}" -eq 19 ] && [[ "$LIMIT_BYTES" > 9223372036854775807 ]]; }; then
+        echo "ERROR: FUZZ_MEMORY_LIMIT must be a positive finite byte count" >&2
+        return 1
     fi
+    if [[ "$MEMORY_HIGH" == *% ]]; then
+        pct=${MEMORY_HIGH%\%}
+        if ! [[ "$pct" =~ ^(0|[1-9][0-9]?|100)$ ]]; then
+            echo "ERROR: FUZZ_MEMORY_HIGH percentage must be between 0 and 100" >&2
+            return 1
+        fi
+        # Divide first to avoid overflowing the product at large limits.
+        HIGH_BYTES=$((LIMIT_BYTES / 100 * pct + LIMIT_BYTES % 100 * pct / 100))
+    elif ! HIGH_BYTES=$(numfmt --from=iec -- "$MEMORY_HIGH" 2>/dev/null) ||
+         ! [[ "$HIGH_BYTES" =~ ^(0|[1-9][0-9]{0,18})$ ]] ||
+         { [ "${#HIGH_BYTES}" -eq 19 ] && [[ "$HIGH_BYTES" > 9223372036854775807 ]]; } ||
+         [ "$HIGH_BYTES" -gt "$LIMIT_BYTES" ]; then
+        echo "ERROR: FUZZ_MEMORY_HIGH must be a byte count within the memory limit" >&2
+        return 1
+    fi
+}
+
+setup_cgroup_v2() {
+    local limit_bytes=$LIMIT_BYTES high_bytes=$HIGH_BYTES
 
     # Create cgroup
-    mkdir -p "/sys/fs/cgroup/$CGROUP_NAME"
+    mkdir "/sys/fs/cgroup/$CGROUP_NAME"
+    OWNED_V2=true
 
     # Enable memory controller
     if [ -f /sys/fs/cgroup/cgroup.subtree_control ]; then
@@ -91,8 +113,7 @@ setup_cgroup_v2() {
 }
 
 setup_cgroup_v1() {
-    local limit_bytes
-    limit_bytes=$(numfmt --from=iec "$MEMORY_LIMIT" 2>/dev/null || echo "$MEMORY_LIMIT")
+    local limit_bytes=$LIMIT_BYTES
 
     # CPU-only isolation does not enforce the advertised memory limit.
     if [ ! -d /sys/fs/cgroup/memory ]; then
@@ -103,7 +124,8 @@ setup_cgroup_v1() {
     # Create cgroups in relevant controllers
     for ctrl in memory cpu; do
         if [ -d "/sys/fs/cgroup/$ctrl" ]; then
-            mkdir -p "/sys/fs/cgroup/$ctrl/$CGROUP_NAME"
+            mkdir "/sys/fs/cgroup/$ctrl/$CGROUP_NAME"
+            OWNED_V1+=("$ctrl")
         fi
     done
 
@@ -171,13 +193,16 @@ if [ $# -lt 1 ]; then
     exit 1
 fi
 
+# Validate configuration before touching controllers or starting a workload.
+parse_memory_settings || exit 1
+
 # Check if we can use cgroups (need root for cgroup creation)
 if [ "$(id -u)" != "0" ]; then
     echo "WARNING: cgroups require root. Trying systemd-run fallback..."
     # systemd-run provides similar protection via systemd
     exec systemd-run \
         --scope \
-        --property=MemoryMax="$MEMORY_LIMIT" \
+        --property=MemoryMax="$LIMIT_BYTES" \
         --property=MemorySwapMax=0 \
         --property=CPUQuota=80% \
         --user \

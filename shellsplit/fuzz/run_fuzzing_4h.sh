@@ -72,8 +72,11 @@ FUZZER_ARGS=(
 
 echo "Running $FUZZER_BIN for $DURATION seconds with $WORKERS workers"
 cd "$LOG_DIR"
-LOG="$LOG_DIR/fuzzer.log" setsid bash -c 'set -o pipefail; "$@" 2>&1 | tee "$LOG"' _ "$FUZZER_BIN" \
-  "${FUZZER_ARGS[@]}" &
+# Supervise the actual fuzzer, not an intermediate tee pipeline whose
+# early exit could stop timeout before it escalates to SIGKILL.
+echo "Fuzzer output: $LOG_DIR/fuzzer.log"
+setsid timeout --kill-after=5s "$((DURATION + 60))" "$FUZZER_BIN" \
+  "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 FUZZER_PID=$!
 fuzzer_status=0
 wait "$FUZZER_PID" || fuzzer_status=$?
