@@ -673,6 +673,10 @@ if(BUILD_TESTING)
   target_link_libraries(shelltype_unit_test PRIVATE shellsplit_test)
   shellclave_add_test(shelltype_policy_test shelltype/tests/test_policy.c shelltype_test)
   set_tests_properties(shelltype_policy_test PROPERTIES TIMEOUT 300)
+  shellclave_add_test(shelltype_policy_registration_test
+    shelltype/tests/test_policy_registration.c shelltype_test)
+  set_tests_properties(shelltype_policy_registration_test PROPERTIES
+    TIMEOUT 300 LABELS shelltype)
   # Always compile and exercise the real benchmark caller, even when optional
   # throughput executables are disabled. The test uses bounded iterations.
   shellclave_add_standalone_test(shelltype_policy_benchmark_test

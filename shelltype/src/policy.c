@@ -736,6 +736,14 @@ static child_entry_t *find_exact_wildcard_child(const policy_state_t *node,
 /* Forward declaration for is_explicit_wildcard (used by insert_child) */
 static bool is_explicit_wildcard(const char *text, st_token_type_t type);
 
+/* The last growth step is smaller than a doubling so the full uint16_t
+ * child-count range remains available. Callers check for a full node first. */
+static uint16_t next_children_alloc(uint16_t current) {
+  if (current == 0)
+    return 4;
+  return current > UINT16_MAX / 2 ? UINT16_MAX : (uint16_t)(current * 2);
+}
+
 /* A wildcard child must not already exist: the caller probes
  * find_exact_wildcard_child first. Duplicate literals are refused here.
  * Returns: -1 = allocation failure or duplicate literal, 0 = success (filter
@@ -803,10 +811,9 @@ static int insert_child(policy_state_t *node, st_policy_t *policy,
       .compound_capture_type = (uint8_t)token->capture_type};
 
   if (total + 1 > node->children_alloc) {
-    if (node->children_alloc > UINT16_MAX / 2)
+    if (node->children_alloc == UINT16_MAX)
       return -1;
-    uint16_t new_alloc =
-        node->children_alloc == 0 ? 4 : node->children_alloc * 2;
+    uint16_t new_alloc = next_children_alloc(node->children_alloc);
     if (!children_arena_grow(&policy->children_arena, &node->children_offset,
                              &node->children_alloc, new_alloc)) {
       return -1;
@@ -1222,6 +1229,9 @@ void st_policy_free(st_policy_t *policy) {
 static st_error_t remove_pattern_by_id_locked(st_policy_t *policy,
                                               uint16_t pid);
 
+static void remove_child_from_node(policy_state_t *node, st_policy_t *policy,
+                                   uint16_t child_idx, bool is_literal);
+
 /* Internal: add pattern assuming write lock is already held.
  *
  * Performs incremental subsumption checks:
@@ -1342,14 +1352,12 @@ static SHELL_NONNULL(1) st_error_t
     policy_state_t *parent = &policy->states.states[probe];
     uint16_t total = parent->literal_count + parent->wildcard_count;
     if (total + 1 > parent->children_alloc) {
-      if (parent->children_alloc > UINT16_MAX / 2) {
+      if (parent->children_alloc == UINT16_MAX) {
         free(to_remove);
         free_pattern_tokens(tokens, token_count);
         return ST_ERR_LIMIT;
       }
-      uint16_t slots = parent->children_alloc == 0
-                           ? 4
-                           : (uint16_t)(parent->children_alloc * 2);
+      uint16_t slots = next_children_alloc(parent->children_alloc);
       arena_bytes += (size_t)slots * sizeof(child_entry_t) + 7;
     }
     if (missing > 1)
@@ -1364,51 +1372,26 @@ static SHELL_NONNULL(1) st_error_t
     return ST_ERR_MEMORY;
   }
 
-  /* --- Trie insertion (existing logic) --- */
-  uint32_t current = 0;
+  /* Insert only the absent suffix. Until the registry entry is published,
+   * the suffix can be discarded without changing any existing rule. */
+  uint32_t current = probe;
+  size_t old_state_count = policy->states.count;
+  size_t inserted_count = 0;
+  st_error_t insertion_error = ST_ERR_MEMORY;
   bool needs_filter_rebuild = false;
 
-  for (size_t i = 0; i < token_count; i++) {
+  for (size_t i = first_missing; i < token_count; i++) {
+    uint32_t new_state = states_array_alloc(&policy->states);
+    if (new_state == UINT32_MAX)
+      goto insertion_failure;
     policy_state_t *node = &policy->states.states[current];
-    child_entry_t *existing = NULL;
-    char *arena_base = policy->children_arena.base;
-
-    /* Use is_explicit_wildcard to determine storage class.
-     * Tokens like "-v" (SHORTOPT) are classified types but NOT explicit
-     * wildcards, so they should be stored as literal children (match by text).
-     * Tokens like "#opt" (OPT) ARE explicit wildcards, stored as wildcard
-     * children. */
-    bool is_wild = is_explicit_wildcard(tokens[i].text, tokens[i].type);
-
-    if (!is_wild) {
-      existing = find_literal_child(node, arena_base, &tokens[i]);
-    } else {
-      existing = find_exact_wildcard_child(node, arena_base, tokens[i].type,
-                                           tokens[i].text);
-    }
-
-    if (existing) {
-      current = existing->target;
-    } else {
-      uint32_t new_state = states_array_alloc(&policy->states);
-      if (new_state == UINT32_MAX) {
-        free(to_remove);
-        free_pattern_tokens(tokens, token_count);
-        return ST_ERR_MEMORY;
-      }
-      /* states_array_alloc() may realloc the state array. Re-resolve the
-       * parent by index before using it again. */
-      node = &policy->states.states[current];
-      int rc = insert_child(node, policy, &tokens[i], new_state, (uint8_t)i);
-      if (rc < 0) {
-        free(to_remove);
-        free_pattern_tokens(tokens, token_count);
-        return ST_ERR_MEMORY;
-      }
-      if (rc == 1)
-        needs_filter_rebuild = true;
-      current = new_state;
-    }
+    int rc = insert_child(node, policy, &tokens[i], new_state, (uint8_t)i);
+    if (rc < 0)
+      goto insertion_failure;
+    inserted_count++;
+    if (rc == 1)
+      needs_filter_rebuild = true;
+    current = new_state;
   }
 
   policy_state_t *end_node = &policy->states.states[current];
@@ -1417,18 +1400,15 @@ static SHELL_NONNULL(1) st_error_t
     st_error_t encode_error =
         st_netpattern_encode_owned(tokens, token_count, &stored_pattern);
     if (encode_error != ST_OK) {
-      free(to_remove);
-      free_pattern_tokens(tokens, token_count);
-      return encode_error;
+      insertion_error = encode_error;
+      goto insertion_failure;
     }
     pattern_entry_t prepared;
     if (!pattern_entry_prepare(policy->ctx, stored_pattern.data,
                                stored_pattern.length, tokens, token_count,
                                &prepared)) {
       st_netpattern_free(&stored_pattern);
-      free(to_remove);
-      free_pattern_tokens(tokens, token_count);
-      return ST_ERR_MEMORY;
+      goto insertion_failure;
     }
     st_netpattern_free(&stored_pattern);
     if (reuse_subsumed_slot) {
@@ -1439,9 +1419,8 @@ static SHELL_NONNULL(1) st_error_t
     uint16_t pid = pattern_reg_commit(&policy->patterns, &prepared);
     if (pid == UINT16_MAX) {
       free_pattern_tokens(prepared.tokens, prepared.token_count);
-      free(to_remove);
-      free_pattern_tokens(tokens, token_count);
-      return ST_ERR_LIMIT;
+      insertion_error = ST_ERR_LIMIT;
+      goto insertion_failure;
     }
     end_node->pattern_id = pid;
     policy->pattern_count++;
@@ -1466,6 +1445,32 @@ static SHELL_NONNULL(1) st_error_t
     policy->epoch++;
   free_pattern_tokens(tokens, token_count);
   return ST_OK;
+
+insertion_failure:
+  /* Each added state belongs to this one absent suffix. Unlink the edges
+   * in reverse order, then discard the appended states. Arena capacity and
+   * interned strings may be retained, but no dead edge may affect matching
+   * or suggestions. The write lock excludes readers throughout rollback. */
+  if (inserted_count != 0)
+    policy->epoch++;
+  while (inserted_count != 0) {
+    uint32_t target = (uint32_t)(old_state_count + --inserted_count);
+    uint32_t parent = inserted_count == 0 ? probe : target - 1;
+    policy_state_t *node = &policy->states.states[parent];
+    child_entry_t *children =
+        (child_entry_t *)(policy->children_arena.base + node->children_offset);
+    uint16_t total = node->literal_count + node->wildcard_count;
+    uint16_t child_idx = 0;
+    while (child_idx < total && children[child_idx].target != target)
+      child_idx++;
+    assert(child_idx < total);
+    remove_child_from_node(node, policy, child_idx,
+                           child_idx < node->literal_count);
+  }
+  policy->states.count = old_state_count;
+  free(to_remove);
+  free_pattern_tokens(tokens, token_count);
+  return insertion_error;
 }
 
 /* Remove a child entry from a trie node's children array.
@@ -3876,7 +3881,9 @@ st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path) {
       policy_state_t *child = &policy->states.states[c->target];
       if (fprintf(fp, "  n%d [label=", next_id) < 0 ||
           !dot_write_label(fp, label, label_length) ||
-          fprintf(fp, "%s];\n",
+          fprintf(fp, "%s%s];\n",
+                  c->compound ? ", shape=diamond"
+                              : (i >= node->literal_count ? ", shape=box" : ""),
                   child->pattern_id != UINT16_MAX
                       ? ", style=filled, fillcolor=lightgreen"
                       : "") < 0) {

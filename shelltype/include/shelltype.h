@@ -808,6 +808,8 @@ void st_policy_get_stats(const st_policy_t *policy, st_policy_stats_t *stats);
 /**
  * Dump the policy trie as a GraphViz DOT file for debugging.
  * Shows states (nodes) and transitions (edges), highlighting accepting states.
+ * Incoming literal, wildcard and compound transitions use circle, box and
+ * diamond node shapes respectively.
  */
 st_error_t st_policy_dump_dot(const st_policy_t *policy, const char *path)
     SHELL_NONNULL(1, 2);
