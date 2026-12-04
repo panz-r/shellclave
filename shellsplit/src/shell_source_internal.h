@@ -5350,6 +5350,10 @@ typedef struct {
   bool numeric[3], digits[3], letters[3];
   bool negative[3], overflow[3];
   bool sequence_valid, pending_dot, root_comma, expands, root_expands;
+  /* A top-level close before a comma or sequence marker can be a literal
+   * inside a later brace expansion, rather than the end of the candidate. */
+  bool root_nonempty, root_boundary, root_sequence_marker;
+  unsigned root_dots;
   bool multiple;
 } shell_source_brace_scan_t;
 
@@ -5379,12 +5383,39 @@ static SHELL_NONNULL(1) inline bool shell_source_brace_sequence_multiple(
 static SHELL_NONNULL(1) inline void shell_source_brace_scan_literal(
     shell_source_brace_scan_t *scan) {
   scan->sequence_valid = false;
+  if (scan->depth == 1) {
+    scan->root_nonempty = true;
+    scan->root_sequence_marker |= scan->root_dots >= 2;
+    scan->root_dots = 0;
+  }
 }
 
 static SHELL_NONNULL(1) inline bool shell_source_brace_scan_step(
-    shell_source_brace_scan_t *scan, unsigned char byte) {
+    shell_source_brace_scan_t *scan, unsigned char byte, bool boundary) {
   SHELL_SOURCE_WORD_SCAN(1);
+  if (scan->depth == 1) {
+    scan->root_sequence_marker |= scan->root_dots >= 2 && byte != '}';
+    if (byte == '}' && !scan->root_comma && !scan->root_sequence_marker &&
+        (scan->root_nonempty || !scan->root_boundary)) {
+      /* Do not discard the candidate in e.g. {a},b} or x{},b}.
+       * The ignored close is a literal byte, not part of a sequence. */
+      scan->sequence_valid = false;
+      scan->root_nonempty = true;
+      scan->root_dots = 0;
+      return false;
+    }
+    scan->root_nonempty = true;
+    scan->root_dots =
+        byte == '.' ? (scan->root_dots < 2 ? scan->root_dots + 1 : 2) : 0;
+  }
   if (byte == '{') {
+    if (!scan->depth) {
+      scan->root_nonempty = false;
+      scan->root_boundary = boundary;
+      scan->root_sequence_marker = false;
+      scan->root_dots = 0;
+      scan->root_comma = false;
+    }
     scan->depth++;
     scan->sequence_depth = scan->depth;
     scan->part = 0;
@@ -5488,8 +5519,8 @@ enum { SHELL_SOURCE_GLOB_PLAIN = 1, SHELL_SOURCE_GLOB_EXTENDED = 2 };
  * word. Quotes and expansion interiors are opaque to outer pattern syntax.
  * Bracket candidates share a bounded forward state, including literal members
  * supplied by quoted/escaped fragments. The span is scanned once. */
-static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds(
-    const char *input, size_t length) {
+static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds_impl(
+    const char *input, size_t length, bool parameter_value) {
   shell_source_glob_scan_t brackets = {0};
   unsigned kinds = 0;
   char quote = 0;
@@ -5577,13 +5608,21 @@ static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds(
         kinds |= SHELL_SOURCE_GLOB_PLAIN;
       }
     }
+    /* Metacharacters inside a framed parameter value are not shell-word
+     * separators. Unquoted whitespace can still undergo field splitting. */
     bool member = shell_source_subscript_member(position, member_open,
-                                                member_after, byte);
+                                                member_after, byte) ||
+                  (parameter_value && byte && strchr("|&;<>()", byte));
     if (shell_source_glob_scan_step(&brackets, byte, quote != 0 || member))
       kinds |= SHELL_SOURCE_GLOB_PLAIN;
     position++;
   }
   return kinds;
+}
+
+static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds(
+    const char *input, size_t length) {
+  return shell_source_word_glob_kinds_impl(input, length, false);
 }
 
 static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
@@ -5640,6 +5679,15 @@ static SHELL_NONNULL(1) inline size_t
         continue;
       }
     }
+    size_t open = 0, after = 0;
+    if (!quote && (byte == '<' || byte == '>') &&
+        shell_source_process_substitution_open(input, length, position,
+                                               &open)) {
+      if (!shell_source_find_balanced_parentheses(input, length, open, &after))
+        return length;
+      position = after;
+      continue;
+    }
     position++;
   }
   return length;
@@ -5685,7 +5733,8 @@ static SHELL_NONNULL(1) inline unsigned shell_source_parameter_value_glob_kinds(
   }
   if (operand >= end)
     return 0;
-  return shell_source_word_glob_kinds(input + operand, end - operand) |
+  return shell_source_word_glob_kinds_impl(input + operand, end - operand,
+                                           true) |
          shell_source_word_parameter_glob_impl(input + operand, end - operand,
                                                depth + 1);
 }
@@ -5761,6 +5810,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
     shell_source_scan_brace_fragment(const char *input, size_t length,
                                      size_t open) {
   shell_source_brace_fragment_t result = {.after = length, .valid = true};
+  size_t leading = shell_source_skip_escaped_line_endings(input, length, 0);
   shell_source_brace_scan_t braces = {0};
   shell_source_glob_scan_t glob = {0};
   char quote = 0;
@@ -5872,7 +5922,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
     if ((c == ',' || c == '}') && (previous == '{' || previous == ','))
       result.empty_alternative = true;
     previous = c;
-    shell_source_brace_scan_step(&braces, c);
+    shell_source_brace_scan_step(&braces, c, position == leading);
     position++;
     if (!braces.depth) {
       result.after = position;
@@ -6109,7 +6159,8 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
         leading_prefix = position == leading;
       }
       if (!suppress_braces &&
-          shell_source_brace_scan_step(&braces, (unsigned char)c))
+          shell_source_brace_scan_step(&braces, (unsigned char)c,
+                                       position == leading))
         return (shell_source_word_expansion_t){.dynamic = true};
       tilde_start = value_start || (assignment && c == ':');
     } else

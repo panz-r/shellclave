@@ -1,3 +1,4 @@
+#include "shell_abstract.h"
 #include "shell_source.h"
 #include <stdio.h>
 #include <string.h>
@@ -196,11 +197,131 @@ static bool later_combined_append_subscript_boundaries(void) {
   return true;
 }
 
+/* A bracket pattern may cross the lexer boundary at a substitution. */
+static bool fragmented_glob_features(void) {
+  static const struct {
+    const char *source;
+    bool glob;
+  } cases[] = {{"echo [$(echo x)]", true},       {"echo [<(echo x)]", true},
+               {"echo [x$((1))]", true},         {"echo a[$(echo x)]=z", true},
+               {"echo \"[$(echo x)]\"", false},  {"x=[$(echo x)]", false},
+               {"declare x=[$(echo x)]", false}, {"x=2 <<<x a[0]=x", false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool glob = count == 1 && commands[0].has_globs;
+    shell_commands_free(commands, count);
+    CHECK(glob == cases[i].glob);
+  }
+  return true;
+}
+
+static bool fragmented_glob_abstraction(void) {
+  static const struct {
+    const char *source;
+    bool glob;
+  } cases[] = {{"echo [$(echo x)]", true},  {"echo [<(echo x)]", true},
+               {"echo [x$((1))]", true},    {"echo \"[$(echo x)]\"", false},
+               {"x=[$(echo x)]", false},    {"declare x=[$(echo x)]", false},
+               {"echo >[$(echo x)]", false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    shell_abstract_command_t *abstraction = NULL;
+    CHECK(shell_abstract_command_parse(source, strlen(source), &abstraction) ==
+          SHELL_ABSTRACT_OK);
+    bool glob = abstraction->has_globs;
+    shell_abstract_command_free(abstraction);
+    CHECK(glob == cases[i].glob);
+  }
+  return true;
+}
+
+static bool delayed_brace_close_static_word(void) {
+  static const struct {
+    const char *word;
+    bool is_static;
+  } cases[] = {{"{a},x}", false},    {"{a..},x}", false}, {"x{},x}", false},
+               {"{a}{b},x}", false}, {"{a}x,y}", false},  {"{a},x", true},
+               {"{a..1},x}", true},  {"{},x}", true},     {"{a}..b},x}", true},
+               {"{a}\\,x}", true},   {"'{a},x}'", true}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    size_t length = 0;
+    CHECK(shell_visit_static_word(cases[i].word, strlen(cases[i].word), NULL,
+                                  NULL, &length) == cases[i].is_static);
+  }
+  return true;
+}
+
+static bool process_substitution_pattern_scope(void) {
+  static const struct {
+    const char *source;
+    bool glob;
+  } cases[] = {{"echo ${x/<(echo / *)/z}", false},
+               {"echo ${x/>(echo / *)/z}", false},
+               {"echo ${x/<(echo /)/z*}", true}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    shell_abstract_command_t *abstraction = NULL;
+    CHECK(shell_abstract_command_parse(source, strlen(source), &abstraction) ==
+          SHELL_ABSTRACT_OK);
+    bool glob = abstraction->has_globs;
+    bool substitution = abstraction->has_cmd_subst;
+    shell_abstract_command_free(abstraction);
+    CHECK(substitution && glob == cases[i].glob);
+  }
+  return true;
+}
+
+/* Punctuation inside a parameter value does not end the shell word. */
+static bool parameter_value_punctuation_globs(void) {
+  static const struct {
+    const char *source;
+    bool glob;
+  } cases[] = {{"echo ${x:-[;]}", true},       {"echo ${x:-[|]}", true},
+               {"echo ${x:-[&]}", true},       {"echo ${x:-[<]}", true},
+               {"echo ${x:-[>]}", true},       {"echo ${x:-[()]}", true},
+               {"echo ${x:-[x;]}", true},      {"echo ${x/a/[;]}", true},
+               {"echo ${x:-${y:-[;]}}", true}, {"echo ${x:-[ab]}", true},
+               {"echo \"${x:-[;]}\"", false},  {"echo ${x#[;]}", false},
+               {"echo ${x:-[x y]}", false},    {"echo ${x:-'[;]'}", false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix.count == 1 && !!(draft.prefix.cmds[0].features &
+                                        SHELL_FEAT_GLOBS) == cases[i].glob);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool glob = count == 1 && commands[0].has_globs;
+    shell_commands_free(commands, count);
+    CHECK(glob == cases[i].glob);
+    shell_abstract_command_t *abstraction = NULL;
+    CHECK(shell_abstract_command_parse(source, length, &abstraction) ==
+          SHELL_ABSTRACT_OK);
+    glob = abstraction->has_globs;
+    shell_abstract_command_free(abstraction);
+    CHECK(glob == cases[i].glob);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"parameter value punctuation globs", parameter_value_punctuation_globs},
+      {"fragmented glob features", fragmented_glob_features},
+      {"fragmented glob abstraction", fragmented_glob_abstraction},
+      {"delayed brace close static word", delayed_brace_close_static_word},
+      {"process substitution pattern scope",
+       process_substitution_pattern_scope},
       {"malformed compound redirect ownership", malformed_compound_redirect},
       {"malformed compound kind ownership", malformed_compound_kind},
       {"unfinished compound tail ownership",

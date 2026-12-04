@@ -157,7 +157,7 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
            shell_source_logical_next_is(word, length, position, '(', NULL)) ||
           byte == '*' || byte == '?' || (byte == '~' && start) ||
           shell_source_glob_scan_step(&glob, byte, false) ||
-          shell_source_brace_scan_step(&braces, byte))
+          shell_source_brace_scan_step(&braces, byte, start))
         return false;
     } else
       shell_source_glob_scan_step(&glob, byte, true);

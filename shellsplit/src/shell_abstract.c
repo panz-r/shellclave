@@ -1628,6 +1628,14 @@ abstract_command_parse_impl(const char *command, size_t command_length,
                                   word.span.start, word.span.length) ==
                                   SHELL_PROCESS_LEGACY_REDIRECT_PATH);
         }
+        /* Bracket syntax can span several lexical fragments, including an
+         * executable substitution. Inspect the containing argument once. */
+        if (!abst->has_globs && !selector && !redirect_operand &&
+            word.after > word.first + 1 && word.role != SHELL_LEX_ROLE_SYNTAX &&
+            word.span.type != SHELL_TOKEN_ARRAY_ASSIGNMENT &&
+            !shell_lex_word_suppresses_pathname(&word))
+          abst->has_globs |=
+              shell_source_word_has_glob(word.span.start, word.span.length);
       }
       if (shell_token_type_is_redirection(tok->type)) {
         abst->has_redirects = true;

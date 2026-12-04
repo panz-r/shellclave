@@ -4021,9 +4021,13 @@ static SHELL_NONNULL(1) void note_pathname_features(shell_command_t *command) {
       continue;
     const uint64_t patterns = (UINT64_C(1) << SHELL_TOKEN_GLOB) |
                               (UINT64_C(1) << SHELL_TOKEN_EXTGLOB);
-    command->has_globs = (word.fragment_kinds & patterns) != 0 ||
-                         shell_source_word_has_parameter_value_glob(
-                             word.span.start, word.span.length);
+    command->has_globs =
+        (word.fragment_kinds & patterns) != 0 ||
+        (word.after > word.first + 1 &&
+         word.span.type != SHELL_TOKEN_ARRAY_ASSIGNMENT &&
+         shell_source_word_has_glob(word.span.start, word.span.length)) ||
+        shell_source_word_has_parameter_value_glob(word.span.start,
+                                                   word.span.length);
   }
 }
 
