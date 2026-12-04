@@ -1197,6 +1197,19 @@ static inline SHELL_NONNULL(
                                                          size_t *after,
                                                          size_t nesting);
 
+/* Preserve the raw closing boundary when ANSI-C decoding would change the
+ * parameter word's syntax. Semantic consumers reject UNSUPPORTED, while the
+ * full tokenizer uses its complete span to retain lexical quote state. */
+typedef enum {
+  SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE = 0,
+  SHELL_SOURCE_PARAMETER_FRAME_COMPLETE,
+  SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED,
+} shell_source_parameter_frame_t;
+
+static inline SHELL_NONNULL(4) shell_source_parameter_frame_t
+    shell_source_frame_parameter_expansion(const char *input, size_t length,
+                                           size_t position, size_t *after);
+
 static inline SHELL_NONNULL(4) bool shell_source_skip_parameter_expansion(
     const char *input, size_t length, size_t position, size_t *after);
 static inline SHELL_NONNULL(4) bool shell_source_skip_extglob(const char *input,
@@ -2819,40 +2832,40 @@ static inline bool shell_source_skip_parameter_expansion(const char *input,
                                                          size_t position,
                                                          size_t *after);
 
-static inline SHELL_NONNULL(
-    1, 4) bool shell_source_skip_parameter_expansion_impl(const char *input,
-                                                          size_t length,
-                                                          size_t position,
-                                                          size_t *after) {
+static inline SHELL_NONNULL(1, 4) shell_source_parameter_frame_t
+    shell_source_frame_parameter_expansion_impl(const char *input,
+                                                size_t length, size_t position,
+                                                size_t *after) {
   if (input[position] != '$')
-    return false;
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
 
   size_t brace =
       shell_source_skip_escaped_line_endings(input, length, position + 1);
   if (brace >= length || input[brace] != '{')
-    return false;
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
   size_t selector =
       shell_source_skip_escaped_line_endings(input, length, brace + 1);
   if (selector >= length || input[selector] == '}')
-    return false;
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
 
   if (!shell_source_skip_parameter_selector(input, length, selector, &position))
-    return false;
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
   position = shell_source_skip_escaped_line_endings(input, length, position);
   if (position < length && input[position] == '}') {
     *after = position + 1;
-    return true;
+    return SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
   }
   if (position == length)
-    return false;
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
   shell_source_parameter_operand_t operand =
       shell_source_parameter_operand(input, length, position);
   if (!shell_source_parameter_word_operator(input, length, position, &position))
-    return false;
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
   size_t word_start = position;
   if (operand == SHELL_SOURCE_PARAMETER_SUBSTRING && position < length &&
       input[position] == '}')
-    return false;
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+  bool unsupported = false;
 
   while (position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
@@ -2879,12 +2892,12 @@ static inline SHELL_NONNULL(
       if (!shell_source_decode_ansi_c_quote_impl(input, length, &quoted, NULL,
                                                  NULL, SHELL_SOURCE_ANSI_WORD,
                                                  &facts))
-        return false;
+        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
       bool isolated =
           position == word_start && quoted < length && input[quoted] == '}';
       if (shell_source_ansi_quote_has_encoded_syntax(input, position, quoted,
                                                      facts.value_end, isolated))
-        return false;
+        unsupported = true;
       position = quoted;
       continue;
     }
@@ -2892,15 +2905,18 @@ static inline SHELL_NONNULL(
       size_t quoted = 0;
       if (!shell_source_skip_complete_quoted_text(input, length, position, c,
                                                   &quoted))
-        return false;
+        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
       position = quoted;
       continue;
     }
     if (c == '$' && next < length && input[next] == '{') {
       size_t parameter_after = 0;
-      if (!shell_source_skip_parameter_expansion(input, length, position,
-                                                 &parameter_after))
-        return false;
+      shell_source_parameter_frame_t nested =
+          shell_source_frame_parameter_expansion(input, length, position,
+                                                 &parameter_after);
+      if (nested == SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE)
+        return nested;
+      unsupported |= nested == SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED;
       position = parameter_after;
       continue;
     }
@@ -2910,7 +2926,7 @@ static inline SHELL_NONNULL(
       size_t arithmetic_after = 0;
       if (!shell_source_skip_arithmetic_expansion(input, length, position,
                                                   &arithmetic_after))
-        return false;
+        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
       position = arithmetic_after;
       continue;
     }
@@ -2923,45 +2939,55 @@ static inline SHELL_NONNULL(
       size_t substitution_after = 0;
       if (!shell_source_find_balanced_parentheses(
               input, length, substitution_open, &substitution_after))
-        return false;
+        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
       position = substitution_after;
       continue;
     }
     if (c == '}') {
       *after = position + 1;
-      return true;
+      return unsupported ? SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED
+                         : SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
     }
     position++;
   }
-  return false;
+  return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+}
+
+static inline shell_source_parameter_frame_t
+shell_source_frame_parameter_expansion(const char *input, size_t length,
+                                       size_t position, size_t *after) {
+  if (position >= length)
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+  size_t height, cached;
+  if (shell_source_index_get(input, length, position,
+                             SHELL_SOURCE_INDEX_PARAMETER, &cached, &height)) {
+    if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth)
+      return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+    shell_source_scan_child(height);
+    if (cached > length)
+      return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+    *after = cached;
+    return SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
+  }
+  if (!shell_source_scan_enter())
+    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+  shell_source_parameter_frame_t frame =
+      shell_source_frame_parameter_expansion_impl(input, length, position,
+                                                  after);
+  height = shell_source_scan_leave();
+  if (frame == SHELL_SOURCE_PARAMETER_FRAME_COMPLETE)
+    shell_source_index_put(input, length, position,
+                           SHELL_SOURCE_INDEX_PARAMETER, *after, height);
+  return frame;
 }
 
 static inline bool shell_source_skip_parameter_expansion(const char *input,
                                                          size_t length,
                                                          size_t position,
                                                          size_t *after) {
-  if (position >= length)
-    return false;
-  size_t height, cached;
-  if (shell_source_index_get(input, length, position,
-                             SHELL_SOURCE_INDEX_PARAMETER, &cached, &height)) {
-    if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth)
-      return false;
-    shell_source_scan_child(height);
-    if (cached > length)
-      return false;
-    *after = cached;
-    return true;
-  }
-  if (!shell_source_scan_enter())
-    return false;
-  bool complete = shell_source_skip_parameter_expansion_impl(input, length,
-                                                             position, after);
-  height = shell_source_scan_leave();
-  if (complete)
-    shell_source_index_put(input, length, position,
-                           SHELL_SOURCE_INDEX_PARAMETER, *after, height);
-  return complete;
+  return shell_source_frame_parameter_expansion(input, length, position,
+                                                after) ==
+         SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
 }
 
 /* Report whether one byte starts shell expansion inside double quotes and,

@@ -5,6 +5,7 @@
 #include "../src/shell_builtin_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_semantics_internal.h"
+#include "../src/shell_source_admission_internal.h"
 #include "../src/shell_source_internal.h"
 #include "../src/shell_tokenizer_full_internal.h"
 #include "../src/shell_word_internal.h"
@@ -5038,6 +5039,165 @@ static void semantics_test_expansion_escape_metadata(void) {
   }
 }
 
+/* An extglob is part of the outer word, unlike an executable child. Both
+ * the standalone and composite token paths retain its quote syntax. */
+static void semantics_test_pattern_quote_metadata(void) {
+  static const struct {
+    const char *word;
+    shell_token_type_t type;
+    bool quoted, escaped;
+  } cases[] = {
+      {"@(a|b)", SHELL_TOKEN_EXTGLOB, false, false},
+      {"@('a'|b)", SHELL_TOKEN_EXTGLOB, true, false},
+      {"@(\"a\"|b)", SHELL_TOKEN_EXTGLOB, true, false},
+      {"@($'a\\n'|b)", SHELL_TOKEN_EXTGLOB, true, true},
+      {"@(a\\*|b)", SHELL_TOKEN_EXTGLOB, false, true},
+      {"@($(printf 'a')|b)", SHELL_TOKEN_EXTGLOB, false, false},
+      {"x@(a|b)", SHELL_TOKEN_GLOB, false, false},
+      {"x@('a'|b)", SHELL_TOKEN_GLOB, true, false},
+      {"x@(\"a\"|b)", SHELL_TOKEN_GLOB, true, false},
+      {"x@($'a\\n'|b)", SHELL_TOKEN_GLOB, true, true},
+      {"x@(a\\*|b)", SHELL_TOKEN_GLOB, false, true},
+      {"x@($(printf 'a')|b)", SHELL_TOKEN_GLOB, false, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char source[128];
+    int length = snprintf(source, sizeof(source), "echo %s", cases[i].word);
+    CHECK(length > 0 && (size_t)length < sizeof(source));
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, (size_t)length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 5 && token.length == strlen(cases[i].word) &&
+          token.type == cases[i].type && token.is_quoted == cases[i].quoted &&
+          token.is_escaped == cases[i].escaped);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, (size_t)length, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 1 && commands[0].token_count == 2);
+    const shell_token_t *retained = &commands[0].tokens[1];
+    CHECK(retained->position == token.position &&
+          retained->length == token.length && retained->type == token.type &&
+          retained->is_quoted == token.is_quoted &&
+          retained->is_escaped == token.is_escaped);
+    shell_commands_free(commands, count);
+  }
+}
+
+/* Received prefixes must retain their lexical scope and metadata. In
+ * particular a nested quote cannot make an incomplete outer word complete. */
+static void semantics_test_unfinished_word_metadata(void) {
+  static const struct {
+    const char *word;
+    bool quoted, escaped, open_quote, open_pattern, heredoc;
+  } cases[] = {
+      {"$'a\\'", true, true, true, false, false},
+      {"x$'a\\'", true, true, true, false, false},
+      {"$'a\\n", true, true, true, false, false},
+      {"$\\\n'a", true, true, true, false, false},
+      {"$'plain", true, false, true, false, false},
+      {"\"$(printf \"", true, false, true, false, false},
+      {"x\"$(printf \"", true, false, true, false, false},
+      {"\"`printf \"", true, false, true, false, false},
+      {"\"${x:-\"", true, false, true, false, false},
+      {"\"$((1 + \"", true, false, true, false, false},
+      {"\"$\\\n(printf \"", true, true, true, false, false},
+      {"\"$(printf \\\"", true, false, true, false, false},
+      {"@(a\\*", false, true, false, true, false},
+      {"x@(a\\*", false, true, false, true, false},
+      {"@('a'", true, false, false, true, false},
+      {"x@(\"a\\q\"", true, false, false, true, false},
+      {"@($'a\\n", true, true, false, true, false},
+      {"@($(printf 'a\\b'", false, false, false, true, false},
+      {"@(<(printf 'a\\b'", false, false, false, true, false},
+      {"@(a", false, false, false, true, false},
+      {"<<'A\\B", true, false, false, false, true},
+      {"<<\"A\\q", true, false, false, false, true},
+      {"<<\"A\\\"B", true, true, false, false, true},
+      {"<<A\\B'", true, true, false, false, true},
+      {"<<$'A\\n", true, true, false, false, true},
+      {"<<$(printf 'a\\b'", false, false, false, false, true},
+      {"<<", false, false, false, false, true},
+      {"<<\\", false, true, false, false, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "echo %s", cases[i].word);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 5 && token.length == strlen(cases[i].word));
+    CHECK(token.is_quoted == cases[i].quoted &&
+          token.is_escaped == cases[i].escaped);
+    CHECK(state.in_quotes == cases[i].open_quote &&
+          state.unfinished_pattern == cases[i].open_pattern &&
+          state.heredoc_error == cases[i].heredoc);
+    CHECK(!shell_tokenizer_next(&state, &token));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, (size_t)n, &commands, &count) ==
+          SHELL_TOKENIZE_EPARSE);
+    CHECK(commands == NULL && count == 0);
+  }
+  /* An escaped apostrophe followed by a real closing quote is complete, as
+   * are quoted words with fully framed nested expansions. */
+  static const char *const complete[] = {
+      "echo $'a\\''",
+      "echo x$'a\\''",
+      "echo \"$(printf \"x\")\"",
+      "echo x\"$(printf \"x\")\"",
+      "echo \"`printf \"x\"`\"",
+      "echo \"${x:-\"x\"}\"",
+      "echo \"$((1 + 2))\"",
+      "echo \"${x:-$'\\\\'$(printf X)}\"",
+      "echo \"${x:-$'\\\"$(printf X)'}\"",
+      "echo @('a'|b)",
+      "cat <<'A\\B'\nbody\nA\\B\n",
+  };
+  for (size_t i = 0; i < sizeof(complete) / sizeof(complete[0]); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(complete[i], strlen(complete[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    shell_commands_free(commands, count);
+  }
+}
+
+/* The byte boundary must not certify input or initialize a public iterator
+ * after its operation's work allowance has been consumed. */
+static void semantics_test_admission_work_limit(void) {
+  static const char *const inputs[] = {"echo ok", "echo 'é'"};
+  for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+    const char *source = inputs[i];
+    size_t length = strlen(source);
+    shell_source_operation_begin(source, length);
+    shell_source_work_limit(0);
+    CHECK(shell_source_bytes_status(source, length) == SHELL_SOURCE_TRUNCATED);
+    CHECK(!shell_source_operation_bytes_admitted(source, length));
+    CHECK(shell_source_work_exhausted());
+    shell_source_operation_end();
+    shell_source_work_begin(length);
+    shell_source_work_limit(0);
+    shell_tokenizer_state_t state;
+    CHECK(!shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(state.length == 0 && shell_source_work_exhausted());
+    shell_source_work_end();
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+
+    shell_source_operation_begin(source, length);
+    CHECK(shell_source_bytes_status(source, length) == SHELL_SOURCE_COMPLETE);
+    CHECK(shell_source_operation_bytes_admitted(source, length));
+    shell_source_work_fail();
+    CHECK(shell_source_bytes_status(source, length) == SHELL_SOURCE_TRUNCATED);
+    shell_source_operation_end();
+  }
+}
+
 /* Both continued punctuation and literal backslashes in a document
  * declaration are properties of the physical token, not of its body. */
 static void semantics_test_framed_escape_metadata(void) {
@@ -6132,6 +6292,9 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_standalone_word_metadata();
   semantics_test_expansion_escape_metadata();
   semantics_test_framed_escape_metadata();
+  semantics_test_pattern_quote_metadata();
+  semantics_test_unfinished_word_metadata();
+  semantics_test_admission_work_limit();
   semantics_test_array_region_metadata();
   semantics_test_static_word_boundaries();
   semantics_test_arithmetic_command_escape();

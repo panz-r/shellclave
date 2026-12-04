@@ -3532,7 +3532,7 @@ size_t shell_subcommand_copy(const char *cmd, const shell_range_t *range,
     copy_len = buf_len - 1;
   }
 
-  memcpy(buf, cmd + range->start, copy_len);
+  memmove(buf, cmd + range->start, copy_len);
   buf[copy_len] = '\0';
   return copy_len;
 }

@@ -57,6 +57,7 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
       shell_source_iterator_begin(state->input, input_length, &state->workspace,
                                   &state->workspace_size, true);
   bool valid = shell_source_bytes_valid(state->input, input_length) &&
+               !shell_source_work_exhausted() &&
                !shell_source_scratch_exhausted();
   shell_source_iterator_end(previous, state->workspace, state->workspace_size);
   if (valid)
@@ -307,6 +308,20 @@ static bool expansion_header_has_escape(const char *input, size_t start,
   return false;
 }
 
+/* For an unfinished opaque expansion only its recognized introducer belongs
+ * to the outer word. Never examine a possible closing delimiter or nested
+ * body as if the expansion had been completely framed. */
+static bool unfinished_expansion_has_escape(const char *input, size_t start,
+                                            size_t end) {
+  size_t open;
+  if (shell_source_dollar_arithmetic_open(input, end, start, &open))
+    return open != start + 2;
+  if (shell_source_process_substitution_open(input, end, start, &open))
+    return open != start + 1;
+  return input[start] == '$' &&
+         shell_source_logical_following(input, end, start) != start + 1;
+}
+
 /* The surrounding word owns the escapes in a pattern or parameter operand,
  * but not those in a nested executable or arithmetic body. The caller has
  * already framed the region. Use the same lexical quote/expansion boundaries
@@ -384,11 +399,15 @@ static unsigned word_region_metadata(const char *input, size_t start,
       continue;
     }
     bool in_double = inherited_double || quote == '"';
+    if (heredoc && c == '\\' && pos + 1 == end && !in_double)
+      flags |= WORD_REGION_ESCAPED; /* Received pending escape. */
     if (c == '\\' && pos + 1 < end) {
       char next = input[pos + 1];
       if (!in_double || strchr("$`\"\\\n", next) ||
           (parameter_word && next == '}')) {
         flags |= WORD_REGION_ESCAPED;
+        if (heredoc && next != '\n')
+          flags |= WORD_REGION_QUOTED;
         pos += 2;
         continue;
       }
@@ -417,9 +436,15 @@ static unsigned word_region_metadata(const char *input, size_t start,
         pos = after;
         continue;
       }
+      /* An unfinished delimiter fragment owns the rest of the prefix. */
+      if (unfinished_expansion_has_escape(input, pos, end))
+        flags |= WORD_REGION_ESCAPED;
+      break;
     }
     if (!quote && c == '$' && (!inherited_double || parameter_word) &&
-        shell_source_skip_complete_ansi_c_quote(input, end, pos, &after)) {
+        shell_source_logical_next_is(input, end, pos, '\'', NULL)) {
+      if (!shell_source_skip_complete_ansi_c_quote(input, end, pos, &after))
+        after = end;
       flags |= WORD_REGION_QUOTED;
       if (memchr(input + pos, '\\', after - pos))
         flags |= WORD_REGION_ESCAPED;
@@ -434,21 +459,28 @@ static unsigned word_region_metadata(const char *input, size_t start,
       continue;
     }
     bool recognized = false;
-    if ((c == '$' || c == '`') &&
-        shell_source_skip_double_quote_expansion(input, end, pos, &recognized,
-                                                 &after) &&
-        recognized) {
-      if (expansion_header_has_escape(input, pos, after))
-        flags |= WORD_REGION_ESCAPED;
-      pos = after;
-      continue;
+    if (c == '$' || c == '`') {
+      bool complete = shell_source_skip_double_quote_expansion(
+          input, end, pos, &recognized, &after);
+      if (recognized) {
+        if (!complete) {
+          if (unfinished_expansion_has_escape(input, pos, end))
+            flags |= WORD_REGION_ESCAPED;
+          break;
+        }
+        if (expansion_header_has_escape(input, pos, after))
+          flags |= WORD_REGION_ESCAPED;
+        pos = after;
+        continue;
+      }
     }
     size_t open;
     if (!in_double && (c == '<' || c == '>') &&
-        shell_source_process_substitution_open(input, end, pos, &open) &&
-        shell_source_find_balanced_parentheses(input, end, open, &after)) {
+        shell_source_process_substitution_open(input, end, pos, &open)) {
       if (open != pos + 1)
         flags |= WORD_REGION_ESCAPED;
+      if (!shell_source_find_balanced_parentheses(input, end, open, &after))
+        break;
       pos = after;
       continue;
     }
@@ -669,6 +701,15 @@ static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
         word_region_has_escape(state->input, delimiter_start,
                                delimiter_start + parsed.word_length, false,
                                false, true, 0);
+  } else if (delimiter_status == SHELL_HEREDOC_WORD_INCOMPLETE) {
+    size_t delimiter_start = (size_t)(parsed.word - state->input);
+    unsigned metadata = word_region_metadata(
+        state->input, delimiter_start, position, false, false, true, 0,
+        WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);
+    token->is_quoted |= (metadata & WORD_REGION_QUOTED) != 0;
+    token->is_escaped =
+        memchr(token->start, '\\', delimiter_start - start_pos) != NULL ||
+        (metadata & WORD_REGION_ESCAPED) != 0;
   } else {
     token->is_escaped = memchr(token->start, '\\', token->length) != NULL;
   }
@@ -818,6 +859,38 @@ static SHELL_NONNULL(1, 2) bool full_redirect_token(
   return shell_token_return_current_group_context(state, token);
 }
 
+/* A recognized but unfinished expansion cannot close its surrounding double
+ * quote. Keep the remaining source in that expansion's scope and leave the
+ * outer quote open for the allocating tokenizer's completion check. */
+static bool consume_quoted_expansion(shell_tokenizer_state_t *state,
+                                     bool *escaped) {
+  bool recognized = false;
+  size_t after = 0;
+  bool complete;
+  if (shell_source_logical_next_is(state->input, state->length, state->position,
+                                   '{', NULL)) {
+    recognized = true;
+    complete = shell_source_frame_parameter_expansion(
+                   state->input, state->length, state->position, &after) !=
+               SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+  } else {
+    complete = shell_source_skip_double_quote_expansion(
+        state->input, state->length, state->position, &recognized, &after);
+  }
+  if (!recognized)
+    return false;
+  if (complete) {
+    *escaped |=
+        expansion_has_escape(state->input, state->position, after, true, 0);
+    state->position = after;
+  } else {
+    *escaped |= unfinished_expansion_has_escape(state->input, state->position,
+                                                state->length);
+    state->position = state->length;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     shell_tokenizer_state_t *state, shell_token_t *token) {
   memset(token, 0, sizeof(*token));
@@ -912,17 +985,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         if (state->quote_char == '"' &&
             (state->input[state->position] == '$' ||
              state->input[state->position] == '`')) {
-          size_t after = 0;
-          bool recognized = false;
-          if (shell_source_skip_double_quote_expansion(
-                  state->input, state->length, state->position, &recognized,
-                  &after) &&
-              recognized) {
-            word_had_escapes |= expansion_has_escape(
-                state->input, state->position, after, true, 0);
-            state->position = after;
+          if (consume_quoted_expansion(state, &word_had_escapes))
             continue;
-          }
         }
         if (state->quote_char == '"' && state->input[state->position] == '\\' &&
             state->position + 1 < state->length &&
@@ -1153,9 +1217,11 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       token->start = state->input + state->position;
       token->length = after - state->position;
       token->position = state->position;
-      token->is_quoted = false;
-      token->is_escaped = word_region_has_escape(state->input, state->position,
-                                                 after, false, false, false, 0);
+      unsigned metadata = word_region_metadata(
+          state->input, state->position, after, false, false, false, 0,
+          WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);
+      token->is_quoted = (metadata & WORD_REGION_QUOTED) != 0;
+      token->is_escaped = (metadata & WORD_REGION_ESCAPED) != 0;
       state->position = after;
       return shell_token_return_current_group_context(state, token);
     }
@@ -1400,17 +1466,8 @@ ordinary_word:
         continue;
       }
       if (state->quote_char == '"' && (c == '$' || c == '`')) {
-        size_t after = 0;
-        bool recognized = false;
-        if (shell_source_skip_double_quote_expansion(
-                state->input, state->length, state->position, &recognized,
-                &after) &&
-            recognized) {
-          word_had_escapes |= expansion_has_escape(
-              state->input, state->position, after, true, 0);
-          state->position = after;
+        if (consume_quoted_expansion(state, &word_had_escapes))
           continue;
-        }
       }
       if (state->quote_char == '"' && c == '\\' &&
           state->position + 1 < state->length &&
@@ -1436,8 +1493,16 @@ ordinary_word:
       }
       if (c == '$') {
         size_t after = 0;
-        if (shell_source_skip_complete_ansi_c_quote(state->input, state->length,
-                                                    state->position, &after)) {
+        if (shell_source_logical_next_is(state->input, state->length,
+                                         state->position, '\'', NULL)) {
+          if (!shell_source_skip_complete_ansi_c_quote(
+                  state->input, state->length, state->position, &after)) {
+            /* Do not reinterpret an escaped apostrophe as the closing byte
+             * of an ordinary single quote in an unfinished ANSI-C word. */
+            after = state->length;
+            state->in_quotes = true;
+            state->quote_char = '\'';
+          }
           word_had_quotes = true;
           word_had_escapes |= memchr(state->input + state->position, '\\',
                                      after - state->position) != NULL;
@@ -1455,9 +1520,11 @@ ordinary_word:
       size_t extglob_after = 0;
       if (shell_source_skip_extglob(state->input, state->length,
                                     state->position, &extglob_after)) {
-        word_had_escapes |=
-            word_region_has_escape(state->input, state->position, extglob_after,
-                                   false, false, false, 0);
+        unsigned metadata = word_region_metadata(
+            state->input, state->position, extglob_after, false, false, false,
+            0, WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);
+        word_had_escapes |= (metadata & WORD_REGION_ESCAPED) != 0;
+        word_had_quotes |= (metadata & WORD_REGION_QUOTED) != 0;
         state->position = extglob_after;
         continue;
       }
@@ -1465,6 +1532,11 @@ ordinary_word:
        * received input is its unfinished word. */
       if (shell_source_extglob_unfinished(state->input, state->length,
                                           state->position)) {
+        unsigned metadata = word_region_metadata(
+            state->input, state->position, state->length, false, false, false,
+            0, WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);
+        word_had_escapes |= (metadata & WORD_REGION_ESCAPED) != 0;
+        word_had_quotes |= (metadata & WORD_REGION_QUOTED) != 0;
         state->position = state->length;
         state->unfinished_pattern = true;
         break;
@@ -2858,6 +2930,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       }
     }
     bool at_command = tokenizer.lexical_command_position;
+    int loop_depth_before = tokenizer.loop_depth;
     if (!shell_tokenizer_next_unstructured(&tokenizer, &token))
       break;
     /* An unfinished word suspends grammar only where a word is permitted.
@@ -2950,6 +3023,27 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       }
       return list_invalid_at(draft, token.position);
     }
+
+    /* At received EOF the lexer deliberately leaves a bare [[ as a word
+     * fragment: more bytes might make it an ordinary word. A complete-source
+     * walk cannot rely on that diagnostic fallback at reserved command
+     * position. Redirect and assignment prefixes remove this eligibility. */
+    if (!draft && require_complete && !literal_token && state.needs_stage &&
+        at_command &&
+        token_starts_bash_compound_command(&token, input, input_length))
+      return list_invalid_at(draft, token.position);
+
+    /* The strict control probe defers modeled case syntax to this walk.
+     * That must not turn orphan loop markers in a case body into commands.
+     * Legitimate unsupported loops remain diagnostic constructs; their
+     * markers are not orphaned. Case selectors and patterns are consumed
+     * above, and an ordinary argument named in/do/done is not reserved. */
+    if (!draft && require_complete && !literal_token && state.needs_stage &&
+        at_command && loop_depth_before == 0 &&
+        (token_is_plain_word(input, input_length, &token, "in") ||
+         token_is_plain_word(input, input_length, &token, "do") ||
+         token_is_plain_word(input, input_length, &token, "done")))
+      return list_invalid_at(draft, token.position);
 
     /* Case terminators are not separators in an ordinary command list.
      * Actual control constructs took their diagnostic path above. Reject a
@@ -3675,7 +3769,23 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
           (state.prefix.negation_count == 0 ||
            end_context != SHELL_LIST_END_TOP_LEVEL))))
       return SHELL_EPARSE;
-    if (draft->need == SHELL_SOURCE_NEEDS_NONE) {
+    /* A deferred document cannot supply a missing redirect operand. Check
+     * a committed comment independently of the earlier recovery hint. */
+    if (state.redirect_operand || state.group_redirect_operand) {
+      size_t operator_end = state.redirect_operand
+                                ? state.redirect_operator_end
+                                : state.group_redirect_operator_end;
+      size_t operand = shell_source_skip_inline_continuations(
+          input, input_length, operator_end);
+      if (operand < input_length && input[operand] == '#')
+        return list_invalid_at(draft, operand);
+    }
+    /* A complete delimiter merely awaits the declaration's LF. Diagnose
+     * missing grammar on that line before falling back to the document. */
+    if (draft->need == SHELL_SOURCE_NEEDS_NONE ||
+        (draft->need == SHELL_SOURCE_NEEDS_HEREDOC_HEADER &&
+         draft->heredoc_eof && !tokenizer.heredoc_error &&
+         (state.redirect_operand || state.group_redirect_operand))) {
       if (tokenizer.heredoc_error) {
         draft->need = SHELL_SOURCE_NEEDS_HEREDOC_HEADER;
         draft->incomplete_at = (uint32_t)last_position;
@@ -3683,15 +3793,6 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         draft->need = SHELL_SOURCE_NEEDS_QUOTE;
         draft->incomplete_at = (uint32_t)last_position;
       } else if (state.redirect_operand || state.group_redirect_operand) {
-        size_t operator_end = state.redirect_operand
-                                  ? state.redirect_operator_end
-                                  : state.group_redirect_operator_end;
-        size_t operand = shell_source_skip_inline_continuations(
-            input, input_length, operator_end);
-        /* A comment cannot acquire a redirect operand by appending another
-         * line: that newline already terminates the missing-operand header. */
-        if (operand < input_length && input[operand] == '#')
-          return SHELL_EPARSE;
         draft->need = SHELL_SOURCE_NEEDS_REDIRECT;
         draft->incomplete_at = (uint32_t)last_position;
       } else if (group_count) {

@@ -456,7 +456,7 @@ shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
  *
  * @param cmd     Original command string
  * @param range   Subcommand range
- * @param buf     Output buffer
+ * @param buf     Output buffer (may overlap the selected source span)
  * @param buf_len Buffer size
  * @return        Bytes written (excluding null), or 0 on error
  */

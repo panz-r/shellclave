@@ -11825,6 +11825,16 @@ void test_layer1_utility_functions(void) {
 
   ptr = shell_subcommand_view(input, &empty, NULL);
   parser_test("Ranged view may omit its length output", ptr == input);
+
+  char compact[] = "  ls -la";
+  copied = shell_subcommand_copy(compact, &range, compact, sizeof(compact));
+  parser_test("Copy supports overlapping source and destination",
+              copied == 6 && strcmp(compact, "ls -la") == 0);
+  char shift[] = "ls -la   ";
+  const shell_range_t first = {.start = 0, .len = 6};
+  copied = shell_subcommand_copy(shift, &first, shift + 2, sizeof(shift) - 2);
+  parser_test("Copy supports a destination later in the source buffer",
+              copied == 6 && strcmp(shift + 2, "ls -la") == 0);
 }
 
 void test_layer1_error_handling(void) {
@@ -12164,6 +12174,61 @@ static void parser_test_strict_mode(void) {
       valid = valid && result.status == SHELL_STATUS_OK && result.count == 1;
     parser_test(cases[i].name, valid);
   }
+
+  static const char *const rejected[] = {
+      "[[",
+      "echo x; [[",
+      "[\\\n[",
+      "! [[",
+      ": | [[",
+      "[[\\\n",
+      "echo $([[)",
+      "echo `[[`",
+      "case x in x) in;; esac",
+      "case x in x) do;; esac",
+      "case x in x) done;; esac",
+      "case x in x) ! in;; esac",
+      "case x in x) if :; then in; fi;; esac",
+      "case x in x) in\\\n;; esac",
+  };
+  static const char *const accepted[] = {
+      "echo [[",
+      ">out [[",
+      "x=y [[",
+      "[[literal",
+      "'[['",
+      "[[ x ]]",
+      "echo $(echo [[)",
+      "case in in in) :;; esac",
+      "case x in x) echo in do done;; esac",
+      "case x in x) 'in';; esac",
+      "case x in x) x=y in;; esac",
+      "case x in x) >out in;; esac",
+      "case x in x) while :; do :; done;; esac",
+      "case x in x) for i in x; do :; done;; esac",
+  };
+  limits.strict_mode = true;
+  shell_parse_result_t reserved = {0};
+  bool reserved_valid = true;
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i)
+    if (shell_parse_fast(rejected[i], strlen(rejected[i]), &limits,
+                         &reserved) != SHELL_EPARSE ||
+        reserved.status != SHELL_STATUS_ERROR || reserved.count != 0) {
+      fprintf(stderr, "strict reserved spelling accepted: %s\n", rejected[i]);
+      reserved_valid = false;
+    }
+  for (size_t i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
+    if (shell_parse_fast(accepted[i], strlen(accepted[i]), &limits,
+                         &reserved) != SHELL_OK) {
+      fprintf(stderr, "strict ordinary/complete spelling rejected: %s\n",
+              accepted[i]);
+      reserved_valid = false;
+    }
+  parser_test("Strict list validation retains reserved-word boundaries",
+              reserved_valid);
+  limits.strict_mode = false;
+  parser_test("Permissive parser retains received-final conditional opener",
+              shell_parse_fast("[[", 2, &limits, &reserved) == SHELL_OK);
 
   shell_parse_result_t arithmetic_after_separator = {0};
   limits.strict_mode = true;

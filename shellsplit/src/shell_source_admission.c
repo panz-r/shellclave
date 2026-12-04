@@ -202,6 +202,8 @@ static SHELL_NONNULL(1) shell_source_status_t
  */
 shell_source_status_t shell_source_bytes_status(const char *input,
                                                 size_t length) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+    return SHELL_SOURCE_TRUNCATED;
   if (shell_source_operation_bytes_admitted(input, length))
     return SHELL_SOURCE_COMPLETE;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -220,10 +222,14 @@ shell_source_status_t shell_source_bytes_status(const char *input,
     unsupported |= (byte < 0x20 && !shell_ascii_space(byte)) || byte == 0x7F;
     high_bytes |= byte >= 0x80;
   }
+  if (shell_source_work_exhausted())
+    return SHELL_SOURCE_TRUNCATED;
   if (unsupported)
     return SHELL_SOURCE_UNSUPPORTED;
   if (high_bytes) {
     shell_source_status_t status = source_byte_islands(input, length, 0);
+    if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+      return SHELL_SOURCE_TRUNCATED;
     if (status != SHELL_SOURCE_COMPLETE)
       return status;
   }
