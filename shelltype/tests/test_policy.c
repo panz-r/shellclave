@@ -206,6 +206,78 @@ static int policy_test_working_set_never_exceeds_memory(void) {
   return 1;
 }
 
+/* The empty policy owns every allocation made by its constructor; the
+ * pre-existing shared context is deliberately excluded. Removing a compound
+ * rule releases the registry's token array and every owned component. */
+static int policy_test_memory_accounting_owned_allocations(void) {
+  st_policy_ctx_t *ctx = st_policy_ctx_new();
+  ASSERT(ctx != NULL);
+  st_test_alloc_reset();
+  st_policy_t *policy = st_policy_new(ctx);
+  ASSERT(policy != NULL);
+  size_t initial = st_test_alloc_bytes();
+  ASSERT(st_policy_memory_usage(policy) == initial);
+  st_policy_stats_t stats;
+  st_policy_get_stats(policy, &stats);
+  ASSERT(stats.memory_bytes == initial);
+
+  st_netpattern_t pattern = {0};
+  ASSERT_OK(st_netpattern_from_cpl_owned("tool pre{#n}post tail", &pattern));
+  st_netpattern_view_t view = {pattern.data, pattern.length};
+  st_token_array_t tokens = {0};
+  ASSERT_OK(st_netpattern_decode_view(view, &tokens));
+  size_t owned = tokens.count * sizeof(st_token_t);
+  for (size_t i = 0; i < tokens.count; i++) {
+    const st_token_t *token = &tokens.tokens[i];
+    owned += token->text_length + 1;
+    if (token->compound)
+      owned += token->prefix_length + token->capture_length +
+               token->suffix_length + 3;
+  }
+  ASSERT_OK(st_policy_add_netpattern_view(policy, view));
+  size_t added = st_policy_memory_usage(policy);
+  ASSERT(added > initial + owned);
+  ASSERT_OK(st_policy_remove_netpattern_view(policy, view));
+  ASSERT(st_policy_memory_usage(policy) == added - owned);
+  ASSERT(st_policy_working_set(policy) <= st_policy_memory_usage(policy));
+  st_token_array_free(&tokens);
+  st_netpattern_free(&pattern);
+  st_policy_free(policy);
+  st_policy_ctx_release(ctx);
+  return 1;
+}
+
+/* A failed later token allocation must release earlier compound components.
+ * The allocation sweep also runs under the existing leak sanitizer suite. */
+static int policy_test_compound_add_allocation_cleanup(void) {
+  st_netpattern_t pattern = {0};
+  ASSERT_OK(st_netpattern_from_cpl_owned("tool pre{#n}post tail", &pattern));
+  st_netpattern_view_t view = {pattern.data, pattern.length};
+  st_policy_ctx_t *ctx = st_policy_ctx_new();
+  st_policy_t *policy = st_policy_new(ctx);
+  ASSERT(ctx && policy);
+  st_test_alloc_reset();
+  ASSERT_OK(st_policy_add_netpattern_view(policy, view));
+  size_t allocations = st_test_alloc_count();
+  st_policy_free(policy);
+  st_policy_ctx_release(ctx);
+  ASSERT(allocations > 0);
+  for (size_t fail_at = 1; fail_at <= allocations; fail_at++) {
+    ctx = st_policy_ctx_new();
+    policy = st_policy_new(ctx);
+    ASSERT(ctx && policy);
+    st_test_alloc_fail_at(fail_at);
+    st_error_t error = st_policy_add_netpattern_view(policy, view);
+    st_test_alloc_reset();
+    ASSERT(error == ST_OK || error == ST_ERR_MEMORY);
+    ASSERT(st_policy_rule_count(policy) == (error == ST_OK ? 1u : 0u));
+    st_policy_free(policy);
+    st_policy_ctx_release(ctx);
+  }
+  st_netpattern_free(&pattern);
+  return 1;
+}
+
 static int policy_test_policy_persistence_transitions(void) {
   static const char *patterns[] = {"git",
                                    "git commit -m *",
@@ -2386,6 +2458,8 @@ static int run_policy(int argc, char **argv) {
   printf("Lifecycle and mutation:\n");
 
   TEST(policy_test_working_set_never_exceeds_memory);
+  TEST(policy_test_memory_accounting_owned_allocations);
+  TEST(policy_test_compound_add_allocation_cleanup);
   printf("\nSerialisation:\n");
   TEST(policy_test_policy_persistence_transitions);
   TEST(policy_test_policy_load_read_failures_preserve_state);

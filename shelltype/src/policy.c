@@ -311,9 +311,7 @@ static bool pattern_entry_prepare(st_policy_ctx_t *ctx, const char *pattern,
     size_t text_length = token_text_length(&tokens[i]);
     tok_copy[i].text = bytes_dup(tokens[i].text, text_length);
     if (!tok_copy[i].text) {
-      for (size_t k = 0; k < i; k++)
-        free((void *)tok_copy[k].text);
-      free(tok_copy);
+      free_pattern_tokens(tok_copy, token_count);
       return false;
     }
     tok_copy[i].type = tokens[i].type;
@@ -3641,6 +3639,33 @@ pass1_fail:
 
 /* --- DIAGNOSTICS --- */
 
+/* Shared context storage belongs to the context, not to an individual policy.
+ * Include the separate allocations owned by the pattern registry and indexes.
+ */
+static size_t policy_index_and_token_bytes(const st_policy_t *policy,
+                                           bool allocated) {
+  size_t bytes = policy->num_buckets * sizeof(len_bucket_t);
+  for (size_t i = 0; i < policy->num_buckets; i++) {
+    const len_bucket_t *bucket = &policy->len_buckets[i];
+    bytes += (allocated ? bucket->capacity : bucket->count) *
+             sizeof(*bucket->indices);
+  }
+  for (size_t i = 0; i < policy->patterns.count; i++) {
+    const pattern_entry_t *entry = &policy->patterns.entries[i];
+    if (!entry->tokens)
+      continue;
+    bytes += entry->token_count * sizeof(*entry->tokens);
+    for (size_t j = 0; j < entry->token_count; j++) {
+      const st_token_t *token = &entry->tokens[j];
+      bytes += token->text_length + 1;
+      if (token->compound)
+        bytes += token->prefix_length + token->capture_length +
+                 token->suffix_length + 3;
+    }
+  }
+  return bytes;
+}
+
 static size_t policy_memory_usage_unlocked(const st_policy_t *policy) {
   size_t states_alloc = policy->states.capacity * sizeof(policy_state_t);
   size_t patterns_alloc = policy->patterns.capacity * sizeof(pattern_entry_t);
@@ -3651,7 +3676,8 @@ static size_t policy_memory_usage_unlocked(const st_policy_t *policy) {
     }
   }
   return sizeof(st_policy_t) + filter_bytes + states_alloc +
-         policy->children_arena.used + patterns_alloc;
+         policy->children_arena.size + patterns_alloc +
+         policy_index_and_token_bytes(policy, true);
 }
 
 static size_t policy_working_set_unlocked(const st_policy_t *policy) {
@@ -3664,7 +3690,8 @@ static size_t policy_working_set_unlocked(const st_policy_t *policy) {
     }
   }
   return sizeof(st_policy_t) + filter_bytes + states_used +
-         policy->children_count * sizeof(child_entry_t) + patterns_used;
+         policy->children_count * sizeof(child_entry_t) + patterns_used +
+         policy_index_and_token_bytes(policy, false);
 }
 
 size_t st_policy_memory_usage(const st_policy_t *policy) {

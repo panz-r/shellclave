@@ -444,7 +444,8 @@ typedef struct {
       filter_rebuild_us; /* Cumulative filter rebuild time (microseconds) */
   size_t pattern_count;  /* Current number of active patterns */
   size_t state_count;    /* Number of trie states */
-  size_t memory_bytes;   /* Total memory usage */
+  /* Policy-owned allocated bytes; excludes shared context storage. */
+  size_t memory_bytes;
 } st_policy_stats_t;
 
 /* --- POLICY MODULE (arena-allocated, NFA-renderable) --- */
@@ -780,6 +781,8 @@ void st_policy_diff_free(st_policy_diff_t *result);
 
 /* --- Diagnostics --- */
 
+/* Requested bytes owned by this policy, excluding shared context storage and
+ * allocator bookkeeping. The working set excludes unused reserved capacity. */
 size_t st_policy_memory_usage(const st_policy_t *policy) SHELL_NONNULL(1);
 size_t st_policy_working_set(const st_policy_t *policy) SHELL_NONNULL(1);
 size_t st_policy_state_count(const st_policy_t *policy) SHELL_NONNULL(1);
