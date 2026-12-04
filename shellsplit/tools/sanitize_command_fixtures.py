@@ -20,6 +20,11 @@ from pathlib import Path
 
 MAX_COMMAND_BYTES = 1024
 FIXTURE_FORMAT = "shellclave-command-fixtures-v1"
+FIXTURE_DESCRIPTION = (
+    "Anonymous, sanitized one-line shell commands for deterministic "
+    "parser, classifier, integration, and benchmark fixtures. "
+    "They are test data only and must never be executed by a test."
+)
 
 PATH_REPLACEMENTS = (
     ("/workspace", "/project"),
@@ -254,10 +259,30 @@ def _remote_suffix(path: str | None) -> str:
     return ".git" if path and path.rstrip("/").endswith(".git") else ""
 
 
+def _require_endpoint_boundary(match: re.Match[str]) -> None:
+    # Do not replace only a prefix of a concatenated or expanded endpoint.
+    # A closing quote at the end of the word is safe; a quote followed by
+    # another fragment is not. A colon may introduce a transfer path.
+    tail = match.string[match.end():]
+    if tail and tail[0] in "'\"":
+        if len(tail) > 1 and not (tail[1].isspace() or tail[1] in ";|&()<>"):
+            raise _Unanonymizable
+    elif tail and tail[0] in "\\$`*?[]{}_":
+        raise _Unanonymizable
+    # A quote immediately before the match could be the end of a fragment
+    # of the username. Permit a plainly opening quote at a word boundary.
+    start = match.start()
+    if (start > 1 and match.string[start - 1] in "'\""
+            and not (match.string[start - 2].isspace()
+                     or match.string[start - 2] in "=;|&()<>")):
+        raise _Unanonymizable
+
+
 def _require_literal_endpoint(match: re.Match[str]) -> None:
     # Replacing an endpoint must not consume escape/expansion syntax or
     # unquoted shell operators. A regular expression does not know the quote
     # context, so reject ambiguous spellings rather than change the fixture.
+    _require_endpoint_boundary(match)
     start, end = match.span("host")
     host = match.group("host")
     if host.startswith("["):
@@ -309,6 +334,7 @@ def normalize_user_host(match: re.Match[str]) -> str:
             and match.string[match.end():].startswith("}")
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*@[A-Za-z]", match.group(0))):
         return match.group(0)
+    _require_endpoint_boundary(match)
     # Do not replace only the suffix of an escaped username.
     if match.start() and match.string[match.start() - 1] in "$\\":
         raise _Unanonymizable
@@ -415,6 +441,10 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
         if command[index].isspace():
             index += 1
             continue
+        # An unquoted # at the beginning of a word starts a comment, not
+        # an argument. Comment prose has no place in anonymous fixtures.
+        if command[index] == "#":
+            raise _Unanonymizable
         start = index
         operator = redirect.match(command, index)
         if operator and not command.startswith(("<(", ">("), index):
@@ -497,6 +527,66 @@ def _word_payload(word: str) -> tuple[str, str] | None:
     return word, ""
 
 
+def _literal_word_value(word: str) -> str | None:
+    """Decode only static quote/escape fragments for endpoint recognition."""
+    parts: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(word):
+        char = word[index]
+        if quote == "'":
+            if char == quote:
+                quote = ""
+            else:
+                parts.append(char)
+        elif char == "\\":
+            index += 1
+            if index == len(word):
+                return None
+            char = word[index]
+            if quote == '"' and char not in '$`"\\':
+                parts.append("\\")
+            parts.append(char)
+        elif quote == '"':
+            if char == quote:
+                quote = ""
+            elif char in "$`":
+                return None
+            else:
+                parts.append(char)
+        elif char in "'\"":
+            quote = char
+        elif char in "$`*?[]{}~;|&()<>" or char.isspace():
+            return None
+        else:
+            parts.append(char)
+        index += 1
+    return None if quote else "".join(parts)
+
+
+def _command_word_payload(word: str) -> tuple[str, str] | None:
+    payload = _word_payload(word)
+    if payload is not None:
+        return payload
+    value = _literal_word_value(word)
+    if value is None and "$'" in word:
+        # ANSI-C quotes can spell an executable using escapes. Do not
+        # treat a command we cannot decode as an anonymous literal.
+        raise _Unanonymizable
+    # These words cannot be grammatical reserved words, even if quote
+    # removal produces the spelling of one.
+    return (value, "complex") if value is not None else None
+
+
+def _reject_complex_endpoint(word: str, transfer: bool) -> None:
+    value = _literal_word_value(word)
+    if value is not None and (
+        (transfer and TRANSFER_ENDPOINT.fullmatch(value))
+        or (not transfer and HOSTNAME.fullmatch(value))
+    ):
+        raise _Unanonymizable
+
+
 def _replace_spans(command: str, replacements: list[tuple[int, int, str]]) -> str:
     for start, end, replacement in reversed(replacements):
         command = command[:start] + replacement + command[end:]
@@ -509,9 +599,20 @@ def _normalize_ipv6_literals(command: str) -> str:
             ipaddress.IPv6Address(match.group("value"))
         except ValueError:
             return match.group(0)
+        if match.start() and command[match.start() - 1] == "$":
+            raise _Unanonymizable
         return "2001:db8::1"
 
     return IPV6_CANDIDATE.sub(replace, command)
+
+
+def _normalize_ipv4_literals(command: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        if match.start() and command[match.start() - 1] == "$":
+            raise _Unanonymizable
+        return "192.0.2.1"
+
+    return IPV4_ADDRESS.sub(replace, command)
 
 
 def _is_ipv4_address(value: str) -> bool:
@@ -759,12 +860,21 @@ def _normalize_contextual_endpoints(command: str) -> str:
         if ASSIGNMENT.match(command[start:end]):
             index += 1
             continue
-        payload = _word_payload(command[start:end])
+        payload = _command_word_payload(command[start:end])
         if payload is None:
             command_start = False
             index += 1
             continue
         value, quote = payload
+        # The alternate function form does not require parentheses before
+        # the body. The function name is not an executable command word.
+        if not quote and value == "function" and index + 1 < len(words):
+            name_start, name_end, name_kind = words[index + 1]
+            if name_kind == "word" and re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]*", command[name_start:name_end]
+            ):
+                index += 2
+                continue
         # Braces are reserved words only in grammatical positions; they
         # are not shell operator delimiters inside arbitrary argv words.
         if not quote and value in {"{", "if", "elif", "then", "else",
@@ -782,7 +892,11 @@ def _normalize_contextual_endpoints(command: str) -> str:
             continue
         # A plain command wrapper consumes its own options, not the next
         # command's operands. Lookup forms (-v/-V) are not invocations.
-        if value in {"command", "env"}:
+        env_invocation = False
+        while value == "env" or (value == "command" and not env_invocation):
+            # Once env invokes an external executable, `command` is no
+            # longer necessarily the Bash builtin.
+            env_invocation = env_invocation or value == "env"
             index += 1
             flags = {"-p"} if value == "command" else {"-i", "--ignore-environment"}
             while (index < len(words) and words[index][2] == "word"
@@ -792,16 +906,27 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     and command[words[index][0]:words[index][1]] == "--"):
                 index += 1
             if value == "env":
-                while (index < len(words) and words[index][2] == "word"
-                       and ASSIGNMENT.match(command[words[index][0]:words[index][1]])):
+                while index < len(words) and words[index][2] == "word":
+                    raw = command[words[index][0]:words[index][1]]
+                    literal = _literal_word_value(raw)
+                    # env sees argv after quote removal, unlike Bash's
+                    # assignment prefix grammar.
+                    if not ASSIGNMENT.match(raw) and not (
+                        literal is not None and ASSIGNMENT.match(literal)
+                    ):
+                        break
                     index += 1
             if index >= len(words) or words[index][2] != "word":
-                continue
-            payload = _word_payload(command[words[index][0]:words[index][1]])
+                payload = None
+                break
+            payload = _command_word_payload(command[words[index][0]:words[index][1]])
             if payload is None or payload[0].startswith("-"):
-                command_start = False
-                continue
+                payload = None
+                break
             value, quote = payload
+        if payload is None:
+            command_start = False
+            continue
         # A literal executable pathname has the same endpoint operand
         # positions as its basename (subject to the usual name heuristic).
         command_name = value.rsplit("/", 1)[-1]
@@ -836,6 +961,12 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         raise _Unanonymizable
                     if not options_ended and _ssh_cluster_operand(raw, command_name) is not None:
                         raise _Unanonymizable
+                    literal = _literal_word_value(raw)
+                    if not options_ended and literal is not None and literal.startswith("-"):
+                        raise _Unanonymizable
+                    _reject_complex_endpoint(raw, transfer=False)
+                    if command_name == "sftp":
+                        _reject_complex_endpoint(raw, transfer=True)
                     # An ambiguous word can itself be the host. Do not
                     # rewrite a subsequent remote command as the destination.
                     break
@@ -929,6 +1060,10 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         # Complex attached operands may hide transport settings
                         # or split into multiple arguments. Do not guess.
                         raise _Unanonymizable
+                    literal = _literal_word_value(raw)
+                    if not options_ended and literal is not None and literal.startswith("-"):
+                        raise _Unanonymizable
+                    _reject_complex_endpoint(raw, transfer=True)
                     continue
                 value, quote = operand
                 if not options_ended and value == "--":
@@ -1010,8 +1145,15 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
             raise _Unanonymizable
         for pattern, replacement in IDENTIFYING_PATHS:
             command = pattern.sub(_identifying_path(replacement), command)
+        # These project-specific substitutions are not shell-aware. Do not
+        # rename a parameter (or a name in arithmetic/assignment syntax).
         for pattern, replacement in PROJECT_REPLACEMENTS:
-            command = pattern.sub(replacement, command)
+            replaced = pattern.sub(replacement, command)
+            if replaced != command and any(
+                marker in command for marker in ("$", "`", "=", "((", "[[")
+            ):
+                raise _Unanonymizable
+            command = replaced
         command = URI_ENDPOINT.sub(normalize_uri_endpoint, command)
         command = SCP_ENDPOINT.sub(normalize_scp_endpoint, command)
         command = USER_HOST.sub(normalize_user_host, command)
@@ -1019,9 +1161,9 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
         return None
     # Match the entire mixed IPv6/IPv4 spelling before rewriting standalone
     # IPv4 addresses. Rewriting its dotted tail first would corrupt the IPv6.
-    command = _normalize_ipv6_literals(command)
-    command = IPV4_ADDRESS.sub("192.0.2.1", command)
     try:
+        command = _normalize_ipv6_literals(command)
+        command = _normalize_ipv4_literals(command)
         command = _normalize_contextual_endpoints(command)
     except _Unanonymizable:
         return None
@@ -1055,6 +1197,11 @@ def verify_fixture(source: object, deny: tuple[re.Pattern[str], ...]) -> None:
     """Reject a canonical fixture that is not already anonymous and safe."""
     if not isinstance(source, dict) or source.get("format") != FIXTURE_FORMAT:
         raise SystemExit("input must be a canonical command fixture")
+    # The generator discards source metadata. A verified fixture must not
+    # provide a channel for retaining it outside the checked command array.
+    if (source.keys() - {"format", "description", "commands"}
+            or ("description" in source and source["description"] != FIXTURE_DESCRIPTION)):
+        raise SystemExit("canonical command fixture contains unexpected metadata")
     commands = source.get("commands")
     if not isinstance(commands, list) or not commands:
         raise SystemExit("canonical command fixture must contain commands")
@@ -1115,11 +1262,7 @@ def main() -> None:
 
     result = {
         "format": FIXTURE_FORMAT,
-        "description": (
-            "Anonymous, sanitized one-line shell commands for deterministic "
-            "parser, classifier, integration, and benchmark fixtures. "
-            "They are test data only and must never be executed by a test."
-        ),
+        "description": FIXTURE_DESCRIPTION,
         "commands": commands,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

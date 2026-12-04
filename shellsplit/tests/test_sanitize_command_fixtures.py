@@ -95,6 +95,19 @@ def main() -> None:
         )
         assert unsafe.returncode != 0
 
+        # Anonymous fixtures must not retain arbitrary source metadata in
+        # fields other than the validated commands (and fixed description).
+        for extra in ({"source": {"user": "alice"}}, {"description": "alice"}):
+            unsafe_fixture.write_text(json.dumps({
+                "format": "shellclave-command-fixtures-v1",
+                "commands": ["echo safe"], **extra,
+            }), encoding="utf-8")
+            unsafe = subprocess.run(
+                [sys.executable, str(sanitizer), str(unsafe_fixture), str(output),
+                 "--verify"], check=False, capture_output=True, text=True,
+            )
+            assert unsafe.returncode != 0, repr(extra)
+
         # Paths whose spelling cannot be anonymized without changing the
         # shell syntax are refused, and a non-ASCII byte never becomes glob
         # syntax.

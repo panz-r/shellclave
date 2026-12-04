@@ -9,6 +9,59 @@ spec.loader.exec_module(module)
 deny = ()
 
 cases = {
+    # Project name replacements must not rename shell parameters.
+    'echo "$LinkedList"': None,
+    'echo ${linked_list}': None,
+    'echo $A1': None,
+    'echo "$ll_name"': None,
+    'echo LinkedList': 'echo DataStore',
+    # Comment prose is not a command list and is not anonymous fixture data.
+    'echo ok # ; ssh worker.internal': None,
+    '# identifying prose': None,
+    'echo foo#bar; ssh worker.internal': 'echo foo#bar; ssh example.invalid',
+    "echo '#'; ssh worker.internal": "echo '#'; ssh example.invalid",
+    r'echo \#; ssh worker.internal': r'echo \#; ssh example.invalid',
+    # A quoted fragment in an option name cannot be skipped as an operand.
+    "ssh -'l' alice worker.internal": None,
+    "ssh -'p' 22 worker.internal": None,
+    "rsync -'f' worker.internal:cache actual.internal:/file .": None,
+    # ANSI-C executable spellings require a different static decoder.
+    "$'ssh' worker.internal": None,
+    r"$'s\x73h' worker.internal": None,
+    "echo $'ssh' worker.internal": "echo $'ssh' worker.internal",
+    # Wrappers can themselves invoke wrappers; env assignments are argv.
+    'command env ssh worker.internal': 'command env ssh example.invalid',
+    'env env ssh worker.internal': 'env env ssh example.invalid',
+    'env command ssh worker.internal': 'env command ssh worker.internal',
+    'env "X=y" ssh worker.internal': 'env "X=y" ssh example.invalid',
+    'command env -i "X=y" ssh worker.internal':
+        'command env -i "X=y" ssh example.invalid',
+    'command env -i; ssh worker.internal': 'command env -i; ssh example.invalid',
+    # Never rewrite only a prefix or suffix of a complex literal endpoint.
+    'ssh user@worker.internal*.foo': None,
+    'echo https://worker.internal".foo"/a': None,
+    "ssh 'al'ice@worker.internal": None,
+    'echo "https://worker.internal/path"': 'echo "https://example.invalid/org/repo"',
+
+    # IP-looking text immediately after $ starts a positional parameter.
+    'echo "$9.8.7.6"': None,
+    'echo "$1::2"': None,
+    'echo $9.8.7.6': None,
+    'ping 9.8.7.6': 'ping 192.0.2.1',
+    'ping6 1::2': 'ping6 2001:db8::1',
+    # Alternate function grammar does not require parentheses.
+    'function f { ssh worker.internal; }': 'function f { ssh example.invalid; }',
+    'function f() { ssh worker.internal; }': 'function f() { ssh example.invalid; }',
+    'echo function f { ssh worker.internal': 'echo function f { ssh worker.internal',
+    # Quote removal can produce a literal network executable or endpoint.
+    r's\sh worker.internal': r's\sh example.invalid',
+    "'s'sh worker.internal": "'s'sh example.invalid",
+    r'env s\sh worker.internal': r'env s\sh example.invalid',
+    r'ssh worker\.internal': None,
+    "ssh 'worker'.internal": None,
+    r'scp worker\.internal:/file .': None,
+    r'sftp worker\.internal:/file': None,
+
     # A quoted component must not be missed or partially replaced.
     "echo /home/'alice'/file": None,
     "echo /home/al'ice'/file": None,
