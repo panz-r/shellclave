@@ -4241,6 +4241,30 @@ static void semantics_test_shared_lexical_views(void) {
   }
 }
 
+/* Recovery keeps unmatched reserved words visible to diagnostic consumers. */
+static void semantics_test_malformed_reserved_word_projection(void) {
+  static const char malformed_case[] =
+      "case \"$x\" in a) echo one;; b|c) echo other;; *) echo bad; "
+      "else echo no; fi";
+  const char *else_word = strstr(malformed_case, "else");
+  shell_command_t *malformed_commands = NULL;
+  size_t malformed_count = 0;
+  CHECK(else_word != NULL &&
+        shell_tokenize_commands(malformed_case, sizeof(malformed_case) - 1,
+                                &malformed_commands,
+                                &malformed_count) == SHELL_TOKENIZE_OK);
+  bool retained_else = false;
+  for (size_t command = 0; command < malformed_count; ++command)
+    for (size_t token = 0; token < malformed_commands[command].token_count;
+         ++token) {
+      const shell_token_t *word = &malformed_commands[command].tokens[token];
+      retained_else |= word->position == (size_t)(else_word - malformed_case) &&
+                       word->length == 4;
+    }
+  CHECK(retained_else);
+  shell_commands_free(malformed_commands, malformed_count);
+}
+
 /* Shared recognition must survive projection into every public word product. */
 static void semantics_test_lexical_projection_regressions(void) {
   static const struct {
@@ -6063,6 +6087,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_raw_token_nested_document();
   semantics_test_standalone_nested_document();
   semantics_test_shared_lexical_views();
+  semantics_test_malformed_reserved_word_projection();
   semantics_test_lexical_projection_regressions();
   semantics_test_implicit_if_boundaries();
   semantics_test_transform_redirect_context();

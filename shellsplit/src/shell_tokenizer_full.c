@@ -4025,7 +4025,7 @@ static SHELL_NONNULL(1, 3, 4) bool full_if_keyword_syntax(
   case SHELL_KEYWORD_THEN:
   case SHELL_KEYWORD_ELIF:
   case SHELL_KEYWORD_ELSE:
-    return true;
+    return state->if_group_depth != 0;
   default:
     return false;
   }
