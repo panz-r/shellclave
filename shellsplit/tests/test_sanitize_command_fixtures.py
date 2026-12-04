@@ -126,6 +126,22 @@ def main() -> None:
             "commands"
         ] == ["echo /home/user/file", "echo caf_", "echo ok 'a?b'"]
 
+        # Invalid Unicode escapes are not valid UTF-8 commands, and a
+        # substitution must not conceal a forbidden control byte in the input.
+        for invalid in ("echo \ud800", "echo \udfff",
+                        "echo https://host.example/a\x00b",
+                        "echo https://host.example/a\x01b",
+                        "echo https://host.example/a\x7fb"):
+            malformed = root / "malformed.json"
+            malformed_output = root / "malformed-fixtures.json"
+            malformed.write_text(json.dumps([
+                {"command": invalid}, {"command": "echo safe"}
+            ]), encoding="utf-8")
+            subprocess.run([sys.executable, str(sanitizer), str(malformed),
+                            str(malformed_output)], check=True)
+            assert json.loads(malformed_output.read_text(encoding="utf-8"))[
+                "commands"] == ["echo safe"], repr(invalid)
+
         # An empty result is refused when generated, as the verifier refuses it.
         for records in ([], [{"command": "echo /home/$USER/file"}]):
             empty = root / "empty.json"
@@ -138,6 +154,33 @@ def main() -> None:
                 text=True,
             )
             assert generated.returncode != 0 and not empty_output.exists()
+
+    # Mixed IPv6 literals and fully qualified hostnames are single endpoint
+    # operands, including their dotted suffix/root. Check that the generated
+    # output can itself pass the canonical verifier.
+    endpoint_cases = {
+        "ping ::ffff:10.31.42.53": "ping 2001:db8::1",
+        "ping [::ffff:10.31.42.53]": "ping [2001:db8::1]",
+        "ping 2001:db8:0:0:0:0:192.0.2.33": "ping 2001:db8::1",
+        "ping worker.internal.": "ping example.invalid.",
+        "ssh -p 2222 worker.internal.": "ssh -p 2222 example.invalid.",
+        "scp worker.internal.:/srv/reports /tmp":
+            "scp example.invalid.:/srv/reports /tmp",
+        'rsync "worker.internal.:/srv/reports" /tmp':
+            'rsync "example.invalid.:/srv/reports" /tmp',
+    }
+    with tempfile.TemporaryDirectory() as temporary:
+        source = Path(temporary) / "endpoints.json"
+        output = Path(temporary) / "fixtures.json"
+        source.write_text(json.dumps([
+            {"command": command} for command in endpoint_cases
+        ]), encoding="utf-8")
+        subprocess.run([sys.executable, str(sanitizer), str(source), str(output)],
+                       check=True)
+        assert json.loads(output.read_text(encoding="utf-8"))["commands"] == list(
+            dict.fromkeys(endpoint_cases.values()))
+        subprocess.run([sys.executable, str(sanitizer), str(output), str(source),
+                        "--verify"], check=True)
 
     assert fixture["format"] == "shellclave-command-fixtures-v1"
     assert fixture["commands"] == [

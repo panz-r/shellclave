@@ -135,11 +135,11 @@ IPV4_ADDRESS = re.compile(
 # data such as filenames, package names, and deliberately literal arguments.
 HOSTNAME = re.compile(
     r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
-    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?\Z"
 )
 TRANSFER_ENDPOINT = re.compile(
     r"(?P<host>(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
-    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?):(?P<path>.*)\Z"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?):(?P<path>.*)\Z"
 )
 
 # This deliberately selects candidates broadly, then lets ipaddress reject
@@ -147,7 +147,8 @@ TRANSFER_ENDPOINT = re.compile(
 # intact when a URI or a shell argument uses the bracketed IPv6 spelling.
 IPV6_CANDIDATE = re.compile(
     r"(?<![0-9A-Fa-f:])(?P<value>(?:[0-9A-Fa-f]{0,4}:){2,}"
-    r"[0-9A-Fa-f:]*)(?![0-9A-Fa-f:])"
+    r"(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-Fa-f:]*))"
+    r"(?![0-9A-Fa-f:]|\.[0-9])"
 )
 
 NETWORK_HOST_COMMANDS = frozenset(
@@ -447,8 +448,9 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         index = _next_operand(words, index)
                     continue
                 if HOSTNAME.fullmatch(value) and not _is_ipv4_address(value):
+                    root_dot = "." if value.endswith(".") else ""
                     replacements.append(
-                        (word_start, word_end, f"{quote}example.invalid{quote}")
+                        (word_start, word_end, f"{quote}example.invalid{root_dot}{quote}")
                     )
                 break
 
@@ -467,11 +469,12 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     continue
                 endpoint = TRANSFER_ENDPOINT.fullmatch(value)
                 if endpoint:
+                    root_dot = "." if endpoint.group("host").endswith(".") else ""
                     replacements.append(
                         (
                             word_start,
                             word_end,
-                            f"{quote}example.invalid:{endpoint.group('path')}{quote}",
+                            f"{quote}example.invalid{root_dot}:{endpoint.group('path')}{quote}",
                         )
                     )
 
@@ -480,10 +483,17 @@ def _normalize_contextual_endpoints(command: str) -> str:
 
 def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
     """Return an anonymous one-line command, or None when it is unsafe."""
-    if not command or "\n" in command or "\r" in command:
+    # Reject control bytes before substitutions can hide them. JSON strings
+    # can also contain unpaired surrogate escapes, which are not UTF-8 text.
+    if not command or any(ord(char) < 0x20 or ord(char) == 0x7F
+                          for char in command):
+        return None
+    try:
+        input_bytes = len(command.encode("utf-8"))
+    except UnicodeEncodeError:
         return None
     if (
-        len(command.encode("utf-8")) > MAX_COMMAND_BYTES
+        input_bytes > MAX_COMMAND_BYTES
         or REJECT.search(command)
         or ("git" in command.lower() and GIT_IDENTITY_KEY.search(command))
         or NESTED_SSH_IDENTITY.search(command)
@@ -504,8 +514,10 @@ def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
     except _Unanonymizable:
         return None
     command = USER_HOST.sub("user@example.invalid", command)
-    command = IPV4_ADDRESS.sub("192.0.2.1", command)
+    # Match the entire mixed IPv6/IPv4 spelling before rewriting standalone
+    # IPv4 addresses. Rewriting its dotted tail first would corrupt the IPv6.
     command = _normalize_ipv6_literals(command)
+    command = IPV4_ADDRESS.sub("192.0.2.1", command)
     command = _normalize_contextual_endpoints(command)
     # The substitutes are plain word characters: neither `?` nor `[...]` may
     # appear, since they would be active glob syntax in the fixture.
