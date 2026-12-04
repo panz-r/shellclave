@@ -142,6 +142,26 @@ def main() -> None:
             assert json.loads(malformed_output.read_text(encoding="utf-8"))[
                 "commands"] == ["echo safe"], repr(invalid)
 
+        # Normalization can introduce denied text (including built-in
+        # credential markers). A generated fixture must pass verification
+        # with the same deny rules that were used to generate it.
+        post_normalization = root / "post-normalization.json"
+        post_normalization.write_text(json.dumps([
+            {"command": "echo apiékey"},
+            {"command": "ssh worker.internal"},
+            {"command": "echo safe"},
+        ]), encoding="utf-8")
+        normalized_output = root / "post-normalization-fixtures.json"
+        deny = ["--deny", r"example\.invalid"]
+        subprocess.run([sys.executable, str(sanitizer),
+                        str(post_normalization), str(normalized_output),
+                        *deny], check=True)
+        assert json.loads(normalized_output.read_text(encoding="utf-8"))[
+            "commands"] == ["echo safe"]
+        subprocess.run([sys.executable, str(sanitizer),
+                        str(normalized_output), str(normalized_output),
+                        "--verify", *deny], check=True)
+
         # An empty result is refused when generated, as the verifier refuses it.
         for records in ([], [{"command": "echo /home/$USER/file"}]):
             empty = root / "empty.json"

@@ -362,11 +362,19 @@ def _next_operand(words: list[tuple[int, int, str]], index: int) -> int:
     return index + 1
 
 
-def _replace_ssh_user_option(value: str) -> str | None:
+def _require_literal_ssh_user(value: str, quote: str) -> None:
+    # A glob in an unquoted option operand can expand to several arguments.
+    # Quoted patterns are literal data and can safely be anonymized.
+    if not quote and re.search(r"[*?\[\]]", value):
+        raise _Unanonymizable
+
+
+def _replace_ssh_user_option(value: str, quote: str) -> str | None:
     """Normalize either SSH config User spelling, preserving its separator."""
     match = SSH_USER_OPTION.fullmatch(value)
     if not match:
         return None
+    _require_literal_ssh_user(match.group("value"), quote)
     return value[: match.start("value")] + "user"
 
 
@@ -407,8 +415,9 @@ def _normalize_contextual_endpoints(command: str) -> str:
                 word_start, word_end, _ = words[index]
                 operand = _word_payload(command[word_start:word_end])
                 if operand is None:
-                    index += 1
-                    continue
+                    # An ambiguous word can itself be the host. Do not
+                    # rewrite a subsequent remote command as the destination.
+                    break
                 value, quote = operand
                 if not options_ended and value == "--":
                     options_ended = True
@@ -423,13 +432,15 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         user_start, user_end, _ = words[user_index]
                         user_operand = _word_payload(command[user_start:user_end])
                         if user_operand is not None:
-                            _, user_quote = user_operand
+                            user_value, user_quote = user_operand
+                            _require_literal_ssh_user(user_value, user_quote)
                             replacements.append(
                                 (user_start, user_end, f"{user_quote}user{user_quote}")
                             )
                     index = _next_operand(words, user_index)
                     continue
                 if not options_ended and command_name == "ssh" and value.startswith("-l") and len(value) > 2:
+                    _require_literal_ssh_user(value[2:], quote)
                     replacements.append((word_start, word_end, f"{quote}-luser{quote}"))
                     index += 1
                     continue
@@ -440,7 +451,7 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         option_operand = _word_payload(command[option_start:option_end])
                         if option_operand is not None:
                             option_value, option_quote = option_operand
-                            normalized = _replace_ssh_user_option(option_value)
+                            normalized = _replace_ssh_user_option(option_value, option_quote)
                             if normalized is not None:
                                 replacements.append(
                                     (
@@ -452,7 +463,7 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     index = _next_operand(words, option_index)
                     continue
                 if not options_ended and value.startswith("-o"):
-                    normalized = _replace_ssh_user_option(value[2:])
+                    normalized = _replace_ssh_user_option(value[2:], quote)
                     if normalized is not None:
                         replacements.append(
                             (word_start, word_end, f"{quote}-o{normalized}{quote}")
@@ -472,6 +483,7 @@ def _normalize_contextual_endpoints(command: str) -> str:
                 break
 
         elif command_name in TRANSFER_COMMANDS:
+            options_ended = False
             while index < len(words) and words[index][2] == "word":
                 word_start, word_end, _ = words[index]
                 operand = _word_payload(command[word_start:word_end])
@@ -479,10 +491,13 @@ def _normalize_contextual_endpoints(command: str) -> str:
                 if operand is None:
                     continue
                 value, quote = operand
-                if value in TRANSFER_OPTION_ARITY[command_name]:
+                if not options_ended and value == "--":
+                    options_ended = True
+                    continue
+                if not options_ended and value in TRANSFER_OPTION_ARITY[command_name]:
                     index = _next_operand(words, index)
                     continue
-                if value.startswith("-"):
+                if not options_ended and value.startswith("-"):
                     continue
                 endpoint = TRANSFER_ENDPOINT.fullmatch(value)
                 if endpoint:
@@ -498,8 +513,18 @@ def _normalize_contextual_endpoints(command: str) -> str:
     return _replace_spans(command, replacements)
 
 
-def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
-    """Return an anonymous one-line command, or None when it is unsafe."""
+def _rejected(command: str, deny: re.Pattern[str]) -> bool:
+    return bool(
+        REJECT.search(command)
+        or ("git" in command.lower() and GIT_IDENTITY_KEY.search(command))
+        or NESTED_SSH_IDENTITY.search(command)
+        or CREDENTIAL_URI.search(command)
+        or deny.search(command)
+    )
+
+
+def _sanitize_once(command: str, deny: re.Pattern[str]) -> str | None:
+    """Apply one normalization pass, rejecting unsafe source or output."""
     # Reject control bytes before substitutions can hide them. JSON strings
     # can also contain unpaired surrogate escapes, which are not UTF-8 text.
     if not command or any(ord(char) < 0x20 or ord(char) == 0x7F
@@ -509,14 +534,7 @@ def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
         input_bytes = len(command.encode("utf-8"))
     except UnicodeEncodeError:
         return None
-    if (
-        input_bytes > MAX_COMMAND_BYTES
-        or REJECT.search(command)
-        or ("git" in command.lower() and GIT_IDENTITY_KEY.search(command))
-        or NESTED_SSH_IDENTITY.search(command)
-        or CREDENTIAL_URI.search(command)
-        or deny.search(command)
-    ):
+    if input_bytes > MAX_COMMAND_BYTES or _rejected(command, deny):
         return None
 
     # Transliteration can introduce identifier characters, turning a literal
@@ -541,16 +559,34 @@ def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
     # IPv4 addresses. Rewriting its dotted tail first would corrupt the IPv6.
     command = _normalize_ipv6_literals(command)
     command = IPV4_ADDRESS.sub("192.0.2.1", command)
-    command = _normalize_contextual_endpoints(command)
+    try:
+        command = _normalize_contextual_endpoints(command)
+    except _Unanonymizable:
+        return None
     # The substitutes are plain word characters: neither `?` nor `[...]` may
     # appear, since they would be active glob syntax in the fixture.
     command = command.replace("✓", "ok")
     command = "".join(char if char.isascii() else "_" for char in command)
     if any(ord(char) < 0x20 or ord(char) > 0x7E for char in command):
         return None
-    if len(command.encode("ascii")) > MAX_COMMAND_BYTES:
+    # Substitutions can introduce a denied spelling even if the input did
+    # not contain it. Generated output must obey the same rejection rules
+    # as a canonical fixture submitted to the verifier.
+    if len(command.encode("ascii")) > MAX_COMMAND_BYTES or _rejected(command, deny):
         return None
     return command
+
+
+def sanitize(command: str, deny: re.Pattern[str]) -> str | None:
+    """Return an anonymous canonical one-line command, or None if unsafe."""
+    normalized = _sanitize_once(command, deny)
+    # A replacement (especially transliteration) can introduce a spelling
+    # recognized by an earlier pass. Do not publish a noncanonical fixture
+    # or repeatedly rewrite a word whose syntax we have not established.
+    if normalized is None or (normalized != command and
+                              _sanitize_once(normalized, deny) != normalized):
+        return None
+    return normalized
 
 
 def verify_fixture(source: object, deny: re.Pattern[str]) -> None:

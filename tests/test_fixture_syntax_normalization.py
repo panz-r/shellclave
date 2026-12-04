@@ -23,6 +23,24 @@ cases = {
     "rsync -T /tmp worker.internal:/file .": "rsync -T /tmp example.invalid:/file .",
     "scp -P 22 worker.internal:/file .": "scp -P 22 example.invalid:/file .",
     "scp -T worker.internal:/file .": "scp -T example.invalid:/file .",
+    # Transliteration must not produce a noncanonical, identifying endpoint.
+    "ssh worker✓.internal": None,
+    "echo https://hosté.example": None,
+    # A dynamic destination consumes the host position; the remote command
+    # is not itself a network endpoint.
+    'ssh "$host" build.log': 'ssh "$host" build.log',
+    'ssh -l "$user" worker.internal': 'ssh -l "$user" example.invalid',
+    "ssh 'work''er' build.log": "ssh 'work''er' build.log",
+    # After -- an option-looking filename is an operand, not an option.
+    "rsync -- -e worker.internal:/file": "rsync -- -e example.invalid:/file",
+    "scp -- -P worker.internal:/file": "scp -- -P example.invalid:/file",
+    # Unquoted user globs must not become one literal username.
+    "ssh -l alice* worker.internal": None,
+    "ssh -lalice? worker.internal": None,
+    "ssh -o User=alice[ab] worker.internal": None,
+    "ssh -oUser=alice* worker.internal": None,
+    "ssh -l 'alice*' worker.internal": "ssh -l 'user' example.invalid",
+    "ssh -o 'User=alice*' worker.internal": "ssh -o 'User=user' example.invalid",
 }
 failures = 0
 for source, expected in cases.items():
