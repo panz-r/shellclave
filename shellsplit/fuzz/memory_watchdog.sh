@@ -25,6 +25,23 @@ if ! [[ "$TARGET_PID" =~ ^[1-9][0-9]{0,9}$ ]] ||
     exit 1
 fi
 
+# Reject invalid monitoring settings before probing or signaling a process.
+# A zero threshold intentionally triggers immediate shutdown (used by tests).
+if ! [[ "$INTERVAL" =~ ^[0-9]+(\.[0-9]+)?$ && "$INTERVAL" =~ [1-9] ]]; then
+    echo "WATCHDOG_INTERVAL must be a positive number of seconds" >&2
+    exit 1
+fi
+if ! [[ "$MEMORY_THRESHOLD" =~ ^(0|[1-9][0-9]{0,2})$ ]] ||
+   (( MEMORY_THRESHOLD > 100 )); then
+    echo "WATCHDOG_THRESHOLD must be an integer from 0 to 100" >&2
+    exit 1
+fi
+if [ -n "${WATCHDOG_MEMORY_TOTAL_KB:-}" ] &&
+   ! [[ "$WATCHDOG_MEMORY_TOTAL_KB" =~ ^[1-9][0-9]{0,17}$ ]]; then
+    echo "WATCHDOG_MEMORY_TOTAL_KB must be a positive decimal integer" >&2
+    exit 1
+fi
+
 # Percentage of its memory limit used by the cgroup of a PID; nothing when
 # that cgroup has no limit to compare with.
 get_cgroup_memory_percent() {
@@ -108,7 +125,7 @@ kill_tracked() {
     done
 }
 while true; do
-    sleep "$INTERVAL"
+    sleep "$INTERVAL" || exit 1
 
     # Check if target still exists
     if ! kill -0 "$TARGET_PID" 2>/dev/null; then

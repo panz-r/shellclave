@@ -32,6 +32,24 @@ for watchdog in "$@"; do
     done
 done
 for watchdog in "$@"; do
+    for setting in WATCHDOG_INTERVAL=0 WATCHDOG_INTERVAL=-1 \
+        WATCHDOG_INTERVAL=oops WATCHDOG_THRESHOLD=oops \
+        WATCHDOG_THRESHOLD=101 WATCHDOG_MEMORY_TOTAL_KB=0 \
+        WATCHDOG_MEMORY_TOTAL_KB=oops; do
+        rm -f "$work/kill.log"
+        rc=0
+        WATCHDOG_TARGET_PID=12345 WATCHDOG_INTERVAL=1 WATCHDOG_THRESHOLD=95 \
+            WATCHDOG_MEMORY_TOTAL_KB=100000 BASH_ENV="$work/no-signal" \
+            WATCHDOG_KILL_LOG="$work/kill.log" \
+            timeout 5 env "$setting" bash "$watchdog" \
+            >"$work/log" 2>&1 || rc=$?
+        if [ "$rc" -ne 1 ] || [ -e "$work/kill.log" ]; then
+            echo "FAIL: $watchdog accepted invalid setting $setting" >&2
+            status=1
+        fi
+    done
+done
+for watchdog in "$@"; do
     rm -f "$work/child" "$work/log"
     bash -c 'sleep 300 & echo $! > "$1"; wait' _ "$work/child" &
     parent=$!
