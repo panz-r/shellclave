@@ -2260,6 +2260,127 @@ static void source_inline_document_expansion_features(void) {
   }
 }
 
+/* A here-string operand is exactly one lexical word. Once it is read,
+ * command argument scanning must resume immediately, not one word later.
+ * In particular, an assignment-shaped bracket word *after* argv[0] is a
+ * pathname glob, not an array assignment. Previous fast-range relexing both
+ * lost the glob and invented SHELL_FEAT_ARRAY. Here-documents have the same
+ * resumed-word array-classification issue. */
+static void source_inline_document_subscript_argv_features(void) {
+  static const struct {
+    const char *source;
+    uint32_t patterns;
+    bool array;
+  } cases[] = {
+      {"echo <<<x a[0]=x", SHELL_FEAT_GLOBS, false},
+      {"echo <<<x a[0]+=x", SHELL_FEAT_GLOBS, false},
+      {"printf 2<<<x a[1]=y", SHELL_FEAT_GLOBS, false},
+      {"cat >file <<<x a[3]=z", SHELL_FEAT_GLOBS, false},
+      {"echo x=1 <<<x b[7]=v", SHELL_FEAT_GLOBS, false},
+      {"false <<<* b[2]=v", SHELL_FEAT_GLOBS, false},
+      {"echo <<E a[0]=x\nbody\nE\n", SHELL_FEAT_GLOBS, false},
+      {"printf <<-E b[1]=y\n\tbody\nE\n", SHELL_FEAT_GLOBS, false},
+      {"echo <<<x* 'a[0]=x'", 0, false},
+      {"echo <<<x ${a[0]}", 0, true},
+      {"x=2 <<<x a[0]=x", 0, true},
+      /* Every `[[` is an ordinary argument. Check both kinds of pathname
+       * pattern after several such words. */
+      {"x=1 <<<x [[ [[ [[ x?(abc) [[ a == b ]] [ $((1+2))", SHELL_FEAT_EXTGLOB,
+       false},
+      {"x=1 <<<x [[ [[ [[ x? [[ a == b ]] [ $((1+2))", SHELL_FEAT_GLOBS, false},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    const char *source = cases[c].source;
+    const size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_fast(source, length, NULL, &fast) == SHELL_OK);
+    uint32_t features = 0;
+    for (uint32_t r = 0; r < fast.count; ++r)
+      features |= fast.cmds[r].features;
+    uint32_t patterns = features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB);
+    if (patterns != cases[c].patterns ||
+        ((features & SHELL_FEAT_ARRAY) != 0) != cases[c].array)
+      fprintf(stderr, "wrong inline-document word features: %s (%#x)\n", source,
+              features);
+    CHECK(patterns == cases[c].patterns);
+    CHECK(((features & SHELL_FEAT_ARRAY) != 0) == cases[c].array);
+    CHECK((features & SHELL_FEAT_CONDITIONALS) == 0);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    CHECK(count == 1);
+    CHECK(commands[0].has_globs == (cases[c].patterns != 0));
+    shell_commands_free(commands, count);
+  }
+}
+
+/* The first word of a resumed fast range is not a new command. Reserved
+ * control/group words after an inline-document declaration are ordinary argv,
+ * and no control-flow/group feature may be invented. Conversely, executable
+ * substitutions in those words really do have their own command context. */
+static void source_inline_document_literal_control_features(void) {
+  const uint32_t control = SHELL_FEAT_IF | SHELL_FEAT_LOOPS | SHELL_FEAT_CASE |
+                           SHELL_FEAT_GROUP | SHELL_FEAT_CONDITIONALS;
+  static const struct {
+    const char *source;
+    uint32_t required, forbidden;
+  } cases[] = {
+      {"echo <<<x if true", 0, SHELL_FEAT_IF},
+      {"echo <<<x for i", 0, SHELL_FEAT_LOOPS},
+      {"echo <<<x while true", 0, SHELL_FEAT_LOOPS},
+      {"echo <<<x until true", 0, SHELL_FEAT_LOOPS},
+      {"echo <<<x select foo", 0, SHELL_FEAT_LOOPS},
+      {"echo <<<x case a in", 0, SHELL_FEAT_CASE},
+      {"echo <<<x { x }", 0, SHELL_FEAT_GROUP},
+      {"echo 2<<<x if true", 0, SHELL_FEAT_IF},
+      {"echo >f <<<x case a in", 0, SHELL_FEAT_CASE},
+      {"cat <<E if true\nbody\nE\n", 0, SHELL_FEAT_IF},
+      {"cat <<E case a in\nbody\nE\n", 0, SHELL_FEAT_CASE},
+      {"cat <<-E for i\n\tbody\nE\n", 0, SHELL_FEAT_LOOPS},
+      {"cat <<E { x }\nbody\nE\n", 0, SHELL_FEAT_GROUP},
+      /* Substitution bodies are executable shell syntax and must retain
+       * their own control bits, unlike the containing argv. */
+      {"echo <<<x $(if true; then echo a; fi)", SHELL_FEAT_IF, 0},
+      {"echo <<<x $(case x in x) echo hi ;; esac)", SHELL_FEAT_CASE, 0},
+      {"echo <<<x $({ echo hi; })", SHELL_FEAT_GROUP, 0},
+      {"echo <<<x $([[ x == x ]])", SHELL_FEAT_CONDITIONALS, 0},
+      {"cat <<E if\n$(if true; then echo a; fi)\nE\n", SHELL_FEAT_IF, 0},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    const char *source = cases[c].source;
+    const size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_fast(source, length, NULL, &fast) == SHELL_OK);
+    uint32_t features = 0;
+    for (uint32_t r = 0; r < fast.count; ++r)
+      features |= fast.cmds[r].features;
+    CHECK((features & cases[c].required) == cases[c].required);
+    CHECK((features & cases[c].forbidden) == 0);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    CHECK(count == 1);
+    uint32_t full =
+        (commands[0].has_if ? SHELL_FEAT_IF : 0) |
+        (commands[0].has_loops ? SHELL_FEAT_LOOPS : 0) |
+        (commands[0].has_case ? SHELL_FEAT_CASE : 0) |
+        (commands[0].has_groups ? SHELL_FEAT_GROUP : 0) |
+        (commands[0].has_conditionals ? SHELL_FEAT_CONDITIONALS : 0);
+    /* Nested groups need not mark the outer allocating command record. */
+    if (!cases[c].required) {
+      CHECK((features & control) == 0);
+      CHECK(full == 0);
+    }
+    shell_commands_free(commands, count);
+  }
+}
+
 /* The parentheses of an extglob delimit a pattern, not a shell fragment: `#`
  * and `<<` are literal pattern bytes there, while quotes, escapes and every
  * substitution stay active, as Bash expands them inside a pattern. */
@@ -6857,6 +6978,8 @@ static int run_source(int argc, char **argv) {
   source_boundary_regressions();
   source_redirect_fragment_graph_contracts();
   source_inline_document_expansion_features();
+  source_inline_document_subscript_argv_features();
+  source_inline_document_literal_control_features();
   source_extglob_body_is_pattern_text();
   source_dollar_pair_does_not_open_a_parameter();
   source_ansi_byte_source();
