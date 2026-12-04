@@ -485,15 +485,12 @@ static SHELL_NONNULL(1, 3, 4, 6, 7, 8) inline bool shell_pipeline_next(
         tail.pipe_mode == SHELL_PIPE_MODE_STDOUT))
     return false;
   stage->range = *cursor;
-  stage->group = shell_pipeline_group_at(parsed, index, *cursor);
-  if (stage->group) {
-    *end = stage->group->end;
-    *cursor =
-        (uint32_t)stage->group->first_command + stage->group->command_count;
-  } else {
-    *end = range->start + range->len;
-    (*cursor)++;
-  }
+  /* The source-position lookup above already identified any compound at
+   * this stage boundary. An opening_group indexed by this range can instead
+   * be an ancestor whose earlier pipeline member has no flattened ranges. */
+  stage->group = NULL;
+  *end = range->start + range->len;
+  (*cursor)++;
   return true;
 }
 

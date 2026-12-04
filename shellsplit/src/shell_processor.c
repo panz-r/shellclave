@@ -1928,10 +1928,11 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
   shell_command_info_t *one = NULL;
   size_t count = 0;
   PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_GROUP_BOUNDARIES);
-  bool opens_group =
-      execution->pipeline.opening_group[range_index] != UINT16_MAX;
-  bool allow_initial_time =
-      range_index == 0 || range->type != SHELL_TYPE_PIPELINE || opens_group;
+  /* A compound can have no flattened body ranges. Neither range index zero
+   * nor opening_group establishes the local list position of this stage. */
+  bool has_pipe_input =
+      execution->pipeline.range_connector[range_index] == SHELL_TYPE_PIPELINE;
+  bool allow_initial_time = !has_pipe_input;
   PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_RANGE_BUILDS);
   shell_command_t *basic_commands = NULL;
   size_t basic_count = 0;
@@ -1976,7 +1977,7 @@ static SHELL_NONNULL(1, 3, 5, 7, 8) shell_process_status_t
   info->pipeline_negated = (info->pipeline_negation_count & UINT32_C(1)) != 0;
   info->pipeline_time_mode =
       (shell_pipeline_time_mode_t)range->pipeline_time_mode;
-  info->has_pipe_input = range->type == SHELL_TYPE_PIPELINE && !opens_group;
+  info->has_pipe_input = has_pipe_input;
   /* SHELL_FEAT_PIPELINE identifies every member of a pipeline, including its
    * final stage. Output exists only when the following range is connected by
    * a pipeline operator; using the feature here falsely gave terminal stages

@@ -1476,10 +1476,10 @@ static bool normalize_pipeline_modifiers(const char *cmd, size_t cmd_len,
     }
     /* Reserved modifiers begin a pipeline, never a later stage. `cmd | ! x`
      * and `cmd | time x` execute no supported modifier in that position. */
-    bool begins_compound_member =
-        shell_pipeline_group_at(result, &execution.pipeline, i) != NULL;
-    if (execution.pipeline.range_connector[i] == SHELL_TYPE_PIPELINE &&
-        !begins_compound_member) {
+    /* The connector belongs to the range's local list. An enclosing
+     * compound can start at the same flattened index, especially when an
+     * earlier stage is an empty case; that does not make this a first stage. */
+    if (execution.pipeline.range_connector[i] == SHELL_TYPE_PIPELINE) {
       if (prefix.time_mode != SHELL_PIPE_TIME_NONE)
         continue;
       return false;
