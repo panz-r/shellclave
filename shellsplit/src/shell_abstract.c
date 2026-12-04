@@ -1327,6 +1327,12 @@ abstract_command_parse_impl(const char *command, size_t command_length,
       free(abst);
       return SHELL_ABSTRACT_ENOMEM;
     }
+    shell_abstract_status_t status = build_abstracted_command(
+        abst->original, command_length, NULL, 0, &abst->display_text);
+    if (status != SHELL_ABSTRACT_OK) {
+      shell_abstract_command_free(abst);
+      return status;
+    }
     *out = abst;
     return SHELL_ABSTRACT_OK;
   }

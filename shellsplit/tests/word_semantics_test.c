@@ -5279,6 +5279,33 @@ static void abstract_test_abstraction_matrix(void) {
   }
 }
 
+static void abstract_test_empty_case_display(void) {
+  static const char *const inputs[] = {"case x in esac",
+                                       "case x in x) ;; esac"};
+  for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+    shellsplit_test_alloc_reset();
+    shell_abstract_command_t *result = NULL;
+    shell_abstract_status_t status =
+        shell_abstract_command_parse(inputs[i], strlen(inputs[i]), &result);
+    size_t allocations = shellsplit_test_alloc_count();
+    TEST("empty case retains owned diagnostic text",
+         status == SHELL_ABSTRACT_OK && result && result->display_text &&
+             strcmp(result->display_text, inputs[i]) == 0 &&
+             result->element_count == 0);
+    shell_abstract_command_free(result);
+    for (size_t fail_at = 1; fail_at <= allocations; fail_at++) {
+      shellsplit_test_alloc_fail_at(fail_at);
+      result = NULL;
+      status =
+          shell_abstract_command_parse(inputs[i], strlen(inputs[i]), &result);
+      shellsplit_test_alloc_reset();
+      TEST("empty case allocation failure is atomic",
+           status == SHELL_ABSTRACT_ENOMEM && result == NULL);
+      shell_abstract_command_free(result);
+    }
+  }
+}
+
 static void abstract_test_abstraction_allocation_failures(void) {
   static const char input[] =
       "echo /var/log/$APP.log ./$REL ~/$HOME arg-$1 status-$? *.txt $(date) "
@@ -5955,6 +5982,7 @@ static int run_abstract(int argc, char **argv) {
   abstract_test_final_backslash_redirect_operand();
   abstract_test_compound_variable_quote_boundaries();
   abstract_test_parameter_expansion_metadata();
+  abstract_test_empty_case_display();
   abstract_test_abstraction_allocation_failures();
   abstract_test_fragment_payload_metadata();
   abstract_test_classification_matrix();
