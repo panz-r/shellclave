@@ -315,7 +315,29 @@ static SHELL_NONNULL(1, 2, 3) void failure_cleanup_cache_equivalence(
 }
 #endif
 
+/* Failed numeric setup cannot publish a temporary output route, even when
+ * scalar effects or a preceding dynamic command create correlated versions. */
+static void correlated_numeric_failure_restore(void) {
+  shellsplit_graph_fixture_t fixture = {0};
+  CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_RESOLVED,
+                                      512, 1, true, 0));
+  const char *sources[] = {
+      "$x && >f $y >g || tail",   "if $x; then >f $y >g || tail; fi | sink",
+      "$x && v=1 >f >g || tail",  "if $x; then v=1 >f >g || tail; fi | sink",
+      "$x && cd x >f >g || tail",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    shell_dep_graph_t *graph = fixture.graph[0];
+    CHECK(shell_dep_graph_parse(sources[i], strlen(sources[i]), ".",
+                                &fixture.limits, graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(graph).valid);
+    CHECK(command_routes_exact(graph, "tail", SHELL_EDGE_WRITE, NULL, 0));
+  }
+  shellsplit_graph_fixture_destroy(&fixture);
+}
+
 int main(void) {
+  correlated_numeric_failure_restore();
   static const struct {
     const char *word;
     shell_process_fd_target_t kind;

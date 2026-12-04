@@ -6147,12 +6147,15 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11) bool dep_fd_setup_failure_states(
     *failures = (dep_fd_flow_t){0};
     return true;
   }
-  /* Numeric-only setup has no surviving prefix publication: every failure
-   * returns the entry version itself. Do not manufacture an equivalent map
-   * by undoing the completed tree, which loses shared identity and makes
-   * successive conditional failures merge ever-growing descriptor tables. */
-  bool numeric_only = !mutations->count, has_move = false, has_named = false,
-       high_target = false, fallible = false;
+  /* Reuse the entry descriptor table when numeric setup leaves no prefix
+   * effects. This also covers correlated multi-redirect setup with mutations.
+   * Undoing the completed tree would lose shared identity and make successive
+   * conditional failures merge ever-growing descriptor tables. */
+  bool numeric_only = !mutations->count ||
+                      (op_count > 1 && (dep_route_state_correlated(entry) ||
+                                        dep_route_state_correlated(completed)));
+  bool has_move = false, has_named = false, high_target = false,
+       fallible = false;
   for (uint32_t op = 0; op < op_count; op++) {
     fallible |= ops[op].kind != DEP_FD_OP_PROCESS &&
                 ops[op].kind != DEP_FD_OP_IDENTITY &&
@@ -6193,7 +6196,11 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11) bool dep_fd_setup_failure_states(
   if (numeric_only) {
     *failures = (dep_fd_flow_t){0};
     failures->state[1] = *entry;
-    if (!dep_ifs_copy(&failures->state[1], setup_entry, journal))
+    /* Body mutations do not run on setup failure. Assignment-only commits
+     * precede the redirects, however, and survive restoring numeric FDs. */
+    if ((mutations->before_redirect &&
+         !dep_fd_bindings(&failures->state[1], journal, NULL, 0, mutations)) ||
+        !dep_ifs_copy(&failures->state[1], setup_entry, journal))
       return false;
     dep_route_state_t local = *setup_entry;
     for (uint32_t begin = 0; begin < op_count;) {
