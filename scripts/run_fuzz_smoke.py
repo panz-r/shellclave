@@ -114,23 +114,49 @@ def fuzz_environment():
     environment = os.environ.copy()
     # Bound fake-stack retention, not use-after-return detection. The separate
     # sanitizer suite retains its ordinary leak and fake-stack settings.
+    # A verification run can require leak detection for fuzz smoke as well.
+    leak_option = any(
+        option.startswith("detect_leaks=")
+        for name in ("ASAN_OPTIONS", "LSAN_OPTIONS")
+        for option in environment.get(name, "").split(":"))
+    default_leaks = "" if leak_option else "detect_leaks=0"
     for name, options in (
-            ("ASAN_OPTIONS", "detect_leaks=0:min_uar_stack_size_log=16:"
-             "max_uar_stack_size_log=16"),
-            ("LSAN_OPTIONS", "detect_leaks=0")):
+            ("ASAN_OPTIONS", ":".join(filter(None, (
+                default_leaks, "min_uar_stack_size_log=16",
+                "max_uar_stack_size_log=16")))),
+            ("LSAN_OPTIONS", default_leaks)):
         previous = environment.get(name, "")
-        environment[name] = f"{previous}:{options}" if previous else options
+        if options:
+            environment[name] = f"{previous}:{options}" if previous else options
     return environment
+
+
+def prepare_artifact_prefix(prefix):
+    # libFuzzer concatenates this spelling with the artifact filename. A
+    # trailing slash names a directory, not a filename prefix; Path would
+    # otherwise discard that slash and create only the parent directory.
+    prefix = os.fspath(prefix)
+    directory = Path(prefix) if prefix.endswith(os.sep) else Path(prefix).parent
+    directory.mkdir(parents=True, exist_ok=True)
 
 
 def run_smoke(fuzzer, seeds, work_root, runs, max_length, artifact_prefix, *,
               timeout_seconds=SMOKE_TIMEOUT_SECONDS,
               grace_seconds=TERMINATE_GRACE_SECONDS):
     """Run bounded smoke inputs; only the generated temporary corpus is owned."""
+    # libFuzzer's numeric flag parser can silently interpret malformed text
+    # as zero, which selects a default length or a seed-only smoke run. Keep
+    # both configured bounds positive and within its signed-int flag range.
+    for name, value in (("runs", runs), ("max_length", max_length)):
+        if (not value.isascii() or not value.isdecimal() or len(value) > 10
+                or not 1 <= int(value) <= 2147483647):
+            print(f"fuzz supervisor: {name} must be a positive decimal "
+                  "integer at most 2147483647", file=sys.stderr)
+            return 1
     with cancellation_scope() as cancelled:
         root = Path(work_root)
         root.parent.mkdir(parents=True, exist_ok=True)
-        Path(artifact_prefix).parent.mkdir(parents=True, exist_ok=True)
+        prepare_artifact_prefix(artifact_prefix)
         with tempfile.TemporaryDirectory(prefix=root.name + ".",
                                          dir=root.parent) as corpus:
             result = run_group(
@@ -157,7 +183,7 @@ def main():
         if args.mode == "smoke":
             return run_smoke(args.fuzzer, args.seeds, args.work_root, args.runs,
                              args.max_length, args.artifact_prefix)
-        Path(args.artifact_prefix).parent.mkdir(parents=True, exist_ok=True)
+        prepare_artifact_prefix(args.artifact_prefix)
         return run_group(
             [args.fuzzer, "-runs=1", "-timeout=10", "-rss_limit_mb=1024",
              f"-artifact_prefix={args.artifact_prefix}"],

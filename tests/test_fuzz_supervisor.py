@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 RUNNER = Path(__file__).resolve().parents[1] / "scripts/run_fuzz_smoke.py"
@@ -230,6 +231,57 @@ class SupervisorTests(unittest.TestCase):
                 process.kill()
             process.communicate(timeout=5)
 
+    def test_invalid_smoke_bounds_do_not_launch(self):
+        environment = os.environ.copy()
+        environment["FUZZ_SUPERVISOR_TEST_DIR"] = str(self.directory)
+        environment["FUZZ_SUPERVISOR_TEST_MODE"] = "success"
+        for runs, length in (("oops", "64"), ("1", "garbage"),
+                             ("-1", "64"), ("1", "0"),
+                             ("0", "64"), ("2147483648", "64"),
+                             ("1", "2147483648")):
+            with self.subTest(runs=runs, length=length):
+                result = subprocess.run(
+                    [sys.executable, str(RUNNER), "smoke",
+                     str(self.directory / "fuzzer"), str(self.directory / "seeds"),
+                     str(self.directory / "work/corpus"), runs, length,
+                     str(self.directory / "artifacts/fuzz_")],
+                    env=environment, capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("positive decimal integer", result.stderr)
+                self.assertFalse((self.directory / "invocation.json").exists())
+                self.assertFalse((self.directory / "work").exists())
+
+    def test_directory_artifact_prefix(self):
+        environment = os.environ.copy()
+        environment["FUZZ_SUPERVISOR_TEST_DIR"] = str(self.directory)
+        environment["FUZZ_SUPERVISOR_TEST_MODE"] = "failure"
+        prefix = str(self.directory / "artifacts/nested") + "/"
+        result = subprocess.run(
+            [sys.executable, str(RUNNER), "smoke",
+             str(self.directory / "fuzzer"), str(self.directory / "seeds"),
+             str(self.directory / "work/corpus"), "1", "64", prefix],
+            env=environment, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertEqual(Path(prefix, "crash-fixture").read_text(), "preserved")
+        self.assertEqual(list((self.directory / "work").iterdir()), [])
+
+    def test_startup_directory_artifact_prefix(self):
+        fixture = self.directory / "startup-fuzzer"
+        fixture.write_text(f"#!{sys.executable}\n"
+                           "import sys\n"
+                           "from pathlib import Path\n"
+                           "prefix = next(a.split('=', 1)[1] for a in sys.argv\n"
+                           "              if a.startswith('-artifact_prefix='))\n"
+                           "Path(prefix + 'crash-fixture').write_text('preserved')\n"
+                           "sys.exit(17)\n")
+        fixture.chmod(0o700)
+        prefix = str(self.directory / "startup-artifacts/nested") + "/"
+        result = subprocess.run(
+            [sys.executable, str(RUNNER), "startup", str(fixture), prefix],
+            capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertEqual(Path(prefix, "crash-fixture").read_text(), "preserved")
+
     def test_launch_failure_cleans_temporary_corpus(self):
         result = supervisor.run_smoke(
             str(self.directory / "missing-fuzzer"), str(self.directory / "seeds"),
@@ -239,6 +291,16 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(list((self.directory / "work").iterdir()), [])
         self.assertEqual((self.directory / "seeds/selected").read_bytes(),
                          b"unchanged seed")
+
+    def test_explicit_leak_detection_survives_smoke_defaults(self):
+        for name in ("ASAN_OPTIONS", "LSAN_OPTIONS"):
+            with self.subTest(name=name), patch.dict(
+                    os.environ, {"ASAN_OPTIONS": "", "LSAN_OPTIONS": ""}):
+                os.environ[name] = "detect_leaks=1:exitcode=1"
+                environment = supervisor.fuzz_environment()
+                self.assertIn("detect_leaks=1:exitcode=1", environment[name])
+                for setting in ("ASAN_OPTIONS", "LSAN_OPTIONS"):
+                    self.assertNotIn("detect_leaks=0", environment[setting])
 
     def test_actual_libfuzzer_initialization_timeout(self):
         if self.probe is None:

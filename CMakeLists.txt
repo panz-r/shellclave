@@ -415,6 +415,12 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME shellclave_fuzz_supervisor_test
     COMMAND "${Python3_EXECUTABLE}" ${supervisor_test_arguments})
+  add_test(NAME shellclave_fuzz_seed_staging
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fuzz_seed_staging.py"
+      "${CMAKE_COMMAND}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+  set_tests_properties(shellclave_fuzz_seed_staging PROPERTIES
+    LABELS "cmake;fuzz" TIMEOUT 30)
   set_tests_properties(shellclave_fuzz_supervisor_test PROPERTIES
     LABELS "fuzz;supervisor" TIMEOUT 30)
   if(SHELLCLAVE_ENABLE_SANITIZERS OR SHELLCLAVE_BUILD_FUZZERS)
@@ -1093,7 +1099,8 @@ if(SHELLCLAVE_BUILD_FUZZERS)
     add_custom_target(stage-${fuzzer_name}-smoke-seeds
       COMMAND ${CMAKE_COMMAND} -E rm -rf "${smoke_seed_stage_dir}"
       COMMAND ${CMAKE_COMMAND} -E make_directory "${smoke_seed_stage_dir}"
-      ${smoke_stage_commands})
+      ${smoke_stage_commands}
+      VERBATIM)
     set("SHELLCLAVE_${fuzzer_upper}_SMOKE_STAGE_DIR" "${smoke_seed_stage_dir}"
         PARENT_SCOPE)
   endfunction()
