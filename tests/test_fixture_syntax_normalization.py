@@ -9,6 +9,60 @@ spec.loader.exec_module(module)
 deny = ()
 
 cases = {
+    # A regexp match must not start inside an escaped username or parameter.
+    r'ssh ali\ce@worker.internal': None,
+    r'scp al\ice@worker.internal:/file .': None,
+    'echo "$HTTPS://host.example/path"': None,
+    'echo $HTTP://worker.internal/repo': None,
+    # SFTP has both URL and host:path destination spellings.
+    'sftp worker.internal:/dir': 'sftp example.invalid:/dir',
+    'sftp sftp://worker.internal/path': 'sftp sftp://example.invalid/org/repo',
+    'sftp sftp://alice:opaque@worker.internal/path': None,
+    # Refuse forwarding specs that the endpoint scanner cannot normalize.
+    'ssh -W dest.internal:22 worker.internal': None,
+    'ssh -L 8080:dest.internal:80 worker.internal': None,
+    'ssh -vR8080:dest.internal:80 worker.internal': None,
+    'ssh -W"dest.internal:22" worker.internal': None,
+    "ssh -o 'LocalForward=8080 dest.internal:80' worker.internal": None,
+    'rsync -e "ssh -W worker.internal:22" other.internal:/dir .': None,
+    # Pattern alternatives are not commands; a subsequent real list is.
+    'echo @(foo|ssh worker.internal)': None,
+    'echo @(foo|bar) ssh worker.internal': 'echo @(foo|bar) ssh worker.internal',
+    'echo @(foo|bar); ssh worker.internal': 'echo @(foo|bar); ssh example.invalid',
+    # Simple wrappers invoke their following command, not lookup forms.
+    'command ssh worker.internal': 'command ssh example.invalid',
+    'command -p -- ssh worker.internal': 'command -p -- ssh example.invalid',
+    'env ssh worker.internal': 'env ssh example.invalid',
+    'env -i X=y ssh worker.internal': 'env -i X=y ssh example.invalid',
+    'command -v ssh worker.internal': 'command -v ssh worker.internal',
+    'command X=y ssh worker.internal': 'command X=y ssh worker.internal',
+    'echo command ssh worker.internal': 'echo command ssh worker.internal',
+
+    # Closing a substitution does not terminate the enclosing command.
+    'echo $(printf x) ssh worker.internal': 'echo $(printf x) ssh worker.internal',
+    'echo $((1+2)) ssh worker.internal': 'echo $((1+2)) ssh worker.internal',
+    'echo <(printf x) ssh worker.internal': 'echo <(printf x) ssh worker.internal',
+    'echo >(cat) ssh worker.internal': 'echo >(cat) ssh worker.internal',
+    'X=$(printf x) ssh worker.internal': 'X=$(printf x) ssh example.invalid',
+    "X=`printf 'a b'` ssh worker.internal": "X=`printf 'a b'` ssh example.invalid",
+    'echo $(printf x); ssh worker.internal': 'echo $(printf x); ssh example.invalid',
+    'echo "$(ssh worker.internal)"': None,
+    'echo $(ssh worker.internal)': None,
+    # Bash named descriptor allocation is part of the redirection, not argv.
+    'ssh {fd}>capture.log worker.internal': 'ssh {fd}>capture.log example.invalid',
+    '{fd}>capture.log ssh worker.internal': '{fd}>capture.log ssh example.invalid',
+    # A complex spelling of a literal login must not retain its identity.
+    r'ssh -l ali\ce worker.internal': None,
+    r'ssh -lali\ce worker.internal': None,
+    "ssh -l 'al''ice' worker.internal": None,
+    'ssh -l "$user" worker.internal': 'ssh -l "$user" example.invalid',
+    'ssh -l$user worker.internal': 'ssh -l$user example.invalid',
+    # A nested command with its own SSH identity options cannot be rewritten
+    # as a plain outer option operand.
+    "ssh -o 'ProxyCommand=ssh -l alice jump.internal' worker.internal": None,
+    'ssh -o ProxyCommand=none worker.internal': 'ssh -o ProxyCommand=none example.invalid',
+    "rsync -e 'ssh -vl alice' worker.internal:/file .": None,
+    "rsync -e 'ssh -vJ jump.internal' worker.internal:/file .": None,
     # Assignment syntax is determined by the unquoted name/operator, not
     # by whether the value is a plain literal word.
     'X="a b" ssh worker.internal': 'X="a b" ssh example.invalid',

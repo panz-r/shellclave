@@ -93,8 +93,9 @@ RSYNC_CLUSTER_FLAGS = "0468aAbcCdDEFghHiIJkKlLmnNoOpPqRrsStUuVvWxyXz"
 NESTED_SSH_IDENTITY = re.compile(
     r"(?:^|\s)(?:-[" + RSYNC_CLUSTER_FLAGS + r"]*e(?:\s+|=)?|--rsh(?:\s+|=))"
     r"(?:'[^']*|\"[^\"]*)"
-    r"\bssh\b[^'\"]*(?:\s-l(?:\s|[^\s'\"]+)|\s-o(?:\s|[^\s'\"])*"
-    r"\buser(?:=|\s))",
+    r"\bssh\b[^'\"]*(?:\s-[46AaCfGgKkMNnqsTtVvXxYyZ]*[lJLRW](?:\s|[^\s'\"]+)"
+    r"|\s-[46AaCfGgKkMNnqsTtVvXxYyZ]*o(?:\s|[^\s'\"])*"
+    r"\b(?:user|hostname|proxyjump|proxycommand|localforward|remoteforward)(?:=|\s))",
     re.IGNORECASE,
 )
 
@@ -105,11 +106,11 @@ SSH_USER_OPTION = re.compile(
 # Reject URI userinfo before rewriting a remote. This intentionally catches an
 # empty password too: a fixture set should never retain credential syntax.
 CREDENTIAL_URI = re.compile(
-    r"\b(?:https?|ssh|git|rsync)://[^/\s@]*:[^/\s@]*@", re.IGNORECASE
+    r"\b(?:https?|ssh|sftp|git|rsync)://[^/\s@]*:[^/\s@]*@", re.IGNORECASE
 )
 
 URI_ENDPOINT = re.compile(
-    r"\b(?P<scheme>https?|ssh|git|rsync)://"
+    r"\b(?P<scheme>https?|ssh|sftp|git|rsync)://"
     r"(?:(?:[^/\s@]+)@)?"
     r"(?P<host>\[[^\]\s]+\]|[A-Za-z0-9.-]+)"
     r"(?::[0-9]+)?"
@@ -262,6 +263,9 @@ def _require_literal_endpoint(match: re.Match[str]) -> None:
 
 
 def normalize_uri_endpoint(match: re.Match[str]) -> str:
+    # The scheme may be the name of an unbraced shell parameter.
+    if match.start() and match.string[match.start() - 1] in "$\\":
+        raise _Unanonymizable
     _require_literal_endpoint(match)
     # Retain brackets: an unquoted bracket pair can be shell pattern syntax.
     host = (
@@ -274,9 +278,9 @@ def normalize_uri_endpoint(match: re.Match[str]) -> str:
 
 
 def normalize_scp_endpoint(match: re.Match[str]) -> str:
-    # The regexp starts at the username, not at a preceding dollar. Replacing
-    # an unbraced parameter name would silently select a different variable.
-    if match.start() and match.string[match.start() - 1] == "$":
+    # A match may start after a dollar or within an escaped username.
+    # Neither a variable name nor a partial username is safe to replace.
+    if match.start() and match.string[match.start() - 1] in "$\\":
         raise _Unanonymizable
     _require_literal_endpoint(match)
     path = match.group("path")
@@ -293,7 +297,8 @@ def normalize_user_host(match: re.Match[str]) -> str:
             and match.string[match.end():].startswith("}")
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*@[A-Za-z]", match.group(0))):
         return match.group(0)
-    if match.start() and match.string[match.start() - 1] == "$":
+    # Do not replace only the suffix of an escaped username.
+    if match.start() and match.string[match.start() - 1] in "$\\":
         raise _Unanonymizable
     host = match.group("host")
     if host.startswith("["):
@@ -310,6 +315,73 @@ def normalize_user_host(match: re.Match[str]) -> str:
     return "user@example.invalid"
 
 
+def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
+    """Skip a substitution or extended glob without exposing its operators.
+
+    This scanner is not a recursive shell parser. Reject complex regions
+    and ambiguous endpoint text instead of partially rewriting them.
+    """
+    if depth >= 16:
+        raise _Unanonymizable
+    if command[start] == "`":
+        match = re.match(r"`(?:\\.|[^`\\])*`", command[start:])
+        if match is None:
+            raise _Unanonymizable
+        end = start + match.end()
+        body = command[start + 1:end - 1]
+    else:
+        index = start + 2
+        nesting = 1
+        quote = ""
+        ansi_c = False
+        while index < len(command):
+            char = command[index]
+            if char == "\\" and (quote != "'" or ansi_c):
+                index += 2
+                continue
+            if quote != "'" and (command.startswith("$(", index) or char == "`"):
+                index = _opaque_substitution_end(command, index, depth + 1)
+                continue
+            if quote != "'" and command.startswith("${", index):
+                expansion = re.match(r"\$\{[^{}'\"\\`$]*\}", command[index:])
+                if expansion is None:
+                    raise _Unanonymizable
+                index += expansion.end()
+                continue
+            if quote:
+                if char == quote:
+                    quote = ""
+                    ansi_c = False
+            elif command.startswith("$'", index):
+                quote = "'"
+                ansi_c = True
+                index += 1
+            elif char in "'\"":
+                quote = char
+            elif char == "(":
+                nesting += 1
+            elif char == ")":
+                nesting -= 1
+                if nesting == 0:
+                    break
+            elif char == "#" or command.startswith(("<<", "[["), index):
+                # Comments, heredocs and conditional patterns may hide the
+                # apparent closing paren.
+                raise _Unanonymizable
+            index += 1
+        if nesting != 0:
+            raise _Unanonymizable
+        end = index + 1
+        body = command[start + 2:index]
+    # Case patterns can contain unmatched closing parentheses. Network
+    # commands in a nested language cannot be safely normalized here.
+    names = NETWORK_HOST_COMMANDS | TRANSFER_COMMANDS | {"case"}
+    if re.search(r"(?<![A-Za-z0-9_])(?:" + "|".join(sorted(names)) +
+                 r")(?![A-Za-z0-9_])", body):
+        raise _Unanonymizable
+    return end
+
+
 def _shell_words(command: str) -> list[tuple[int, int, str]]:
     """Return source spans for simple shell words and command separators.
 
@@ -319,10 +391,11 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
     """
     words: list[tuple[int, int, str]] = []
     # Longest first. Unlike braces, unquoted redirection operators delimit
-    # ordinary words even without whitespace. Keep the optional numeric fd
-    # prefix together with its operator, and keep &> out of list separators.
+    # ordinary words even without whitespace. Keep optional numeric or
+    # named fd prefixes with their operator, and &> out of list separators.
     redirect = re.compile(
-        r"(?:[0-9]+(?=[<>]))?(?:&>>|&>|<<<|<<-|<<|>>|<>|>&|<&|>\||[<>])"
+        r"(?:(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})(?=[<>]))?"
+        r"(?:&>>|&>|<<<|<<-|<<|>>|<>|>&|<&|>\||[<>])"
     )
     index = 0
     while index < len(command):
@@ -331,7 +404,7 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
             continue
         start = index
         operator = redirect.match(command, index)
-        if operator:
+        if operator and not command.startswith(("<(", ">("), index):
             index = operator.end()
             words.append((start, index, "redirect"))
             continue
@@ -346,6 +419,9 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
         ansi_c = False
         while index < len(command):
             char = command[index]
+            if quote == '"' and (command.startswith("$(", index) or char == "`"):
+                index = _opaque_substitution_end(command, index)
+                continue
             if quote:
                 if char == "\\" and (quote == '"' or ansi_c) and index + 1 < len(command):
                     index += 2
@@ -354,6 +430,12 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
                     quote = ""
                     ansi_c = False
                 index += 1
+                continue
+            # Extended globs also contain parentheses and alternatives
+            # within one word, not separate command lists.
+            if (command.startswith(("$(", "<(", ">(", "@(", "?(", "*(", "+(", "!("), index)
+                    or char == "`"):
+                index = _opaque_substitution_end(command, index)
                 continue
             if command.startswith("${", index):
                 # A parameter operand can contain spaces and shell operator
@@ -436,6 +518,15 @@ def _skip_redirect(words: list[tuple[int, int, str]], index: int) -> int:
     return operand + 1
 
 
+def _require_dynamic_ssh_user(word: str) -> None:
+    if word.startswith('"') and word.endswith('"'):
+        word = word[1:-1]
+    if not re.fullmatch(
+        r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})", word
+    ):
+        raise _Unanonymizable
+
+
 def _require_literal_ssh_user(value: str, quote: str) -> None:
     # Globs and brace expansions in unquoted operands can produce multiple
     # arguments. Quoted patterns are literal data.
@@ -482,6 +573,17 @@ def _normalize_ssh_destination(value: str, *, jump: bool) -> str:
 
 def _replace_ssh_config_option(value: str, quote: str) -> str | None:
     """Normalize SSH user and destination settings, preserving separators."""
+    if re.match(r"(?i:localforward|remoteforward)(?:[ \t]*=|[ \t]+)", value):
+        # Forwarding specs may contain multiple endpoints or socket paths.
+        # Do not silently retain identifying operands.
+        raise _Unanonymizable
+    proxy = re.fullmatch(
+        r"(?i:proxycommand)(?:[ \t]*=[ \t]*|[ \t]+)(.*)", value
+    )
+    if proxy and proxy.group(1).lower() != "none":
+        # ProxyCommand is itself a command language. Do not retain nested
+        # identities or endpoints that the outer option scanner cannot see.
+        raise _Unanonymizable
     match = SSH_USER_OPTION.fullmatch(value)
     if match:
         _require_literal_ssh_user(match.group("value"), quote)
@@ -514,8 +616,7 @@ def _normalize_ssh_option(
     start, end, _ = words[operand_index]
     operand = (value[2:], quote) if attached else _word_payload(command[start:end])
     if operand is None:
-        if flag == "-J":
-            raise _Unanonymizable
+        raise _Unanonymizable
     else:
         text, operand_quote = operand
         normalized = (
@@ -575,7 +676,8 @@ def _ssh_cluster_operand(value: str, command_name: str) -> bool | None:
         if flag in arity:
             if position == 1:
                 return None  # The ordinary option path handles this.
-            if flag in {"-J", "-o"} or (flag == "-l" and command_name == "ssh"):
+            if (flag in {"-J", "-o"}
+                    or (flag in {"-l", "-L", "-R", "-W"} and command_name == "ssh")):
                 raise _Unanonymizable
             return position + 1 == len(value)
         if char not in SSH_CLUSTER_FLAGS[command_name]:
@@ -660,6 +762,28 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     and command[words[index][0]:words[index][1]] == "--"):
                 index += 1
             continue
+        # A plain command wrapper consumes its own options, not the next
+        # command's operands. Lookup forms (-v/-V) are not invocations.
+        if value in {"command", "env"}:
+            index += 1
+            flags = {"-p"} if value == "command" else {"-i", "--ignore-environment"}
+            while (index < len(words) and words[index][2] == "word"
+                   and command[words[index][0]:words[index][1]] in flags):
+                index += 1
+            if (index < len(words) and words[index][2] == "word"
+                    and command[words[index][0]:words[index][1]] == "--"):
+                index += 1
+            if value == "env":
+                while (index < len(words) and words[index][2] == "word"
+                       and ASSIGNMENT.match(command[words[index][0]:words[index][1]])):
+                    index += 1
+            if index >= len(words) or words[index][2] != "word":
+                continue
+            payload = _word_payload(command[words[index][0]:words[index][1]])
+            if payload is None or payload[0].startswith("-"):
+                command_start = False
+                continue
+            value, quote = payload
         command_name = value
         command_start = False
         index += 1
@@ -673,6 +797,9 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     continue
                 word_start, word_end, _ = words[index]
                 raw = command[word_start:word_end]
+                if (not options_ended and command_name == "ssh"
+                        and raw.startswith(("-L", "-R", "-W"))):
+                    raise _Unanonymizable
                 if not options_ended:
                     attached = _attached_quoted_ssh_option(raw, command_name)
                     if attached is not None:
@@ -681,6 +808,12 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         continue
                 operand = _word_payload(raw)
                 if operand is None:
+                    if not options_ended and command_name == "ssh" and raw.startswith("-l"):
+                        _require_dynamic_ssh_user(raw[2:])
+                        index += 1
+                        continue
+                    if not options_ended and command_name in {"ssh", "sftp"} and raw.startswith(("-o", "-J")):
+                        raise _Unanonymizable
                     if not options_ended and _ssh_cluster_operand(raw, command_name) is not None:
                         raise _Unanonymizable
                     # An ambiguous word can itself be the host. Do not
@@ -691,6 +824,9 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     options_ended = True
                     index += 1
                     continue
+                if (not options_ended and command_name == "ssh"
+                        and value.startswith(("-L", "-R", "-W"))):
+                    raise _Unanonymizable
                 if not options_ended:
                     clustered_operand = _ssh_cluster_operand(value, command_name)
                     if clustered_operand is not None:
@@ -712,6 +848,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
                             replacements.append(
                                 (user_start, user_end, f"{user_quote}user{user_quote}")
                             )
+                        else:
+                            _require_dynamic_ssh_user(command[user_start:user_end])
                     index = _next_operand(words, user_index)
                     continue
                 if not options_ended and command_name == "ssh" and value.startswith("-l") and len(value) > 2:
@@ -731,7 +869,14 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     if value in option_arity:
                         index = _next_operand(words, index)
                     continue
-                if HOSTNAME.fullmatch(value) and not _is_ipv4_address(value):
+                endpoint = TRANSFER_ENDPOINT.fullmatch(value) if command_name == "sftp" else None
+                if endpoint:
+                    root_dot = "." if endpoint.group("host").endswith(".") else ""
+                    replacements.append(
+                        (word_start, word_end,
+                         f"{quote}example.invalid{root_dot}:{endpoint.group('path')}{quote}")
+                    )
+                elif HOSTNAME.fullmatch(value) and not _is_ipv4_address(value):
                     root_dot = "." if value.endswith(".") else ""
                     replacements.append(
                         (word_start, word_end, f"{quote}example.invalid{root_dot}{quote}")
@@ -755,6 +900,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
                 operand = _word_payload(raw)
                 index += 1
                 if operand is None:
+                    if not options_ended and command_name == "scp" and raw.startswith(("-o", "-J")):
+                        raise _Unanonymizable
                     if not options_ended and (
                         _ssh_cluster_operand(raw, command_name) is not None
                         or (command_name == "rsync" and _rsync_short_operand(raw) is not None)
