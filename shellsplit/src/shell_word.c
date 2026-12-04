@@ -3,6 +3,7 @@
  * in shell_processor.h; private semantic-value declarations are in
  * shell_word_internal.h, and direct emitters share the inline decoder core. */
 #include "alloc.h"
+#include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
 #include "shell_word_decode_internal.h"
 #include "shell_word_internal.h"
@@ -134,12 +135,14 @@ bool shell_visit_static_word(const char *text, size_t length,
   /* This public predicate establishes that the entire span is one word,
    * unlike the low-level decoded-word API which assumes isolated input. */
   size_t after = 0;
-  bool valid = length != 0 && !memchr(text, '\0', length) &&
-               shell_source_skip_complete_shell_word(text, length, 0, &after) &&
-               after == length &&
-               shell_word_visit_static_value(
-                   text, length, visitor ? visit_application_byte : NULL,
-                   &visit, decoded_length);
+  bool valid =
+      length != 0 &&
+      shell_source_bytes_status(text, length) == SHELL_SOURCE_COMPLETE &&
+      shell_source_skip_complete_shell_word(text, length, 0, &after) &&
+      after == length &&
+      shell_word_visit_static_value(text, length,
+                                    visitor ? visit_application_byte : NULL,
+                                    &visit, decoded_length);
   shell_process_status_t status =
       finish_word_scope(valid ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE);
   free(index);

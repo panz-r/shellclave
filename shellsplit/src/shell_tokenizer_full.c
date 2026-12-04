@@ -3691,7 +3691,7 @@ static bool token_is_expandable_word(shell_token_type_t type) {
 
 /* The features of the expansions in a span of source. */
 typedef struct {
-  bool subshells, variables, arithmetic, globs, background;
+  bool subshells, variables, arithmetic, globs, background, groups;
   uint32_t controls;
 } expansion_features_t;
 
@@ -3727,6 +3727,7 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
       features->subshells |= (child & SHELL_FEAT_SUBSHELL) != 0;
       features->globs |= (child & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
       features->background |= (child & SHELL_FEAT_BACKGROUND) != 0;
+      features->groups |= (child & SHELL_FEAT_GROUP) != 0;
     }
   }
   if (status != SHELL_SOURCE_SCAN_DONE)
@@ -3753,6 +3754,7 @@ static SHELL_NONNULL(1, 2, 5) bool note_expansions(shell_command_t *command,
   command->has_arithmetic |= features.arithmetic;
   command->has_globs |= features.globs;
   command->has_background |= features.background;
+  command->has_groups |= features.groups;
   *controls |= features.controls;
   return complete;
 }
@@ -4644,6 +4646,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         current_cmd->has_arithmetic |= heredoc_body->arithmetic;
         current_cmd->has_globs |= heredoc_body->globs;
         current_cmd->has_background |= heredoc_body->background;
+        current_cmd->has_groups |= heredoc_body->groups;
       }
       break;
     case SHELL_TOKEN_GROUP_START:

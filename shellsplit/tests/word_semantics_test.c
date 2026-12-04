@@ -5040,6 +5040,79 @@ static void semantics_test_nested_background_metadata(void) {
   }
 }
 
+static void semantics_test_static_word_source_bytes(void) {
+  static const char *const invalid[] = {
+      "a\x01"
+      "b",
+      "'a\x1b"
+      "b'",
+      "a\x7f"
+      "b",
+      "a\\\x02"
+      "b",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+    semantics_source_capture_t capture = {0};
+    size_t length = SIZE_MAX;
+    CHECK(!shell_visit_static_word(invalid[i], strlen(invalid[i]),
+                                   semantics_capture_decoded_byte, &capture,
+                                   &length));
+    CHECK(length == 0 && capture.length == 0);
+  }
+  static const struct {
+    const char *word, *value;
+  } valid[] = {
+      {"$'\\x01'", "\x01"},       {"$'\\x7f'", "\x7f"},     {"a\rb", "a\rb"},
+      {"'\xc3\xa9'", "\xc3\xa9"}, {"\xc3\xa9", "\xc3\xa9"},
+  };
+  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    semantics_source_capture_t capture = {0};
+    size_t length = SIZE_MAX;
+    CHECK(shell_visit_static_word(valid[i].word, strlen(valid[i].word),
+                                  semantics_capture_decoded_byte, &capture,
+                                  &length));
+    CHECK(length == strlen(valid[i].value) && capture.length == length &&
+          memcmp(capture.bytes, valid[i].value, length) == 0);
+  }
+}
+
+static void semantics_test_nested_group_metadata(void) {
+  static const struct {
+    const char *source;
+    bool groups;
+  } cases[] = {
+      {"echo $({ :; }); echo y", true},
+      {"echo \"$({ :; })\"; echo y", true},
+      {"echo ` { :; } `; echo y", true},
+      {"echo <({ :; }); echo y", true},
+      {"echo ${x:-$({ :; })}; echo y", true},
+      {"cat <<E\n$({ :; })\nE\necho y", true},
+      {"echo $(case x in esac); echo y", true},
+      {"echo '$({ :; })'; echo y", false},
+      {"echo $(echo '{ :; }'); echo y", false},
+      {"cat <<'E'\n$({ :; })\nE\necho y", false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    size_t length = strlen(cases[i].source), count = 0;
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(cases[i].source, length, NULL, &fast) == SHELL_OK &&
+          fast.count >= 2 &&
+          !(fast.cmds[fast.count - 1].features & SHELL_FEAT_GROUP));
+    bool fast_groups = false;
+    for (uint32_t r = 0; r + 1 < fast.count; ++r)
+      fast_groups |= (fast.cmds[r].features & SHELL_FEAT_GROUP) != 0;
+    CHECK(fast_groups == cases[i].groups);
+    shell_command_t *commands = NULL;
+    CHECK(shell_tokenize_commands(cases[i].source, length, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 2);
+    CHECK(commands[0].has_groups == cases[i].groups &&
+          commands[0].group_depth == 0 && !commands[0].ends_group &&
+          !commands[1].has_groups);
+    shell_commands_free(commands, count);
+  }
+}
+
 static void semantics_test_raw_token_nested_document(void) {
   char delimiter[301], word[800];
   memset(delimiter, 'X', sizeof(delimiter) - 1);
@@ -5170,6 +5243,8 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_expansion_escape_metadata();
   semantics_test_static_word_boundaries();
   semantics_test_nested_background_metadata();
+  semantics_test_nested_group_metadata();
+  semantics_test_static_word_source_bytes();
   semantics_test_raw_token_nested_document();
   semantics_test_standalone_nested_document();
   semantics_test_shared_lexical_views();
@@ -5454,6 +5529,75 @@ static bool abstract_validate_elements(const char *input,
   return valid;
 }
 
+static void abstract_test_case_structural_features(void) {
+  static const struct {
+    const char *source, *display;
+    unsigned flags;
+    size_t elements;
+  } cases[] = {
+      {"case x in esac", "case x in esac", 0, 0},
+      {"case \"$x\" in x) :;; esac", "case \"$x\" in x) :;; esac",
+       abstract_FLAG_VARIABLES, 0},
+      {"case \"$1$?\" in esac", "case \"$1$?\" in esac",
+       abstract_FLAG_VARIABLES | abstract_FLAG_POS_VARS |
+           abstract_FLAG_SPECIAL_VARS,
+       0},
+      {"case $(echo $x) in x) :;; esac", "case $(echo $x) in x) :;; esac",
+       abstract_FLAG_CMD_SUBST, 0},
+      {"case $((1)) in 1) :;; esac", "case $((1)) in 1) :;; esac",
+       abstract_FLAG_ARITHMETIC, 0},
+      {"case '$x' in esac", "case '$x' in esac", 0, 0},
+      {"case * in x) :;; esac", "case * in x) :;; esac", 0, 0},
+      {"case ${x:-*} in esac", "case ${x:-*} in esac", abstract_FLAG_VARIABLES,
+       0},
+      {"case x in (x | y*) :;; esac", "case x in (x | y*) :;; esac",
+       abstract_FLAG_GLOBS, 0},
+      {"case x in \"x*\"|x\\*) :;; esac", "case x in \"x*\"|x\\*) :;; esac", 0,
+       0},
+      {"case x in x) :;; esac >out", "case x in x) :;; esac >$RD_1",
+       abstract_FLAG_REDIRECTS, 1},
+      {"case x in esac >$(echo x)", "case x in esac >$RD_1",
+       abstract_FLAG_REDIRECTS | abstract_FLAG_CMD_SUBST, 1},
+      {"case x in esac >$x", "case x in esac >$RD_1", abstract_FLAG_REDIRECTS,
+       1},
+      {"case x in esac >&$fd", "case x in esac >&$fd",
+       abstract_FLAG_REDIRECTS | abstract_FLAG_VARIABLES, 0},
+      {"case x in esac 2>&1", "case x in esac 2>&1", abstract_FLAG_REDIRECTS,
+       0},
+      {"case x in esac <<E\n$(echo x)\nE\n",
+       "case x in esac <<E\n$(echo x)\nE\n",
+       abstract_FLAG_REDIRECTS | abstract_FLAG_CMD_SUBST, 0},
+      {"case x in esac <<'E'\n$(echo x)\nE\n",
+       "case x in esac <<'E'\n$(echo x)\nE\n", abstract_FLAG_REDIRECTS, 0},
+      {"case x in esac <<<$(echo x)", "case x in esac <<<$RD_1",
+       abstract_FLAG_REDIRECTS | abstract_FLAG_CMD_SUBST, 1},
+      {"case x in esac ><(echo x)", "case x in esac >$RD_1",
+       abstract_FLAG_REDIRECTS | abstract_FLAG_CMD_SUBST, 1},
+      {"case x in esac &>out", "case x in esac &>$RD_1",
+       abstract_FLAG_REDIRECTS, 1},
+      {"case x in esac >&out", "case x in esac >&$RD_1",
+       abstract_FLAG_REDIRECTS, 1},
+      {"{ case x in esac; } >out", "{ case x in esac; } >$RD_1",
+       abstract_FLAG_REDIRECTS, 1},
+      {"{ echo x; } >out", "{ echo x; } >$RD_1", abstract_FLAG_REDIRECTS, 1},
+      {"case x in esac >a; echo >b", "case x in esac >$RD_1; echo >$RD_2",
+       abstract_FLAG_REDIRECTS, 2},
+      {"case x in x) case y in esac >a;; esac >b",
+       "case x in x) case y in esac >$RD_1;; esac >$RD_2",
+       abstract_FLAG_REDIRECTS, 2},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_abstract_command_t *result = abstract_parse_command(cases[i].source);
+    bool valid = result && result->display_text &&
+                 strcmp(result->display_text, cases[i].display) == 0 &&
+                 result->element_count == cases[i].elements &&
+                 abstract_feature_mask(result) == cases[i].flags &&
+                 abstract_validate_elements(cases[i].source, result);
+    TEST(cases[i].source, valid);
+    shell_abstract_command_free(result);
+  }
+}
+
 static void abstract_test_abstraction_matrix(void) {
   printf("\n=== Exact Abstraction Matrix ===\n");
 
@@ -5686,6 +5830,8 @@ static void abstract_test_abstraction_allocation_failures(void) {
       "time printf $\\\n(\\\n(1 + 2)\\\n)$VALUE",
       "time printf x${VALUE:-$((1 + 2))}*",
       "time printf >x$VALUE$((1))",
+      "case x in esac >a; echo >b",
+      "case x in x) case y in esac >a;; esac >b",
   };
   bool timed_atomic = true;
   for (size_t i = 0;
@@ -6312,6 +6458,7 @@ static int run_abstract(int argc, char **argv) {
   printf("=== Shell Abstraction Tests ===\n");
 
   abstract_test_abstraction_matrix();
+  abstract_test_case_structural_features();
   abstract_test_final_backslash_redirect_operand();
   abstract_test_compound_variable_quote_boundaries();
   abstract_test_parameter_expansion_metadata();
