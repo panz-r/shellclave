@@ -2192,6 +2192,74 @@ static void source_redirect_fragment_graph_contracts(void) {
   CHECK((conditional.cmds[0].features & SHELL_FEAT_CONDITIONALS) != 0);
 }
 
+/* Inline documents do not turn a later literal `[[` argv word into a
+ * conditional opener. The fragment-local fast feature walk had skipped the
+ * active expansions which followed that literal, even though the allocating
+ * tokenizer retained them. Test both direct and parameter-nested features:
+ * a static pattern in a parameter operator is not always a pathname glob,
+ * while an unquoted default/replacement can produce one. */
+static void source_inline_document_expansion_features(void) {
+  static const struct {
+    const char *source;
+    uint32_t required, forbidden;
+    bool vars, globs, arithmetic;
+  } cases[] = {
+      {"<<<x [[ a ${x}", SHELL_FEAT_VARS, SHELL_FEAT_CONDITIONALS, true, false,
+       false},
+      {"<<<x [[ a $((1+2))", SHELL_FEAT_ARITH, SHELL_FEAT_CONDITIONALS, false,
+       false, true},
+      {"<<<x [[ a ${x:1:2}", SHELL_FEAT_VARS | SHELL_FEAT_ARITH,
+       SHELL_FEAT_CONDITIONALS, true, false, true},
+      {"<<<x [[ a ${x[0]}", SHELL_FEAT_ARRAY | SHELL_FEAT_VARS,
+       SHELL_FEAT_CONDITIONALS, true, false, false},
+      {"<<<x [[ ${x:=a[ab]}", SHELL_FEAT_VARS | SHELL_FEAT_GLOBS,
+       SHELL_FEAT_CONDITIONALS, true, true, false},
+      {"<<<x [[ ${x//a/*}", SHELL_FEAT_VARS | SHELL_FEAT_GLOBS,
+       SHELL_FEAT_CONDITIONALS, true, true, false},
+      {"<<<x [[ ${x:-@(foo|bar)}", SHELL_FEAT_VARS | SHELL_FEAT_EXTGLOB,
+       SHELL_FEAT_CONDITIONALS, true, true, false},
+      {"x=2 <<<x [[ ${x:=a[ab]}", SHELL_FEAT_VARS | SHELL_FEAT_GLOBS,
+       SHELL_FEAT_CONDITIONALS, true, true, false},
+      /* Here-string operand patterns are literal, not argv globs. */
+      {"<<<x* [[ ${x}", SHELL_FEAT_VARS,
+       SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS, true, false, false},
+      /* Arguments after a heredoc delimiter are still part of the command. */
+      {"cat <<E [[ a ${x}\nbody\nE\n", SHELL_FEAT_VARS, SHELL_FEAT_CONDITIONALS,
+       true, false, false},
+      {"cat <<E [[ a ${x:1:2}\nbody\nE\n", SHELL_FEAT_VARS | SHELL_FEAT_ARITH,
+       SHELL_FEAT_CONDITIONALS, true, false, true},
+      {"cat <<E [[ ${x:=a[ab]}\nbody\nE\n", SHELL_FEAT_VARS | SHELL_FEAT_GLOBS,
+       SHELL_FEAT_CONDITIONALS, true, true, false},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    const char *source = cases[c].source;
+    const size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_fast(source, length, NULL, &fast) == SHELL_OK);
+    uint32_t features = 0;
+    for (uint32_t r = 0; r < fast.count; ++r) {
+      CHECK(fast.cmds[r].kind != SHELL_COMMAND_CONDITIONAL);
+      features |= fast.cmds[r].features;
+    }
+    if ((features & cases[c].required) != cases[c].required)
+      fprintf(stderr, "missing inline-document features: %s (%#x)\n", source,
+              features);
+    CHECK((features & cases[c].required) == cases[c].required);
+    CHECK((features & cases[c].forbidden) == 0);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    CHECK(count == 1);
+    CHECK(commands[0].has_variables == cases[c].vars);
+    CHECK(commands[0].has_globs == cases[c].globs);
+    CHECK(commands[0].has_arithmetic == cases[c].arithmetic);
+    shell_commands_free(commands, count);
+  }
+}
+
 /* The parentheses of an extglob delimit a pattern, not a shell fragment: `#`
  * and `<<` are literal pattern bytes there, while quotes, escapes and every
  * substitution stay active, as Bash expands them inside a pattern. */
@@ -6788,6 +6856,7 @@ static int run_source(int argc, char **argv) {
   source_command_word_subscript();
   source_boundary_regressions();
   source_redirect_fragment_graph_contracts();
+  source_inline_document_expansion_features();
   source_extglob_body_is_pattern_text();
   source_dollar_pair_does_not_open_a_parameter();
   source_ansi_byte_source();
