@@ -1415,16 +1415,24 @@ class SourceStatusContract(unittest.TestCase):
         self.assertEqual(self.classify(b"a=(x)"), 4)
 
     def test_redirect_only_later_both_append_keeps_bash_assignment_lexing(self):
-        invalid = (b">f &>>a=", b">f &>>a+=", b">f &>>a[x]=",
-                   b">f &>>a[")
+        invalid = (b">f &>>a=", b">f &>>a+=", b">f &>>a[x]=")
         for source in invalid:
             with self.subTest(source=source):
                 self.assertNotEqual(self.syntax(source), 0)
                 self.assertEqual(self.classify(source), 2)
+        # A received open subscript can still acquire its closing bracket.
+        self.assertNotEqual(self.syntax(b">f &>>a["), 0)
+        self.assertEqual(self.classify(b">f &>>a["), 4)
+        # Balanced subscripts may own bytes the ordinary redirect walkers
+        # would split into argv or list operators. Never qualify those ranges.
+        for source in (b">f &>>a[;]", b">f &>>a[;|]", b">f &>>a[ x ]"):
+            with self.subTest(unmodeled=source):
+                self.assertEqual(self.syntax(source), 0)
+                self.assertEqual(self.classify(source), 4)
         # This Bash quirk is limited to a later &>> before any assignment or
         # command word. Balanced non-assignment targets and the ordinary first
         # &>> spelling remain valid redirect operands.
-        for source in (b">f &>>a[x]", b">f &>>a[;]", b">f &>>x",
+        for source in (b">f &>>a[x]", b">f &>>x",
                        b">f &>>'a='", b"&>>a=", b": &>>a=",
                        b"A=1 >f &>>a=", b">f A=1 &>>a="):
             with self.subTest(control=source):
