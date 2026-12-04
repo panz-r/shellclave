@@ -4926,6 +4926,143 @@ static void semantics_test_standalone_word_metadata(void) {
   CHECK(length == 1 && capture.length == 1 && capture.bytes[0] == 'a');
 }
 
+/* Escape facts belong to the bytes consumed by each lexical branch. A
+ * continuation in an expansion introducer is not literal nested body data. */
+static void semantics_test_expansion_escape_metadata(void) {
+  static const struct {
+    const char *word;
+    shell_token_type_t type;
+    bool escaped;
+  } cases[] = {
+      {"$FOO", SHELL_TOKEN_VARIABLE, false},
+      {"$\\\nFOO", SHELL_TOKEN_VARIABLE, true},
+      {"$F\\\nOO", SHELL_TOKEN_VARIABLE, true},
+      {"$\\\n1", SHELL_TOKEN_SPECIAL_VAR, true},
+      {"$\\\n{FOO}", SHELL_TOKEN_VARIABLE, true},
+      {"a'\\b'", SHELL_TOKEN_COMMAND, false},
+      {"a\"\\q\"", SHELL_TOKEN_COMMAND, false},
+      {"a\"\\\"q\"", SHELL_TOKEN_COMMAND, true},
+      {"\"a\\\"q\"b", SHELL_TOKEN_COMMAND, true},
+      {"\\ab", SHELL_TOKEN_COMMAND, true},
+      {"$'plain'", SHELL_TOKEN_ANSI_C_QUOTED, false},
+      {"$'a\\n'", SHELL_TOKEN_ANSI_C_QUOTED, true},
+      {"$\\\n'a'", SHELL_TOKEN_ANSI_C_QUOTED, true},
+      {"$(printf x)", SHELL_TOKEN_SUBSHELL, false},
+      {"$\\\n(printf x)", SHELL_TOKEN_SUBSHELL, true},
+      {"<\\\n(printf x)", SHELL_TOKEN_PROCESS_SUB, true},
+      {">\\\n(cat)", SHELL_TOKEN_PROCESS_SUB, true},
+      {"$(\\\n(1))", SHELL_TOKEN_ARITHMETIC, true},
+      {"$\\\n((1))", SHELL_TOKEN_ARITHMETIC, true},
+      {"$((1))", SHELL_TOKEN_ARITHMETIC, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "echo %s", cases[i].word);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 5 && token.length == strlen(cases[i].word) &&
+          token.type == cases[i].type && token.is_escaped == cases[i].escaped);
+    CHECK(!shell_tokenizer_next(&state, &token));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, (size_t)n, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 1 && commands[0].token_count == 2);
+    CHECK(commands[0].tokens[1].type == cases[i].type &&
+          commands[0].tokens[1].is_escaped == cases[i].escaped);
+    shell_commands_free(commands, count);
+  }
+}
+
+static void semantics_test_static_word_boundaries(void) {
+  static const char *const invalid[] = {
+      "a b", "a;b",     "a|b",     "a>b",     "a(b)", "a)",     " a",
+      "a\n", "\"a\" b", "a\\ b c", "\"a\";b", "a&&b", "a<file", "a&b",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+    semantics_source_capture_t capture = {0};
+    size_t length = SIZE_MAX;
+    CHECK(!shell_visit_static_word(invalid[i], strlen(invalid[i]),
+                                   semantics_capture_decoded_byte, &capture,
+                                   &length));
+    CHECK(length == 0 && capture.length == 0);
+  }
+  static const struct {
+    const char *word, *value;
+  } valid[] = {{"'a b'", "a b"},   {"a\\ b", "a b"}, {"a\\;b", "a;b"},
+               {"'a(b)'", "a(b)"}, {"a\\", "a\\"},   {"\\", "\\"},
+               {"''", ""},         {"\\\n", ""}};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    semantics_source_capture_t capture = {0};
+    size_t length = SIZE_MAX;
+    CHECK(shell_visit_static_word(valid[i].word, strlen(valid[i].word),
+                                  semantics_capture_decoded_byte, &capture,
+                                  &length));
+    CHECK(length == strlen(valid[i].value) && capture.length == length &&
+          memcmp(capture.bytes, valid[i].value, length) == 0);
+  }
+}
+
+static void semantics_test_nested_background_metadata(void) {
+  static const struct {
+    const char *source;
+    bool background;
+  } cases[] = {
+      {"echo $(echo x &); echo y", true},
+      {"echo \"$(echo x &)\"; echo y", true},
+      {"echo `echo x &`; echo y", true},
+      {"echo ${x:-$(echo y &)}; echo y", true},
+      {"echo <(echo x &); echo y", true},
+      {"cat <<E\n$(echo x &)\nE\necho y", true},
+      {"echo '$(echo x &)'; echo y", false},
+      {"echo $(echo 'x &'); echo y", false},
+      {"cat <<'E'\n$(echo x &)\nE\necho y", false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    size_t length = strlen(cases[i].source), count = 0;
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(cases[i].source, length, NULL, &fast) == SHELL_OK &&
+          fast.count >= 2 &&
+          !!(fast.cmds[0].features & SHELL_FEAT_BACKGROUND) ==
+              cases[i].background &&
+          !(fast.cmds[fast.count - 1].features & SHELL_FEAT_BACKGROUND));
+    shell_command_t *commands = NULL;
+    CHECK(shell_tokenize_commands(cases[i].source, length, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 2);
+    CHECK(commands[0].has_background == cases[i].background &&
+          !commands[1].has_background);
+    shell_commands_free(commands, count);
+  }
+}
+
+static void semantics_test_raw_token_nested_document(void) {
+  char delimiter[301], word[800];
+  memset(delimiter, 'X', sizeof(delimiter) - 1);
+  delimiter[sizeof(delimiter) - 1] = '\0';
+  static const struct {
+    char opener;
+    shell_token_type_t type;
+  } cases[] = {{'$', SHELL_TOKEN_SUBSHELL},
+               {'<', SHELL_TOKEN_PROCESS_SUB},
+               {'>', SHELL_TOKEN_PROCESS_SUB}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    int n = snprintf(word, sizeof(word), "%c(cat <<'%s'\nhi\n%s\n)",
+                     cases[i].opener, delimiter, delimiter);
+    CHECK(n > 0 && (size_t)n < sizeof(word));
+    /* The API accepts a nonterminated span. An adjacent suffix must not
+     * change the classification of the preceding complete expansion. */
+    word[n] = 'x';
+    CHECK(shell_classify_raw_token(word, (size_t)n) == cases[i].type);
+    CHECK(shell_classify_raw_token(word, (size_t)n + 1) ==
+          SHELL_TOKEN_ARGUMENT);
+  }
+}
+
 static bool semantics_reenter_word_visitor(unsigned char byte, size_t offset,
                                            void *context) {
   size_t *calls = context;
@@ -5030,6 +5167,10 @@ static int run_semantics(int argc, char **argv) {
   (void)argc;
   (void)argv;
   semantics_test_standalone_word_metadata();
+  semantics_test_expansion_escape_metadata();
+  semantics_test_static_word_boundaries();
+  semantics_test_nested_background_metadata();
+  semantics_test_raw_token_nested_document();
   semantics_test_standalone_nested_document();
   semantics_test_shared_lexical_views();
   semantics_test_lexical_projection_regressions();

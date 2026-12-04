@@ -455,7 +455,8 @@ static bool redirection_consumes_operand(const shell_token_t *token) {
 /**
  * Classify a raw token string
  */
-shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
+static SHELL_NONNULL(1) shell_token_type_t
+    classify_raw_token(const char *text, size_t len) {
   size_t leading = shell_source_skip_escaped_line_endings(text, len, 0);
   text += leading;
   len -= leading;
@@ -541,6 +542,18 @@ shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
     return SHELL_TOKEN_GLOB;
 
   return SHELL_TOKEN_ARGUMENT;
+}
+
+shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
+  /* Framing a standalone substitution can need source-sized heredoc scratch.
+   * This enum-only diagnostic API has no resource-error result. */
+  if (!shell_source_operation_begin_owned(text, len))
+    return SHELL_TOKEN_ARGUMENT;
+  shell_token_type_t type = classify_raw_token(text, len);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+    type = SHELL_TOKEN_ARGUMENT;
+  shell_source_operation_end();
+  return type;
 }
 
 /* --- ABSTRACTION HELPERS --- */

@@ -131,9 +131,15 @@ bool shell_visit_static_word(const char *text, size_t length,
   if (!begin_public_word_visit(text, length, visitor, &index))
     return false;
   public_word_visitor_t visit = {visitor, context};
-  bool valid = shell_word_visit_static_value(
-      text, length, visitor ? visit_application_byte : NULL, &visit,
-      decoded_length);
+  /* This public predicate establishes that the entire span is one word,
+   * unlike the low-level decoded-word API which assumes isolated input. */
+  size_t after = 0;
+  bool valid = length != 0 && !memchr(text, '\0', length) &&
+               shell_source_skip_complete_shell_word(text, length, 0, &after) &&
+               after == length &&
+               shell_word_visit_static_value(
+                   text, length, visitor ? visit_application_byte : NULL,
+                   &visit, decoded_length);
   shell_process_status_t status =
       finish_word_scope(valid ? SHELL_PROCESS_OK : SHELL_PROCESS_EPARSE);
   free(index);

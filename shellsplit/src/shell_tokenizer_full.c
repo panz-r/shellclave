@@ -295,6 +295,7 @@ static bool parse_variable(shell_tokenizer_state_t *state,
   state->position = shell_source_skip_escaped_line_endings(
       state->input, state->length, state->position);
   size_t parameter_start = state->position;
+  bool escaped = parameter_start != start + 1;
 
   if (state->position < state->length && state->input[state->position] == '{') {
     size_t after = 0;
@@ -312,7 +313,7 @@ static bool parse_variable(shell_tokenizer_state_t *state,
     token->length = state->position - start;
     token->position = start;
     token->is_quoted = is_quoted;
-    token->is_escaped = false;
+    token->is_escaped = escaped;
     return true;
   }
 
@@ -329,7 +330,7 @@ static bool parse_variable(shell_tokenizer_state_t *state,
       token->length = state->position - start;
       token->position = start;
       token->is_quoted = is_quoted;
-      token->is_escaped = false;
+      token->is_escaped = escaped;
       return true;
     }
   }
@@ -338,6 +339,7 @@ static bool parse_variable(shell_tokenizer_state_t *state,
     size_t continued = shell_source_skip_escaped_line_endings(
         state->input, state->length, state->position);
     if (continued != state->position) {
+      escaped = true;
       state->position = continued;
       continue;
     }
@@ -355,7 +357,7 @@ static bool parse_variable(shell_tokenizer_state_t *state,
     token->length = state->position - start;
     token->position = start;
     token->is_quoted = is_quoted;
-    token->is_escaped = false;
+    token->is_escaped = escaped;
     return true;
   }
 
@@ -394,7 +396,7 @@ static bool parse_process_substitution(shell_tokenizer_state_t *state,
   token->length = position - start_pos;
   token->position = start_pos;
   token->is_quoted = is_quoted;
-  token->is_escaped = false;
+  token->is_escaped = open != start_pos + 1;
   state->position = position;
   return true;
 }
@@ -511,7 +513,7 @@ static bool parse_subshell(shell_tokenizer_state_t *state,
       token->length = state->length - start;
       token->position = start;
       token->is_quoted = is_quoted;
-      token->is_escaped = false;
+      token->is_escaped = open != start + 1;
       state->position = state->length;
       return true;
     }
@@ -520,7 +522,7 @@ static bool parse_subshell(shell_tokenizer_state_t *state,
     token->length = after - start;
     token->position = start;
     token->is_quoted = is_quoted;
-    token->is_escaped = false;
+    token->is_escaped = open != start + 1;
     state->position = after;
     return true;
   }
@@ -669,7 +671,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
   char current_char = state->input[start_pos];
   bool is_quoted = state->in_quotes;
   bool word_had_quotes = false;
-  bool quoted_escape = false;
+  bool word_had_escapes = false;
   /* Set when the word begins `NAME[...]` where Bash reads that subscript as
    * part of the word; the scan below steps over it. Zero means none. */
   size_t word_subscript_open = 0, word_subscript_after = 0;
@@ -726,7 +728,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         if (state->quote_char == '"' && state->input[state->position] == '\\' &&
             state->position + 1 < state->length &&
             strchr("$`\"\\\n", state->input[state->position + 1]))
-          quoted_escape = true;
+          word_had_escapes = true;
         if (handle_quotes(state)) {
           if (!state->in_quotes)
             break;
@@ -748,7 +750,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         token->length = state->position - start_pos;
         token->position = start_pos;
         token->is_quoted = true;
-        token->is_escaped = quoted_escape;
+        token->is_escaped = word_had_escapes;
         /* Variables expand anywhere inside double quotes. Classifying the
          * whole shell word as variable-bearing lets downstream transformation
          * remain conservative without splitting one argument into several. */
@@ -773,6 +775,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
      * before recognizing a following operator or expansion; otherwise `\\V&`
      * emits only '&' and silently loses the argument. */
     if (current_char == '\\') {
+      word_had_escapes = true;
       word_had_quotes = false;
       char following = state->input[state->position];
       size_t substitution_open = 0;
@@ -812,8 +815,9 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       // will be caught by the final check in shell_tokenize_commands
       state->position = start_pos;
     }
-    if (shell_source_dollar_arithmetic_open(state->input, state->length,
-                                            state->position, NULL)) {
+    size_t arithmetic_open = 0;
+    if (shell_source_dollar_arithmetic_open(
+            state->input, state->length, state->position, &arithmetic_open)) {
       size_t start = state->position;
       int saved_arith_depth = state->arith_depth;
       bool saved_in_arithmetic = state->in_arithmetic;
@@ -827,7 +831,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         token->length = after - start;
         token->position = start;
         token->is_quoted = false;
-        token->is_escaped = false;
+        token->is_escaped = arithmetic_open != start + 2;
         state->position = after;
         state->arith_depth = saved_arith_depth;
         state->in_arithmetic = saved_in_arithmetic;
@@ -923,7 +927,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       token->length = after - state->position;
       token->position = state->position;
       token->is_quoted = true;
-      token->is_escaped = true;
+      token->is_escaped = memchr(token->start, '\\', token->length) != NULL;
       state->position = after;
       return shell_token_return_current_group_context(state, token);
     }
@@ -1161,6 +1165,9 @@ ordinary_word:
     char c = state->input[state->position];
 
     if (state->position == word_subscript_open && word_subscript_after != 0) {
+      word_had_escapes |=
+          memchr(state->input + state->position, '\\',
+                 word_subscript_after - state->position) != NULL;
       state->position = word_subscript_after;
       continue;
     }
@@ -1170,6 +1177,8 @@ ordinary_word:
       if (state->quote_char == '"' &&
           shell_source_skip_pid_parameter(state->input, state->length,
                                           state->position, &pid_after)) {
+        word_had_escapes |= memchr(state->input + state->position, '\\',
+                                   pid_after - state->position) != NULL;
         state->position = pid_after;
         continue;
       }
@@ -1180,10 +1189,16 @@ ordinary_word:
                 state->input, state->length, state->position, &recognized,
                 &after) &&
             recognized) {
+          word_had_escapes |= memchr(state->input + state->position, '\\',
+                                     after - state->position) != NULL;
           state->position = after;
           continue;
         }
       }
+      if (state->quote_char == '"' && c == '\\' &&
+          state->position + 1 < state->length &&
+          strchr("$`\"\\\n", state->input[state->position + 1]))
+        word_had_escapes = true;
       if (handle_quotes(state)) {
         continue;
       } else {
@@ -1193,6 +1208,7 @@ ordinary_word:
       if (c == '\\' && state->position + 1 < state->length) {
         /* An escape protects its next byte only. In unquoted \$(name),
          * the dollar is literal but the parentheses remain shell syntax. */
+        word_had_escapes = true;
         state->position += 2;
         continue;
       }
@@ -1206,11 +1222,15 @@ ordinary_word:
         if (shell_source_skip_complete_ansi_c_quote(state->input, state->length,
                                                     state->position, &after)) {
           word_had_quotes = true;
+          word_had_escapes |= memchr(state->input + state->position, '\\',
+                                     after - state->position) != NULL;
           state->position = after;
           continue;
         }
         if (shell_source_skip_variable_expansion(state->input, state->length,
                                                  state->position, &after)) {
+          word_had_escapes |= memchr(state->input + state->position, '\\',
+                                     after - state->position) != NULL;
           state->position = after;
           continue;
         }
@@ -1218,6 +1238,8 @@ ordinary_word:
       size_t extglob_after = 0;
       if (shell_source_skip_extglob(state->input, state->length,
                                     state->position, &extglob_after)) {
+        word_had_escapes |= memchr(state->input + state->position, '\\',
+                                   extglob_after - state->position) != NULL;
         state->position = extglob_after;
         continue;
       }
@@ -1251,7 +1273,7 @@ ordinary_word:
   token->length = token_length;
   token->position = start_pos;
   token->is_quoted = word_had_quotes;
-  token->is_escaped = memchr(token_text, '\\', token_length) != NULL;
+  token->is_escaped = word_had_escapes;
   shell_token_set_group_context(token, shell_tokenizer_group_depth(state),
                                 state->group_kinds);
 
@@ -3669,7 +3691,7 @@ static bool token_is_expandable_word(shell_token_type_t type) {
 
 /* The features of the expansions in a span of source. */
 typedef struct {
-  bool subshells, variables, arithmetic, globs;
+  bool subshells, variables, arithmetic, globs, background;
   uint32_t controls;
 } expansion_features_t;
 
@@ -3704,6 +3726,7 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
       features->arithmetic |= (child & SHELL_FEAT_ARITH) != 0;
       features->subshells |= (child & SHELL_FEAT_SUBSHELL) != 0;
       features->globs |= (child & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
+      features->background |= (child & SHELL_FEAT_BACKGROUND) != 0;
     }
   }
   if (status != SHELL_SOURCE_SCAN_DONE)
@@ -3729,6 +3752,7 @@ static SHELL_NONNULL(1, 2, 5) bool note_expansions(shell_command_t *command,
   command->has_variables |= features.variables;
   command->has_arithmetic |= features.arithmetic;
   command->has_globs |= features.globs;
+  command->has_background |= features.background;
   *controls |= features.controls;
   return complete;
 }
@@ -4619,6 +4643,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         current_cmd->has_variables |= heredoc_body->variables;
         current_cmd->has_arithmetic |= heredoc_body->arithmetic;
         current_cmd->has_globs |= heredoc_body->globs;
+        current_cmd->has_background |= heredoc_body->background;
       }
       break;
     case SHELL_TOKEN_GROUP_START:
