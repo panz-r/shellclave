@@ -77,7 +77,9 @@ static SHELL_NONNULL(1, 2, 3) shell_process_status_t
   source_collector_t *collector = context;
   shell_source_result_t *out = collector->result;
   collector->redirect_word = *word;
-  if (out->redirect_count == SHELL_SOURCE_MAX_REDIRECTS) {
+  if (out->redirect_count == SHELL_SOURCE_MAX_REDIRECTS ||
+      (op->kind == SHELL_GROUP_IO_HEREDOC &&
+       out->heredoc_count == SHELL_SOURCE_MAX_HEREDOCS)) {
     collector->failure = SHELL_SOURCE_TRUNCATED;
     return SHELL_PROCESS_EOUTPUT_LIMIT;
   }
@@ -93,10 +95,6 @@ static SHELL_NONNULL(1, 2, 3) shell_process_status_t
     header->first_redirect = id;
   collector->last_redirect[collector->header] = id;
   if (op->kind == SHELL_GROUP_IO_HEREDOC) {
-    if (out->heredoc_count == SHELL_SOURCE_MAX_HEREDOCS) {
-      collector->failure = SHELL_SOURCE_TRUNCATED;
-      return SHELL_PROCESS_EOUTPUT_LIMIT;
-    }
     uint32_t doc = out->heredoc_count++;
     out->redirects[id].heredoc = doc;
     out->heredocs[doc] = (shell_source_heredoc_t){
@@ -347,6 +345,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   uint8_t group_role[SHELL_MAX_GROUPS] = {0}, group_arm[SHELL_MAX_GROUPS] = {0};
   uint32_t documents[SHELL_SOURCE_MAX_HEREDOCS];
   size_t group_count = 0, document_count = 0, covered = 0;
+  size_t pending_redirect_operand = SIZE_MAX;
   bool allow_prefix = true, continuation = false;
   /* A timed pipeline that has no command yet: its modifier text, which is the
    * source of its argv-less header if none follows. */
@@ -457,6 +456,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       PLACE_IN_LIST(current);
       group_kind[group_count] = SHELL_GROUP_NONE;
       group_role[group_count] = SHELL_RANGE_ROLE_NONE;
+      /* Until a closer is collected, the open container owns the received
+       * suffix, even if a nested parse fails before the normal EOF cleanup. */
+      header_finish(collector, current, base + length);
       groups[group_count++] = current;
       current = UINT32_MAX;
       allow_prefix = true;
@@ -602,6 +604,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       group_role[group_count] = SHELL_RANGE_ROLE_NONE;
       case_pending[group_count] = true;
       case_arms[group_count] = 0;
+      header_finish(collector, id, base + length);
       groups[group_count++] = id;
       collector->header = id;
       if (header.selector_end != header.selector_start) {
@@ -683,6 +686,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         group_has_stage[group_count] = false;
         group_role[group_count] = SHELL_RANGE_ROLE_CONDITION;
         group_arm[group_count] = 0;
+        header_finish(collector, current, base + length);
         groups[group_count++] = current;
         current = UINT32_MAX;
       } else if (structure->kind == SHELL_KEYWORD_FI) {
@@ -731,12 +735,17 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       shell_conditional_t condition =
           shell_conditional_parse(source, length, start);
+      shell_source_header_t *header = &out->headers[current];
+      header->kind = SHELL_COMMAND_CONDITIONAL;
+      header->compound = true;
       if (condition.frame == SHELL_CONDITIONAL_LIMIT) {
+        header_finish(collector, current, base + condition.after);
         collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
       }
       if (condition.frame == SHELL_CONDITIONAL_INVALID ||
           condition.frame == SHELL_CONDITIONAL_UNSUPPORTED) {
+        header_finish(collector, current, base + condition.after);
         collector->failure = condition.frame == SHELL_CONDITIONAL_INVALID
                                  ? SHELL_SOURCE_INVALID
                                  : SHELL_SOURCE_UNSUPPORTED;
@@ -744,9 +753,6 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           invalid(collector, base + start);
         return false;
       }
-      shell_source_header_t *header = &out->headers[current];
-      header->kind = SHELL_COMMAND_CONDITIONAL;
-      header->compound = true;
       header->conditional_expression =
           (shell_source_span_t){(uint32_t)(base + condition.content),
                                 (uint32_t)(condition.end - condition.content)};
@@ -769,8 +775,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
             !collect_expansions(
                 collector, body, base + (size_t)(region->text - source),
                 region->length, depth + group_count, SOURCE_EXPANSION_WORD,
-                condition.frame == SHELL_CONDITIONAL_INCOMPLETE))
+                condition.frame == SHELL_CONDITIONAL_INCOMPLETE)) {
+          header_finish(collector, current, base + condition.after);
           return false;
+        }
       }
       covered = condition.after;
       continue;
@@ -792,8 +800,11 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       }
       if (!collect_expansions(collector, body, base + content,
                               expression_length, depth + group_count,
-                              SOURCE_EXPANSION_ARITHMETIC, lexer.in_arithmetic))
+                              SOURCE_EXPANSION_ARITHMETIC,
+                              lexer.in_arithmetic)) {
+        header_finish(collector, current, base + after);
         return false;
+      }
       covered = after;
       continue;
     }
@@ -811,6 +822,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         token.type != SHELL_TOKEN_HEREDOC &&
         shell_token_type_is_redirection(token.type)) {
       out->headers[current].complete = false;
+      pending_redirect_operand =
+          shell_source_skip_inline_continuations(source, length, end);
       covered = end;
       continue;
     }
@@ -904,21 +917,20 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       break;
     }
     size_t word_end = start;
-    if (!shell_tokenizer_word_end(source, length, &token, &word_end)) {
-      out->headers[current].complete = false;
-      if (!collect_expansions(collector, body, base + start, length - start,
-                              depth + group_count, SOURCE_EXPANSION_WORD, true))
-        return false;
-      break;
-    }
-    if (word_end == start) { /* Missing redirect operand: grammar owns need. */
+    bool word_complete =
+        shell_tokenizer_word_end(source, length, &token, &word_end);
+    if (word_complete && word_end == start) {
+      /* Missing redirect operand: grammar owns need. */
       out->headers[current].complete = false;
       continue;
     }
     /* An ordinary word after a compound is not its argv, even when a missing
      * redirect operand has cleared completeness. Trailing redirects were
-     * consumed above; list grammar diagnoses the malformed tail. */
-    if (out->headers[current].compound) {
+     * consumed above; list grammar diagnoses the malformed tail. An unfinished
+     * process-substitution operand of a pending redirect still belongs to the
+     * compound, even though its typed operation has not been framed yet. */
+    if (out->headers[current].compound &&
+        (word_complete || start != pending_redirect_operand)) {
       header_finish(collector, current, base + start);
       current = header_new(collector, base + start, depth + group_count, false);
       if (current == UINT32_MAX)
@@ -927,6 +939,16 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       collector->header = current;
     }
     shell_source_header_t *header = &out->headers[current];
+    if (!word_complete) {
+      header->complete = false;
+      /* Retain the received spelling before inspecting children: a malformed
+       * closed substitution can abort collection before the EOF finalizer. */
+      header_finish(collector, current, base + length);
+      if (!collect_expansions(collector, body, base + start, length - start,
+                              depth + group_count, SOURCE_EXPANSION_WORD, true))
+        return false;
+      break;
+    }
     if (header->word_count == 0 && header->redirect_count == 0 &&
         shell_source_function_declarator_after(source, length, word_end))
       return false;

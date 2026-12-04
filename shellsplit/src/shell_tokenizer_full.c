@@ -2905,13 +2905,33 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         bool complete_subscript =
             shell_source_word_subscript(input, input_length, token.position,
                                         &subscript_open, &subscript_after);
-        if ((redirect_array == ARRAY_WORD_UNCLASSIFIED &&
-             !complete_subscript) ||
-            redirect_array == ARRAY_WORD_INDEXED ||
+        if (redirect_array == ARRAY_WORD_INDEXED ||
             redirect_array == ARRAY_WORD_COMPOUND ||
             shell_source_parse_scalar_assignment_word(
                 input + token.position, token.length, &assignment))
           return list_invalid_at(draft, token.position);
+        if (redirect_array == ARRAY_WORD_UNCLASSIFIED && !complete_subscript) {
+          /* Like an unresolved leading indexed candidate, a received
+           * subscript can acquire its closer. Do not prove a grammar error
+           * from this unclassified spelling, or qualify a recovery prefix. */
+          if (draft && can_append)
+            draft->failure = SHELL_SOURCE_UNSUPPORTED;
+          return list_invalid_at(draft, token.position);
+        }
+        if (complete_subscript) {
+          size_t ordinary_end;
+          /* Bash's later &>> target can absorb blanks and list operators
+           * inside NAME[...]. The ordinary redirect walkers do not own
+           * those bytes. Refuse that unmodeled framing before publishing a
+           * strict range or qualified draft with fabricated argv/stages. */
+          if (!shell_source_skip_shell_word(input, subscript_after,
+                                            token.position, &ordinary_end) ||
+              ordinary_end != subscript_after) {
+            if (draft)
+              draft->failure = SHELL_SOURCE_UNSUPPORTED;
+            return list_invalid_at(draft, token.position);
+          }
+        }
       }
       state.redirect_both_append_after_leading_redirect = false;
       /* The next lexer token begins exactly at the operator end for a raw

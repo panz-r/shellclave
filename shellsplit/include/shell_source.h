@@ -191,6 +191,10 @@ typedef struct {
  * Array-looking text in ordinary argument/redirect positions and scalar-looking
  * declaration operands has ordinary word boundaries: declare a[1 + 2]=x
  * contains four words. Compound-array declaration syntax remains UNSUPPORTED.
+ * A later &>> after a leading redirect and before any assignment or command
+ * word has Bash's special subscript lexing. Unresolved subscripts and balanced
+ * subscripts that would cross ordinary redirect-word boundaries are
+ * UNSUPPORTED rather than qualifying incorrectly framed records.
  * Document fragments do not reopen command positions:
  * : <<<x { has a literal brace argument, not a group opener.
  * Reserved time follows the reference Bash lexical context. After |, one LF

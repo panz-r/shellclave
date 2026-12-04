@@ -1653,6 +1653,7 @@ shell_process_visit_redirects(const char *input, uint32_t start, uint32_t end,
         op.kind = SHELL_GROUP_IO_PROCESS_SUB_UNROUTED;
     }
     if (duplication && !word.complete) {
+      op.operand_start = word_start;
       op.kind = SHELL_GROUP_IO_DUP_FD;
     } else if (duplication && !legacy_combined &&
                operand_end - operand_start >= 2) {
