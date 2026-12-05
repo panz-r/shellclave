@@ -621,9 +621,10 @@ static SHELL_NONNULL(2, 4) bool try_abstract_type(shell_token_type_t tok_type,
 
   // For SHELL_TOKEN_COMMAND and SHELL_TOKEN_ARGUMENT, do path classification
   if (tok_type == SHELL_TOKEN_COMMAND || tok_type == SHELL_TOKEN_ARGUMENT) {
-    // Check for quoted strings first
-    if ((text[0] == '"' && text[len - 1] == '"') ||
-        (text[0] == '\'' && text[len - 1] == '\'')) {
+    // Check for quoted strings first, using logical source boundaries.
+    size_t end = shell_source_skip_inline_continuations_backward(text, len);
+    if (end && ((text[0] == '"' && text[end - 1] == '"') ||
+                (text[0] == '\'' && text[end - 1] == '\''))) {
       return abstract_type_found(type, SHELL_ABSTRACT_STR);
     }
     // Check glob before path (path check catches relative paths with /)
@@ -875,6 +876,8 @@ static void compound_abstract_set_flag(shell_abstract_command_t *command,
  * and ANSI-C strings. */
 static SHELL_NONNULL(1) bool token_needs_compound_abstraction(
     const shell_token_t *tok) {
+  size_t end =
+      shell_source_skip_inline_continuations_backward(tok->start, tok->length);
   if (tok->type == SHELL_TOKEN_COMMAND || tok->type == SHELL_TOKEN_ARGUMENT) {
     shell_word_fragment_scan_t iterator = {0};
     shell_word_fragment_view_t span;
@@ -886,19 +889,19 @@ static SHELL_NONNULL(1) bool token_needs_compound_abstraction(
            * lexical token. A whole quoted display string keeps its existing
            * enclosing STR element; other words expose the substitution. */
           (span.kind == SHELL_WORD_FRAGMENT_COMMAND && span.quote == '"' &&
-           !(tok->start[0] == '"' && tok->start[tok->length - 1] == '"')))
+           !(end && tok->start[0] == '"' && tok->start[end - 1] == '"')))
         return true;
     return false;
   }
-  if (tok->type != SHELL_TOKEN_VARIABLE_QUOTED || tok->length < 2 ||
-      tok->start[0] != '"' || tok->start[tok->length - 1] != '"')
+  if (tok->type != SHELL_TOKEN_VARIABLE_QUOTED || end < 2 ||
+      tok->start[0] != '"' || tok->start[end - 1] != '"')
     return false;
   shell_source_variable_scan_t scan = {0};
   size_t start = 0, after = 0;
   if (!shell_source_next_variable_expansion(tok->start, tok->length, &scan,
                                             &start, &after))
     return false;
-  return start != 1 || after != tok->length - 1 ||
+  return start != 1 || after != end - 1 ||
          shell_source_next_variable_expansion(tok->start, tok->length, &scan,
                                               &start, &after);
 }
@@ -1010,6 +1013,8 @@ static SHELL_NONNULL(1) char *abstract_fragment_content_copy(
     shell_conditional_t condition = shell_conditional_parse(text, length, 0);
     return strndup(text + condition.content, condition.end - condition.content);
   }
+  if (type == SHELL_ABSTRACT_STR)
+    length = shell_source_skip_inline_continuations_backward(text, length);
   size_t start = abstract_fragment_content_start(text, length);
   size_t end = abstract_fragment_content_end(text, length, type);
   return strndup(text + start, end - start);
@@ -1214,20 +1219,18 @@ static SHELL_NONNULL(1, 7) bool compound_abstract_literal_view(
   }
   if (is_absolute_path(&shape))
     literal->type = SHELL_ABSTRACT_AP;
-  else if (!begin_quote && is_home_path(text, length))
-    literal->type = word_offset == 0 ? SHELL_ABSTRACT_HP : SHELL_ABSTRACT_RP;
-  else if (is_relative_path(&shape, begin_quote ? NULL : text,
-                            begin_quote ? 0 : length))
+  else if (!begin_quote && is_home_path(text, length)) {
+    if (word_offset == 0 && home_prefix)
+      literal->type = SHELL_ABSTRACT_HP;
+    else if (shape.has_slash)
+      literal->type = SHELL_ABSTRACT_RP;
+    else
+      return false;
+  } else if (is_relative_path(&shape, begin_quote ? NULL : text,
+                              begin_quote ? 0 : length))
     literal->type = SHELL_ABSTRACT_RP;
   else
     return false;
-  if (literal->type == SHELL_ABSTRACT_HP && !home_prefix) {
-    /* The isolated prefix may look like ~ or ~user even when a later
-     * fragment cancels tilde expansion in the complete word. */
-    if (!shape.has_slash)
-      return false;
-    literal->type = SHELL_ABSTRACT_RP;
-  }
   return true;
 }
 
@@ -1745,15 +1748,13 @@ abstract_command_parse_impl(const char *command, size_t command_length,
       if (!abstractable)
         continue; // Not abstractable
 
-      /* A tilde expands only at the start of a word. */
-      if (ab_type == SHELL_ABSTRACT_HP && !redirect_operand) {
-        if (i != word.first)
-          ab_type = SHELL_ABSTRACT_RP;
-        else if (!abstract_token_home_prefix(tok, &word)) {
-          if (!abstract_path_shape(tok->start, tok->length).has_slash)
-            continue;
-          ab_type = SHELL_ABSTRACT_RP;
-        }
+      /* A tilde expands only at the start of a word. A nonexpanding
+       * tilde suffix is path-shaped only when it contains a slash. */
+      if (ab_type == SHELL_ABSTRACT_HP &&
+          (i != word.first || !abstract_token_home_prefix(tok, &word))) {
+        if (!abstract_path_shape(tok->start, tok->length).has_slash)
+          continue;
+        ab_type = SHELL_ABSTRACT_RP;
       }
 
       // Determine index

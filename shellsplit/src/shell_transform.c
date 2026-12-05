@@ -88,11 +88,22 @@ static SHELL_NONNULL(1) bool token_is_bare_variable_expansion(
   if (shell_source_next_variable_expansion(token->start, token->length, &scan,
                                            &ignored_start, &ignored_after))
     return false;
-  if (variable_start == 0 && variable_after == token->length)
+  const char *text = token->start;
+  size_t length = token->length;
+  size_t begin = shell_source_skip_escaped_line_endings(text, length, 0);
+  size_t end =
+      shell_source_skip_escaped_line_endings(text, length, variable_after);
+  if (variable_start == begin && end == length)
     return true;
-  return token->length >= 2 && token->start[0] == '"' &&
-         token->start[token->length - 1] == '"' && variable_start == 1 &&
-         variable_after == token->length - 1;
+  /* Erased physical line endings are not literal affixes. A quote may
+   * enclose just one parameter even when its source offsets are not adjacent.
+   */
+  return begin < variable_start && text[begin] == '"' &&
+         shell_source_skip_escaped_line_endings(text, length, begin + 1) ==
+             variable_start &&
+         end < length && text[end] == '"' &&
+         shell_source_skip_escaped_line_endings(text, length, end + 1) ==
+             length;
 }
 
 void shell_transformed_command_free(shell_transformed_command_t *command) {
@@ -174,6 +185,15 @@ static SHELL_NONNULL(1) size_t
                 shell_source_next_word_fragment(text, length, &scan, &fragment);
   for (size_t i = 0; i < length; i++) {
     if (opaque && i == fragment.start) {
+      if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
+        /* The opener is outer-word syntax, not part of the quoted payload.
+         * Preserve escapes in the payload, but remove continuations between
+         * the dollar and its opening apostrophe. */
+        if (destination)
+          destination[written] = '$';
+        written++;
+        i = shell_source_skip_escaped_line_endings(text, length, i + 1);
+      }
       size_t count = fragment.after - i;
       if (destination)
         memcpy(destination + written, text + i, count);

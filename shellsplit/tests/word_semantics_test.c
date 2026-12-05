@@ -783,7 +783,7 @@ static void semantics_test_word_fragments(void) {
       {"echo 'a'/\"$x\"'b'", {"RP a/", "$", NULL}},
       {"echo a\\\"b/\"$x\"", {"RP a\"b/", "$", NULL}},
       {"echo ${x}~/file", {"$", "RP ~/file", NULL}},
-      {"echo $x~", {"$", "RP ~", NULL}},
+      {"echo $x~", {"$", NULL}},
       {"echo $'x'~/file", {"$", "RP ~/file", NULL}},
       {"echo $((1))~/file", {"$", "RP ~/file", NULL}},
       {"echo $x\\\n~/file", {"$", "RP ~/file", NULL}},
@@ -4648,6 +4648,22 @@ static void semantics_test_transform_nested_display(void) {
        "echo \"x$(printf '%s' 'a\\\nb')y\""},
       {"echo 'a\\\nb'", "echo 'a\\\nb'"},
       {"echo a\\\nb", "echo ab"},
+      /* A continuation is not a literal affix of a bare parameter. */
+      {"echo \"\\\n$x\"", "echo VAR_VALUE"},
+      {"echo \"$?\\\n\"", "echo VAR_VALUE"},
+      {"echo \"\\\n${x}\\\n\"", "echo VAR_VALUE"},
+      {"echo \"\\\n$1\"", "echo VAR_VALUE"},
+      {"echo \"$$\\\n\"", "echo VAR_VALUE"},
+      {"echo \"\\\n$@\\\n\"", "echo VAR_VALUE"},
+      {"echo \"x\\\n$x\"", "echo \"xVAR_VALUE\""},
+      {"echo \"$?\\\n-x\"", "echo \"VAR_VALUE-x\""},
+      {"echo \"$x\"\"\"", "echo \"VAR_VALUE\"\"\""},
+      /* ANSI-C opener continuations disappear; the payload stays opaque. */
+      {"echo $\\\n'a\\'b'", "echo $'a\\'b'"},
+      {"echo $\\\n\\\n'a'", "echo $'a'"},
+      {"echo pre$\\\n'a'post", "echo pre$'a'post"},
+      {"echo $\\\n'a\\\nb'", "echo $'a\\\nb'"},
+      {"echo $'a\\\nb'", "echo $'a\\\nb'"},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
     shell_transformed_command_t **commands = NULL;
@@ -4813,6 +4829,130 @@ static void semantics_test_tilde_prefix(void) {
     CHECK(result->has_home_paths);
     CHECK(result->elements[0]->type == SHELL_ABSTRACT_HP);
     shell_abstract_command_free(result);
+  }
+}
+
+/* Tilde expansion depends on the complete word, not the beginning of an
+ * individual lexical fragment. Literal tilde suffixes without a slash are
+ * not paths. */
+static void semantics_test_literal_tilde_suffixes(void) {
+  static const struct {
+    const char *source;
+    shell_abstract_type_t first;
+    bool relative, home;
+    size_t count;
+  } cases[] = {
+      {"echo $HOME~", SHELL_ABSTRACT_EV, false, false, 1},
+      {"echo $HOME~root", SHELL_ABSTRACT_EV, false, false, 1},
+      {"echo \"$HOME\"~", SHELL_ABSTRACT_EV, false, false, 1},
+      {"echo \"$HOME\"~root", SHELL_ABSTRACT_EV, false, false, 1},
+      {"echo $( :)~", SHELL_ABSTRACT_CS, false, false, 1},
+      {"echo $((1))~", SHELL_ABSTRACT_AR, false, false, 1},
+      {"echo ${x}~root", SHELL_ABSTRACT_EV, false, false, 1},
+      {"case \"$x\"~root in *) :;; esac", SHELL_ABSTRACT_EV, false, false, 1},
+      {"echo $HOME~/a", SHELL_ABSTRACT_EV, true, false, 2},
+      {"echo \"$HOME\"~/a", SHELL_ABSTRACT_EV, true, false, 2},
+      {"echo ~root", SHELL_ABSTRACT_HP, false, true, 1},
+      {"echo ~/a", SHELL_ABSTRACT_HP, false, true, 1},
+      {"echo ~root\"\"/a", SHELL_ABSTRACT_RP, true, false, 1},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    shell_abstract_command_t *a = NULL;
+    const char *source = cases[i].source;
+    bool ok = shell_abstract_command_parse(source, strlen(source), &a) ==
+                  SHELL_ABSTRACT_OK &&
+              a && a->element_count == cases[i].count &&
+              a->elements[0]->type == cases[i].first && !a->has_abs_paths &&
+              a->has_rel_paths == cases[i].relative &&
+              a->has_home_paths == cases[i].home &&
+              a->has_paths == (cases[i].relative || cases[i].home);
+    if (!ok) {
+      fprintf(stderr, "tilde suffix regression: %s\n", source);
+      semantics_failures++;
+    }
+    shell_abstract_command_free(a);
+  }
+}
+
+/* Physical line continuations after composite quoted words are erased, but
+ * element source coordinates must continue to refer to physical bytes. */
+static void semantics_test_composite_quote_continuations(void) {
+  static const char *const plain[] = {
+      "echo \"foo\"\"bar\"",
+      "echo 'foo''bar'",
+      "echo \"\"/x\"\"",
+      "echo \"a\"\"/x\"",
+      "echo \"$( :)\"\"a\"",
+      "echo \"/x\"\"$( :)\"",
+      "echo \"$( :)\"\"$( :)\"",
+      "echo \"$x\"\"/x\"",
+      "echo \"$?\"\"/x\"",
+      "echo \"/x\"\"$1\"",
+      "echo \"$x\"/a/\"\"",
+      "echo \"foo\"",
+      "echo 'foo'",
+  };
+  for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); ++i) {
+    char continued[128];
+    snprintf(continued, sizeof(continued), "%s\\\n\\\n", plain[i]);
+    shell_abstract_command_t *a = NULL, *b = NULL;
+    bool ok =
+        shell_abstract_command_parse(plain[i], strlen(plain[i]), &a) ==
+            SHELL_ABSTRACT_OK &&
+        shell_abstract_command_parse(continued, strlen(continued), &b) ==
+            SHELL_ABSTRACT_OK &&
+        a && b && a->element_count == b->element_count &&
+        a->has_strings == b->has_strings && a->has_paths == b->has_paths &&
+        a->has_abs_paths == b->has_abs_paths &&
+        a->has_rel_paths == b->has_rel_paths &&
+        a->has_home_paths == b->has_home_paths &&
+        a->has_variables == b->has_variables &&
+        a->has_pos_vars == b->has_pos_vars &&
+        a->has_special_vars == b->has_special_vars &&
+        a->has_cmd_subst == b->has_cmd_subst &&
+        a->has_arithmetic == b->has_arithmetic && a->has_globs == b->has_globs;
+    for (size_t j = 0, end = 0; ok && j < b->element_count; ++j) {
+      const shell_abstract_element_t *e = b->elements[j];
+      const shell_abstract_element_t *expected = a->elements[j];
+      ok = e->type == expected->type && e->start >= end && e->end > e->start &&
+           e->end <= strlen(continued) &&
+           strlen(e->original) == e->end - e->start &&
+           !memcmp(e->original, continued + e->start, e->end - e->start);
+      if (ok && (e->type == SHELL_ABSTRACT_STR || e->type == SHELL_ABSTRACT_CS))
+        ok = e->data.cmd_subst.content && expected->data.cmd_subst.content &&
+             !strcmp(e->data.cmd_subst.content,
+                     expected->data.cmd_subst.content);
+      end = e->end;
+    }
+    if (!ok) {
+      fprintf(stderr, "quoted abstraction regression: %s\n", plain[i]);
+      semantics_failures++;
+    }
+    shell_abstract_command_free(a);
+    shell_abstract_command_free(b);
+
+    shell_netstring_buffer_t first = {0}, second = {0};
+    shell_netstring_buffer_t raw = {0}, typed = {0};
+    size_t ac = 0, bc = 0, cc = 0;
+    ok = shell_build_type_netseq_buffer(plain[i], strlen(plain[i]), NULL,
+                                        &first, &ac) == SHELL_PROCESS_OK &&
+         shell_build_type_netseq_buffer(continued, strlen(continued), NULL,
+                                        &second, &bc) == SHELL_PROCESS_OK &&
+         shell_build_anomaly_netseqs_buffer(continued, strlen(continued), NULL,
+                                            &raw, &typed,
+                                            &cc) == SHELL_PROCESS_OK &&
+         ac == bc && bc == cc && first.length == second.length &&
+         first.length == typed.length &&
+         !memcmp(first.data, second.data, first.length) &&
+         !memcmp(first.data, typed.data, first.length);
+    if (!ok) {
+      fprintf(stderr, "quoted signature regression: %s\n", plain[i]);
+      semantics_failures++;
+    }
+    shell_netstring_buffer_free(&first);
+    shell_netstring_buffer_free(&second);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
   }
 }
 
@@ -6490,6 +6630,8 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_complete_path_final_backslash();
   semantics_test_anomaly_heredoc_fifo();
   semantics_test_tilde_prefix();
+  semantics_test_literal_tilde_suffixes();
+  semantics_test_composite_quote_continuations();
   semantics_test_raw_process_substitution();
   semantics_test_raw_composite_expansions();
   semantics_test_logical_spelling_signatures();
