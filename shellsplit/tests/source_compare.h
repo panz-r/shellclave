@@ -38,10 +38,27 @@ static inline SHELL_NONNULL(1, 2) const
 }
 
 static inline SHELL_NONNULL(1, 2) const
+    char *shellsplit_test_case_clause_difference(const shell_case_clause_t *a,
+                                                 const shell_case_clause_t *b) {
+  SHELLSPLIT_SOURCE_FIELD(start);
+  SHELLSPLIT_SOURCE_FIELD(patterns_start);
+  SHELLSPLIT_SOURCE_FIELD(body_start);
+  SHELLSPLIT_SOURCE_FIELD(body_end);
+  SHELLSPLIT_SOURCE_FIELD(first_command);
+  SHELLSPLIT_SOURCE_FIELD(command_count);
+  SHELLSPLIT_SOURCE_FIELD(first_group);
+  SHELLSPLIT_SOURCE_FIELD(group_count);
+  SHELLSPLIT_SOURCE_FIELD(next);
+  SHELLSPLIT_SOURCE_FIELD(terminator);
+  return NULL;
+}
+
+static inline SHELL_NONNULL(1, 2) const
     char *shellsplit_test_parse_difference(const shell_parse_result_t *a,
                                            const shell_parse_result_t *b) {
   SHELLSPLIT_SOURCE_FIELD(count);
   SHELLSPLIT_SOURCE_FIELD(group_count);
+  SHELLSPLIT_SOURCE_FIELD(case_clause_count);
   SHELLSPLIT_SOURCE_FIELD(status);
   for (uint32_t i = 0; i < a->count; i++) {
     const char *field =
@@ -52,6 +69,12 @@ static inline SHELL_NONNULL(1, 2) const
   for (uint32_t i = 0; i < a->group_count; i++) {
     const char *field =
         shellsplit_test_group_difference(a->groups + i, b->groups + i);
+    if (field)
+      return field;
+  }
+  for (uint16_t i = 0; i < a->case_clause_count; i++) {
+    const char *field = shellsplit_test_case_clause_difference(
+        a->case_clauses + i, b->case_clauses + i);
     if (field)
       return field;
   }
@@ -75,6 +98,8 @@ static inline SHELL_NONNULL(1, 2) const
   SHELLSPLIT_SOURCE_FIELD(conditional_negated);
   SHELLSPLIT_SOURCE_FIELD(arithmetic_expression.start);
   SHELLSPLIT_SOURCE_FIELD(arithmetic_expression.length);
+  SHELLSPLIT_SOURCE_FIELD(case_selector.start);
+  SHELLSPLIT_SOURCE_FIELD(case_selector.length);
   SHELLSPLIT_SOURCE_FIELD(word_count);
   SHELLSPLIT_SOURCE_FIELD(assignment_count);
   SHELLSPLIT_SOURCE_FIELD(first_redirect);

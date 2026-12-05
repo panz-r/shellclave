@@ -122,6 +122,11 @@ static inline SHELL_NONNULL(1, 2) const
     SHELLSPLIT_COMPARE_FIELD(group.pipeline_negated);
     SHELLSPLIT_COMPARE_FIELD(group.pipeline_time_mode);
     SHELLSPLIT_COMPARE_FIELD(group.pipeline_time_id);
+    SHELLSPLIT_COMPARE_FIELD(group.case_selector);
+    SHELLSPLIT_COMPARE_FIELD(group.case_selector_length);
+    SHELLSPLIT_COMPARE_FIELD(group.case_selector_unresolved);
+    SHELLSPLIT_COMPARE_FIELD(group.case_selection_approximate);
+    SHELLSPLIT_COMPARE_FIELD(group.case_join_imprecise);
     break;
   case SHELL_NODE_TIME:
     SHELLSPLIT_COMPARE_FIELD(time.start);
@@ -164,6 +169,12 @@ static inline SHELL_NONNULL(1, 2) const
   SHELLSPLIT_COMPARE_FIELD(pipeline_time_direct);
   SHELLSPLIT_COMPARE_FIELD(role);
   SHELLSPLIT_COMPARE_FIELD(arm);
+  SHELLSPLIT_COMPARE_FIELD(case_selector_start);
+  SHELLSPLIT_COMPARE_FIELD(case_selector_length);
+  SHELLSPLIT_COMPARE_FIELD(case_end_start);
+  SHELLSPLIT_COMPARE_FIELD(case_first_clause);
+  SHELLSPLIT_COMPARE_FIELD(case_clause_count);
+  SHELLSPLIT_COMPARE_FIELD(features);
   return NULL;
 }
 

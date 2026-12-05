@@ -88,6 +88,12 @@ static void source_compare_groups(void) {
   F(pipeline_time_mode, SHELL_PIPE_TIME_DEFAULT, SHELL_PIPE_TIME_POSIX)        \
   F(pipeline_time_direct, true, false)                                         \
   F(role, SHELL_RANGE_ROLE_NONE, SHELL_RANGE_ROLE_ELSE)                        \
+  F(case_selector_start, 0, 1)                                                 \
+  F(case_selector_length, 0, 1)                                                \
+  F(case_end_start, 0, 1)                                                      \
+  F(case_first_clause, UINT16_MAX, 0)                                          \
+  F(case_clause_count, 0, 1)                                                   \
+  F(features, SHELL_FEAT_NONE, SHELL_FEAT_VARS)                                \
   F(arm, 0, 1)
   CHECK_FIELDS(FIELDS);
 #undef FIELDS
@@ -99,15 +105,30 @@ static void source_compare_parses(void) {
   memset(&b, 0xaa, sizeof(b));
   a.cmds[0] = b.cmds[0] = (shell_range_t){.start = 1, .len = 4};
   a.groups[0] = b.groups[0] = (shell_group_t){.start = 0, .end = 6};
+  a.case_clauses[0] = b.case_clauses[0] = (shell_case_clause_t){0};
   const char *(*difference)(const shell_parse_result_t *,
                             const shell_parse_result_t *) =
       shellsplit_test_parse_difference;
 #define FIELDS(F)                                                              \
   F(count, 1, 0)                                                               \
   F(group_count, 1, 0)                                                         \
+  F(case_clause_count, 1, 0)                                                   \
   F(status, SHELL_STATUS_OK, SHELL_STATUS_TRUNCATED)
   CHECK_FIELDS(FIELDS);
 #undef FIELDS
+#define CLAUSE_FIELDS(F)                                                       \
+  F(case_clauses[0].start, 0, 1)                                               \
+  F(case_clauses[0].patterns_start, 0, 1)                                      \
+  F(case_clauses[0].body_start, 0, 1)                                          \
+  F(case_clauses[0].body_end, 0, 1)                                            \
+  F(case_clauses[0].first_command, 0, 1)                                       \
+  F(case_clauses[0].command_count, 0, 1)                                       \
+  F(case_clauses[0].first_group, 0, 1)                                         \
+  F(case_clauses[0].group_count, 0, 1)                                         \
+  F(case_clauses[0].next, UINT16_MAX, 0)                                       \
+  F(case_clauses[0].terminator, SHELL_CASE_END_IMPLICIT, SHELL_CASE_END_BREAK)
+  CHECK_FIELDS(CLAUSE_FIELDS);
+#undef CLAUSE_FIELDS
   b.cmds[0].features = SHELL_FEAT_VARS;
   CHECK(difference(&a, &b) != NULL);
   b.cmds[0].features = a.cmds[0].features;
@@ -139,6 +160,8 @@ static void source_compare_headers(void) {
   F(conditional_negated, false, true)                                          \
   F(arithmetic_expression.start, 0, 2)                                         \
   F(arithmetic_expression.length, 0, 1)                                        \
+  F(case_selector.start, 0, 1)                                                 \
+  F(case_selector.length, 0, 1)                                                \
   F(source.length, 50, 51)                                                     \
   F(word_count, 2, 1)                                                          \
   F(assignment_count, 1, 0)                                                    \
@@ -490,6 +513,19 @@ static void depgraph_compare_test_nodes(void) {
       a.group = (shell_dep_group_t){.parent = UINT32_MAX};
       b.group = a.group;
       CHECK(shellsplit_test_node_difference(&a, &b) == NULL);
+#define GROUP_FIELDS(F)                                                        \
+  F(case_selector, "selector")                                                 \
+  F(case_selector_length, 1)                                                   \
+  F(case_selector_unresolved, true)                                            \
+  F(case_selection_approximate, true)                                          \
+  F(case_join_imprecise, true)
+#define GROUP_MUTATE(field, different)                                         \
+  b.group.field = different;                                                   \
+  CHECK(shellsplit_test_node_difference(&a, &b) != NULL);                      \
+  b.group.field = a.group.field;
+      GROUP_FIELDS(GROUP_MUTATE)
+#undef GROUP_MUTATE
+#undef GROUP_FIELDS
       b.group.pipeline_time_id = 1;
       break;
     case SHELL_NODE_TIME:
