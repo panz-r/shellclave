@@ -1108,7 +1108,9 @@ static bool span_is_long_option(st_text_span_t token) {
     return false;
   for (size_t i = 2; i < token.length; i++) {
     char c = token.data[i];
-    if (!shell_ascii_alnum((unsigned char)c) && c != '-' && c != '=')
+    if (c == '=')
+      return true; /* The attached value is not part of the option name. */
+    if (!shell_ascii_alnum((unsigned char)c) && c != '-')
       return false;
   }
   return true;
@@ -1129,6 +1131,13 @@ static bool span_is_url(st_text_span_t token) {
         c != '.')
       return false;
   }
+  /* URI spelling cannot contain unescaped ASCII space or control bytes.
+   * Keep the existing allowance for non-ASCII text and hostless schemes. */
+  for (size_t i = scheme_length + 3; i < token.length; i++) {
+    unsigned char c = (unsigned char)token.data[i];
+    if (c <= 0x20 || c == 0x7f)
+      return false;
+  }
   /* An http or https URL names a host: its authority, up to the first slash,
    * question mark or number sign, has a nonempty host after any userinfo.
    * Hostless forms such as file:///tmp/x keep their meaning. */
@@ -1138,11 +1147,44 @@ static bool span_is_url(st_text_span_t token) {
     while (end < token.length && token.data[end] != '/' &&
            token.data[end] != '?' && token.data[end] != '#')
       end++;
-    for (size_t i = host; i < end; i++)
-      if (token.data[i] == '@')
+    bool userinfo = false;
+    for (size_t i = host; i < end; i++) {
+      if (token.data[i] == '@') {
+        if (userinfo)
+          return false;
+        userinfo = true;
         host = i + 1;
+      }
+    }
     if (host >= end || token.data[host] == ':')
       return false;
+    size_t port = host;
+    if (token.data[host] == '[') {
+      /* An IP literal has nonempty content and a closing bracket. A
+       * trailing authority component must be a colon-prefixed port. */
+      port++;
+      while (port < end && token.data[port] != ']') {
+        if (token.data[port] == '[')
+          return false;
+        port++;
+      }
+      if (port == host + 1 || port == end)
+        return false;
+      port++;
+    } else {
+      while (port < end && token.data[port] != ':') {
+        if (token.data[port] == '[' || token.data[port] == ']')
+          return false;
+        port++;
+      }
+    }
+    if (port < end) {
+      if (token.data[port++] != ':')
+        return false;
+      for (; port < end; port++)
+        if (!shell_ascii_digit((unsigned char)token.data[port]))
+          return false;
+    }
   }
   return true;
 }
@@ -1174,6 +1216,8 @@ static bool span_is_email(st_text_span_t token) {
     if (i < at_index) {
       if (!shell_ascii_alnum((unsigned char)c) && c != '.' && c != '_' &&
           c != '-' && c != '+')
+        return false;
+      if (c == '.' && (i == 0 || i + 1 == at_index || token.data[i - 1] == '.'))
         return false;
     } else if (i > at_index) {
       has_dot |= c == '.';
@@ -1781,19 +1825,43 @@ static bool span_is_glob_pattern(st_text_span_t token) {
   static const char operators[] = "|&;<>()";
   if (token.length == 0 || token.data[0] == '-' || token.data[0] == '/')
     return false;
-  bool wild = false, bracket = false;
+  /* Bracket candidates can overlap. A leading ']' is a member, not the
+   * closing delimiter, and an unfinished bracket is literal rather than
+   * cancelling a wildcard elsewhere in the token. Keep a bounded set of
+   * candidate states instead of rescanning suffixes. */
+  enum { HEAD = 1u, NEGATED = 2u, BODY = 4u };
+  unsigned states = 0;
+  bool wild = false;
   for (size_t i = 0; i < token.length; i++) {
     char c = token.data[i];
-    if (c == '*' || c == '?')
-      wild = true;
-    else if (c == '[')
-      wild = bracket = true;
-    else if (c == ']' && bracket)
-      bracket = false;
-    else if (memchr(operators, c, sizeof(operators) - 1))
+    bool escaped = c == '\\' && i + 1 < token.length;
+    if (escaped)
+      c = token.data[++i];
+    if (!escaped && memchr(operators, c, sizeof(operators) - 1))
       return false;
+    if (!escaped && (c == '*' || c == '?'))
+      wild = true;
+    unsigned next = 0;
+    if (states & (HEAD | NEGATED)) {
+      if (!escaped && (c == '!' || c == '^') && (states & HEAD)) {
+        next |= NEGATED;
+        if (states & NEGATED)
+          next |= BODY;
+      } else {
+        next |= BODY;
+      }
+    }
+    if (states & BODY) {
+      if (!escaped && c == ']')
+        wild = true;
+      else
+        next |= BODY;
+    }
+    if (!escaped && c == '[')
+      next |= HEAD;
+    states = next;
   }
-  return wild && !bracket;
+  return wild;
 }
 
 static bool span_is_range(st_text_span_t token) {
@@ -1900,9 +1968,30 @@ static st_token_type_t st_token_classify_span(st_text_span_t token) {
     return ST_TYPE_NUMBER;
   if (span_is_uuid(token))
     return ST_TYPE_UUID;
+  bool email = span_is_email(token);
+  if (email) {
+    /* Package versions and email addresses overlap. Prefer conventional
+     * DNS-shaped mail domains over a generic unscoped package spelling,
+     * while keeping numeric-leading versions (including v1.2) as packages.
+     * Known hostname suffixes also cover domains with numeric first labels. */
+    const char *at = span_find(token, '@');
+    st_text_span_t domain = {at + 1,
+                             token.length - (size_t)(at - token.data) - 1};
+    size_t last_label = 0;
+    for (size_t i = 0; i < domain.length; i++)
+      if (domain.data[i] == '.')
+        last_label = i + 1;
+    bool version_prefix = domain.length >= 2 &&
+                          (domain.data[0] == 'v' || domain.data[0] == 'V') &&
+                          shell_ascii_digit((unsigned char)domain.data[1]);
+    if (span_is_hostname(domain) ||
+        (!version_prefix && shell_ascii_alpha((unsigned char)domain.data[0]) &&
+         shell_ascii_alpha((unsigned char)domain.data[last_label])))
+      return ST_TYPE_EMAIL;
+  }
   if (span_is_pkg(token))
     return ST_TYPE_PKG;
-  if (span_is_email(token))
+  if (email)
     return ST_TYPE_EMAIL;
   if (span_is_hostname(token))
     return ST_TYPE_HOSTNAME;

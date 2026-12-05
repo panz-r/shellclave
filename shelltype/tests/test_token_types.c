@@ -2987,11 +2987,125 @@ static int test_single_token_span_contract(void) {
   return 1;
 }
 
+/* Direct, borrowed and owned classification must agree on byte spans.
+ * Check invalid shapes by excluding their original bucket rather than
+ * prescribing the fallback heuristic's type. Attached long-option values
+ * exercise the context-free entry point; '=' remains context-sensitive. */
+static int test_classifier_shape_regressions(void) {
+  static const struct {
+    const char *text;
+    size_t length;
+    st_token_type_t type;
+    bool reject;
+    bool direct_only;
+  } cases[] = {
+#define ACCEPT(text, type) {text, sizeof(text) - 1, type, false, false}
+#define REJECT(text, type) {text, sizeof(text) - 1, type, true, false}
+#define OPTION(text) {text, sizeof(text) - 1, ST_TYPE_LONGOPT, false, true}
+      ACCEPT("alice@example.com", ST_TYPE_EMAIL),
+      ACCEPT("alice.smith@example.org", ST_TYPE_EMAIL),
+      ACCEPT("alice@example.se", ST_TYPE_EMAIL),
+      ACCEPT("alice@123.example.com", ST_TYPE_EMAIL),
+      ACCEPT("alice+tag@example.com", ST_TYPE_EMAIL),
+      ACCEPT("lodash@4.17.21", ST_TYPE_PKG),
+      ACCEPT("name@1.0-alpha", ST_TYPE_PKG),
+      ACCEPT("name@v1.2.3-beta.test", ST_TYPE_PKG),
+      ACCEPT("@scope/name@1.0", ST_TYPE_PKG),
+      REJECT(".alice+tag@example.com", ST_TYPE_EMAIL),
+      REJECT("alice..bob+tag@example.com", ST_TYPE_EMAIL),
+      REJECT("alice+tag.@example.com", ST_TYPE_EMAIL),
+      REJECT("https://example.com/a b", ST_TYPE_URL),
+      REJECT("https://example.com/a\0b", ST_TYPE_URL),
+      REJECT("https://example.com/a\tb", ST_TYPE_URL),
+      REJECT("https://example.com/a\x7f"
+             "b",
+             ST_TYPE_URL),
+      REJECT("file:///a\nb", ST_TYPE_URL),
+      REJECT("http://[]", ST_TYPE_URL),
+      REJECT("http://[::1", ST_TYPE_URL),
+      REJECT("http://[::1]junk", ST_TYPE_URL),
+      REJECT("http://host]", ST_TYPE_URL),
+      REJECT("http://host:xyz", ST_TYPE_URL),
+      REJECT("http://[::1]:xyz", ST_TYPE_URL),
+      REJECT("http://host:80:90", ST_TYPE_URL),
+      REJECT("http://a@b@host", ST_TYPE_URL),
+      ACCEPT("https://example.com/a%20b", ST_TYPE_URL),
+      ACCEPT("http://user%40domain@host:80", ST_TYPE_URL),
+      ACCEPT("http://[::1]:8080", ST_TYPE_URL),
+      ACCEPT("http://host:", ST_TYPE_URL),
+      ACCEPT("file:///tmp/x", ST_TYPE_URL),
+      ACCEPT("[]", ST_TYPE_LITERAL),
+      ACCEPT("[!]", ST_TYPE_LITERAL),
+      ACCEPT("[^]", ST_TYPE_LITERAL),
+      ACCEPT("a*[", ST_TYPE_GLOB),
+      ACCEPT("a[foo?", ST_TYPE_GLOB),
+      ACCEPT("a\\*", ST_TYPE_LITERAL),
+      ACCEPT("a\\?", ST_TYPE_LITERAL),
+      ACCEPT("a\\[*", ST_TYPE_GLOB),
+      ACCEPT("a\\[ab]", ST_TYPE_LITERAL),
+      ACCEPT("[]]", ST_TYPE_GLOB),
+      ACCEPT("[!]]", ST_TYPE_GLOB),
+      ACCEPT("[[]", ST_TYPE_GLOB),
+      ACCEPT("[[:digit:]]", ST_TYPE_GLOB),
+      ACCEPT("[unterminated", ST_TYPE_LITERAL),
+      OPTION("--output=file.txt"),
+      OPTION("--file=/tmp/x"),
+      OPTION("--name=hello world"),
+      OPTION("--name="),
+#undef ACCEPT
+#undef REJECT
+#undef OPTION
+  };
+  size_t failures = 0;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    st_token_type_t actual = st_token_classify(cases[i].text, cases[i].length);
+    bool ok =
+        cases[i].reject ? actual != cases[i].type : actual == cases[i].type;
+    if (!ok) {
+      printf("  shape regression %zu: '%s' classified as %s, %s %s\n", i,
+             cases[i].text, st_type_symbol[actual],
+             cases[i].reject ? "expected not" : "expected",
+             st_type_symbol[cases[i].type]);
+      failures++;
+    }
+    if (cases[i].direct_only) {
+      /* Do not alter the established '=' handling in ordinary argv context. */
+      ASSERT(st_token_classify_context(cases[i].text, cases[i].length,
+                                       ST_ARG_CONTEXT_NONE) == ST_TYPE_LITERAL);
+      ASSERT(st_token_classify_context(cases[i].text, cases[i].length,
+                                       ST_ARG_CONTEXT_LONG_OPTION) == actual);
+      continue;
+    }
+    shell_netstring_buffer_t netargv =
+        test_wrap_netstring(cases[i].text, cases[i].length);
+    ASSERT(netargv.data != NULL);
+    st_netargv_view_t view = {(const char *)netargv.data, netargv.length};
+    st_token_scratch_t scratch;
+    ASSERT(st_netargv_classify_scratch_view(view, &scratch) == ST_OK);
+    ASSERT(scratch.count == 1 && scratch.tokens[0].type == actual &&
+           scratch.tokens[0].text_length == cases[i].length);
+    st_token_array_t owned = {0};
+    ASSERT(st_netargv_classify_view(view, &owned) == ST_OK);
+    ASSERT(owned.count == 1 && owned.tokens[0].type == actual &&
+           owned.tokens[0].text_length == cases[i].length &&
+           memcmp(owned.tokens[0].text, cases[i].text, cases[i].length) == 0);
+    st_token_array_free(&owned);
+    if (strlen(cases[i].text) == cases[i].length)
+      ASSERT(visit_single_classification(cases[i].text, actual));
+    shell_netstring_buffer_free(&netargv);
+  }
+  printf("  %zu/%zu shape cases passed\n",
+         sizeof(cases) / sizeof(cases[0]) - failures,
+         sizeof(cases) / sizeof(cases[0]));
+  return failures == 0;
+}
+
 int main(void) {
   printf("Running token type tests...\n\n");
 
   printf("Classification matrix:\n");
   TEST(test_classification_matrix);
+  TEST(test_classifier_shape_regressions);
   TEST(test_single_token_span_contract);
   TEST(test_generated_classification_boundaries);
   TEST(test_classifier_adversarial_branch_matrix);
