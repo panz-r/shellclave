@@ -181,6 +181,7 @@ ast_node_t *shell_ast_add_heredoc(shell_ast_t *ast, const char *delimiter,
     node->child = content ? ast_node_create(AST_COMMAND) : NULL;
     if (node->child) {
       node->child->value = strdup(content);
+      ast->node_count++;
     }
     ast->node_count++;
     ast->has_heredoc = true;
@@ -256,25 +257,21 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
     if (node->value) {
       pos = append_str(buffer, buffer_size, pos, node->value);
     }
-    /* Recursively serialize child nodes (args, vars, globs attached as
-     * children) */
-    if (node->child && node->child->type == AST_SUBSHELL) {
-      /* A subshell attached to a simple command is command substitution, not
-       * an adjacent subshell control operator.  Serialize it with its `$`
-       * introducer and a separating space so the generated source is POSIX
-       * shell syntax. */
-      pos = append_str(buffer, buffer_size, pos, " $( ");
-      if (node->child->child)
-        pos = serialize_node(node->child->child, buffer, buffer_size, pos);
-      if (node->child->is_valid)
-        pos = append_str(buffer, buffer_size, pos, " )");
-    } else if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
-    }
-    /* Handle redirects attached via child */
-    if (node->has_redirect && node->child &&
-        node->child->type == AST_REDIRECT) {
-      /* Redirect already serialized as part of child */
+    /* A simple command's children are word arguments, linked by next.
+     * Unlike the next links of binary/control nodes, each sibling here is
+     * a distinct shell word and needs its own separator. */
+    for (const ast_node_t *arg = node->child; arg; arg = arg->next) {
+      pos = append_str(buffer, buffer_size, pos, " ");
+      if (arg->type == AST_SUBSHELL) {
+        /* An argument subshell denotes command substitution. */
+        pos = append_str(buffer, buffer_size, pos, "$( ");
+        if (arg->child)
+          pos = serialize_node(arg->child, buffer, buffer_size, pos);
+        if (arg->is_valid)
+          pos = append_str(buffer, buffer_size, pos, " )");
+      } else {
+        pos = serialize_node(arg, buffer, buffer_size, pos);
+      }
     }
     break;
 
@@ -344,6 +341,10 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
     }
     // Add redirect
     if (node->redirect_fd >= 0) {
+      /* An IO number must start a new token, not extend the preceding
+       * command/argument word (e.g. "echo2>" redirects stdout). */
+      if (node->child)
+        pos = append_str(buffer, buffer_size, pos, " ");
       char fd_str[16];
       snprintf(fd_str, sizeof(fd_str), "%d", node->redirect_fd);
       pos = append_str(buffer, buffer_size, pos, fd_str);
@@ -370,7 +371,8 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       pos = append_str(buffer, buffer_size, pos, "${");
       if (node->value)
         pos = append_str(buffer, buffer_size, pos, node->value);
-      pos = append_str(buffer, buffer_size, pos, "}");
+      if (node->is_valid)
+        pos = append_str(buffer, buffer_size, pos, "}");
     } else {
       pos = append_str(buffer, buffer_size, pos, "$");
       if (node->value)
@@ -782,13 +784,13 @@ void shell_ast_add_incomplete_glob(shell_ast_t *ast) {
 
   ast_node_t *node = ast_node_create(AST_GLOB);
   if (node) {
-    // Use "||" which is actually invalid in bash
-    node->value = strdup("||");
-    node->is_valid = false;
+    /* An unfinished bracket pattern is a literal Bash word, not a
+     * syntax error. Exercise this boundary rather than a list operator. */
+    node->value = strdup("[abc");
     ast->root = node;
     ast->node_count++;
     ast->has_glob = true;
-    ast->has_valid_structure = false;
+    ast->has_valid_structure = true;
   }
 }
 

@@ -15,6 +15,8 @@
 #include "shell_tokenizer_full.h"
 
 static bool parse_positive_count(const char *text, size_t *value) {
+  while (isspace((unsigned char)*text))
+    text++;
   char *end = NULL;
   errno = 0;
   unsigned long long parsed = strtoull(text, &end, 10);
@@ -26,6 +28,8 @@ static bool parse_positive_count(const char *text, size_t *value) {
 }
 
 static bool parse_seed(const char *text, uint64_t *value) {
+  while (isspace((unsigned char)*text))
+    text++;
   char *end = NULL;
   errno = 0;
   unsigned long long parsed = strtoull(text, &end, 10);
@@ -271,6 +275,150 @@ static int verify_command(const char *cmd, size_t cmd_len,
   return failed;
 }
 
+/* Test the generator's own oracle, not just agreement among consumers of its
+ * serialized text. A lost argument or altered descriptor can otherwise pass
+ * every parser-agreement check. */
+static int verify_ast_fixture(const char *label, shell_ast_t *ast,
+                              const char *expected, bool valid) {
+  char buffer[128] = {0};
+  uint32_t types = 0;
+  int failed =
+      !ast || shell_ast_serialize(ast, buffer, sizeof(buffer)) != buffer ||
+      strcmp(buffer, expected) != 0 || !validate_metadata(ast, &types) ||
+      shell_ast_expects_parse_success(ast) != valid;
+  if (failed)
+    fprintf(stderr,
+            "FAIL: AST fixture %s: expected [%s], got [%s] "
+            "(source or metadata mismatch)\n",
+            label, expected, buffer);
+  /* Fast parsing represents the heredoc declaration as its own range,
+   * whereas full tokenization retains it in the command. Do not apply
+   * verify_command's simple-stage count oracle to a complete document. */
+  else if (!ast->has_heredoc)
+    failed = verify_command(buffer, strlen(buffer), valid, valid);
+  shell_ast_destroy(ast);
+  return failed;
+}
+
+static int verify_generator_oracle(void) {
+  int failed = 0;
+  static const char *const labels[] = {"variable argument", "glob argument",
+                                       "quoted argument"};
+  static const char *const expected[] = {"echo $HOME", "echo *.txt",
+                                         "echo \"two words\""};
+  for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+    shell_ast_t *ast = shell_ast_create();
+    ast->root = shell_ast_add_command(ast, "echo");
+    switch (i) {
+    case 0:
+      ast->root->child = shell_ast_add_variable(ast, "HOME", false);
+      break;
+    case 1:
+      ast->root->child = shell_ast_add_glob(ast, "*.txt");
+      break;
+    default:
+      ast->root->child = shell_ast_add_quote(ast, "two words", '"', true);
+      break;
+    }
+    ast->has_valid_structure = true;
+    failed += verify_ast_fixture(labels[i], ast, expected[i], true);
+  }
+
+  shell_ast_t *ast = shell_ast_create();
+  ast->root = shell_ast_add_command(ast, "echo");
+  ast->root->child = shell_ast_add_variable(ast, "HOME", true);
+  ast->root->child->next = shell_ast_add_glob(ast, "*.txt");
+  ast->root->child->next->next = shell_ast_add_quote(ast, "tail", '\'', true);
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("argument siblings", ast,
+                               "echo ${HOME} *.txt 'tail'", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_command(ast, "echo");
+  ast->root->child =
+      shell_ast_add_subshell(ast, shell_ast_add_command(ast, ":"));
+  ast->root->child->next = shell_ast_add_glob(ast, "*.txt");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("substitution followed by sibling", ast,
+                               "echo $( : ) *.txt", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_redirect(ast, shell_ast_add_command(ast, "echo"),
+                                     "/tmp/out", 2, false, false, true);
+  ast->has_valid_structure = true;
+  failed +=
+      verify_ast_fixture("descriptor boundary", ast, "echo 2> /tmp/out", true);
+
+  ast = shell_ast_create();
+  shell_ast_add_unclosed_brace(ast);
+  failed +=
+      verify_ast_fixture("unclosed parameter expansion", ast, "${", false);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_heredoc(ast, "EOF", "payload");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("heredoc body node accounting", ast,
+                               "<<EOF\npayload\nEOF", true);
+
+  ast = shell_ast_create();
+  shell_ast_add_incomplete_glob(ast);
+  failed +=
+      verify_ast_fixture("incomplete glob is a literal", ast, "[abc", true);
+  shell_parse_result_t result = {0};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  if (shell_parse_fast("[abc", 4, &limits, &result) != SHELL_OK ||
+      result.count != 1 || (result.cmds[0].features & SHELL_FEAT_GLOBS)) {
+    fprintf(stderr, "FAIL: unfinished bracket is not a literal word\n");
+    failed++;
+  }
+
+  /* Golden RNG cases cover formerly unordered draws and malformed
+   * fixtures whose second delimiter never appeared in the source. */
+  static const struct {
+    size_t index;
+    const char *label;
+    const char *source;
+  } golden[] = {
+      {20, "incomplete loop RNG order", "while top; do journalctl"},
+      {136, "incomplete if RNG order", "if top; then hg"},
+      {152, "mismatched quote spelling", "\"hello'"},
+      {184, "multiple unclosed constructs", "( \"text"},
+  };
+  shell_ast_generator_t *gen = shell_ast_generator_create(1);
+  size_t next = 0;
+  for (size_t i = 0; next < sizeof(golden) / sizeof(golden[0]); i++) {
+    ast = shell_ast_generator_generate(gen);
+    if (i == golden[next].index) {
+      failed += verify_ast_fixture(golden[next].label, ast, golden[next].source,
+                                   false);
+      next++;
+    } else {
+      shell_ast_destroy(ast);
+    }
+  }
+  shell_ast_generator_destroy(gen);
+
+  size_t count = 0;
+  uint64_t seed = 0;
+  static const char *const negative[] = {"-1", " -1", "\t-1", " -0"};
+  for (size_t i = 0; i < sizeof(negative) / sizeof(negative[0]); i++) {
+    bool count_ok = parse_positive_count(negative[i], &count);
+    bool seed_ok = parse_seed(negative[i], &seed);
+    if (count_ok || seed_ok) {
+      fprintf(stderr, "FAIL: accepted negative count or seed [%s]\n",
+              negative[i]);
+      failed++;
+    }
+  }
+  if (!parse_positive_count(" 1", &count) || count != 1 ||
+      !parse_seed(" 0", &seed) || seed != 0) {
+    fprintf(stderr, "FAIL: valid nonnegative count/seed rejected\n");
+    failed++;
+  }
+  return failed;
+}
+
 static int verify_brace_templates(void) {
   enum {
     BRACE_TEMPLATE_BASIC = 1u << 0,
@@ -372,7 +520,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "FAIL: control AST serialization is not POSIX-shaped\n");
     return 1;
   }
-  if (verify_brace_templates() != 0)
+  if (verify_generator_oracle() != 0 || verify_brace_templates() != 0)
     return 1;
 
   if (!seed_provided)

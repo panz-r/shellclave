@@ -176,7 +176,7 @@ void shell_ast_add_bare_redirect(shell_ast_t *ast);
 // Just separators
 void shell_ast_add_separators_only(shell_ast_t *ast);
 
-// Incomplete glob
+// Incomplete bracket pattern (valid literal word, not active glob syntax)
 void shell_ast_add_incomplete_glob(shell_ast_t *ast);
 
 /* --- METADATA GETTERS --- */

@@ -405,18 +405,15 @@ static void gen_unclosed_heredoc(shell_ast_generator_t *gen, shell_ast_t *ast) {
 static void gen_mismatched_quotes(shell_ast_generator_t *gen,
                                   shell_ast_t *ast) {
   (void)gen;
-  ast_node_t *node = shell_ast_add_quote(ast, "hello", '"', false);
+  ast_node_t *node = shell_ast_add_quote(ast, "hello'", '"', false);
   if (node) {
-    // Mark as having quote mismatch by setting is_braced incorrectly
-    node->is_braced = false; // Single quote marker but content from double
     ast->root = node;
     ast->has_unclosed_quote = true;
     ast->has_valid_structure = false;
   }
 }
 
-// Unclosed backtick: using command with invalid flag to represent unclosed
-// backtick We create "``" (empty backticks) which is truly invalid in bash
+// Unclosed backtick command substitution.
 static void gen_unclosed_backtick(shell_ast_generator_t *gen,
                                   shell_ast_t *ast) {
   (void)gen;
@@ -518,20 +515,13 @@ static void gen_missing_redirect_target(shell_ast_generator_t *gen,
 static void gen_multiple_unclosed(shell_ast_generator_t *gen,
                                   shell_ast_t *ast) {
   (void)gen;
-  // Create unclosed quote
+  /* Open the subshell first: a parenthesis inside an unclosed quoted
+   * word is not a second structural opener. Both nodes must be rendered. */
   ast_node_t *quote = shell_ast_add_quote(ast, "text", '"', false);
-  // Create unclosed paren
-  ast_node_t *paren = shell_ast_add_subshell(ast, NULL);
+  ast_node_t *paren = shell_ast_add_subshell(ast, quote);
   if (paren)
     paren->is_valid = false;
-
-  // Chain them - both invalid
-  if (quote) {
-    quote->next = paren;
-    ast->root = quote;
-  } else {
-    ast->root = paren;
-  }
+  ast->root = paren;
 
   ast->has_unclosed_quote = true;
   ast->has_unclosed_paren = true;
@@ -553,9 +543,11 @@ static void gen_incomplete_case(shell_ast_generator_t *gen, shell_ast_t *ast) {
 
 // Invalid if without fi
 static void gen_incomplete_if(shell_ast_generator_t *gen, shell_ast_t *ast) {
-  (void)gen;
-  ast_node_t *node =
-      shell_ast_add_if(ast, gen_command(gen, ast), gen_command(gen, ast));
+  /* Sequence the RNG draws explicitly; C does not specify the order
+   * in which call arguments are evaluated. */
+  ast_node_t *condition = gen_command(gen, ast);
+  ast_node_t *body = gen_command(gen, ast);
+  ast_node_t *node = shell_ast_add_if(ast, condition, body);
   if (node) {
     node->is_valid = false;
     ast->root = node;
@@ -566,9 +558,9 @@ static void gen_incomplete_if(shell_ast_generator_t *gen, shell_ast_t *ast) {
 
 // Invalid loop without done
 static void gen_incomplete_loop(shell_ast_generator_t *gen, shell_ast_t *ast) {
-  (void)gen;
-  ast_node_t *node = shell_ast_add_loop(
-      ast, "while", "i", gen_command(gen, ast), gen_command(gen, ast));
+  ast_node_t *condition = gen_command(gen, ast);
+  ast_node_t *body = gen_command(gen, ast);
+  ast_node_t *node = shell_ast_add_loop(ast, "while", "i", condition, body);
   if (node) {
     node->is_valid = false;
     ast->root = node;
