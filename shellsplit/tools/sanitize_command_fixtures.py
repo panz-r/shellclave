@@ -52,7 +52,8 @@ class _Unanonymizable(Exception):
 
 def _identifying_path(replacement: str):
     def replace(match: re.Match[str]) -> str:
-        if not LITERAL_COMPONENT.match(match.group(0)):
+        component = LITERAL_COMPONENT.fullmatch(match.group(0))
+        if component is None or component.group(1) in {".", ".."}:
             raise _Unanonymizable
         # A quote immediately after a matched component might introduce
         # another fragment of the same username. Only permit an evident
@@ -596,6 +597,9 @@ def _command_word_payload(word: str) -> tuple[str, str] | None:
 
 def _reject_complex_endpoint(word: str, transfer: bool) -> None:
     value = _literal_word_value(word)
+    if value is None and "$'" in word:
+        # As for command names, we cannot decode ANSI-C quoted endpoints.
+        raise _Unanonymizable
     if value is not None and (
         (transfer and TRANSFER_ENDPOINT.fullmatch(value))
         or (not transfer and HOSTNAME.fullmatch(value))
@@ -615,7 +619,10 @@ def _normalize_ipv6_literals(command: str) -> str:
             ipaddress.IPv6Address(match.group("value"))
         except ValueError:
             return match.group(0)
-        if match.start() and command[match.start() - 1] == "$":
+        if ((match.start() and command[match.start() - 1] == "$")
+                or command[match.end():].startswith("%")):
+            # A zone identifier can name a system-specific interface. Do not
+            # rewrite only the address and retain the scope identifier.
             raise _Unanonymizable
         return "2001:db8::1"
 
@@ -812,7 +819,8 @@ def _ssh_cluster_operand(value: str, command_name: str) -> bool | None:
             if position == 1:
                 return None  # The ordinary option path handles this.
             if (flag in {"-J", "-o"}
-                    or (flag in {"-l", "-L", "-R", "-W"} and command_name == "ssh")):
+                    or (flag in {"-l", "-L", "-R", "-W", "-b", "-B", "-D"}
+                        and command_name == "ssh")):
                 raise _Unanonymizable
             return position + 1 == len(value)
         if char not in SSH_CLUSTER_FLAGS[command_name]:
@@ -820,16 +828,58 @@ def _ssh_cluster_operand(value: str, command_name: str) -> bool | None:
     return None
 
 
-def _rsync_short_operand(value: str) -> bool | None:
-    """Return whether an rsync short option consumes the following word."""
+def _rsync_short_option(value: str) -> tuple[str, str] | None:
+    """Return the argument-taking option and any attached operand."""
     if not value.startswith("-") or value.startswith("--"):
         return None
     for position, char in enumerate(value[1:], 1):
         if "-" + char in TRANSFER_OPTION_ARITY["rsync"]:
-            return position + 1 == len(value)
+            return "-" + char, value[position + 1:]
         if char not in RSYNC_CLUSTER_FLAGS:
             break
     return None
+
+
+def _require_rsync_transport(value: str) -> None:
+    # The transport is a second command language. Allow a plain executable
+    # or the supported SSH port-only form, whose argument carries no identity.
+    # Other nested arguments need parsing independent of the outer quotes.
+    if not re.fullmatch(r"[A-Za-z0-9_./+-]+|ssh -p [0-9]+", value):
+        raise _Unanonymizable
+
+
+# These options carry identifying endpoint values even though they are not
+# positional hosts. Refuse their complex syntax rather than guessing at it.
+NETWORK_ENDPOINT_OPTIONS = {
+    "ssh": {"-b", "-B", "-D"},
+    "nc": {"-x"},
+    "netcat": {"-x"},
+    "ncat": {"--proxy"},
+    "traceroute": {"-g"},
+    "traceroute6": {"-g"},
+}
+
+
+def _require_network_option(value: str, words: list[tuple[int, int, str]],
+                            index: int, command: str, name: str) -> None:
+    for flag in NETWORK_ENDPOINT_OPTIONS.get(name, ()):
+        if value == flag:
+            if index + 1 >= len(words) or words[index + 1][2] != "word":
+                raise _Unanonymizable
+            start, end, _ = words[index + 1]
+            operand = _word_payload(command[start:end])
+            text = operand[0] if operand is not None else None
+        elif flag.startswith("--") and value.startswith(flag + "="):
+            text = value[len(flag) + 1:]
+        elif not flag.startswith("--") and value.startswith(flag):
+            text = value[len(flag):]
+        else:
+            continue
+        # A port-only dynamic forward contains no host. Other operands
+        # need command-specific endpoint parsing (including interface names).
+        if flag == "-D" and text is not None and re.fullmatch(r"[0-9]+", text):
+            return
+        raise _Unanonymizable
 
 
 def _normalize_contextual_endpoints(command: str) -> str:
@@ -931,6 +981,12 @@ def _normalize_contextual_endpoints(command: str) -> str:
             env_operands = {"-u", "--unset", "-C", "--chdir", "-a", "--argv0"}
             while index < len(words) and words[index][2] == "word":
                 option = _literal_word_value(command[words[index][0]:words[index][1]])
+                if (value == "env" and option is not None and
+                        (option == "--split-string" or option.startswith("--split-string=")
+                         or re.match(r"^-[iv0]*S", option))):
+                    # env splits this argument into a new argv. The ordinary
+                    # word scanner cannot inspect its command/endpoint roles.
+                    raise _Unanonymizable
                 if option in flags:
                     index += 1
                 elif value == "env" and option in env_operands:
@@ -979,6 +1035,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
 
         if command_name in NETWORK_HOST_COMMANDS:
             option_arity = HOST_OPTION_ARITY[command_name]
+            user_flag = ({"ssh": "-l", "telnet": "-l", "nc": "-P",
+                          "netcat": "-P"}).get(command_name)
             options_ended = False
             while index < len(words) and words[index][2] != "separator":
                 if words[index][2] == "redirect":
@@ -997,8 +1055,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         continue
                 operand = _word_payload(raw)
                 if operand is None:
-                    if not options_ended and command_name == "ssh" and raw.startswith("-l"):
-                        _require_dynamic_ssh_user(raw[2:])
+                    if not options_ended and user_flag and raw.startswith(user_flag):
+                        _require_dynamic_ssh_user(raw[len(user_flag):])
                         index += 1
                         continue
                     if not options_ended and command_name in {"ssh", "sftp"} and raw.startswith(("-o", "-J")):
@@ -1023,16 +1081,16 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         and value.startswith(("-L", "-R", "-W"))):
                     raise _Unanonymizable
                 if not options_ended:
+                    _require_network_option(value, words, index, command, command_name)
                     clustered_operand = _ssh_cluster_operand(value, command_name)
                     if clustered_operand is not None:
                         index += 1
                         if clustered_operand:
                             index = _next_operand(words, index)
                         continue
-                # `ssh -l` takes a login name. In contrast, `sftp -l` is a
-                # bandwidth limit, so only the shared `-o User=` spelling is
-                # treated as an SFTP user setting below.
-                if not options_ended and command_name == "ssh" and value == "-l":
+                # SSH/telnet login names and netcat proxy login names are
+                # identifying values. SFTP's -l is a bandwidth limit.
+                if not options_ended and user_flag and value == user_flag:
                     user_index = index + 1
                     if user_index < len(words) and words[user_index][2] == "word":
                         user_start, user_end, _ = words[user_index]
@@ -1047,9 +1105,10 @@ def _normalize_contextual_endpoints(command: str) -> str:
                             _require_dynamic_ssh_user(command[user_start:user_end])
                     index = _next_operand(words, user_index)
                     continue
-                if not options_ended and command_name == "ssh" and value.startswith("-l") and len(value) > 2:
-                    _require_literal_ssh_user(value[2:], quote)
-                    replacements.append((word_start, word_end, f"{quote}-luser{quote}"))
+                if (not options_ended and user_flag and value.startswith(user_flag)
+                        and len(value) > len(user_flag)):
+                    _require_literal_ssh_user(value[len(user_flag):], quote)
+                    replacements.append((word_start, word_end, f"{quote}{user_flag}user{quote}"))
                     index += 1
                     continue
                 if not options_ended and command_name in {"ssh", "sftp"}:
@@ -1099,7 +1158,7 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         raise _Unanonymizable
                     if not options_ended and (
                         _ssh_cluster_operand(raw, command_name) is not None
-                        or (command_name == "rsync" and _rsync_short_operand(raw) is not None)
+                        or (command_name == "rsync" and _rsync_short_option(raw) is not None)
                     ):
                         # Complex attached operands may hide transport settings
                         # or split into multiple arguments. Do not guess.
@@ -1126,9 +1185,27 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         index = next_index
                         continue
                 if not options_ended and command_name == "rsync":
-                    short_operand = _rsync_short_operand(value)
-                    if short_operand is not None:
-                        if short_operand:
+                    short_option = _rsync_short_option(value)
+                    transport_value = None
+                    if short_option is not None and short_option[0] == "-e":
+                        transport_value = short_option[1]
+                    elif value == "--rsh":
+                        transport_value = ""
+                    elif value.startswith("--rsh="):
+                        # An empty attached argument is not a separate word.
+                        _require_rsync_transport(value[len("--rsh="):])
+                    if transport_value is not None:
+                        if not transport_value:
+                            if index >= len(words) or words[index][2] != "word":
+                                raise _Unanonymizable
+                            start, end, _ = words[index]
+                            transport = _word_payload(command[start:end])
+                            if transport is None:
+                                raise _Unanonymizable
+                            transport_value = transport[0]
+                        _require_rsync_transport(transport_value)
+                    if short_option is not None:
+                        if not short_option[1]:
                             index = _next_operand(words, index)
                         continue
                 if not options_ended and value in TRANSFER_OPTION_ARITY[command_name]:
@@ -1174,6 +1251,30 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
     if input_bytes > MAX_COMMAND_BYTES or _rejected(command, deny):
         return None
 
+    # Quote removal can assemble markers and identifying spellings that the
+    # raw-source regexes do not see. Refuse rather than reconstruct a word
+    # with different quoting or expansion boundaries. Do this before any
+    # substitution can hide the original spelling.
+    try:
+        for start, end, kind in _shell_words(command):
+            if kind != "word":
+                continue
+            raw = command[start:end]
+            literal = _literal_word_value(raw)
+            if literal is None or literal == raw:
+                continue
+            if REJECT.search(literal) or CREDENTIAL_URI.search(literal):
+                raise _Unanonymizable
+            if any(pattern.search(literal) and not pattern.search(raw)
+                   for pattern in (URI_ENDPOINT, SCP_ENDPOINT, USER_HOST,
+                                   *(pattern for pattern, _ in IDENTIFYING_PATHS))):
+                raise _Unanonymizable
+            if any(original in literal and original not in raw
+                   for original, _ in PATH_REPLACEMENTS):
+                raise _Unanonymizable
+    except _Unanonymizable:
+        return None
+
     # Transliteration can introduce identifier characters, turning a literal
     # into a parameter reference or assignment. Without full shell context,
     # refuse these ambiguous combinations instead of changing their syntax.
@@ -1189,9 +1290,9 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
             return None
         command = command.replace(original, replacement)
     try:
-        # A component beginning with a quoted fragment is not matched by
-        # IDENTIFYING_PATHS at all. Refuse it instead of leaking the name.
-        if re.search(r"/(?:home|Users|w)/['\"]", command):
+        # Quoted and empty initial components bypass IDENTIFYING_PATHS.
+        # Refuse them rather than leak a later identifying component.
+        if re.search(r"/(?:home|Users|w)/['\"/]", command):
             raise _Unanonymizable
         for pattern, replacement in IDENTIFYING_PATHS:
             command = pattern.sub(_identifying_path(replacement), command)

@@ -4,10 +4,132 @@
 from __future__ import annotations
 
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+
+# Each input is synthetic fixture data, never executed. None means that
+# quote/option semantics cannot be preserved by this heuristic rewriter.
+PRIVACY_CASES = {
+    # Rejection markers assembled by quote removal.
+    "curl -H 'Author'ization:synthetic": None,
+    'echo API_"KEY"=synthetic': None,
+    r"echo cre\dential=synthetic": None,
+    "curl 'https://'alice:opaque@worker.internal/path": None,
+    # Global identifying spellings assembled from multiple fragments.
+    "curl 'https://'worker.internal/team/project": None,
+    'echo https:"//worker.internal/path"': None,
+    "ssh 'alice'@'worker.internal'": None,
+    "scp 'alice'@'worker.internal':path /tmp": None,
+    "echo /ho'me'/alice/path": None,
+    "echo /work'space'/file": None,
+    # IPv6 scope identifiers are not part of the numeric match.
+    "ping fe80::42%worker-interface": None,
+    "ping -6 fe80::42%worker-interface": None,
+    "ping 2001:db8::1%worker-interface": None,
+    "ping [fe80::42%worker-interface]": None,
+    # rsync transport operands are a nested command language.
+    r"rsync -e ssh\ -l\ alice src /tmp": None,
+    r"rsync -ave ssh\ -l\ alice src /tmp": None,
+    r"rsync --rsh ssh\ -l\ alice src /tmp": None,
+    r"rsync --rsh=ssh\ -l\ alice src /tmp": None,
+    "rsync -e 'ssh -l alice' src /tmp": None,
+    # Login names in recognized option roles.
+    "telnet -l alice worker.internal": "telnet -l user example.invalid",
+    "telnet -lalice worker.internal": "telnet -luser example.invalid",
+    "telnet -l 'alice' worker.internal": "telnet -l 'user' example.invalid",
+    "nc -P alice worker.internal 1234": "nc -P user example.invalid 1234",
+    "nc -Palice worker.internal 1234": "nc -Puser example.invalid 1234",
+    "netcat -P alice worker.internal 1234": "netcat -P user example.invalid 1234",
+    # Endpoint options other than the positional destination.
+    "nc -x proxy.internal:8080 worker.internal 1234": None,
+    "nc -xproxy.internal:8080 worker.internal 1234": None,
+    "ncat --proxy proxy.internal:8080 worker.internal 1234": None,
+    "ncat --proxy=proxy.internal:8080 worker.internal 1234": None,
+    "ssh -D proxy.internal:8080 worker.internal": None,
+    "ssh -b bind.internal worker.internal": None,
+    "ssh -B worker-interface worker.internal": None,
+    "ssh -vb bind.internal worker.internal": None,
+    "traceroute -g gateway.internal worker.internal": None,
+    # env -S produces a new argv not visible to the outer word scanner.
+    "env -S 'ssh worker.internal'": None,
+    "env --split-string='ssh worker.internal'": None,
+    "env -iS 'ssh worker.internal'": None,
+    "env '-Sssh worker.internal'": None,
+    # ANSI-C quote values are deliberately opaque to the decoder.
+    "ssh $'worker.internal'": None,
+    r"ssh $'worker\x2einternal'": None,
+    "scp $'worker.internal:path' /tmp": None,
+    # Path navigation components must not be replaced as usernames.
+    "echo /home/../file": None,
+    "echo /home/./file": None,
+    "echo /home//alice/file": None,
+    "echo /Users/./alice/file": None,
+    "echo /w/../file": None,
+    # Positive controls: preserve ordinary anonymous syntax and supported
+    # rewrites rather than refusing all quoted or option-bearing commands.
+    "echo 'hello'world": "echo 'hello'world",
+    "curl 'https://worker.internal/team'": "curl 'https://example.invalid/org/repo'",
+    "ssh alice@worker.internal": "ssh user@example.invalid",
+    "ping fe80::42": "ping 2001:db8::1",
+    "echo /home/.hidden/file": "echo /home/user/file",
+    "rsync -e ssh src /tmp": "rsync -e ssh src /tmp",
+    "rsync --rsh=ssh src /tmp": "rsync --rsh=ssh src /tmp",
+    "rsync -e 'ssh -p 22' worker.internal:/file .":
+        "rsync -e 'ssh -p 22' example.invalid:/file .",
+    "rsync -e 'ssh -p 22 -l alice' worker.internal:/file .": None,
+    "ssh -D 1080 worker.internal": "ssh -D 1080 example.invalid",
+    "sftp -l 4096 worker.internal": "sftp -l 4096 example.invalid",
+    "env -i ssh worker.internal": "env -i ssh example.invalid",
+    "echo $'ordinary text'": "echo $'ordinary text'",
+}
+
+
+def check_privacy_regressions(sanitizer: Path) -> None:
+    # Check every input independently before the deduplicating CLI pass.
+    sanitize = runpy.run_path(str(sanitizer))["sanitize"]
+    for command, expected in PRIVACY_CASES.items():
+        actual = sanitize(command, ())
+        assert actual == expected, (command, expected, actual)
+
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        source = root / "privacy-input.json"
+        output = root / "privacy-fixture.json"
+        source.write_text(json.dumps([
+            {"command": command} for command in PRIVACY_CASES
+        ]), encoding="utf-8")
+        subprocess.run([sys.executable, str(sanitizer), str(source), str(output)],
+                       check=True)
+        canonical = list(dict.fromkeys(
+            expected for expected in PRIVACY_CASES.values() if expected is not None))
+        assert json.loads(output.read_text(encoding="utf-8"))["commands"] == canonical
+        subprocess.run([sys.executable, str(sanitizer), str(output), str(source),
+                        "--verify"], check=True)
+
+        # Already partially normalized outputs from the old tool must not
+        # pass verification just because their remaining names are unchanged.
+        for command in (
+            "ping 2001:db8::1%worker-interface",
+            "telnet -l alice example.invalid",
+            "nc -x proxy.internal:8080 example.invalid 1234",
+            "env -S 'ssh worker.internal'",
+            "ssh $'worker.internal'",
+            "echo /home//alice/file",
+            "curl -H 'Author'ization:synthetic",
+        ):
+            source.write_text(json.dumps({
+                "format": "shellclave-command-fixtures-v1", "commands": [command],
+            }), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(sanitizer), str(source), str(output), "--verify"],
+                check=False, capture_output=True, text=True,
+            )
+            assert result.returncode != 0, command
+            assert "is not anonymous and safe" in result.stderr, result.stderr
 
 
 def main() -> None:
@@ -300,6 +422,9 @@ def main() -> None:
         assert "alice" not in command and "builder" not in command
         assert "source.example" not in command and "10.31.42.53" not in command
         assert "2001:db8:1234::42" not in command
+
+
+    check_privacy_regressions(sanitizer)
 
 
 if __name__ == "__main__":
