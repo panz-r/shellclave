@@ -150,7 +150,8 @@ array_word_t shell_tokenizer_array_assignment_probe(const char *input,
     size_t close = 0;
     /* A declaration's ordinary word cannot acquire its closing bracket from
      * a later operand. Avoid preparing array facts for this negative shape. */
-    if (!leading && !memchr(input + position, ']', limit - position))
+    if (!leading &&
+        !shell_source_possible_indexed_assignment(input, limit, position))
       return ARRAY_WORD_NONE;
     if (!shell_source_skip_array_subscript(input, limit, position, &close))
       return leading ? ARRAY_WORD_UNCLASSIFIED : ARRAY_WORD_NONE;
@@ -1964,6 +1965,39 @@ bool shell_tokenizer_next_unstructured(shell_tokenizer_state_t *state,
   return shell_tokenizer_next_impl(state, token, false);
 }
 
+/* This is the arbitrary-position adapter, not the prechecked descriptor
+ * recognizer used by next() itself. Use actual word roles instead of raw
+ * whitespace/punctuation guesses. */
+bool shell_source_token_boundary(const char *input, size_t length,
+                                 size_t target) {
+  if (!target)
+    return true;
+  shell_source_operation_begin(input, length);
+  shell_tokenizer_state_t state;
+  shell_tokenizer_init_prechecked(&state, input, length);
+  shell_token_t token;
+  bool boundary = false;
+  for (;;) {
+    size_t preceding = state.lexical_operand_end;
+    if (!shell_tokenizer_next(&state, &token)) {
+      if (target == length && !state.heredoc_error)
+        boundary = !preceding || shell_source_skip_escaped_line_endings(
+                                     input, length, preceding) != length;
+      break;
+    }
+    if (token.position >= target) {
+      boundary = token.position == target &&
+                 (!preceding ||
+                  !shell_tokenizer_token_continues_word(&token, preceding));
+      break;
+    }
+    if (token.position + token.length > target)
+      break;
+  }
+  shell_source_operation_end();
+  return boundary;
+}
+
 /* The Bash `function` spelling needs a name before a compound body. Keep the
  * unsupported-function classifier from accepting `function { ...; }` merely
  * because it saw the keyword: that form is malformed shell syntax, while a
@@ -2685,9 +2719,23 @@ static SHELL_NONNULL(1) shell_error_t
   size_t after = 0;
   shell_source_substitution_kind_t kind;
   shell_source_scan_status_t scan_status;
-  while ((scan_status = shell_source_next_executable_substitution(
+  while ((scan_status = shell_source_next_word_expansion(
               input, input_length, &scan, &start, &after, &kind)) ==
          SHELL_SOURCE_SCAN_FOUND) {
+    if (kind == SHELL_SOURCE_EXPANSION_ARITHMETIC) {
+      /* The expansion event stream tracks semantic scopes. A complete
+       * event is not proof that the lexical arithmetic frame was admitted.
+       * In particular, diagnostic tokenization may have used its fallback
+       * substitution framing after a failed arithmetic probe. */
+      size_t framed_after;
+      if (require_complete && (!shell_source_skip_arithmetic_expansion(
+                                   input, input_length, start, &framed_after) ||
+                               framed_after != after))
+        return SHELL_EPARSE;
+      continue;
+    }
+    if (kind == SHELL_SOURCE_EXPANSION_SUBSTRING)
+      continue;
     shell_error_t error = shell_list_validate_substitution_content(
         input, input_length, start, after, kind, recursion_depth,
         require_complete);
@@ -2826,6 +2874,7 @@ static shell_error_t shell_list_validate_substitutions(const char *input,
       return SHELL_EPARSE;
     bool framed = shell_source_visit_heredoc_sequence(
         input, input_length, operator_position,
+        shell_tokenizer_contextual_prefix(&tokenizer),
         shell_list_validate_heredoc_body, &validation, &after, &complete);
     if (validation.error != SHELL_OK)
       return validation.error;
@@ -4611,6 +4660,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         heredoc_notes_used = 0;
         if (shell_source_visit_heredoc_sequence(
                 input, input_length, operator_position,
+                shell_tokenizer_contextual_prefix(&state),
                 note_heredoc_body_features, &heredoc_notes, &after, &complete))
           heredoc_notes_after = after;
       }

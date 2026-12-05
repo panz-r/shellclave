@@ -325,8 +325,8 @@ static SHELL_NONNULL(1) bool legacy_output_has_path_forcing_literal(
       continue;
     }
     if (current == '[' && position >= bracket_examined) {
-      shell_source_glob_probe_t probe = shell_source_probe_glob_bracket_impl(
-          text, length, position, true, false);
+      shell_source_glob_probe_t probe =
+          shell_source_probe_glob_bracket(text, length, position);
       bracket_examined = probe.after;
       if (probe.complete) {
         position = probe.after;
@@ -851,15 +851,15 @@ static SHELL_NONNULL(1, 2) bool anomaly_heredoc_operator_position(
 
 /* Consume one document by declaration order, shared by simple commands and
  * the trailing redirects of a case. */
-static SHELL_NONNULL(1, 4, 5) bool anomaly_collect_document(
-    const char *source, size_t length, size_t position,
+static SHELL_NONNULL(1, 5, 6) bool anomaly_collect_document(
+    const char *source, size_t length, size_t position, bool prefix_open,
     shell_anomaly_stage_collect_t *collect, anomaly_heredoc_queue_t *queue) {
   if (position >= queue->after) {
     bool complete = false;
     queue->count = queue->used = 0;
-    if (!shell_source_visit_heredoc_sequence(source, length, position,
-                                             anomaly_note_heredoc_body, queue,
-                                             &queue->after, &complete) ||
+    if (!shell_source_visit_heredoc_sequence(
+            source, length, position, prefix_open, anomaly_note_heredoc_body,
+            queue, &queue->after, &complete) ||
         !complete)
       return false;
   }
@@ -897,8 +897,8 @@ static SHELL_NONNULL(1, 2, 3) shell_process_status_t
     success = shell_source_redirect_at(cursor->source, op->source_start,
                                        op->source_end, &redirect) &&
               anomaly_collect_document(cursor->source, cursor->length,
-                                       redirect.operator_start, cursor->collect,
-                                       &cursor->heredocs);
+                                       redirect.operator_start, false,
+                                       cursor->collect, &cursor->heredocs);
   } else {
     success = anomaly_collect_substitutions(cursor->source + word->start,
                                             word->end - word->start, false,
@@ -952,8 +952,16 @@ static SHELL_NONNULL(1) bool anomaly_collect_compound_events(
 static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
     const shell_command_t *command, anomaly_source_cursor_t *cursor) {
   shell_anomaly_stage_collect_t *collect = cursor->collect;
+  shell_lex_word_iterator_t words;
+  shell_lex_word_iterator_init(&words, command);
+  shell_lex_word_view_t word = {0};
+  bool prefix_open = command->kind == SHELL_COMMAND_SIMPLE;
   for (size_t i = 0; i < command->token_count; i++) {
     const shell_token_t *token = &command->tokens[i];
+    if (i == word.after && shell_lex_word_next(&words, &word) &&
+        word.role != SHELL_LEX_ROLE_SYNTAX &&
+        word.role != SHELL_LEX_ROLE_REDIRECT_OPERAND)
+      prefix_open = false;
     /* A separator can be retained after the owning case has closed. Its
      * position does not move the body command past the case's redirects. */
     if (shell_token_type_is_separator(token->type))
@@ -968,7 +976,7 @@ static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
       size_t operator_position;
       if (!anomaly_heredoc_operator_position(token, &operator_position) ||
           !anomaly_collect_document(cursor->source, cursor->length,
-                                    operator_position, collect,
+                                    operator_position, prefix_open, collect,
                                     &cursor->heredocs))
         return false;
       continue;

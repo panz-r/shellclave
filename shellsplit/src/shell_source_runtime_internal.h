@@ -53,8 +53,9 @@ typedef struct {
  * parent is temporary linkage for the iterative matching walk. */
 typedef struct shell_source_array_boundary {
   uintptr_t key, after, failed_end;
-  size_t
-      height; /* Maximum recursive child height; raw brackets are iterative. */
+  /* Maximum recursive child heights; raw brackets are iterative. Keep
+   * committed facts separate from a walk of a clipped source view. */
+  size_t height, failed_height, walk_height;
   struct shell_source_array_boundary *parent;
 } shell_source_array_boundary_t;
 #define SHELL_SOURCE_INLINE_ARRAYS 8u

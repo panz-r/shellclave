@@ -239,15 +239,15 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   (void)shell_source_skip_pending_heredoc_bodies("", 0, 0, &pending, 1, NULL);
 #elif TEST_BAD == 66
   bool complete;
-  (void)shell_source_visit_heredoc_sequence(NULL, 0, 0, NULL, NULL, &after,
-                                            &complete);
+  (void)shell_source_visit_heredoc_sequence(NULL, 0, 0, true, NULL, NULL,
+                                            &after, &complete);
 #elif TEST_BAD == 67
   bool complete;
-  (void)shell_source_visit_heredoc_sequence("<<EOF", 5, 0, NULL, NULL, NULL,
-                                            &complete);
+  (void)shell_source_visit_heredoc_sequence("<<EOF", 5, 0, true, NULL, NULL,
+                                            NULL, &complete);
 #elif TEST_BAD == 68
-  (void)shell_source_visit_heredoc_sequence("<<EOF", 5, 0, NULL, NULL, &after,
-                                            NULL);
+  (void)shell_source_visit_heredoc_sequence("<<EOF", 5, 0, true, NULL, NULL,
+                                            &after, NULL);
 #elif TEST_BAD == 69
   bool complete;
   (void)shell_source_skip_heredoc_sequence("<<EOF", 5, 0, NULL, &complete);
@@ -680,8 +680,8 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   (void)shell_source_match_plain_word("time", 4, 0, "time", 4, NULL);
   (void)shell_source_match_pipeline_negator("!", 1, 0, NULL);
   bool complete;
-  (void)shell_source_visit_heredoc_sequence("<<EOF\nx\nEOF\n", 12, 0, NULL,
-                                            NULL, &after, &complete);
+  (void)shell_source_visit_heredoc_sequence("<<EOF\nx\nEOF\n", 12, 0, true,
+                                            NULL, NULL, &after, &complete);
   (void)shell_process_commands("echo", 4, NULL, &processed);
   (void)st_netargv_visit_view((st_netargv_view_t){NULL, 0}, visit_token, NULL,
                               NULL);

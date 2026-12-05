@@ -26,6 +26,15 @@ enum {
   LEXICAL_TIME_MASK = 15,
 };
 
+/* A leading redirect preserves the pending contextual command word only
+ * when no earlier assignment blocked that lexical role. */
+static inline SHELL_NONNULL(1) bool shell_tokenizer_contextual_prefix(
+    const shell_tokenizer_state_t *state) {
+  return (state->lexical_prefix &
+          (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_SUBSCRIPT_BLOCKED)) ==
+         LEXICAL_ASSIGNMENT_ALLOWED;
+}
+
 /* Features of a framed executable substitution body, including its
  * executable children. Source is a borrowed immutable span within the current
  * checked source operation. Uses the same grammar-aware feature walk as fast

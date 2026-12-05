@@ -103,13 +103,14 @@ static SHELL_NONNULL(1, 3, 5) bool collect_heredoc_body_spans(
   size_t position = 0;
   while (position < length) {
     uint32_t pending_count = 0;
-    bool word_boundary = true;
+    bool word_boundary = true, prefix_open = true, command_start = true;
     shell_source_pending_heredoc_t declaration;
     size_t operator_position = 0;
     shell_source_declaration_status_t status;
     while ((status = shell_source_next_heredoc_declaration(
                 cmd, length, &position, &declaration, &operator_position,
-                &word_boundary)) == SHELL_SOURCE_DECL_FOUND) {
+                &word_boundary, &prefix_open, &command_start)) ==
+           SHELL_SOURCE_DECL_FOUND) {
       if (pending_count == SHELL_MAX_SUBCOMMANDS)
         return false;
       pending_positions[pending_count] = operator_position;
@@ -218,7 +219,7 @@ typedef struct {
    * command. */
   bool token_after_compound;
   bool token_array_assignment;
-  bool token_scalar_assignment;
+  bool token_pathname_suppressed;
   bool declaration_operands;
   /* The reserved word the current token is at command position, or ends the
    * list right after a compound command: `if`, `then`, `elif`, `else` or `fi`;
@@ -281,7 +282,7 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
   bool continued_word = prior_end != 0 && shell_tokenizer_token_continues_word(
                                               &context->token, prior_end);
   shell_source_assignment_word_t scalar;
-  context->token_scalar_assignment =
+  context->token_pathname_suppressed =
       ((prior_prefix &
         (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS)) ||
        context->declaration_operands) &&
@@ -291,6 +292,22 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
       shell_source_parse_scalar_assignment_word(
           context->token.start, context->state.length - context->token.position,
           &scalar);
+  /* A declaration operand has ordinary word boundaries, but a complete
+   * indexed assignment spelling still suppresses pathname expansion. */
+  if (!context->token_pathname_suppressed && !continued_word &&
+      !(prior_redirect && prior_end == 0) &&
+      ((prior_prefix & LEXICAL_DECLARATION_OPERANDS) ||
+       context->declaration_operands) &&
+      !shell_token_type_is_syntax(context->token.type) &&
+      context->token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT) {
+    size_t end, equals;
+    if (shell_tokenizer_word_end(context->state.input, context->state.length,
+                                 &context->token, &end) &&
+        memchr(context->token.start, '=', end - context->token.position) &&
+        shell_source_assignment_equals(context->token.start,
+                                       end - context->token.position, &equals))
+      context->token_pathname_suppressed = true;
+  }
   context->ready = true;
   if (shell_token_type_is_separator(context->token.type) ||
       shell_token_type_is_expression_command(context->token.type) ||
@@ -717,6 +734,15 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       detect_features(p, span->content_start, span->content_length, features,
                       false, span->context);
       i = span->start + span->length;
+      if (span->context == FAST_FEATURE_CASE_PATTERNS) {
+        /* The raw ')' token closes a group in the unstructured iterator,
+         * but a case arm header opens a fresh command list. Preserve the
+         * lexer state of earlier tokens before crossing that boundary. */
+        while (array_context.state.position < span->start &&
+               fast_array_context_next(&array_context))
+          ;
+        fast_case_boundary(&array_context, i, true);
+      }
       continue;
     }
     while (next_body < body_count && i >= bodies[next_body].end)
@@ -731,7 +757,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         (context == FAST_FEATURE_COMMAND_BODY ||
          context == FAST_FEATURE_COMMAND_TAIL) &&
         shell_identifier_start(c) && fast_lexical_token_at(&array_context, i) &&
-        array_context.token_scalar_assignment) {
+        array_context.token_pathname_suppressed) {
       size_t after;
       if (shell_source_skip_complete_shell_word(p, len, i, &after))
         pathname_suppressed_until = after;
@@ -946,9 +972,16 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
                                 &subscript_after, &value_start, &value_after)) {
         *features |= SHELL_FEAT_ARRAY;
         if (subscript_after > subscript_start + 1)
-          detect_features(p, (uint32_t)subscript_start + 1,
-                          (uint32_t)(subscript_after - subscript_start - 2),
-                          features, true, FAST_FEATURE_WORD);
+          /* Indexed/associative subscript punctuation is not a shell list.
+           * Inspect its expansions without inventing operators or patterns. */
+          detect_expansion_features(p + subscript_start + 1,
+                                    subscript_after - subscript_start - 2,
+                                    false, false, features, false);
+        if (value_start == 0 && after < len) {
+          size_t end;
+          if (shell_source_skip_complete_shell_word(p, len, after, &end))
+            pathname_suppressed_until = end;
+        }
         if (value_after > value_start)
           detect_features(p, (uint32_t)value_start,
                           (uint32_t)(value_after - value_start), features, true,
@@ -956,17 +989,22 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         i = (uint32_t)after;
         continue;
       }
-      /* The same command-word subscript: operators inside it are word bytes.
-       * The lexer types the whole word, so it also says whether the bracket is
-       * a glob. Keep the glob and expansion features. */
+      /* A contextual subscript can own otherwise separating punctuation.
+       * Use the lexer's bounded token and retain both pattern kinds. Plain
+       * argument brackets need no contextual array framing. */
       size_t word_open = 0, word_after = 0;
       if (fast_lexical_token_at(&array_context, i) &&
-          shell_source_word_subscript(p, len, i, &word_open, &word_after) &&
-          array_context.token.position + array_context.token.length >=
-              word_after) {
+          shell_source_word_subscript_with_separators(
+              p, array_context.token.position + array_context.token.length, i,
+              &word_open, &word_after)) {
         if (context != FAST_FEATURE_CONDITIONAL_WORD &&
-            array_context.token.type == SHELL_TOKEN_GLOB)
-          *features |= SHELL_FEAT_GLOBS;
+            i >= pathname_suppressed_until) {
+          unsigned kinds = shell_source_word_glob_kinds(p + i, word_after - i);
+          if (kinds & SHELL_SOURCE_GLOB_PLAIN)
+            *features |= SHELL_FEAT_GLOBS;
+          if (kinds & SHELL_SOURCE_GLOB_EXTENDED)
+            *features |= SHELL_FEAT_EXTGLOB;
+        }
         if (word_after > word_open + 1)
           detect_expansion_features(p + word_open + 1,
                                     word_after - word_open - 2, false, false,
@@ -975,12 +1013,13 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         continue;
       }
     }
-    /* `<&` and `>&` duplicate or close a descriptor. Their `&` belongs to the
-     * operator, across an escaped line ending too, and an `&` met later is
-     * background execution even after an escaped `>`. */
+    /* Duplication and clobber redirects own their second punctuation byte,
+     * including across escaped line endings. Neither is a list operator. */
     size_t duplication = 0;
     if (!in_double_quotes && (c == '<' || c == '>') &&
-        shell_source_logical_next_is(p, len, i, '&', &duplication)) {
+        (shell_source_logical_next_is(p, len, i, '&', &duplication) ||
+         (c == '>' &&
+          shell_source_logical_next_is(p, len, i, '|', &duplication)))) {
       i = (uint32_t)duplication + 1;
       continue;
     }
@@ -1898,10 +1937,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     if (!in_quotes && shell_identifier_start(c) &&
         fast_lexical_token_at(&documents, pos)) {
       size_t subscript_open = 0, subscript_after = 0;
-      if (shell_source_word_subscript(cmd, cmd_len, pos, &subscript_open,
-                                      &subscript_after) &&
-          documents.token.position + documents.token.length >=
-              subscript_after) {
+      if (shell_source_word_subscript_with_separators(
+              cmd, documents.token.position + documents.token.length, pos,
+              &subscript_open, &subscript_after)) {
         pos = (uint32_t)subscript_after;
         continue;
       }

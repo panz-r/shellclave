@@ -121,8 +121,9 @@ static SHELL_NONNULL(1, 2) inline bool shell_lex_word_next(
         shell_source_word_is_elided(view.span.start, view.span.length);
     shell_source_assignment_word_t assignment;
     if (iterator->prefix_open && !view.elided &&
-        shell_source_parse_scalar_assignment_word(
-            view.span.start, view.span.length, &assignment)) {
+        (view.span.type == SHELL_TOKEN_ARRAY_ASSIGNMENT ||
+         shell_source_parse_scalar_assignment_word(
+             view.span.start, view.span.length, &assignment))) {
       view.role = SHELL_LEX_ROLE_ASSIGNMENT;
     } else {
       view.role = iterator->prefix_open ? SHELL_LEX_ROLE_COMMAND_POSITION

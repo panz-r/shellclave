@@ -15,6 +15,7 @@
 #include "shell_token_context_internal.h"
 #include "shell_token_regions_internal.h"
 #include "shell_token_traits_internal.h"
+#include "shell_tokenizer_full_internal.h"
 #include <string.h>
 
 static SHELL_NONNULL(1) bool arithmetic_has_unsupported_semantics(
@@ -729,10 +730,9 @@ static bool scan_heredoc_body_unsupported_semantics(const char *input,
   return false;
 }
 
-static bool
-heredoc_sequence_has_unsupported_semantics(const char *input, size_t length,
-                                           const shell_token_t *token,
-                                           size_t *sequence_after) {
+static bool heredoc_sequence_has_unsupported_semantics(
+    const char *input, size_t length, const shell_token_t *token,
+    bool prefix_open, size_t *sequence_after) {
   size_t operator_position = 0;
   if (!heredoc_token_operator_position(token, &operator_position))
     return false;
@@ -740,7 +740,7 @@ heredoc_sequence_has_unsupported_semantics(const char *input, size_t length,
   bool complete = false;
   size_t after = length;
   if (!shell_source_visit_heredoc_sequence(
-          input, length, operator_position,
+          input, length, operator_position, prefix_open,
           scan_heredoc_body_unsupported_semantics, &scan, &after, &complete))
     return false;
   if (sequence_after)
@@ -1178,7 +1178,9 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
     if (token.type == SHELL_TOKEN_HEREDOC &&
         token.position >= heredoc_sequence_after) {
       if (heredoc_sequence_has_unsupported_semantics(
-              input, input_length, &token, &heredoc_sequence_after))
+              input, input_length, &token,
+              shell_tokenizer_contextual_prefix(&state),
+              &heredoc_sequence_after))
         return true;
     }
     if (redirect_operand_end != 0 && token.position < redirect_operand_end)

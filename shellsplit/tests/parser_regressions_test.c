@@ -3,9 +3,11 @@
 #endif
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_source_internal.h"
+#include "../src/shell_tokenizer_full_internal.h"
 #include "shell_abstract.h"
 #include "shell_sequence.h"
 #include "shell_source.h"
+#include "shell_transform.h"
 #include <stdlib.h>
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
@@ -1180,11 +1182,895 @@ static bool literal_group_pending_heredoc_queue(void) {
   return true;
 }
 
+/* An unsuccessful recursive extglob probe is not permission to balance its
+ * parentheses as raw group punctuation beyond the structural limit. */
+static bool extglob_depth_fallback(void) {
+  char source[256];
+  bool ok = true;
+  for (size_t depth = SHELL_MAX_SUBCOMMANDS - 1; depth <= SHELL_MAX_SUBCOMMANDS;
+       ++depth) {
+    size_t n = 0;
+    for (size_t j = 0; j < depth; ++j) {
+      source[n++] = '$';
+      source[n++] = '(';
+    }
+    memcpy(source + n, " echo @(x)", 10);
+    size_t pattern = n + 6;
+    n += 10;
+    for (size_t j = 0; j < depth; ++j)
+      source[n++] = ')';
+    for (unsigned warm = 0; warm < 2; ++warm) {
+      size_t after;
+      shell_source_operation_begin(source, n);
+      if (warm)
+        ok &= shell_source_skip_extglob(source, n, pattern, &after);
+      bool complete =
+          shell_source_find_balanced_parentheses(source, n, 1, &after);
+      ok &= complete == (depth < SHELL_MAX_SUBCOMMANDS);
+      if (complete)
+        ok &= after == n;
+      /* The shallow pattern remains valid after an over-depth attempt. */
+      ok &= shell_source_skip_extglob(source, n, pattern, &after);
+      shell_source_operation_end();
+    }
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool check_fast_features(const char *source, uint32_t required,
+                                uint32_t forbidden) {
+  CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  uint32_t features = 0;
+  for (uint32_t i = 0; i < draft.prefix.count; ++i)
+    features |= draft.prefix.cmds[i].features;
+  for (uint32_t i = 0; i < draft.prefix.group_count; ++i)
+    features |= draft.prefix.groups[i].features;
+  CHECK((features & required) == required && !(features & forbidden));
+  return true;
+}
+
+static bool indexed_subscript_feature_scope(void) {
+  static const char *const sources[] = {"a[1|2]=x", "a[1&2]=x", "a[1<<2]=x",
+                                        "a[(1)]=x", "a[2*3]=x"};
+  uint32_t list_features = SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+                           SHELL_FEAT_HEREDOC | SHELL_FEAT_GROUP |
+                           SHELL_FEAT_GLOBS;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i)
+    CHECK(check_fast_features(sources[i], SHELL_FEAT_ARRAY, list_features));
+  CHECK(check_fast_features("a[$v]=x", SHELL_FEAT_ARRAY | SHELL_FEAT_VARS,
+                            list_features));
+  CHECK(check_fast_features(
+      "a[$(printf x | cat)]=x",
+      SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL | SHELL_FEAT_PIPELINE, 0));
+  CHECK(check_fast_features(
+      "a[$(echo *)]=x",
+      SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS, 0));
+  return true;
+}
+
+static bool indexed_value_pathname_context(void) {
+  static const char *const sources[] = {"a[i]=*",    "a[i]=[ab]",
+                                        "a[i]=@(x)", "a[i]=${v:-*}",
+                                        "a[i]+=*",   "a[i]=x\\\n*"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i)
+    CHECK(check_fast_features(sources[i], SHELL_FEAT_ARRAY,
+                              SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB));
+  CHECK(check_fast_features(
+      "a[i]=$(echo *)",
+      SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS, 0));
+  CHECK(check_fast_features("a[i]=* echo *",
+                            SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS, 0));
+  CHECK(check_fast_features("echo a[i]=*", SHELL_FEAT_GLOBS, SHELL_FEAT_ARRAY));
+  return true;
+}
+
+static bool indexed_assignment_word_roles(void) {
+  static const char *const sources[] = {"a[i]=*", "a[i]=x y=* echo ok",
+                                        "a[i]=x declare y=*"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(sources[i], strlen(sources[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    bool ok = count == 1 && !commands[0].has_globs;
+    if (count == 1) {
+      shell_processed_word_iterator_t words;
+      shell_token_t word;
+      shell_processed_argv_iterator_init(&words, &commands[0]);
+      bool next = shell_processed_word_iterator_next(&words, &word);
+      ok &= next == (i != 0);
+      if (next) {
+        const char *name = i == 1 ? "echo" : "declare";
+        ok &= word.length == strlen(name) &&
+              !memcmp(word.start, name, word.length);
+      }
+    }
+    shell_commands_free(commands, count);
+    CHECK(ok);
+  }
+  return true;
+}
+
+static bool declaration_indexed_pathname_context(void) {
+  static const char *const sources[] = {
+      "declare a[i]=*",   "declare a[i]=${v:-*}", "typeset a[i]+=*",
+      "export a[i]=[ab]", "declare a[$v]=*",      "declare >out a[i]=*"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i)
+    CHECK(check_fast_features(sources[i], 0,
+                              SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB));
+  CHECK(check_fast_features("declare a[1 + 2]=*", SHELL_FEAT_GLOBS, 0));
+  CHECK(check_fast_features("declare a[i]", SHELL_FEAT_GLOBS, 0));
+  CHECK(check_fast_features("declare a[i]=$(echo *)",
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_SUBSHELL, 0));
+  CHECK(check_fast_features("echo a[i]=*", SHELL_FEAT_GLOBS, 0));
+  return true;
+}
+
+static bool substitution_contextual_subscript(void) {
+  static const char *const sources[] = {
+      "echo $(a[)] x)", "echo $(a[(] x)", "echo $(x=1 a[)] x)",
+      "echo $(a[; #x] x)", "echo $(a[1<<2]=x; :)"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    const char *source = sources[i];
+    size_t n = strlen(source), after = 0;
+    CHECK(shell_source_find_balanced_parentheses(source, n, 6, &after) &&
+          after == n);
+    CHECK(shell_parse_draft(source, n, NULL, &draft) == SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == n && draft.heredoc_count == 0);
+  }
+  /* The same bracket spelling does not own ')' at an argument or operand. */
+  static const char *const ordinary[] = {"echo $(echo a[)] x)",
+                                         "echo $(cat >a[)] x)"};
+  for (size_t i = 0; i < sizeof(ordinary) / sizeof(ordinary[0]); ++i) {
+    size_t after;
+    CHECK(shell_source_find_balanced_parentheses(
+        ordinary[i], strlen(ordinary[i]), 6, &after));
+    CHECK(after < strlen(ordinary[i]));
+    CHECK(shell_parse_draft(ordinary[i], strlen(ordinary[i]), NULL, &draft) !=
+          SHELL_SOURCE_COMPLETE);
+  }
+  return true;
+}
+
+static bool heredoc_contextual_subscript(void) {
+  static const char source[] = "cat <<Q; a[<<R] x\nbody\nQ\necho ok";
+  CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.prefix_length == sizeof(source) - 1 && draft.heredoc_count == 1 &&
+        draft.redirect_count == 1 && draft.header_count == 3);
+  static const char tail[] = "cat <<Q; a[<<R] x\nbody\nQ\nR]\necho ok";
+  CHECK(shell_parse_draft(tail, sizeof(tail) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.heredoc_count == 1 && draft.header_count == 4);
+  /* Ordinary argument brackets do not absorb a second real redirect. */
+  static const char ordinary[] = "cat <<Q; echo a[<<R\nbody\nQ\nmore\nR\n:";
+  CHECK(shell_parse_draft(ordinary, sizeof(ordinary) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.heredoc_count == 2 && draft.redirect_count == 2);
+  return true;
+}
+
+static bool clobber_redirect_features(void) {
+  static const char *const sources[] = {"echo >|f", "echo x 2>|f",
+                                        "echo {x}>|f", "echo x >\\\n|f"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i)
+    CHECK(check_fast_features(sources[i], 0, SHELL_FEAT_PIPELINE));
+  CHECK(check_fast_features("echo >|f | cat", SHELL_FEAT_PIPELINE, 0));
+  return true;
+}
+
+static bool contextual_subscript_extglob_features(void) {
+  CHECK(check_fast_features("a[1@(2)] z", SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB,
+                            0));
+  CHECK(check_fast_features("echo a[1@(2)]",
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0));
+  CHECK(check_fast_features("a[i]=@(x)", SHELL_FEAT_ARRAY, SHELL_FEAT_EXTGLOB));
+  return true;
+}
+
+static bool bracket_extglob_features(void) {
+  CHECK(check_fast_features("echo [1@(2)]",
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0));
+  CHECK(check_fast_features("echo [@(2)]", SHELL_FEAT_EXTGLOB, 0));
+  CHECK(check_fast_features("echo '[1@(2)]'", 0,
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB));
+  return true;
+}
+
+static const char bracket_scratch_source[] =
+    "a[x] a[x] a[x] a[x] a[x] a[x] a[x] a[x] a[x]";
+
+static bool ordinary_glob_scratch(void) {
+  shell_source_operation_begin(bracket_scratch_source,
+                               sizeof(bracket_scratch_source) - 1);
+  unsigned kinds = shell_source_word_glob_kinds(bracket_scratch_source, 4);
+  bool limited = shell_source_scratch_exhausted();
+  shell_source_operation_end();
+  CHECK(kinds == SHELL_SOURCE_GLOB_PLAIN && !limited);
+  CHECK(shell_source_word_glob_kinds("a[;]", 4) == SHELL_SOURCE_GLOB_PLAIN);
+  return true;
+}
+
+static bool ordinary_expansion_scratch(void) {
+  shell_source_operation_begin(bracket_scratch_source,
+                               sizeof(bracket_scratch_source) - 1);
+  shell_source_word_expansion_t expansion = shell_source_word_expansion(
+      bracket_scratch_source, 4, SHELL_SOURCE_WORD_GENERIC);
+  bool limited = shell_source_scratch_exhausted();
+  shell_source_operation_end();
+  CHECK(expansion.dynamic && !limited);
+  return true;
+}
+
+static bool ordinary_assignment_scratch(void) {
+  shell_source_operation_begin(bracket_scratch_source,
+                               sizeof(bracket_scratch_source) - 1);
+  size_t equals;
+  bool assignment =
+      shell_source_assignment_equals(bracket_scratch_source, 4, &equals);
+  bool limited = shell_source_scratch_exhausted();
+  shell_source_operation_end();
+  CHECK(!assignment && !limited);
+  CHECK(shell_source_assignment_equals("a[x]=y", 6, &equals) && equals == 4);
+  return true;
+}
+
+static bool declaration_operand_scratch(void) {
+  shell_source_operation_begin(bracket_scratch_source,
+                               sizeof(bracket_scratch_source) - 1);
+  size_t end;
+  array_word_t array = shell_tokenizer_array_assignment_probe(
+      bracket_scratch_source, sizeof(bracket_scratch_source) - 1, 0, false,
+      &end);
+  bool limited = shell_source_scratch_exhausted();
+  shell_source_operation_end();
+  CHECK(array == ARRAY_WORD_NONE && !limited);
+  CHECK(shell_tokenizer_array_assignment_probe("a[x]=(y)", 8, 0, false, &end) ==
+            ARRAY_WORD_COMPOUND &&
+        end == 5);
+  return true;
+}
+
+static bool ordinary_bracket_draft_capacity(void) {
+  CHECK(check_fast_features("echo a[x] a[x] a[x] a[x] a[x] a[x] a[x] a[x] a[x]",
+                            SHELL_FEAT_GLOBS, SHELL_FEAT_ARRAY));
+  CHECK(check_fast_features("echo a[x][x][x][x][x][x][x][x][x]",
+                            SHELL_FEAT_GLOBS, SHELL_FEAT_ARRAY));
+  CHECK(check_fast_features("echo a[ a[ a[ a[ a[ a[ a[ a[ a[", 0,
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_ARRAY));
+  return true;
+}
+
+static bool heredoc_reserved_prefix_subscript(void) {
+  static const char *const sources[] = {
+      "cat <<Q; if :; then a[<<R] x; fi\nbody\nQ\n:",
+      "cat <<Q; { a[<<R] x; }\nbody\nQ\n:", "cat <<Q; ! a[<<R] x\nbody\nQ\n:",
+      "cat <<Q; time -p a[<<R] x\nbody\nQ\n:"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    CHECK(shell_parse_draft(sources[i], strlen(sources[i]), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.heredoc_count == 1 && draft.redirect_count == 1 &&
+          draft.prefix_length == strlen(sources[i]));
+  }
+  /* An assignment prefix preserves assignment eligibility, but it does not
+   * preserve reserved-word eligibility for the next ordinary command word. */
+  static const char *const ordinary[] = {
+      "cat <<Q; x=1 if a[<<R\nbody\nQ\nmore\nR\n:",
+      "cat <<Q; x=1 ! a[<<R\nbody\nQ\nmore\nR\n:"};
+  for (size_t i = 0; i < sizeof(ordinary) / sizeof(*ordinary); ++i) {
+    CHECK(shell_parse_draft(ordinary[i], strlen(ordinary[i]), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.heredoc_count == 2 && draft.redirect_count == 2);
+  }
+  return true;
+}
+
+static bool substitution_leading_redirect_subscript(void) {
+  static const char *const sources[] = {
+      "echo $(>f a[)] x)", "echo $(<f a[(] x)", "echo $(2>&- a[)] x)",
+      "echo $({fd}>f a[)] x)", "echo $(>f >g a[)] x)"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t n = strlen(sources[i]), after = 0;
+    CHECK(shell_source_find_balanced_parentheses(sources[i], n, 6, &after) &&
+          after == n);
+    CHECK(shell_parse_draft(sources[i], n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == n && draft.header_count == 2 &&
+          draft.heredoc_count == 0);
+  }
+  static const char *const ordinary[] = {"echo $(x=1 >f a[)] x)",
+                                         "echo $(cat >a[)] x)"};
+  for (size_t i = 0; i < sizeof(ordinary) / sizeof(*ordinary); ++i)
+    CHECK(shell_parse_draft(ordinary[i], strlen(ordinary[i]), NULL, &draft) !=
+          SHELL_SOURCE_COMPLETE);
+  return true;
+}
+
+static bool heredoc_leading_redirect_subscript(void) {
+  static const char *const sources[] = {"cat <<Q; >f a[<<R] x\nbody\nQ\n:",
+                                        "cat <<Q; 2>&- a[<<R] x\nbody\nQ\n:"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t n = strlen(sources[i]);
+    CHECK(shell_parse_draft(sources[i], n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == n && draft.header_count == 3 &&
+          draft.heredoc_count == 1 && draft.redirect_count == 2);
+  }
+  static const char ordinary[] = "cat <<Q; >f echo a[<<R\nbody\nQ\nmore\nR\n:";
+  CHECK(shell_parse_draft(ordinary, sizeof(ordinary) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.heredoc_count == 2 && draft.redirect_count == 3);
+  return true;
+}
+
+static bool protected_bracket_scratch(void) {
+  static const char *const words[] = {"a['x y']", "a[x]\\ ", "a[x]\"a b\""};
+  for (size_t i = 0; i < sizeof(words) / sizeof(*words); ++i) {
+    char source[256] = "echo";
+    for (size_t j = 0; j < 9; ++j) {
+      strcat(source, " ");
+      strcat(source, words[i]);
+    }
+    CHECK(check_fast_features(source, SHELL_FEAT_GLOBS, SHELL_FEAT_ARRAY));
+    CHECK(draft.header_count == 1 && draft.headers[0].word_count == 10);
+  }
+  CHECK(check_fast_features("a[;] x", SHELL_FEAT_GLOBS, SHELL_FEAT_ARRAY));
+  return true;
+}
+
+static const char *const nonassignment_indexed_words[] = {"a[x=y]", "a[x]z=y",
+                                                          "a[x]\"=y\""};
+
+static void repeat_indexed_word(char *source, const char *word) {
+  for (size_t j = 0; j < 9; ++j) {
+    if (*source)
+      strcat(source, " ");
+    strcat(source, word);
+  }
+}
+
+static bool negative_indexed_assignment_scratch(void) {
+  for (size_t i = 0; i < sizeof(nonassignment_indexed_words) /
+                             sizeof(*nonassignment_indexed_words);
+       ++i) {
+    const char *word = nonassignment_indexed_words[i];
+    char source[256] = "";
+    repeat_indexed_word(source, word);
+    shell_source_operation_begin(source, strlen(source));
+    size_t equals;
+    bool assignment =
+        shell_source_assignment_equals(source, strlen(word), &equals);
+    bool limited = shell_source_scratch_exhausted();
+    shell_source_operation_end();
+    CHECK(!assignment && !limited);
+  }
+  static const char actual[] = "a[x]+\\\n=y";
+  size_t equals;
+  CHECK(shell_source_assignment_equals(actual, sizeof(actual) - 1, &equals) &&
+        actual[equals] == '=');
+  return true;
+}
+
+static bool negative_declaration_indexed_scratch(void) {
+  for (size_t i = 0; i < sizeof(nonassignment_indexed_words) /
+                             sizeof(*nonassignment_indexed_words);
+       ++i) {
+    const char *word = nonassignment_indexed_words[i];
+    char source[256] = "";
+    repeat_indexed_word(source, word);
+    shell_source_operation_begin(source, strlen(source));
+    size_t end;
+    array_word_t array = shell_tokenizer_array_assignment_probe(
+        source, strlen(source), 0, false, &end);
+    bool limited = shell_source_scratch_exhausted();
+    shell_source_operation_end();
+    CHECK(array == ARRAY_WORD_NONE && !limited);
+    strcpy(source, "declare");
+    repeat_indexed_word(source, word);
+    CHECK(check_fast_features(source, SHELL_FEAT_GLOBS, SHELL_FEAT_ARRAY));
+    CHECK(draft.header_count == 1 && draft.headers[0].word_count == 10);
+  }
+  size_t end;
+  CHECK(shell_tokenizer_array_assignment_probe("a[x]=(y)", 8, 0, false, &end) ==
+            ARRAY_WORD_COMPOUND &&
+        end == 5);
+  return true;
+}
+
+static bool named_fd_non_word_whitespace(void) {
+  static const char *const sources[] = {
+      "echo \"a {fd}>x\"",      "echo 'a {fd}>x'",  "echo a # {fd}>x",
+      "cat <<Q\n {fd}>x\nQ\n:", "echo $(a {fd}>x)", "a[x {fd}>x] z",
+      "echo x\\ {fd}>x"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t start = (size_t)(strstr(sources[i], "{fd}") - sources[i]), after;
+    CHECK(!shell_source_parse_named_fd_redirect(sources[i], start,
+                                                strlen(sources[i]), &after));
+  }
+  static const char *const actual[] = {"echo a {fd}>x", "cat \\\n{fd}>x"};
+  for (size_t i = 0; i < sizeof(actual) / sizeof(*actual); ++i) {
+    size_t start = (size_t)(strstr(actual[i], "{fd}") - actual[i]), after;
+    CHECK(shell_source_parse_named_fd_redirect(actual[i], start,
+                                               strlen(actual[i]), &after));
+  }
+  return true;
+}
+
+static bool named_fd_raw_close_boundary(void) {
+  static const char *const sources[] = {"echo >&-{fd}>x", "echo <&-{fd}<x"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t start = (size_t)(strstr(sources[i], "{fd}") - sources[i]), after;
+    CHECK(shell_source_parse_named_fd_redirect(sources[i], start,
+                                               strlen(sources[i]), &after));
+  }
+  static const char ordinary[] = "echo a-{fd}>x";
+  size_t after;
+  CHECK(!shell_source_parse_named_fd_redirect(ordinary, 7, sizeof(ordinary) - 1,
+                                              &after));
+  return true;
+}
+
+static bool substitution_leading_document_subscript(void) {
+  static const char *const sources[] = {"echo $(<<Q a[)] x\nbody\nQ\n)",
+                                        "echo $(3<<-Q a[(] x\n\tbody\n\tQ\n)",
+                                        "echo $({fd}<<Q a[)] x\nbody\nQ\n)"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t n = strlen(sources[i]), after;
+    CHECK(shell_source_find_balanced_parentheses(sources[i], n, 6, &after) &&
+          after == n);
+    CHECK(shell_parse_draft(sources[i], n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == n && draft.header_count == 2 &&
+          draft.heredoc_count == 1 && draft.heredocs[0].complete);
+  }
+  return true;
+}
+
+static bool lookahead_leading_document_subscript(void) {
+  static const char *const sources[] = {
+      "cat <<Q; <<R a[<<S] x\nbody\nQ\nmore\nR\n:",
+      "cat <<Q; 3<<-R a[<<S] x\nbody\nQ\n\tmore\n\tR\n:",
+      "cat <<Q; {fd}<<R a[<<S] x\nbody\nQ\nmore\nR\n:"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t n = strlen(sources[i]);
+    CHECK(shell_parse_draft(sources[i], n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == n && draft.header_count == 3 &&
+          draft.heredoc_count == 2 && draft.redirect_count == 2);
+  }
+  static const char control[] = "cat <<Q; echo a[<<R\nbody\nQ\nmore\nR\n:";
+  CHECK(shell_parse_draft(control, sizeof(control) - 1, NULL, &draft) ==
+            SHELL_SOURCE_COMPLETE &&
+        draft.heredoc_count == 2);
+  return true;
+}
+
+static bool substitution_combined_append_subscript(void) {
+  static const char *const sources[] = {"echo $(&>>f a[)] x)",
+                                        "echo $(>f &>>f a[(] x)",
+                                        "echo $( &>\\\n>f a[)] x)"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t n = strlen(sources[i]), after;
+    CHECK(shell_source_find_balanced_parentheses(sources[i], n, 6, &after) &&
+          after == n);
+    CHECK(shell_parse_draft(sources[i], n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == n && draft.header_count == 2 &&
+          draft.heredoc_count == 0);
+  }
+  return true;
+}
+
+static bool lookahead_combined_append_subscript(void) {
+  static const char *const sources[] = {
+      "cat <<Q; &>>f a[<<R] x\nbody\nQ\n:",
+      "cat <<Q; >f &>>f a[<<R] x\nbody\nQ\n:"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t n = strlen(sources[i]);
+    CHECK(shell_parse_draft(sources[i], n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == n && draft.header_count == 3 &&
+          draft.heredoc_count == 1 && draft.redirect_count == (i ? 4u : 3u));
+  }
+  static const char control[] = "cat <<Q; &>>a[<<R\nbody\nQ\nmore\nR\n:";
+  CHECK(shell_parse_draft(control, sizeof(control) - 1, NULL, &draft) ==
+            SHELL_SOURCE_COMPLETE &&
+        draft.heredoc_count == 2);
+  return true;
+}
+
+static bool first_document_sequence_context(void) {
+  static const char source[] = "<<Q a[<<S] x\n$(echo v)\nQ\n:";
+  CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.prefix_length == sizeof(source) - 1 && draft.heredoc_count == 1);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  bool ok = shell_tokenize_commands(source, sizeof(source) - 1, &commands,
+                                    &count) == SHELL_TOKENIZE_OK &&
+            count == 2 && commands[0].has_subshells;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  shell_netstring_buffer_t raw = {0}, typed = {0};
+  count = 0;
+  ok =
+      shell_build_anomaly_netseqs_buffer(source, sizeof(source) - 1, NULL, &raw,
+                                         &typed, &count) == SHELL_PROCESS_OK &&
+      count == 3 && raw.length == sizeof("4:echo,6:a[<<S],1::,") - 1 &&
+      !memcmp(raw.data, "4:echo,6:a[<<S],1::,", raw.length);
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
+  CHECK(ok);
+  static const char ordinary[] = "cat <<Q a[<<R\nbody\nQ\nmore\nR\n:";
+  CHECK(shell_parse_draft(ordinary, sizeof(ordinary) - 1, NULL, &draft) ==
+            SHELL_SOURCE_COMPLETE &&
+        draft.heredoc_count == 2);
+  return true;
+}
+
+static bool later_combined_append_operand_frame(void) {
+  static const char source[] = "echo $(>f &>>a[)] x)";
+  size_t after;
+  CHECK(shell_source_find_balanced_parentheses(source, sizeof(source) - 1, 6,
+                                               &after) &&
+        after == sizeof(source) - 1);
+  /* Framing the enclosing substitution does not admit unsupported redirect
+   * semantics. The first combined append has ordinary operand framing. */
+  CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) !=
+        SHELL_SOURCE_COMPLETE);
+  static const char first[] = "echo $(&>>a[)] x)";
+  CHECK(shell_source_find_balanced_parentheses(first, sizeof(first) - 1, 6,
+                                               &after) &&
+        after == (size_t)(strchr(first + 7, ')') - first + 1));
+  return true;
+}
+
+static bool named_fd_subscript_punctuation(void) {
+  static const char *const sources[] = {"a[x;{fd}>x] z", "a[x|{fd}>x] z",
+                                        "a[x){fd}>x] z", "a[x>{fd}>x] z"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *s = sources[i];
+    size_t start = (size_t)(strstr(s, "{fd}") - s), after;
+    CHECK(!shell_source_parse_named_fd_redirect(s, start, strlen(s), &after));
+  }
+  static const char control[] = "echo x;{fd}>x";
+  size_t after;
+  CHECK(shell_source_parse_named_fd_redirect(control, 7, sizeof(control) - 1,
+                                             &after));
+  return true;
+}
+
+static bool named_fd_document_punctuation(void) {
+  static const char *const sources[] = {
+      "cat <<Q\n;{fd}>x\nQ\n:", "cat <<Q\n|{fd}>x\nQ\n:",
+      "cat <<Q\n){fd}>x\nQ\n:", "cat <<{fd}>x"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *s = sources[i];
+    size_t start = (size_t)(strstr(s, "{fd}") - s), after;
+    CHECK(!shell_source_parse_named_fd_redirect(s, start, strlen(s), &after));
+  }
+  static const char control[] = "cat <<Q\nbody\nQ\n(cat){fd}>x";
+  size_t start = (size_t)(strstr(control, "{fd}") - control), after;
+  CHECK(shell_source_parse_named_fd_redirect(control, start,
+                                             sizeof(control) - 1, &after));
+  return true;
+}
+
+/* The second dollar in $$ belongs to the PID parameter, even in an
+ * arithmetic expansion. It must not introduce another lexical fragment. */
+static bool arithmetic_pid_spelling(void) {
+  static const char *const words[] = {"$(( $$'a\\' ))", "$(( $$((1) ) ))",
+                                      "$(( $\\\n$'a\\' ))"};
+  for (size_t i = 0; i < sizeof(words) / sizeof(*words); ++i) {
+    char source[128];
+    size_t length = strlen(words[i]), after;
+    CHECK(shell_source_skip_arithmetic_expansion(words[i], length, 0, &after));
+    CHECK(after == length);
+    int n = snprintf(source, sizeof(source), "echo %s", words[i]);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    CHECK(shell_parse_draft(source, (size_t)n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix.count == 1 &&
+          (draft.prefix.cmds[0].features & SHELL_FEAT_ARITH));
+  }
+  return true;
+}
+
+static bool strict_arithmetic_frame(void) {
+  static const char *const sources[] = {"echo $(( ${x:-)} ))",
+                                        "echo $(( ${x:-(} ))"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    shell_transformed_command_t **commands = NULL;
+    size_t count = 0;
+    shell_transform_status_t status = shell_transform_command_line(
+        source, strlen(source), NULL, &commands, &count);
+    shell_transformed_command_list_free(commands, count);
+    CHECK(status == SHELL_TRANSFORM_EPARSE);
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) !=
+          SHELL_SOURCE_COMPLETE);
+  }
+  static const char control[] = "echo $((1 + 2))";
+  shell_transformed_command_t **commands = NULL;
+  size_t count = 0;
+  shell_transform_status_t status = shell_transform_command_line(
+      control, sizeof(control) - 1, NULL, &commands, &count);
+  shell_transformed_command_list_free(commands, count);
+  CHECK(status == SHELL_TRANSFORM_OK);
+  return true;
+}
+
+static bool bracket_initial_extglob(void) {
+  CHECK(check_fast_features("echo [@(x)]",
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0));
+  CHECK(check_fast_features("echo [!@(x)]",
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0));
+  CHECK(check_fast_features("echo @(x)", SHELL_FEAT_EXTGLOB, SHELL_FEAT_GLOBS));
+  CHECK(check_fast_features("echo '[@(x)]'", 0,
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB));
+  return true;
+}
+
+static bool parameter_initial_extglob(void) {
+  static const char word[] = "[@(x)]";
+  CHECK(shell_source_word_glob_kinds(word, sizeof(word) - 1) ==
+        (SHELL_SOURCE_GLOB_PLAIN | SHELL_SOURCE_GLOB_EXTENDED));
+  CHECK(check_fast_features("echo ${x:-[@(x)]}",
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0));
+  CHECK(check_fast_features("echo ${x/a/[@(x)]}",
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0));
+  CHECK(check_fast_features("echo ${x:-@(x)}", SHELL_FEAT_EXTGLOB,
+                            SHELL_FEAT_GLOBS));
+  CHECK(check_fast_features("echo \"${x:-[@(x)]}\"", 0,
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB));
+  return true;
+}
+
+/* A clipped source view contains no recursive child. With exactly one
+ * remaining scanner level, a longer cached frame must not spuriously report
+ * a nesting refusal based on children outside the supplied bytes. Exercise
+ * each independent positive-cache consumer, including its cold control. */
+static bool clipped_cache_budget(const char *source, size_t clipped,
+                                 bool (*frame)(const char *, size_t, size_t,
+                                               size_t *)) {
+  size_t length = strlen(source);
+  bool ok = true;
+  for (unsigned warm = 0; warm < 2; ++warm) {
+    size_t after;
+    shell_source_operation_begin(source, length);
+    if (warm)
+      ok &= frame(source, length, 0, &after) && after == length;
+    for (size_t i = 1; i < SHELL_MAX_SUBCOMMANDS; ++i)
+      ok &= shell_source_scan_enter();
+    size_t epoch = shell_source_scan_limit_epoch;
+    ok &= !frame(source, clipped, 0, &after);
+    ok &= shell_source_scan_limit_epoch == epoch;
+    ok &= shell_source_scan_returned_height == 1;
+    for (size_t i = 1; i < SHELL_MAX_SUBCOMMANDS; ++i)
+      (void)shell_source_scan_leave();
+    ok &= frame(source, length, 0, &after) && after == length;
+    shell_source_operation_end();
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool clipped_arithmetic_cache_budget(void) {
+  return clipped_cache_budget("$(( $( :) ))", 4,
+                              shell_source_skip_arithmetic_expansion);
+}
+static bool clipped_parameter_cache_budget(void) {
+  return clipped_cache_budget("${x:-$( :)}", 5,
+                              shell_source_skip_parameter_expansion);
+}
+static bool clipped_quote_cache_budget(void) {
+  return clipped_cache_budget("\"$( :)\"", 1,
+                              shell_source_skip_complete_double_quote);
+}
+static bool clipped_parenthesis_cache_budget(void) {
+  return clipped_cache_budget("( $( :) )", 2,
+                              shell_source_find_balanced_parentheses);
+}
+
+static bool nested_case_array_features(void) {
+  static const char *const sources[] = {
+      "echo $(case x in x) a[i]=*;; esac)",
+      "echo $(case x in x) a[1|2]=x;; esac)",
+      "echo $(case x in x) a[i]=*;; y) b[i]=*;; esac)",
+      "echo $(case x in x) case y in y) a[i]=*;; esac;; esac)",
+      "echo $(case x in x) cat <<Q\nbody\nQ\na[i]=*;; esac)"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    CHECK(check_fast_features(sources[i], SHELL_FEAT_ARRAY | SHELL_FEAT_CASE,
+                              SHELL_FEAT_GLOBS | SHELL_FEAT_PIPELINE));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(sources[i], strlen(sources[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    bool correct = count == 1 && !commands[0].has_globs;
+    shell_commands_free(commands, count);
+    CHECK(correct);
+  }
+  CHECK(check_fast_features("echo $(case x in x) echo a[i]=*;; esac)",
+                            SHELL_FEAT_GLOBS | SHELL_FEAT_CASE,
+                            SHELL_FEAT_ARRAY));
+  return true;
+}
+
+static bool named_fd_after_brace(void) {
+  static const char *const sources[] = {"{ :; }{fd}>x",
+                                        "cat <<Q\n{ }{fd}>x\nQ\n:"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t start = (size_t)(strstr(source, "{fd}") - source), after;
+    CHECK(!shell_source_parse_named_fd_redirect(source, start, strlen(source),
+                                                &after));
+  }
+  static const char control[] = "{ :; } {fd}>x";
+  size_t after;
+  CHECK(shell_source_parse_named_fd_redirect(control, 7, sizeof(control) - 1,
+                                             &after));
+  return true;
+}
+
+typedef bool (*cache_frame_fn)(const char *, size_t, size_t, size_t *);
+
+static bool arithmetic_command_frame(const char *source, size_t length,
+                                     size_t start, size_t *after) {
+  size_t content, end;
+  return shell_source_arithmetic_command(source, length, start, &content, &end,
+                                         after) ==
+         SHELL_ARITHMETIC_FRAME_COMPLETE;
+}
+
+/* A cache hit for an unfinished frame must account for the complete children
+ * encountered before EOF, just as a cold walk would. A longer positive
+ * boundary must not prevent walking the children of a shorter view. */
+static bool unfinished_cache_budget(const char *source, size_t clipped,
+                                    size_t outer_depth, size_t height,
+                                    cache_frame_fn frame) {
+  size_t length = strlen(source);
+  bool ok = true;
+  for (unsigned warm = 0; warm < 3; ++warm) {
+    size_t after;
+    shell_source_operation_begin(source, length);
+    if (warm) {
+      bool complete = frame(source, length, 0, &after);
+      ok &= complete == (clipped < length);
+      if (complete)
+        ok &= after == length;
+      /* Mode 1 hits a preexisting fact directly at the nesting limit.
+       * Mode 2 also exercises a shallow clipped walk or negative hit. */
+      if (warm == 2) {
+        shell_source_scan_child(0);
+        ok &= !frame(source, clipped, 0, &after);
+        ok &= shell_source_scan_returned_height == height;
+      }
+    }
+    for (size_t i = 0; i < outer_depth; ++i)
+      ok &= shell_source_scan_enter();
+    size_t epoch = shell_source_scan_limit_epoch;
+    ok &= !frame(source, clipped, 0, &after);
+    ok &= shell_source_scan_limit_epoch != epoch;
+    for (size_t i = 0; i < outer_depth; ++i)
+      (void)shell_source_scan_leave();
+    ok &= frame(source, length, 0, &after) == (clipped < length);
+    if (clipped < length) {
+      ok &= after == length;
+      /* A clipped walk must not destroy the longer positive fact's height. */
+      for (size_t i = 0; i < outer_depth; ++i)
+        ok &= shell_source_scan_enter();
+      epoch = shell_source_scan_limit_epoch;
+      ok &= !frame(source, length, 0, &after);
+      ok &= shell_source_scan_limit_epoch != epoch;
+      for (size_t i = 0; i < outer_depth; ++i)
+        (void)shell_source_scan_leave();
+    }
+    shell_source_operation_end();
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool negative_parentheses_budget(void) {
+  const char source[] = "( $( :) ";
+  return unfinished_cache_budget(source, sizeof(source) - 1,
+                                 SHELL_MAX_SUBCOMMANDS - 1, 2,
+                                 shell_source_find_balanced_parentheses);
+}
+
+static bool negative_arithmetic_command_budget(void) {
+  const char source[] = "(( ( $( :) ";
+  return unfinished_cache_budget(source, sizeof(source) - 1,
+                                 SHELL_MAX_SUBCOMMANDS, 1,
+                                 arithmetic_command_frame);
+}
+
+static bool negative_array_budget(void) {
+  const char source[] = "[[ $( :) ";
+  return unfinished_cache_budget(source, sizeof(source) - 1,
+                                 SHELL_MAX_SUBCOMMANDS, 1,
+                                 shell_source_skip_array_subscript);
+}
+
+static bool clipped_arithmetic_command_budget(void) {
+  const char source[] = "(( $( :) ))";
+  return unfinished_cache_budget(source, sizeof(source) - 3,
+                                 SHELL_MAX_SUBCOMMANDS, 1,
+                                 arithmetic_command_frame);
+}
+
+static bool clipped_array_budget(void) {
+  const char source[] = "[[ $( :) ]]";
+  return unfinished_cache_budget(source, sizeof(source) - 3,
+                                 SHELL_MAX_SUBCOMMANDS, 1,
+                                 shell_source_skip_array_subscript);
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"nested case array features", nested_case_array_features},
+      {"named fd after brace", named_fd_after_brace},
+      {"negative parentheses budget", negative_parentheses_budget},
+      {"negative arithmetic command budget",
+       negative_arithmetic_command_budget},
+      {"negative array budget", negative_array_budget},
+      {"clipped arithmetic command budget", clipped_arithmetic_command_budget},
+      {"clipped array budget", clipped_array_budget},
+      {"arithmetic PID spelling", arithmetic_pid_spelling},
+      {"strict arithmetic frame", strict_arithmetic_frame},
+      {"bracket initial extglob", bracket_initial_extglob},
+      {"parameter initial extglob", parameter_initial_extglob},
+      {"clipped arithmetic cache budget", clipped_arithmetic_cache_budget},
+      {"clipped parameter cache budget", clipped_parameter_cache_budget},
+      {"clipped quote cache budget", clipped_quote_cache_budget},
+      {"clipped parenthesis cache budget", clipped_parenthesis_cache_budget},
+      {"substitution leading document subscript",
+       substitution_leading_document_subscript},
+      {"lookahead leading document subscript",
+       lookahead_leading_document_subscript},
+      {"substitution combined append subscript",
+       substitution_combined_append_subscript},
+      {"lookahead combined append subscript",
+       lookahead_combined_append_subscript},
+      {"first document sequence context", first_document_sequence_context},
+      {"later combined append operand frame",
+       later_combined_append_operand_frame},
+      {"named fd subscript punctuation", named_fd_subscript_punctuation},
+      {"named fd document punctuation", named_fd_document_punctuation},
+      {"substitution leading redirect subscript",
+       substitution_leading_redirect_subscript},
+      {"heredoc leading redirect subscript",
+       heredoc_leading_redirect_subscript},
+      {"protected bracket scratch", protected_bracket_scratch},
+      {"negative indexed assignment scratch",
+       negative_indexed_assignment_scratch},
+      {"negative declaration indexed scratch",
+       negative_declaration_indexed_scratch},
+      {"named fd non-word whitespace", named_fd_non_word_whitespace},
+      {"named fd raw close boundary", named_fd_raw_close_boundary},
+      {"heredoc reserved prefix subscript", heredoc_reserved_prefix_subscript},
+      {"clobber redirect features", clobber_redirect_features},
+      {"contextual subscript extglob features",
+       contextual_subscript_extglob_features},
+      {"bracket extglob features", bracket_extglob_features},
+      {"ordinary glob scratch", ordinary_glob_scratch},
+      {"ordinary expansion scratch", ordinary_expansion_scratch},
+      {"ordinary assignment scratch", ordinary_assignment_scratch},
+      {"declaration operand scratch", declaration_operand_scratch},
+      {"ordinary bracket draft capacity", ordinary_bracket_draft_capacity},
+      {"extglob depth fallback", extglob_depth_fallback},
+      {"indexed subscript feature scope", indexed_subscript_feature_scope},
+      {"indexed value pathname context", indexed_value_pathname_context},
+      {"indexed assignment word roles", indexed_assignment_word_roles},
+      {"declaration indexed pathname context",
+       declaration_indexed_pathname_context},
+      {"substitution contextual subscript", substitution_contextual_subscript},
+      {"heredoc contextual subscript", heredoc_contextual_subscript},
       {"literal redirect comment operand", literal_redirect_comment_operand},
       {"literal group brace word roles", literal_group_brace_word_roles},
       {"literal pid parameter spelling", literal_pid_parameter_spelling},
