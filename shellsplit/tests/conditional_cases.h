@@ -9,6 +9,9 @@ static const struct {
 } conditional_cases[] = {
     {"[[ x == x ]]", 2},
     {"[[ x == y ]]", 1},
+    {"[[ x == [ ]]", 1},
+    {"[[ 'x[' == x[ ]]", 2},
+    {"[[ 'x[tail' == x[* ]]", 2},
     {"[[ x == \"\"x ]]", 2},
     {"[[ x == x\"\" ]]", 2},
     {"[[ x == \\x ]]", 2},
@@ -317,7 +320,6 @@ static const char *const conditional_unsupported[] = {
     "[[ x =~",
     "[[ x == ? ]]",
     "[[ x == [xy] ]]",
-    "[[ x == [ ]]",
     "[[ x == @(x|y) ]]",
     "[[ x == *(x) ]]",
     "[[ x == ~/* ]]",

@@ -42,6 +42,7 @@ _Static_assert(sizeof(pattern_unit_t) + sizeof(size_t) + 1 <=
 typedef struct {
   pattern_unit_t *units;
   size_t length, run, max_run;
+  shell_source_glob_scan_t brackets;
   bool has_star, previous_star;
 } pattern_builder_t;
 
@@ -63,18 +64,22 @@ static SHELL_NONNULL(3) bool pattern_byte(unsigned char byte, bool quoted,
   return true;
 }
 
-/* This admission boundary accepts only literal bytes and active stars.
- * Unquoted parentheses belong to wider extglob syntax in a complete word;
- * quoted/escaped pattern metacharacters are ordinary literal bytes. */
-static bool supported_pattern_byte(unsigned char byte, bool quoted) {
-  return quoted || (byte != '?' && byte != '[' && byte != '(' && byte != ')');
+/* A bare '[' is literal unless it starts a complete bracket expression.
+ * Apply the same quote-aware subset to static conditional and case patterns.
+ * Unquoted '?' and extglob syntax remain outside that subset. */
+static SHELL_NONNULL(1) bool static_pattern_byte_supported(
+    shell_source_glob_scan_t *brackets, unsigned char byte, bool quoted) {
+  if (!quoted && (byte == '?' || byte == '(' || byte == ')'))
+    return false;
+  return !(brackets->states || (!quoted && byte == '[')) ||
+         !shell_source_glob_scan_step(brackets, byte, quoted);
 }
 
 static SHELL_NONNULL(3) bool admit_pattern_byte(unsigned char byte, bool quoted,
                                                 void *context) {
-  if (!supported_pattern_byte(byte, quoted))
-    return false;
-  return pattern_byte(byte, quoted, context);
+  pattern_builder_t *builder = context;
+  return static_pattern_byte_supported(&builder->brackets, byte, quoted) &&
+         pattern_byte(byte, quoted, context);
 }
 
 typedef struct {
@@ -87,14 +92,9 @@ typedef struct {
 static SHELL_NONNULL(3) bool case_pattern_byte(unsigned char byte, bool quoted,
                                                void *context) {
   SHELL_SOURCE_WORD_SCAN(1);
-  if (shell_source_work_exhausted() ||
-      (byte != '[' && !supported_pattern_byte(byte, quoted)))
-    return false;
   case_pattern_builder_t *builder = context;
-  /* An unmatched opener is literal. Recognize bracket expressions in the
-   * decoded stream so quoted bytes and empty fragments keep their roles. */
-  if ((builder->brackets.states || (!quoted && byte == '[')) &&
-      shell_source_glob_scan_step(&builder->brackets, byte, quoted))
+  if (shell_source_work_exhausted() ||
+      !static_pattern_byte_supported(&builder->brackets, byte, quoted))
     return false;
   if (!quoted && byte == '*') {
     if (builder->previous_star)

@@ -620,6 +620,25 @@ class ConditionalCommands(unittest.TestCase):
                         self.assertEqual(self.bash_result(source, locale=locale).returncode,
                                          0 if truth else 1)
 
+    def test_literal_open_brackets(self):
+        for source, truth in (
+                ("[[ 'x[' == x[ ]]", True),
+                ("[[ x == x[ ]]", False),
+                ("[[ 'x[' != x[ ]]", False),
+                ("[[ 'x[tail' == x[* ]]", True),
+                ("[[ 'x[' == x*[ ]]", True),
+                ('[[ "[]" == [""] ]]', True)):
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source).returncode,
+                                 0 if truth else 1)
+                self.assertEqual(self.probe_result(source, '--status'), 0)
+                self.assertEqual(self.probe_result(source), 2 if truth else 1)
+
+        for source in ("[[ a == [ab] ]]", "[[ a == [[:alpha:]] ]]"):
+            with self.subTest(source=source):
+                self.assertEqual(self.bash_result(source).returncode, 0)
+                self.assertEqual(self.probe_result(source, '--status'), 4)
+
     def test_tilde_comparisons(self):
         cases = (
             ("name=~", "name=/model-home", True),
