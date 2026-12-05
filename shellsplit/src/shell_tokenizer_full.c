@@ -367,6 +367,10 @@ static bool expansion_has_escape(const char *input, size_t start, size_t after,
  * the first escape (and skip a region containing no backslashes). */
 enum { WORD_REGION_ESCAPED = 1, WORD_REGION_QUOTED = 2 };
 
+static bool parameter_operand_has_quote(const char *input, size_t start,
+                                        size_t after, bool in_double,
+                                        unsigned depth);
+
 static unsigned word_region_metadata(const char *input, size_t start,
                                      size_t end, bool inherited_double,
                                      bool parameter_word, bool heredoc,
@@ -453,8 +457,12 @@ static unsigned word_region_metadata(const char *input, size_t start,
     }
     if (!heredoc && c == '$' &&
         shell_source_skip_variable_expansion(input, end, pos, &after)) {
-      if (expansion_has_escape(input, pos, after, in_double, depth))
+      if ((requested & WORD_REGION_ESCAPED) &&
+          expansion_has_escape(input, pos, after, in_double, depth))
         flags |= WORD_REGION_ESCAPED;
+      if ((requested & WORD_REGION_QUOTED) &&
+          parameter_operand_has_quote(input, pos, after, in_double, depth))
+        flags |= WORD_REGION_QUOTED;
       pos = after;
       continue;
     }
@@ -498,6 +506,31 @@ static bool word_region_has_escape(const char *input, size_t start, size_t end,
           WORD_REGION_ESCAPED) != 0;
 }
 
+/* Quotes in parameter word operands belong to the outer lexical word. */
+static bool parameter_operand_has_quote(const char *input, size_t start,
+                                        size_t after, bool in_double,
+                                        unsigned depth) {
+  if (depth >= SHELL_MAX_SUBCOMMANDS ||
+      (!memchr(input + start, '\'', after - start) &&
+       !memchr(input + start, '"', after - start)))
+    return false;
+  size_t brace, op, operand;
+  if (input[start] != '$' ||
+      !shell_source_logical_next_is(input, after, start, '{', &brace) ||
+      !shell_source_skip_parameter_selector(input, after, brace + 1, &op) ||
+      op >= after - 1 ||
+      !shell_source_parameter_word_operator(input, after, op, &operand))
+    return false;
+  shell_source_parameter_operand_t kind =
+      shell_source_parameter_operand(input, after, op);
+  return kind != SHELL_SOURCE_PARAMETER_SUBSTRING &&
+         (word_region_metadata(input, operand, after - 1,
+                               in_double && kind == SHELL_SOURCE_PARAMETER_WORD,
+                               true, false, depth + 1, WORD_REGION_QUOTED,
+                               false) &
+          WORD_REGION_QUOTED) != 0;
+}
+
 static bool parse_variable(shell_tokenizer_state_t *state,
                            shell_token_t *token) {
   if (state->position >= state->length)
@@ -518,19 +551,17 @@ static bool parse_variable(shell_tokenizer_state_t *state,
   if (state->position < state->length && state->input[state->position] == '{') {
     size_t after = 0;
     if (!shell_source_skip_parameter_expansion(state->input, state->length,
-                                               start, &after)) {
-      /* Preserve the existing final malformed-expansion check after callers
-       * restore the token position. */
-      state->brace_depth++;
+                                               start, &after))
       return false;
-    }
     state->position = after;
     token->type =
         is_quoted ? SHELL_TOKEN_VARIABLE_QUOTED : SHELL_TOKEN_VARIABLE;
     token->start = state->input + start;
     token->length = state->position - start;
     token->position = start;
-    token->is_quoted = is_quoted;
+    token->is_quoted =
+        is_quoted ||
+        parameter_operand_has_quote(state->input, start, after, is_quoted, 0);
     token->is_escaped = escaped || expansion_has_escape(state->input, start,
                                                         after, is_quoted, 0);
     return true;
@@ -599,18 +630,24 @@ static bool quoted_token_has_variable(const shell_token_t *token) {
 
 static bool parse_process_substitution(shell_tokenizer_state_t *state,
                                        shell_token_t *token, size_t start_pos,
-                                       bool is_quoted) {
+                                       bool is_quoted, bool retain_unfinished) {
   size_t open = 0;
   if (!shell_source_process_substitution_open(state->input, state->length,
                                               start_pos, &open))
     return false;
 
   size_t position = 0;
-  if (!shell_source_find_balanced_parentheses(state->input, state->length, open,
-                                              &position))
-    return false;
+  bool complete = shell_source_find_balanced_parentheses(
+      state->input, state->length, open, &position);
+  if (!complete) {
+    /* The public lexical iterator retains the received child as opaque data.
+     * Internal list admission keeps its existing redirect/group error path. */
+    if (!retain_unfinished)
+      return false;
+    position = state->length;
+  }
 
-  token->type = SHELL_TOKEN_PROCESS_SUB;
+  token->type = complete ? SHELL_TOKEN_PROCESS_SUB : SHELL_TOKEN_ARGUMENT;
   token->start = state->input + start_pos;
   token->length = position - start_pos;
   token->position = start_pos;
@@ -750,7 +787,8 @@ static bool parse_subshell(shell_tokenizer_state_t *state,
       token->length = state->length - start;
       token->position = start;
       token->is_quoted = is_quoted;
-      token->is_escaped = open != start + 1;
+      token->is_escaped =
+          unfinished_expansion_has_escape(state->input, start, state->length);
       state->position = state->length;
       return true;
     }
@@ -767,10 +805,13 @@ static bool parse_subshell(shell_tokenizer_state_t *state,
   // Parse legacy backtick command substitution (`...`).
   if (state->input[state->position] == '`') {
     size_t after = 0;
-    if (!shell_source_skip_complete_backtick(state->input, state->length,
-                                             state->position, &after))
-      return false;
-    token->type = SHELL_TOKEN_SUBSHELL;
+    bool complete = shell_source_skip_complete_backtick(
+        state->input, state->length, state->position, &after);
+    /* As with an unfinished $(...), nested list punctuation cannot become
+     * outer grammar merely because the closing delimiter was not received. */
+    if (!complete)
+      after = state->length;
+    token->type = complete ? SHELL_TOKEN_SUBSHELL : SHELL_TOKEN_ARGUMENT;
     token->start = state->input + start;
     token->length = after - start;
     token->position = start;
@@ -892,7 +933,8 @@ static bool consume_quoted_expansion(shell_tokenizer_state_t *state,
 }
 
 static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
-    shell_tokenizer_state_t *state, shell_token_t *token) {
+    shell_tokenizer_state_t *state, shell_token_t *token,
+    bool public_diagnostics) {
   memset(token, 0, sizeof(*token));
   token->type = SHELL_TOKEN_END;
   if ((state->input == NULL) || (state->position >= state->length)) {
@@ -1067,16 +1109,11 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     size_t dollar_next = shell_source_logical_following(
         state->input, state->length, state->position);
     if (dollar_next < state->length && state->input[dollar_next] == '{') {
-      // This is a ${...} variable - try to parse it
-      // Note: parse_variable increments brace_depth when entering ${...}
-      // If it fails, we should NOT restore brace_depth - let final check catch
-      // unclosed braces
       if (parse_variable(state, token)) {
         return shell_token_return_current_group_context(state, token);
       }
-      // On failure, reset position but NOT brace_depth - the unclosed brace
-      // will be caught by the final check in shell_tokenize_commands
       state->position = start_pos;
+      goto ordinary_word;
     }
     size_t arithmetic_open = 0;
     if (shell_source_dollar_arithmetic_open(
@@ -1109,13 +1146,9 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 
     // Only parse variable if not in arithmetic
     if (!state->in_arithmetic) {
-      // Save brace_depth in case parse_variable modifies it and returns false
-      int saved_brace_depth = state->brace_depth;
       if (parse_variable(state, token)) {
         return shell_token_return_current_group_context(state, token);
       }
-      // Restore brace_depth on failure - parse_variable may have modified it
-      state->brace_depth = saved_brace_depth;
       state->position = start_pos;
     }
   }
@@ -1294,7 +1327,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     size_t logical_next = shell_source_logical_following(
         state->input, state->length, state->position);
     if (current_char == '<' || current_char == '>') {
-      if (parse_process_substitution(state, token, start_pos, is_quoted))
+      if (parse_process_substitution(state, token, start_pos, is_quoted,
+                                     public_diagnostics))
         return shell_token_return_current_group_context(state, token);
       return full_redirect_token(state, token, start_pos, start_pos, false);
     }
@@ -1513,8 +1547,20 @@ ordinary_word:
                                                  state->position, &after)) {
           word_had_escapes |= expansion_has_escape(
               state->input, state->position, after, false, 0);
+          word_had_quotes |= parameter_operand_has_quote(
+              state->input, state->position, after, false, 0);
           state->position = after;
           continue;
+        }
+        if (shell_source_logical_next_is(state->input, state->length,
+                                         state->position, '{', NULL)) {
+          /* An unfinished braced expansion owns the remaining source. Its
+           * operand cannot supply outer operators or complete outer quotes. */
+          word_had_escapes |= unfinished_expansion_has_escape(
+              state->input, state->position, state->length);
+          state->brace_depth++;
+          state->position = state->length;
+          break;
         }
       }
       size_t extglob_after = 0;
@@ -1656,7 +1702,7 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     state->lexical_redirect_operand = false;
     state->lexical_prefix = 0;
   }
-  if (!shell_tokenizer_next_raw(state, token))
+  if (!shell_tokenizer_next_raw(state, token, frame_cases))
     return false;
   SHELL_SOURCE_WORD_SCAN(1);
   if (case_data) {

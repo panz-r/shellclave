@@ -5168,6 +5168,136 @@ static void semantics_test_unfinished_word_metadata(void) {
   }
 }
 
+/* Received expansions own their nested source even without a closing byte.
+ * Diagnostic tokenization must not promote a nested separator or redirect
+ * into the outer list. The allocating API still rejects incomplete parameters
+ * and process substitutions, but tolerates opaque backtick/$() prefixes. */
+static void semantics_test_unfinished_expansion_scope(void) {
+  static const struct {
+    const char *word;
+    bool escaped, open_parameter;
+    shell_tokenize_status_t status;
+  } cases[] = {
+      {"`printf x; echo y", false, false, SHELL_TOKENIZE_OK},
+      {"`printf x | cat", false, false, SHELL_TOKENIZE_OK},
+      {"`printf x\necho y", false, false, SHELL_TOKENIZE_OK},
+      {"$(printf x; echo y", false, false, SHELL_TOKENIZE_OK},
+      {"$(\\\n(1", true, false, SHELL_TOKENIZE_OK},
+      {"$((1", false, false, SHELL_TOKENIZE_OK},
+      {"<(printf x; echo y", false, false, SHELL_TOKENIZE_EPARSE},
+      {">(printf x | cat", false, false, SHELL_TOKENIZE_EPARSE},
+      {"<\\\n(printf x; echo y", true, false, SHELL_TOKENIZE_EPARSE},
+      {"${v:-a; echo y", false, true, SHELL_TOKENIZE_EPARSE},
+      {"x${v:-a; echo y", false, true, SHELL_TOKENIZE_EPARSE},
+      {"x${v:-\"a\"", false, true, SHELL_TOKENIZE_EPARSE},
+      {"x$\\\n{v:-a; echo y", true, true, SHELL_TOKENIZE_EPARSE},
+      {"${v:-a | cat", false, true, SHELL_TOKENIZE_EPARSE},
+  };
+  const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                 .strict_mode = true};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "echo %s", cases[i].word);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 5 && token.length == strlen(cases[i].word));
+    CHECK(!token.is_quoted && token.is_escaped == cases[i].escaped &&
+          token.group_depth == 0 && state.paren_depth == 0 &&
+          (state.brace_depth != 0) == cases[i].open_parameter);
+    CHECK(!shell_tokenizer_next(&state, &token));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, (size_t)n, &commands, &count) ==
+          cases[i].status);
+    if (cases[i].status == SHELL_TOKENIZE_OK) {
+      CHECK(count == 1 && commands[0].token_count == 2);
+      CHECK(commands[0].tokens[1].position == 5 &&
+            commands[0].tokens[1].length == strlen(cases[i].word) &&
+            commands[0].tokens[1].is_escaped == cases[i].escaped);
+    } else {
+      CHECK(commands == NULL && count == 0);
+    }
+    shell_commands_free(commands, count);
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_fast(source, (size_t)n, &strict, &fast) == SHELL_EPARSE);
+    shell_processed_commands_t processed = {0};
+    CHECK(shell_process_commands(source, (size_t)n, NULL, &processed) ==
+              SHELL_PROCESS_EPARSE &&
+          processed.commands == NULL && processed.command_count == 0);
+    shell_processed_commands_free(&processed);
+  }
+  static const char *const complete[] = {
+      "echo `printf x; echo y`",
+      "echo $(printf x; echo y)",
+      "echo $((1))",
+      "echo <(printf x; echo y)",
+      "echo >(printf x)",
+      "echo ${v:-a; echo y}",
+      "echo x${v:-a; echo y}",
+  };
+  for (size_t i = 0; i < sizeof(complete) / sizeof(complete[0]); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(complete[i], strlen(complete[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    CHECK(count == 1 && commands[0].token_count == 2);
+    shell_commands_free(commands, count);
+  }
+}
+
+/* A parameter's word operand owns its quote syntax; an executable or
+ * arithmetic child remains opaque. Apply the same rule to every token path. */
+static void semantics_test_parameter_operand_quotes(void) {
+  static const struct {
+    const char *word;
+    bool quoted, escaped;
+  } cases[] = {
+      {"${v:-plain}", false, false},
+      {"${v:-'q'}", true, false},
+      {"${v:-\"q\"}", true, false},
+      {"${v:-$'q\\n'}", true, true},
+      {"${v:-\\\"q}", false, true},
+      {"${v:-$(printf 'q')}", false, false},
+      {"${v:-${u:-'q'}}", true, false},
+      {"${v#'q'}", true, false},
+      {"x${v:-plain}", false, false},
+      {"x${v:-'q'}", true, false},
+      {"x${v:-\"q\"}", true, false},
+      {"x${v:-$(printf 'q')}", false, false},
+      {"x${v:-${u:-'q'}}", true, false},
+      {"@(${v:-\"q\"}|b)", true, false},
+      {"@(${v:-$(printf 'q')}|b)", false, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "echo %s", cases[i].word);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 5 && token.length == strlen(cases[i].word) &&
+          token.is_quoted == cases[i].quoted &&
+          token.is_escaped == cases[i].escaped);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, (size_t)n, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 1 && commands[0].token_count == 2);
+    const shell_token_t *retained = &commands[0].tokens[1];
+    CHECK(retained->position == token.position &&
+          retained->length == token.length && retained->type == token.type &&
+          retained->is_quoted == token.is_quoted &&
+          retained->is_escaped == token.is_escaped);
+    shell_commands_free(commands, count);
+  }
+}
+
 /* The byte boundary must not certify input or initialize a public iterator
  * after its operation's work allowance has been consumed. */
 static void semantics_test_admission_work_limit(void) {
@@ -6294,6 +6424,8 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_framed_escape_metadata();
   semantics_test_pattern_quote_metadata();
   semantics_test_unfinished_word_metadata();
+  semantics_test_unfinished_expansion_scope();
+  semantics_test_parameter_operand_quotes();
   semantics_test_admission_work_limit();
   semantics_test_array_region_metadata();
   semantics_test_static_word_boundaries();

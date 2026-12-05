@@ -89,7 +89,7 @@ typedef struct {
   const char *start;       // Pointer to start of token in original string
   size_t length;           // Length of token
   size_t position;         // Position in original string
-  bool is_quoted;          // True if token is quoted
+  bool is_quoted;          // Quote syntax owned by this lexical token
   bool is_escaped;         // True if token contains escapes
   size_t group_depth;      // Enclosing command-group nesting depth
   uint8_t group_kinds;     // shell_group_kind_t bitset of enclosing groups
@@ -221,6 +221,9 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
  * Get the next lexical token. A heredoc declaration is one
  * SHELL_TOKEN_HEREDOC token spanning `<<` and its delimiter; its body and
  * terminator are opaque data and are skipped after the declaration line.
+ * Unfinished substitution prefixes retain their received child source rather
+ * than exposing nested list punctuation as outer grammar. Lexical tokens
+ * alone do not establish complete-source syntax admission.
  * State must be initialized by shell_tokenizer_init(); both pointers are
  * required. At exhaustion, token is cleared and set to SHELL_TOKEN_END.
  */
