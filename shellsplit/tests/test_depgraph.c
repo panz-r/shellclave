@@ -2366,6 +2366,120 @@ TEST(bash_stdin_code_startup_value_reexpansion) {
   pass_count++;
 }
 
+/* Every row exercises the accepted source-to-graph path, not a private
+ * invocation helper. The validator must accept the corrected metadata too. */
+TEST(bash_stdin_code_startup_regressions) {
+  static const struct {
+    const char *input;
+    const char *cwd;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      /* Assignment names borrow physical source spans with continuations. */
+      {"BA\\\nSH_ENV=/dev/stdin bash -c :", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"E\\\nNV=/dev/stdin bash --posix -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin BA\\\nSH_ENV=/dev/null bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/null BA\\\nSH_ENV=/dev/stdin bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Relative suffixes, redundant separators, and parent components. */
+      {"bash fd/0", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ./fd//./0", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash self/fd/0", "/proc", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash thread-self/fd/0", "/proc", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash fd/0", "/proc/self", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash fd/0", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash fd/1", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash .//stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash .//./0", "/proc/self/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash .//stdin", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash ./shm/../stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ../fd/0", "/dev/shm", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ./shm/../stdin", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash ./shm/../stdin/", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile fd/0 -i -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --init-file .//stdin -i -c :", "/dev",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile ./shm/../stdin -i -c :", "/dev",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile fd/0 -c :", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -c : fd/0", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=fd/0 bash -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=.//stdin bash -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=./shm/../stdin bash -c :", "/dev",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=fd/0; bash --posix -i -c :", "/dev",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* An empty unquoted assignment has the same value as a quoted one. */
+      {"BASH_ENV= bash -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin BASH_ENV= bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; BASH_ENV=; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      /* Attached and repeated printf targets are recognized before format
+       * processing. Ordinary format operands are not variable names. */
+      {"export BASH_ENV=/dev/null; printf -vBASH_ENV /dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf -v'BASH_ENV' /dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf -v OTHER -v BASH_ENV /dev/stdin; "
+       "bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; printf -vOTHER -vENV /dev/stdin; "
+       "bash --posix -i -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf -v BASH_ENV -v OTHER /dev/stdin; "
+       "bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; printf -- -v BASH_ENV; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; printf %s -v BASH_ENV; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      /* Lowercase attributes affect declaration operands and later writes. */
+      {"export BASH_ENV=/dev/null; declare -l BASH_ENV=/DEV/STDIN; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -lx BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/DEV/STDIN; declare -l BASH_ENV; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; typeset -l BASH_ENV; "
+       "BASH_ENV=/DEV/STDIN; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -l BASH_ENV; export BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -lx BASH_ENV=/DEV/NULL; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -l BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      /* Read option operands and non-writing polls cannot modify the name. */
+      {"export BASH_ENV=/dev/null; read -p BASH_ENV OTHER; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; read -d BASH_ENV OTHER; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; read -t 0 BASH_ENV; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; read -p prompt BASH_ENV; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin; export BASH_ENV=/dev/null; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse_cwd(cases[i].input, cases[i].cwd, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    if (graph.nodes[last_command].cmd.stdin_code != cases[i].expected)
+      printf("\n    stdin code: %s => %d (expected %d)\n", cases[i].input,
+             graph.nodes[last_command].cmd.stdin_code, cases[i].expected);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -15365,6 +15479,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_cwd_descriptor_aliases);
   RUN(bash_stdin_code_startup_relative_names);
   RUN(bash_stdin_code_startup_value_reexpansion);
+  RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);
