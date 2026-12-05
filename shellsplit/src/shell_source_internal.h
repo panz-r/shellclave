@@ -3050,21 +3050,35 @@ static inline SHELL_NONNULL(1, 3) shell_source_parameter_status_t
              : SHELL_SOURCE_PARAMETER_COMPLETE;
 }
 
-/* Skip the parameter selector immediately after `${`.  `#` prefixes the
- * length form except where it is the special `$#` selector; `!` prefixes
- * indirection unless it is `${!}`. An array subscript is retained structurally
- * so shell_semantics.c can subsequently reject unsupported array semantics
- * without misclassifying the enclosing expansion. */
-/* Recognize only the selector's scalar head. The word walker consumes a
- * following subscript in its forward scope stream; it never balances that
- * suffix merely to revisit it. Required source span and outputs are distinct;
- * position <= length. after retains forward progress on every status, rather
- * than making EOF consumers infer it from the original selector start. */
-static SHELL_NONNULL(1, 4, 5) inline shell_source_parameter_status_t
+static inline bool shell_source_parameter_indirect_target(unsigned char c) {
+  return shell_ascii_alpha(c) || shell_ascii_digit(c) || c == '_' || c == '#' ||
+         c == '?' || c == '@' || c == '*';
+}
+
+/* next is the logical byte after an initial '#' and precedes EOF.
+ * A named or positional target is a length form. A special target is a
+ * length form only immediately before the closer, as in `${#?}`. */
+static inline SHELL_NONNULL(1) bool shell_source_parameter_hash_is_length(
+    const char *input, size_t length, size_t next) {
+  unsigned char c = (unsigned char)input[next];
+  if (shell_ascii_alpha(c) || shell_ascii_digit(c) || c == '_')
+    return true;
+  if (!shell_source_parameter_is_special(c))
+    return false;
+  size_t following = shell_source_logical_following(input, length, next);
+  return following < length && input[following] == '}';
+}
+
+/* Recognize the scalar selector after `${` and report any length or
+ * indirection prefix. The word walker consumes subscripts separately.
+ * Input and outputs are distinct, position <= length, and after retains
+ * forward progress on every status. */
+static SHELL_NONNULL(1, 4, 5, 6) inline shell_source_parameter_status_t
     shell_source_skip_parameter_head(const char *input, size_t length,
                                      size_t position, size_t *after,
-                                     bool *indirect) {
+                                     bool *indirect, bool *length_operator) {
   *indirect = false;
+  *length_operator = false;
   position = shell_source_skip_escaped_line_endings(input, length, position);
   *after = position;
   if (shell_source_parameter_at_eof(input, length, position))
@@ -3078,21 +3092,26 @@ static SHELL_NONNULL(1, 4, 5) inline shell_source_parameter_status_t
       *after = next;
       return SHELL_SOURCE_PARAMETER_COMPLETE;
     }
-    /* `${##word}` means pattern removal from the special `$#`, not the
-     * length of a parameter named `#word`. Leave the first `#` for the base
-     * selector so the second one is recognized as its operator. */
-    if (input[next] != '#')
+    if (shell_source_parameter_hash_is_length(input, length, next)) {
       position = next;
+      *length_operator = true;
+    }
   } else if (input[position] == '!') {
-    position = shell_source_logical_following(input, length, position);
-    *after = position;
-    if (shell_source_parameter_at_eof(input, length, position))
+    size_t next = shell_source_logical_following(input, length, position);
+    *after = next;
+    if (shell_source_parameter_at_eof(input, length, next))
       return SHELL_SOURCE_PARAMETER_INCOMPLETE;
-    if (input[position] == '}') {
-      *after = position;
+    if (input[next] == '}') {
+      *after = next;
       return SHELL_SOURCE_PARAMETER_COMPLETE;
     }
-    *indirect = true;
+    /* `!` starts indirection only for Bash's legal indirect targets. For any
+     * other following byte it remains the special `$!` selector and that byte
+     * is parsed as the parameter operator. */
+    if (shell_source_parameter_indirect_target((unsigned char)input[next])) {
+      position = next;
+      *indirect = true;
+    }
   }
 
   shell_source_parameter_status_t status =
@@ -3108,9 +3127,9 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_parameter_selector(
     const char *input, size_t length, size_t position, size_t *after) {
   if (position >= length)
     return false;
-  bool indirect;
+  bool indirect, length_operator;
   if (shell_source_skip_parameter_head(input, length, position, &position,
-                                       &indirect) !=
+                                       &indirect, &length_operator) !=
       SHELL_SOURCE_PARAMETER_COMPLETE)
     return false;
   position = shell_source_skip_escaped_line_endings(input, length, position);
@@ -4472,16 +4491,10 @@ shell_source_accept_expansion_byte(shell_source_expansion_scope_t *scope,
  * category without copying a name or rescanning its operand. */
 static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
     const char *input, size_t length, size_t selector,
-    shell_source_substitution_scan_t *scan) {
-  bool indirect = input[selector] == '!';
-  bool length_operator = false;
-  if (input[selector] == '#' || input[selector] == '!') {
-    size_t next = shell_source_logical_following(input, length, selector);
-    if (next < length && input[next] != '}') {
-      length_operator = input[selector] == '#';
-      selector = next;
-    }
-  }
+    shell_source_substitution_scan_t *scan, bool indirect,
+    bool length_operator) {
+  if (indirect || length_operator)
+    selector = shell_source_logical_following(input, length, selector);
   if (scan->parameter_visitor && !indirect && !scan->arithmetic_depth &&
       !scan->scope.arithmetic_scope &&
       (shell_ascii_alpha((unsigned char)input[selector]) ||
@@ -4609,6 +4622,19 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
          * `:-`, `:=`, `:+`, `:?` and of a substring offset. */
         if (shell_source_parameter_at_eof(input, length, operator_position))
           return SHELL_SOURCE_SCAN_INCOMPLETE;
+      }
+      if (has_word && input[operator_position] == '@') {
+        static const char transforms[] = "akuAEKLPQU";
+        if (shell_source_parameter_at_eof(input, length, word_start))
+          return SHELL_SOURCE_SCAN_INCOMPLETE;
+        if (!memchr(transforms, input[word_start], sizeof(transforms) - 1))
+          return SHELL_SOURCE_SCAN_MALFORMED;
+        size_t closer =
+            shell_source_logical_following(input, length, word_start);
+        if (shell_source_parameter_at_eof(input, length, closer))
+          return SHELL_SOURCE_SCAN_INCOMPLETE;
+        if (input[closer] != '}')
+          return SHELL_SOURCE_SCAN_MALFORMED;
       }
       bool conditional =
           has_word &&
@@ -4881,9 +4907,9 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       size_t selector =
           shell_source_skip_escaped_line_endings(input, length, brace + 1);
       size_t head_after = 0;
-      bool indirect;
+      bool indirect, length_operator;
       shell_source_parameter_status_t head = shell_source_skip_parameter_head(
-          input, length, selector, &head_after, &indirect);
+          input, length, selector, &head_after, &indirect, &length_operator);
       if (head != SHELL_SOURCE_PARAMETER_COMPLETE) {
         scan->position = head_after;
         return head == SHELL_SOURCE_PARAMETER_INCOMPLETE
@@ -4894,7 +4920,8 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
         scan->exhausted = true;
         return SHELL_SOURCE_SCAN_MALFORMED;
       }
-      shell_source_note_parameter(input, length, selector, scan);
+      shell_source_note_parameter(input, length, selector, scan, indirect,
+                                  length_operator);
       shell_source_clear_expansion_prefix(scope);
       unsigned ansi_owner = shell_source_child_ansi_owner(scan);
       scan->scopes[scan->scope_count++] = *scope;
@@ -5011,7 +5038,8 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
                                                &variable_after)) {
         size_t selector =
             shell_source_logical_following(input, length, position);
-        shell_source_note_parameter(input, variable_after, selector, scan);
+        shell_source_note_parameter(input, variable_after, selector, scan,
+                                    false, false);
         shell_source_clear_expansion_prefix(scope);
         scan->position = variable_after;
         continue;

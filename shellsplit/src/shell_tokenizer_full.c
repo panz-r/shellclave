@@ -299,9 +299,11 @@ static bool expansion_header_has_escape(const char *input, size_t start,
                                     input, after - 1) != after - 1;
   if (next < after && input[next] == '{') {
     size_t end = next + 1;
-    bool indirect;
-    if (shell_source_skip_parameter_head(input, after, end, &end, &indirect) ==
+    bool indirect, length_operator;
+    if (shell_source_skip_parameter_head(input, after, end, &end, &indirect,
+                                         &length_operator) ==
         SHELL_SOURCE_PARAMETER_COMPLETE) {
+      (void)length_operator;
       end = shell_source_skip_escaped_line_endings(input, after, end);
       return memchr(input + next + 1, '\\', end - next - 1) != NULL;
     }

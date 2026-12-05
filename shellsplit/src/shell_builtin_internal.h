@@ -911,9 +911,10 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_guarantees_argument(
     return false; /* The only non-scalar unbraced selector is $@. */
   size_t head = shell_source_logical_following(word, length, brace);
   size_t selector_end = head;
-  bool indirect;
-  (void)shell_source_skip_parameter_head(word, length, selector_end,
-                                         &selector_end, &indirect);
+  bool indirect, length_operator;
+  (void)shell_source_skip_parameter_head(
+      word, length, selector_end, &selector_end, &indirect, &length_operator);
+  (void)length_operator;
   selector_end =
       shell_source_skip_escaped_line_endings(word, length, selector_end);
   if (indirect)

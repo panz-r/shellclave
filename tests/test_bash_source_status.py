@@ -1485,6 +1485,54 @@ class SourceStatusContract(unittest.TestCase):
                     self.assertEqual(extglob_syntax(source), 0)
                     self.assertEqual(self.classify(source), 4)
 
+    def test_special_parameter_operator_disambiguation(self):
+        # Bash 5.3 treats these as operations on the direct special parameters
+        # $# and $!, not as length/indirect prefixes.
+        groups = {
+            "dollar_hash_word": (
+                b"echo ${#:-fallback}", b"echo ${#-fallback}",
+                b"echo ${#=fallback}", b"echo ${#+alternate}",
+                b"echo ${#?message}"),
+            "dollar_hash_percent_remove": (
+                b"echo ${#%pattern}", b"echo ${#%%pattern}"),
+            "dollar_hash_substitute": (
+                b"echo ${#/pattern/replacement}",
+                b"echo ${#//pattern/replacement}"),
+            "dollar_hash_transform": (b"echo ${#@Q}",),
+            "special_lengths": (b"echo ${##}", b"echo ${#?}", b"echo ${#@}"),
+            "dollar_bang_word": (
+                b"sleep 0 & echo ${!:-fallback}",
+                b"sleep 0 & echo ${!-fallback}",
+                b"sleep 0 & echo ${!+alternate}",
+                b"sleep 0 & echo ${!:?message}"),
+            "dollar_bang_percent_remove": (
+                b"sleep 0 & echo ${!%pattern}",
+                b"sleep 0 & echo ${!%%pattern}"),
+            "dollar_bang_substitute": (
+                b"sleep 0 & echo ${!/pattern/replacement}",
+                b"sleep 0 & echo ${!//pattern/replacement}"),
+            "dollar_bang_uppercase": (
+                b"sleep 0 & echo ${!^pattern}",
+                b"sleep 0 & echo ${!^^pattern}"),
+            "dollar_bang_lowercase": (
+                b"sleep 0 & echo ${!,pattern}",
+                b"sleep 0 & echo ${!,,pattern}"),
+        }
+        for group, sources in groups.items():
+            for source in sources:
+                with self.subTest(group=group, source=source):
+                    self.assertEqual(self.syntax(source), 0)
+                    self.assertEqual(self.classify(source), 0)
+        for source in (b"echo ${#@.}", b"echo ${#@QQ}"):
+            with self.subTest(source=source):
+                result = subprocess.run(
+                    [self.bash, "--noprofile", "--norc", "-p", "-c", source],
+                    capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.classify(source), 4)
+        for source in (b"echo ${#@", b"echo ${#@Q"):
+            self.assertEqual(self.classify(source), 1)
+
     def test_incomplete_is_not_a_complete_source_verdict(self):
         self.assertEqual(self.classify(b"cat <<"), 1)
         self.assertEqual(self.classify(b"cat <<EOF\npayload\n"), 1)
