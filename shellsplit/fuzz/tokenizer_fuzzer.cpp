@@ -6107,6 +6107,13 @@ static int test_tokenizer_state(const char *input, size_t length) {
     shell_keyword_kind_t keyword = SHELL_KEYWORD_NONE;
     if (expect_command || after_compound || group_command_position)
       keyword = tokenizer_if_keyword(input, length, token);
+    /* `then`, `elif`, and `else` are structural only while an `if` is open.
+     * The diagnostic allocator retains an unmatched word; `fi` remains a
+     * group terminator even without a matching `if`. */
+    if (if_depth_before == 0 &&
+        (keyword == SHELL_KEYWORD_THEN || keyword == SHELL_KEYWORD_ELIF ||
+         keyword == SHELL_KEYWORD_ELSE))
+      keyword = SHELL_KEYWORD_NONE;
     /* A pending case body blocks then/elif/else from an if outside that case.
      * The diagnostic allocator retains such a word in its current command.
      * An if opened inside the innermost case still owns its delimiters. */
@@ -8008,6 +8015,9 @@ static void run_fixed_oracles() {
       "case x in x) case y in y) :;; esac >out;; esac",
       ("if true; case value in v0lue) echo match;; then echo yes; fi; "
        "case value in v0lue) echo match;; esac\n"),
+      "x; then for f in y; do :; done",
+      "x; elif for f in y; do :; done",
+      "x; else for f in y; do :; done",
   };
   for (const char *source : iterator_boundaries)
     if (test_tokenizer_state(source, strlen(source))) {
