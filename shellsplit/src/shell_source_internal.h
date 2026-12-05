@@ -4452,7 +4452,8 @@ static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
   scan->has_variables = true;
   scan->has_positional |=
       shell_ascii_digit((unsigned char)input[selector]) != 0;
-  scan->has_special |= shell_source_parameter_is_special(input[selector]);
+  scan->has_special |=
+      shell_source_parameter_is_special((unsigned char)input[selector]);
   scan->has_list_parameter |=
       !length_operator && (input[selector] == '@' || input[selector] == '*');
 }

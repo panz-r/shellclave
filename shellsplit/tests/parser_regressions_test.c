@@ -113,6 +113,58 @@ static bool closed_expression_failed_child_extent(void) {
   return true;
 }
 
+/* Bash recognizes `((` as an arithmetic-command opener only when the
+ * matching interior `)` is followed by a physically adjacent second `)`.
+ * Otherwise it falls back to two nested subshells for compatibility. Keep the
+ * draft and strict parsers aligned on both sides of that ambiguity. */
+static bool arithmetic_command_subshell_fallback(void) {
+  static const struct {
+    const char *source;
+    shell_command_kind_t kind;
+    uint32_t header_count;
+    size_t arithmetic_start, arithmetic_length;
+  } cases[] = {
+      {"((1))", SHELL_COMMAND_ARITHMETIC, 1, 2, 1},
+      {"(( (1) ))", SHELL_COMMAND_ARITHMETIC, 1, 2, 5},
+      {"((1) )", SHELL_COMMAND_GROUP, 3, 0, 0},
+      {"((1)\n)", SHELL_COMMAND_GROUP, 3, 0, 0},
+      {"((1)\\\n)", SHELL_COMMAND_GROUP, 3, 0, 0},
+      {"((1+2)\n)", SHELL_COMMAND_GROUP, 3, 0, 0},
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == length &&
+          draft.header_count == cases[i].header_count);
+    CHECK(draft.headers[0].kind == cases[i].kind && draft.headers[0].compound &&
+          draft.headers[0].complete && draft.headers[0].source.start == 0 &&
+          draft.headers[0].source.length == length);
+    if (cases[i].kind == SHELL_COMMAND_ARITHMETIC) {
+      CHECK(draft.headers[0].arithmetic_expression.start ==
+                cases[i].arithmetic_start &&
+            draft.headers[0].arithmetic_expression.length ==
+                cases[i].arithmetic_length);
+    } else {
+      CHECK(draft.headers[1].kind == SHELL_COMMAND_GROUP &&
+            draft.headers[1].compound && draft.headers[1].complete &&
+            draft.headers[1].group_depth == 1);
+      CHECK(draft.headers[2].kind == SHELL_COMMAND_SIMPLE &&
+            !draft.headers[2].compound && draft.headers[2].complete &&
+            draft.headers[2].group_depth == 2 &&
+            draft.headers[2].word_count == 1);
+    }
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK);
+    CHECK(fast.group_count ==
+          (cases[i].kind == SHELL_COMMAND_ARITHMETIC ? 0u : 2u));
+  }
+  return true;
+}
+
 static bool rejected_conditional_kind(void) {
   static const struct {
     const char *source;
@@ -2112,6 +2164,8 @@ int main(void) {
        open_container_failed_child_extent},
       {"closed expression with failed child extent",
        closed_expression_failed_child_extent},
+      {"arithmetic command subshell fallback",
+       arithmetic_command_subshell_fallback},
       {"rejected conditional kind", rejected_conditional_kind},
       {"unfinished duplication operand span",
        unfinished_duplication_operand_span},

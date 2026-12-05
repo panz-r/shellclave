@@ -506,13 +506,13 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
     }
     if (quote == '\0' && c == '$' &&
         shell_source_logical_next_is(word, word_length, position, '\'', NULL)) {
-      size_t after = position;
+      size_t ansi_after = position;
       shell_source_quoted_visitor_t visit = {visitor, context};
-      if (!shell_source_decode_ansi_c_word(word, word_length, &after,
+      if (!shell_source_decode_ansi_c_word(word, word_length, &ansi_after,
                                            shell_source_visit_ansi_quoted_byte,
                                            &visit))
         return false;
-      position = after;
+      position = ansi_after;
       continue;
     }
     unsigned char byte;
