@@ -2081,6 +2081,61 @@ static bool nested_if_group_features(void) {
   return true;
 }
 
+/* A document queued before a compound guard starts at the newline after
+ * that guard's enclosing list, not at a subscript operator in its body. */
+static bool heredoc_compound_guard(const char *guard) {
+  char source[256];
+  int n = snprintf(source, sizeof(source),
+                   "cat <<Q; if %s then a[<<R] x; fi\nbody\nQ\n:", guard);
+  CHECK(n > 0 && (size_t)n < sizeof(source));
+  CHECK(shell_parse_draft(source, (size_t)n, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.prefix_length == (size_t)n && draft.heredoc_count == 1 &&
+        draft.redirect_count == 1 && draft.heredocs[0].complete &&
+        draft.heredocs[0].content.value_len == 5 &&
+        !memcmp(source + draft.heredocs[0].body_start, "body\n", 5));
+  return true;
+}
+
+static bool heredoc_brace_guard(void) {
+  CHECK(heredoc_compound_guard("{ :; }"));
+  static const char control[] =
+      "cat <<Q; if { :; } then echo a[<<R; fi\nbody\nQ\nmore\nR\n:";
+  CHECK(shell_parse_draft(control, sizeof(control) - 1, NULL, &draft) ==
+            SHELL_SOURCE_COMPLETE &&
+        draft.heredoc_count == 2);
+  return true;
+}
+
+static bool heredoc_if_guard(void) {
+  CHECK(heredoc_compound_guard("if :; then :; fi"));
+  static const char control[] =
+      "cat <<Q; echo fi then a[<<R\nbody\nQ\nmore\nR\n:";
+  CHECK(shell_parse_draft(control, sizeof(control) - 1, NULL, &draft) ==
+            SHELL_SOURCE_COMPLETE &&
+        draft.heredoc_count == 2);
+  return true;
+}
+
+static bool heredoc_case_guard(void) {
+  return heredoc_compound_guard("case x in x) :;; esac");
+}
+
+static bool heredoc_arithmetic_guard(void) {
+  return heredoc_compound_guard("((1))");
+}
+
+static bool heredoc_conditional_guard(void) {
+  CHECK(heredoc_compound_guard("[[ x == x ]]"));
+  /* A physical newline can introduce pending document bodies. The same-line
+   * conditional shortcut must not qualify this unsupported interaction. */
+  static const char multiline[] =
+      "cat <<Q; if [[ x == x &&\ny == y ]] then :; fi\nbody\nQ\n:";
+  CHECK(shell_parse_draft(multiline, sizeof(multiline) - 1, NULL, &draft) !=
+        SHELL_SOURCE_COMPLETE);
+  return true;
+}
+
 /* The lexical fast API reports array syntax even though the draft API does
  * not admit compound-array semantics. Ordinary array elements are not
  * assignment prefixes for a new shell command. */
@@ -2111,6 +2166,11 @@ int main(void) {
     bool (*run)(void);
   } cases[] = {
       {"nested if group features", nested_if_group_features},
+      {"heredoc brace guard", heredoc_brace_guard},
+      {"heredoc if guard", heredoc_if_guard},
+      {"heredoc case guard", heredoc_case_guard},
+      {"heredoc arithmetic guard", heredoc_arithmetic_guard},
+      {"heredoc conditional guard", heredoc_conditional_guard},
       {"compound array word globs", compound_array_word_globs},
       {"nested case array features", nested_case_array_features},
       {"named fd after brace", named_fd_after_brace},

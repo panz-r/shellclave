@@ -1402,6 +1402,34 @@ class SourceStatusContract(unittest.TestCase):
         self.assertEqual(self.classify(b": <(: <<EOF)"), 4)
         self.assertEqual(self.classify(b"echo `: <<`"), 2)
 
+    def test_empty_quoted_heredoc_in_command_substitution(self):
+        # A blank line ends a document whose quoted delimiter decodes to
+        # empty. Bash 5.3.20 warns if that document contains a closing
+        # parenthesis inside a command substitution, so use a backtick
+        # fragment as the literal payload in the empty-delimiter cases.
+        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        cases = []
+        for operator in (b"<<", b"<<-", b"<\\\n<", b"<\\\n<-"):
+            for delimiter in (b'""', b"$'\\0'"):
+                for body in (b"payload", b"`: `"):
+                    cases.append(b'echo "$(cat ' + operator + delimiter
+                                 + b"\n" + body + b'\n\n)"\n')
+        # A nonempty quoted delimiter and a top-level empty delimiter
+        # isolate the interaction with the enclosing substitution.
+        cases.extend((b'echo "$(cat <<\'EOF\'\n$( : )\nEOF\n)"\n',
+                      b'cat <<""\n$( : )\n\n',
+                      b'echo "$(cat <<-""\n\t`: `\n\t\n)"\n'))
+        for source in cases:
+            with self.subTest(source=source):
+                self.assertEqual(self.classify(source), 0)
+                reference = subprocess.run(
+                    [self.bash, "--noprofile", "--norc", "-p", "-n"],
+                    input=source, capture_output=True, env=environment,
+                    timeout=10)
+                self.assertEqual(reference.returncode, 0, reference.stderr)
+                # Exit status alone misses implicit heredoc EOF warnings.
+                self.assertEqual(reference.stderr, b"")
+
     def test_quoted_prefix_does_not_enable_array_command_word_lexing(self):
         for source in (b"''a[;|]", b'""a[;|]', b"'x'a[;|]",
                        b"''a=(x)", b"''a[0]=(x)"):

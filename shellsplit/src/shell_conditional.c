@@ -571,6 +571,22 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
   return r;
 }
 
+bool shell_source_conditional_frame_after(const char *input, size_t length,
+                                          size_t start, size_t *after) {
+  shell_conditional_t condition = shell_conditional_parse(input, length, start);
+  if (condition.frame != SHELL_CONDITIONAL_COMPLETE &&
+      !(condition.frame == SHELL_CONDITIONAL_UNSUPPORTED &&
+        condition.end < length))
+    return false;
+  /* The declaration walker owns physical line boundaries and pending bodies.
+   * Do not leap across a newline here: a multiline conditional can interact
+   * with the deferred document queue before its closing token arrives. */
+  if (memchr(input + start, '\n', condition.after - start))
+    return false;
+  *after = condition.after;
+  return true;
+}
+
 static SHELL_NONNULL(2) bool count_byte(unsigned char byte, void *context) {
   (void)byte;
   *(bool *)context = false;

@@ -1360,6 +1360,13 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_descriptor_close_after(
   return true;
 }
 
+/* A framed conditional is opaque to declaration discovery. Its complete
+ * closing token, like an arithmetic command's closer, permits a following
+ * list keyword without an intervening separator. */
+SHELL_NONNULL(1, 4)
+bool shell_source_conditional_frame_after(const char *input, size_t length,
+                                          size_t start, size_t *after);
+
 /* Walk a declaration line once. cursor initially names a source position and
  * advances past each real << delimiter; LINE_END leaves it at the surviving
  * newline (or length). Quoted text and expansion operands are opaque, so
@@ -1375,7 +1382,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7,
         const char *input, size_t length, size_t *cursor,
         shell_source_pending_heredoc_t *pending, size_t *operator_position,
         bool *word_boundary, bool *prefix_open, bool *command_start) {
-  bool prefix_assigned = false;
+  bool prefix_assigned = false, compound_end = false;
   while (*cursor < length) {
     shell_source_scope_frontier(input, *cursor);
     SHELL_SOURCE_WORD_SCAN(1);
@@ -1391,27 +1398,57 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7,
       size_t continued =
           shell_source_skip_escaped_line_endings(input, length, position);
       *cursor = continued != position ? continued : position + 2;
-      if (continued == position)
+      if (continued == position) {
         *word_boundary = *prefix_open = *command_start = false;
+        compound_end = false;
+      }
       continue;
     }
     /* A reserved list opener or pipeline prefix leaves the following command
      * eligible for contextual NAME[...] framing. Unlike assignment eligibility,
      * this role does not survive an ordinary assignment word. */
-    if (*command_start && *word_boundary) {
-      if (c == '!' || c == 't') {
+    if ((*command_start || compound_end) && *word_boundary) {
+      size_t after;
+      if (*command_start && c == '[' &&
+          shell_source_conditional_frame_after(input, length, position,
+                                               &after)) {
+        *cursor = after;
+        *word_boundary = compound_end = true;
+        *prefix_open = *command_start = false;
+        continue;
+      }
+      if (*command_start && (c == '!' || c == 't')) {
         shell_source_pipeline_prefix_t prefix =
             shell_source_parse_pipeline_prefix(input, position, length);
         if (prefix.valid && prefix.has_modifier) {
           *cursor = prefix.stage_start;
+          compound_end = false;
           continue;
         }
       }
-      static const char *const list_openers[] = {
-          "{", "if", "then", "elif", "else", "while", "until", "do"};
-      size_t list_after = position;
-      for (size_t i = 0; i < sizeof(list_openers) / sizeof(*list_openers);
+      static const char *const list_closers[] = {"}", "fi", "esac"};
+      size_t closer_after = position;
+      for (size_t i = 0; i < sizeof(list_closers) / sizeof(*list_closers);
            ++i) {
+        const char *word = list_closers[i];
+        if (c == word[0] &&
+            shell_source_match_plain_word(input, length, position, word,
+                                          strlen(word), &closer_after))
+          break;
+      }
+      if (closer_after != position) {
+        *cursor = closer_after;
+        *word_boundary = compound_end = true;
+        *prefix_open = *command_start = false;
+        continue;
+      }
+      /* Only list separators can follow a compound closer directly. */
+      static const char *const list_openers[] = {
+          "then", "elif", "else", "do", "{", "if", "while", "until"};
+      size_t opener_count =
+          compound_end ? 4 : sizeof(list_openers) / sizeof(*list_openers);
+      size_t list_after = position;
+      for (size_t i = 0; i < opener_count; ++i) {
         const char *word = list_openers[i];
         if (c == word[0] &&
             shell_source_match_plain_word(input, length, position, word,
@@ -1421,9 +1458,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7,
       if (list_after != position) {
         *cursor = list_after;
         *word_boundary = false;
+        *command_start = *prefix_open = true;
+        prefix_assigned = compound_end = false;
         continue;
       }
     }
+    if (!shell_source_blank((unsigned char)c))
+      compound_end = false;
     if (*prefix_open && *word_boundary) {
       size_t after;
       if (shell_source_prefix_document(input, length, position, pending,
@@ -1491,6 +1532,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7,
       if (frame != SHELL_ARITHMETIC_FRAME_NONE) {
         *cursor = after;
         *word_boundary = frame == SHELL_ARITHMETIC_FRAME_COMPLETE;
+        compound_end = *word_boundary;
         *prefix_open = *command_start = false;
         continue;
       }
