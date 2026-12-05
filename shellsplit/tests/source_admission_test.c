@@ -2345,6 +2345,138 @@ static void source_inline_document_subscript_argv_features(void) {
   }
 }
 
+/* Fast feature discovery and full word metadata agree on active pathname
+ * syntax. The array cases exercise lexical diagnostics only; semantic array
+ * support remains unchanged. */
+static void source_glob_feature_contexts(void) {
+  static const struct {
+    const char *source;
+    uint32_t features;
+    bool complete; /* also require complete source admission */
+  } cases[] = {
+      {"echo [\\\n]", 0, true},
+      {"echo [\\\n!]", 0, true},
+      {"echo [!\\\n]", 0, true},
+      {"echo [^\\\n]", 0, true},
+      {"echo [\"\"]", 0, true},
+      {"echo ['']", 0, true},
+      {"echo [\"\\\n\"]", 0, true},
+      {"echo [$'']", SHELL_FEAT_ANSI_C_QUOTE, true},
+      {"echo [$'\\0']", SHELL_FEAT_ANSI_C_QUOTE, true},
+      {"echo [\"\"!]", 0, true},
+      {"echo [[:digit:]", SHELL_FEAT_GLOBS, true},
+      {"echo [x[:digit:]", SHELL_FEAT_GLOBS, true},
+      {"echo [[=x=]", SHELL_FEAT_GLOBS, true},
+      {"echo [[.x.]", SHELL_FEAT_GLOBS, true},
+      {"echo a[[:digit:]", SHELL_FEAT_GLOBS, true},
+      {"echo [a\" \"b]", SHELL_FEAT_GLOBS, true},
+      {"echo [a$' ']", SHELL_FEAT_GLOBS | SHELL_FEAT_ANSI_C_QUOTE, true},
+      {"echo [a;b]", 0, true},
+      {"echo [a]\\", SHELL_FEAT_GLOBS, false},
+      {"echo [!] [ab]", SHELL_FEAT_GLOBS, true},
+      {"echo [[:digit:]]", SHELL_FEAT_GLOBS, true},
+      {"echo [!]]", SHELL_FEAT_GLOBS, true},
+      {"echo [\"]\"]", SHELL_FEAT_GLOBS, true},
+      {"echo [\"\"]$(echo *)", SHELL_FEAT_GLOBS | SHELL_FEAT_SUBSHELL, true},
+      {"echo [\"\"]$(echo x)", SHELL_FEAT_SUBSHELL, true},
+      {"a[1?2:3]=x", SHELL_FEAT_ARRAY, false},
+      {"a[1&2]=x", SHELL_FEAT_ARRAY, false},
+      {"a[1|2]=x", SHELL_FEAT_ARRAY, false},
+      {"a[1<<2]=x", SHELL_FEAT_ARRAY, false},
+      {"a[2*(3+1)]=x", SHELL_FEAT_ARRAY, false},
+      {"a[2+(3+1)]=x", SHELL_FEAT_ARRAY, false},
+      {"a[(1+2)]=x", SHELL_FEAT_ARRAY, false},
+      {"a[0]=*", SHELL_FEAT_ARRAY, false},
+      {"a[0]=[ab]", SHELL_FEAT_ARRAY, false},
+      {"a[0]=@(a|b)", SHELL_FEAT_ARRAY, false},
+      {"a[0]=${x:-*}", SHELL_FEAT_ARRAY | SHELL_FEAT_VARS, false},
+      {"a[0]+=*", SHELL_FEAT_ARRAY, false},
+      {"a[0]=[ab] b[0]=*", SHELL_FEAT_ARRAY, false},
+      {"a[0]=x b=*", SHELL_FEAT_ARRAY, false},
+      {"a[0]=x b=${y:-*}", SHELL_FEAT_ARRAY | SHELL_FEAT_VARS, false},
+      {"a[$(echo *)]=x",
+       SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS, false},
+      {"a[0]=\"$(echo *)\"",
+       SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS, false},
+      {"a[0]=* echo *", SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS, false},
+      {"a[<(printf ]) + (2)]=x", SHELL_FEAT_ARRAY | SHELL_FEAT_PROCESS_SUB,
+       false},
+      {"declare a[0]=*", 0, false},
+      {"declare a[0]=[ab]", 0, false},
+      {"declare a[0]=@(a|b)", 0, false},
+      {"export a[0]=?", 0, false},
+      {"readonly a[0]=[ab]", 0, false},
+      {"declare a[0]=x b=*", 0, false},
+      {"declare a[0]", SHELL_FEAT_GLOBS, false},
+      {"declare a[0] x=*", SHELL_FEAT_GLOBS, false},
+      {"echo a[0]=*", SHELL_FEAT_GLOBS, true},
+      {"echo a[0]=[ab]", SHELL_FEAT_GLOBS, true},
+  };
+  const uint32_t mask =
+      SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB | SHELL_FEAT_VARS |
+      SHELL_FEAT_SUBSHELL | SHELL_FEAT_ANSI_C_QUOTE | SHELL_FEAT_ARRAY |
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+      SHELL_FEAT_HEREDOC | SHELL_FEAT_PROCESS_SUB;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  size_t failures = 0;
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    const char *source = cases[c].source;
+    size_t length = strlen(source);
+    shell_parse_result_t fast = {0};
+    shell_error_t status = shell_parse_fast(source, length, &strict, &fast);
+    uint32_t features = 0;
+    for (uint32_t i = 0; i < fast.count; ++i)
+      features |= fast.cmds[i].features;
+    for (uint32_t i = 0; i < fast.group_count; ++i)
+      features |= fast.groups[i].features;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t tokenized =
+        shell_tokenize_commands(source, length, &commands, &count);
+    bool globs = false;
+    for (size_t i = 0; i < count; ++i)
+      globs |= commands[i].has_globs;
+    shell_commands_free(commands, count);
+    bool expected_globs =
+        (cases[c].features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
+    bool admitted = !cases[c].complete ||
+                    shell_parse_draft(source, length, NULL, &source_draft) ==
+                        SHELL_SOURCE_COMPLETE;
+    if (status != SHELL_OK || (features & mask) != cases[c].features ||
+        tokenized != SHELL_TOKENIZE_OK || globs != expected_globs ||
+        !admitted) {
+      fprintf(stderr,
+              "feature context %zu: %s: fast=%#x expected=%#x "
+              "full glob=%d expected=%d status=%d/%d admitted=%d\n",
+              c, source, features & mask, cases[c].features, globs,
+              expected_globs, status, tokenized, admitted);
+      failures++;
+    }
+  }
+  CHECK(failures == 0);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  /* Many failed bracket candidates in one word must not repeatedly scan
+   * the remaining suffix. The erased fragments supply no closing brackets. */
+  size_t previous_work = 0;
+  for (size_t units = 128; units <= 1024; units *= 2) {
+    char source[8192] = "echo ";
+    size_t length = 5;
+    for (size_t i = 0; i < units; ++i) {
+      memcpy(source + length, "[\\\n", 3);
+      length += 3;
+    }
+    shell_parse_result_t fast = {0};
+    shellsplit_test_source_scan_reset();
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK);
+    size_t work = shellsplit_test_source_scan_work();
+    CHECK(fast.count == 1 && (fast.cmds[0].features & SHELL_FEAT_GLOBS) == 0);
+    CHECK(work != 0 && (!previous_work || work < 3 * previous_work));
+    previous_work = work;
+  }
+#endif
+}
+
 /* The first word of a resumed fast range is not a new command. Reserved
  * control/group words after an inline-document declaration are ordinary argv,
  * and no control-flow/group feature may be invented. Conversely, executable
@@ -7007,6 +7139,7 @@ static int run_source(int argc, char **argv) {
   source_redirect_fragment_graph_contracts();
   source_inline_document_expansion_features();
   source_inline_document_subscript_argv_features();
+  source_glob_feature_contexts();
   source_inline_document_literal_control_features();
   source_extglob_body_is_pattern_text();
   source_dollar_pair_does_not_open_a_parameter();
