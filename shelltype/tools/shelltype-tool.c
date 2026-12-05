@@ -85,14 +85,16 @@ static int print_match(const char *prefix, st_netpattern_view_t netpattern) {
 
 /* Validation details can contain arbitrary literal bytes. Keep diagnostics
  * terminal-safe and lossless instead of treating token text as C strings. */
-static int print_escaped_bytes(const char *text, size_t length) {
+static SHELL_NONNULL(1, 2) int print_escaped_bytes_to(FILE *stream,
+                                                      const char *text,
+                                                      size_t length) {
   static const char hex[] = "0123456789abcdef";
-  if (fputc('"', stdout) == EOF)
+  if (fputc('"', stream) == EOF)
     return -1;
   for (size_t i = 0; i < length; i++) {
     unsigned char byte = (unsigned char)text[i];
     if (byte == '"' || byte == '\\') {
-      if (fputc('\\', stdout) == EOF || fputc(byte, stdout) == EOF)
+      if (fputc('\\', stream) == EOF || fputc(byte, stream) == EOF)
         return -1;
     } else if (byte == '\b' || byte == '\f' || byte == '\n' || byte == '\r' ||
                byte == '\t') {
@@ -101,18 +103,35 @@ static int print_escaped_bytes(const char *text, size_t length) {
                     : byte == '\n' ? 'n'
                     : byte == '\r' ? 'r'
                                    : 't';
-      if (fputc('\\', stdout) == EOF || fputc(escape, stdout) == EOF)
+      if (fputc('\\', stream) == EOF || fputc(escape, stream) == EOF)
         return -1;
     } else if (byte < 0x20 || byte >= 0x7f) {
-      if (fputc('\\', stdout) == EOF || fputc('x', stdout) == EOF ||
-          fputc(hex[byte >> 4], stdout) == EOF ||
-          fputc(hex[byte & 0x0f], stdout) == EOF)
+      if (fputc('\\', stream) == EOF || fputc('x', stream) == EOF ||
+          fputc(hex[byte >> 4], stream) == EOF ||
+          fputc(hex[byte & 0x0f], stream) == EOF)
         return -1;
-    } else if (fputc(byte, stdout) == EOF) {
+    } else if (fputc(byte, stream) == EOF) {
       return -1;
     }
   }
-  return fputc('"', stdout) == EOF ? -1 : 0;
+  return fputc('"', stream) == EOF ? -1 : 0;
+}
+
+static int print_escaped_bytes(const char *text, size_t length) {
+  return print_escaped_bytes_to(stdout, text, length);
+}
+
+/* Keep familiar printable CPL spellings intact, but never echo raw control
+ * bytes in a validation header (including malformed input). */
+static SHELL_NONNULL(1, 2) int print_validation_spelling(FILE *stream,
+                                                         const char *text) {
+  size_t length = strlen(text);
+  for (size_t i = 0; i < length; i++) {
+    unsigned char byte = (unsigned char)text[i];
+    if (byte < 0x20 || byte >= 0x7f)
+      return print_escaped_bytes_to(stream, text, length);
+  }
+  return fputs(text, stream) == EOF ? -1 : 0;
 }
 
 /* Parse a complete unsigned decimal number no larger than limit. A sign, a
@@ -390,10 +409,18 @@ int main(int argc, char *argv[]) {
           &tokens);
     st_netpattern_free(&netpattern);
     if (err != ST_OK) {
-      fprintf(stderr, "INVALID: %s\n", validate_pat);
+      fputs("INVALID: ", stderr);
+      print_validation_spelling(stderr, validate_pat);
+      fputc('\n', stderr);
       return 1;
     }
-    printf("VALID: %s (%zu tokens)\n", validate_pat, tokens.count);
+    if (fputs("VALID: ", stdout) == EOF ||
+        print_validation_spelling(stdout, validate_pat) != 0 ||
+        printf(" (%zu tokens)\n", tokens.count) < 0) {
+      fprintf(stderr, "Error: failed to write validation output\n");
+      st_token_array_free(&tokens);
+      return 1;
+    }
     for (size_t i = 0; i < tokens.count; i++) {
       const st_token_t *token = &tokens.tokens[i];
       const char *sym = st_type_symbol[token->type];

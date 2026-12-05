@@ -167,6 +167,39 @@ static bool test_validation_details(const char *tool) {
          strstr(output, "INVALID:") == output;
 }
 
+/* Both success and failure headers must escape external CPL bytes. */
+static bool test_validation_header_escapes(const char *tool) {
+  static const struct {
+    const char *pattern;
+    int status;
+    const char *escape;
+  } cases[] = {
+      {"tool \"a\177b\"", 0, "\\x7f"},
+      {"tool \"a\302\205b\"", 0, "\\xc2\\x85"},
+      {"tool \"a\033b\"", 1, "\\x1b"},
+      {"tool \"a\rb\"", 1, "\\r"},
+      {"tool \"unterminated\n", 1, "\\n"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const char *args[] = {tool, "--validate", cases[i].pattern, NULL};
+    char output[4096];
+    int status = -1;
+    if (!run_tool(args, output, sizeof(output), &status) ||
+        status != cases[i].status || !strstr(output, cases[i].escape))
+      return false;
+    size_t lines = 0;
+    for (const unsigned char *p = (const unsigned char *)output; *p; p++) {
+      if (*p == '\n')
+        lines++;
+      else if (*p < 0x20 || *p >= 0x7f)
+        return false;
+    }
+    if (lines != (status == 0 ? 3u : 1u))
+      return false;
+  }
+  return true;
+}
+
 /* A number that is not complete, in range and unsigned is refused, not turned
  * into another one: -1 would otherwise become UINT32_MAX and garbage 0. */
 static bool test_numeric_options(const char *tool) {
@@ -417,6 +450,7 @@ int main(int argc, char **argv) {
   }
   return test_binary_input(argv[1]) && test_malformed_inner_record(argv[1]) &&
                  test_validation_details(argv[1]) &&
+                 test_validation_header_escapes(argv[1]) &&
                  test_numeric_options(argv[1]) &&
                  test_report_write_failure(argv[1]) &&
                  test_classify_escapes_arguments(argv[1]) &&
