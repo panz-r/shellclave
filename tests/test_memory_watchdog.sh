@@ -18,6 +18,34 @@ cat > "$work/no-signal" <<'EOF'
 kill() { printf '%s\n' "unexpected kill: $*" >> "$WATCHDOG_KILL_LOG"; return 1; }
 sleep() { :; }
 EOF
+# Exercise the actual cgroup lookup in isolation. Colon is legal in a cgroup
+# directory name. Stub only the filesystem reads; never signal a process.
+for watchdog in "$@"; do
+    result=$(bash -c '
+        source <(sed -n "/^get_cgroup_memory_percent() {/,/^}/p" "$1")
+        cat() {
+            case "$1" in
+                /proc/123/cgroup) printf "0::/slice:worker\n";;
+                /sys/fs/cgroup/slice:worker/memory.current) echo 75;;
+                /sys/fs/cgroup/slice:worker/memory.max) echo 100;;
+                *) return 1;;
+            esac
+        }
+        function [() {
+            if [[ "$1" == -f ]]; then
+                [[ "$2" == /sys/fs/cgroup/slice:worker/memory.current ||
+                   "$2" == /sys/fs/cgroup/slice:worker/memory.max ]]
+            else
+                builtin [ "$@"
+            fi
+        }
+        get_cgroup_memory_percent 123
+    ' _ "$watchdog")
+    if [ "$result" != 75 ]; then
+        echo "FAIL: $watchdog truncated the cgroup pathname" >&2
+        status=1
+    fi
+done
 for watchdog in "$@"; do
     for invalid in 0 1 -1 -123 bogus 2147483648; do
         rm -f "$work/kill.log"

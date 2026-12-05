@@ -48,7 +48,7 @@ get_cgroup_memory_percent() {
     local pid=$1
     local cgroup_path
 
-    cgroup_path=$(cat /proc/$pid/cgroup 2>/dev/null | grep '^0::' | cut -d: -f3)
+    cgroup_path=$(cat /proc/$pid/cgroup 2>/dev/null | grep '^0::' | cut -d: -f3-)
     if [ -n "$cgroup_path" ]; then
         local mem_current="/sys/fs/cgroup$cgroup_path/memory.current"
         local mem_max="/sys/fs/cgroup$cgroup_path/memory.max"
