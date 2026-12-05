@@ -1210,6 +1210,11 @@ static bool span_is_email(st_text_span_t token) {
   if (!at || at == token.data || at + 1 == token.data + token.length)
     return false;
   size_t at_index = (size_t)(at - token.data);
+  /* The supported mail domain is a dot-separated DNS name without a root
+   * dot. Its wire form adds two bytes (label lengths and root delimiter). */
+  if (token.length - at_index - 1 > 253)
+    return false;
+  size_t domain_label_length = 0;
   bool has_dot = false;
   for (size_t i = 0; i < token.length; i++) {
     char c = token.data[i];
@@ -1223,8 +1228,12 @@ static bool span_is_email(st_text_span_t token) {
       has_dot |= c == '.';
       if (!shell_ascii_alnum((unsigned char)c) && c != '.' && c != '-')
         return false;
-      /* Every domain label is nonempty and neither starts nor ends with a
-       * hyphen. */
+      /* Every domain label has at most 63 bytes, is nonempty and neither
+       * starts nor ends with a hyphen. */
+      if (c == '.')
+        domain_label_length = 0;
+      else if (++domain_label_length > 63)
+        return false;
       bool label_start = i == at_index + 1 || token.data[i - 1] == '.';
       bool label_end = i + 1 == token.length || token.data[i + 1] == '.';
       if ((c == '.' && (label_start || label_end)) ||
@@ -1254,8 +1263,6 @@ static bool span_is_hostname(st_text_span_t token) {
     if (c == '-') {
       /* A label neither ends nor begins with a hyphen. */
       if (i + 1 < token.length && token.data[i + 1] == '.')
-        return false;
-      if (i != 0 && token.data[i - 1] == '-')
         return false;
     } else if (c == '.') {
       has_dot = true;
@@ -1610,7 +1617,8 @@ static bool span_is_sha(st_text_span_t token) {
 }
 
 static bool span_is_image(st_text_span_t token) {
-  if (token.length < 2)
+  /* The digest form and the tag form have the same name-prefix restrictions. */
+  if (token.length < 2 || token.data[0] == '-' || token.data[0] == '.')
     return false;
   size_t name_end = 0;
   while (name_end < token.length && token.data[name_end] != '/' &&
@@ -1643,7 +1651,7 @@ static bool span_is_image(st_text_span_t token) {
       return false;
     }
   }
-  return colon && token.data[0] != '-' && token.data[0] != '.';
+  return colon;
 }
 
 static bool span_is_pkg(st_text_span_t token) {
@@ -2026,10 +2034,12 @@ static st_token_type_t st_token_classify_span(st_text_span_t token) {
    * the branch names. */
   if (span_find(token, '-') && span_is_http_method(token))
     return ST_TYPE_METHOD;
-  if (span_is_hyphenated(token))
-    return ST_TYPE_HYPHENATED;
+  /* Explicit branch names such as gh-pages must win over the generic
+   * hyphenated-identifier recognizer. */
   if (span_is_branch(token))
     return ST_TYPE_BRANCH;
+  if (span_is_hyphenated(token))
+    return ST_TYPE_HYPHENATED;
   if (span_is_http_method(token))
     return ST_TYPE_METHOD;
   if (span_is_short_option(token))
@@ -2111,8 +2121,7 @@ st_token_type_t st_token_classify_context(const char *text, size_t length,
 
 st_arg_context_t st_arg_context_after(const char *text, size_t length) {
   st_text_span_t token = {text, length};
-  if (token.length >= 2 && token.data[0] == '-' && token.data[1] == '-' &&
-      !span_find((st_text_span_t){token.data + 2, token.length - 2}, '='))
+  if (span_is_long_option(token) && !span_has(token, '='))
     return ST_ARG_CONTEXT_LONG_OPTION;
   if (span_eq(token, "kill") || span_eq(token, "-s"))
     return ST_ARG_CONTEXT_SIGNAL;

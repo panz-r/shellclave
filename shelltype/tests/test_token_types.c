@@ -512,6 +512,100 @@ static int generated_token_is(const char *token, st_token_type_t expected) {
   return 1;
 }
 
+/* Distinct recognizer branches must enforce the same structural constraints.
+ * Check both the context-free classifier and the canonical argv surfaces. */
+static int test_recognizer_consistency(void) {
+  static const struct {
+    const char *token;
+    st_token_type_t expected;
+  } positive[] = {
+      {"gh-pages", ST_TYPE_BRANCH},
+      {"fix-123-bug", ST_TYPE_HYPHENATED},
+      {"M-SEARCH", ST_TYPE_METHOD},
+      {"host--name.com", ST_TYPE_HOSTNAME},
+      {"xn--bcher-kva.com", ST_TYPE_HOSTNAME},
+      {"host.xn--bcher-kva.org", ST_TYPE_HOSTNAME},
+      {"image@sha256:"
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       ST_TYPE_IMAGE},
+      {"registry.example.com/image:tag", ST_TYPE_IMAGE},
+  };
+  for (size_t i = 0; i < sizeof(positive) / sizeof(positive[0]); i++)
+    ASSERT(generated_token_is(positive[i].token, positive[i].expected));
+
+  static const struct {
+    const char *token;
+    st_token_type_t forbidden;
+  } negative[] = {
+      {"-host.com", ST_TYPE_HOSTNAME},
+      {"host-.com", ST_TYPE_HOSTNAME},
+      {"host.-name.com", ST_TYPE_HOSTNAME},
+      {"-image:tag", ST_TYPE_IMAGE},
+      {".image:tag", ST_TYPE_IMAGE},
+      {"-image@sha256:"
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       ST_TYPE_IMAGE},
+      {".image@sha256:"
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       ST_TYPE_IMAGE},
+  };
+  for (size_t i = 0; i < sizeof(negative) / sizeof(negative[0]); i++) {
+    st_token_type_t type =
+        st_token_classify(negative[i].token, strlen(negative[i].token));
+    ASSERT(type != negative[i].forbidden);
+    ASSERT(visit_single_classification(negative[i].token, type));
+  }
+
+  /* Match the DNS limits already used for hostname classification. The plus
+   * sign makes these unambiguous mail spellings, not package versions. */
+  char mail[300];
+  for (size_t label_length = 63; label_length <= 64; label_length++) {
+    snprintf(
+        mail, sizeof(mail), "alice+tag@%.*s.com", (int)label_length,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    st_token_type_t type = st_token_classify(mail, strlen(mail));
+    ASSERT((type == ST_TYPE_EMAIL) == (label_length == 63));
+    ASSERT(visit_single_classification(mail, type));
+  }
+  char label[64];
+  memset(label, 'a', 63);
+  label[63] = '\0';
+  for (size_t tail = 61; tail <= 62; tail++) {
+    snprintf(mail, sizeof(mail), "alice+tag@%s.%s.%s.%.*s", label, label, label,
+             (int)tail, label);
+    st_token_type_t type = st_token_classify(mail, strlen(mail));
+    ASSERT((type == ST_TYPE_EMAIL) == (tail == 61));
+    ASSERT(visit_single_classification(mail, type));
+  }
+
+  static const struct {
+    const char *option;
+    st_arg_context_t context;
+  } options[] = {
+      {"--", ST_ARG_CONTEXT_NONE},
+      {"--bad?", ST_ARG_CONTEXT_NONE},
+      {"--bad/name", ST_ARG_CONTEXT_NONE},
+      {"--name", ST_ARG_CONTEXT_LONG_OPTION},
+      {"--name=", ST_ARG_CONTEXT_NONE},
+      {"--=name", ST_ARG_CONTEXT_NONE},
+  };
+  for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); i++) {
+    ASSERT(st_arg_context_after(options[i].option, strlen(options[i].option)) ==
+           options[i].context);
+    char fixture[100];
+    snprintf(fixture, sizeof(fixture), "tool %s file=x.txt", options[i].option);
+    st_token_array_t typed = {0};
+    ASSERT(test_st_classify(fixture, &typed) == ST_OK && typed.count == 3);
+    st_token_type_t expected = options[i].context == ST_ARG_CONTEXT_LONG_OPTION
+                                   ? ST_TYPE_FILENAME
+                                   : ST_TYPE_LITERAL;
+    st_token_type_t actual = typed.tokens[2].type;
+    st_token_array_free(&typed);
+    ASSERT(actual == expected);
+  }
+  return 1;
+}
+
 /* Grammar-driven representatives complement the fixed regression matrix.
  * Invalid mutations assert rejection from the target family without assuming
  * which other lattice element receives the malformed text. */
@@ -3112,6 +3206,7 @@ int main(void) {
   TEST(test_bounded_recognizer_boundary_matrix);
   TEST(test_bounded_classifier_stress_matrix);
   TEST(test_contextual_adversarial_branch_matrix);
+  TEST(test_recognizer_consistency);
 
   printf("\nType lattice:\n");
   TEST(test_type_lattice);
