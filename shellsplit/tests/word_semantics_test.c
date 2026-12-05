@@ -4244,26 +4244,40 @@ static void semantics_test_shared_lexical_views(void) {
 
 /* Recovery keeps unmatched reserved words visible to diagnostic consumers. */
 static void semantics_test_malformed_reserved_word_projection(void) {
-  static const char malformed_case[] =
-      "case \"$x\" in a) echo one;; b|c) echo other;; *) echo bad; "
-      "else echo no; fi";
-  const char *else_word = strstr(malformed_case, "else");
-  shell_command_t *malformed_commands = NULL;
-  size_t malformed_count = 0;
-  CHECK(else_word != NULL &&
-        shell_tokenize_commands(malformed_case, sizeof(malformed_case) - 1,
-                                &malformed_commands,
-                                &malformed_count) == SHELL_TOKENIZE_OK);
-  bool retained_else = false;
-  for (size_t command = 0; command < malformed_count; ++command)
-    for (size_t token = 0; token < malformed_commands[command].token_count;
-         ++token) {
-      const shell_token_t *word = &malformed_commands[command].tokens[token];
-      retained_else |= word->position == (size_t)(else_word - malformed_case) &&
-                       word->length == 4;
-    }
-  CHECK(retained_else);
-  shell_commands_free(malformed_commands, malformed_count);
+  static const struct {
+    const char *source;
+    const char *word;
+    bool retained;
+  } cases[] = {
+      {"case \"$x\" in a) echo one;; b|c) echo other;; *) echo bad; "
+       "else echo no; fi",
+       "else", true},
+      {"if :; then case x in x) :; then :; fi", "then", true},
+      {"if :; then case x in x) :; elif :; then :; fi", "elif", true},
+      {"if :; then case x in x) :; else :; fi", "else", true},
+      {"if :; then case x in x) if :; then :; fi", "then", false},
+  };
+  for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+    const char *case_word = strstr(cases[index].source, "case");
+    const char *reserved =
+        case_word ? strstr(case_word, cases[index].word) : NULL;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(reserved != NULL &&
+          shell_tokenize_commands(cases[index].source,
+                                  strlen(cases[index].source), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    bool retained = false;
+    for (size_t command = 0; command < count; ++command)
+      for (size_t token = 0; token < commands[command].token_count; ++token) {
+        const shell_token_t *item = &commands[command].tokens[token];
+        retained |=
+            item->position == (size_t)(reserved - cases[index].source) &&
+            item->length == strlen(cases[index].word);
+      }
+    CHECK(retained == cases[index].retained);
+    shell_commands_free(commands, count);
+  }
 }
 
 /* Shared recognition must survive projection into every public word product. */

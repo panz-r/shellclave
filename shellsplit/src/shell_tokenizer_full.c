@@ -4237,15 +4237,42 @@ static SHELL_NONNULL(1) uint32_t
   return features.controls;
 }
 
+/* Diagnostic recovery keeps reserved words inside an unfinished case body as
+ * command data unless an `if` opened inside that case owns them. Remember the
+ * lexical `if` depth at each case opener so an enclosing `if` cannot claim
+ * them. */
+typedef struct {
+  int case_entry_if_depths[SHELL_MAX_GROUPS];
+  size_t case_count;
+  int if_depth_before;
+} full_if_keyword_context_t;
+
+static SHELL_NONNULL(1) bool full_if_keyword_context_advance(
+    full_if_keyword_context_t *context, int case_depth_before,
+    int case_depth_after, int if_depth_before) {
+  while (case_depth_before < case_depth_after) {
+    if (context->case_count == SHELL_MAX_GROUPS)
+      return false;
+    context->case_entry_if_depths[context->case_count++] = if_depth_before;
+    case_depth_before++;
+  }
+  while (case_depth_before > case_depth_after) {
+    context->case_count--;
+    case_depth_before--;
+  }
+  context->if_depth_before = if_depth_before;
+  return true;
+}
+
 /* At command position the words of an `if` are structure, not command words:
  * `if` and `fi` open and close a group like `{` and `}`, and `then`, `elif`
  * and `else` start the next list as a separator does. Rewrites such a token
  * to the syntax it stands for (a group delimiter, or a separator already
  * implied by the list before it) and returns whether it is one of those
  * separator words, which the caller skips. */
-static SHELL_NONNULL(1, 3, 4) bool full_if_keyword_syntax(
+static SHELL_NONNULL(1, 3, 4, 5) bool full_if_keyword_syntax(
     const char *input, size_t input_length, shell_token_t *token,
-    shell_tokenizer_state_t *state) {
+    shell_tokenizer_state_t *state, const full_if_keyword_context_t *context) {
   size_t after;
   const shell_keyword_t *keyword;
   if (!control_token_is_word(token) ||
@@ -4274,7 +4301,10 @@ static SHELL_NONNULL(1, 3, 4) bool full_if_keyword_syntax(
   case SHELL_KEYWORD_THEN:
   case SHELL_KEYWORD_ELIF:
   case SHELL_KEYWORD_ELSE:
-    return state->if_group_depth != 0;
+    return state->if_group_depth != 0 &&
+           (context->case_count == 0 ||
+            context->if_depth_before >
+                context->case_entry_if_depths[context->case_count - 1]);
   default:
     return false;
   }
@@ -4442,13 +4472,22 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   shell_tokenizer_state_t temp_state = state;
   shell_tokenizer_case_cursor_t cases = {.enabled = structure_case,
                                          .selectors = selectors};
+  full_if_keyword_context_t if_context = {0};
   shell_token_t token;
 
   for (;;) {
     bool after_compound = temp_state.lexical_compound_end;
+    int case_depth_before =
+        structure_case ? (int)cases.depth : temp_state.case_depth;
+    int if_depth_before = temp_state.if_depth;
     if (!shell_tokenizer_next_case_structured(&temp_state, &cases, &token,
                                               NULL))
       break;
+    int case_depth_after =
+        structure_case ? (int)cases.depth : temp_state.case_depth;
+    if (!full_if_keyword_context_advance(&if_context, case_depth_before,
+                                         case_depth_after, if_depth_before))
+      return SHELL_TOKENIZE_EOVERFLOW;
     /* The zero-copy iterator keeps escaped physical line endings in the
      * source stream. A standalone continuation never contributes a command
      * token or list separator. */
@@ -4463,7 +4502,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     }
     visible = true;
     if ((expect_command || after_compound) &&
-        full_if_keyword_syntax(input, input_length, &token, &temp_state)) {
+        full_if_keyword_syntax(input, input_length, &token, &temp_state,
+                               &if_context)) {
       expect_command = true;
       pipeline_start = true;
       pipeline_prefix = shell_pipeline_prefix_state_initial(true);
@@ -4574,6 +4614,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
 
   shell_tokenizer_init_prechecked(&state, input, input_length);
   cases = (shell_tokenizer_case_cursor_t){.enabled = structure_case};
+  if_context = (full_if_keyword_context_t){0};
   if (!allow_initial_time)
     state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
   size_t current_command = 0;
@@ -4636,9 +4677,20 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
 
   for (;;) {
     bool after_compound = state.lexical_compound_end;
+    int case_depth_before =
+        structure_case ? (int)cases.depth : state.case_depth;
+    int if_depth_before = state.if_depth;
     shell_tokenizer_case_words_t words = {0};
     if (!shell_tokenizer_next_case_structured(&state, &cases, &token, &words))
       break;
+    int case_depth_after = structure_case ? (int)cases.depth : state.case_depth;
+    if (!full_if_keyword_context_advance(&if_context, case_depth_before,
+                                         case_depth_after, if_depth_before)) {
+      shell_commands_free(*commands, current_command + 1);
+      *commands = NULL;
+      *command_count = 0;
+      return SHELL_TOKENIZE_EOVERFLOW;
+    }
     if (words.selector.length)
       nested_controls |= word_control_features(input + words.selector.start,
                                                words.selector.length);
@@ -4719,7 +4771,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         continue;
     }
     if ((expect_command || after_compound) &&
-        full_if_keyword_syntax(input, input_length, &token, &state)) {
+        full_if_keyword_syntax(input, input_length, &token, &state,
+                               &if_context)) {
       /* List-introducing keywords are implicit separators after compound
        * commands. They also begin a fresh pipeline-prefix context after a
        * closing group, whether or not its body ended with a semicolon. */
