@@ -20,6 +20,19 @@ result = subprocess.run([screen, "FIRST=x", "SECOND=y"],
 check(result.returncode != 0 and not result.stdout,
       "environment screener accepted an unused operand")
 
+# A ratio of exactly one is equality, and the defined zero-denominator
+# sentinel must not be presented as evidence of higher entropy.
+result = subprocess.run([screen, "-m", "1", "TEST=abcdefgh"],
+                        capture_output=True, timeout=10)
+check(result.returncode == 0 and
+      b"2-gram entropy ratio: 1.0000\n      Original and permuted entropy are equal"
+      in result.stdout, "misinterpreted an entropy ratio of one")
+result = subprocess.run([screen, "-m", "1", "TEST=aaaaaaaa"],
+                        capture_output=True, timeout=10)
+check(result.returncode == 0 and
+      result.stdout.count(b"2.0 also represents zero permuted entropy") == 2,
+      "misinterpreted the zero-permuted-entropy convention")
+
 cases = [
     (screen, ["PATH=/tmp"], b""),
     (screen, ["TEST="], b""),

@@ -70,6 +70,20 @@ void print_min_length_check(const char *value, int min_length) {
          (int)strlen(value) >= min_length ? "YES (continue)" : "NO (skip)");
 }
 
+static void print_entropy_ratio_explanation(double ratio) {
+  if (ratio == 2.0) {
+    printf("%s    2.0 also represents zero permuted entropy; this ratio alone "
+           "does not establish higher entropy\n",
+           INDENT);
+  } else if (ratio > 1.0) {
+    printf("%s    Original entropy is greater than permuted entropy\n", INDENT);
+  } else if (ratio < 1.0) {
+    printf("%s    Original entropy is less than permuted entropy\n", INDENT);
+  } else {
+    printf("%s    Original and permuted entropy are equal\n", INDENT);
+  }
+}
+
 void print_entropy_analysis(bool has_prefix, double shannon,
                             double rel_conditional, double rel_ratio_2gram) {
   print_banner("4. ENTROPY ANALYSIS");
@@ -89,26 +103,10 @@ void print_entropy_analysis(bool has_prefix, double shannon,
   printf("\n%sRelative Permutation Entropy (5 permutations):\n", INDENT);
 
   printf("%s  - Conditional entropy ratio: %.4f\n", INDENT, rel_conditional);
-  if (rel_conditional > 1.0) {
-    printf("%s    >1.0 means original is MORE random than permutations "
-           "(suspicious)\n",
-           INDENT);
-  } else {
-    printf(
-        "%s    <1.0 means original has structure that permutations destroy\n",
-        INDENT);
-  }
+  print_entropy_ratio_explanation(rel_conditional);
 
   printf("%s  - 2-gram entropy ratio: %.4f\n", INDENT, rel_ratio_2gram);
-  if (rel_ratio_2gram > 1.0) {
-    printf("%s    >1.0 means original is MORE random than permutations "
-           "(suspicious)\n",
-           INDENT);
-  } else {
-    printf(
-        "%s    <1.0 means original has structure that permutations destroy\n",
-        INDENT);
-  }
+  print_entropy_ratio_explanation(rel_ratio_2gram);
 }
 
 void print_pattern_checks(const char *name, const char *value) {
