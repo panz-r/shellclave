@@ -3,11 +3,14 @@
 # stdout is only its absolute executable path; progress goes to stderr.
 set -euo pipefail
 
-repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# Do not let CDPATH output or command substitution's newline stripping
+# change the repository pathname.
+repo_root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && printf '%s.' "$PWD")
+repo_root=${repo_root%.}
 manifest="$repo_root/scripts/reference-bash.sha256"
 reference_version=$(sed -n 's/^# version=//p' "$manifest")
 release_version=${reference_version%.*}
-cache_root=${1:-"$repo_root/build-reference-bash"}
+cache_root=${1-"$repo_root/build-reference-bash"}
 if [ "$#" -gt 1 ] || [ -z "$cache_root" ]; then
   echo "usage: prepare-reference-bash [cache-directory]" >&2
   exit 1
@@ -26,8 +29,12 @@ cache_root=${cache_root%.}
 # cached build when either its source pin or build instructions change.
 exec 9>"$cache_root/.lock"
 flock 9
-recipe=$(sha256sum "$manifest" "$repo_root/scripts/prepare-reference-bash" \
-  | awk '{print $1}' | sha256sum | awk '{print $1}')
+# Hash only contents: sha256sum escapes unusual pathname spellings in
+# filename-bearing output records.
+manifest_digest=$(sha256sum < "$manifest")
+script_digest=$(sha256sum < "$repo_root/scripts/prepare-reference-bash")
+recipe=$(printf '%s\n' "${manifest_digest%% *}" "${script_digest%% *}" \
+  | sha256sum | awk '{print $1}')
 installation="$cache_root/$reference_version-$recipe"
 executable="$installation/bin/bash"
 if [ -x "$executable" ] &&

@@ -84,3 +84,32 @@ fi
                             capture_output=True, text=True, timeout=15)
     assert result.returncode != 0
     assert "checksum mismatch" in result.stderr
+
+    # A relative script invocation must not capture cd's CDPATH output.
+    cache = root / "relative-script-cache"
+    result = subprocess.run(["bash", "scripts/prepare-reference-bash", str(cache)],
+                            cwd=scripts.parent, env=dict(env, CDPATH="."),
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.rstrip("\n")).is_file()
+
+    # An explicitly empty directory is an invalid argument, not the default.
+    result = subprocess.run([str(script), ""], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and "usage:" in result.stderr, result
+    assert not (scripts.parent / "build-reference-bash").exists()
+
+    # Identical build inputs have the same recipe even if the repository
+    # is moved to a directory whose spelling sha256sum would escape.
+    expected = subprocess.run([str(script), str(cache)], env=env,
+                              capture_output=True, text=True, timeout=15,
+                              check=True).stdout
+    (cache / "downloads" / archive.name).write_bytes(b"corrupt")
+    for name in ("repo trailing\n", r"repo\with backslash", "repo\ninside"):
+        relocated = root / name
+        shutil.copytree(scripts, relocated / "scripts")
+        result = subprocess.run(
+            [str(relocated / "scripts/prepare-reference-bash"), str(cache)],
+            env=dict(env, FAIL_DOWNLOAD="1"), capture_output=True,
+            text=True, timeout=15)
+        assert result.returncode == 0 and result.stdout == expected, (name, result)
