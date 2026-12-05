@@ -31,6 +31,8 @@ enum {
   SHELL_SOURCE_INDEX_UNCLOSED_ADJACENT_PROCESS,
   /* A match at a bounded view's end may depend on that exact EOF. */
   SHELL_SOURCE_INDEX_HEREDOC_BODY_EOF,
+  SHELL_SOURCE_INDEX_HEREDOC_BODY_STRIP,
+  SHELL_SOURCE_INDEX_HEREDOC_BODY_STRIP_EOF,
 };
 typedef struct {
   uintptr_t begin, end, frontier;
@@ -40,7 +42,7 @@ typedef struct {
 #define SHELL_SOURCE_INDEX_CAPACITY 4096u
 typedef struct {
   uintptr_t key, context;
-  size_t value, height;
+  size_t value, height, context_length;
   unsigned kind, generation;
 } shell_source_index_entry_t;
 typedef struct {
@@ -51,6 +53,8 @@ typedef struct {
  * parent is temporary linkage for the iterative matching walk. */
 typedef struct shell_source_array_boundary {
   uintptr_t key, after, failed_end;
+  size_t
+      height; /* Maximum recursive child height; raw brackets are iterative. */
   struct shell_source_array_boundary *parent;
 } shell_source_array_boundary_t;
 #define SHELL_SOURCE_INLINE_ARRAYS 8u
@@ -177,14 +181,16 @@ void shell_source_index_put(const char *input, size_t length, size_t position,
     SHELL_NONNULL(1);
 /* A body boundary also depends on which declaration is being framed. A
  * tentative lexical view can encounter the same body start with a different
- * pending declaration. The complete delimiter word's source address identifies
- * the declaration; it and body_start belong to this immutable source. */
+ * pending declaration. Its complete delimiter span and strip-tabs mode
+ * identify the declaration within this immutable source. */
 bool shell_source_heredoc_index_get(const char *input, size_t length,
                                     size_t body_start, const char *word,
+                                    size_t word_length, bool strip_tabs,
                                     size_t *body_end, size_t *delimiter_length)
-    SHELL_NONNULL(1, 4, 5, 6);
+    SHELL_NONNULL(1, 4, 7, 8);
 void shell_source_heredoc_index_put(const char *input, size_t length,
                                     size_t body_start, const char *word,
+                                    size_t word_length, bool strip_tabs,
                                     size_t body_end, size_t delimiter_length)
     SHELL_NONNULL(1, 4);
 /* opening identifies a known opening bracket in this workspace's immutable

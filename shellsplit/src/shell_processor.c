@@ -325,8 +325,8 @@ static SHELL_NONNULL(1) bool legacy_output_has_path_forcing_literal(
       continue;
     }
     if (current == '[' && position >= bracket_examined) {
-      shell_source_glob_probe_t probe =
-          shell_source_probe_glob_bracket(text, length, position);
+      shell_source_glob_probe_t probe = shell_source_probe_glob_bracket_impl(
+          text, length, position, true, false);
       bracket_examined = probe.after;
       if (probe.complete) {
         position = probe.after;

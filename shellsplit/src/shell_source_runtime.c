@@ -455,27 +455,28 @@ static SHELL_NONNULL(1) bool source_operation_contains(const char *input,
  * boundary then holds its just-completed siblings, which it may replace
  * (source_index_entry), so a short tail keeps its own boundaries behind long
  * siblings. key lies in [source_operation.begin, source_operation.end]. */
-static size_t source_index_slot(uintptr_t key, unsigned kind,
-                                uintptr_t context) {
+static size_t source_index_slot(uintptr_t key, unsigned kind, uintptr_t context,
+                                size_t context_length) {
   size_t offset = (size_t)(key - source_operation.begin);
   size_t secondary = context ? (size_t)(context - source_operation.begin) : 0;
-  return ((offset >> 3) ^ offset ^ (kind * 31u) ^ secondary) %
+  return ((offset >> 3) ^ offset ^ (kind * 31u) ^ secondary ^ context_length) %
          SHELL_SOURCE_INDEX_CAPACITY;
 }
 
 static SHELL_NONNULL(1) source_index_entry_t *source_index_entry(
     const char *input, size_t length, size_t position, unsigned kind,
-    uintptr_t context) {
+    uintptr_t context, size_t context_length) {
   if (!source_operation.index || !source_operation_contains(input, length))
     return NULL;
   uintptr_t key = (uintptr_t)input + position;
-  size_t slot = source_index_slot(key, kind, context);
+  size_t slot = source_index_slot(key, kind, context, context_length);
   source_index_entry_t *available = NULL;
   for (size_t probe = 0; probe < SHELL_SOURCE_INDEX_PROBES; probe++) {
     source_index_entry_t *entry = &source_operation.index->entries[slot];
     if (entry->generation != source_operation.generation)
       return available ? available : entry;
-    if (entry->key == key && entry->kind == kind && entry->context == context)
+    if (entry->key == key && entry->kind == kind && entry->context == context &&
+        entry->context_length == context_length)
       return entry;
     uintptr_t after = entry->value;
     /* Completed siblings and facts outside the current body must not crowd
@@ -492,16 +493,14 @@ static SHELL_NONNULL(1) source_index_entry_t *source_index_entry(
   return available;
 }
 
-static SHELL_NONNULL(1, 6,
-                     7) bool source_index_get(const char *input, size_t length,
-                                              size_t position, unsigned kind,
-                                              uintptr_t context, size_t *value,
-                                              size_t *height) {
-  source_index_entry_t *entry =
-      source_index_entry(input, length, position, kind, context);
+static SHELL_NONNULL(1, 7, 8) bool source_index_get(
+    const char *input, size_t length, size_t position, unsigned kind,
+    uintptr_t context, size_t context_length, size_t *value, size_t *height) {
+  source_index_entry_t *entry = source_index_entry(
+      input, length, position, kind, context, context_length);
   if (!entry || entry->generation != source_operation.generation ||
       entry->key != (uintptr_t)input + position || entry->kind != kind ||
-      entry->context != context)
+      entry->context != context || entry->context_length != context_length)
     return false;
   *value = entry->value - (uintptr_t)input;
   *height = entry->height;
@@ -510,14 +509,16 @@ static SHELL_NONNULL(1, 6,
 
 static SHELL_NONNULL(1) void source_index_put(const char *input, size_t length,
                                               size_t position, unsigned kind,
-                                              uintptr_t context, size_t value,
-                                              size_t height) {
-  source_index_entry_t *entry =
-      source_index_entry(input, length, position, kind, context);
+                                              uintptr_t context,
+                                              size_t context_length,
+                                              size_t value, size_t height) {
+  source_index_entry_t *entry = source_index_entry(
+      input, length, position, kind, context, context_length);
   if (!entry) {
     if (!source_operation.index || !source_operation_contains(input, length))
       return;
-    size_t slot = source_index_slot((uintptr_t)input + position, kind, context);
+    size_t slot = source_index_slot((uintptr_t)input + position, kind, context,
+                                    context_length);
     entry = &source_operation.index->entries[slot];
     size_t smallest = entry->value - entry->key;
     for (size_t probe = 1; probe < SHELL_SOURCE_INDEX_PROBES; probe++) {
@@ -540,6 +541,7 @@ static SHELL_NONNULL(1) void source_index_put(const char *input, size_t length,
   *entry = (source_index_entry_t){.key = (uintptr_t)input + position,
                                   .value = (uintptr_t)input + value,
                                   .context = context,
+                                  .context_length = context_length,
                                   .kind = kind,
                                   .height = height,
                                   .generation = source_operation.generation};
@@ -547,39 +549,47 @@ static SHELL_NONNULL(1) void source_index_put(const char *input, size_t length,
 
 bool shell_source_index_get(const char *input, size_t length, size_t position,
                             unsigned kind, size_t *value, size_t *height) {
-  return source_index_get(input, length, position, kind, 0, value, height);
+  return source_index_get(input, length, position, kind, 0, 0, value, height);
 }
 
 void shell_source_index_put(const char *input, size_t length, size_t position,
                             unsigned kind, size_t value, size_t height) {
-  source_index_put(input, length, position, kind, 0, value, height);
+  source_index_put(input, length, position, kind, 0, 0, value, height);
 }
 
 bool shell_source_heredoc_index_get(const char *input, size_t length,
                                     size_t body_start, const char *word,
+                                    size_t word_length, bool strip_tabs,
                                     size_t *body_end,
                                     size_t *delimiter_length) {
-  if (source_index_get(input, length, body_start,
-                       SHELL_SOURCE_INDEX_HEREDOC_BODY, (uintptr_t)word,
-                       body_end, delimiter_length) &&
+  unsigned kind = strip_tabs ? SHELL_SOURCE_INDEX_HEREDOC_BODY_STRIP
+                             : SHELL_SOURCE_INDEX_HEREDOC_BODY;
+  if (source_index_get(input, length, body_start, kind, (uintptr_t)word,
+                       word_length, body_end, delimiter_length) &&
       *body_end <= length && *delimiter_length <= length - *body_end)
     return true;
   /* An EOF match cannot establish a complete logical line in a different
    * bounded view, even if its final physical byte is an escaped LF. */
-  return source_index_get(input, length, body_start,
-                          SHELL_SOURCE_INDEX_HEREDOC_BODY_EOF, (uintptr_t)word,
-                          body_end, delimiter_length) &&
+  kind = strip_tabs ? SHELL_SOURCE_INDEX_HEREDOC_BODY_STRIP_EOF
+                    : SHELL_SOURCE_INDEX_HEREDOC_BODY_EOF;
+  return source_index_get(input, length, body_start, kind, (uintptr_t)word,
+                          word_length, body_end, delimiter_length) &&
          *body_end <= length && *delimiter_length == length - *body_end;
 }
 
 void shell_source_heredoc_index_put(const char *input, size_t length,
                                     size_t body_start, const char *word,
+                                    size_t word_length, bool strip_tabs,
                                     size_t body_end, size_t delimiter_length) {
-  unsigned kind = body_end + delimiter_length == length
-                      ? SHELL_SOURCE_INDEX_HEREDOC_BODY_EOF
+  unsigned kind;
+  if (body_end + delimiter_length == length)
+    kind = strip_tabs ? SHELL_SOURCE_INDEX_HEREDOC_BODY_STRIP_EOF
+                      : SHELL_SOURCE_INDEX_HEREDOC_BODY_EOF;
+  else
+    kind = strip_tabs ? SHELL_SOURCE_INDEX_HEREDOC_BODY_STRIP
                       : SHELL_SOURCE_INDEX_HEREDOC_BODY;
-  source_index_put(input, length, body_start, kind, (uintptr_t)word, body_end,
-                   delimiter_length);
+  source_index_put(input, length, body_start, kind, (uintptr_t)word,
+                   word_length, body_end, delimiter_length);
 }
 
 bool shell_source_operation_bytes_admitted(const char *source, size_t length) {

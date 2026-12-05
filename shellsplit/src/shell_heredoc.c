@@ -26,7 +26,7 @@ typedef struct {
 typedef struct {
   const char *input;
   size_t length, position;
-  unsigned depth;
+  unsigned depth, max_depth;
   bool build;
   shell_source_heredoc_word_status_t status;
   literal_document_t pending[SHELL_MAX_SUBCOMMANDS];
@@ -49,7 +49,7 @@ static void literal_emit(literal_piece_t *piece, literal_output_t output);
 static void literal_emit_word(literal_piece_t *piece, literal_output_t output);
 static SHELL_NONNULL(1) literal_word_t
     literal_word(literal_parser_t *parser, char closing, bool inherited_double,
-                 bool arithmetic);
+                 bool arithmetic, bool subscript_context);
 static SHELL_NONNULL(1) literal_rope_t
     literal_list(literal_parser_t *parser, char closing);
 
@@ -180,6 +180,8 @@ static SHELL_NONNULL(1) bool literal_enter(literal_parser_t *parser) {
     parser->status = SHELL_HEREDOC_WORD_INVALID;
     return false;
   }
+  if (parser->max_depth < parser->depth)
+    parser->max_depth = parser->depth;
   return true;
 }
 
@@ -192,7 +194,7 @@ static SHELL_NONNULL(1) literal_rope_t
   if (!literal_enter(parser))
     return result;
   literal_word_t body =
-      literal_word(parser, close, inherited_double, arithmetic);
+      literal_word(parser, close, inherited_double, arithmetic, false);
   literal_join(&result, body.spelling);
   if (parser->status == SHELL_HEREDOC_WORD_COMPLETE) {
     if (parser->position == parser->length)
@@ -218,11 +220,18 @@ static SHELL_NONNULL(1) literal_rope_t
                             .length = parser->length,
                             .position = parser->position,
                             .depth = parser->depth,
+                            .max_depth = parser->depth,
                             .build = parser->build,
                             .status = SHELL_HEREDOC_WORD_COMPLETE};
   result = literal_list(&child, ')');
+  /* Only the substitution owns this queue. A nested group may close
+   * before the header newline which introduces its pending bodies. */
+  if (child.pending_count && child.status == SHELL_HEREDOC_WORD_COMPLETE)
+    child.status = SHELL_HEREDOC_WORD_INVALID;
   parser->position = child.position;
   parser->status = child.status;
+  if (parser->max_depth < child.max_depth)
+    parser->max_depth = child.max_depth;
   parser->depth--;
   return result;
 }
@@ -235,7 +244,16 @@ static SHELL_NONNULL(1) literal_rope_t
   if (!parser->build &&
       shell_source_index_get(parser->input, parser->length, start,
                              SHELL_SOURCE_INDEX_LITERAL_FRAGMENT, &after,
-                             &height)) {
+                             &height) &&
+      after <= parser->length) {
+    /* A cached boundary is reusable only with the full source extent and
+     * the same remaining structural budget as a fresh matched-pair walk. */
+    if (height >= SHELL_MAX_SUBCOMMANDS - parser->depth) {
+      parser->status = SHELL_HEREDOC_WORD_INVALID;
+      return result;
+    }
+    if (parser->max_depth < parser->depth + height)
+      parser->max_depth = parser->depth + (unsigned)height;
     parser->position = after;
     result.any = true;
     return result;
@@ -254,6 +272,8 @@ static SHELL_NONNULL(1) literal_rope_t
     parser->status = SHELL_HEREDOC_WORD_INVALID;
     return result;
   }
+  unsigned previous_max = parser->max_depth;
+  parser->max_depth = parser->depth;
   literal_raw(parser, &result, start, parser->position, false);
   if (kind == '{' || kind == '[') {
     literal_join(&result, literal_balanced(parser, kind == '{' ? '}' : ']',
@@ -278,15 +298,23 @@ static SHELL_NONNULL(1) literal_rope_t
   if (parser->status == SHELL_HEREDOC_WORD_COMPLETE)
     shell_source_index_put(parser->input, parser->length, start,
                            SHELL_SOURCE_INDEX_LITERAL_FRAGMENT,
-                           parser->position, 0);
+                           parser->position, parser->max_depth - parser->depth);
+  if (parser->max_depth < previous_max)
+    parser->max_depth = previous_max;
   return result;
 }
 
 static literal_word_t literal_word(literal_parser_t *parser, char closing,
-                                   bool inherited_double, bool arithmetic) {
+                                   bool inherited_double, bool arithmetic,
+                                   bool subscript_context) {
   literal_word_t result = {.start = parser->position};
   size_t raw = parser->position;
   char quote = '\0';
+  size_t subscript_open = 0, subscript_after = 0;
+  if (subscript_context && !shell_source_word_subscript(
+                               parser->input, parser->length, parser->position,
+                               &subscript_open, &subscript_after))
+    subscript_open = subscript_after = 0;
   /* Bash's matched-pair lexer changes ANSI-C protection in double-quoted
    * parameter patterns. Record that state during this walk, not by rescanning
    * a selector (which may itself contain a large nested fragment). */
@@ -334,6 +362,9 @@ static literal_word_t literal_word(literal_parser_t *parser, char closing,
       }
       continue;
     }
+    if (shell_source_skip_pid_parameter(parser->input, parser->length, position,
+                                        &parser->position))
+      continue;
     if ((!quote || c == '$') && (!arithmetic || c == '$') &&
         shell_source_heredoc_fragment_open(parser->input, parser->length,
                                            position)) {
@@ -427,6 +458,9 @@ static literal_word_t literal_word(literal_parser_t *parser, char closing,
       raw = parser->position;
       continue;
     } else if (!quote && !closing &&
+               !shell_source_subscript_member(position, subscript_open,
+                                              subscript_after,
+                                              (unsigned char)c) &&
                (shell_source_space((unsigned char)c) || strchr(";&|<>()", c))) {
       if ((c == '<' || c == '>') &&
           shell_source_logical_following(parser->input, parser->length,
@@ -517,7 +551,8 @@ static SHELL_NONNULL(1, 2) bool literal_punctuation(literal_parser_t *parser,
 
 static SHELL_NONNULL(1, 2, 3) bool literal_redirect(literal_parser_t *parser,
                                                     literal_rope_t *redirects,
-                                                    literal_rope_t *documents) {
+                                                    literal_rope_t *documents,
+                                                    bool later_redirect) {
   size_t start = parser->position, op = start;
   uint32_t fd = 0;
   size_t fd_name_end = 0;
@@ -549,9 +584,12 @@ static SHELL_NONNULL(1, 2, 3) bool literal_redirect(literal_parser_t *parser,
   bool combined = false, document = false, strip_tabs = false,
        duplicate = false;
   bool input = parser->input[op] == '<';
-  if (literal_punctuation(parser, "&>>"))
-    operator = "&>> ", combined = true;
-  else if (literal_punctuation(parser, "&>"))
+  bool contextual_target = false;
+  if (literal_punctuation(parser, "&>>")) {
+    operator = "&>> ";
+    combined = true;
+    contextual_target = later_redirect;
+  } else if (literal_punctuation(parser, "&>"))
     operator = "&> ", combined = true;
   else if (literal_punctuation(parser, "<<<"))
     operator = "<<< ";
@@ -576,6 +614,12 @@ static SHELL_NONNULL(1, 2, 3) bool literal_redirect(literal_parser_t *parser,
   parser->position = shell_source_skip_inline_continuations(
       parser->input, parser->length, parser->position);
   size_t word_start = parser->position;
+  /* A comment commits the missing-operand error, even when its text
+   * contains an apparent substitution closer or a document delimiter. */
+  if (word_start < parser->length && parser->input[word_start] == '#') {
+    parser->status = SHELL_HEREDOC_WORD_INVALID;
+    return true;
+  }
   size_t close_end = duplicate ? shell_source_redirect_close_end(
                                      parser->input, word_start, parser->length)
                                : word_start;
@@ -586,12 +630,19 @@ static SHELL_NONNULL(1, 2, 3) bool literal_redirect(literal_parser_t *parser,
     literal_raw(parser, &word.spelling, word_start, close_end, false);
     parser->position = close_end;
   } else
-    word = literal_word(parser, '\0', false, false);
+    word = literal_word(parser, '\0', false, false, contextual_target);
   if (word.end == word.start || parser->status != SHELL_HEREDOC_WORD_COMPLETE) {
     if (word.end == parser->length)
       parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
     else if (parser->status == SHELL_HEREDOC_WORD_COMPLETE)
       parser->status = SHELL_HEREDOC_WORD_INVALID;
+    return true;
+  }
+  size_t equals;
+  if (contextual_target &&
+      shell_source_assignment_equals(parser->input + word.start,
+                                     word.end - word.start, &equals)) {
+    parser->status = SHELL_HEREDOC_WORD_INVALID;
     return true;
   }
   if (redirects->any)
@@ -684,7 +735,9 @@ static SHELL_NONNULL(1, 2, 3) bool literal_redirect(literal_parser_t *parser,
 static SHELL_NONNULL(1) bool literal_reserved(const literal_parser_t *parser,
                                               size_t start, size_t end) {
   return shell_source_keyword(parser->input, end, start, NULL) ||
-         shell_source_match_plain_word(parser->input, end, start, "!", 1, NULL);
+         shell_source_match_plain_word(parser->input, end, start, "!", 1,
+                                       NULL) ||
+         shell_source_match_plain_word(parser->input, end, start, "}", 1, NULL);
 }
 
 static SHELL_NONNULL(1, 2) literal_rope_t
@@ -693,7 +746,7 @@ static SHELL_NONNULL(1, 2) literal_rope_t
   literal_gap(parser);
   if (parser->position == parser->length)
     return result;
-  bool compound = false;
+  bool compound = false, assignment_prefix = true, subscript_blocked = false;
   size_t start = parser->position;
   bool brace = shell_source_match_plain_word(parser->input, parser->length,
                                              start, "{", 1, NULL);
@@ -723,20 +776,24 @@ static SHELL_NONNULL(1, 2) literal_rope_t
   }
   while (parser->status == SHELL_HEREDOC_WORD_COMPLETE) {
     literal_gap(parser);
-    if (literal_redirect(parser, &redirects, documents))
+    if (literal_redirect(parser, &redirects, documents,
+                         !words.any && redirects.any)) {
+      /* A redirect after an assignment ends command-word bracket framing.
+       * A leading redirect, before any assignment, does not. */
+      if (assignment_prefix && words.any)
+        subscript_blocked = true;
       continue;
+    }
     start = parser->position;
     if (start == parser->length || strchr(";&|()", parser->input[start]) ||
-        (parser->input[start] == '}' &&
-         shell_source_match_plain_word(parser->input, parser->length, start,
-                                       "}", 1, NULL)) ||
         parser->input[start] == '\n')
       break;
     if (compound) {
       parser->status = SHELL_HEREDOC_WORD_INVALID;
       break;
     }
-    literal_word_t word = literal_word(parser, '\0', false, false);
+    literal_word_t word = literal_word(parser, '\0', false, false,
+                                       assignment_prefix && !subscript_blocked);
     /* At received EOF this word can still gain a suffix, so an apparent
      * reserved word is not yet an unsupported construct. The substitution
      * itself also still needs its closing delimiter. */
@@ -749,6 +806,12 @@ static SHELL_NONNULL(1, 2) literal_rope_t
                               literal_reserved(parser, start, word.end))) {
       parser->status = SHELL_HEREDOC_WORD_INVALID;
       break;
+    }
+    if (assignment_prefix) {
+      size_t equals;
+      if (!shell_source_assignment_equals(parser->input + start,
+                                          word.end - start, &equals))
+        assignment_prefix = false;
     }
     if (words.any)
       literal_text(parser, &words, " ");
@@ -773,6 +836,15 @@ static SHELL_NONNULL(1, 2, 3) void literal_flush(literal_parser_t *parser,
   *documents = (literal_rope_t){0};
 }
 
+static SHELL_NONNULL(1) bool literal_at_closer(const literal_parser_t *parser,
+                                               char closing) {
+  return parser->position < parser->length &&
+         parser->input[parser->position] == closing &&
+         (closing != '}' ||
+          shell_source_match_plain_word(parser->input, parser->length,
+                                        parser->position, "}", 1, NULL));
+}
+
 static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
   literal_rope_t result = {0}, documents = {0};
   bool need_command = false, pipeline_start = true, ended = false;
@@ -790,7 +862,7 @@ static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
       parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
       break;
     }
-    if (parser->input[parser->position] == closing) {
+    if (literal_at_closer(parser, closing)) {
       if (need_command || (closing == '}' && !ended))
         parser->status = SHELL_HEREDOC_WORD_INVALID;
       else
@@ -836,7 +908,7 @@ static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
       parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
       break;
     }
-    if (parser->input[parser->position] == closing)
+    if (literal_at_closer(parser, closing))
       continue;
     const char *connector;
     bool pipe = false;
@@ -877,8 +949,7 @@ static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
       literal_bodies(parser);
       literal_gap(parser);
     }
-    bool terminal = parser->position < parser->length &&
-                    parser->input[parser->position] == closing;
+    bool terminal = literal_at_closer(parser, closing);
     if (terminal && ended && connector[0] != '&' && connector[1] != '&') {
       /* A trailing semicolon/newline belongs to grammar, not a connection. */
       literal_flush(parser, &result, &documents);
@@ -898,8 +969,6 @@ static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
     pipeline_start = !pipe;
   }
   literal_flush(parser, &result, &documents);
-  if (parser->pending_count && parser->status == SHELL_HEREDOC_WORD_COMPLETE)
-    parser->status = SHELL_HEREDOC_WORD_INVALID;
   return result;
 }
 
@@ -1046,6 +1115,7 @@ static void literal_emit(literal_piece_t *piece, literal_output_t output) {
           }
           output.byte(byte, output.context);
           output.byte((unsigned char)piece->text[++i], output.context);
+          line_start = false;
           continue;
         }
         if (piece->kind == LIT_DOCUMENT && piece->strip_tabs && line_start &&
@@ -1079,7 +1149,7 @@ bool shell_source_prepare_literal_heredoc(
                              .length = pending->word_length,
                              .build = true,
                              .status = SHELL_HEREDOC_WORD_COMPLETE};
-  literal_word_t word = literal_word(&parser, '\0', false, false);
+  literal_word_t word = literal_word(&parser, '\0', false, false, false);
   if (parser.status != SHELL_HEREDOC_WORD_COMPLETE)
     return false;
   *delimiter = literal_prepare_word(word);

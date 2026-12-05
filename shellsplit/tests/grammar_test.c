@@ -1528,7 +1528,8 @@ static void tokenizer_test_descriptor_duplication_is_not_background(void) {
 /* An escaped line ending is removed before pattern syntax is read, so it may
  * sit anywhere in a bracket expression, including between the delimiter and
  * the `]` that closes a POSIX class: `[[:alpha:\<newline>]]` is `[[:alpha:]]`.
- * An unterminated bracket stays a literal word. */
+ * If the outer bracket is incomplete, a complete inner bracket can still
+ * expand. Without a closing bracket, the word stays literal. */
 static void tokenizer_test_glob_class_continuation_keeps_the_feature(void) {
   static const struct {
     const char *source;
@@ -1554,16 +1555,17 @@ static void tokenizer_test_glob_class_continuation_keeps_the_feature(void) {
       {"echo [a[:digit:\\\n]b]", true},
       {"echo $(echo [[:alpha:\\\n]])", true},
       {"echo `echo [[:alpha:\\\n]]`", true},
-      /* Unterminated or quoted: not a pattern. */
-      {"echo [[:alpha:]", false},
-      {"echo [[:alpha:]x", false},
+      /* An incomplete outer expression can contain a complete inner one. */
+      {"echo [[:alpha:]", true},
+      {"echo [[:alpha:]x", true},
+      {"echo [[:alpha:\\\n]", true},
+      {"echo [[:alpha\\\n:]", true},
+      {"echo [[:alpha:\\\n]x", true},
+      {"echo [[.a.]", true},
+      {"echo [[=a=\\\n]", true},
+      /* No complete unquoted bracket expression. */
       {"echo [[:alpha:", false},
       {"echo [[:alpha:\\\n", false},
-      {"echo [[:alpha:\\\n]", false},
-      {"echo [[:alpha\\\n:]", false},
-      {"echo [[:alpha:\\\n]x", false},
-      {"echo [[.a.]", false},
-      {"echo [[=a=\\\n]", false},
       {"echo [[:alpha:\\\nx", false},
       {"echo [[:alpha:\\\n\\\n", false},
       {"echo \"[[:alpha:\\\n]]\"", false},
