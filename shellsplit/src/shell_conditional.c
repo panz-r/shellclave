@@ -157,6 +157,10 @@ static SHELL_NONNULL(1, 5, 6) bool operand(const char *s, size_t n, size_t p,
         shell_source_parameter_at_eof(s, n,
                                       shell_source_logical_following(s, n, p)))
       return false;
+    /* No operand began at this punctuation. Do not retain the rest of
+     * the source as an unfinished word. */
+    r->operand_count = (uint8_t)index;
+    r->operands[index] = r->operand_lengths[index] = 0;
     r->frame = SHELL_CONDITIONAL_INVALID;
     return false;
   }

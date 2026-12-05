@@ -2199,11 +2199,61 @@ static bool indirect_parameter_transforms(void) {
   return true;
 }
 
+static bool ascii_island_diagnostic(void) {
+  static const char *const cases[] = {"echo $(|); echo ${a@}",
+                                      "echo $(echo ok)${a@}"};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_source_status_t expected =
+        shell_parse_draft(cases[i], strlen(cases[i]), NULL, &draft);
+    uint32_t headers = draft.header_count;
+    CHECK(expected != SHELL_SOURCE_COMPLETE && headers != 0);
+    char with_comment[128];
+    int n = snprintf(with_comment, sizeof(with_comment), "# \xc3\xa9\n%s",
+                     cases[i]);
+    CHECK(n > 0 && (size_t)n < sizeof(with_comment));
+    CHECK(shell_parse_draft(with_comment, (size_t)n, NULL, &draft) == expected);
+    CHECK(draft.header_count == headers);
+  }
+  return true;
+}
+
+static bool rejected_conditional_children(void) {
+  static const char *const sources[] = {"[[ $(echo ok) == ]]",
+                                        "[[ $(echo ok) && $(echo x) == ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    size_t length = strlen(sources[i]);
+    CHECK(shell_parse_draft(sources[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(draft.header_count == i + 2 && !draft.prefix_length);
+    CHECK(draft.headers[0].kind == SHELL_COMMAND_CONDITIONAL &&
+          draft.headers[0].conditional_expression.length != 0 &&
+          !draft.headers[0].complete);
+    CHECK(draft.headers[1].source.start == 5 &&
+          draft.headers[1].source.length == 7 &&
+          draft.headers[1].word_count == 2);
+    if (!i)
+      CHECK(draft.headers[0].conditional_operand_count == 1 &&
+            draft.headers[0].conditional_operands[0].start == 3 &&
+            draft.headers[0].conditional_operands[0].length == 10);
+  }
+  static const char missing[] = "[[ -n ) $(echo wrong)";
+  CHECK(shell_parse_draft(missing, sizeof(missing) - 1, NULL, &draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(draft.header_count == 1 &&
+        draft.headers[0].conditional_operand_count == 0);
+  static const char bad_child[] = "[[ x == $(|) ]]";
+  CHECK(shell_parse_draft(bad_child, sizeof(bad_child) - 1, NULL, &draft) ==
+        SHELL_SOURCE_INVALID);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"ASCII island diagnostic", ascii_island_diagnostic},
+      {"rejected conditional children", rejected_conditional_children},
       {"indirect parameter transforms", indirect_parameter_transforms},
       {"nested if group features", nested_if_group_features},
       {"heredoc brace guard", heredoc_brace_guard},

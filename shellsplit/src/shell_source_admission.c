@@ -31,6 +31,12 @@ static SHELL_NONNULL(1, 4) void code_bytes(const char *source, size_t start,
 static SHELL_NONNULL(1) shell_source_status_t
     word_byte_islands(const char *word, size_t length, size_t depth,
                       bool heredoc, bool word_data, bool arithmetic) {
+  /* ASCII-only islands have no byte-domain question to resolve. In
+   * particular, an unrelated high byte in a comment must not cause this
+   * admission pass to replace the grammar collector's diagnostic. */
+  if (ascii_span(word, 0, length))
+    return shell_source_work_exhausted() ? SHELL_SOURCE_TRUNCATED
+                                         : SHELL_SOURCE_COMPLETE;
   shell_source_substitution_scan_t scan = {
       .scope = {.heredoc = heredoc,
                 .suppress_process = heredoc || arithmetic,

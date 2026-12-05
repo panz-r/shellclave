@@ -744,16 +744,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
       }
-      if (condition.frame == SHELL_CONDITIONAL_INVALID ||
-          condition.frame == SHELL_CONDITIONAL_UNSUPPORTED) {
-        header_finish(collector, current, base + condition.after);
-        collector->failure = condition.frame == SHELL_CONDITIONAL_INVALID
-                                 ? SHELL_SOURCE_INVALID
-                                 : SHELL_SOURCE_UNSUPPORTED;
-        if (condition.frame == SHELL_CONDITIONAL_INVALID)
-          invalid(collector, base + start);
-        return false;
-      }
+      /* Rejected expressions can still have received operand spans and
+       * completed executable children. Retain them before returning their
+       * grammar outcome, just as for other malformed compound commands. */
       header->conditional_expression =
           (shell_source_span_t){(uint32_t)(base + condition.content),
                                 (uint32_t)(condition.end - condition.content)};
@@ -778,8 +771,24 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                 region->length, depth + group_count, SOURCE_EXPANSION_WORD,
                 condition.frame == SHELL_CONDITIONAL_INCOMPLETE)) {
           header_finish(collector, current, base + condition.after);
+          if (condition.frame == SHELL_CONDITIONAL_INVALID &&
+              collector->failure != SHELL_SOURCE_TRUNCATED &&
+              collector->failure != SHELL_SOURCE_INVALID) {
+            collector->failure = SHELL_SOURCE_INVALID;
+            invalid(collector, base + start);
+          }
           return false;
         }
+      }
+      if (condition.frame == SHELL_CONDITIONAL_INVALID ||
+          condition.frame == SHELL_CONDITIONAL_UNSUPPORTED) {
+        header_finish(collector, current, base + condition.after);
+        collector->failure = condition.frame == SHELL_CONDITIONAL_INVALID
+                                 ? SHELL_SOURCE_INVALID
+                                 : SHELL_SOURCE_UNSUPPORTED;
+        if (condition.frame == SHELL_CONDITIONAL_INVALID)
+          invalid(collector, base + start);
+        return false;
       }
       covered = condition.after;
       continue;
