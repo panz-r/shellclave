@@ -2160,11 +2160,51 @@ static bool compound_array_word_globs(void) {
   return true;
 }
 
+static bool indirect_parameter_transforms(void) {
+  static const char transforms[] = "akuAEKLPQU";
+  for (size_t i = 0; i < sizeof(transforms) - 1; ++i) {
+    char source[] = "${!name@Q}";
+    source[8] = transforms[i];
+    size_t after, operand;
+    CHECK(shell_source_skip_parameter_selector(source, sizeof(source) - 1, 2,
+                                               &after));
+    CHECK(after == 7 && source[after] == '@');
+    CHECK(shell_source_parameter_word_operator(source, sizeof(source) - 1,
+                                               after, &operand));
+    CHECK(operand == 8);
+    CHECK(shell_source_skip_parameter_expansion(source, sizeof(source) - 1, 0,
+                                                &after));
+    CHECK(after == sizeof(source) - 1);
+    char command[sizeof(source) + sizeof("echo ") - 1];
+    int length = snprintf(command, sizeof(command), "echo %s", source);
+    CHECK(length > 0 && (size_t)length < sizeof(command));
+    CHECK(shell_parse_draft(command, (size_t)length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    shell_processed_commands_t processed = {0};
+    shell_process_status_t status =
+        shell_process_commands(command, (size_t)length, NULL, &processed);
+    shell_processed_commands_free(&processed);
+    CHECK(status == SHELL_PROCESS_EPARSE);
+  }
+  static const char *const enumerations[] = {"${!name@}", "${!name*}",
+                                             "${!name@\\\n}"};
+  for (size_t i = 0; i < sizeof(enumerations) / sizeof(*enumerations); ++i) {
+    const char *source = enumerations[i];
+    size_t length = strlen(source), after;
+    CHECK(shell_source_skip_parameter_selector(source, length, 2, &after));
+    CHECK(after == length - 1);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"indirect parameter transforms", indirect_parameter_transforms},
       {"nested if group features", nested_if_group_features},
       {"heredoc brace guard", heredoc_brace_guard},
       {"heredoc if guard", heredoc_if_guard},

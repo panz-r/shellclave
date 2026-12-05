@@ -3143,11 +3143,15 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_parameter_selector(
 
   position = shell_source_skip_escaped_line_endings(input, length, position);
 
-  /* `${!prefix*}` and `${!prefix@}` enumerate matching parameter names.
-   * They are selector syntax, rather than a parameter-word operator. */
+  /* A final '*' or '@' belongs to name enumeration. An '@' followed by a
+   * transformation code belongs to the operator, as in `${!name@Q}`. */
   if (indirect && position < length &&
-      (input[position] == '*' || input[position] == '@'))
-    position++;
+      (input[position] == '*' || input[position] == '@')) {
+    size_t suffix_after =
+        shell_source_logical_following(input, length, position);
+    if (suffix_after < length && input[suffix_after] == '}')
+      position = suffix_after;
+  }
 
   *after = position;
   return true;

@@ -117,6 +117,11 @@ class SourceStatusContract(unittest.TestCase):
             (b"f\\ g() { :; }", 4),
             (b"[[ input -nt other ]]", 0),
             (b"((1 + 2))", 0),
+            # Draft parsing validates the syntax independently of semantic
+            # admission, which still rejects indirect reevaluation.
+            *[(b"echo ${!name@" + bytes([code]) + b"}", 0)
+              for code in b"akuAEKLPQU"],
+            (b"echo ${!name@}", 0), (b"echo ${!name*}", 0),
             (b"echo ${x!}", 4),
             (b"echo ${x:}", 4),
             (b"echo $[1 + (2)]", 4),
