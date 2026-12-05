@@ -50,7 +50,42 @@ def main() -> None:
                                     + original[b:c] + original[a:b] + original[d:])
         damage[f"{table}-extra"] = (original[:b] + "\n    "
                                   + first.group().split("*/", 1)[1] + original[b:])
+    # A commented-out good table must not hide a changed live initializer.
+    declaration = re.search(
+        r"st_type_join\[ST_TYPE_COUNT\]\[ST_TYPE_COUNT\] = \{.*?\};",
+        original, re.DOTALL)
+    assert declaration is not None
+    old_table = re.sub(r"/\*.*?\*/", "", declaration.group(), flags=re.DOTALL)
+    hidden_damage = "/* " + old_table + " */\n" + damage["join"]
+    # Adjacent row initializers without a comma are not valid positional C.
+    missing_separator = re.sub(r"\},(\s*/\* ST_TYPE_)", r"}\1", original,
+                               count=1)
+    assert missing_separator != original
     with tempfile.TemporaryDirectory() as temporary:
+        # Neither comment text nor legal trailing commas change C's
+        # positional initializer semantics.
+        equivalent = {
+            "commented-declaration": (
+                "/* st_type_join[ST_TYPE_COUNT][ST_TYPE_COUNT] = {{0}}; */\n"
+                + original),
+            "commented-terminator": original.replace(
+                "/* ST_TYPE_LITERAL */", "/* ST_TYPE_LITERAL }; */", 1),
+            "trailing-column-comma": re.sub(
+                r"(ST_TYPE_ANY)\}", r"\1,}", original, count=1),
+            "spaced-terminator": original.replace("};", "} ;"),
+        }
+        for name, text in equivalent.items():
+            assert text != original, name
+            changed = Path(temporary) / f"{name}.c"
+            changed.write_text(text, encoding="utf-8")
+            result = check(tool, changed)
+            assert result.returncode == 0, (name, result.stdout, result.stderr)
+        for name, text in (("comment-hides-damage", hidden_damage),
+                           ("missing-row-separator", missing_separator)):
+            changed = Path(temporary) / f"{name}.c"
+            changed.write_text(text, encoding="utf-8")
+            result = check(tool, changed)
+            assert result.returncode != 0, (name, result.stdout)
         for table, text in damage.items():
             assert text != original, f"no {table} row to damage"
             damaged = Path(temporary) / f"{table}.c"

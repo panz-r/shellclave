@@ -378,18 +378,32 @@ def generate_compat_table(le_matrix: Dict[str, Dict[str, bool]]) -> str:
 
 def parse_hand_coded_tables(c: str) -> tuple[List[List[str]], List[List[str]]]:
     """Read positional initializers, not the non-semantic C row comments."""
+    # Ignore comment and quoted-literal contents before locating declarations
+    # or closing braces. The generated tables contain only enums and bools.
+    c = re.sub(
+        r"""/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+        lambda match: " " if match.group().startswith("/") else '"<literal>"',
+        c, flags=re.DOTALL)
+
     def parse(name: str) -> List[List[str]]:
         table = re.search(
             rf"\b{name}\s*\[ST_TYPE_COUNT\]\s*\[ST_TYPE_COUNT\]\s*=\s*"
-            r"\{(.*?)\};", c, re.DOTALL)
+            r"\{(.*?)\}\s*;", c, re.DOTALL)
         if table is None:
             raise ValueError(f"missing table {name}")
-        body = re.sub(r"/\*.*?\*/|//[^\n]*", "", table.group(1), flags=re.DOTALL)
+        body = table.group(1)
         row_pattern = r"\{([^{}]*)\}"
-        if re.sub(row_pattern, "", body).strip(" \t\r\n,"):
+        table_pattern = r"\s*(?:\{[^{}]*\}\s*,\s*)*(?:\{[^{}]*\}\s*)?"
+        if not re.fullmatch(table_pattern, body):
             raise ValueError(f"unsupported initializer in {name}")
-        return [[value.strip() for value in row.split(",")]
-                for row in re.findall(row_pattern, body)]
+        # A final comma in a C initializer is not another column.
+        rows = []
+        for row in re.findall(row_pattern, body):
+            values = [value.strip() for value in row.split(",")]
+            if values[-1] == "":
+                values.pop()
+            rows.append(values)
+        return rows
 
     return parse("st_type_join"), parse("st_type_compatible")
 
