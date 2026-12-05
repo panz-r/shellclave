@@ -2757,6 +2757,10 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
             shell_source_skip_inline_continuations(cmd, redirect_prefix_start,
                                                    last_closed_group_end) ==
             redirect_prefix_start;
+      if (!trailing_group_redirect && subcmd_start == last_closed_group_end &&
+          redirect_prefix_start >= subcmd_start)
+        trailing_group_redirect = shell_source_redirect_list_before_group(
+            cmd, subcmd_start, redirect_prefix_start);
       // End current subcommand if it has content (trim whitespace)
       if (!modified_document_stage && subcmd_idx < max_cmds &&
           subcmd_start < pos) {
@@ -2810,6 +2814,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         if (trailing_group_redirect) {
           /* A here-string after a compound group is a redirection on that
            * group, not a synthetic executable stage. */
+          last_closed_group_end = pos;
           fragment_start = subcmd_start = pos;
           fragment_prefix =
               documents.state.lexical_prefix |
@@ -2902,6 +2907,13 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                 redirect_prefix_start &&
             (numeric_prefix || redirect_prefix_start != pos);
       }
+      /* A preceding ordinary redirect still has its own structural range,
+       * but does not end the group's trailing redirect list. */
+      bool group_tail = trailing_group_redirect ||
+                        (subcmd_start == last_closed_group_end &&
+                         redirect_prefix_start >= subcmd_start &&
+                         shell_source_redirect_list_before_group(
+                             cmd, subcmd_start, redirect_prefix_start));
       // End current subcommand if it has content (trim whitespace)
       if (!trailing_group_redirect && !modified_document_stage &&
           subcmd_idx < max_cmds && subcmd_start < pos) {
@@ -2998,6 +3010,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         subcmd_idx++;
 
         // Start next fragment of the same command after the delimiter.
+        if (group_tail)
+          last_closed_group_end = pos;
         fragment_start = subcmd_start = pos;
         fragment_prefix =
             documents.state.lexical_prefix |

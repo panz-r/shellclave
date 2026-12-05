@@ -2217,6 +2217,32 @@ static bool ascii_island_diagnostic(void) {
   return true;
 }
 
+static bool group_here_string_chain(void) {
+  static const char *const sources[] = {
+      "{ :; } <<<x <<<y", "{ :; } 3<<<x {fd}<<<y", "{ :; } >out <<<x",
+      "{ :; } <<E <<<x\nbody\nE\n", "{ :; } <<<x <<<y | :"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    CHECK(shell_parse_draft(sources[i], strlen(sources[i]), NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix.group_count == 1 && draft.redirect_count == 2);
+    for (uint32_t j = 0; j < draft.prefix.count; j++)
+      CHECK(!(draft.prefix.cmds[j].type & SHELL_TYPE_HERESTRING));
+    CHECK(draft.prefix.groups[0].features & SHELL_FEAT_HERESTRING);
+    if (i == 0 || i == 1)
+      CHECK(draft.prefix.count == 1);
+    if (i == 4)
+      CHECK(draft.prefix.count == 2 &&
+            (draft.prefix.cmds[0].features & SHELL_FEAT_PIPELINE));
+  }
+  static const char mixed[] = "{ :; } >out <<E <<<x\nbody\nE\n";
+  CHECK(shell_parse_draft(mixed, sizeof(mixed) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.redirect_count == 3);
+  for (uint32_t j = 0; j < draft.prefix.count; j++)
+    CHECK(!(draft.prefix.cmds[j].type & SHELL_TYPE_HERESTRING));
+  return true;
+}
+
 static bool rejected_conditional_children(void) {
   static const char *const sources[] = {"[[ $(echo ok) == ]]",
                                         "[[ $(echo ok) && $(echo x) == ]]"};
@@ -2254,6 +2280,7 @@ int main(void) {
   } cases[] = {
       {"ASCII island diagnostic", ascii_island_diagnostic},
       {"rejected conditional children", rejected_conditional_children},
+      {"group here-string chain", group_here_string_chain},
       {"indirect parameter transforms", indirect_parameter_transforms},
       {"nested if group features", nested_if_group_features},
       {"heredoc brace guard", heredoc_brace_guard},
