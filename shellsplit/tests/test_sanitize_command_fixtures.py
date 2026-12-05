@@ -225,6 +225,23 @@ def main() -> None:
     # operands, including their dotted suffix/root. Check that the generated
     # output can itself pass the canonical verifier.
     endpoint_cases = {
+        'env "--" ssh worker.internal': 'env "--" ssh example.invalid',
+        "env '--' ssh worker.internal": "env '--' ssh example.invalid",
+        r"command \-- ssh worker.internal": r"command \-- ssh example.invalid",
+        'command "--" ssh worker.internal': 'command "--" ssh example.invalid',
+        "/usr/bin/env -- ssh worker.internal":
+            "/usr/bin/env -- ssh example.invalid",
+        "env /usr/bin/env -- ssh worker.internal":
+            "env /usr/bin/env -- ssh example.invalid",
+        '"/usr/bin/env" -i ssh worker.internal':
+            '"/usr/bin/env" -i ssh example.invalid',
+        "env X-Y=1 ssh worker.internal": "env X-Y=1 ssh example.invalid",
+        "env 'X.Y=1' ssh worker.internal": "env 'X.Y=1' ssh example.invalid",
+        "env '1=2' ssh worker.internal": "env '1=2' ssh example.invalid",
+        "env -- -X=1 ssh worker.internal": "env -- -X=1 ssh example.invalid",
+        "env A=1 ssh worker.internal": "env A=1 ssh example.invalid",
+        "/usr/bin/command -- ssh worker.internal":
+            "/usr/bin/command -- ssh worker.internal",
         "ping ::ffff:10.31.42.53": "ping 2001:db8::1",
         "ping [::ffff:10.31.42.53]": "ping [2001:db8::1]",
         "ping 2001:db8:0:0:0:0:192.0.2.33": "ping 2001:db8::1",

@@ -918,7 +918,11 @@ def _normalize_contextual_endpoints(command: str) -> str:
         # A plain command wrapper consumes its own options, not the next
         # command's operands. Lookup forms (-v/-V) are not invocations.
         env_invocation = False
-        while value == "env" or (value == "command" and not env_invocation):
+        while (value.rsplit("/", 1)[-1] == "env"
+               or (value == "command" and not env_invocation)):
+            # env is an external utility and may be named by a literal path.
+            # Do not similarly treat a pathname to command as the builtin.
+            value = value.rsplit("/", 1)[-1]
             # Once env invokes an external executable, `command` is no
             # longer necessarily the Bash builtin.
             env_invocation = env_invocation or value == "env"
@@ -940,7 +944,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
                 else:
                     break
             if (index < len(words) and words[index][2] == "word"
-                    and command[words[index][0]:words[index][1]] == "--"):
+                    and _literal_word_value(
+                        command[words[index][0]:words[index][1]]) == "--"):
                 index += 1
             if value == "env":
                 while index < len(words) and words[index][2] == "word":
@@ -948,8 +953,10 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     literal = _literal_word_value(raw)
                     # env sees argv after quote removal, unlike Bash's
                     # assignment prefix grammar.
+                    # Unlike a shell assignment, an env operand only needs
+                    # an equals sign, not an identifier-shaped name.
                     if not ASSIGNMENT.match(raw) and not (
-                        literal is not None and ASSIGNMENT.match(literal)
+                        literal is not None and "=" in literal
                     ):
                         break
                     index += 1
