@@ -80,6 +80,10 @@ int main(int argc, char **argv) {
         break;
       used += got;
     }
+    if (ferror(stdin)) {
+      free(input);
+      return 2;
+    }
     if (input)
       input[used] = 0; /* ends an unterminated last record */
   }
@@ -111,5 +115,5 @@ int main(int argc, char **argv) {
     }
   free(workspace);
   free(input);
-  return 0;
+  return fflush(stdout) == 0 && !ferror(stdout) ? 0 : 2;
 }

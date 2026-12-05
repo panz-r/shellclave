@@ -13,8 +13,10 @@ import random
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 FILES = ("fa", "fb", "fc", "fd")
 FDS = (3, 4)
@@ -63,19 +65,24 @@ class IfDescriptors(unittest.TestCase):
             return f"read -u{fd} line"
         return rng.choice(["true", "false", "[ -e fa ]", "[ -e nofile ]"])
 
+    @staticmethod
+    def terminated(text):
+        # '&' terminates a list already, including before else/fi/}.
+        return text + (" " if text.endswith("&") else "; ")
+
     def lists(self, rng, depth):
-        return "; ".join(self.statement(rng, depth + 1)
-                         for _ in range(rng.randint(1, 2)))
+        return "".join(self.terminated(self.statement(rng, depth + 1))
+                       for _ in range(rng.randint(1, 2)))
 
     def statement(self, rng, depth):
         if depth < 2 and rng.random() < 0.35:
             text = f"if {self.condition(rng)}; then {self.lists(rng, depth)}"
             if rng.random() < 0.4:
-                text += (f"; elif {self.condition(rng)}; then "
+                text += (f"elif {self.condition(rng)}; then "
                          f"{self.lists(rng, depth)}")
             if rng.random() < 0.6:
-                text += f"; else {self.lists(rng, depth)}"
-            return text + "; fi"
+                text += f"else {self.lists(rng, depth)}"
+            return text + "fi"
         return self.simple(rng)
 
     def wrapped(self, rng):
@@ -86,7 +93,7 @@ class IfDescriptors(unittest.TestCase):
         if kind < 0.15:
             return f"( {text} )"
         if kind < 0.25:
-            return f"{{ {text}; }} | cat >/dev/null"
+            return f"{{ {self.terminated(text)}}} | cat >/dev/null"
         if kind < 0.3:
             return f"( {text} ) &"
         if kind < 0.4 and text.startswith("if "):
@@ -122,15 +129,18 @@ class IfDescriptors(unittest.TestCase):
         result = subprocess.run(
             command, input=b"".join(source.encode() + b"\0"
                                     for source in sources),
-            capture_output=True, timeout=120)
+            capture_output=True, check=True, timeout=120)
         # A line of just "--" ends a report; a node line may end in "--".
         blocks, lines = [], []
         for line in result.stdout.decode().splitlines():
             if line == "--":
+                self.assertTrue(lines and re.fullmatch(r"rc=-?\d+", lines[0]),
+                                "missing or malformed report status")
                 blocks.append(lines)
                 lines = []
             else:
                 lines.append(line)
+        self.assertEqual(lines, [], "unterminated trailing report")
         self.assertEqual(len(blocks), len(sources))
         return blocks
 
@@ -218,6 +228,65 @@ class IfDescriptors(unittest.TestCase):
         return "; ".join(self.cwd_statement(rng, root, depth + 1)
                          for _ in range(rng.randint(1, 2)))
 
+    def test_generated_background_lists_are_valid(self):
+        # The fixed seed includes nested background lists and brace groups.
+        rng = random.Random(20260)
+        sources = [self.script(rng) for _ in range(300)]
+        self.assertTrue(any(" &" in source for source in sources))
+        environment = dict(os.environ, LC_ALL="C", BASH_ENV="", ENV="")
+        result = subprocess.run(
+            [self.bash, "--noprofile", "--norc", "-p", "-n"],
+            input="\n".join(sources), capture_output=True, text=True,
+            env=environment, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_report_rejects_failed_probe(self):
+        run = subprocess.run
+        with patch.object(subprocess, "run", side_effect=lambda _, **kwargs:
+                          run([sys.executable, "-c",
+                               "print('rc=0'); print('--'); raise SystemExit(7)"],
+                              **kwargs)):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.reports([":"])
+
+    def test_report_rejects_bad_framing(self):
+        run = subprocess.run
+        for output in ("rc=0\n--\nrc=-1\n", "--\n", "not a status\n--\n"):
+            with self.subTest(output=output), patch.object(
+                    subprocess, "run", side_effect=lambda _, **kwargs:
+                    run([sys.executable, "-c", f"print({output!r}, end='')"],
+                        **kwargs)):
+                with self.assertRaises(AssertionError):
+                    self.reports([":"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "requires Linux directory stream errors")
+    def test_graph_probe_reports_input_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fd = os.open(directory, os.O_RDONLY)
+            try:
+                result = subprocess.run([self.probe, "--batch"], stdin=fd,
+                                        capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+            finally:
+                os.close(fd)
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "requires /dev/full")
+    def test_graph_probe_reports_output_failure(self):
+        with open("/dev/full", "wb") as full:
+            result = subprocess.run([self.probe, ":"], stdout=full, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_cwd_coverage_requires_an_actual_observation(self):
+        # A known graph fact is not a tested fact if Bash never reaches pwd.
+        with patch.object(self, "count", 50), patch.object(
+                self, "reports", side_effect=lambda sources, _directory:
+                [["rc=0", "cwd 0 /"] for _ in sources]), patch.object(
+                subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 1, stdout="", stderr="")):
+            with self.assertRaises(AssertionError):
+                self.test_known_directory_matches_bash()
+
     def test_report_split_survives_a_command_named_dashes(self):
         reports = self.reports(["-- x", "echo y"])
         self.assertEqual([lines[0] for lines in reports], ["rc=0", "rc=0"])
@@ -245,7 +314,6 @@ class IfDescriptors(unittest.TestCase):
                         if line.startswith("cwd ")][-1]
                 if last[2] == "unknown":
                     continue
-                known += 1
                 environment = dict(os.environ, LC_ALL="C", BASH_ENV="", ENV="")
                 run = subprocess.run(
                     [self.bash, "--noprofile", "--norc", "-p", "-c",
@@ -253,6 +321,7 @@ class IfDescriptors(unittest.TestCase):
                     env=environment, cwd=root, timeout=10)
                 lines = run.stdout.splitlines()
                 if run.returncode == 0 and lines:
+                    known += 1
                     with self.subTest(source=source):
                         self.assertEqual(os.path.realpath(last[2]),
                                          os.path.realpath(lines[-1]))
