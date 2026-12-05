@@ -513,6 +513,7 @@ static SHELL_NONNULL(1) uint32_t
 
 typedef enum {
   FAST_FEATURE_WORD,
+  FAST_FEATURE_ARRAY_VALUE,
   FAST_FEATURE_CONDITIONAL_WORD,
   FAST_FEATURE_CASE_PATTERNS,
   FAST_FEATURE_COMMAND_BODY,
@@ -967,7 +968,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       /* Probe assignment syntax only at a lexical assignment start, never at
        * every suffix of a long identifier. The context advances monotonically.
        */
-      if (fast_array_assignment_at(&array_context, i) &&
+      if (context != FAST_FEATURE_ARRAY_VALUE &&
+          fast_array_assignment_at(&array_context, i) &&
           skip_array_assignment(p, len, i, &after, &subscript_start,
                                 &subscript_after, &value_start, &value_after)) {
         *features |= SHELL_FEAT_ARRAY;
@@ -985,7 +987,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         if (value_after > value_start)
           detect_features(p, (uint32_t)value_start,
                           (uint32_t)(value_after - value_start), features, true,
-                          FAST_FEATURE_WORD);
+                          FAST_FEATURE_ARRAY_VALUE);
         i = (uint32_t)after;
         continue;
       }
@@ -1237,7 +1239,7 @@ static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
       if (state.loop_depth)
         found |= SHELL_FEAT_LOOPS;
       if (state.if_depth)
-        found |= SHELL_FEAT_IF;
+        found |= SHELL_FEAT_IF | SHELL_FEAT_GROUP;
       if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND)
         found |= SHELL_FEAT_CONDITIONALS;
       if (!structured && state.case_depth)

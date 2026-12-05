@@ -2060,11 +2060,58 @@ static bool clipped_array_budget(void) {
                                  shell_source_skip_array_subscript);
 }
 
+/* Executable children contain the same compound syntax as top-level lists. */
+static bool nested_if_group_features(void) {
+  static const char *const sources[] = {
+      "echo $(if :; then :; fi)",          "echo \"$(if :; then :; fi)\"",
+      "echo `if :; then :; fi`",           "cat <(if :; then :; fi)",
+      "cat <<Q\n$(if :; then :; fi)\nQ\n", "echo ${x:-$(if :; then :; fi)}"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    CHECK(check_fast_features(sources[i], SHELL_FEAT_IF | SHELL_FEAT_GROUP, 0));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(sources[i], strlen(sources[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    bool correct = count == 1 && commands[0].has_if && commands[0].has_groups;
+    shell_commands_free(commands, count);
+    CHECK(correct);
+  }
+  CHECK(check_fast_features("echo $(echo if then fi)", 0,
+                            SHELL_FEAT_IF | SHELL_FEAT_GROUP));
+  return true;
+}
+
+/* The lexical fast API reports array syntax even though the draft API does
+ * not admit compound-array semantics. Ordinary array elements are not
+ * assignment prefixes for a new shell command. */
+static bool compound_array_word_globs(void) {
+  static const char *const sources[] = {"a=(b[i]=*)", "a=(b[i]=x)",
+                                        "a=(b[i]=${v:-*})", "a=(b[i]=* foo)",
+                                        "echo $(a=(b[i]=*))"};
+  shell_parse_result_t result;
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    CHECK(shell_parse_fast(sources[i], strlen(sources[i]), &limits, &result) ==
+              SHELL_OK &&
+          result.count == 1);
+    CHECK((result.cmds[0].features & (SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS)) ==
+          (SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS));
+  }
+  static const char quoted[] = "a=('b[i]=*')";
+  CHECK(shell_parse_fast(quoted, sizeof(quoted) - 1, &limits, &result) ==
+            SHELL_OK &&
+        result.count == 1 && !(result.cmds[0].features & SHELL_FEAT_GLOBS));
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"nested if group features", nested_if_group_features},
+      {"compound array word globs", compound_array_word_globs},
       {"nested case array features", nested_case_array_features},
       {"named fd after brace", named_fd_after_brace},
       {"negative parentheses budget", negative_parentheses_budget},
