@@ -19,11 +19,30 @@
 static shell_source_result_t draft;
 static char source[16384];
 
-static void reply(int status, const void *output, size_t length) {
-  printf("%d %zu\n", status, length);
-  if (length)
-    fwrite(output, 1, length, stdout);
-  fflush(stdout);
+static bool reply(int status, const void *output, size_t length) {
+  return printf("%d %zu\n", status, length) >= 0 &&
+         (!length || fwrite(output, 1, length, stdout) == length) &&
+         fflush(stdout) == 0;
+}
+
+/* Distinguish a clean end between requests from a truncated or malformed
+ * header. Bound the decimal accumulation before it can overflow. */
+static bool read_length(size_t *length) {
+  int ch = fgetc(stdin);
+  if (ch != ' ')
+    return false;
+  ch = fgetc(stdin);
+  if (ch < '0' || ch > '9')
+    return false;
+  *length = 0;
+  do {
+    size_t digit = (size_t)(ch - '0');
+    if (*length > (sizeof(source) - 1 - digit) / 10)
+      return false;
+    *length = *length * 10 + digit;
+    ch = fgetc(stdin);
+  } while (ch >= '0' && ch <= '9');
+  return ch == '\n';
 }
 
 int main(int argc, char **argv) {
@@ -31,31 +50,34 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: %s < requests\n", argv[0]);
     return 2;
   }
-  char mode;
+  int mode;
   size_t length;
-  while (scanf(" %c %zu", &mode, &length) == 2 && getchar() == '\n') {
-    if (length >= sizeof(source) ||
-        (length && fread(source, 1, length, stdin) != length) ||
-        (mode != 'p' && mode != 'a'))
+  while ((mode = fgetc(stdin)) != EOF) {
+    if ((mode != 'p' && mode != 'a') || !read_length(&length) ||
+        (length && fread(source, 1, length, stdin) != length))
       return EXIT_FAILURE;
     if (mode == 'p') {
       char line[16];
       int written = snprintf(line, sizeof(line), "%d\n",
                              shell_parse_draft(source, length, NULL, &draft));
-      reply(0, line, (size_t)written);
+      if (!reply(0, line, (size_t)written))
+        return EXIT_FAILURE;
       continue;
     }
     shell_netstring_buffer_t encoded = {0};
     size_t count = 0;
     bool features = false;
+    bool sent;
     if (shell_build_netargv_sequence_buffer(source, length, NULL, &encoded,
                                             &count,
                                             &features) != SHELL_PROCESS_OK ||
         count != 1)
-      reply(1, NULL, 0);
+      sent = reply(1, NULL, 0);
     else
-      reply(0, encoded.data, encoded.length);
+      sent = reply(0, encoded.data, encoded.length);
     shell_netstring_buffer_free(&encoded);
+    if (!sent)
+      return EXIT_FAILURE;
   }
-  return EXIT_SUCCESS;
+  return ferror(stdin) ? EXIT_FAILURE : EXIT_SUCCESS;
 }

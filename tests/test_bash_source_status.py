@@ -5,7 +5,10 @@ import atexit
 import os
 import select
 import subprocess
+import sys
+import time
 import unittest
+from unittest.mock import patch
 
 
 class Probe:
@@ -16,10 +19,27 @@ class Probe:
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE)
         self.pending = b""
-        atexit.register(self.process.kill)
+        atexit.register(self._stop)
+
+    def close(self):
+        """Stop and reap the child, including on an aborted exchange."""
+        atexit.unregister(self._stop)
+        self._stop()
+
+    def _stop(self):
+        self.process.kill()
+        self.process.wait()
+        try:
+            self.process.stdin.close()
+        except BrokenPipeError:
+            # A failed request can leave bytes buffered on a dead pipe.
+            pass
+        finally:
+            self.process.stdout.close()
 
     def read(self, count=None):
-        """Bytes up to and including a newline, or exactly count bytes."""
+        """Bytes before a newline, or exactly count bytes."""
+        deadline = time.monotonic() + 10
         while True:
             if count is None and b"\n" in self.pending:
                 line, _, self.pending = self.pending.partition(b"\n")
@@ -27,8 +47,9 @@ class Probe:
             if count is not None and len(self.pending) >= count:
                 data, self.pending = self.pending[:count], self.pending[count:]
                 return data
-            if not select.select([self.process.stdout], [], [], 10)[0]:
-                self.process.kill()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select(
+                    [self.process.stdout], [], [], remaining)[0]:
                 raise TimeoutError("the probe did not answer")
             chunk = os.read(self.process.stdout.fileno(), 65536)
             if not chunk:
@@ -39,8 +60,18 @@ class Probe:
         """The (status, output) of a request; mode is b"p" or b"a"."""
         self.process.stdin.write(b"%s %d\n" % (mode, len(source)) + source)
         self.process.stdin.flush()
-        status, length = self.read().split()
-        return int(status), self.read(int(length))
+        fields = self.read().split(b" ")
+        if (len(fields) != 2 or fields[0] not in (b"0", b"1") or
+                not fields[1].isdigit()):
+            raise RuntimeError("malformed probe reply header")
+        status = int(fields[0])
+        try:
+            length = int(fields[1])
+        except ValueError as error:
+            raise RuntimeError("invalid probe reply length") from error
+        if status == 1 and (mode != b"a" or length != 0):
+            raise RuntimeError("invalid failed probe reply")
+        return status, self.read(length)
 
 
 class SourceStatusContract(unittest.TestCase):
@@ -54,8 +85,74 @@ class SourceStatusContract(unittest.TestCase):
             return self.probes[key].ask(mode, source)
         except (OSError, RuntimeError, TimeoutError):
             # A probe that ended on one source must not answer the next.
-            self.probes.pop(key).process.kill()
+            self.probes.pop(key).close()
             raise
+
+    def test_request_framing_rejects_malformed_or_truncated_headers(self):
+        for data in (b"p", b"p 1", b"p 0 X", b"p -0\n", b"p +0\n",
+                     b"p 0\np", b"p 2\n:", b"p 9999999999999999999999\n"):
+            with self.subTest(data=data):
+                result = subprocess.run(self.probe, input=data,
+                                        capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+        result = subprocess.run(self.probe, input=b"p 1\n:p 0\n",
+                                capture_output=True, timeout=10, check=True)
+        self.assertTrue(result.stdout.startswith(b"0 2\n0\n"))
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "requires /dev/full")
+    def test_request_probe_reports_output_failure(self):
+        with open("/dev/full", "wb") as full:
+            for request in (b"p 1\n:", b"a 1\n:"):
+                with self.subTest(request=request):
+                    result = subprocess.run(self.probe, input=request,
+                                            stdout=full, timeout=10)
+                    self.assertNotEqual(result.returncode, 0)
+
+    def test_probe_rejects_malformed_reply(self):
+        # Feed corrupt protocol bytes, not shell input. A negative length
+        # must not slice pending bytes and leave the stream desynchronized.
+        for header in (b"0 -1", b"0 x", b"2 0", b"0", b"1 1"):
+            with self.subTest(header=header):
+                probe = Probe([sys.executable, "-c", "import sys; sys.stdin.read(1)"])
+                try:
+                    with patch.object(probe, "read", side_effect=[header, b"x"]):
+                        with self.assertRaises(RuntimeError):
+                            probe.ask(b"a", b":")
+                finally:
+                    self.close_test_probe(probe)
+
+    def test_probe_read_deadline_bounds_incremental_output(self):
+        probe = Probe([sys.executable, "-c", "import sys; sys.stdin.read(1)"])
+        try:
+            with patch.object(time, "monotonic", side_effect=[0, 0, 6, 11, 12]), \
+                    patch.object(select, "select", return_value=([probe.process.stdout], [], [])) as ready, \
+                    patch.object(os, "read", side_effect=[b"x", b"y", b"\n"]):
+                with self.assertRaises(TimeoutError):
+                    probe.read()
+                self.assertEqual(ready.call_count, 2)
+        finally:
+            self.close_test_probe(probe)
+
+    @staticmethod
+    def close_test_probe(probe):
+        # Also release the fixture if a test fails before normal close.
+        probe.close()
+
+    def test_probe_cleanup_reaps_process(self):
+        command = [sys.executable, "-c", "import sys; sys.stdin.read(1)"]
+        key = tuple(command)
+        probe = Probe(command)
+        try:
+            with patch.object(self, "probe", command), \
+                    patch.dict(self.probes, {key: probe}):
+                with self.assertRaises((OSError, RuntimeError)):
+                    self.ask(b"p", b":")
+                self.assertNotIn(key, self.probes)
+                self.assertIsNotNone(probe.process.returncode)
+                self.assertTrue(probe.process.stdin.closed)
+                self.assertTrue(probe.process.stdout.closed)
+        finally:
+            self.close_test_probe(probe)
 
     def classify(self, source):
         status, output = self.ask(b"p", source)
