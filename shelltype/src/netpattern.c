@@ -1103,41 +1103,51 @@ static int compare_bytes(const char *left, size_t left_length,
                                       : 0;
 }
 
+/* Read one complete framed token. This checks framing, not the semantic
+ * validity of the tag or its payload; the canonical decoder owns that check. */
+static bool compare_next_record(shell_netstring_iter_t *iter,
+                                shell_netstring_view_t *tag,
+                                shell_netstring_view_t *value) {
+  shell_netstring_view_t record;
+  if (shell_netstring_iter_next(iter, &record) != SHELL_NETSTRING_OK)
+    return false;
+  shell_netstring_iter_t inner;
+  (void)shell_netstring_iter_init(&inner, record.payload,
+                                  record.payload_length);
+  return shell_netstring_iter_next(&inner, tag) == SHELL_NETSTRING_OK &&
+         tag->payload_length == 1 &&
+         shell_netstring_iter_next(&inner, value) == SHELL_NETSTRING_OK &&
+         inner.offset == inner.length;
+}
+
 int st_netpattern_compare_view(st_netpattern_view_t left,
                                st_netpattern_view_t right) {
   if (!left.data || !right.data)
     return left.data ? 1 : right.data ? -1 : 0;
-  size_t left_length = left.length, right_length = right.length;
   shell_netstring_iter_t lo, ro;
-  (void)shell_netstring_iter_init(&lo, left.data, left_length);
-  (void)shell_netstring_iter_init(&ro, right.data, right_length);
-  while (lo.offset < lo.length && ro.offset < ro.length) {
-    shell_netstring_view_t lr, rr, lt, lv, rt, rv;
-    if (shell_netstring_iter_next(&lo, &lr) != SHELL_NETSTRING_OK ||
-        shell_netstring_iter_next(&ro, &rr) != SHELL_NETSTRING_OK)
-      return compare_bytes(left.data, left_length, right.data, right_length);
-    shell_netstring_iter_t li, ri;
-    (void)shell_netstring_iter_init(&li, lr.payload, lr.payload_length);
-    (void)shell_netstring_iter_init(&ri, rr.payload, rr.payload_length);
-    if (shell_netstring_iter_next(&li, &lt) != SHELL_NETSTRING_OK ||
-        shell_netstring_iter_next(&li, &lv) != SHELL_NETSTRING_OK ||
-        li.offset != li.length ||
-        shell_netstring_iter_next(&ri, &rt) != SHELL_NETSTRING_OK ||
-        shell_netstring_iter_next(&ri, &rv) != SHELL_NETSTRING_OK ||
-        ri.offset != ri.length || lt.payload_length != 1 ||
-        rt.payload_length != 1)
-      return compare_bytes(left.data, left_length, right.data, right_length);
-    size_t common = lv.payload_length < rv.payload_length ? lv.payload_length
-                                                          : rv.payload_length;
-    int value_order = memcmp(lv.payload, rv.payload, common);
-    if (value_order != 0)
-      return value_order;
-    if (lv.payload_length != rv.payload_length)
-      return lv.payload_length < rv.payload_length ? -1 : 1;
-    if (lt.payload[0] != rt.payload[0])
-      return lt.payload[0] < rt.payload[0] ? -1 : 1;
+  (void)shell_netstring_iter_init(&lo, left.data, left.length);
+  (void)shell_netstring_iter_init(&ro, right.data, right.length);
+  int order = 0;
+  /* Keep the first semantic difference, but check the entire framing before
+   * returning it. A malformed tail must take the same bytewise fallback as
+   * a malformed first record, even when one view has already ended. */
+  while (lo.offset < lo.length || ro.offset < ro.length) {
+    bool has_left = lo.offset < lo.length;
+    bool has_right = ro.offset < ro.length;
+    shell_netstring_view_t lt, lv, rt, rv;
+    if ((has_left && !compare_next_record(&lo, &lt, &lv)) ||
+        (has_right && !compare_next_record(&ro, &rt, &rv)))
+      return compare_bytes(left.data, left.length, right.data, right.length);
+    if (order != 0)
+      continue;
+    if (!has_left || !has_right) {
+      order = has_left ? 1 : -1;
+      continue;
+    }
+    order = compare_bytes((const char *)lv.payload, lv.payload_length,
+                          (const char *)rv.payload, rv.payload_length);
+    if (order == 0 && lt.payload[0] != rt.payload[0])
+      order = lt.payload[0] < rt.payload[0] ? -1 : 1;
   }
-  if (lo.offset == lo.length && ro.offset == ro.length)
-    return 0;
-  return lo.offset == lo.length ? -1 : 1;
+  return order;
 }

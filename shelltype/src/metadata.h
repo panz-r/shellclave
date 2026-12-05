@@ -166,9 +166,15 @@ static inline SHELL_NONNULL(2) st_metadata_id_t
     size_t suffix = 0;
     if (length && text[0] == '-')
       suffix++;
+    bool has_digit = false;
     while (suffix < length && (shell_ascii_digit((unsigned char)text[suffix]) ||
-                               text[suffix] == '.'))
+                               text[suffix] == '.')) {
+      if (shell_ascii_digit((unsigned char)text[suffix]))
+        has_digit = true;
       suffix++;
+    }
+    if (!has_digit)
+      return ST_META_NONE;
     const st_metadata_entry_t *metadata =
         st_metadata_lookup_span(type, text + suffix, length - suffix);
     return metadata ? metadata->id : ST_META_NONE;
@@ -181,18 +187,22 @@ static inline SHELL_NONNULL(2) st_metadata_id_t
            : text[14] == '5' ? ST_META_UUID_V5
                              : ST_META_NONE;
   case ST_TYPE_TIMESTAMP:
-    /* Classification already established the date/time grammar, including
-     * uppercase/lowercase T/Z, space separators and supported zone forms. */
+    /* Match only the span lengths admitted by the timestamp recognizer.
+     * Caller-classified values need not have passed that recognizer. */
     return length == 10  ? ST_META_TIMESTAMP_DATE
            : length == 8 ? ST_META_TIMESTAMP_TIME
-                         : ST_META_TIMESTAMP_DATETIME;
+           : length == 19 || length == 20 || length == 24 || length == 25
+               ? ST_META_TIMESTAMP_DATETIME
+               : ST_META_NONE;
   case ST_TYPE_SHA:
     return length == 7    ? ST_META_SHA_SHORT
            : length == 40 ? ST_META_SHA_40
            : length == 64 ? ST_META_SHA_64
                           : ST_META_NONE;
   case ST_TYPE_FINGERPRINT:
-    return length == 50 ? ST_META_FINGERPRINT_SHA256 : ST_META_FINGERPRINT_MD5;
+    return length == 50   ? ST_META_FINGERPRINT_SHA256
+           : length == 47 ? ST_META_FINGERPRINT_MD5
+                          : ST_META_NONE;
   case ST_TYPE_RANGE:
     return ST_META_RANGE_STEP;
   case ST_TYPE_PERM_OCTAL:

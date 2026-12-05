@@ -5,6 +5,7 @@
  * Tests all 12+1 types, the join table, and the compatibility table.
  */
 
+#include "../src/metadata.h"
 #include "../src/netpattern.h"
 #include "../src/normalize_internal.h"
 #include "shell_netstring.h"
@@ -2959,6 +2960,76 @@ static int test_token_variant_api(void) {
 
 /* --- MAIN --- */
 
+/* A comparison must validate the tails even when earlier records differ. */
+static int test_netpattern_malformed_tails(void) {
+  static const struct {
+    const char *left;
+    const char *right;
+  } cases[] = {
+      {"8:1:L,1:z,,broken", "9:1:L,2:aa,,"},
+      {"8:1:L,1:z,,", "9:1:L,2:aa,,broken"},
+      {"8:1:L,1:z,,broken", "9:1:L,2:aa,,broken"},
+      {"8:1:L,1:z,,3:bad,", "9:1:L,2:aa,,"},
+      {"8:1:L,1:z,,", "9:1:L,2:aa,,3:bad,"},
+      {"8:1:L,1:x,,8:1:L,1:z,,3:bad,", "8:1:L,1:x,,9:1:L,2:aa,,"},
+      {"8:1:L,1:z,,8:1:L,1:a,,3:bad,", "9:1:L,2:aa,,"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    st_netpattern_view_t left = {cases[i].left, strlen(cases[i].left)};
+    st_netpattern_view_t right = {cases[i].right, strlen(cases[i].right)};
+    ASSERT(strcmp(cases[i].left, cases[i].right) < 0);
+    ASSERT(st_netpattern_compare_view(left, right) < 0);
+    ASSERT(st_netpattern_compare_view(right, left) > 0);
+  }
+  /* Canonical inputs still compare by payload rather than record length. */
+  const char *z = "8:1:L,1:z,,";
+  const char *aa = "9:1:L,2:aa,,";
+  ASSERT(st_netpattern_compare_view((st_netpattern_view_t){z, strlen(z)},
+                                    (st_netpattern_view_t){aa, strlen(aa)}) >
+         0);
+  return 1;
+}
+
+/* Caller-supplied types are not proof that a concrete value contains the
+ * evidence required for a parameterized wildcard. */
+static int test_metadata_value_evidence(void) {
+  static const struct {
+    st_token_type_t type;
+    const char *value;
+    st_metadata_id_t expected;
+  } cases[] = {
+      {ST_TYPE_SIZE, "MiB", ST_META_NONE},
+      {ST_TYPE_SIZE, ".MB", ST_META_NONE},
+      {ST_TYPE_SIZE, "2MiB", ST_META_SIZE_MIB},
+      {ST_TYPE_DURATION, "ms", ST_META_NONE},
+      {ST_TYPE_DURATION, "-.s", ST_META_NONE},
+      {ST_TYPE_DURATION, "-2.5s", ST_META_DURATION_S},
+      {ST_TYPE_TIMESTAMP, "", ST_META_NONE},
+      {ST_TYPE_TIMESTAMP, "2025", ST_META_NONE},
+      {ST_TYPE_TIMESTAMP, "2025-01-01T12:34:56+1", ST_META_NONE},
+      {ST_TYPE_TIMESTAMP, "2025-01-01", ST_META_TIMESTAMP_DATE},
+      {ST_TYPE_TIMESTAMP, "12:34:56", ST_META_TIMESTAMP_TIME},
+      {ST_TYPE_TIMESTAMP, "2025-01-01T12:34:56", ST_META_TIMESTAMP_DATETIME},
+      {ST_TYPE_TIMESTAMP, "2025-01-01T12:34:56Z", ST_META_TIMESTAMP_DATETIME},
+      {ST_TYPE_TIMESTAMP, "2025-01-01T12:34:56+0100",
+       ST_META_TIMESTAMP_DATETIME},
+      {ST_TYPE_TIMESTAMP, "2025-01-01T12:34:56+01:00",
+       ST_META_TIMESTAMP_DATETIME},
+      {ST_TYPE_FINGERPRINT, "", ST_META_NONE},
+      {ST_TYPE_FINGERPRINT, "abc", ST_META_NONE},
+      {ST_TYPE_FINGERPRINT, "00:11:22:33:44:55", ST_META_NONE},
+      {ST_TYPE_FINGERPRINT, "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff",
+       ST_META_FINGERPRINT_MD5},
+      {ST_TYPE_FINGERPRINT,
+       "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       ST_META_FINGERPRINT_SHA256},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    ASSERT(st_metadata_value_id(cases[i].type, cases[i].value,
+                                strlen(cases[i].value)) == cases[i].expected);
+  return 1;
+}
+
 static int test_netpattern_iterator_boundaries(void) {
   static const struct {
     const char *payload;
@@ -3229,6 +3300,8 @@ int main(void) {
   TEST(test_netpattern_decode_allocation_contract);
   TEST(test_netpattern_validation_failures);
   TEST(test_netpattern_iterator_boundaries);
+  TEST(test_netpattern_malformed_tails);
+  TEST(test_metadata_value_evidence);
   TEST(test_owned_netpattern_output_contract);
   TEST(test_canonical_policy_boundary);
   TEST(test_public_helper_matrix);
