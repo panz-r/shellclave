@@ -20,9 +20,13 @@
 _Static_assert(ST_TYPE_COUNT <= 64,
                "token variant collection requires a 64-bit type mask");
 
+static SHELL_NONNULL(1) size_t
+    component_length(const char *text, size_t length) {
+  return length ? length : strlen(text);
+}
+
 static SHELL_NONNULL(1) size_t token_text_length(const st_token_t *token) {
-  return (token->text_length || token->text[0] == '\0') ? token->text_length
-                                                        : strlen(token->text);
+  return component_length(token->text, token->text_length);
 }
 
 size_t st_token_variants_at(const st_token_array_t *pattern, size_t edit_pos,
@@ -105,6 +109,19 @@ typedef struct {
   const st_metadata_entry_t *metadata;
 } variant_prefix_t;
 
+/* Both matching paths must honor the public legacy C-string convention
+ * while preserving explicit byte spans, including embedded NUL. */
+static SHELL_NONNULL(1, 2, 3,
+                     4) bool variant_capture_span(const st_node_t *child,
+                                                  const st_token_t *token,
+                                                  const char **capture,
+                                                  size_t *length) {
+  return st_pattern_capture_span(
+      child->token, child->token_length, token->prefix,
+      component_length(token->prefix, token->prefix_length), token->suffix,
+      component_length(token->suffix, token->suffix_length), capture, length);
+}
+
 /* Prefix analysis is done once per query, not repeated for every trie branch.
  * Compound affixes need concrete bytes; type-only buckets cannot prove them.
  * A literal projects onto exactly its possible argv-context classifier buckets
@@ -119,14 +136,12 @@ static SHELL_NONNULL(1, 2, 3) bool variant_prefix_matches(
       return false;
     const char *capture;
     size_t length;
-    if (!st_pattern_capture_span(child->token, child->token_length,
-                                 token->prefix, token->prefix_length,
-                                 token->suffix, token->suffix_length, &capture,
-                                 &length))
+    if (!variant_capture_span(child, token, &capture, &length))
       return false;
     return st_pattern_wildcard_matches(
         capture, length, st_token_classify(capture, length), token->capture,
-        token->capture_length, token->capture_type);
+        component_length(token->capture, token->capture_length),
+        token->capture_type);
   }
   if (token->type == ST_TYPE_LITERAL) {
     if (child->type != ST_TYPE_LITERAL)
@@ -164,10 +179,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void collect_variants_at(
           continue;
         const char *capture;
         size_t length;
-        if (st_pattern_capture_span(child->token, child->token_length,
-                                    token->prefix, token->prefix_length,
-                                    token->suffix, token->suffix_length,
-                                    &capture, &length))
+        if (variant_capture_span(child, token, &capture, &length))
           *observed_types |= UINT64_C(1) << st_token_classify(capture, length);
       } else {
         *observed_types |=

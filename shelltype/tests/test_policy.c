@@ -2376,6 +2376,59 @@ static int policy_variant_lists_equal(const st_token_variant_t *left,
   return 1;
 }
 
+/* Legacy C-string tokens and their explicit-length equivalents must select
+ * the same affixes, parameter metadata and captured observations. */
+static int policy_test_legacy_compound_lengths(void) {
+  st_learner_t *learner = st_learner_new(NULL);
+  ASSERT(learner != NULL);
+  ASSERT_OK(test_st_feed(learner, "tool pre42post /tmp/x"));
+  ASSERT_OK(test_st_feed(learner, "tool preHUPpost ../rel/x"));
+  ASSERT_OK(test_st_feed(learner, "tool pre10MiBpost /tmp/x"));
+  ASSERT_OK(test_st_feed(learner, "tool pre20GiBpost ../rel/x"));
+  static const struct {
+    const char *cpl;
+    size_t position;
+    size_t count;
+    st_token_type_t first;
+  } cases[] = {{"tool pre{#n}post", 1, 4, ST_TYPE_NUMBER},
+               {"tool pre{#n}post *", 2, 2, ST_TYPE_ABS_PATH},
+               {"tool pre{#size.MiB}post *", 2, 2, ST_TYPE_ABS_PATH}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    st_netpattern_t pattern = {0};
+    st_token_array_t decoded = {0};
+    ASSERT_OK(st_netpattern_from_cpl_owned(cases[i].cpl, &pattern));
+    ASSERT_OK(st_netpattern_decode_view(
+        (st_netpattern_view_t){pattern.data, pattern.length}, &decoded));
+    st_token_variant_t expected[ST_MAX_TOKEN_VARIANTS];
+    st_token_variant_t actual[ST_MAX_TOKEN_VARIANTS];
+    size_t count = st_learner_suggest_token_variants(
+        learner, &decoded, cases[i].position, expected);
+    ASSERT(count == cases[i].count && expected[0].type == cases[i].first);
+    ASSERT(expected[count - 1].type == ST_TYPE_ANY);
+    /* Clear each component length separately and in combination. Keep all
+     * owned component strings and types unchanged. */
+    st_token_t original = decoded.tokens[1];
+    for (unsigned mask = 1; mask < 8; mask++) {
+      decoded.tokens[1] = original;
+      if (mask & 1)
+        decoded.tokens[1].prefix_length = 0;
+      if (mask & 2)
+        decoded.tokens[1].capture_length = 0;
+      if (mask & 4)
+        decoded.tokens[1].suffix_length = 0;
+      decoded.tokens[1].text_length = 0;
+      size_t actual_count = st_learner_suggest_token_variants(
+          learner, &decoded, cases[i].position, actual);
+      ASSERT(policy_variant_lists_equal(expected, count, actual, actual_count));
+    }
+    decoded.tokens[1] = original;
+    st_token_array_free(&decoded);
+    st_netpattern_free(&pattern);
+  }
+  st_learner_free(learner);
+  return 1;
+}
+
 static int policy_test_token_variant_matrix(void) {
   static const st_token_type_t path[] = {ST_TYPE_ABS_PATH, ST_TYPE_PATH,
                                          ST_TYPE_ANY};
@@ -2686,6 +2739,7 @@ static int run_policy(int argc, char **argv) {
   TEST(policy_test_variant_order_includes_general_categories);
   TEST(policy_test_command_variants_use_all_slots);
   TEST(policy_test_variant_queries_are_allocation_free);
+  TEST(policy_test_legacy_compound_lengths);
 
   printf("\nApply type at position (st_policy_apply_type_at):\n");
   TEST(policy_test_apply_type_matrix);
