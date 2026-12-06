@@ -14,8 +14,10 @@ if(SHELLCLAVE_ANALYZE_INSIDE)
   if("$ENV{CC}" STREQUAL "" OR "$ENV{CXX}" STREQUAL "")
     message(FATAL_ERROR "Analyzer build must run inside scan-build")
   endif()
-  file(REAL_PATH "$ENV{CC}" analyzer_c_compiler)
-  file(REAL_PATH "$ENV{CXX}" analyzer_cpp_compiler)
+  # Preserve the invocation name: compiler drivers and scan-build wrappers
+  # can select the language using argv[0], even when they share a symlink target.
+  get_filename_component(analyzer_c_compiler "$ENV{CC}" ABSOLUTE)
+  get_filename_component(analyzer_cpp_compiler "$ENV{CXX}" ABSOLUTE)
   set(compiler_changed FALSE)
   if(EXISTS "${SHELLCLAVE_ANALYZE_BINARY}/CMakeCache.txt")
     foreach(language IN ITEMS C CXX)

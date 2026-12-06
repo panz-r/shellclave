@@ -444,6 +444,13 @@ if(BUILD_TESTING)
       "${CMAKE_COMMAND}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
   set_tests_properties(shellclave_cmake_top_level PROPERTIES
     LABELS cmake TIMEOUT 30)
+  add_test(NAME shellclave_analyzer_compiler_paths
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_analyzer_compiler_paths.py"
+      "${CMAKE_COMMAND}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunClangAnalyze.cmake"
+      "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}" "${CMAKE_GENERATOR}")
+  set_tests_properties(shellclave_analyzer_compiler_paths PROPERTIES
+    LABELS cmake TIMEOUT 60)
   set_tests_properties(shellclave_fuzz_supervisor_test PROPERTIES
     LABELS "fuzz;supervisor" TIMEOUT 30)
   if(SHELLCLAVE_ENABLE_SANITIZERS OR SHELLCLAVE_BUILD_FUZZERS)
