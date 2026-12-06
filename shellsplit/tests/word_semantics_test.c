@@ -361,6 +361,27 @@ static void semantics_test_raw_token_classification(void) {
   };
 
   CHECK(shell_classify_raw_token("", 0) == SHELL_TOKEN_END);
+  /* The signature and raw classifier agree for option-shaped words whose
+   * glob is supplied by an unquoted parameter value operand. */
+  static const struct {
+    const char *word;
+    shell_token_type_t expected;
+  } parameter_patterns[] = {
+      {"-${X:-*}", SHELL_TOKEN_GLOB},
+      {"--${1:+?}", SHELL_TOKEN_GLOB},
+      {"-${X:-${Y:-*}}", SHELL_TOKEN_GLOB},
+      {"-${X:-\"*\"}", SHELL_TOKEN_ARGUMENT},
+      {"-\"${X:-*}\"", SHELL_TOKEN_ARGUMENT},
+      {"-${X#*}", SHELL_TOKEN_ARGUMENT},
+      {"${X:-*}", SHELL_TOKEN_VARIABLE},
+      {"--dir/${X:-*}", SHELL_TOKEN_ARGUMENT},
+  };
+  for (size_t i = 0;
+       i < sizeof(parameter_patterns) / sizeof(parameter_patterns[0]); i++) {
+    CHECK(shell_classify_raw_token(parameter_patterns[i].word,
+                                   strlen(parameter_patterns[i].word)) ==
+          parameter_patterns[i].expected);
+  }
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
     shell_token_type_t actual =
         shell_classify_raw_token(cases[i].text, strlen(cases[i].text));
@@ -7794,6 +7815,9 @@ static void abstract_test_type_sequence_hyphen_globs(void) {
       {"ls -a*\"b\"", "10:2:ls,2:GB,,"},
       {"ls -\"a\"*", "10:2:ls,2:GB,,"},
       {"ls -- -*.c", "16:2:ls,3:OPT,2:GB,,"},
+      {"ls -${X:-*}", "10:2:ls,2:GB,,"},
+      {"ls --${1:+?}", "10:2:ls,2:GB,,"},
+      {"ls -${X#*}", "11:2:ls,3:OPT,,"},
       {"ls -x", "11:2:ls,3:OPT,,"},
       {"ls --long", "11:2:ls,3:OPT,,"},
       {"ls -1", "11:2:ls,3:OPT,,"},

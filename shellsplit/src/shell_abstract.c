@@ -518,7 +518,11 @@ static SHELL_NONNULL(1) shell_token_type_t
     return SHELL_TOKEN_ARGUMENT;
   }
 
-  if (has_glob)
+  /* As in the type signature, an option-shaped word can acquire its active
+   * pathname pattern from an unquoted parameter value operand. Keep the
+   * complete-expansion and pathname classifications above unchanged. */
+  if (has_glob ||
+      (text[0] == '-' && shell_source_word_has_parameter_value_glob(text, len)))
     return SHELL_TOKEN_GLOB;
 
   return SHELL_TOKEN_ARGUMENT;
