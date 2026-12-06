@@ -150,7 +150,8 @@ setup_cgroup_v1() {
 # with the command. This supervisor stays outside the cgroup: an exec of the
 # supervisor itself would skip its EXIT trap, and cleanup would also kill it.
 # It waits, then returns the workload's status; the EXIT trap removes the
-# cgroup.
+# cgroup. Explicitly inherit stdin: without a redirection Bash gives an
+# asynchronous command /dev/null when job control is disabled.
 run_in_cgroup_v2() {
     (
         # The function is called in an OR-list, which disables errexit.
@@ -158,7 +159,7 @@ run_in_cgroup_v2() {
         echo "$BASHPID" > "/sys/fs/cgroup/$CGROUP_NAME/cgroup.procs" || exit 1
         echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
         exec "$@"
-    ) &
+    ) <&0 &
     local workload=$!
     local status=0
     wait "$workload" || status=$?
@@ -173,7 +174,7 @@ run_in_cgroup_v1() {
         fi
         echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
         exec "$@"
-    ) &
+    ) <&0 &
     local workload=$!
     local status=0
     wait "$workload" || status=$?

@@ -70,6 +70,20 @@ MOCK
         code=$?
         check "$component v$version failed membership returns error" nonzero "$code"
         check "$component v$version failed membership prevents exec" no_file "$tree/started"
+
+        # Both controller versions must preserve the workload's stdin.
+        rm -rf "$fake"
+        mkdir -p "$fake"
+        if [ "$version" = 1 ]; then
+            mkdir -p "$fake/memory" "$fake/cpu"
+        else
+            touch "$fake/cgroup.controllers"
+        fi
+        printf 'piped payload\n' | PATH="$tree/bin:$PATH" \
+            bash "$wrapper" bash -c 'IFS= read -r line && [[ "$line" == "piped payload" ]]' \
+            >"$tree/stdin-$version.log" 2>&1
+        code=$?
+        check "$component v$version preserves workload stdin" test "$code" -eq 0
     done
 
     rm -rf "$fake" "$tree/started"
