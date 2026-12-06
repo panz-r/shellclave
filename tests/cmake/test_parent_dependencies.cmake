@@ -5,7 +5,8 @@ cmake_minimum_required(VERSION 3.20)
 # link: the installed export cannot name the parent's targets, so Shellgate
 # keeps its pinned private copies.
 foreach(required IN ITEMS SHELLCLAVE_SOURCE_DIR SHELLCLAVE_BINARY_DIR
-    SHELLCLAVE_GENERATOR SHELLCLAVE_C_COMPILER SHELLCLAVE_BASH_EXECUTABLE)
+    SHELLCLAVE_GENERATOR SHELLCLAVE_C_COMPILER SHELLCLAVE_CXX_COMPILER
+    SHELLCLAVE_BASH_EXECUTABLE)
   if(NOT DEFINED ${required})
     message(FATAL_ERROR "Missing ${required}")
   endif()
@@ -64,6 +65,7 @@ endif()
 run_step("parent configuration" "${CMAKE_COMMAND}" -S "${root}/parent"
   -B "${root}/parent-build" -G "${SHELLCLAVE_GENERATOR}" ${type}
   "-DCMAKE_C_COMPILER=${SHELLCLAVE_C_COMPILER}"
+  "-DCMAKE_CXX_COMPILER=${SHELLCLAVE_CXX_COMPILER}"
   "-DSHELLCLAVE_BASH_EXECUTABLE=${SHELLCLAVE_BASH_EXECUTABLE}")
 run_step("parent build" "${CMAKE_COMMAND}" --build "${root}/parent-build"
   --target shellgate ${config})

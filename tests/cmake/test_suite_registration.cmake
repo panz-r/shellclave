@@ -2,9 +2,13 @@ cmake_minimum_required(VERSION 3.20)
 
 # CMake supplies the aggregate's actual dependencies, not a second suite list.
 # CTest discovery works before executables exist; only names/labels are needed.
+set(discovery_command "${SHELLCLAVE_CTEST_COMMAND}" --test-dir "${SHELLCLAVE_BINARY_DIR}"
+  --show-only=json-v1)
+if(SHELLCLAVE_BUILD_TYPE)
+  list(APPEND discovery_command -C "${SHELLCLAVE_BUILD_TYPE}")
+endif()
 execute_process(
-  COMMAND "${SHELLCLAVE_CTEST_COMMAND}" --test-dir "${SHELLCLAVE_BINARY_DIR}"
-    --show-only=json-v1
+  COMMAND ${discovery_command}
   RESULT_VARIABLE status
   OUTPUT_VARIABLE registration
   ERROR_VARIABLE errors)

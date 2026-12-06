@@ -7,15 +7,18 @@ set(prefix "${SHELLCLAVE_BINARY_DIR}/consumer install relocated")
 set(build "${SHELLCLAVE_BINARY_DIR}/consumer installed build")
 set(incompatible_build "${SHELLCLAVE_BINARY_DIR}/consumer incompatible build")
 file(REMOVE_RECURSE "${staging}" "${prefix}" "${build}" "${incompatible_build}")
-execute_process(COMMAND "${CMAKE_COMMAND}" --install "${SHELLCLAVE_BINARY_DIR}" --prefix "${staging}"
-  RESULT_VARIABLE result)
+set(install_command "${CMAKE_COMMAND}" --install "${SHELLCLAVE_BINARY_DIR}" --prefix "${staging}")
+if(SHELLCLAVE_BUILD_TYPE)
+  list(APPEND install_command --config "${SHELLCLAVE_BUILD_TYPE}")
+endif()
+execute_process(COMMAND ${install_command} RESULT_VARIABLE result)
 if(result)
   message(FATAL_ERROR "Shellclave installation failed: ${result}")
 endif()
 file(RENAME "${staging}" "${prefix}")
 
-file(GLOB installed_headers RELATIVE "${prefix}/include/shellclave"
-  "${prefix}/include/shellclave/*.h")
+file(GLOB installed_headers RELATIVE "${prefix}/${SHELLCLAVE_INSTALL_INCLUDEDIR}/shellclave"
+  "${prefix}/${SHELLCLAVE_INSTALL_INCLUDEDIR}/shellclave/*.h")
 set(expected_headers
   env_screener.h
   relative_permutation_entropy.h
@@ -42,7 +45,7 @@ if(NOT installed_headers STREQUAL expected_headers)
     "  installed: ${installed_headers}\n  expected: ${expected_headers}")
 endif()
 
-file(GLOB package_files "${prefix}/*/cmake/Shellclave/*.cmake")
+file(GLOB package_files "${prefix}/${SHELLCLAVE_INSTALL_LIBDIR}/cmake/Shellclave/*.cmake")
 if(NOT package_files)
   message(FATAL_ERROR "Installed CMake package files were not found")
 endif()
