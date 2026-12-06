@@ -124,11 +124,11 @@ static void semantics_test_owned_conditional_workspace(void) {
   } cases[] = {
       /* Eight/nine raw brackets straddle the inline index capacity. The
        * trailing command's bracket candidate prepares that persistent index. */
-      {"printf '[[[['; ", "[[", "tail[[", 0},
-      {"printf '[[[[['; ", "[[", "tail[[", 0},
+      {"printf '[[[['; ", "[[", "echo tail[[", 0},
+      {"printf '[[[[['; ", "[[", "echo tail[[", 0},
       /* A long operand also needs value scratch without a spilled index. */
       {"printf before; ", "[[", "tail", 512},
-      {"printf '[[[[['; ", "[[", "tail[[", 512},
+      {"printf '[[[[['; ", "[[", "echo tail[[", 512},
       {"printf before; ", "[\\\n[", "tail", 512},
   };
   for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {

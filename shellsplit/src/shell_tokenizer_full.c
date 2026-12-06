@@ -3067,13 +3067,25 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
                                    input, input_length, token.position,
                                    state.assignment_prefix_open, &array_end)
                              : ARRAY_WORD_NONE;
-    if (array == ARRAY_WORD_COMPOUND ||
-        (draft && array == ARRAY_WORD_UNCLASSIFIED)) {
+    if (array == ARRAY_WORD_COMPOUND || array == ARRAY_WORD_UNCLASSIFIED) {
       /* Array recovery is not modeled. An unresolved subscript cannot prove
-       * an outer group/list error, and cannot qualify a recovery prefix. */
+       * an outer group/list error, and cannot qualify a recovery prefix. A
+       * complete command-position NAME[...] word without '=' remains ordinary
+       * strict input, but an unfinished NAME[ is Bash-invalid and must not
+       * silently fall back to an ordinary command word. */
       if (draft)
         draft->failure = SHELL_SOURCE_UNSUPPORTED;
-      if (draft)
+      bool unfinished_subscript = false;
+      if (array == ARRAY_WORD_UNCLASSIFIED) {
+        size_t identifier_end = shell_source_prefix_identifier_end(
+            input, input_length, token.position);
+        size_t subscript_end = 0;
+        unfinished_subscript =
+            identifier_end < input_length && input[identifier_end] == '[' &&
+            !shell_source_skip_array_subscript(input, input_length,
+                                               identifier_end, &subscript_end);
+      }
+      if (draft || unfinished_subscript)
         return list_invalid_at(draft, token.position);
     }
     bool redirect_word = state.redirect_operand;

@@ -2312,6 +2312,36 @@ static bool case_body_adjacent_negation_boundary(void) {
   return true;
 }
 
+/* At an assignment-eligible command position Bash commits NAME[ to indexed
+ * syntax. An unfinished subscript must not fall back to an ordinary command
+ * word, while the same bytes remain ordinary in argument position and a
+ * complete subscript-shaped command word remains accepted. */
+static bool unfinished_command_subscript_rejected(void) {
+  static const char *const invalid[] = {
+      "foo[", "foo[bar", "a[=x", "a[0=x", "a[${v:-[}",
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_parse_result_t fast = {0};
+    CHECK(shell_parse_fast(invalid[i], strlen(invalid[i]), &strict, &fast) !=
+          SHELL_OK);
+    shell_processed_commands_t processed = {0};
+    CHECK(shell_process_commands(invalid[i], strlen(invalid[i]), NULL,
+                                 &processed) == SHELL_PROCESS_EPARSE);
+    shell_processed_commands_free(&processed);
+  }
+
+  static const char argument[] = "echo foo[";
+  shell_parse_result_t fast = {0};
+  CHECK(shell_parse_fast(argument, sizeof(argument) - 1, &strict, &fast) ==
+        SHELL_OK);
+  static const char complete[] = "a[1 + (2)]";
+  CHECK(shell_parse_fast(complete, sizeof(complete) - 1, &strict, &fast) ==
+        SHELL_OK);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -2446,6 +2476,8 @@ int main(void) {
       {"malformed heredoc name bounds", malformed_heredoc_name_bounds},
       {"heredoc cache declaration identity",
        heredoc_cache_declaration_identity},
+      {"unfinished command subscript rejected",
+       unfinished_command_subscript_rejected},
       {"case body adjacent negation boundary",
        case_body_adjacent_negation_boundary},
   };

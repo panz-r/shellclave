@@ -3470,7 +3470,7 @@ static int test_fixed_oracles(void) {
    * The boundary-heavy quoted word exceeds the default source scratch and
    * keeps the fast/graph comparison resource-equivalent. */
   for (const char *source : {"time { true; }", "time true; false", "{ true; }",
-                             "true; false", "('[[[[[[[['|cmd[)"}) {
+                             "true; false", "('[[[[[[[['|cmd [)"}) {
     shell_parse_result_t fast = {};
     std::unique_ptr<shell_dep_graph_t> graph_storage(new shell_dep_graph_t{});
     shell_dep_graph_t &graph = *graph_storage;
