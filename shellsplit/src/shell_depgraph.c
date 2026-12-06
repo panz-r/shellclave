@@ -14197,12 +14197,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     command->pipe_stdout_source = UINT32_MAX;
     command->pipe_stdout_target = UINT32_MAX;
     const dep_route_state_t *state = &workspace->owner_local_state[owner];
-    dep_fd_route_t input = dep_owner_state_route(
-        state, &workspace->journal, dep_fd_numeric(0), DEP_FD_ACCESS_READ);
-    dep_fd_route_t output = dep_owner_state_route(
+    /* Public endpoint pairs are definite bindings, not a representative of
+     * the alternatives. In particular, async stdin may retain the incoming
+     * pipe on open failure and use /dev/null on success. */
+    dep_route_set_t input = dep_fd_fact(state, &workspace->journal,
+                                        dep_fd_numeric(0), DEP_FD_ACCESS_READ);
+    dep_route_set_t output = dep_fd_fact(
         state, &workspace->journal, dep_fd_numeric(1), DEP_FD_ACCESS_WRITE);
-    uint32_t input_pipe = dep_route_pipe(workspace, input);
-    uint32_t output_pipe = dep_route_pipe(workspace, output);
+    uint32_t input_pipe = input.count == 1 && !input.truncated
+                              ? dep_route_pipe(workspace, input.routes[0])
+                              : UINT32_MAX;
+    uint32_t output_pipe = output.count == 1 && !output.truncated
+                               ? dep_route_pipe(workspace, output.routes[0])
+                               : UINT32_MAX;
     if (input_pipe != UINT32_MAX) {
       command->pipe_stdin_source = pipes[input_pipe].from;
       command->pipe_stdin_target = pipes[input_pipe].to;

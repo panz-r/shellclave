@@ -2980,6 +2980,33 @@ TEST(static_file_identity_and_effective_group_pipe_routes) {
   pass_count++;
 }
 
+TEST(ambiguous_async_stdin_is_not_definite_pipe) {
+  static shell_dep_graph_t graph;
+  const char *source = "cat | { if x; then :; else cat & :; fi >out; }";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  int command = find_nth_cmd(&graph, 3);
+  ASSERT(command >= 0);
+  ASSERT_STRN_EQ(graph.nodes[command].cmd.tokens[0],
+                 graph.nodes[command].cmd.token_lens[0], "cat");
+  ASSERT(graph.nodes[command].cmd.pipe_stdin_source == UINT32_MAX &&
+         graph.nodes[command].cmd.pipe_stdin_target == UINT32_MAX);
+  int null_doc = find_file_doc(&graph, "/dev/null");
+  ASSERT(null_doc >= 0 &&
+         (graph.nodes[null_doc].doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT));
+  bool possible_read = false;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_READ && edge->from == (uint32_t)null_doc &&
+        edge->to == (uint32_t)command && edge->target_fd == 0) {
+      ASSERT(!(edge->flags & SHELL_DEP_EDGE_FLAG_REQUIRED));
+      possible_read = true;
+    }
+  }
+  ASSERT(possible_read);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(exec_prepared_outcome_contract) {
   for (size_t i = 0; i < sizeof(shellsplit_test_exec_continuations) /
                              sizeof(shellsplit_test_exec_continuations[0]);
@@ -15511,6 +15538,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_invocation_grammar);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);
+  RUN(ambiguous_async_stdin_is_not_definite_pipe);
   RUN(predecoded_file_identity);
   RUN(exec_prepared_outcome_contract);
   RUN(prefix_binding_index_scaling);
