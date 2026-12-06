@@ -270,6 +270,19 @@ MOCK
     mkdir -p "$tree/alternate/build"
     CDPATH="$tree/alternate" check "$component ignores CDPATH for relative build path" launch cdpath
 
+    # Resolve relative build directories literally, even if they look like
+    # options or end in a newline. A cached fuzzer lives in each actual path.
+    for unusual in -build - $'build trailing\n'; do
+        mkdir -p -- "$tree/$unusual"
+        cp "$tree/build/fuzz_$component" "$tree/$unusual/fuzz_$component"
+        unusual_launch() {
+            (cd "$tree" && PATH="$tree/bin:$PATH" FIXTURE="$tree" MOCK_RUN=unusual \
+                FUZZ_BUILD_DIR="$unusual" bash "$launcher" 1 1) \
+                >"$tree/unusual.log" 2>&1
+        }
+        check "$component preserves build path $(printf %q "$unusual")" unusual_launch
+    done
+
     if [ "$component" = shellsplit ]; then
         check "$component orphan session exits successfully" launch orphan
         orphan=$(cat "$tree/orphan.pid" 2>/dev/null || echo 0)

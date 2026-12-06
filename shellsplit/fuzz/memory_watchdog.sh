@@ -42,11 +42,12 @@ if [ -n "${WATCHDOG_MEMORY_TOTAL_KB:-}" ] &&
     exit 1
 fi
 
-# Percentage of its memory limit used by the cgroup of a PID; nothing when
-# that cgroup has no limit to compare with.
+# Highest memory use relative to a limit on the PID's cgroup or any of
+# its ancestors. A child with memory.max=max still shares its parent's limit.
 get_cgroup_memory_percent() {
     local pid=$1 memberships entry hierarchy controllers cgroup_path
-    local mem_current mem_max current max
+    local mount usage_file limit_file directory current max percent highest=""
+    local first level_hierarchical
     memberships=$(cat "/proc/$pid/cgroup" 2>/dev/null) || return 0
     while IFS= read -r entry; do
         # Split only the first two delimiters; paths may contain colons.
@@ -55,26 +56,47 @@ get_cgroup_memory_percent() {
         controllers=${entry%%:*}
         cgroup_path=${entry#*:}
         if [ "$hierarchy" = 0 ] && [ -z "$controllers" ]; then
-            mem_current="/sys/fs/cgroup$cgroup_path/memory.current"
-            mem_max="/sys/fs/cgroup$cgroup_path/memory.max"
+            mount=/sys/fs/cgroup
+            usage_file=memory.current
+            limit_file=memory.max
         elif [[ ",$controllers," == *,memory,* ]]; then
             # The v1 wrapper uses the memory controller's separate mount.
-            mem_current="/sys/fs/cgroup/memory$cgroup_path/memory.usage_in_bytes"
-            mem_max="/sys/fs/cgroup/memory$cgroup_path/memory.limit_in_bytes"
+            mount=/sys/fs/cgroup/memory
+            usage_file=memory.usage_in_bytes
+            limit_file=memory.limit_in_bytes
         else
             continue
         fi
-        # A hybrid hierarchy may have a v2 membership but no v2 memory
-        # controller. Continue looking for the v1 controller in that case.
-        if [ -f "$mem_current" ] && [ -f "$mem_max" ]; then
-            current=$(cat "$mem_current" 2>/dev/null) || continue
-            max=$(cat "$mem_max" 2>/dev/null) || continue
-            if [ "$max" != "0" ] && [ "$max" != "max" ]; then
-                echo "$((current * 100 / max))"
-                return 0
+        # Walk within this controller's mount only. A hybrid hierarchy
+        # may not have memory files on its v2 side at all.
+        cgroup_path=${cgroup_path%/}
+        first=true
+        while true; do
+            directory="$mount$cgroup_path"
+            # Older v1 kernels can disable hierarchical memory accounting;
+            # such a parent's usage is not an effective limit on this PID.
+            level_hierarchical=true
+            if [ "$usage_file" = memory.usage_in_bytes ] && [ "$first" = false ] &&
+               [ "$(cat "$directory/memory.use_hierarchy" 2>/dev/null)" != 1 ]; then
+                level_hierarchical=false
             fi
-        fi
+            if [ "$level_hierarchical" = true ] && [ -f "$directory/$usage_file" ] &&
+               [ -f "$directory/$limit_file" ]; then
+                current=$(cat "$directory/$usage_file" 2>/dev/null) || current=""
+                max=$(cat "$directory/$limit_file" 2>/dev/null) || max=""
+                if [[ "$current" =~ ^[0-9]+$ && "$max" =~ ^[1-9][0-9]*$ ]]; then
+                    percent=$((current * 100 / max))
+                    if [ -z "$highest" ] || [ "$percent" -gt "$highest" ]; then
+                        highest=$percent
+                    fi
+                fi
+            fi
+            [ -n "$cgroup_path" ] || break
+            cgroup_path=${cgroup_path%/*}
+            first=false
+        done
     done <<< "$memberships"
+    [ -z "$highest" ] || echo "$highest"
 }
 
 # Find all child PIDs
@@ -138,11 +160,25 @@ kill_tracked() {
         fi
     done
 }
+# kill -0 alone also succeeds for an exited, unreaped (zombie) process.
+# Parse the state after the final closing parenthesis: comm may contain
+# whitespace, parentheses and even newlines.
+target_running() {
+    local stat rest
+    kill -0 "$TARGET_PID" 2>/dev/null || return 1
+    stat=$(cat "/proc/$TARGET_PID/stat" 2>/dev/null) || return 1
+    rest=${stat##*) }
+    case "${rest%% *}" in
+        Z|X|x|"") return 1;;
+    esac
+    return 0
+}
+
 while true; do
     sleep "$INTERVAL" || exit 1
 
-    # Check if target still exists
-    if ! kill -0 "$TARGET_PID" 2>/dev/null; then
+    # Check if the target is still running, not merely awaiting reaping.
+    if ! target_running; then
         kill_tracked
         echo "Target PID $TARGET_PID exited, watchdog stopping"
         exit 0
@@ -159,7 +195,7 @@ while true; do
             kill -TERM "$pid" 2>/dev/null || true
         done
         sleep 2
-        if ! kill -0 "$TARGET_PID" 2>/dev/null; then
+        if ! target_running; then
             kill_tracked
             echo "Target PID $TARGET_PID exited, watchdog stopping"
             exit 0

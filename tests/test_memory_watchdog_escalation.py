@@ -95,6 +95,41 @@ def check(watchdog: str) -> None:
             holder.wait(timeout=2)
 
 
+def check_unreaped_target(watchdog: str) -> None:
+    # Do not poll/wait the child before testing: keep a real zombie PID.
+    target = subprocess.Popen(["/bin/true"])
+    monitor = None
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = Path(f"/proc/{target.pid}/stat").read_text().rsplit(") ", 1)[1][0]
+            if state == "Z":
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("target did not become a zombie")
+        env = dict(os.environ, WATCHDOG_TARGET_PID=str(target.pid),
+                   WATCHDOG_THRESHOLD="100", WATCHDOG_INTERVAL="0.1",
+                   WATCHDOG_MEMORY_TOTAL_KB="99999999999")
+        monitor = subprocess.Popen(["bash", watchdog], env=env,
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True,
+                                   start_new_session=True)
+        try:
+            log, _ = monitor.communicate(timeout=3)
+        except subprocess.TimeoutExpired as error:
+            raise AssertionError(f"{watchdog}: did not stop for zombie target") from error
+        assert monitor.returncode == 0, log
+        assert "exited, watchdog stopping" in log, log
+        assert "Sending SIG" not in log, log
+    finally:
+        if monitor is not None and monitor.poll() is None:
+            os.killpg(monitor.pid, signal.SIGKILL)
+            monitor.communicate(timeout=2)
+        target.wait(timeout=2)
+
+
 if __name__ == "__main__":
     for path in sys.argv[1:]:
+        check_unreaped_target(path)
         check(path)

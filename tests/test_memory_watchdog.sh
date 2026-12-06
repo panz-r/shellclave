@@ -46,6 +46,50 @@ for watchdog in "$@"; do
         status=1
     fi
 done
+# A nested cgroup can have no private limit, or a looser constraint than
+# its parent. In both cases the parent's aggregate use must be monitored.
+for watchdog in "$@"; do
+    for mode in v2-unlimited v2-limited v1-hierarchical v1-flat; do
+        result=$(bash -c '
+            source <(sed -n "/^get_cgroup_memory_percent() {/,/^}/p" "$1")
+            mode=$2
+            cat() {
+                case "$1" in
+                    /proc/123/cgroup)
+                        if [[ "$mode" == v1-* ]]; then
+                            printf "5:memory:/slice/worker\n"
+                        else
+                            printf "0::/slice/worker\n"
+                        fi;;
+                    /sys/fs/cgroup/slice/worker/memory.current|/sys/fs/cgroup/memory/slice/worker/memory.usage_in_bytes)
+                        echo 10;;
+                    /sys/fs/cgroup/slice/worker/memory.max)
+                        if [ "$mode" = v2-unlimited ]; then echo max; else echo 1000; fi;;
+                    /sys/fs/cgroup/memory/slice/worker/memory.limit_in_bytes) echo 1000;;
+                    /sys/fs/cgroup/slice/memory.current|/sys/fs/cgroup/memory/slice/memory.usage_in_bytes) echo 95;;
+                    /sys/fs/cgroup/slice/memory.max|/sys/fs/cgroup/memory/slice/memory.limit_in_bytes) echo 100;;
+                    /sys/fs/cgroup/memory/slice/memory.use_hierarchy)
+                        if [ "$mode" = v1-flat ]; then echo 0; else echo 1; fi;;
+                    *) return 1;;
+                esac
+            }
+            function [() {
+                if [[ "$1" == -f ]]; then
+                    cat "$2" >/dev/null
+                else
+                    builtin [ "$@"
+                fi
+            }
+            get_cgroup_memory_percent 123
+        ' _ "$watchdog" "$mode")
+        expected=95
+        [ "$mode" != v1-flat ] || expected=1
+        if [ "$result" != "$expected" ]; then
+            echo "FAIL: $watchdog $mode memory pressure: expected $expected, got $result" >&2
+            status=1
+        fi
+    done
+done
 # The wrappers also support cgroup v1. A v2 membership on a hybrid host
 # does not imply that the memory controller is on the v2 hierarchy.
 for watchdog in "$@"; do
@@ -88,7 +132,8 @@ kill() { return 0; }
 pgrep() { return 1; }
 cat() {
     case "$1" in
-        /proc/12345/status) printf 'Name:\tzombie\nState:\tZ (zombie)\n';;
+        /proc/12345/stat) printf '12345 (supervisor) R 1 1 1 0 0\n';;
+        /proc/12345/status) printf 'Name:\tsupervisor\nState:\tR (running)\n';;
         /proc/12345/cgroup) return 1;;
         *) command cat "$@";;
     esac
