@@ -514,15 +514,23 @@ shell_source_heredoc_word_status_t
 shell_source_heredoc_fragment(const char *input, size_t length,
                               size_t *position) SHELL_NONNULL(1, 3);
 
-/* Forward lexical facts for an already complete delimiter word. Balanced
- * dollar/process and backtick fragments are delimiter spelling, not quoting
- * of the heredoc body. Quotes inside them do not set its quoted flag.
- * position starts at a fragment boundary and receives the next active ANSI-C
- * opener, or length. quoted accumulates actual outer quoting. No syntax is
- * revalidated here; the declaration probe established complete fragments. */
-static inline SHELL_NONNULL(1, 3, 4) size_t
+static inline SHELL_NONNULL(4) bool shell_source_skip_extglob(const char *input,
+                                                              size_t length,
+                                                              size_t position,
+                                                              size_t *after);
+
+typedef struct {
+  size_t position, extglob_end;
+  bool quoted;
+} shell_source_heredoc_lex_t;
+
+/* A balanced dollar, process or backtick fragment does not quote the body.
+ * Neither do quotes and escapes inside an extglob: remember its boundary
+ * while still yielding ANSI-C fragments for lexical translation within it. */
+static inline SHELL_NONNULL(1, 3) size_t
     shell_source_next_heredoc_ansi(const char *word, size_t length,
-                                   size_t *position, bool *quoted) {
+                                   shell_source_heredoc_lex_t *lex) {
+  size_t *position = &lex->position;
   char quote = '\0';
   while (*position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
@@ -542,13 +550,19 @@ static inline SHELL_NONNULL(1, 3, 4) size_t
       *position = after;
       continue;
     }
+    if (!quote && cursor >= lex->extglob_end) {
+      size_t after;
+      if (shell_source_skip_extglob(word, length, cursor, &after))
+        lex->extglob_end = after;
+    }
+    bool outer = cursor >= lex->extglob_end;
     if (!quote && c == '$' &&
         shell_source_logical_next_is(word, length, cursor, '\'', NULL)) {
-      *quoted = true;
+      lex->quoted |= outer;
       return cursor;
     }
     if (!quote && (c == '\'' || c == '"')) {
-      *quoted = true;
+      lex->quoted |= outer;
       quote = c;
     } else if (quote && c == quote) {
       quote = '\0';
@@ -562,19 +576,36 @@ static inline SHELL_NONNULL(1, 3, 4) size_t
       /* Graph validation also visits externally supplied delimiter spans,
        * which need not have a byte following a terminal backslash. */
       if (cursor + 1 == length) {
-        *quoted = true;
+        lex->quoted |= outer;
         *position = length;
         return length;
       }
       if (!quote || word[cursor + 1] == '$' || word[cursor + 1] == '`' ||
           word[cursor + 1] == '"' || word[cursor + 1] == '\\') {
-        *quoted = true;
+        lex->quoted |= outer;
         (*position)++;
       }
     }
     (*position)++;
   }
   return length;
+}
+
+/* The emitter must know the whole-word quote flag before writing its first
+ * byte. A first ANSI-C fragment inside an extglob does not settle it. Continue
+ * from that fragment on a copy, preserving the emitter's own cursor. The
+ * supplied cursor is the result of a next-ANSI scan on this word. */
+static inline SHELL_NONNULL(1) bool shell_source_heredoc_outer_quoted(
+    const char *word, size_t length, shell_source_heredoc_lex_t lex) {
+  while (!lex.quoted && lex.position < length) {
+    size_t after;
+    if (!shell_source_skip_complete_ansi_c_quote(word, length, lex.position,
+                                                 &after))
+      break;
+    lex.position = after;
+    (void)shell_source_next_heredoc_ansi(word, length, &lex);
+  }
+  return lex.quoted;
 }
 
 /* The word is lexically complete (it may have unsupported semantics).
@@ -586,13 +617,11 @@ shell_source_heredoc_word_has_unsupported_ansi_c(const char *word,
                                                  size_t length) {
   if (!word)
     return false;
-  size_t position = 0;
-  bool quoted = false;
-  while (shell_source_next_heredoc_ansi(word, length, &position, &quoted) <
-         length) {
+  shell_source_heredoc_lex_t lex = {0};
+  while (shell_source_next_heredoc_ansi(word, length, &lex) < length) {
     bool has_nul = false;
     bool locale_dependent = false;
-    if (!shell_source_ansi_c_quote_facts(word, length, &position, &has_nul,
+    if (!shell_source_ansi_c_quote_facts(word, length, &lex.position, &has_nul,
                                          &locale_dependent))
       return false;
     if (locale_dependent)
@@ -699,8 +728,6 @@ typedef struct {
   bool strip_tabs;
 } shell_source_pending_heredoc_t;
 
-static inline bool shell_source_skip_extglob(const char *input, size_t length,
-                                             size_t position, size_t *after);
 static inline bool shell_source_extglob_unfinished(const char *input,
                                                    size_t length,
                                                    size_t position);
@@ -949,15 +976,18 @@ static inline SHELL_NONNULL(2) bool shell_source_heredoc_ansi_byte(
 
 /* Measure/fill the same forward stream: lexical continuation removal and
  * protected ANSI-C translation first, then whole-word quote removal. Actual
- * lexical quotes control body expansion independently of the second phase. */
-static inline SHELL_NONNULL(1, 2, 3) void shell_source_decode_heredoc(
+ * lexical quotes control body expansion independently of the second phase.
+ * Return whether the spelling contains an active ANSI-C fragment. */
+static inline SHELL_NONNULL(1, 2, 3) bool shell_source_decode_heredoc(
     const shell_source_pending_heredoc_t *pending,
     shell_source_heredoc_decode_t *decoded, bool *quoted) {
   char lexical_quote = '\0';
-  *quoted = false;
-  size_t lexical = 0;
-  size_t ansi = shell_source_next_heredoc_ansi(
-      pending->word, pending->word_length, &lexical, quoted);
+  shell_source_heredoc_lex_t lex = {0};
+  size_t ansi =
+      shell_source_next_heredoc_ansi(pending->word, pending->word_length, &lex);
+  bool has_ansi = ansi < pending->word_length;
+  *quoted = shell_source_heredoc_outer_quoted(pending->word,
+                                              pending->word_length, lex);
   shell_source_heredoc_remove_t remove = {decoded, *quoted, false, '\0'};
   size_t backtick_end = 0;
   for (size_t word = 0; word < pending->word_length;) {
@@ -988,9 +1018,9 @@ static inline SHELL_NONNULL(1, 2, 3) void shell_source_decode_heredoc(
         shell_source_heredoc_remove_byte('\'', &remove);
       }
       word = position;
-      lexical = position;
+      lex.position = position;
       ansi = shell_source_next_heredoc_ansi(pending->word, pending->word_length,
-                                            &lexical, quoted);
+                                            &lex);
       continue;
     }
     if (word > backtick_end && lexical_quote != '\'' && c == '`')
@@ -1021,6 +1051,7 @@ static inline SHELL_NONNULL(1, 2, 3) void shell_source_decode_heredoc(
     }
     shell_source_heredoc_remove_byte((unsigned char)c, &remove);
   }
+  return has_ansi;
 }
 
 typedef struct {
@@ -1049,12 +1080,13 @@ static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
                                            i))
       return shell_source_prepare_literal_heredoc(pending, delimiter);
   shell_source_heredoc_decode_t measure = {NULL, 0};
-  shell_source_decode_heredoc(pending, &measure, &delimiter->quoted);
+  bool has_ansi =
+      shell_source_decode_heredoc(pending, &measure, &delimiter->quoted);
   delimiter->length = measure.length;
-  /* Grouped fragments took the printer path above. An unquoted flat word
-   * can only lose continuations, so equal length proves byte identity here;
-   * it would not prove identity for a printed command fragment. */
-  if (!delimiter->quoted && measure.length == pending->word_length) {
+  /* With no quote removal or ANSI-C translation, the flat spelling can
+   * only lose continuations. Equal length then proves byte identity. */
+  if (!delimiter->quoted && !has_ansi &&
+      measure.length == pending->word_length) {
     delimiter->bytes = (const unsigned char *)pending->word;
     return true;
   }
@@ -1065,7 +1097,7 @@ static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
   shell_source_heredoc_decode_t fill = {bytes, 0};
   bool quoted;
   /* The same immutable spelling and emitter fill exactly the measured bytes. */
-  shell_source_decode_heredoc(pending, &fill, &quoted);
+  (void)shell_source_decode_heredoc(pending, &fill, &quoted);
   delimiter->bytes = bytes;
   return true;
 }
@@ -1200,15 +1232,15 @@ static inline SHELL_NONNULL(1, 4) shell_source_heredoc_frame_t
 
 /* A quoted delimiter disables expansion of its document body. Derive the
  * lexical flag, not the mere presence of quote-looking text inside literal
- * backticks. The required descriptor borrows a complete immutable delimiter
- * word[0..word_length). */
+ * backticks and extglob patterns. The required descriptor borrows a complete
+ * immutable delimiter word[0..word_length). */
 static SHELL_NONNULL(1) inline bool shell_source_heredoc_delimiter_is_quoted(
     const shell_source_pending_heredoc_t *pending) {
-  size_t position = 0;
-  bool quoted = false;
+  shell_source_heredoc_lex_t lex = {0};
   (void)shell_source_next_heredoc_ansi(pending->word, pending->word_length,
-                                       &position, &quoted);
-  return quoted;
+                                       &lex);
+  return shell_source_heredoc_outer_quoted(pending->word, pending->word_length,
+                                           lex);
 }
 
 static inline SHELL_NONNULL(4) bool shell_source_find_balanced_parentheses(
@@ -1237,10 +1269,6 @@ static inline SHELL_NONNULL(4) shell_source_parameter_frame_t
 
 static inline SHELL_NONNULL(4) bool shell_source_skip_parameter_expansion(
     const char *input, size_t length, size_t position, size_t *after);
-static inline SHELL_NONNULL(4) bool shell_source_skip_extglob(const char *input,
-                                                              size_t length,
-                                                              size_t position,
-                                                              size_t *after);
 
 static inline SHELL_NONNULL(4) bool shell_source_skip_array_subscript(
     const char *input, size_t length, size_t position, size_t *after);

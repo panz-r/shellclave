@@ -5576,6 +5576,8 @@ static void source_delimiter_phases(void) {
        true},
       {"cat <<`'a\\\nb'`''\npayload\n`ab`\n", "payload\n", "`ab`\n", true},
       {"cat <<`'a\\\nb'`\npayload\n`'ab'`\n", "payload\n", "`'ab'`\n", false},
+      {"cat <<@(a'|'b)\n$value\n@(a'|'b)\n", "$value\n", "@(a'|'b)\n", false},
+      {"cat <<'x'@(a\\|b)\n$value\nx@(a|b)\n", "$value\n", "x@(a|b)\n", true},
       {"cat << \\\n  EOF\npayload\nEOF\n", "payload\n", "EOF\n", false},
       {"cat <<- \t\\\n \t\\\n EOF\n\tpayload\n\tEOF\n", "payload\n", "\tEOF\n",
        false},

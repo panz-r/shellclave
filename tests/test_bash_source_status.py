@@ -1504,6 +1504,39 @@ class SourceStatusContract(unittest.TestCase):
         self.assertEqual(self.classify(b": <(: <<EOF)"), 4)
         self.assertEqual(self.classify(b"echo `: <<`"), 2)
 
+    def test_extglob_heredoc_delimiter_quoting(self):
+        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        cases = (
+            (b"@(a'|'b)", b"@(a'|'b)", False),
+            (b'@(a"|"b)', b'@(a"|"b)', False),
+            (br"@(a\|b)", br"@(a\|b)", False),
+            (b"@(a|?(b'c'))", b"@(a|?(b'c'))", False),
+            (b"@\\\n(a'|'b)", b"@(a'|'b)", False),
+            (br"@($'a\x62'|b)", b"@('ab'|b)", False),
+            # ANSI-C translation can preserve the length but change bytes.
+            (br"@($'a\'b'$'a'|x)", br"@('a'\''b''a'|x)", False),
+            (br"@($'a\x62'|b)'x'", b"@(ab|b)x", True),
+            (br"'x'@(a\|b)", b"x@(a|b)", True),
+        )
+        for opener, closer, literal in cases:
+            command = b"cat <<" + opener + b"\n$value\n" + closer + b"\n"
+            output = b"$value" if literal else b"expanded"
+            sources = [(command + b"printf tail\n", output + b"\ntail")]
+            if b"$'" not in opener:
+                sources.append((b'printf "%s" "$(' + command + b')"\n',
+                                output))
+            for body, expected in sources:
+                source = b"value=expanded\n" + body
+                with self.subTest(source=source):
+                    reference = subprocess.run(
+                        [self.bash, "--noprofile", "--norc", "-p", "-O",
+                         "extglob"], input=source, capture_output=True,
+                        env=environment, timeout=10)
+                    self.assertEqual(reference.returncode, 0)
+                    self.assertEqual(reference.stderr, b"")
+                    self.assertEqual(reference.stdout, expected)
+                    self.assertEqual(self.classify(source), 0)
+
     def test_empty_quoted_heredoc_in_command_substitution(self):
         # A blank line ends a document whose quoted delimiter decodes to
         # empty. Bash 5.3.20 warns if that document contains a closing
