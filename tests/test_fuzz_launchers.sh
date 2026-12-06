@@ -150,6 +150,17 @@ DATE
         fail "$component: inherited sanitizer exitcode was not overridden"
     fi
 
+    # Resolve relative option-like paths and preserve trailing newlines.
+    for name in '-build' '-' $'build trailing\n'; do
+        mkdir -p -- "$tree/$name"
+        cp "$fuzzer" "$tree/$name/fuzz_$component"
+        rm -f "$tree/started"
+        (cd "$tree" && MOCK_QUICK=1 PATH="$tree/bin:$PATH" \
+            FUZZ_BUILD_DIR="$name" bash "$launcher" 1 60) \
+            >"$tree/path.log" 2>&1 || fail "$component: build path $(printf %q "$name") failed"
+        [ -e "$tree/started" ] || fail "$component: configured build path was not used"
+    done
+
     # An unprivileged shellgate session goes through a systemd scope when one
     # is available, and says so when it is not; it never silently shows a
     # limit it does not enforce.

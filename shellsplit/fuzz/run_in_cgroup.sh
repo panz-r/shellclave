@@ -158,7 +158,7 @@ run_in_cgroup_v2() {
         # Explicitly abort before exec if membership could not be established.
         echo "$BASHPID" > "/sys/fs/cgroup/$CGROUP_NAME/cgroup.procs" || exit 1
         echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
-        exec "$@"
+        exec -- "$@"
     ) <&0 &
     local workload=$!
     local status=0
@@ -173,7 +173,7 @@ run_in_cgroup_v1() {
             echo "$BASHPID" > "/sys/fs/cgroup/cpu/$CGROUP_NAME/tasks" || exit 1
         fi
         echo "$OOM_SCORE_ADJ" > /proc/self/oom_score_adj 2>/dev/null || true
-        exec "$@"
+        exec -- "$@"
     ) <&0 &
     local workload=$!
     local status=0
@@ -208,7 +208,7 @@ if [ "$(id -u)" != "0" ]; then
         --property=MemorySwapMax=0 \
         --property=CPUQuota=80% \
         --user \
-        "$@"
+        -- "$@"
 fi
 
 # Set up cgroup

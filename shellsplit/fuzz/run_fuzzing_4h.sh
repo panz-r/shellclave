@@ -19,13 +19,20 @@ if (( $# > 2 )) || [[ ! "$WORKERS" =~ ^[1-9][0-9]{0,8}$ ]] ||
     echo "usage: $0 [workers] [duration_seconds] (positive decimal integers, at most 9 digits)" >&2
     exit 2
 fi
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && printf '%s.' "$PWD")"
+SCRIPT_DIR=${SCRIPT_DIR%.}
+REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && printf '%s.' "$PWD")"
+REPO_ROOT=${REPO_ROOT%.}
 BUILD_DIR="${FUZZ_BUILD_DIR:-$REPO_ROOT/build-fuzz}"
 # libFuzzer's -jobs logs are relative to its working directory. Resolve the
 # build path before changing into the private session log directory.
-mkdir -p "$BUILD_DIR"
-BUILD_DIR="$(CDPATH= cd -- "$BUILD_DIR" && pwd)"
+case "$BUILD_DIR" in
+  /*) ;;
+  *) BUILD_DIR="$PWD/$BUILD_DIR" ;;
+esac
+mkdir -p -- "$BUILD_DIR"
+BUILD_DIR="$(CDPATH= cd -- "$BUILD_DIR" && printf '%s.' "$PWD")"
+BUILD_DIR=${BUILD_DIR%.}
 # A timestamp alone repeats within a second: the unique suffix keeps two
 # sessions' logs apart.
 mkdir -p "$SCRIPT_DIR/logs"

@@ -79,6 +79,31 @@ for watchdog in "$@"; do
         fi
     done
 done
+# Zombies and processes exiting during collection have no VmRSS field.
+# Exercise one monitoring iteration with a synthetic procfs response.
+cat > "$work/missing-rss" <<'EOF'
+sleep_calls=0
+sleep() { sleep_calls=$((sleep_calls + 1)); [ "$sleep_calls" -eq 1 ]; }
+kill() { return 0; }
+pgrep() { return 1; }
+cat() {
+    case "$1" in
+        /proc/12345/status) printf 'Name:\tzombie\nState:\tZ (zombie)\n';;
+        /proc/12345/cgroup) return 1;;
+        *) command cat "$@";;
+    esac
+}
+EOF
+for watchdog in "$@"; do
+    WATCHDOG_TARGET_PID=12345 WATCHDOG_INTERVAL=1 WATCHDOG_THRESHOLD=95 \
+        WATCHDOG_MEMORY_TOTAL_KB=100000 BASH_ENV="$work/missing-rss" \
+        bash "$watchdog" >"$work/missing-rss.log" 2>"$work/missing-rss.err"
+    if [ -s "$work/missing-rss.err" ]; then
+        cat "$work/missing-rss.err" >&2
+        echo "FAIL: $watchdog interpreted a missing RSS as an integer" >&2
+        status=1
+    fi
+done
 for watchdog in "$@"; do
     for invalid in 0 1 -1 -123 bogus 2147483648; do
         rm -f "$work/kill.log"

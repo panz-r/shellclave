@@ -178,7 +178,7 @@ while true; do
     for pid in $(get_all_children "$TARGET_PID" | tr ' ' '\n' | sort -u); do
         child_rss=$(cat /proc/$pid/status 2>/dev/null | grep VmRSS | awk '{print $2}' || echo 0)
         # If any single child uses >1.5GB, it's likely hitting the 2GB limit
-        if [ "$child_rss" -gt 1500000 ]; then  # 1.5GB in KB
+        if [ "${child_rss:-0}" -gt 1500000 ]; then  # 1.5GB in KB
             echo "WARNING: Child PID $pid using ${child_rss}KB RSS"
         fi
     done

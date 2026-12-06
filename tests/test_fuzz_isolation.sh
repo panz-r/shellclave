@@ -189,6 +189,16 @@ MOCK
     code=$?
     check "$component preserves workload status" test "$code" -eq 42
 
+    # A workload name can begin with '-'; it is not an exec option.
+    printf '#!/bin/sh\nexit 42\n' > "$tree/bin/-workload"
+    chmod +x "$tree/bin/-workload"
+    rm -rf "$fake"
+    mkdir -p "$fake"
+    touch "$fake/cgroup.controllers"
+    PATH="$tree/bin:$PATH" bash "$wrapper" -workload >"$tree/option-workload.log" 2>&1
+    code=$?
+    check "$component preserves option-like workload name" test "$code" -eq 42
+
     # The unprivileged systemd scope must use the same validated watermark
     # as a directly managed cgroup. Only intercept arguments; never create a
     # real scope in this test.
@@ -204,6 +214,10 @@ MOCK
     check "$component systemd scope accepted" test "$code" -eq 0
     check "$component systemd hard limit" grep -qx -- '--property=MemoryMax=67108864' "$tree/systemd.log"
     check "$component systemd high watermark" grep -qx -- '--property=MemoryHigh=33554432' "$tree/systemd.log"
+
+    # systemd-run must also receive an explicit end of its options.
+    PATH="$tree/bin:$PATH" bash "$wrapper" --version >"$tree/systemd-command.log" 2>&1
+    check "$component systemd workload option boundary" grep -A1 -x -- '--' "$tree/systemd-command.log"
 
     # Launcher fixtures: private build directory and a mock fuzzer which writes
     # the same relative worker-log filename libFuzzer uses with -jobs.
