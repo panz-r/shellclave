@@ -80,12 +80,13 @@ trap 'exit 143' TERM
 
 cmake -S "$REPO_ROOT" -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Debug \
+  "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=$BUILD_DIR" \
   -DCMAKE_C_COMPILER=clang \
   -DCMAKE_CXX_COMPILER=clang++ \
   -DBUILD_TESTING=OFF \
   -DSHELLCLAVE_BUILD_TOOLS=OFF \
   -DSHELLCLAVE_BUILD_FUZZERS=ON
-cmake --build "$BUILD_DIR" --target fuzz_shellsplit
+cmake --build "$BUILD_DIR" --config Debug --target fuzz_shellsplit
 
 FUZZER_ARGS=(
   "$SESSION_DIR"

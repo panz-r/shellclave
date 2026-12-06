@@ -112,10 +112,11 @@ trap 'exit 143' TERM
 FUZZER_BIN="$BUILD_DIR/fuzz_shellgate"
 echo "Configuring and rebuilding fuzz_shellgate (clang required for libFuzzer)..."
 cmake -S "$REPO_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Debug \
+    "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=$BUILD_DIR" \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
     -DBUILD_TESTING=OFF -DSHELLCLAVE_BUILD_TOOLS=OFF \
     -DSHELLCLAVE_BUILD_FUZZERS=ON
-cmake --build "$BUILD_DIR" --target fuzz_shellgate
+cmake --build "$BUILD_DIR" --config Debug --target fuzz_shellgate
 
 SEED_DIR="$SCRIPT_DIR/smoke-seeds"
 SESSION_ROOT="$BUILD_DIR/fuzz-session-shellgate"

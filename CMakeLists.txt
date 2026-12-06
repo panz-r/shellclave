@@ -205,35 +205,24 @@ function(shellclave_configure_shellgate_target target shelltype_target
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shellsplit/src)
   target_link_libraries(${target} PUBLIC ${shellsplit_target} ${shelltype_target} PRIVATE m)
 
-  # Reuse dependency targets supplied by a parent only for a shared library,
-  # which resolves them when it is linked. A static archive keeps unresolved
-  # references, and the installed export cannot name the parent's targets, so
-  # a static Shellgate compiles the pinned private implementations in, as a
-  # standalone build does.
-  if(TARGET draugr AND BUILD_SHARED_LIBS)
-    target_link_libraries(${target} PRIVATE $<BUILD_INTERFACE:draugr>)
-  else()
-    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/draugr/src/ht.c")
-      message(FATAL_ERROR
-        "deps/draugr is missing; clone with --recurse-submodules")
-    endif()
-    target_sources(${target} PRIVATE deps/draugr/src/ht.c
-      deps/draugr/src/ht_cache.c deps/draugr/src/util.c)
-    target_include_directories(${target} PRIVATE deps/draugr/include)
-    target_compile_definitions(${target} PRIVATE DRAUGR_USE_MALLOC)
+  # Both static and shared installations must be independent of parent
+  # dependency targets. Shared dependencies can survive linking as runtime
+  # requirements, and parent static archives need not be position independent.
+  # Compile the pinned private implementations in both library variants.
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/draugr/src/ht.c")
+    message(FATAL_ERROR
+      "deps/draugr is missing; clone with --recurse-submodules")
   endif()
-  if(TARGET xxHash::xxhash AND BUILD_SHARED_LIBS)
-    target_link_libraries(${target} PRIVATE $<BUILD_INTERFACE:xxHash::xxhash>)
-  elseif(TARGET xxhash AND BUILD_SHARED_LIBS)
-    target_link_libraries(${target} PRIVATE $<BUILD_INTERFACE:xxhash>)
-  else()
-    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/xxhash/xxhash.c")
-      message(FATAL_ERROR
-        "deps/xxhash is missing; clone with --recurse-submodules")
-    endif()
-    target_sources(${target} PRIVATE deps/xxhash/xxhash.c)
-    target_include_directories(${target} PRIVATE deps/xxhash)
+  target_sources(${target} PRIVATE deps/draugr/src/ht.c
+    deps/draugr/src/ht_cache.c deps/draugr/src/util.c)
+  target_include_directories(${target} PRIVATE deps/draugr/include)
+  target_compile_definitions(${target} PRIVATE DRAUGR_USE_MALLOC)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/xxhash/xxhash.c")
+    message(FATAL_ERROR
+      "deps/xxhash is missing; clone with --recurse-submodules")
   endif()
+  target_sources(${target} PRIVATE deps/xxhash/xxhash.c)
+  target_include_directories(${target} PRIVATE deps/xxhash)
 endfunction()
 
 shellclave_configure_shellgate_target(shellgate shelltype shellsplit)
@@ -1101,6 +1090,12 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(shellclave_fuzz_isolation PROPERTIES
       LABELS shellsplit TIMEOUT 120)
+    add_test(NAME shellclave_build_driver_configs
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_build_driver_configs.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_COMMAND}")
+    set_tests_properties(shellclave_build_driver_configs PROPERTIES
+      LABELS cmake TIMEOUT 120)
   endif()
 endif()
 
