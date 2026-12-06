@@ -59,6 +59,70 @@ PRIVACY_CASES = {
     "env --split-string='ssh worker.internal'": None,
     "env -iS 'ssh worker.internal'": None,
     "env '-Sssh worker.internal'": None,
+    # GNU env signal options have optional, attached-only operands.
+    "env --block-signal ssh worker.internal": "env --block-signal ssh example.invalid",
+    "env --ignore-signal ssh worker.internal": "env --ignore-signal ssh example.invalid",
+    "env --default-signal ssh worker.internal": "env --default-signal ssh example.invalid",
+    "env --block-signal=INT --list-signal-handling ssh worker.internal":
+        "env --block-signal=INT --list-signal-handling ssh example.invalid",
+    # A dynamic env argument may be an assignment or the executable itself.
+    'env "X=$HOME" ssh worker.internal': None,
+    'env "$assignment" ssh worker.internal': None,
+    "env 'X='$HOME ssh worker.internal": None,
+    # Domain rewrite and remote-forward destination settings are endpoint data.
+    "ssh -o CanonicalizePermittedCNAMEs=old.internal:new.internal worker.internal": None,
+    "ssh -o PermitRemoteOpen=worker.internal:22 target.internal": None,
+    'scp -o "PermitRemoteOpen worker.internal:22" target.internal:/file .': None,
+    "ssh -o CanonicalizePermittedCNAMEs=none worker.internal":
+        "ssh -o CanonicalizePermittedCNAMEs=none example.invalid",
+    "ssh -o PermitRemoteOpen=any worker.internal":
+        "ssh -o PermitRemoteOpen=any example.invalid",
+    # The remote rsync command is a separate command language, like --rsh.
+    "rsync --rsync-path 'ssh worker.internal' remote:/file .": None,
+    "rsync '--rsync-path=ssh worker.internal' remote:/file .": None,
+    'rsync --rsync-path="$remote_command" remote:/file .': None,
+    'rsync --rsh="$remote_command" remote:/file .': None,
+    "rsync --rsync-path /usr/bin/rsync remote:/file .":
+        "rsync --rsync-path /usr/bin/rsync example.invalid:/file .",
+    "rsync --rsync-path=/usr/bin/rsync remote:/file .":
+        "rsync --rsync-path=/usr/bin/rsync example.invalid:/file .",
+    # A dynamic attached operand must not hide a later literal destination.
+    'ssh -b"$host" target.internal': None,
+    'ping -I"$iface" target.internal': None,
+    'nc -s"$host" target.internal 123': None,
+    'ncat --proxy="$proxy" target.internal 123': None,
+    # SCP URI endpoints must not fall through to the host:path recognizer.
+    "scp scp://worker.internal/private /tmp":
+        "scp scp://example.invalid/org/repo /tmp",
+    "scp scp://alice:opaque@worker.internal/private /tmp": None,
+    # Percent-separated local identities must be replaced as a whole.
+    "ssh alice%realm@worker.internal": "ssh user@example.invalid",
+    "git clone 'alice%realm@worker.internal:repo.git'":
+        "git clone 'user@example.invalid:org/repo.git'",
+    # A regex ending inside a quoted word must not preserve a private path suffix.
+    "git clone 'alice@worker.internal:private team/repo.git'": None,
+    "git clone 'alice@worker.internal:a&private/repo.git'": None,
+    'echo "https://worker.internal/private team"': None,
+    # Operand-taking netcat and SFTP options must not consume the destination slot.
+    "nc -q 1 worker.internal 1234": "nc -q 1 example.invalid 1234",
+    "nc -vq 1 worker.internal 1234": "nc -vq 1 example.invalid 1234",
+    "netcat -M 10 worker.internal 1234": "netcat -M 10 example.invalid 1234",
+    "nc -O 4096 worker.internal 1234": "nc -O 4096 example.invalid 1234",
+    "nc -m 5 worker.internal 1234": "nc -m 5 example.invalid 1234",
+    "nc -V 1 worker.internal 1234": "nc -V 1 example.invalid 1234",
+    "nc -W 2 worker.internal 1234": "nc -W 2 example.invalid 1234",
+    "sftp -X nrequests=64 worker.internal": "sftp -X nrequests=64 example.invalid",
+    # SFTP -D can contain an independent server command with arguments.
+    'sftp -D "/usr/lib/sftp-server -d private.directory" worker.internal': None,
+    'sftp -vD "/usr/lib/sftp-server -d private.directory" worker.internal': None,
+    'sftp -D"$program" worker.internal': None,
+    "sftp -D /usr/lib/sftp-server worker.internal":
+        "sftp -D /usr/lib/sftp-server example.invalid",
+    # Even non-sensitive dynamic options can hide a following literal host.
+    'ssh -p"$port" worker.internal': None,
+    'ping -c"$count" worker.internal': None,
+    'ssh "-p$port" worker.internal': None,
+    "ssh -p 2222 worker.internal": "ssh -p 2222 example.invalid",
     # ANSI-C quote values are deliberately opaque to the decoder.
     "ssh $'worker.internal'": None,
     r"ssh $'worker\x2einternal'": None,
@@ -120,6 +184,11 @@ def check_privacy_regressions(sanitizer: Path) -> None:
             "ssh $'worker.internal'",
             "echo /home//alice/file",
             "curl -H 'Author'ization:synthetic",
+            "ssh alice%user@example.invalid",
+            "git clone 'user@example.invalid:org/repo team/repo.git'",
+            "nc -q 1 worker.internal 1234",
+            'sftp -D "/usr/lib/sftp-server -d private.directory" example.invalid',
+            'ssh -p"$port" worker.internal',
         ):
             source.write_text(json.dumps({
                 "format": "shellclave-command-fixtures-v1", "commands": [command],

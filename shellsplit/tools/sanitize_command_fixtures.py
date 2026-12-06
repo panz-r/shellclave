@@ -55,10 +55,17 @@ def _identifying_path(replacement: str):
         component = LITERAL_COMPONENT.fullmatch(match.group(0))
         if component is None or component.group(1) in {".", ".."}:
             raise _Unanonymizable
+        # Do not mistake quoted whitespace or operators for the end of
+        # an identifying component.
+        tail = match.string[match.end():]
+        if tail and (tail[0].isspace() or tail[0] in "|&;()<>"):
+            if any(start <= match.start() < match.end() < end
+                   for start, end, kind in _shell_words(match.string)
+                   if kind == "word"):
+                raise _Unanonymizable
         # A quote immediately after a matched component might introduce
         # another fragment of the same username. Only permit an evident
         # enclosing quote followed by a component or word boundary.
-        tail = match.string[match.end():]
         if tail and tail[0] in "'\"":
             opening = match.start() - 1
             if (opening < 0 or match.string[opening] != tail[0]
@@ -82,6 +89,14 @@ PROJECT_REPLACEMENTS = (
     (re.compile(r"\b[A-Z][0-9]+\b"), "batch"),
 )
 
+
+def _project_spellings(value: str) -> tuple[tuple[str, ...], ...]:
+    # Compare matches separately for each pattern: quote removal can create
+    # a match or turn a source-level word boundary into an identifier byte.
+    return tuple(tuple(match.group(0) for match in pattern.finditer(value))
+                 for pattern, _ in PROJECT_REPLACEMENTS)
+
+
 REJECT = re.compile(
     r"(?:"
     r"api[_-]?key|authorization|bearer\b|cookie|credential|"
@@ -99,8 +114,17 @@ REJECT = re.compile(
 # configures them rather than printing them. Keep this deliberately broader
 # than one spelling of `git config`: Git's `-c`, `config --local`, and similar
 # forms all place the identifying key in the command text.
-GIT_IDENTITY_KEY = re.compile(
-    r"\b(?:user|author|committer)\.(?:name|email)\b", re.IGNORECASE
+GIT_SENSITIVE_CONFIG_KEY = re.compile(
+    r"\b(?:(?:user|author|committer)\.(?:name|email)|core\.sshcommand)\b",
+    re.IGNORECASE,
+)
+# Git also takes author/committer identity directly from its environment.
+# Git and rsync can take an entire transport command from an environment
+# variable. Its argument roles cannot be checked by the outer word scanner.
+# Match assignments, not references to these variable names.
+SENSITIVE_ENV_ASSIGNMENT = re.compile(
+    r"\b(?:GIT_(?:(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)|SSH_COMMAND)"
+    r"|RSYNC_(?:RSH|CONNECT_PROG))="
 )
 
 # Only known flag prefixes are scanned, as for OpenSSH clusters below.
@@ -119,7 +143,8 @@ NESTED_SSH_IDENTITY = re.compile(
 )
 
 SSH_USER_OPTION = re.compile(
-    r"(?i:user)(?:[ \t]*=[ \t]*|[ \t]+)(?P<value>[^\s]*)\Z"
+    r"(?i:user)(?:[ \t]*=[ \t]*|[ \t]+)"
+    r"(?P<value>\"[^\"\\]*\"|[^\s\"'\\]*)\Z"
 )
 
 # Reject URI userinfo before rewriting a remote. This intentionally catches an
@@ -129,7 +154,7 @@ CREDENTIAL_URI = re.compile(
 )
 
 URI_ENDPOINT = re.compile(
-    r"\b(?P<scheme>https?|ssh|sftp|git|rsync)://"
+    r"\b(?P<scheme>https?|ssh|sftp|scp|git|rsync)://"
     r"(?:(?:[^/\s@]+)@)?"
     r"(?P<host>\[[^\]\s]+\]|[A-Za-z0-9.-]+)"
     r"(?::[0-9]+)?"
@@ -140,12 +165,12 @@ URI_ENDPOINT = re.compile(
 # scp-style source-control remotes use a required user name, avoiding an
 # over-broad rewrite of ordinary colon-separated shell words.
 SCP_ENDPOINT = re.compile(
-    r"(?<![A-Za-z0-9_.+@-])(?P<user>[A-Za-z0-9_.+-]+)@"
+    r"(?<![A-Za-z0-9_.+%@-])(?P<user>[A-Za-z0-9_.+%-]+)@"
     r"(?P<host>\[[^\]\s]+\]|[A-Za-z0-9_.-]+):(?P<path>[^\s\"'`|&;()<>]+)"
 )
 
 USER_HOST = re.compile(
-    r"\b[A-Za-z0-9_.+-]+@"
+    r"(?<![A-Za-z0-9_.+%@-])[A-Za-z0-9_.+%-]+@"
     r"(?P<host>\[[^\]\s]+\]|[A-Za-z0-9_.-]+)"
 )
 
@@ -166,7 +191,7 @@ SSH_HOST_ALIAS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 TRANSFER_ENDPOINT = re.compile(
     # Single-label aliases are also remote destinations. Do not mistake a
     # URI scheme or the first numeric group of an IPv6 literal for a host.
-    r"(?!(?i:https?|ssh|sftp|git|rsync)://)(?![0-9]+\.?:)"
+    r"(?!(?i:https?|ssh|sftp|scp|git|rsync)://)(?![0-9]+\.?:)"
     r"(?P<host>[A-Za-z0-9_][A-Za-z0-9_.-]*):(?P<path>.*)\Z"
 )
 
@@ -227,7 +252,7 @@ HOST_OPTION_ARITY = {
         }
     ),
     "sftp": frozenset(
-        {"-B", "-b", "-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-R", "-S", "-s"}
+        {"-B", "-b", "-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}
     ),
     "ping": frozenset(
         {"-c", "-e", "-F", "-I", "-i", "-l", "-M", "-m", "-N", "-p", "-Q",
@@ -249,8 +274,10 @@ HOST_OPTION_ARITY = {
          "--module", "--options", "--port", "--protocol", "--queries", "--sendwait",
          "--sim-queries", "--sport", "--tos", "--wait"}
     ),
-    "telnet": frozenset({"-l", "-u"}),
-    "nc": frozenset({"-e", "-I", "-i", "-P", "-p", "-s", "-T", "-w", "-X", "-x"}),
+    "telnet": frozenset({"-l", "-u", "-e", "-n", "-S", "-X",
+                         "--escape", "--trace"}),
+    "nc": frozenset({"-e", "-I", "-i", "-M", "-m", "-O", "-P", "-p", "-q",
+                         "-s", "-T", "-V", "-W", "-w", "-X", "-x"}),
     "ncat": frozenset(
         {"-d", "-e", "-i", "-m", "-o", "-p", "-q", "-s", "-w", "-x",
          "--output", "--hex-dump", "--delay", "--idle-timeout", "--wait",
@@ -258,7 +285,8 @@ HOST_OPTION_ARITY = {
          "--ssl-cert", "--ssl-trustfile", "--ssl-ciphers", "--ssl-alpn",
          "--allowfile", "--denyfile"}
     ),
-    "netcat": frozenset({"-e", "-I", "-i", "-P", "-p", "-s", "-T", "-w", "-X", "-x"}),
+    "netcat": frozenset({"-e", "-I", "-i", "-M", "-m", "-O", "-P", "-p", "-q",
+                         "-s", "-T", "-V", "-W", "-w", "-X", "-x"}),
 }
 TRANSFER_OPTION_ARITY = {
     "scp": frozenset({"-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-S", "-X"}),
@@ -269,6 +297,8 @@ TRANSFER_OPTION_ARITY = {
         "-f", "--filter", "--include", "--exclude", "--include-from",
         "--exclude-from", "--files-from",
         "--log-file", "--log-file-format", "--out-format", "--suffix",
+        "--stop-at", "--stop-after", "--write-batch", "--only-write-batch",
+        "--read-batch",
     }),
 }
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
@@ -308,6 +338,14 @@ def _require_literal_endpoint(match: re.Match[str]) -> None:
     # unquoted shell operators. A regular expression does not know the quote
     # context, so reject ambiguous spellings rather than change the fixture.
     _require_endpoint_boundary(match)
+    tail = match.string[match.end():]
+    if tail and (tail[0].isspace() or tail[0] in "|&;()<>"):
+        if any(start <= match.start() < match.end() < end
+               for start, end, kind in _shell_words(match.string)
+               if kind == "word"):
+            # The regex stopped inside a quoted word, not at an argv boundary.
+            # A remaining literal path fragment can identify its owner.
+            raise _Unanonymizable
     start, end = match.span("host")
     host = match.group("host")
     if host.startswith("["):
@@ -333,13 +371,17 @@ def normalize_uri_endpoint(match: re.Match[str]) -> str:
     host = (
         "[2001:db8::1]" if match.group("host").startswith("[") else "example.invalid"
     )
+    if match.group("host").endswith("."):
+        host += "."
     scheme = match.group("scheme").lower()
     path = match.group("path")
-    # SSH login URIs have no resource path. Do not invent one when the
-    # source is authority-only (or has an empty slash).
-    if scheme == "ssh" and path in (None, "/"):
-        return f"ssh://{host}" + (path or "")
-    return f"{scheme}://{host}/org/repo{_remote_suffix(path)}"
+    # No resource path selects login/interactive mode for OpenSSH and
+    # module listing for rsync. A trailing slash can select a directory
+    # or the contents of a directory rather than the directory itself.
+    if scheme in {"ssh", "sftp", "scp", "rsync"} and path in (None, "/"):
+        return f"{scheme}://{host}" + (path or "")
+    trailing_slash = "/" if scheme in {"sftp", "scp", "rsync"} and path and path.endswith("/") else ""
+    return f"{scheme}://{host}/org/repo{_remote_suffix(path)}{trailing_slash}"
 
 
 def _require_username_boundary(match: re.Match[str]) -> None:
@@ -351,13 +393,23 @@ def normalize_scp_endpoint(match: re.Match[str]) -> str:
     # A match may start after a dollar or within an escaped username.
     # Neither a variable name nor a partial username is safe to replace.
     _require_username_boundary(match)
+    if match.group("user").startswith("-"):
+        raise _Unanonymizable
     _require_literal_endpoint(match)
     path = match.group("path")
     # The second colon is part of rsync's daemon-mode remote spelling, not
     # identifying path data. Retain the protocol delimiter.
     separator = "::" if path.startswith(":") else ":"
     host = "[2001:db8::1]" if match.group("host").startswith("[") else "example.invalid"
-    return f"user@{host}{separator}org/repo{_remote_suffix(path)}"
+    if match.group("host").endswith("."):
+        host += "."
+    resource = path[1:] if separator == "::" else path
+    if resource in {"", "/"}:
+        return f"user@{host}{separator}{resource}"
+    leading_slash = "/" if resource.startswith("/") else ""
+    trailing_slash = "/" if resource.endswith("/") else ""
+    return (f"user@{host}{separator}{leading_slash}org/repo"
+            f"{_remote_suffix(resource)}{trailing_slash}")
 
 
 def normalize_user_host(match: re.Match[str]) -> str:
@@ -369,6 +421,8 @@ def normalize_user_host(match: re.Match[str]) -> str:
         return match.group(0)
     _require_endpoint_boundary(match)
     _require_username_boundary(match)
+    if match.group(0).startswith("-"):
+        raise _Unanonymizable
     host = match.group("host")
     if host.startswith("["):
         # Arbitrary bracket contents can contain a glob or shell operator.
@@ -381,7 +435,7 @@ def normalize_user_host(match: re.Match[str]) -> str:
         except ValueError:
             raise _Unanonymizable from None
         return "user@[2001:db8::1]"
-    return "user@example.invalid"
+    return "user@example.invalid." if host.endswith(".") else "user@example.invalid"
 
 
 def _check_ansi_c_escape(command: str, index: int) -> None:
@@ -394,23 +448,19 @@ def _check_ansi_c_escape(command: str, index: int) -> None:
 
 def _identifying_spellings(text: str) -> set[str]:
     """Return recognized identifying spellings, before any normalization."""
-    matches = {match.group(0)
-               for pattern in (URI_ENDPOINT, SCP_ENDPOINT, USER_HOST, IPV4_ADDRESS,
-                               *(pattern for pattern, _ in IDENTIFYING_PATHS))
-               for match in pattern.finditer(text)}
-    for match in IPV6_CANDIDATE.finditer(text):
-        try:
-            ipaddress.IPv6Address(match.group("value"))
-        except ValueError:
-            continue
-        matches.add(match.group(0))
-    return matches
+    return {match.group(0)
+            for pattern in (URI_ENDPOINT, SCP_ENDPOINT, USER_HOST,
+                            *(pattern for pattern, _ in IDENTIFYING_PATHS))
+            for match in pattern.finditer(text)}
 
 
 def _reject_hidden_identifiers(raw: str, decoded: str) -> None:
     # Compare actual spellings, not just whether each regex matched: a
     # partially quoted address can already contain a shorter valid address.
     if _identifying_spellings(decoded) - _identifying_spellings(raw):
+        raise _Unanonymizable
+    if (_ip_spellings(raw) != _ip_spellings(decoded)
+            or _project_spellings(raw) != _project_spellings(decoded)):
         raise _Unanonymizable
     if any(original in decoded and original not in raw
            for original, _ in PATH_REPLACEMENTS):
@@ -519,8 +569,9 @@ def _opaque_substitution_end(command: str, start: int, depth: int = 0,
     _reject_hidden_identifiers(body, spelling)
     if (re.search(pattern, body) or re.search(pattern, spelling)
             or REJECT.search(spelling) or CREDENTIAL_URI.search(spelling)
+            or SENSITIVE_ENV_ASSIGNMENT.search(spelling)
             or any(pattern.search(spelling) for pattern in deny)
-            or ("git" in spelling.lower() and GIT_IDENTITY_KEY.search(spelling))):
+            or ("git" in spelling.lower() and GIT_SENSITIVE_CONFIG_KEY.search(spelling))):
         raise _Unanonymizable
     return end
 
@@ -550,6 +601,11 @@ def _shell_words(command: str, *, deny: tuple[re.Pattern[str], ...] = ()) -> lis
         if command[index] == "#":
             raise _Unanonymizable
         start = index
+        if (POSSIBLE_INDEXED_ASSIGNMENT.match(command, start)
+                and not INDEXED_ASSIGNMENT.match(command, start)):
+            # Subscript operators may look like command separators. Refuse
+            # complex subscripts rather than treating their operands as argv.
+            raise _Unanonymizable
         operator = redirect.match(command, index)
         if operator and not command.startswith(("<(", ">("), index):
             index = operator.end()
@@ -737,6 +793,18 @@ def _replace_spans(command: str, replacements: list[tuple[int, int, str]]) -> st
     return command
 
 
+def _ip_spellings(value: str) -> tuple[list[str], list[str]]:
+    """Recognize the same address spellings as the source rewriters."""
+    ipv6 = []
+    for match in IPV6_CANDIDATE.finditer(value):
+        try:
+            ipaddress.IPv6Address(match.group("value"))
+        except ValueError:
+            continue
+        ipv6.append(match.group("value"))
+    return ipv6, [match.group(0) for match in IPV4_ADDRESS.finditer(value)]
+
+
 def _normalize_ipv6_literals(command: str) -> str:
     def replace(match: re.Match[str]) -> str:
         try:
@@ -848,6 +916,9 @@ def _replace_ssh_config_option(value: str, quote: str) -> str | None:
             return None
         start = len(value) - len(value.lstrip(" \t"))
         return value[:start] + normalized + value[start + len(trimmed):]
+    if "#" in value:
+        # Refuse comment text in SSH's separate configuration language.
+        raise _Unanonymizable
     permitted = re.fullmatch(
         r"(?i:permitremoteopen)(?:[ \t]*=[ \t]*|[ \t]+)(.*)", value
     )
@@ -881,7 +952,11 @@ def _replace_ssh_config_option(value: str, quote: str) -> str | None:
         raise _Unanonymizable
     match = SSH_USER_OPTION.fullmatch(value)
     if match:
-        _require_literal_ssh_user(match.group("value"), quote)
+        user = match.group("value")
+        if user.startswith('"'):
+            _require_literal_ssh_user(user[1:-1], quote)
+            return value[:match.start("value")] + '"user"'
+        _require_literal_ssh_user(user, quote)
         return value[: match.start("value")] + "user"
     if re.match(r"(?i:user)(?:[ \t]*=|[ \t]+)", value):
         # A non-simple User setting (including a trailing comment) can
@@ -998,6 +1073,13 @@ def _rsync_short_option(value: str) -> tuple[str, str] | None:
     return None
 
 
+# These rsync options carry a bind endpoint or caller-specific identities.
+# Apply the same restriction when the option is forwarded to the peer.
+RSYNC_IDENTIFYING_OPTIONS = frozenset({
+    "--address", "--usermap", "--groupmap", "--chown", "--copy-as",
+})
+
+
 def _require_rsync_transport(value: str) -> None:
     # The transport is a second command language. Allow a plain executable
     # or the supported SSH port-only form, whose argument carries no identity.
@@ -1012,6 +1094,7 @@ def _require_rsync_transport(value: str) -> None:
 NETWORK_COMPLEX_OPTIONS = {
     "ssh": {"-b", "-B", "-D"},
     "sftp": {"-D"},
+    "telnet": {"-b", "--bind", "-k", "--user"},
     "ping": {"-I", "-N"},
     "ping6": {"-I", "-N"},
     "nc": {"-x", "-s", "-e"},
@@ -1097,18 +1180,35 @@ def _require_network_option(value: str, words: list[tuple[int, int, str]],
         raise _Unanonymizable
 
 
+def _dynamic_rejection_spelling(raw: str) -> str:
+    # Keep simple parameter expansions as boundaries. This is a conservative
+    # rejection projection, not a reconstruction of shell argv.
+    spelling = re.sub(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!_-])", "\0", raw)
+    spelling = re.sub(r"\\(.)", r"\1", spelling)
+    return spelling.replace("$'", "'").replace("'", "").replace('"', "")
+
+
 def _normalize_contextual_endpoints(command: str) -> str:
     """Anonymize endpoint operands without treating arbitrary dots as hosts."""
     tokens = _shell_words(command)
     # Identity keys can be assembled by ordinary static quote removal.
     # Apply the same conservative rejection policy to decoded words as to
     # raw source (including escaped or quoted Git executable names).
-    literals = [value for start, end, kind in tokens if kind == "word"
-                if (value := _literal_word_value(command[start:end],
-                                             decode_ansi_c=True)) is not None]
+    literals = []
+    spellings = []
+    for start, end, kind in tokens:
+        if kind != "word":
+            continue
+        raw = command[start:end]
+        value = _literal_word_value(raw, decode_ansi_c=True)
+        if value is not None:
+            literals.append(value)
+            spellings.append(value)
+        else:
+            spellings.append(_dynamic_rejection_spelling(raw))
     if ("git" in command.lower() or
             any(value.rsplit("/", 1)[-1].lower() == "git" for value in literals)):
-        if any(GIT_IDENTITY_KEY.search(value) for value in literals):
+        if any(GIT_SENSITIVE_CONFIG_KEY.search(value) for value in spellings):
             raise _Unanonymizable
     words: list[tuple[int, int, str]] = []
     token_index = 0
@@ -1305,16 +1405,23 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     # assignment prefix grammar.
                     # Unlike a shell assignment, an env operand only needs
                     # an equals sign, not an identifier-shaped name.
-                    if not ASSIGNMENT.match(raw) and not (
-                        literal is not None and "=" in literal
-                    ):
-                        break
+                    if not ASSIGNMENT.match(raw):
+                        if literal is None:
+                            # A dynamic word may be an assignment or the
+                            # executable. Do not lose the following endpoint.
+                            raise _Unanonymizable
+                        if "=" not in literal:
+                            break
                     index += 1
             if index >= len(words) or words[index][2] != "word":
                 payload = None
                 break
             payload = _command_word_payload(command[words[index][0]:words[index][1]])
-            if payload is None or payload[0].startswith("-"):
+            if (payload is None or payload[0].startswith("-")
+                    or (value == "builtin" and payload[0] not in {
+                        "builtin", "command", "exec"
+                    })):
+                # builtin cannot dispatch to an external executable.
                 payload = None
                 break
             value, quote = payload
@@ -1495,11 +1602,11 @@ def _normalize_contextual_endpoints(command: str) -> str:
                 operand = _word_payload(raw)
                 index += 1
                 if operand is None:
-                    if (not options_ended and command_name == "rsync"
-                            and raw.startswith(("--rsync-path=", "--address=",
-                                                "--remote-option=", "--usermap=",
-                                                "--groupmap=", "--chown="))):
-                        raise _Unanonymizable
+                    if not options_ended and command_name == "rsync":
+                        key, equals, _ = raw.lstrip("'\"").partition("=")
+                        if equals and (key in RSYNC_IDENTIFYING_OPTIONS or key in {
+                                "--rsh", "--rsync-path", "--remote-option"}):
+                            raise _Unanonymizable
                     if not options_ended and command_name == "scp" and raw.startswith(("-o", "-J")):
                         raise _Unanonymizable
                     if not options_ended and (
@@ -1535,11 +1642,7 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         index = next_index
                         continue
                 if not options_ended and command_name == "rsync":
-                    # Account mapping operands are identities, not endpoints.
-                    if value.split("=", 1)[0] in {"--usermap", "--groupmap", "--chown"}:
-                        raise _Unanonymizable
-                    # Bind addresses may be identifying hostnames or interfaces.
-                    if value == "--address" or value.startswith("--address="):
+                    if value.split("=", 1)[0] in RSYNC_IDENTIFYING_OPTIONS:
                         raise _Unanonymizable
                     short_option = _rsync_short_option(value)
                     forwarded = None
@@ -1563,9 +1666,14 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         # parse an independent remote option stream. A flag
                         # known not to consume another argument is safe.
                         if (forwarded.startswith("-") and forwarded not in {
-                                "--fake-super", "--super", "--no-super", "-v", "--verbose"
+                                "--fake-super", "--super", "--no-super",
+                                "--numeric-ids", "-v", "--verbose"
                         }):
                             raise _Unanonymizable
+                        if ((short_option is not None and not short_option[1])
+                                or value == "--remote-option"):
+                            index = _next_operand(words, index)
+                        continue
                     transport_value = None
                     if short_option is not None and short_option[0] == "-e":
                         transport_value = short_option[1]
@@ -1625,7 +1733,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
 def _rejected(command: str, deny: tuple[re.Pattern[str], ...]) -> bool:
     return bool(
         REJECT.search(command)
-        or ("git" in command.lower() and GIT_IDENTITY_KEY.search(command))
+        or ("git" in command.lower() and GIT_SENSITIVE_CONFIG_KEY.search(command))
+        or SENSITIVE_ENV_ASSIGNMENT.search(command)
         or NESTED_SSH_IDENTITY.search(command)
         or CREDENTIAL_URI.search(command)
         or any(pattern.search(command) for pattern in deny)
@@ -1661,11 +1770,9 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
                 # static credential key assembled by quote removal. Mark simple
                 # parameter expansions as boundaries before removing quotes;
                 # this is rejection-only, not a reconstruction of shell argv.
-                spelling = re.sub(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!_-])",
-                                  "\0", raw)
-                spelling = re.sub(r"\\(.)", r"\1", spelling)
-                spelling = spelling.replace("$'", "'").replace("'", "").replace('"', "")
+                spelling = _dynamic_rejection_spelling(raw)
                 if (REJECT.search(spelling) or CREDENTIAL_URI.search(spelling)
+                        or SENSITIVE_ENV_ASSIGNMENT.search(spelling)
                         or any(pattern.search(spelling) for pattern in deny)):
                     raise _Unanonymizable
                 if any(marker in raw for marker in ("'", '"', "\\")):
@@ -1676,7 +1783,8 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
                 continue
             if literal == raw:
                 continue
-            if REJECT.search(literal) or CREDENTIAL_URI.search(literal):
+            if (REJECT.search(literal) or CREDENTIAL_URI.search(literal)
+                    or SENSITIVE_ENV_ASSIGNMENT.search(literal)):
                 raise _Unanonymizable
             if any(pattern.search(literal) for pattern in deny):
                 raise _Unanonymizable
@@ -1730,12 +1838,13 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
         command = USER_HOST.sub(normalize_user_host, command)
     except _Unanonymizable:
         return None
-    # Match the entire mixed IPv6/IPv4 spelling before rewriting standalone
-    # IPv4 addresses. Rewriting its dotted tail first would corrupt the IPv6.
+    # Establish command-specific endpoint roles before recognizing bare IP
+    # addresses: e.g. rsync's abc::dead is a host and daemon module, not IPv6.
+    # Match mixed IPv6/IPv4 before rewriting standalone IPv4 addresses.
     try:
+        command = _normalize_contextual_endpoints(command)
         command = _normalize_ipv6_literals(command)
         command = _normalize_ipv4_literals(command)
-        command = _normalize_contextual_endpoints(command)
     except _Unanonymizable:
         return None
     # The substitutes are plain word characters: neither `?` nor `[...]` may
