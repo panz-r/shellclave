@@ -24,6 +24,10 @@ for component in shellsplit shellgate; do
     # start and then sleeps. BUILD_DELAY lets a test cancel during the build.
     cat > "$tree/bin/cmake" <<MOCK
 #!/bin/bash
+if [ -n "\${MOCK_CONFIG_ONLY:-}" ]; then
+    printf '%s\n' "\$@" > "$tree/configure-args"
+    exit 77
+fi
 sleep "\${BUILD_DELAY:-0}"
 case "\$*" in
 *--build*)
@@ -56,6 +60,20 @@ MOCK
         [ ! -e "$tree/build" ] || fail "$component: invalid arguments ($args) entered setup"
         [ ! -e "$tree/started" ] || fail "$component: invalid arguments ($args) started workload"
     done
+    # mkdir follows the physical symlink traversal. The configure call must
+    # use that same directory, not an existing logical sibling.
+    mkdir -p "$tree/physical/child" "$tree/build"
+    ln -s "$tree/physical/child" "$tree/linked"
+    MOCK_CONFIG_ONLY=1 PATH="$tree/bin:$PATH" \
+        FUZZ_BUILD_DIR="$tree/linked/../build" bash "$launcher" 1 60 \
+        >"$tree/physical-path.log" 2>&1
+    code=$?
+    [ "$code" -eq 77 ] || fail "$component: configure-only mock exited $code"
+    grep -Fxq "$tree/physical/build" "$tree/configure-args" ||
+        fail "$component: configure used the wrong physical build directory"
+    [ -d "$tree/physical/build" ] || fail "$component: physical build directory missing"
+    rm -rf "$tree/build"
+
     # An unrelated process whose command line resembles a session's.
     (exec -a "fuzz_$component fuzz-session-$component bystander" sleep 300) &
     bystander=$!
