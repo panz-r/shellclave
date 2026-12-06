@@ -1565,6 +1565,39 @@ class SourceStatusContract(unittest.TestCase):
                 # Exit status alone misses implicit heredoc EOF warnings.
                 self.assertEqual(reference.stderr, b"")
 
+    def test_tab_prefixed_heredoc_delimiters(self):
+        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        for spelling, delimiter in ((b"'\tTAG'", b"\tTAG"),
+                                     (b'"\t\tTAG"', b"\t\tTAG"),
+                                     (b"$'\\tTAG'", b"\tTAG"),
+                                     (b"TAG", b"TAG")):
+            # Even with <<-, a leading tab in the decoded delimiter is
+            # significant. Body lines still have their leading tabs stripped.
+            closer = delimiter if delimiter.startswith(b"\t") else b"\tTAG"
+            command = b"cat <<-" + spelling + b"\n\tpayload\n" + closer + b"\n"
+            for source, output in (
+                    (command + b"printf tail\n", b"payload\ntail"),
+                    (b'printf "%s" "$(' + command + b')"\n', b"payload")):
+                with self.subTest(source=source):
+                    reference = subprocess.run(
+                        [self.bash, "--noprofile", "--norc", "-p"],
+                        input=source, capture_output=True, env=environment,
+                        timeout=10)
+                    self.assertEqual(reference.returncode, 0)
+                    self.assertEqual(reference.stderr, b"")
+                    self.assertEqual(reference.stdout, output)
+                    self.assertEqual(self.classify(source), 0)
+
+        for wrong_closer in (b"TAG", b"\t\tTAG"):
+            source = b"cat <<-'\tTAG'\n\tpayload\n" + wrong_closer + b"\n"
+            with self.subTest(source=source):
+                reference = subprocess.run(
+                    [self.bash, "--noprofile", "--norc", "-p", "-n"],
+                    input=source, capture_output=True, env=environment,
+                    timeout=10)
+                self.assertIn(b"delimited by end-of-file", reference.stderr)
+                self.assertEqual(self.classify(source), 1)
+
     def test_quoted_prefix_does_not_enable_array_command_word_lexing(self):
         for source in (b"''a[;|]", b'""a[;|]', b"'x'a[;|]",
                        b"''a=(x)", b"''a[0]=(x)"):

@@ -1109,6 +1109,11 @@ static inline SHELL_NONNULL(1, 4, 5, 6) bool shell_source_match_prepared_heredoc
     const char *input, size_t length, size_t line,
     const shell_source_heredoc_delimiter_t *delimiter, size_t *after,
     bool *prefix, bool strip_tabs) {
+  /* Bash checks the logical line before stripping tabs as well. If the
+   * delimiter starts with a tab, stripping can never produce a match, so
+   * only the original leading tabs can terminate the document. */
+  strip_tabs =
+      strip_tabs && !(delimiter->length && delimiter->bytes[0] == '\t');
   size_t position = line, matched = 0;
   bool mismatch = false, escaped = false, line_start = true;
   *prefix = false;
