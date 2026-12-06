@@ -140,6 +140,15 @@ DATE
     [ "$logs" -eq 2 ] || fail "$component: $logs session logs for two runs"
     rm -f "$tree/bin/date"
 
+    # Follow the same physical traversal as mkdir when '..' follows a link.
+    mkdir -p "$tree/build/nested"
+    ln -s build/nested "$tree/build-link"
+    rm -f "$tree/started"
+    (cd "$tree" && MOCK_QUICK=1 PATH="$tree/bin:$PATH" \
+        FUZZ_BUILD_DIR="build-link/.." bash "$launcher" 1 60) \
+        >"$tree/pathname.log" 2>&1 || fail "$component: symlink build path failed"
+    [ -e "$tree/started" ] || fail "$component: symlink build path was not used"
+
     # Explicitly inherited exitcode=0 must not turn a sanitizer failure
     # into a successful session. The real runtime uses the last setting.
     ASAN_OPTIONS=exitcode=0 LSAN_OPTIONS=exitcode=0 UBSAN_OPTIONS=exitcode=0 \

@@ -151,8 +151,11 @@ def run_smoke(fuzzer, seeds, work_root, runs, max_length, artifact_prefix, *,
             print(f"fuzz supervisor: {name} must be a positive decimal "
                   "integer at most 2147483647", file=sys.stderr)
             return 1
+    if not seeds:
+        print("fuzz supervisor: seed directory must not be empty", file=sys.stderr)
+        return 1
     with cancellation_scope() as cancelled:
-        root = Path(work_root)
+        root = Path(work_root).absolute()
         root.parent.mkdir(parents=True, exist_ok=True)
         prepare_artifact_prefix(artifact_prefix)
         with tempfile.TemporaryDirectory(prefix=root.name + ".",
@@ -160,7 +163,7 @@ def run_smoke(fuzzer, seeds, work_root, runs, max_length, artifact_prefix, *,
             result = run_group(
                 [fuzzer, f"-runs={runs}", f"-max_len={max_length}", "-timeout=10",
                  "-rss_limit_mb=1024", f"-artifact_prefix={artifact_prefix}",
-                 corpus, seeds],
+                 corpus, os.fspath(Path(seeds).absolute())],
                 environment=fuzz_environment(), timeout_seconds=timeout_seconds,
                 grace_seconds=grace_seconds, cancellation=cancelled)
         return 128 + cancelled[0] if cancelled[0] else result

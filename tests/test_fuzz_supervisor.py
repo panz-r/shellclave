@@ -258,6 +258,45 @@ class SupervisorTests(unittest.TestCase):
                 self.assertFalse((self.directory / "invocation.json").exists())
                 self.assertFalse((self.directory / "work").exists())
 
+    def test_empty_seed_path_does_not_launch(self):
+        environment = dict(os.environ, FUZZ_SUPERVISOR_TEST_DIR=str(self.directory),
+                           FUZZ_SUPERVISOR_TEST_MODE="success")
+        result = subprocess.run(
+            [sys.executable, str(RUNNER), "smoke", str(self.directory / "fuzzer"),
+             "", str(self.directory / "work/corpus"), "1", "64",
+             str(self.directory / "artifacts/fuzz_")],
+            env=environment, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.directory / "invocation.json").exists())
+
+    def test_dash_prefixed_seed_directory(self):
+        # A legal relative pathname is not a libFuzzer option. Verify the
+        # supervisor argv even in non-fuzz builds, and exercise libFuzzer
+        # itself whenever the real startup probe is available.
+        seeds = self.directory / "-runs=0"
+        seeds.mkdir()
+        (seeds / "selected").write_bytes(b"selected seed")
+        env = dict(os.environ, FUZZ_SUPERVISOR_TEST_DIR=str(self.directory),
+                   FUZZ_SUPERVISOR_TEST_MODE="success")
+        for fuzzer in (str(self.directory / "fuzzer"), self.probe):
+            if fuzzer is None:
+                continue
+            with self.subTest(fuzzer=fuzzer):
+                result = subprocess.run(
+                    [sys.executable, str(RUNNER), "smoke", "--", fuzzer,
+                     seeds.name, str(self.directory / "work/corpus"), "10",
+                     "64", str(self.directory / "artifacts/fuzz_")],
+                    cwd=self.directory, env=env, capture_output=True,
+                    text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if fuzzer == self.probe:
+                    self.assertIn(f"1 files found in {seeds}", result.stderr)
+                    self.assertIn("Done 10 runs", result.stderr)
+                else:
+                    invocation = json.loads(
+                        (self.directory / "invocation.json").read_text())
+                    self.assertEqual(invocation["arguments"][-1], str(seeds))
+
     def test_directory_artifact_prefix(self):
         environment = os.environ.copy()
         environment["FUZZ_SUPERVISOR_TEST_DIR"] = str(self.directory)
@@ -298,6 +337,25 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(list((self.directory / "work").iterdir()), [])
         self.assertEqual((self.directory / "seeds/selected").read_bytes(),
                          b"unchanged seed")
+
+    def test_dash_prefixed_corpus_paths_are_not_fuzzer_flags(self):
+        # libFuzzer accepts options anywhere in argv. A directory literally
+        # named -runs=0 must be passed as a pathname, not a second runs flag.
+        original = Path.cwd()
+        try:
+            os.chdir(self.directory)
+            Path("-runs=0").mkdir()
+            with patch.object(supervisor, "run_group", return_value=0) as run:
+                self.assertEqual(supervisor.run_smoke(
+                    str(self.directory / "fuzzer"), "-runs=0", "-corpus",
+                    "1000", "8192", "artifacts/fuzz_"), 0)
+            command = run.call_args.args[0]
+            self.assertEqual(command[-1], str(self.directory / "-runs=0"))
+            self.assertTrue(Path(command[-2]).is_absolute())
+            self.assertFalse(Path(command[-2]).exists())
+            self.assertTrue(Path("-runs=0").is_dir())
+        finally:
+            os.chdir(original)
 
     def test_explicit_leak_detection_survives_smoke_defaults(self):
         for name in ("ASAN_OPTIONS", "LSAN_OPTIONS"):

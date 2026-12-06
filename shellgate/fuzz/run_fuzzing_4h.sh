@@ -41,7 +41,7 @@ case "$BUILD_DIR" in
   *) BUILD_DIR="$PWD/$BUILD_DIR" ;;
 esac
 mkdir -p -- "$BUILD_DIR"
-BUILD_DIR="$(CDPATH= cd -- "$BUILD_DIR" && printf '%s.' "$PWD")"
+BUILD_DIR="$(CDPATH= cd -P -- "$BUILD_DIR" && printf '%s.' "$PWD")"
 BUILD_DIR=${BUILD_DIR%.}
 
 # A timestamp alone repeats within a second: the unique suffix keeps two
