@@ -11,6 +11,7 @@
 
 #include "shell_ast_generator.h"
 #include "shell_processor.h"
+#include "shell_source.h"
 #include "shell_tokenizer.h"
 #include "shell_tokenizer_full.h"
 
@@ -296,6 +297,14 @@ static int verify_ast_fixture(const char *label, shell_ast_t *ast,
    * verify_command's simple-stage count oracle to a complete document. */
   else if (!ast->has_heredoc)
     failed = verify_command(buffer, strlen(buffer), valid, valid);
+  else if (valid) {
+    static shell_source_result_t draft;
+    if (shell_parse_draft(buffer, strlen(buffer), NULL, &draft) !=
+        SHELL_SOURCE_COMPLETE) {
+      fprintf(stderr, "FAIL: AST fixture %s: incomplete heredoc\n", label);
+      failed = 1;
+    }
+  }
   shell_ast_destroy(ast);
   return failed;
 }
@@ -360,6 +369,48 @@ static int verify_generator_oracle(void) {
         append ? "echo 2>> /tmp/out" : "echo 2> /tmp/out", true);
   }
 
+  static const struct {
+    const char *target;
+    int fd;
+    bool input;
+    const char *expected;
+  } duplications[] = {
+      {"&1", 2, false, "echo 2>&1"},      {"&3", 0, true, "echo 0<&3"},
+      {"&-", 2, false, "echo 2>&-"},      {"&3-", 2, false, "echo 2>&3-"},
+      {"'&1'", 2, false, "echo 2> '&1'"},
+  };
+  for (size_t i = 0; i < sizeof(duplications) / sizeof(duplications[0]); i++) {
+    ast = shell_ast_create();
+    ast->root = shell_ast_add_redirect(
+        ast, shell_ast_add_command(ast, "echo"), duplications[i].target,
+        duplications[i].fd, duplications[i].input, false, false);
+    ast->has_valid_structure = true;
+    failed += verify_ast_fixture("descriptor duplication", ast,
+                                 duplications[i].expected, true);
+  }
+  static const struct {
+    const char *target;
+    bool input;
+    bool append;
+    const char *expected;
+  } default_redirects[] = {
+      {"/tmp/out", false, false, "echo 2 > /tmp/out"},
+      {"/tmp/in", true, false, "echo 2 < /tmp/in"},
+      {"/tmp/out", false, true, "echo 2 >> /tmp/out"},
+      {"&1", false, false, "echo 2 >&1"},
+  };
+  for (size_t i = 0;
+       i < sizeof(default_redirects) / sizeof(default_redirects[0]); i++) {
+    ast = shell_ast_create();
+    const char *args[] = {"2"};
+    ast->root = shell_ast_add_redirect(
+        ast, shell_ast_add_command_with_args(ast, "echo", args, 1),
+        default_redirects[i].target, -1, default_redirects[i].input,
+        default_redirects[i].append, false);
+    ast->has_valid_structure = true;
+    failed += verify_ast_fixture("default redirect after numeric word", ast,
+                                 default_redirects[i].expected, true);
+  }
   ast = shell_ast_create();
   shell_ast_add_unclosed_brace(ast);
   failed +=
@@ -381,6 +432,25 @@ static int verify_generator_oracle(void) {
   ast->has_valid_structure = true;
   failed += verify_ast_fixture("newline-terminated heredoc body", ast,
                                "<<EOF\npayload\nEOF", true);
+
+  static const struct {
+    const char *word;
+    const char *source;
+  } quoted_heredocs[] = {
+      {"'EOF'", "<<'EOF'\npayload\nEOF"},
+      {"\"EOF\"", "<<\"EOF\"\npayload\nEOF"},
+      {"E\\OF", "<<E\\OF\npayload\nEOF"},
+      {"E'O'F", "<<E'O'F\npayload\nEOF"},
+      {"\"E\\q\"", "<<\"E\\q\"\npayload\nE\\q"},
+  };
+  for (size_t i = 0; i < sizeof(quoted_heredocs) / sizeof(quoted_heredocs[0]);
+       i++) {
+    ast = shell_ast_create();
+    ast->root = shell_ast_add_heredoc(ast, quoted_heredocs[i].word, "payload");
+    ast->has_valid_structure = true;
+    failed += verify_ast_fixture("quoted heredoc delimiter", ast,
+                                 quoted_heredocs[i].source, true);
+  }
 
   ast = shell_ast_create();
   shell_ast_add_incomplete_glob(ast);

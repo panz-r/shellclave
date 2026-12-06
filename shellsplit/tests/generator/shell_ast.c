@@ -247,6 +247,37 @@ static size_t append_str(char *buffer, size_t buffer_size, size_t pos,
   return pos;
 }
 
+/* The declaration keeps its delimiter word spelling; the terminator uses
+ * quote removal, not expansion. Support ordinary single/double quotes and
+ * backslash quoting independently of the parser under test. */
+static size_t append_heredoc_delimiter(char *buffer, size_t buffer_size,
+                                       size_t pos, const char *word) {
+  char quote = 0;
+  for (size_t i = 0; word[i]; i++) {
+    char c = word[i];
+    if (quote == '\'') {
+      if (c == quote) {
+        quote = 0;
+        continue;
+      }
+    } else if (c == '\\' && word[i + 1] &&
+               (!quote || strchr("$`\"\\\n", word[i + 1]))) {
+      c = word[++i];
+      if (c == '\n')
+        continue;
+    } else if (quote && c == quote) {
+      quote = 0;
+      continue;
+    } else if (!quote && (c == '\'' || c == '"')) {
+      quote = c;
+      continue;
+    }
+    char byte[] = {c, '\0'};
+    pos = append_str(buffer, buffer_size, pos, byte);
+  }
+  return pos;
+}
+
 static size_t serialize_node(const ast_node_t *node, char *buffer,
                              size_t buffer_size, size_t pos) {
   if (!node || !buffer || pos >= buffer_size)
@@ -349,6 +380,10 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       char fd_str[16];
       snprintf(fd_str, sizeof(fd_str), "%d", fd);
       pos = append_str(buffer, buffer_size, pos, fd_str);
+    } else if (pos && buffer[pos - 1] >= '0' && buffer[pos - 1] <= '9') {
+      /* A default redirect must not turn a preceding numeric argument (or
+       * command name) into an explicit I/O number. */
+      pos = append_str(buffer, buffer_size, pos, " ");
     }
     if (node->is_stderr_redirect) {
       pos = append_str(buffer, buffer_size, pos, ">");
@@ -360,9 +395,11 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
     if (node->is_append) {
       pos = append_str(buffer, buffer_size, pos, ">");
     }
-    // Only add space and target if target is non-empty
+    // A leading unquoted '&' belongs to the redirect operator (>& or <&).
+    // Quoted/escaped ampersands are ordinary filename words instead.
     if (node->redirect_target && node->redirect_target[0] != '\0') {
-      pos = append_str(buffer, buffer_size, pos, " ");
+      if (node->is_append || node->redirect_target[0] != '&')
+        pos = append_str(buffer, buffer_size, pos, " ");
       pos = append_str(buffer, buffer_size, pos, node->redirect_target);
     }
     break;
@@ -405,7 +442,7 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       if (body && *body && body[strlen(body) - 1] != '\n')
         pos = append_str(buffer, buffer_size, pos, "\n");
       if (node->value)
-        pos = append_str(buffer, buffer_size, pos, node->value);
+        pos = append_heredoc_delimiter(buffer, buffer_size, pos, node->value);
     }
     break;
 

@@ -105,7 +105,7 @@ ast_node_t *shell_ast_add_subshell(shell_ast_t *ast, ast_node_t *content);
 // POSIX brace group: { cmd; }
 ast_node_t *shell_ast_add_brace_group(shell_ast_t *ast, ast_node_t *content);
 
-// Redirect: cmd > file or cmd < file or cmd 2>&1
+// Redirect: cmd > file or cmd < file or cmd 2>&1 (target "&1").
 ast_node_t *shell_ast_add_redirect(shell_ast_t *ast, ast_node_t *cmd,
                                    const char *target, int fd, bool is_input,
                                    bool is_append, bool is_stderr);
@@ -118,7 +118,8 @@ ast_node_t *shell_ast_add_variable(shell_ast_t *ast, const char *name,
 ast_node_t *shell_ast_add_arithmetic(shell_ast_t *ast, const char *expr,
                                      bool is_unclosed);
 
-// Heredoc: <<EOF ... EOF
+// Heredoc: <<EOF ... EOF. The delimiter is a source word (ordinary single
+// or double quotes and backslash quoting are supported).
 ast_node_t *shell_ast_add_heredoc(shell_ast_t *ast, const char *delimiter,
                                   const char *content);
 
