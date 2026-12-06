@@ -2397,6 +2397,8 @@ TEST(bash_stdin_code_startup_regressions) {
       {"bash ../fd/0", "/dev/shm", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash ./shm/../stdin", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
       {"bash ./shm/../stdin/", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash ./././././././././././././././././././regular-file", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
       {"bash --rcfile fd/0 -i -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --init-file .//stdin -i -c :", "/dev",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
@@ -12876,6 +12878,32 @@ TEST(validation_rejects_fabricated_literal_arithmetic_read) {
   pass_count++;
 }
 
+/* The invocation validator must use the context that construction used,
+ * rather than accepting a forged NONE based on argv alone. */
+TEST(validation_rejects_contextual_stdin_absence) {
+  static const struct {
+    const char *input;
+    const char *cwd;
+  } cases[] = {
+      {"bash stdin", "/dev"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse_cwd(cases[i].input, cases[i].cwd, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[last_command].cmd;
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_dynamic_target_stdin_none) {
   const char *sources[] = {"\"$X\"", "command \"$X\"", "exec \"$X\""};
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
@@ -15707,6 +15735,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_false_dynamic_predicate_path);
   RUN(validation_rejects_wrong_literal_test_predicate);
   RUN(validation_rejects_fabricated_literal_arithmetic_read);
+  RUN(validation_rejects_contextual_stdin_absence);
   RUN(validation_rejects_dynamic_target_stdin_none);
   RUN(validation_rejects_descriptor_process_self_route);
   RUN(validation_rejects_impossible_group_summary);

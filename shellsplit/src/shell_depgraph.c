@@ -1163,10 +1163,27 @@ enum { DEP_WORD_HEAD = 32, DEP_WORD_TAIL = 8 };
 /* Detect static script/startup paths which may resolve to descriptor zero.
  * Rootless names may be absolute after resolving the command's CWD. A path
  * fact cannot prove that they do not alias stdin in the executor. */
-static const char *const dep_stdin_alias_paths[] = {
-    "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0",
-    "dev/stdin",  "dev/fd/0",  "proc/self/fd/0",  "proc/thread-self/fd/0"};
-enum { DEP_STDIN_ALIAS_MASK = (1u << 8) - 1u };
+static const char *const dep_stdin_alias_paths[] = {"/dev/stdin",
+                                                    "/dev/fd/0",
+                                                    "/proc/self/fd/0",
+                                                    "/proc/thread-self/fd/0",
+                                                    "dev/stdin",
+                                                    "dev/fd/0",
+                                                    "proc/self/fd/0",
+                                                    "proc/thread-self/fd/0",
+                                                    "stdin",
+                                                    "fd/0",
+                                                    "0",
+                                                    "self/fd/0",
+                                                    "thread-self/fd/0"};
+/* The first eight aliases are context-independent. Remaining suffixes
+ * are matched in the same streaming pass but require CWD qualification. */
+enum {
+  DEP_STDIN_FULL_ALIAS_COUNT = 8,
+  DEP_STDIN_ALIAS_COUNT =
+      sizeof(dep_stdin_alias_paths) / sizeof(dep_stdin_alias_paths[0]),
+  DEP_STDIN_ALIAS_MASK = (1u << DEP_STDIN_ALIAS_COUNT) - 1u
+};
 typedef struct {
   char head[DEP_WORD_HEAD];
   char tail[DEP_WORD_TAIL];
@@ -1174,7 +1191,7 @@ typedef struct {
   /* Match exact fd-zero aliases while collapsing repeated separators and
    * standalone "." components. Parent components are considered separately
    * as a possible alias because symlinks can change their meaning. */
-  uint8_t fd_zero_aliases;
+  uint16_t fd_zero_aliases;
   size_t fd_zero_length;
   bool fd_zero_slash;
   bool fd_zero_pending_dot;
@@ -1191,7 +1208,7 @@ static SHELL_NONNULL(1) void dep_static_word_alias_byte(dep_static_word_t *word,
     if ((word->fd_zero_aliases & (1u << i)) &&
         (word->fd_zero_length >= strlen(dep_stdin_alias_paths[i]) ||
          (unsigned char)dep_stdin_alias_paths[i][word->fd_zero_length] != byte))
-      word->fd_zero_aliases &= (uint8_t)~(1u << i);
+      word->fd_zero_aliases &= (uint16_t)~(1u << i);
   word->fd_zero_length++;
   word->fd_zero_slash = byte == '/';
 }
@@ -1306,9 +1323,7 @@ static SHELL_NONNULL(1) bool dep_stdin_dotdot_may_alias(
     memcpy(normalized + used, word->head + starts[i], lengths[i]);
     used += lengths[i];
   }
-  for (size_t i = 0;
-       i < sizeof(dep_stdin_alias_paths) / sizeof(dep_stdin_alias_paths[0]);
-       ++i) {
+  for (size_t i = 0; i < DEP_STDIN_FULL_ALIAS_COUNT; ++i) {
     size_t length = strlen(dep_stdin_alias_paths[i]);
     if (used == length && !memcmp(normalized, dep_stdin_alias_paths[i], used))
       return true;
@@ -1324,9 +1339,7 @@ static SHELL_NONNULL(1) bool dep_stdin_dotdot_may_alias(
  * on every executor, so even a static spelling does not prove availability. */
 static SHELL_NONNULL(1) bool dep_stdin_fd_zero_alias(
     const dep_static_word_t *word) {
-  for (size_t i = 0;
-       i < sizeof(dep_stdin_alias_paths) / sizeof(dep_stdin_alias_paths[0]);
-       ++i)
+  for (size_t i = 0; i < DEP_STDIN_FULL_ALIAS_COUNT; ++i)
     if ((word->fd_zero_aliases & (1u << i)) &&
         word->fd_zero_length == strlen(dep_stdin_alias_paths[i]))
       return true;
@@ -1339,12 +1352,32 @@ static SHELL_NONNULL(1) bool dep_stdin_fd_zero_alias(
  * from it before comparing path components. NULL denotes an unknown CWD. */
 static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(const dep_static_word_t *word,
                                                  const char *cwd) {
-  if (!word->length || word->length > DEP_WORD_HEAD || word->head[0] == '/')
+  if (!word->length || word->head[0] == '/')
     return false;
   char path[DEP_WORD_HEAD + 1];
-  memcpy(path, word->head, word->length);
-  dep_normalize_path(path, (uint32_t)word->length, true);
   const char *suffix = path;
+  if (word->length <= DEP_WORD_HEAD) {
+    memcpy(path, word->head, word->length);
+    dep_normalize_path(path, (uint32_t)word->length, true);
+    /* A trailing separator or standalone dot requires a directory. */
+    if (word->head[word->length - 1] == '/' ||
+        (word->head[word->length - 1] == '.' &&
+         (word->length == 1 || word->head[word->length - 2] == '/')))
+      return false;
+  } else {
+    /* Only parent-component replay needs the bounded head. The streaming
+     * matcher recognizes arbitrarily long redundant slashes and dots, and
+     * rejects a trailing directory component. */
+    suffix = NULL;
+    for (size_t i = DEP_STDIN_FULL_ALIAS_COUNT; i < DEP_STDIN_ALIAS_COUNT; ++i)
+      if ((word->fd_zero_aliases & (1u << i)) &&
+          word->fd_zero_length == strlen(dep_stdin_alias_paths[i])) {
+        suffix = dep_stdin_alias_paths[i];
+        break;
+      }
+    if (!suffix)
+      return false;
+  }
   size_t cwd_len = cwd ? strlen(cwd) : 0;
   while (strncmp(suffix, "../", 3) == 0) {
     suffix += 3;
@@ -1355,16 +1388,8 @@ static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(const dep_static_word_t *word,
         --cwd_len;
     }
   }
-  /* A trailing separator or standalone dot requires a directory, not fd 0.
-   * Do not turn an otherwise ordinary filename into a descriptor alias. */
-  if (word->head[word->length - 1] == '/' ||
-      (word->head[word->length - 1] == '.' &&
-       (word->length == 1 || word->head[word->length - 2] == '/')))
-    return false;
   size_t length = strlen(suffix);
-  for (size_t i = 0;
-       i < sizeof(dep_stdin_alias_paths) / sizeof(dep_stdin_alias_paths[0]);
-       ++i) {
+  for (size_t i = 0; i < DEP_STDIN_FULL_ALIAS_COUNT; ++i) {
     const char *alias = dep_stdin_alias_paths[i];
     if (alias[0] != '/')
       continue;
@@ -1796,8 +1821,11 @@ static SHELL_NONNULL(1, 2) bool dep_prior_export_may_feed_bash(
          SHELL_DEP_STDIN_CODE_NONE;
 }
 
-static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
-    shell_dep_graph_t *graph) {
+/* Share the contextual replay with the public validator. A NULL update
+ * graph requests verification of retained definite NONE claims, without
+ * modifying caller metadata. Construction passes graph itself for updates. */
+static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
+    const shell_dep_graph_t *graph, shell_dep_graph_t *update) {
   dep_prior_startup_state_t state = {0};
   bool assignment_only = false;
   for (uint32_t node = 0; node < graph->node_count; ++node) {
@@ -1819,7 +1847,7 @@ static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
     }
     if (graph->nodes[node].type != SHELL_NODE_CMD)
       continue;
-    shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
+    const shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
     assignment_only = !cmd->effective_command_known && !cmd->token_count;
     if (!cmd->effective_command_known ||
         cmd->effective_command_token >= cmd->token_count)
@@ -1856,8 +1884,11 @@ static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
       }
       if (replaced &&
           dep_bash_stdin_code(&argv, cmd->effective_command_token, false,
-                              NULL) == SHELL_DEP_STDIN_CODE_UNKNOWN)
-        cmd->stdin_code = SHELL_DEP_STDIN_CODE_UNKNOWN;
+                              NULL) == SHELL_DEP_STDIN_CODE_UNKNOWN) {
+        if (!update)
+          return false;
+        update->nodes[node].cmd.stdin_code = SHELL_DEP_STDIN_CODE_UNKNOWN;
+      }
     }
 
     if (cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE &&
@@ -1866,8 +1897,11 @@ static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
         ((state.bash_env.exported && state.bash_env.possible &&
           dep_prior_export_may_feed_bash(cmd, "BASH_ENV=/dev/stdin")) ||
          (state.posix_env.exported && state.posix_env.possible &&
-          dep_prior_export_may_feed_bash(cmd, "ENV=/dev/stdin"))))
-      cmd->stdin_code = SHELL_DEP_STDIN_CODE_UNKNOWN;
+          dep_prior_export_may_feed_bash(cmd, "ENV=/dev/stdin")))) {
+      if (!update)
+        return false;
+      update->nodes[node].cmd.stdin_code = SHELL_DEP_STDIN_CODE_UNKNOWN;
+    }
 
     bool export_builtin = dep_token_static_equals(&executable, "export");
     bool declaration = dep_token_static_equals(&executable, "declare") ||
@@ -1953,6 +1987,7 @@ static SHELL_NONNULL(1) void dep_stdin_code_prior_exports(
       }
     }
   }
+  return true;
 }
 
 typedef enum {
@@ -19307,7 +19342,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
   }
   if (streams->external_use_count)
     dep_publish_external_routes(graph, streams, limits);
-  dep_stdin_code_prior_exports(graph);
+  (void)dep_stdin_code_prior_exports(graph, graph);
   if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
     status = SHELL_DEP_ETRUNC;
   uint32_t retained_reports[SHELL_DEP_MAX_NODES] = {0};
@@ -24148,6 +24183,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       !dep_validation_expansion_acyclic(g, &index))
     dep_validation_error(&r,
                          "expansion substitution ancestry contains a cycle");
+
+  /* The local argv replay cannot see CWD-qualified aliases or previously
+   * exported startup variables. Reuse construction's contextual replay on a
+   * structurally valid complete graph; it must not need to upgrade NONE. */
+  if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+      !dep_stdin_code_prior_exports(g, NULL))
+    dep_validation_error(&r, "stdin code contradicts retained context");
 
   return r;
 }
