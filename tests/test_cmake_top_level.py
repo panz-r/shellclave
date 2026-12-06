@@ -48,3 +48,31 @@ with tempfile.TemporaryDirectory() as temporary:
             if old:
                 args.append(f"-DCMAKE_PROJECT_Shellclave_INCLUDE={hook}")
             subprocess.run(args, check=True)
+
+    # The fuzz configuration enables ASan even with the explicit sanitizer
+    # option off. Reject mutually incompatible instrumentation at configure
+    # time, rather than after a successful configuration of the whole project.
+    options = source.split("if(BUILD_TESTING OR SHELLCLAVE_BUILD_FUZZERS)", 1)[0]
+    options = options.replace("LANGUAGES C CXX", "LANGUAGES NONE")
+    options = "\n".join(line for line in options.splitlines()
+                        if not line.startswith("include(")) + "\n"
+    (child / "CMakeLists.txt").write_text(options, encoding="utf-8")
+    for fuzz, asan, tsan, diagnostic in (
+        (True, False, True, "libFuzzer builds use ASan/UBSan"),
+        (True, True, True, "ASan/UBSan and TSan cannot be enabled together"),
+        (False, True, True, "ASan/UBSan and TSan cannot be enabled together"),
+        (True, False, False, None),
+        (True, True, False, None),
+        (False, False, True, None),
+    ):
+        build = root / f"options-{fuzz}-{asan}-{tsan}"
+        args = [cmake, "-S", str(child), "-B", str(build)]
+        for name, enabled in (("BUILD_FUZZERS", fuzz),
+                              ("ENABLE_SANITIZERS", asan),
+                              ("ENABLE_TSAN", tsan)):
+            args.append(f"-DSHELLCLAVE_{name}=" + ("ON" if enabled else "OFF"))
+        result = subprocess.run(args, capture_output=True, text=True, timeout=10)
+        if diagnostic:
+            assert result.returncode != 0 and diagnostic in result.stderr, result
+        else:
+            assert result.returncode == 0, result
