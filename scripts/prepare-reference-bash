@@ -15,7 +15,7 @@ if [ "$#" -gt 1 ] || [ -z "$cache_root" ]; then
   echo "usage: prepare-reference-bash [cache-directory]" >&2
   exit 1
 fi
-for command in curl sha256sum tar patch make cc flock; do
+for command in curl sha256sum tar patch make cc flock timeout; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "prepare-reference-bash: $command is required" >&2
     exit 1
@@ -27,7 +27,8 @@ case "$cache_root" in
 esac
 mkdir -p -- "$cache_root"
 # Preserve a trailing newline in a directory name across command substitution.
-cache_root=$(CDPATH= cd -- "$cache_root" && printf '%s.' "$PWD")
+# Follow the same physical traversal as mkdir, including .. after symlinks.
+cache_root=$(CDPATH= cd -P -- "$cache_root" && printf '%s.' "$PWD")
 cache_root=${cache_root%.}
 # Serialize builders sharing this cache. The recipe digest invalidates a
 # cached build when either its source pin or build instructions change.
@@ -43,8 +44,15 @@ installation="$cache_root/$reference_version-$recipe"
 executable="$installation/bin/bash"
 # Only a completed installation with a successful version probe is reusable.
 completion_marker="$installation/.complete"
+# Match the bounded version check in cmake/ReferenceBash.cmake. A stale
+# executable that hangs must not hold the shared cache lock indefinitely.
+probe_version() {
+  timeout --kill-after=1s 5s env -u POSIXLY_CORRECT -u BASH_COMPAT \
+    -u BASH_XTRACEFD BASH_ENV= ENV= "$executable" --noprofile --norc -p -c \
+    'printf "%s.%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" "${BASH_VERSINFO[2]}"'
+}
 if [ -f "$completion_marker" ] && [ -x "$executable" ] &&
-   actual_version=$("$executable" -p -c 'printf "%s.%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" "${BASH_VERSINFO[2]}"') &&
+   actual_version=$(probe_version) &&
    [ "$actual_version" = "$reference_version" ]; then
   printf '%s\n' "$executable"
   exit 0
@@ -104,7 +112,7 @@ done <"$manifest"
   make --jobs=2
   make install
 ) >&2
-actual_version=$("$executable" -p -c 'printf "%s.%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" "${BASH_VERSINFO[2]}"')
+actual_version=$(probe_version)
 if [ "$actual_version" != "$reference_version" ]; then
   echo "prepare-reference-bash: built $actual_version, expected $reference_version" >&2
   exit 1

@@ -77,6 +77,13 @@ fi
                                 env=dict(env, FAIL_DOWNLOAD="1"),
                                 capture_output=True, text=True, timeout=15)
         assert result.returncode != 0, name
+    # A relative cache directory beginning with '-' is a pathname, not a
+    # mkdir option. It should be accepted and returned as an absolute path.
+    result = subprocess.run([str(script), "-reference-cache"], cwd=root,
+                            env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert root / "-reference-cache" in Path(result.stdout.rstrip("\n")).parents
+
     # A bad download must also fail the checksum before attempting extraction.
     bad = root / "wrong-download"
     bad.write_bytes(b"corrupt")
@@ -93,6 +100,21 @@ fi
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert Path(result.stdout.rstrip("\n")).is_file()
+
+    # mkdir uses filesystem traversal for .. after a symlink. Resolving the
+    # cache must select that same directory, not the lexical parent of link.
+    physical_parent = root / "physical-cache-parent"
+    (physical_parent / "child").mkdir(parents=True)
+    (root / "cache-link").symlink_to(physical_parent / "child",
+                                    target_is_directory=True)
+    (root / "cache").mkdir()
+    requested_cache = root / "cache-link" / ".." / "cache"
+    result = subprocess.run([str(script), str(requested_cache)], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    physical_cache = physical_parent / "cache"
+    assert physical_cache in Path(result.stdout.rstrip("\n")).parents, result
+    assert not any((root / "cache").iterdir())
 
     # An explicitly empty directory is an invalid argument, not the default.
     result = subprocess.run([str(script), ""], env=env,
@@ -141,9 +163,28 @@ fi
 
     # Relative paths beginning with '-' are directory names, including the
     # exact spelling '-' (which cd would otherwise interpret as OLDPWD).
+    previous = root / "previous"
+    previous.mkdir()
     for name in ("-cache", "-"):
-        result = subprocess.run([str(script), name], cwd=root, env=env,
+        result = subprocess.run([str(script), name], cwd=root,
+                                env=dict(env, OLDPWD=str(previous)),
                                 capture_output=True, text=True, timeout=15)
         assert result.returncode == 0, (name, result.stderr)
         executable = Path(result.stdout.rstrip("\n"))
         assert executable.is_file() and root / name in executable.parents
+    assert not list(previous.iterdir()), previous
+
+    # A completed cache whose executable stops responding must not hold the
+    # cache lock indefinitely. The old probe has no deadline and reuses this
+    # executable after its deliberately delayed version response.
+    cache = root / "slow-probe-cache"
+    result = subprocess.run([str(script), str(cache)], env=env,
+                            capture_output=True, text=True, timeout=15,
+                            check=True)
+    executable = Path(result.stdout.rstrip("\n"))
+    executable.write_text('#!/bin/sh\ntrap "" TERM\nsleep 8\nprintf 5.3.20\n')
+    result = subprocess.run([str(script), str(cache)], env=env,
+                            capture_output=True, text=True, timeout=15,
+                            check=True)
+    assert Path(result.stdout.rstrip("\n")) == executable
+    assert "sleep 8" not in executable.read_text(), "unbounded cached version probe reused"
