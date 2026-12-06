@@ -13,6 +13,38 @@ assert module._literal_word_value("$'ab'cd", decode_ansi_c=True) == "abcd"
 assert module._literal_word_value("$'ab'cd") is None
 
 cases = {
+    # Credential-bearing URIs must be refused even for schemes that the
+    # endpoint normalizer does not otherwise model.
+    'curl ftp://alice:opaque@worker.internal/file': None,
+    'echo imap://alice:opaque@worker.internal/INBOX': None,
+    'curl ftp://alice:@worker.internal/file': None,
+    # Dynamic words can contain a static credential marker.
+    "echo to'ken'=$VALUE": None,
+    "echo api'key'=$VALUE": None,
+    "echo creden'tial'=opaque?": None,
+    'echo "$value"to\'ken\'=opaque': None,
+    'echo "prefix-$value"': 'echo "prefix-$value"',
+    # Signal-handling options of env do not consume the next command word.
+    'env --block-signal=INT ssh worker.internal':
+        'env --block-signal=INT ssh example.invalid',
+    'env --default-signal ssh worker.internal':
+        'env --default-signal ssh example.invalid',
+    'env --ignore-signal=PIPE -S "ssh worker.internal"': None,
+    'env --list-signal-handling ssh worker.internal':
+        'env --list-signal-handling ssh example.invalid',
+    # Unmodeled short-option clusters must not change host/user roles.
+    'ping -nc 2 worker.internal': 'ping -nc 2 example.invalid',
+    'ping -nIworker-interface worker.internal': None,
+    'nc -vP alice worker.internal 1234': None,
+    'ping -c2 worker.internal': 'ping -c2 example.invalid',
+    'ping -nq worker.internal': 'ping -nq example.invalid',
+    # The remote rsync executable argument can contain another shell command.
+    "rsync --rsync-path 'ssh -l alice worker.internal' actual.internal:/file .": None,
+    "rsync '--rsync-path=ssh -l alice worker.internal' actual.internal:/file .": None,
+    'rsync --rsync-path /usr/bin/rsync worker.internal:/file .':
+        'rsync --rsync-path /usr/bin/rsync example.invalid:/file .',
+    'rsync --rsync-path=rsync worker.internal:/file .':
+        'rsync --rsync-path=rsync example.invalid:/file .',
     # Single-label network aliases are identifying too.
     'ssh build-worker': 'ssh example.invalid',
     'scp build-worker:/file .': 'scp example.invalid:/file .',
@@ -40,6 +72,13 @@ cases = {
     'env -iu ssh echo worker.internal': 'env -iu ssh echo worker.internal',
     'env -u ssh echo worker.internal': 'env -u ssh echo worker.internal',
     'env --unset ssh echo worker.internal': 'env --unset ssh echo worker.internal',
+    # An env argv[0] override can identify the caller just like exec -a.
+    'env -a synthetic-name ssh worker.internal': None,
+    'env --argv0=synthetic-name ssh worker.internal': None,
+    'env -ia synthetic-name ssh worker.internal': None,
+    'env -iasynthetic-name ssh worker.internal': None,
+    'env --argv0 synthetic-name ssh worker.internal': None,
+    'env -- echo -a synthetic-name': 'env -- echo -a synthetic-name',
     # Nested parameter operand quotes are not outer word boundaries.
     'echo "${x:-"a;ssh worker.internal x"}"': None,
     'echo "${x:-"a;ssh worker.internal x"}"; ssh other.internal': None,
@@ -114,6 +153,32 @@ cases = {
     'function f { ssh worker.internal; }': 'function f { ssh example.invalid; }',
     'function f() { ssh worker.internal; }': 'function f() { ssh example.invalid; }',
     'echo function f { ssh worker.internal': 'echo function f { ssh worker.internal',
+    # Bash function names need not be identifier-shaped or unquoted.
+    'function f-x { ssh worker.internal; }': 'function f-x { ssh example.invalid; }',
+    "function 'f-x' { ssh worker.internal; }": "function 'f-x' { ssh example.invalid; }",
+    'function f::g { ssh worker.internal; }': 'function f::g { ssh example.invalid; }',
+    # Coprocesses introduce a command, optionally named before a compound.
+    'coproc ssh worker.internal': 'coproc ssh example.invalid',
+    'coproc NAME { ssh worker.internal; }': 'coproc NAME { ssh example.invalid; }',
+    'coproc { ssh worker.internal; }': 'coproc { ssh example.invalid; }',
+    'coproc NAME ( ssh worker.internal )': 'coproc NAME ( ssh example.invalid )',
+    'echo coproc ssh worker.internal': 'echo coproc ssh worker.internal',
+    # Local host aliases can contain underscores. Preserve non-endpoint words.
+    'ssh build_worker': 'ssh example.invalid',
+    'ssh worker_internal.example': 'ssh example.invalid',
+    'scp build_worker:/file .': 'scp example.invalid:/file .',
+    'rsync build_worker::module .': 'rsync example.invalid::module .',
+    'sftp build_worker': 'sftp example.invalid',
+    'echo build_worker': 'echo build_worker',
+    # Never retain part of a login name separated by a plus sign.
+    'git fetch alice+tag@worker.internal:path': 'git fetch user@example.invalid:org/repo',
+    'echo -alice+tag@worker.internal': None,
+    # The -o spellings of bind/forwarding options need the same treatment
+    # as their standalone flag equivalents. A port alone is not identifying.
+    'ssh -o BindAddress=worker.internal worker.internal': None,
+    'ssh -o BindInterface=worker_interface worker.internal': None,
+    'ssh -o DynamicForward=worker.internal:1234 worker.internal': None,
+    'ssh -o DynamicForward=1080 worker.internal': 'ssh -o DynamicForward=1080 example.invalid',
     # Quote removal can produce a literal network executable or endpoint.
     r's\sh worker.internal': r's\sh example.invalid',
     "'s'sh worker.internal": "'s'sh example.invalid",
@@ -409,7 +474,258 @@ cases = {
     "env exec ssh worker.internal": "env exec ssh worker.internal",
     "exec command ssh worker.internal": "exec command ssh worker.internal",
     "exec >capture.log": "exec >capture.log",
+    # Round 3: recognize identifying spellings assembled from fragments.
+    "echo '10.31.42.'53": None,
+    r"echo 12\.34.56.78": None,
+    "echo '2001:db8:'':42'": None,
+    "echo '2001:db8::'42": None,
+    "echo '10.31.42.53'": "echo '192.0.2.1'",
+    "echo $(echo /ho'me'/alice/file)": None,
+    "echo `echo /ho'me'/alice/file`": None,
+    "echo $(echo https:'//worker.internal/private')": None,
+    "echo $(echo 10.20.'30.40')": None,
+    "echo $(echo /work'space'/file)": None,
+    "echo $(echo /home/alice/file)": "echo $(echo /home/user/file)",
+    # Whitespace inside a quoted path is not a shell word boundary.
+    'echo "/Users/Alice Smith/file"': None,
+    'echo "/Users/Alice&Smith/file"': None,
+    'scp "alice@worker.internal:private&folder" .': None,
+    'echo $(echo "/Users/Alice Smith/file")': None,
+    "echo '/home/alice smith/file'": None,
+    'scp "alice@worker.internal:private folder" .': None,
+    "scp 'alice@worker.internal:private folder' .": None,
+    'echo "/Users/alice/file with spaces"': 'echo "/Users/user/file with spaces"',
+    # Equivalent SSH configuration options require the same protection.
+    "ssh -o BindAddress=worker.internal actual.internal": None,
+    "ssh -o 'BindInterface worker-interface' actual.internal": None,
+    "ssh -oDynamicForward=worker.internal:1080 actual.internal": None,
+    "scp -oBindAddress=worker.internal actual.internal:/file .": None,
+    "sftp -o 'BindInterface=worker-interface' actual.internal": None,
+    "ssh -o DynamicForward=1080 actual.internal": "ssh -o DynamicForward=1080 example.invalid",
+    # rsync bind addresses can be hostnames, not just numeric IPs.
+    "rsync --address=worker.internal actual.internal::module .": None,
+    "rsync --address worker.internal actual.internal::module .": None,
+    "rsync --address='worker.internal' actual.internal::module .": None,
+    "rsync --address=$BIND actual.internal::module .": None,
+    # SFTP's direct server operand is a command with optional arguments.
+    'sftp -D "ssh -l alice worker.internal"': None,
+    "sftp -D'ssh -l alice worker.internal'": None,
+    "sftp -vD 'ssh -l alice worker.internal'": None,
+    "sftp -D \"$SERVER\"": None,
+    "sftp -D /usr/lib/openssh/sftp-server": "sftp -D /usr/lib/openssh/sftp-server",
+    # coproc may introduce an executable directly or a named compound body.
+    "coproc ssh worker.internal": "coproc ssh example.invalid",
+    "coproc worker { ssh worker.internal; }": "coproc worker { ssh example.invalid; }",
+    "coproc worker ( ssh worker.internal )": "coproc worker ( ssh example.invalid )",
+    "echo coproc worker.internal": "echo coproc worker.internal",
+    # Conditional operators never introduce executable argv positions.
+    '[[ x && ssh -nt local.file ]]': '[[ x && ssh -nt local.file ]]',
+    '[[ x && ( ssh -nt local.file ) ]]': '[[ x && ( ssh -nt local.file ) ]]',
+    '[[ x || ssh -nt local.file ]] && ssh worker.internal':
+        '[[ x || ssh -nt local.file ]] && ssh example.invalid',
+    'if [[ x && ssh -nt local.file ]]; then ssh worker.internal; fi':
+        'if [[ x && ssh -nt local.file ]]; then ssh example.invalid; fi',
+    '[[ x == " ]] " && ssh -nt local.file ]]':
+        '[[ x == " ]] " && ssh -nt local.file ]]',
+    # Ambiguous attached dynamic options cannot hide the next literal host.
+    'ssh -p"$PORT" worker.internal': None,
+    'ssh "-p$PORT" worker.internal': None,
+    'ping -c"$COUNT" worker.internal': None,
+    'nc -s"$BIND" worker.internal 1234': None,
+    'env -u"$VAR" ssh worker.internal': None,
+    'env -C"$DIR" ssh worker.internal': None,
+    'ssh -p "$PORT" worker.internal': 'ssh -p "$PORT" example.invalid',
+    'ssh "$HOST" local.file': 'ssh "$HOST" local.file',
+    'ssh -- "-p$PORT" local.file': 'ssh -- "-p$PORT" local.file',
+    # Explicit invocation of shell builtin wrappers is still an invocation.
+    'builtin command ssh worker.internal': 'builtin command ssh example.invalid',
+    'builtin exec ssh worker.internal': 'builtin exec ssh example.invalid',
+    'builtin -- command -p ssh worker.internal':
+        'builtin -- command -p ssh example.invalid',
+    'command builtin command ssh worker.internal':
+        'command builtin command ssh example.invalid',
+    'builtin echo ssh worker.internal': 'builtin echo ssh worker.internal',
+    'builtin command -v ssh worker.internal': 'builtin command -v ssh worker.internal',
+    # OpenSSH ignores whitespace around a configuration directive.
+    'ssh -o " User=alice" worker.internal': 'ssh -o " User=user" example.invalid',
+    'ssh -o "User alice " worker.internal': 'ssh -o "User user " example.invalid',
+    'scp -o" HostName = hidden.internal " actual.internal:/a .':
+        'scp -o" HostName = example.invalid " example.invalid:/a .',
+    'sftp -o " ProxyCommand=ssh hidden.internal" worker.internal': None,
+    'ssh -o " Port=22 " worker.internal': 'ssh -o " Port=22 " example.invalid',
+    # Remote forwarding allowlists can contain literal private endpoints.
+    'ssh -o PermitRemoteOpen=hidden.internal:22 worker.internal': None,
+    'ssh -o "PermitRemoteOpen hidden.internal:22 another.internal:443" worker.internal': None,
+    'scp -oPermitRemoteOpen=hidden.internal:22 worker.internal:/a .': None,
+    'ssh -o PermitRemoteOpen=none worker.internal':
+        'ssh -o PermitRemoteOpen=none example.invalid',
+    'ssh -o PermitRemoteOpen=any worker.internal':
+        'ssh -o PermitRemoteOpen=any example.invalid',
+    # Round 4: a dynamic suffix does not make an identifying prefix safe.
+    "echo /ho'me'/alice/$VALUE": None,
+    "echo /ho'me'/alice/*": None,
+    "echo /ho'me'/alice/${VALUE}": None,
+    "echo /work'space'/$VALUE": None,
+    "echo 10.20.'30.40'$VALUE": None,
+    "echo 'https:'//worker.internal/$VALUE": None,
+    'echo "/Users/Alice Smith/$VALUE"': None,
+    "echo /home/alice/$VALUE": "echo /home/user/$VALUE",
+    # A user@host match must not leave the start of the username behind.
+    "echo alice+tag@worker.internal": "echo user@example.invalid",
+    "ssh alice+tag@worker.internal": "ssh user@example.invalid",
+    "scp alice+tag@worker.internal:/file .": "scp user@example.invalid:org/repo .",
+    "ssh 'alice name@worker.internal'": None,
+    r"ssh alice\ name@worker.internal": None,
+    "ssh alice@worker.internal": "ssh user@example.invalid",
+    "echo REMOTE=alice@worker.internal": "echo REMOTE=user@example.invalid",
+    # env's argv[0] overrides carry the same risk as exec -a.
+    "env -a alice ssh worker.internal": None,
+    "env --argv0=alice ssh worker.internal": None,
+    "env --argv0 alice ssh worker.internal": None,
+    "env -ia alice ssh worker.internal": None,
+    "env -ivaalice echo sample": None,
+    # Numeric and other option operands must not consume the host's role.
+    "ping -e 0 worker.internal": "ping -e 0 example.invalid",
+    "ping -l 3 worker.internal": "ping -l 3 example.invalid",
+    "ping6 -F 123 worker.internal": "ping6 -F 123 example.invalid",
+    "ping -6 -N name worker.internal": None,
+    "traceroute -N 8 worker.internal": "traceroute -N 8 example.invalid",
+    "traceroute --sim-queries 8 worker.internal":
+        "traceroute --sim-queries 8 example.invalid",
+    "traceroute --sport 1234 worker.internal":
+        "traceroute --sport 1234 example.invalid",
+    "traceroute -M tcp worker.internal": "traceroute -M tcp example.invalid",
+    "traceroute -P 6 worker.internal": "traceroute -P 6 example.invalid",
+    # Options forwarded to the remote rsync are not ordinary local argv.
+    "rsync -M --address=worker.internal actual.internal:/file .": None,
+    "rsync -M--address=worker.internal actual.internal:/file .": None,
+    "rsync --remote-option=--address=worker.internal actual.internal:/file .": None,
+    "rsync --remote-option --address=worker.internal actual.internal:/file .": None,
+    "rsync -M--address -Mworker.internal actual.internal:/file .": None,
+    'rsync --remote-option="$OPTION" actual.internal:/file .': None,
+    "rsync -M--fake-super actual.internal:/file .":
+        "rsync -M--fake-super example.invalid:/file .",
+    # Arithmetic operators must not introduce executable command positions.
+    '(( x && ssh - y )); ssh worker.internal': None,
+    '(( x || ssh - y ))': None,
+    '(( x && y - z )); ssh worker.internal':
+        '(( x && y - z )); ssh example.invalid',
+    'for ((i=0;i<2;i++)); do ssh worker.internal; done':
+        'for ((i=0;i<2;i++)); do ssh example.invalid; done',
+    # URI paths can contain quoted shell delimiters, including valid URI
+    # sub-delimiters. Do not retain the unrewritten part of a remote path.
+    'echo "http://worker.internal/a(b)"': None,
+    'echo "https://worker.internal/a b"': None,
+    'echo "https://worker.internal/a;b"': None,
+    'echo "https://worker.internal/a"': 'echo "https://example.invalid/org/repo"',
+    # Canonicalization rules contain multiple DNS patterns.
+    'ssh -o "CanonicalizePermittedCNAMEs=*.example.com:*.worker.internal" worker.internal': None,
+    'ssh -oCanonicalizePermittedCNAMEs=foo.internal:bar.internal worker.internal': None,
+    'ssh -o CanonicalizePermittedCNAMEs=none worker.internal':
+        'ssh -o CanonicalizePermittedCNAMEs=none example.invalid',
+    # Unix socket paths are not TCP/IP hostnames.
+    'nc -U local.sock': 'nc -U local.sock',
+    'nc -lU local.sock': 'nc -lU local.sock',
+    'ncat --unixsock local.sock': 'ncat --unixsock local.sock',
+    'ncat -U local.sock': 'ncat -U local.sock',
+    'netcat -U local.sock': 'netcat -U local.sock',
+    'nc -U /home/alice/local.sock': 'nc -U /home/user/local.sock',
+    'nc -p1234 worker.internal 1234': 'nc -p1234 example.invalid 1234',
+    # Rsync's non-network option operands are not remote file operands.
+    'rsync --log-file worker.internal:cache actual.internal:/file .':
+        'rsync --log-file worker.internal:cache example.invalid:/file .',
+    'rsync --suffix worker.internal:cache actual.internal:/file .':
+        'rsync --suffix worker.internal:cache example.invalid:/file .',
+    'rsync --log-file-format worker.internal:cache actual.internal:/file .':
+        'rsync --log-file-format worker.internal:cache example.invalid:/file .',
+    'rsync --out-format worker.internal:cache actual.internal:/file .':
+        'rsync --out-format worker.internal:cache example.invalid:/file .',
+    # Git permits explicit committer identity configuration, as well as
+    # user and author identities.
+    'git -c committer.name=Alice status': None,
+    'git config --local committer.name "Alice Smith"': None,
+    'git -c committer.email=alice@example.org status': None,
+    "git config committer.n'ame' Alice": None,
+    'echo $(git -c committer.name=Alice status)': None,
+    'git config --get core.editor': 'git config --get core.editor',
+    # OpenSSH aliases need not be DNS hostnames.
+    'ssh build_worker': 'ssh example.invalid',
+    'scp build_worker:/dir .': 'scp example.invalid:/dir .',
+    'rsync build_worker:/dir .': 'rsync example.invalid:/dir .',
+    'sftp build_worker:/dir': 'sftp example.invalid:/dir',
+    'ssh "build_"worker': None,
+    # Ncat's argument-taking flags precede the actual destination.
+    'ncat --ssl-cert cert.pem worker.internal 1234':
+        'ncat --ssl-cert cert.pem example.invalid 1234',
+    'ncat -l --max-conns 10 worker.internal 1234':
+        'ncat -l --max-conns 10 example.invalid 1234',
+    'ncat --ssl-alpn h2 worker.internal 443':
+        'ncat --ssl-alpn h2 example.invalid 443',
+    'ncat -l --allowfile allowed.txt worker.internal 1234':
+        'ncat -l --allowfile allowed.txt example.invalid 1234',
+    'ncat --ssl-trustfile ca.pem worker.internal 443':
+        'ncat --ssl-trustfile ca.pem example.invalid 443',
+    'ncat --ssl-ciphers DEFAULT worker.internal 443':
+        'ncat --ssl-ciphers DEFAULT example.invalid 443',
+    'ncat -l --denyfile denied.txt worker.internal 1234':
+        'ncat -l --denyfile denied.txt example.invalid 1234',
+    'ncat -l -m 10 worker.internal 1234':
+        'ncat -l -m 10 example.invalid 1234',
+    # SSH restarts option processing after the destination, but only until
+    # the remote command or an explicit end-of-options marker.
+    'ssh worker.internal -l alice': 'ssh example.invalid -l user',
+    'ssh worker.internal -o HostName=hidden.internal':
+        'ssh example.invalid -o HostName=example.invalid',
+    'ssh worker.internal -Jhidden.internal': 'ssh example.invalid -Jexample.invalid',
+    'ssh worker.internal -l alice echo -l bob':
+        'ssh example.invalid -l user echo -l bob',
+    'ssh worker.internal -- -l alice': 'ssh example.invalid -- -l alice',
+    'ssh -- worker.internal -l alice': 'ssh -- example.invalid -l alice',
+    'ssh worker.internal "$CMD"': 'ssh example.invalid "$CMD"',
+    # An SSH login URI must not acquire a repository path.
+    'ssh ssh://worker.internal': 'ssh ssh://example.invalid',
+    'ssh "ssh://alice@worker.internal:2222"': 'ssh "ssh://example.invalid"',
+    'git clone ssh://worker.internal/path': 'git clone ssh://example.invalid/org/repo',
+    # Legacy arithmetic expansion does not introduce command positions.
+    'echo $[x && ssh - y ]; ssh worker.internal': None,
+    'echo "$[x+1]"': None,
+    "echo '$[x+1]'": "echo '$[x+1]'",
+    # Rsync account mappings are identities, not remote file operands.
+    'rsync --usermap alice:bob worker.internal:/file .': None,
+    'rsync --groupmap=dev:ops worker.internal:/file .': None,
+    'rsync --chown alice:dev worker.internal:/file .': None,
+    'rsync --usermap="$MAP" worker.internal:/file .': None,
+    'rsync -- --chown worker.internal:/file .':
+        'rsync -- --chown example.invalid:/file .',
 }
+cases.update({
+    # SSH configuration accepts whitespace around settings.
+    'ssh -o " User=alice" worker.internal': 'ssh -o " User=user" example.invalid',
+    'ssh -o "User alice " worker.internal': 'ssh -o "User user " example.invalid',
+    'ssh -o "  HostName=worker.internal " alias.internal': 'ssh -o "  HostName=example.invalid " example.invalid',
+    'ssh -o "   ProxyCommand=ssh worker.internal" dest.internal': None,
+    'ssh -o "  LocalForward=8080 local.internal:80" worker.internal': None,
+    'ssh -o "User alice #comment" worker.internal': None,
+    # Argument-taking options after other short flags still consume operands.
+    "ping -nI worker_iface worker.internal": None,
+    "ping -nIworker_iface worker.internal": None,
+    "nc -vs local.internal worker.internal 123": None,
+    "traceroute -ng gateway.internal worker.internal": None,
+    "nc -vP private_user worker.internal 123": None,
+    "ping -nc 1 worker.internal": "ping -nc 1 example.invalid",
+    "nc -vp 123 worker.internal 123": "nc -vp 123 example.invalid 123",
+    "traceroute -nm 5 worker.internal": "traceroute -nm 5 example.invalid",
+    # Bracketed IPv6 is part of an SCP-style remote, not just user@host.
+    "git clone alice@[2001:db8:0:1::2]:private/repo.git": "git clone user@[2001:db8::1]:org/repo.git",
+    "scp 'alice@[2001:db8:0:1::2]:private/file' .": "scp 'user@[2001:db8::1]:org/repo' .",
+    "rsync alice@[2001:db8:0:1::2]::private/module .": "rsync user@[2001:db8::1]::org/repo .",
+    # Indexed assignments are prefixes, not executable command names.
+    "A[0]=x ssh worker.internal": "A[0]=x ssh example.invalid",
+    "A[0]+=x ssh worker.internal": "A[0]+=x ssh example.invalid",
+    "A[index]=x ssh worker.internal": "A[index]=x ssh example.invalid",
+    'A["key"]=x ssh worker.internal': None,
+    "echo A[0]=x ssh worker.internal": "echo A[0]=x ssh worker.internal",
+})
 failures = 0
 for source, expected in cases.items():
     actual = module.sanitize(source, deny)
@@ -427,6 +743,9 @@ for source, expected in (
         ("echo project-'alias'", None),
         (r"echo project-\alias", None),
         ('echo "project-"ALIAS', None),
+        ("echo $(echo project-'alias')", None),
+        ("echo `echo project-'alias'`", None),
+        ("echo $(echo $(echo project-'alias'))", None),
         ("echo project-other", "echo project-other")):
     actual = module.sanitize(source, custom_deny)
     if actual != expected:
