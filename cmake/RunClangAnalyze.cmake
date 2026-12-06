@@ -16,8 +16,25 @@ if(SHELLCLAVE_ANALYZE_INSIDE)
   endif()
   # Preserve the invocation name: compiler drivers and scan-build wrappers
   # can select the language using argv[0], even when they share a symlink target.
-  get_filename_component(analyzer_c_compiler "$ENV{CC}" ABSOLUTE)
-  get_filename_component(analyzer_cpp_compiler "$ENV{CXX}" ABSOLUTE)
+  function(resolve_analyzer_compiler output compiler)
+    if(compiler MATCHES "/")
+      get_filename_component(resolved "${compiler}" ABSOLUTE)
+    else()
+      # A bare compiler name is resolved through PATH, not the current
+      # directory. find_program preserves the invocation-name symlink.
+      find_program(resolved NAMES "${compiler}" PATHS ENV PATH
+        NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+      if(NOT resolved)
+        message(FATAL_ERROR "Analyzer compiler not found on PATH: ${compiler}")
+      endif()
+      set(path "${resolved}")
+      unset(resolved CACHE)
+      set(resolved "${path}")
+    endif()
+    set(${output} "${resolved}" PARENT_SCOPE)
+  endfunction()
+  resolve_analyzer_compiler(analyzer_c_compiler "$ENV{CC}")
+  resolve_analyzer_compiler(analyzer_cpp_compiler "$ENV{CXX}")
   set(compiler_changed FALSE)
   if(EXISTS "${SHELLCLAVE_ANALYZE_BINARY}/CMakeCache.txt")
     foreach(language IN ITEMS C CXX)

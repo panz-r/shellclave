@@ -38,11 +38,15 @@ with tempfile.TemporaryDirectory() as temporary:
     c_alias, cxx_alias = root / "c-compiler", root / "cxx-compiler"
     c_alias.symlink_to(wrapper.name)
     cxx_alias.symlink_to(wrapper.name)
-    environment = dict(os.environ, CC=str(c_alias), CXX=str(cxx_alias))
-    subprocess.run([
-        cmake, "-DSHELLCLAVE_ANALYZE_INSIDE=ON",
-        "-DSHELLCLAVE_ANALYZE_FIXTURE=clean",
-        f"-DSHELLCLAVE_ANALYZE_SOURCE={source}",
-        f"-DSHELLCLAVE_ANALYZE_BINARY={root / 'build'}",
-        f"-DSHELLCLAVE_ANALYZE_GENERATOR={generator}", "-P", driver,
-    ], env=environment, check=True, timeout=45)
+    for label, c_name, cxx_name in (
+            ("absolute", str(c_alias), str(cxx_alias)),
+            ("path", c_alias.name, cxx_alias.name)):
+        environment = dict(os.environ, CC=c_name, CXX=cxx_name,
+                           PATH=str(root) + os.pathsep + os.environ["PATH"])
+        subprocess.run([
+            cmake, "-DSHELLCLAVE_ANALYZE_INSIDE=ON",
+            "-DSHELLCLAVE_ANALYZE_FIXTURE=clean",
+            f"-DSHELLCLAVE_ANALYZE_SOURCE={source}",
+            f"-DSHELLCLAVE_ANALYZE_BINARY={root / ('build-' + label)}",
+            f"-DSHELLCLAVE_ANALYZE_GENERATOR={generator}", "-P", driver,
+        ], env=environment, check=True, timeout=25)
