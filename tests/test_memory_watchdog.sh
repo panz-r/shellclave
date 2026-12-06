@@ -46,6 +46,39 @@ for watchdog in "$@"; do
         status=1
     fi
 done
+# The wrappers also support cgroup v1. A v2 membership on a hybrid host
+# does not imply that the memory controller is on the v2 hierarchy.
+for watchdog in "$@"; do
+    for mode in v1 hybrid; do
+        result=$(bash -c '
+            source <(sed -n "/^get_cgroup_memory_percent() {/,/^}/p" "$1")
+            mode=$2
+            cat() {
+                case "$1" in
+                    /proc/123/cgroup)
+                        [ "$mode" != hybrid ] || printf "0::/unified\n"
+                        printf "5:cpu,memory:/slice:worker:\n";;
+                    /sys/fs/cgroup/memory/slice:worker:/memory.usage_in_bytes) echo 95;;
+                    /sys/fs/cgroup/memory/slice:worker:/memory.limit_in_bytes) echo 100;;
+                    *) return 1;;
+                esac
+            }
+            function [() {
+                if [[ "$1" == -f ]]; then
+                    [[ "$2" == /sys/fs/cgroup/memory/slice:worker:/memory.usage_in_bytes ||
+                       "$2" == /sys/fs/cgroup/memory/slice:worker:/memory.limit_in_bytes ]]
+                else
+                    builtin [ "$@"
+                fi
+            }
+            get_cgroup_memory_percent 123
+        ' _ "$watchdog" "$mode")
+        if [ "$result" != 95 ]; then
+            echo "FAIL: $watchdog ignored $mode memory usage" >&2
+            status=1
+        fi
+    done
+done
 for watchdog in "$@"; do
     for invalid in 0 1 -1 -123 bogus 2147483648; do
         rm -f "$work/kill.log"

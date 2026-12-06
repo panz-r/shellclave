@@ -45,22 +45,36 @@ fi
 # Percentage of its memory limit used by the cgroup of a PID; nothing when
 # that cgroup has no limit to compare with.
 get_cgroup_memory_percent() {
-    local pid=$1
-    local cgroup_path
-
-    cgroup_path=$(cat /proc/$pid/cgroup 2>/dev/null | grep '^0::' | cut -d: -f3-)
-    if [ -n "$cgroup_path" ]; then
-        local mem_current="/sys/fs/cgroup$cgroup_path/memory.current"
-        local mem_max="/sys/fs/cgroup$cgroup_path/memory.max"
+    local pid=$1 memberships entry hierarchy controllers cgroup_path
+    local mem_current mem_max current max
+    memberships=$(cat "/proc/$pid/cgroup" 2>/dev/null) || return 0
+    while IFS= read -r entry; do
+        # Split only the first two delimiters; paths may contain colons.
+        hierarchy=${entry%%:*}
+        entry=${entry#*:}
+        controllers=${entry%%:*}
+        cgroup_path=${entry#*:}
+        if [ "$hierarchy" = 0 ] && [ -z "$controllers" ]; then
+            mem_current="/sys/fs/cgroup$cgroup_path/memory.current"
+            mem_max="/sys/fs/cgroup$cgroup_path/memory.max"
+        elif [[ ",$controllers," == *,memory,* ]]; then
+            # The v1 wrapper uses the memory controller's separate mount.
+            mem_current="/sys/fs/cgroup/memory$cgroup_path/memory.usage_in_bytes"
+            mem_max="/sys/fs/cgroup/memory$cgroup_path/memory.limit_in_bytes"
+        else
+            continue
+        fi
+        # A hybrid hierarchy may have a v2 membership but no v2 memory
+        # controller. Continue looking for the v1 controller in that case.
         if [ -f "$mem_current" ] && [ -f "$mem_max" ]; then
-            local current max
-            current=$(cat "$mem_current" 2>/dev/null || echo 0)
-            max=$(cat "$mem_max" 2>/dev/null || echo 0)
+            current=$(cat "$mem_current" 2>/dev/null) || continue
+            max=$(cat "$mem_max" 2>/dev/null) || continue
             if [ "$max" != "0" ] && [ "$max" != "max" ]; then
                 echo "$((current * 100 / max))"
+                return 0
             fi
         fi
-    fi
+    done <<< "$memberships"
 }
 
 # Find all child PIDs
