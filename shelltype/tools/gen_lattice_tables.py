@@ -386,12 +386,14 @@ def parse_hand_coded_tables(c: str) -> Tuple[List[List[str]], List[List[str]]]:
         c, flags=re.DOTALL)
 
     def parse(name: str) -> List[List[str]]:
-        table = re.search(
+        tables = re.findall(
             rf"\b{name}\s*\[ST_TYPE_COUNT\]\s*\[ST_TYPE_COUNT\]\s*=\s*"
             r"\{(.*?)\}\s*;", c, re.DOTALL)
-        if table is None:
+        if not tables:
             raise ValueError(f"missing table {name}")
-        body = table.group(1)
+        if len(tables) != 1:
+            raise ValueError(f"ambiguous declarations of {name}")
+        body = tables[0]
         row_pattern = r"\{([^{}]*)\}"
         table_pattern = r"\s*(?:\{[^{}]*\}\s*,\s*)*(?:\{[^{}]*\}\s*)?"
         if not re.fullmatch(table_pattern, body):

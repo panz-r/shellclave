@@ -57,6 +57,9 @@ def main() -> None:
     assert declaration is not None
     old_table = re.sub(r"/\*.*?\*/", "", declaration.group(), flags=re.DOTALL)
     hidden_damage = "/* " + old_table + " */\n" + damage["join"]
+    # An inactive but intact declaration must not hide a changed live table.
+    inactive_table = "#if 0\nconst st_token_type_t " + old_table + "\n#endif\n"
+    inactive_damage = inactive_table + damage["join"]
     # Adjacent row initializers without a comma are not valid positional C.
     missing_separator = re.sub(r"\},(\s*/\* ST_TYPE_)", r"}\1", original,
                                count=1)
@@ -81,7 +84,8 @@ def main() -> None:
             result = check(tool, changed)
             assert result.returncode == 0, (name, result.stdout, result.stderr)
         for name, text in (("comment-hides-damage", hidden_damage),
-                           ("missing-row-separator", missing_separator)):
+                           ("missing-row-separator", missing_separator),
+                           ("inactive-table-hides-damage", inactive_damage)):
             changed = Path(temporary) / f"{name}.c"
             changed.write_text(text, encoding="utf-8")
             result = check(tool, changed)
