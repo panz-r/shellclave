@@ -994,6 +994,10 @@ if(SHELLCLAVE_BUILD_TOOLS)
     target_link_libraries(${tool} PRIVATE shellgate)
   endforeach()
   if(BUILD_TESTING)
+    shellclave_add_standalone_test(shellgate_anomaly_calibrate_retry_test
+      shellgate/tests/test_anomaly_calibrate_retry.c shellgate)
+    set_tests_properties(shellgate_anomaly_calibrate_retry_test PROPERTIES
+      LABELS shellgate)
     add_test(NAME shellgate_anomaly_calibrate_workspace
       COMMAND ${CMAKE_COMMAND}
         -DSHELLCLAVE_ANOMALY_CALIBRATE=$<TARGET_FILE:anomaly_calibrate>

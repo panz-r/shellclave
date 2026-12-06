@@ -121,8 +121,9 @@ static SHELL_NONNULL(1,
  * prefix, but nested source can render more diagnostics than that prefix. A
  * truncated evaluation deliberately has no anomaly-learning side effects, so
  * it is safe to retry after growing the same caller-owned workspace. A
- * subcommand-count truncation is a fixed Shellgate output limit, not a buffer
- * shortage, and must be reported instead of retried forever. */
+ * subcommand-count truncation or exhaustion of the source-size work allowance
+ * cannot be repaired by growing the output buffer. Report those limits instead
+ * of retrying. */
 static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
     evaluate_complete(sg_gate_t *gate, const char *command,
                       size_t command_length, char **buffer, size_t *capacity,
@@ -135,7 +136,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
                                          *capacity, result);
     if (status != SG_ERR_TRUNC)
       return status;
-    if (result->subcommand_truncated)
+    if (result->subcommand_truncated || result->work_limit_exceeded)
       return SG_ERR_TRUNC;
     if (*capacity > SIZE_MAX / 2)
       return SG_ERR_MEMORY;
