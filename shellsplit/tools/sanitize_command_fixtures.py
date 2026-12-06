@@ -87,6 +87,7 @@ REJECT = re.compile(
     r"api[_-]?key|authorization|bearer\b|cookie|credential|"
     r"pass(?:word|phrase)?|private[_-]?key|secret|ssh[_-]?key|"
     r"git\s+config\s+user\.|--author|"
+    r"(?:--proxy-auth|ncat_proxy_auth)\b|"
     r"\b(?:access[_-]?)?token\b|"
     r"\b[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*"
     r"[_-](?:token|key|secret|credential|password|passphrase)\b"
@@ -235,15 +236,19 @@ HOST_OPTION_ARITY = {
         {"-c", "-I", "-i", "-M", "-m", "-p", "-Q", "-s", "-S", "-t", "-T", "-W", "-w"}
     ),
     "traceroute": frozenset(
-        {"-f", "-g", "-i", "-m", "-p", "-q", "-s", "-t", "-w", "-z"}
+        {"-f", "-g", "-i", "-m", "-p", "-q", "-s", "-t", "-w", "-z",
+         "--max-hops", "--queries"}
     ),
     "traceroute6": frozenset(
-        {"-f", "-g", "-i", "-m", "-p", "-q", "-s", "-t", "-w", "-z"}
+        {"-f", "-g", "-i", "-m", "-p", "-q", "-s", "-t", "-w", "-z",
+         "--max-hops", "--queries"}
     ),
     "telnet": frozenset({"-l", "-u"}),
     "nc": frozenset({"-e", "-I", "-i", "-P", "-p", "-s", "-T", "-w", "-X", "-x"}),
     "ncat": frozenset(
-        {"-e", "-i", "-o", "-p", "-s", "-w", "-x", "--output", "--hex-dump"}
+        {"-d", "-e", "-i", "-o", "-p", "-q", "-s", "-w", "-x",
+         "--output", "--hex-dump", "--delay", "--idle-timeout", "--wait",
+         "--proxy-type", "--proxy-dns", "--source-port"}
     ),
     "netcat": frozenset({"-e", "-I", "-i", "-P", "-p", "-s", "-T", "-w", "-X", "-x"}),
 }
@@ -719,7 +724,7 @@ SSH_DESTINATION = re.compile(
     r"(?P<port>:[0-9]+)?\Z"
 )
 SSH_HOST_OPTION = re.compile(
-    r"(?P<key>(?i:hostname|proxyjump))(?:[ \t]*=[ \t]*|[ \t]+)"
+    r"(?P<key>(?i:hostname|hostkeyalias|proxyjump))(?:[ \t]*=[ \t]*|[ \t]+)"
     r"(?P<value>.*)\Z"
 )
 
@@ -749,16 +754,20 @@ def _normalize_ssh_destination(value: str, *, jump: bool) -> str:
 
 def _replace_ssh_config_option(value: str, quote: str) -> str | None:
     """Normalize SSH user and destination settings, preserving separators."""
-    if re.match(r"(?i:localforward|remoteforward)(?:[ \t]*=|[ \t]+)", value):
-        # Forwarding specs may contain multiple endpoints or socket paths.
-        # Do not silently retain identifying operands.
+    if re.match(
+        r"(?i:localforward|remoteforward|canonicaldomains)"
+        r"(?:[ \t]*=|[ \t]+)", value
+    ):
+        # Forwarding specs and domain lists may contain multiple identifying
+        # operands. Do not silently retain them.
         raise _Unanonymizable
-    proxy = re.fullmatch(
-        r"(?i:proxycommand)(?:[ \t]*=[ \t]*|[ \t]+)(.*)", value
+    nested = re.fullmatch(
+        r"(?i:proxycommand|localcommand|remotecommand|knownhostscommand)"
+        r"(?:[ \t]*=[ \t]*|[ \t]+)(.*)", value
     )
-    if proxy and proxy.group(1).lower() != "none":
-        # ProxyCommand is itself a command language. Do not retain nested
-        # identities or endpoints that the outer option scanner cannot see.
+    if nested and nested.group(1).lower() != "none":
+        # Command-valued options can contain a second command language.
+        # Do not retain nested identities or endpoints the scanner cannot see.
         raise _Unanonymizable
     match = SSH_USER_OPTION.fullmatch(value)
     if match:
@@ -882,21 +891,25 @@ def _require_rsync_transport(value: str) -> None:
         raise _Unanonymizable
 
 
-# These options carry identifying endpoint values even though they are not
-# positional hosts. Refuse their complex syntax rather than guessing at it.
-NETWORK_ENDPOINT_OPTIONS = {
+# These options carry identifying endpoint, interface or command values
+# even though they are not positional hosts. Refuse their complex syntax
+# rather than guessing at it.
+NETWORK_COMPLEX_OPTIONS = {
     "ssh": {"-b", "-B", "-D"},
-    "nc": {"-x"},
-    "netcat": {"-x"},
-    "ncat": {"--proxy"},
-    "traceroute": {"-g"},
-    "traceroute6": {"-g"},
+    "ping": {"-I"},
+    "ping6": {"-I"},
+    "nc": {"-x", "-s", "-e"},
+    "netcat": {"-x", "-s", "-e"},
+    "ncat": {"--proxy", "-s", "--source", "-g", "--allow", "--deny",
+             "--ssl-servername", "-e", "-c", "--exec", "--sh-exec", "--lua-exec"},
+    "traceroute": {"-g", "--gateway", "-i", "--interface", "-s", "--source"},
+    "traceroute6": {"-g", "--gateway", "-i", "--interface", "-s", "--source"},
 }
 
 
 def _require_network_option(value: str, words: list[tuple[int, int, str]],
                             index: int, command: str, name: str) -> None:
-    for flag in NETWORK_ENDPOINT_OPTIONS.get(name, ()):
+    for flag in NETWORK_COMPLEX_OPTIONS.get(name, ()):
         if value == flag:
             if index + 1 >= len(words) or words[index + 1][2] != "word":
                 raise _Unanonymizable
@@ -1002,20 +1015,27 @@ def _normalize_contextual_endpoints(command: str) -> str:
             continue
         # A plain command wrapper consumes its own options, not the next
         # command's operands. Lookup forms (-v/-V) are not invocations.
-        env_invocation = False
+        external_invocation = False
         while (value.rsplit("/", 1)[-1] == "env"
-               or (value == "command" and not env_invocation)):
+               or (value in {"command", "exec"} and not external_invocation)):
             # env is an external utility and may be named by a literal path.
-            # Do not similarly treat a pathname to command as the builtin.
+            # Do not similarly treat a pathname to a builtin as the builtin.
             value = value.rsplit("/", 1)[-1]
-            # Once env invokes an external executable, `command` is no
-            # longer necessarily the Bash builtin.
-            env_invocation = env_invocation or value == "env"
+            # env and exec invoke external programs, not shell builtins.
+            external_invocation = external_invocation or value in {"env", "exec"}
             index += 1
-            flags = {"-p"} if value == "command" else {"-", "-i", "--ignore-environment", "-v", "--debug"}
+            flags = ({"-p"} if value == "command" else set() if value == "exec"
+                     else {"-", "-i", "--ignore-environment", "-v", "--debug"})
             env_operands = {"-u", "--unset", "-C", "--chdir", "-a", "--argv0"}
             while index < len(words) and words[index][2] == "word":
                 option = _literal_word_value(command[words[index][0]:words[index][1]])
+                if value == "exec" and option is not None:
+                    if re.match(r"^-[cl]*a", option):
+                        # An argv[0] override may itself be identifying.
+                        raise _Unanonymizable
+                    if re.fullmatch(r"-[cl]+", option):
+                        index += 1
+                        continue
                 if (value == "env" and option is not None and
                         (option == "--split-string" or option.startswith("--split-string=")
                          or re.match(r"^-[iv0]*S", option))):
@@ -1320,7 +1340,14 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
     if not command.isascii() and any(char in command for char in "$="):
         return None
 
+    # A slash can be an arithmetic operator rather than a path separator.
+    # Without a full parser, refuse path rewrites in the presence of possible
+    # arithmetic regions or array subscripts, as for other identifier rewrites.
+    arithmetic = ("((" in command or "$[" in command or
+                  re.search(r"[A-Za-z_][A-Za-z0-9_]*\[", command) is not None)
     for original, replacement in PATH_REPLACEMENTS:
+        if arithmetic and original in command:
+            return None
         # In a parameter substitution, inserting a slash may introduce a
         # pattern/replacement delimiter. Do not rewrite these ambiguous
         # commands without a full expansion parser.
@@ -1334,7 +1361,10 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
         if re.search(r"/(?:home|Users|w)/['\"/]", command):
             raise _Unanonymizable
         for pattern, replacement in IDENTIFYING_PATHS:
-            command = pattern.sub(_identifying_path(replacement), command)
+            replaced = pattern.sub(_identifying_path(replacement), command)
+            if arithmetic and replaced != command:
+                raise _Unanonymizable
+            command = replaced
         # These project-specific substitutions are not shell-aware. Do not
         # rename a parameter (or a name in arithmetic/assignment syntax).
         for pattern, replacement in PROJECT_REPLACEMENTS:

@@ -348,6 +348,67 @@ cases = {
     "ssh -oUser=alice* worker.internal": None,
     "ssh -l 'alice*' worker.internal": "ssh -l 'user' example.invalid",
     "ssh -o 'User=alice*' worker.internal": "ssh -o 'User=user' example.invalid",
+    # Ncat proxy authentication is credential material even without a URI.
+    "ncat --proxy-auth synthetic:example worker.internal 1234": None,
+    "ncat --proxy-auth=synthetic:example worker.internal 1234": None,
+    "NCAT_PROXY_AUTH=synthetic:example ncat worker.internal 1234": None,
+    # Non-positional endpoints and interfaces cannot be left identifying.
+    "ping -I worker-interface worker.internal": None,
+    "ping6 -Iworker-interface worker.internal": None,
+    "nc -s source.internal worker.internal 1234": None,
+    "netcat -ssource.internal worker.internal 1234": None,
+    "ncat --source source.internal worker.internal 1234": None,
+    "ncat --source=source.internal worker.internal 1234": None,
+    "ncat --allow source.internal worker.internal 1234": None,
+    "ncat --ssl-servername=source.internal worker.internal 1234": None,
+    "traceroute --gateway gateway.internal worker.internal": None,
+    "traceroute --gateway=gateway.internal worker.internal": None,
+    "traceroute --source source.internal worker.internal": None,
+    "traceroute -i worker-interface worker.internal": None,
+    # SSH's alternate host identity and domain search list are identifying.
+    "ssh -o HostKeyAlias=alias.internal worker.internal":
+        "ssh -o HostKeyAlias=example.invalid example.invalid",
+    "scp -oHostKeyAlias=alias.internal worker.internal:/file .":
+        "scp -oHostKeyAlias=example.invalid example.invalid:/file .",
+    "sftp -o 'CanonicalDomains internal.example example.internal' worker.internal": None,
+    # These options consume a non-endpoint argument before the destination.
+    "ncat -q 1 worker.internal 1234": "ncat -q 1 example.invalid 1234",
+    "ncat --delay 1 worker.internal 1234": "ncat --delay 1 example.invalid 1234",
+    "ncat --wait 2s worker.internal 1234": "ncat --wait 2s example.invalid 1234",
+    "ncat --proxy-type socks5 worker.internal 1234":
+        "ncat --proxy-type socks5 example.invalid 1234",
+    "ncat --source-port 123 worker.internal 1234":
+        "ncat --source-port 123 example.invalid 1234",
+    "traceroute --max-hops 5 worker.internal":
+        "traceroute --max-hops 5 example.invalid",
+    "traceroute --queries 3 worker.internal":
+        "traceroute --queries 3 example.invalid",
+    # Additional command-valued options need the same refusal as ProxyCommand.
+    "ssh -o 'LocalCommand=printf sample' worker.internal": None,
+    "ssh -o 'RemoteCommand=printf sample' worker.internal": None,
+    "ssh -o 'KnownHostsCommand=printf sample' worker.internal": None,
+    "ncat -e 'printf sample' worker.internal 1234": None,
+    "ncat --sh-exec 'printf sample' worker.internal 1234": None,
+    # A slash may be an arithmetic operator, not a path component.
+    "echo $((value/outbox))": None,
+    "((value/workspace))": None,
+    "echo $[value/outbox]": None,
+    "echo $((value/w/synthetic))": None,
+    "a[value/outbox]=x": None,
+    "echo $((value/2))": "echo $((value/2))",
+    "echo $(echo /outbox/a)": "echo $(echo /reports/outgoing/a)",
+    # exec is a Bash command wrapper, not the name of the network utility.
+    "exec ssh worker.internal": "exec ssh example.invalid",
+    "exec -c -l ssh worker.internal": "exec -c -l ssh example.invalid",
+    "exec -cl ssh worker.internal": "exec -cl ssh example.invalid",
+    "exec -- ssh worker.internal": "exec -- ssh example.invalid",
+    "command exec ssh worker.internal": "command exec ssh example.invalid",
+    "exec -a synthetic ssh worker.internal": None,
+    "exec -ca synthetic ssh worker.internal": None,
+    "exec -asynthetic ssh worker.internal": None,
+    "env exec ssh worker.internal": "env exec ssh worker.internal",
+    "exec command ssh worker.internal": "exec command ssh worker.internal",
+    "exec >capture.log": "exec >capture.log",
 }
 failures = 0
 for source, expected in cases.items():
