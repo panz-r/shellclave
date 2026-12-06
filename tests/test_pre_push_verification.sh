@@ -184,6 +184,15 @@ if [ -e "$stamp" ]; then
   echo 'FAIL: stamp exists after digest failure' >&2
   status=1
 fi
+# A directory at the destination must not turn publication into a successful
+# move *into* that directory: the hook needs a stamp at the exact pathname.
+mkdir "$stamp"
+expect_failure 'verification reported success without publishing a usable stamp' "$verify"
+if [ -n "$(ls -A "$stamp")" ]; then
+  echo 'FAIL: stamp moved into a directory' >&2
+  status=1
+fi
+rm -rf -- "$stamp"
 "$verify"
 commit=$(g rev-parse HEAD)
 run_hook

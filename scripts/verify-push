@@ -192,7 +192,8 @@ cleanup() { rm -f "$temporary_stamp"; }
 trap cleanup EXIT INT TERM
 printf '%s %s %s\n' "$stamp_version" "$verified_commit" \
   "$digest" >"$temporary_stamp"
-mv "$temporary_stamp" "$stamp_path"
+# Publication must replace the exact stamp pathname, never move into it.
+mv -T -- "$temporary_stamp" "$stamp_path"
 trap - EXIT INT TERM
 
 echo "verify-push: all checks passed"
