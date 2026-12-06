@@ -344,6 +344,7 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
       processed.commands == nullptr && processed.command_count == 0 &&
       processed.groups == nullptr && processed.group_count == 0 &&
       processed.group_io_ops == nullptr && processed.group_io_op_count == 0 &&
+      processed.case_clauses == nullptr && processed.case_clause_count == 0 &&
       shell_build_netargv_sequence_buffer(input, length, nullptr, &sequence,
                                           &sequence_count, &has_features) ==
           SHELL_PROCESS_EPARSE &&
@@ -6683,17 +6684,46 @@ static bool tokens_refer_to_owned_command(const shell_token_t *tokens,
 }
 
 static bool
-processed_groups_match_fast(const shell_parse_result_t *fast,
-                            const shell_processed_commands_t *result) {
+processed_structure_matches_fast(const shell_parse_result_t *fast,
+                                 const shell_processed_commands_t *result) {
   if (fast->group_count != result->group_count ||
-      (result->groups == NULL) != (result->group_count == 0))
+      (result->groups == NULL) != (result->group_count == 0) ||
+      fast->case_clause_count != result->case_clause_count ||
+      (result->case_clauses == NULL) != (result->case_clause_count == 0))
     return false;
   for (uint32_t i = 0; i < fast->group_count; i++) {
     const shell_group_t *source = &fast->groups[i];
     const shell_group_t *processed = &result->groups[i];
     if (source->start != processed->start || source->end != processed->end ||
         source->parent != processed->parent ||
-        source->kind != processed->kind ||
+        source->kind != processed->kind || source->role != processed->role ||
+        source->arm != processed->arm ||
+        source->modifiers != processed->modifiers ||
+        source->pipeline_negation_count != processed->pipeline_negation_count ||
+        source->pipeline_time_mode != processed->pipeline_time_mode ||
+        source->pipeline_time_direct != processed->pipeline_time_direct ||
+        source->case_selector_start != processed->case_selector_start ||
+        source->case_selector_length != processed->case_selector_length ||
+        source->case_end_start != processed->case_end_start ||
+        source->case_first_clause != processed->case_first_clause ||
+        source->case_clause_count != processed->case_clause_count ||
+        source->features != processed->features ||
+        processed->first_command > result->command_count ||
+        processed->command_count >
+            result->command_count - processed->first_command)
+      return false;
+  }
+  for (uint16_t i = 0; i < fast->case_clause_count; i++) {
+    const shell_case_clause_t *source = &fast->case_clauses[i];
+    const shell_case_clause_t *processed = &result->case_clauses[i];
+    if (source->start != processed->start ||
+        source->patterns_start != processed->patterns_start ||
+        source->body_start != processed->body_start ||
+        source->body_end != processed->body_end ||
+        source->first_group != processed->first_group ||
+        source->group_count != processed->group_count ||
+        source->next != processed->next ||
+        source->terminator != processed->terminator ||
         processed->first_command > result->command_count ||
         processed->command_count >
             result->command_count - processed->first_command)
@@ -6973,7 +7003,8 @@ static int test_processor(const char *input, size_t input_length) {
     bool descriptor_outputs_cleared =
         processed.commands == NULL && processed.command_count == 0 &&
         processed.groups == NULL && processed.group_count == 0 &&
-        processed.group_io_ops == NULL && processed.group_io_op_count == 0;
+        processed.group_io_ops == NULL && processed.group_io_op_count == 0 &&
+        processed.case_clauses == NULL && processed.case_clause_count == 0;
     /* The flat processor deliberately preserves the full tokenizer's
      * permissive lexical records for diagnostics. The descriptor-bearing API
      * must reject and clear a construct whose compound semantics it cannot
@@ -6982,22 +7013,24 @@ static int test_processor(const char *input, size_t input_length) {
                               processed_status == SHELL_PROCESS_EPARSE &&
                               descriptor_outputs_cleared;
     /* The flat API preserves lexical structural records, while the descriptor
-     * API exposes only executable simple commands. Group source spans, kind,
-     * and parent stay stable, but command intervals are remapped to the
-     * retained command array and must not be compared byte-for-byte. */
+     * API exposes only executable simple commands. Group and case metadata stay
+     * stable, but command intervals are remapped to the retained command array
+     * and must not be compared byte-for-byte. */
     if ((processed_status != status && !semantic_rejection) ||
         (processed_status == SHELL_PROCESS_OK &&
          ((processed.commands == NULL) != (processed.command_count == 0) ||
-          !processed_groups_match_fast(&fast, &processed) ||
+          !processed_structure_matches_fast(&fast, &processed) ||
           !processed_argv_matches_sequence(processed, sequence.data,
                                            sequence.length, sequence_count)))) {
       if (g_verbose)
         fprintf(stderr,
                 "processor descriptor mismatch: input=%.*s process=%d/%zu "
-                "processed=%d/%zu groups=%zu fast-groups=%u\n",
+                "processed=%d/%zu groups=%zu fast-groups=%u clauses=%zu "
+                "fast-clauses=%u\n",
                 (int)input_length, input, status, command_count,
                 processed_status, processed.command_count,
-                processed.group_count, fast.group_count);
+                processed.group_count, fast.group_count,
+                processed.case_clause_count, fast.case_clause_count);
       shell_processed_commands_free(&processed);
       shell_command_infos_free(infos, command_count);
       shell_netstring_buffer_free(&sequence);

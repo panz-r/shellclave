@@ -92,8 +92,7 @@ static inline SHELL_NONNULL(1, 2) const
       SHELLSPLIT_COMPARE_FIELD(cmd.token_lens[i]);
     }
     SHELLSPLIT_COMPARE_FIELD(cmd.effective_command_known);
-    if (a->cmd.effective_command_known)
-      SHELLSPLIT_COMPARE_FIELD(cmd.effective_command_token);
+    SHELLSPLIT_COMPARE_FIELD(cmd.effective_command_token);
     SHELLSPLIT_COMPARE_FIELD(cmd.effective_command_wrapper);
     SHELLSPLIT_COMPARE_FIELD(cmd.cwd_offset);
     SHELLSPLIT_COMPARE_FIELD(cmd.group_depth);

@@ -492,6 +492,13 @@ static void depgraph_compare_test_nodes(void) {
   b.cmd.tokens[0] = a.cmd.tokens[0];
   b.cmd.token_lens[0]++;
   CHECK(shellsplit_test_node_difference(&a, &b) != NULL);
+  b.cmd.token_lens[0] = a.cmd.token_lens[0];
+
+  /* Compare the public index even when no effective command is known. */
+  a.cmd.effective_command_known = b.cmd.effective_command_known = false;
+  a.cmd.effective_command_token = 0;
+  b.cmd.effective_command_token = 1;
+  CHECK(shellsplit_test_node_difference(&a, &b) != NULL);
 
   /* All node kinds can retain different inactive union bytes. Assignment of
    * their active subobjects must not require clearing the whole union. */
