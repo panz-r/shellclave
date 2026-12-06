@@ -441,29 +441,38 @@ typedef enum {
  * interpreter name, a dynamic command name, or a dynamic word
  * while Bash still scans options is UNKNOWN, as is a static option word longer
  * than the 32 bytes examined, although such a word may in fact be an option
- * error. Conventional script-file aliases for fd 0 (/dev/stdin, /dev/fd/0,
+ * error. An opaque --rcfile/--init-file operand proved to consume one argv
+ * entry does not prevent later options from disabling or replacing it.
+ * Conventional script-file aliases for fd 0 (/dev/stdin, /dev/fd/0,
  * /proc/self/fd/0 and Linux /proc/thread-self/fd/0), including
  * repeated-slash and standalone-dot path spellings, are UNKNOWN too, as are
  * relative forms that may resolve to those paths under the executor's CWD.
  * Paths of up to 32 decoded bytes that reduce lexically through parent
- * components to a possible descriptor alias also yield UNKNOWN.
+ * components to a possible descriptor alias also yield UNKNOWN, unless the
+ * terminal path syntax requires a directory.
  * These aliases may make Bash parse inherited stdin, depending on filesystem
  * and descriptor state. Relative startup filenames such as "stdin" and
  * "./0" can also become descriptor aliases in the future Bash CWD. An explicit
- * interactive --rcfile or --init-file naming such an alias likewise leaves
- * stdin-code consumption UNKNOWN, even when -c or a separate script supplies
- * the main source. A preceding BASH_ENV assignment that can name such a
- * source also makes noninteractive stdin-code consumption UNKNOWN. In
- * interactive POSIX mode an explicit ENV assignment has the analogous effect,
- * including Bash invoked with an exec -a alias that may name sh.
+ * interactive non-login --rcfile or --init-file naming such an alias likewise
+ * leaves stdin-code consumption UNKNOWN when the rcfile is enabled, even when
+ * -c or a separate script supplies the main source. A preceding BASH_ENV
+ * assignment that can name such a source also makes noninteractive stdin-code
+ * consumption UNKNOWN. In interactive POSIX mode an explicit ENV assignment
+ * has the analogous effect, including Bash invoked with an exec -a alias that
+ * may name sh. A known sh invocation instead excludes BASH_ENV and the
+ * Bash-specific rcfile. Privileged mode suppresses these environment startup
+ * variables; exec -c clears the inherited environment before starting the
+ * replacement.
  * A retained earlier `export`, `declare -x`, or `typeset -x` (including
  * bundled/quote-removed declaration flags such as `-gx`) can establish those
- * variables for a later Bash command as well. The export attribute can
- * survive a later scalar assignment, `declare`/`typeset` assignment without
- * `-x`, `printf -v`, or `read`; a later write can invalidate a previously
- * safe startup-file value. Quoted and escaped builtin export operands are
- * also recognized after quote removal. Since Bash re-expands a stored
- * BASH_ENV/ENV filename at startup, even a literal, quote-removed value
+ * variables for a later Bash command as well. The command's own last scalar
+ * prefix assignment supersedes a retained earlier export for that variable.
+ * The export attribute can survive a later scalar assignment,
+ * `declare`/`typeset` assignment without `-x` or `+x`, `printf`, `getopts`,
+ * or `read`; a later write can invalidate a previously safe startup-file
+ * value. Quoted and escaped builtin export
+ * operands are also recognized after quote removal. Since Bash re-expands a
+ * stored BASH_ENV/ENV filename at startup, even a literal, quote-removed value
  * containing parameter/command substitution syntax or a leading tilde may
  * acquire an fd-zero spelling. Such values are likewise UNKNOWN. Since
  * reachability and runtime environment effects are not proven, such a

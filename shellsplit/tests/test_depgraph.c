@@ -2578,6 +2578,350 @@ TEST(bash_stdin_code_exec_invocation_name) {
   pass_count++;
 }
 
+typedef struct {
+  const char *input;
+  const char *cwd;
+  shell_dep_stdin_code_t expected;
+} startup_filename_case_t;
+static void check_startup_filename_cases(const startup_filename_case_t *cases,
+                                         size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    shell_dep_graph_t graph;
+    ASSERT(parse_cwd(cases[i].input, cases[i].cwd, &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    if (graph.nodes[last_command].cmd.stdin_code != cases[i].expected)
+      printf("\n    startup filename: %s => %d (expected %d)\n", cases[i].input,
+             graph.nodes[last_command].cmd.stdin_code, cases[i].expected);
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+}
+TEST(bash_stdin_code_printf_count_startup_filename) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; printf '%n' BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; printf '%n' ENV; bash --posix -i -c :",
+       "/proc/self/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf '%n' OTHER; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; printf '%s' BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; printf '%b%n' '\\c' BASH_ENV; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_printf_opaque_startup_write) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; printf \"$fmt\" BASH_ENV; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; printf -v OTHER \"$fmt\" ENV; "
+       "bash --posix -i -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf '%s' BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"printf \"$fmt\" BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_getopts_startup_write) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; getopts 0 BASH_ENV -0; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; getopts -- 0 ENV -0; bash --posix -i -c :",
+       "/proc/self/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; getopts 0 OTHER -0 BASH_ENV; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; getopts -Z 0 BASH_ENV -0; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"getopts 0 BASH_ENV -0; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_missing_command_string) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=/dev/stdin bash -c", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; bash -c --", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin bash --posix -ic", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/stdin -i -c >out", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin bash -c ''", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin bash -c -- ''", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_exec_external_target_not_builtin) {
+  static const startup_filename_case_t cases[] = {
+      {"exec export BASH_ENV=/dev/stdin; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"command exec declare -x BASH_ENV=/dev/stdin; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; exec printf -v BASH_ENV /dev/stdin; "
+       "bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; builtin exec read BASH_ENV; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"command export BASH_ENV=/dev/stdin; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; builtin printf -v BASH_ENV /dev/stdin; "
+       "bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_privileged_startup) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=/dev/stdin bash -p -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin bash -o privileged -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; bash -pc :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin bash --posix -ip -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin exec -a sh bash -ip -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin bash -p +p -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin bash -o privileged +o privileged -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin bash --posix -ip +o privileged -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /dev/stdin -ip -c :", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -p -s", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_exec_clear_environment) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=/dev/stdin exec -c bash -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; exec -c bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin command exec -ca sh bash -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin builtin exec '-c' -- bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin exec -a -c bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -a c bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"exec -c bash --rcfile /dev/stdin -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"exec -c bash /dev/stdin", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"exec -c bash -s", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_login_rcfile) {
+  static const startup_filename_case_t cases[] = {
+      {"bash --noprofile --rcfile /dev/stdin -li -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --noprofile --login --rcfile /dev/stdin -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --noprofile --rcfile /dev/stdin +l -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"exec -l bash --noprofile --rcfile /dev/stdin -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"exec -a -bash bash --noprofile --rcfile /dev/stdin -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"exec -a -bash -a bash bash --noprofile --rcfile /dev/stdin -i -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"exec -la bash bash --noprofile --rcfile /dev/stdin -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin bash --noprofile -l -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin bash --noprofile --posix -li -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --noprofile --rcfile /dev/stdin -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_static_sh_startup_modes) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=/dev/stdin exec -a sh bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"exec -a /bin/sh bash --rcfile /dev/stdin -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; exec -a sh bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin exec -a bash bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin exec -a sh bash -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin exec -l -a -sh bash -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin exec -l -a sh bash -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -a sh -a bash bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -a \"$name\" bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"exec -a sh bash /dev/stdin", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"exec -a sh bash -s", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_dynamic_exec_alias_operand) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=/dev/stdin exec -a \"$name\" -c bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; exec -a \"$name\" -c bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"exec -a \"$name\" -l bash --rcfile /dev/stdin -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin exec -a \"$name\" -a bash bash -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin exec -a \"$name\" -a sh bash -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -a \"$name\" bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin exec -a \"$name\" bash -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -a\"$name\" -c bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -aX\"$name\" -c bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_alias_requires_directory) {
+  static const startup_filename_case_t cases[] = {
+      {"bash /dev/../dev/stdin/", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/../dev/stdin/.", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/stdin/x/..", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash stdin/x/..", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/../dev/stdin/ bash -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/../dev/stdin/. -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /dev/../dev/stdin", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ./shm/../stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_declaration_unexport_assignment) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; declare +x BASH_ENV=/dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"export ENV=/dev/null; typeset +x ENV=/dev/stdin; bash --posix -i -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"declare +x -x BASH_ENV=/dev/stdin; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -x +x BASH_ENV=/dev/stdin; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; declare BASH_ENV=/dev/stdin; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/stdin; declare +x BASH_ENV=/dev/null; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare +x BASH_ENV=/dev/stdin; export BASH_ENV; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_full_argv_startup_replay) {
+  static const struct {
+    const char *prefix;
+    unsigned initial_argv;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"export BASH_ENV=/dev/stdin; bash -p -c :", 4,
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; exec -c bash -c :", 5,
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; bash --help", 2, SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; bash -c :", 3,
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    char input[512];
+    size_t len = strlen(cases[c].prefix);
+    memcpy(input, cases[c].prefix, len);
+    for (unsigned i = cases[c].initial_argv; i < SHELL_DEP_MAX_TOKENS; ++i) {
+      memcpy(input + len, " x", 2);
+      len += 2;
+    }
+    input[len] = '\0';
+    shell_dep_graph_t graph;
+    ASSERT(parse_cwd(input, "/", &graph) == SHELL_DEP_OK);
+    int last_command = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last_command = (int)j;
+    ASSERT(last_command >= 0);
+    ASSERT(graph.nodes[last_command].cmd.token_count == SHELL_DEP_MAX_TOKENS);
+    ASSERT(!(graph.status & SHELL_DEP_STATUS_TRUNCATED));
+    ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[c].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+TEST(bash_stdin_code_dynamic_rcfile_operand) {
+  static const startup_filename_case_t cases[] = {
+      {"bash --rcfile \"$file\" --norc -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile \"$file\" --rcfile /dev/null -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --init-file \"$file\" -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile \"$file\" -li -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile \"$file\" --help", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile \"$file\" -i -c :", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile $file --norc -i -c :", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile \"$@\" --norc -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /dev/null --rcfile \"$file\" -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_retained_prefix_assignment) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/stdin; BASH_ENV=/dev/null bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export ENV=/dev/stdin; ENV= bash --posix -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; BASH_ENV=/dev/stdin BASH_ENV=/dev/null "
+       "command bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; BASH_ENV=/dev/null BASH_ENV=/dev/stdin "
+       "bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/stdin; ENV=/dev/null bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/stdin; BASH_ENV=/dev/null bash --posix -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/stdin; BASH_ENV=/dev/null bash -c :; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  /* Validation must also replay the retained prefix without a prior export. */
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("BASH_ENV=/dev/stdin bash -c :", "/", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.nodes[0].type == SHELL_NODE_CMD);
+  ASSERT(graph.nodes[0].cmd.stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[0].cmd.stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -15633,6 +15977,21 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(bash_stdin_code_exec_invocation_name);
+  RUN(bash_stdin_code_printf_count_startup_filename);
+  RUN(bash_stdin_code_printf_opaque_startup_write);
+  RUN(bash_stdin_code_getopts_startup_write);
+  RUN(bash_stdin_code_missing_command_string);
+  RUN(bash_stdin_code_exec_external_target_not_builtin);
+  RUN(bash_stdin_code_privileged_startup);
+  RUN(bash_stdin_code_exec_clear_environment);
+  RUN(bash_stdin_code_login_rcfile);
+  RUN(bash_stdin_code_static_sh_startup_modes);
+  RUN(bash_stdin_code_dynamic_exec_alias_operand);
+  RUN(bash_stdin_code_alias_requires_directory);
+  RUN(bash_stdin_code_declaration_unexport_assignment);
+  RUN(bash_stdin_code_full_argv_startup_replay);
+  RUN(bash_stdin_code_dynamic_rcfile_operand);
+  RUN(bash_stdin_code_retained_prefix_assignment);
   RUN(declaration_option_bundles);
   RUN(bash_stdin_code_benign_declaration_options);
   RUN(posix_brace_group_input_and_redirect);
