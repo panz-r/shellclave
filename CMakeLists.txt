@@ -1103,32 +1103,21 @@ if(SHELLCLAVE_BUILD_FUZZERS)
       endif()
       list(APPEND smoke_seed_files "${smoke_seed}")
     endforeach()
-    list(LENGTH smoke_seed_files smoke_seed_count)
-    if(smoke_seed_count GREATER 64)
-      message(FATAL_ERROR
-        "${fuzzer_name} smoke seed set exceeds the 64-file limit")
-    endif()
-    set(smoke_seed_bytes 0)
-    foreach(smoke_seed IN LISTS smoke_seed_files)
-      file(SIZE "${smoke_seed}" smoke_seed_size)
-      math(EXPR smoke_seed_bytes "${smoke_seed_bytes}+${smoke_seed_size}")
-    endforeach()
-    if(smoke_seed_bytes GREATER 1048576)
-      message(FATAL_ERROR
-        "${fuzzer_name} smoke seed set exceeds the 1 MiB size limit")
-    endif()
     set(smoke_seed_stage_dir
       "${CMAKE_CURRENT_BINARY_DIR}/fuzz-smoke-seeds/${fuzzer_name}")
-    set(smoke_stage_commands)
-    foreach(smoke_seed IN LISTS smoke_seed_files)
-      list(APPEND smoke_stage_commands
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${smoke_seed}"
-          "${smoke_seed_stage_dir}")
-    endforeach()
+    set(smoke_seed_helper "${CMAKE_CURRENT_SOURCE_DIR}/scripts/stage_fuzz_seeds.py")
+    # Validate early for configuration diagnostics, then validate the actual
+    # contents again when staging. Source files can change between the two.
+    execute_process(
+      COMMAND "${Python3_EXECUTABLE}" "${smoke_seed_helper}" --check
+        "${smoke_seed_stage_dir}" ${smoke_seed_files}
+      RESULT_VARIABLE smoke_seed_status)
+    if(NOT smoke_seed_status STREQUAL "0")
+      message(FATAL_ERROR "${fuzzer_name} smoke seed validation failed")
+    endif()
     add_custom_target(stage-${fuzzer_name}-smoke-seeds
-      COMMAND ${CMAKE_COMMAND} -E rm -rf "${smoke_seed_stage_dir}"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${smoke_seed_stage_dir}"
-      ${smoke_stage_commands}
+      COMMAND "${Python3_EXECUTABLE}" "${smoke_seed_helper}"
+        "${smoke_seed_stage_dir}" ${smoke_seed_files}
       VERBATIM)
     set("SHELLCLAVE_${fuzzer_upper}_SMOKE_STAGE_DIR" "${smoke_seed_stage_dir}"
         PARENT_SCOPE)

@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Validate and stage the bounded, explicitly selected fuzz smoke corpus."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+
+
+MAX_FILES = 64
+MAX_BYTES = 1024 * 1024
+
+
+def read_seeds(paths):
+    if not 1 <= len(paths) <= MAX_FILES:
+        raise ValueError(f"smoke seed set must contain 1-{MAX_FILES} files")
+    remaining = MAX_BYTES
+    seeds = []
+    for path in paths:
+        # Do not block on a FIFO substituted for a configured regular file.
+        # Check the opened object, not just its pathname, and bound the read
+        # itself in case the file grows between validation and staging.
+        if not path.is_file():
+            raise ValueError(f"smoke seed is not a regular file: {path}")
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError(f"smoke seed is not a regular file: {path}")
+            data = source.read(remaining + 1)
+        if len(data) > remaining:
+            raise ValueError("smoke seed set exceeds the 1 MiB size limit")
+        remaining -= len(data)
+        seeds.append((path.name, data))
+    return seeds
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("seeds", type=Path, nargs="+")
+    args = parser.parse_args()
+    try:
+        seeds = read_seeds(args.seeds)
+        if not args.check:
+            if args.destination.exists():
+                shutil.rmtree(args.destination)
+            args.destination.mkdir(parents=True)
+            for name, data in seeds:
+                (args.destination / name).write_bytes(data)
+    except (OSError, ValueError) as error:
+        print(f"smoke seed staging: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
