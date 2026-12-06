@@ -29,13 +29,13 @@ WATCHDOG_PID=""
 FUZZER_PID=""
 SESSION_DIR=""
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${FUZZ_BUILD_DIR:-$REPO_ROOT/build-fuzz}"
 # libFuzzer's -jobs logs are relative to its working directory. Resolve the
 # build path before changing into the private session log directory.
 mkdir -p "$BUILD_DIR"
-BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"
+BUILD_DIR="$(CDPATH= cd -- "$BUILD_DIR" && pwd)"
 
 # A timestamp alone repeats within a second: the unique suffix keeps two
 # sessions' logs apart.
@@ -55,6 +55,10 @@ echo "========================================"
 # Ensure crashes directory exists (libFuzzer requires it for artifact_prefix)
 mkdir -p "$SCRIPT_DIR/crashes"
 
+fuzzer_child_active() {
+    jobs -pr | grep -Fx "$FUZZER_PID" >/dev/null ||
+      jobs -ps | grep -Fx "$FUZZER_PID" >/dev/null
+}
 cleanup() {
     echo ""
     echo "========================================"
@@ -70,12 +74,24 @@ cleanup() {
     # processes, and only they, are the members of that group. No command-line
     # match is used: it would also reach other sessions' fuzzers.
     if [ -n "$FUZZER_PID" ]; then
-        kill -TERM -- "-$FUZZER_PID" 2>/dev/null || true
+        # setsid may not yet have established the new process group. Only
+        # fall back to the positive PID while it is still our own job.
+        if ! kill -TERM -- "-$FUZZER_PID" 2>/dev/null &&
+            fuzzer_child_active; then
+            kill -TERM "$FUZZER_PID" 2>/dev/null || true
+        fi
         for _ in 1 2 3 4 5; do
-            kill -0 -- "-$FUZZER_PID" 2>/dev/null || break
+            if ! kill -0 -- "-$FUZZER_PID" 2>/dev/null &&
+                ! fuzzer_child_active; then
+                break
+            fi
             sleep 1
         done
-        kill -KILL -- "-$FUZZER_PID" 2>/dev/null || true
+        if ! kill -KILL -- "-$FUZZER_PID" 2>/dev/null &&
+            fuzzer_child_active; then
+            kill -KILL "$FUZZER_PID" 2>/dev/null || true
+        fi
+        wait "$FUZZER_PID" 2>/dev/null || true
     fi
     if [ -n "$SESSION_DIR" ]; then
         rm -rf "$SESSION_DIR"
@@ -133,7 +149,8 @@ fi
 # The memory limit is enforced by a cgroup (root) or a systemd scope (other
 # users, when a user manager answers). Without either, only libFuzzer's own
 # RSS limit applies, and the limit shown above is not enforced: say so.
-# Wrap with timeout as safety net (libFuzzer should respect -max_total_time)
+# Wrap with timeout as safety net, allowing libFuzzer the same shutdown
+# margin with or without isolation after its -max_total_time expires.
 ISOLATION=""
 if [ -f "$SCRIPT_DIR/run_in_cgroup.sh" ]; then
     if [ "$(id -u)" = "0" ]; then
@@ -146,7 +163,7 @@ fi
 cd "$LOG_DIR"
 if [ -n "$ISOLATION" ]; then
     echo "Memory limit $MEMORY_LIMIT enforced through $ISOLATION"
-    setsid timeout --kill-after=5s "$DURATION" "$SCRIPT_DIR/run_in_cgroup.sh" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
+    setsid timeout --kill-after=5s "$((DURATION + 60))" "$SCRIPT_DIR/run_in_cgroup.sh" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 else
     echo "WARNING: memory limit $MEMORY_LIMIT is NOT enforced (no cgroup or" \
         "systemd scope available); only libFuzzer's rss_limit_mb applies"

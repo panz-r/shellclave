@@ -226,6 +226,9 @@ case "$MOCK_RUN" in
             sleep 0.05
         done
         exit 1 ;;
+    finishing)
+        # Like libFuzzer, finish after the requested fuzzing duration.
+        sleep 1.2 ;;
     timeout)
         trap '' TERM
         echo "$$" > "$FIXTURE/timeout-fuzzer.pid"
@@ -247,6 +250,11 @@ MOCK
     check "$component first worker log retained" grep -rqlx first "$log_root" --include=fuzz-0.log
     check "$component second worker log retained" grep -rqlx second "$log_root" --include=fuzz-0.log
     check "$component no worker log leaked into caller cwd" no_file "$tree/fuzz-0.log"
+
+    # The caller's CDPATH must not redirect a relative FUZZ_BUILD_DIR or
+    # inject the selected pathname into the launcher's captured output.
+    mkdir -p "$tree/alternate/build"
+    CDPATH="$tree/alternate" check "$component ignores CDPATH for relative build path" launch cdpath
 
     if [ "$component" = shellsplit ]; then
         check "$component orphan session exits successfully" launch orphan
@@ -276,6 +284,14 @@ MOCK
         code=$?
         check "$component watchdog session exits successfully" test "$code" -eq 0
         rm -f "$tree/$component/fuzz/memory_watchdog.sh"
+
+        # Force the isolated branch without a real cgroup. The duration is
+        # one second, but successful finalization takes a little longer.
+        printf '#!/bin/bash\necho 0\n' > "$tree/bin/id"
+        printf '#!/bin/bash\nexec "$@"\n' > "$tree/$component/fuzz/run_in_cgroup.sh"
+        chmod +x "$tree/bin/id" "$tree/$component/fuzz/run_in_cgroup.sh"
+        check "$component isolated session permits normal finalization" launch finishing
+        rm -f "$tree/bin/id" "$tree/$component/fuzz/run_in_cgroup.sh"
     fi
 
     # Shorten GNU timeout's durations without changing its signal policy.

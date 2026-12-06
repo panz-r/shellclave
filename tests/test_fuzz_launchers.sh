@@ -71,6 +71,39 @@ MOCK
     [ "$code" -eq 143 ] || fail "$component: cancelled build exited $code"
     [ ! -e "$tree/started" ] || fail "$component: workload started after cancel"
 
+    # Cancel between spawning setsid and establishing its new process group.
+    # Hold the actual launcher child at this boundary, without spawning any
+    # further subprocesses or touching a real cgroup.
+    cat > "$tree/bin/setsid" <<'SETSID'
+#!/usr/bin/env python3
+import os
+import time
+from pathlib import Path
+Path(os.environ["SETSID_READY"]).write_text(str(os.getpid()))
+while True:
+    time.sleep(0.1)
+SETSID
+    chmod +x "$tree/bin/setsid"
+    rm -f "$tree/setsid-ready"
+    PATH="$tree/bin:$PATH" SETSID_READY="$tree/setsid-ready" FUZZ_BUILD_DIR="$tree/build" \
+        bash "$launcher" 1 60 >"$tree/pre-session.log" 2>&1 &
+    pid=$!
+    for _ in {1..100}; do [ -s "$tree/setsid-ready" ] && break; sleep 0.05; done
+    pending=$(cat "$tree/setsid-ready" 2>/dev/null || echo 0)
+    kill -TERM "$pid"
+    wait "$pid"; code=$?
+    [ "$code" -eq 143 ] || fail "$component: pre-session cancellation exited $code"
+    if [ "$pending" -le 1 ]; then
+        fail "$component: setsid fixture never started"
+    else
+        state=$(ps -o stat= -p "$pending" 2>/dev/null || true)
+        if [ -n "$state" ] && [[ "$state" != Z* ]]; then
+            fail "$component: setsid child $pending survived pre-session cancellation"
+            kill -KILL "$pending" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$tree/bin/setsid"
+
     # Cancelled while the fuzzer runs: the fuzzer and its group are gone.
     rm -f "$tree/started" "$tree/fuzzer.pid"
     PATH="$tree/bin:$PATH" FUZZ_BUILD_DIR="$tree/build" \

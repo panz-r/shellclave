@@ -19,13 +19,13 @@ if (( $# > 2 )) || [[ ! "$WORKERS" =~ ^[1-9][0-9]{0,8}$ ]] ||
     echo "usage: $0 [workers] [duration_seconds] (positive decimal integers, at most 9 digits)" >&2
     exit 2
 fi
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${FUZZ_BUILD_DIR:-$REPO_ROOT/build-fuzz}"
 # libFuzzer's -jobs logs are relative to its working directory. Resolve the
 # build path before changing into the private session log directory.
 mkdir -p "$BUILD_DIR"
-BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"
+BUILD_DIR="$(CDPATH= cd -- "$BUILD_DIR" && pwd)"
 # A timestamp alone repeats within a second: the unique suffix keeps two
 # sessions' logs apart.
 mkdir -p "$SCRIPT_DIR/logs"
@@ -39,14 +39,30 @@ SESSION_DIR="$(mktemp -d "$SESSION_ROOT/XXXXXX")"
 FUZZER_PID=""
 # The fuzzer runs in a process group of its own: cancelling the session stops
 # that group, and only it, before the session directory is removed.
+fuzzer_child_active() {
+  jobs -pr | grep -Fx "$FUZZER_PID" >/dev/null ||
+    jobs -ps | grep -Fx "$FUZZER_PID" >/dev/null
+}
 cleanup() {
   if [ -n "$FUZZER_PID" ]; then
-    kill -TERM -- "-$FUZZER_PID" 2>/dev/null || true
+    # setsid may not yet have established the new process group. Only
+    # fall back to the positive PID while it is still our own job.
+    if ! kill -TERM -- "-$FUZZER_PID" 2>/dev/null &&
+      fuzzer_child_active; then
+      kill -TERM "$FUZZER_PID" 2>/dev/null || true
+    fi
     for _ in 1 2 3 4 5; do
-      kill -0 -- "-$FUZZER_PID" 2>/dev/null || break
+      if ! kill -0 -- "-$FUZZER_PID" 2>/dev/null &&
+        ! fuzzer_child_active; then
+        break
+      fi
       sleep 1
     done
-    kill -KILL -- "-$FUZZER_PID" 2>/dev/null || true
+    if ! kill -KILL -- "-$FUZZER_PID" 2>/dev/null &&
+      fuzzer_child_active; then
+      kill -KILL "$FUZZER_PID" 2>/dev/null || true
+    fi
+    wait "$FUZZER_PID" 2>/dev/null || true
   fi
   rm -rf "$SESSION_DIR"
 }
