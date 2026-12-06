@@ -3075,6 +3075,99 @@ TEST(bash_stdin_code_printf_last_opaque_format) {
   pass_count++;
 }
 
+/* ANSI-C quoting can preserve the backslash and newline in an environment
+ * value. Bash's startup expansion then removes the pair. Do not confuse
+ * that re-expansion with ordinary script pathname lookup. */
+TEST(bash_stdin_code_startup_escaped_newline) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=$'/dev/std\\\\\\nin' bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=$'/dev/f\\\\\\nd/0' bash --posix -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=$'/dev/std\\\\\\nin'; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV=$'/dev/std\\\\\\nin'; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=$'/dev/std\\\\\\nin' bash -p -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash $'/dev/std\\\\\\nin'", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile $'/dev/std\\\\\\nin' -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=$'/dev/std\\nin' bash -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=$'/dev/std\\\\in' bash -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
+/* The invocation parser cannot turn off a restricted flag already selected
+ * by -r or --restricted. The basename rbash alone does not set that flag
+ * until after option processing. */
+TEST(bash_stdin_code_restricted_option_error) {
+  static const startup_filename_case_t cases[] = {
+      {"bash -r +r", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --restricted +r -s --", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -restricted +r", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -nr +r", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin bash -r +r -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/stdin; bash -r +r -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -r +O restricted_shell +r", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash +r", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash +r -r", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -r +n", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"rbash +r", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -r -- +r", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash -r -s -- +r", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
+/* Bash applies the declaration's accumulated attribute removals after its
+ * additions. Both +l and -u cancel a requested lowercase attribute. */
+TEST(bash_stdin_code_lowercase_attribute_conflict) {
+  static const startup_filename_case_t cases[] = {
+      {"declare +l -lx BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -l +l -x BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -lux BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -ulx BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"typeset -u -l -x ENV=/DEV/STDIN; bash --posix -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -l -u +u -x BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -l +l -x BASH_ENV=/dev/null; BASH_ENV=/DEV/STDIN; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -lx BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare +u -lx BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare +l -lx BASH_ENV=/dev/stdin; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare -lx BASH_ENV=/dev/null; BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
+TEST(stdin_code_kornshell_names) {
+  static const startup_filename_case_t cases[] = {
+      {"ksh93", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"/usr/bin/ksh93", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"command ksh93 -c :", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"exec rksh93", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"'/bin/rksh93'", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ksh93-helper", "/", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -15972,6 +16065,152 @@ TEST(validation_rejects_fixed_bash_stdin_mode_conflict) {
   pass_count++;
 }
 
+/* Use actual argv truncation, then alter just the claimed consumption mode. */
+static shell_dep_cmd_t *truncated_stdin_command(shell_dep_graph_t *graph,
+                                                const char *source,
+                                                unsigned retained) {
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_tokens_per_cmd = retained;
+  ASSERT(shell_dep_graph_parse(source, strlen(source), "/", &limits, graph) ==
+         SHELL_DEP_ETRUNC);
+  ASSERT(graph->status & SHELL_DEP_STATUS_TRUNCATED);
+  ASSERT(shell_dep_graph_validate(graph).valid);
+  int owner = find_first_cmd(graph);
+  ASSERT(owner >= 0);
+  ASSERT(graph->nodes[owner].cmd.token_count == retained);
+  return &graph->nodes[owner].cmd;
+}
+
+TEST(validation_rejects_retained_exec_option_error) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    unsigned retained;
+  } cases[] = {
+      {"exec -Z bash", 2},
+      {"command exec -Z bash", 3},
+      {"builtin exec -c -Z bash", 4},
+      {"exec -a name -Z bash", 4},
+  };
+  for (unsigned k = 0; k < sizeof(cases) / sizeof(*cases); ++k) {
+    shell_dep_cmd_t *cmd =
+        truncated_stdin_command(&graph, cases[k].source, cases[k].retained);
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE);
+    cmd->effective_command_known = false;
+    cmd->effective_command_token = 0;
+    cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* An alias operand missing from the retained argv is not a terminal error. */
+  shell_dep_cmd_t *cmd =
+      truncated_stdin_command(&graph, "exec -a name bash", 2);
+  cmd->effective_command_known = false;
+  cmd->effective_command_token = 0;
+  cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+  ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_EXECUTES);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_retained_exec_error_implicit_dup) {
+  shell_dep_graph_t graph;
+  shell_dep_cmd_t *cmd = truncated_stdin_command(&graph, "exec -Z arg |& b", 2);
+  ASSERT(!cmd->has_redirections);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0 && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_FD_OPEN) == UINT32_MAX);
+  graph.edges[graph.edge_count++] =
+      (shell_dep_edge_t){.from = (uint32_t)owner,
+                         .to = (uint32_t)owner,
+                         .type = SHELL_EDGE_FD_OPEN,
+                         .dir = SHELL_DIR_FORWARD,
+                         .source_fd = 1,
+                         .target_fd = 2,
+                         .flags = SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP};
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* An incomplete -a can still become a descriptor-only exec. */
+  cmd = truncated_stdin_command(&graph, "exec -a name |& b", 2);
+  ASSERT(!cmd->has_redirections);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_FD_OPEN) != UINT32_MAX);
+  pass_count++;
+}
+
+TEST(validation_rejects_retained_command_string_stdin) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    unsigned retained;
+  } cases[] = {
+      {"bash -c :", 2},
+      {"command bash -c :", 3},
+      {"exec -a name bash -c :", 5},
+      {"bash -c -- :", 3},
+      {"bash -Dc :", 2},
+  };
+  for (unsigned k = 0; k < sizeof(cases) / sizeof(*cases); ++k) {
+    shell_dep_cmd_t *cmd =
+        truncated_stdin_command(&graph, cases[k].source, cases[k].retained);
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_retained_dump_executes) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "bash -D -s --",
+      "bash +D -s --",
+      "bash --dump-strings -s --",
+      "bash --dump-po-strings -s --",
+      "bash -D +n -s --",
+  };
+  for (unsigned k = 0; k < sizeof(sources) / sizeof(*sources); ++k) {
+    shell_dep_cmd_t *cmd = truncated_stdin_command(&graph, sources[k], 2);
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_PARSES);
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    /* An omitted command string or script operand can still rule out stdin. */
+    cmd->stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_retained_alias_mode_conflict) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    unsigned retained;
+    shell_dep_stdin_code_t mode;
+  } cases[] = {
+      {"bash -n -- /dev/stdin a", 4, SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash /dev/stdin a", 2, SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -n /dev/fd/0 a", 3, SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -- \"$script\" a", 3, SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash --pretty-print -- /dev/stdin a", 4, SHELL_DEP_STDIN_CODE_PARSES},
+  };
+  for (unsigned k = 0; k < sizeof(cases) / sizeof(*cases); ++k) {
+    shell_dep_cmd_t *cmd =
+        truncated_stdin_command(&graph, cases[k].source, cases[k].retained);
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    cmd->stdin_code = cases[k].mode;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    cmd->stdin_code = cases[k].mode == SHELL_DEP_STDIN_CODE_PARSES
+                          ? SHELL_DEP_STDIN_CODE_EXECUTES
+                          : SHELL_DEP_STDIN_CODE_PARSES;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_foreign_file_setup_operand) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {"{ a >f x >g; }; { b >h; }",
@@ -16152,6 +16391,10 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_login_alias_basename);
   RUN(bash_stdin_code_su_login_startup);
   RUN(bash_stdin_code_printf_last_opaque_format);
+  RUN(bash_stdin_code_startup_escaped_newline);
+  RUN(bash_stdin_code_restricted_option_error);
+  RUN(bash_stdin_code_lowercase_attribute_conflict);
+  RUN(stdin_code_kornshell_names);
   RUN(declaration_option_bundles);
   RUN(bash_stdin_code_benign_declaration_options);
   RUN(posix_brace_group_input_and_redirect);
@@ -16491,6 +16734,11 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_cross_group_file_operands);
   RUN(validation_rejects_duplicate_static_file_comparison);
   RUN(validation_rejects_fixed_bash_stdin_mode_conflict);
+  RUN(validation_rejects_retained_exec_option_error);
+  RUN(validation_rejects_retained_exec_error_implicit_dup);
+  RUN(validation_rejects_retained_command_string_stdin);
+  RUN(validation_rejects_retained_dump_executes);
+  RUN(validation_rejects_retained_alias_mode_conflict);
   RUN(validation_rejects_foreign_file_setup_operand);
   RUN(validation_rejects_argv_as_file_setup_operand);
 

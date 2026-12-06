@@ -1219,6 +1219,10 @@ static SHELL_NONNULL(3) bool dep_static_word_byte(unsigned char byte,
   dep_static_word_t *word = context;
   if (position < DEP_WORD_HEAD)
     word->head[position] = (char)byte;
+  /* A stored escaped newline can disappear when Bash expands BASH_ENV/ENV
+   * at startup, even if quote removal in the parent preserved both bytes. */
+  if (position && byte == '\n' && word->tail[DEP_WORD_TAIL - 1] == '\\')
+    word->startup_reexpansion_possible = true;
   memmove(word->tail, word->tail + 1, DEP_WORD_TAIL - 1);
   word->tail[DEP_WORD_TAIL - 1] = (char)byte;
   word->length = position + 1;
@@ -1519,9 +1523,14 @@ static SHELL_NONNULL(1) bool dep_word_is_single_argument(
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
     dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command,
                         dep_bash_startup_env_t inherited, bool incomplete,
-                        bool *stdin_required) {
+                        bool *stdin_required,
+                        shell_dep_stdin_code_t *positive_mode) {
   if (stdin_required)
     *stdin_required = false;
+  /* The retained prefix can constrain positive stdin claims even when the
+   * suffix leaves stdin selection unknown. */
+  if (positive_mode)
+    *positive_mode = SHELL_DEP_STDIN_CODE_UNKNOWN;
   static const char *const long_options[] = {
       "debug",     "debugger",   "dump-po-strings", "dump-strings",
       "help",      "init-file",  "login",           "noediting",
@@ -1530,7 +1539,7 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
   bool longs = true, command_string = false, stdin_flag = false, noexec = false,
        dump_strings = false, pretty_print = false, interactive = false,
        startup_stdin_possible = false, posix_mode = false, norc = false,
-       privileged = false;
+       privileged = false, restricted = false;
   dep_bash_exec_startup_t exec = dep_bash_exec_startup_options(tokens, command);
   bool login = exec.login;
   dep_bash_startup_env_t env = dep_bash_startup_env(tokens, command, inherited);
@@ -1573,9 +1582,11 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
         const char *name = long_options[match];
         if (!strcmp(name, "help") || !strcmp(name, "version"))
           return SHELL_DEP_STDIN_CODE_NONE;
-        if (!strcmp(name, "dump-strings") || !strcmp(name, "dump-po-strings"))
+        if (!strcmp(name, "dump-strings") || !strcmp(name, "dump-po-strings")) {
           dump_strings = true;
-        else if (!strcmp(name, "pretty-print"))
+          if (positive_mode && !command_string)
+            *positive_mode = SHELL_DEP_STDIN_CODE_PARSES;
+        } else if (!strcmp(name, "pretty-print"))
           pretty_print = true;
         else if (!strcmp(name, "posix"))
           posix_mode = true;
@@ -1583,6 +1594,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
           login = true;
         else if (!strcmp(name, "norc"))
           norc = true;
+        else if (!strcmp(name, "restricted"))
+          restricted = true;
         else if (!strcmp(name, "rcfile") || !strcmp(name, "init-file")) {
           uint32_t operand = i + 1;
           while (operand < tokens->count &&
@@ -1615,9 +1628,11 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
     bool minus = word.head[0] == '-';
     for (size_t k = 1; k < word.length; k++) {
       char letter = word.head[k];
-      if (letter == 'c')
+      if (letter == 'c') {
         command_string = true;
-      else if (letter == 's')
+        if (positive_mode)
+          *positive_mode = SHELL_DEP_STDIN_CODE_NONE;
+      } else if (letter == 's')
         stdin_flag = true;
       else if (letter == 'i')
         interactive = minus;
@@ -1625,11 +1640,19 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
         noexec = minus;
       else if (letter == 'p')
         privileged = minus;
-      else if (letter == 'l')
+      else if (letter == 'r') {
+        /* Bash rejects +r once restricted mode has been selected, even
+         * during invocation option processing, before reading any input. */
+        if (restricted && !minus)
+          return SHELL_DEP_STDIN_CODE_NONE;
+        restricted = minus;
+      } else if (letter == 'l')
         login = true; /* Both signs select a login shell. */
-      else if (letter == 'D')
+      else if (letter == 'D') {
         dump_strings = true; /* +D dumps too, and neither -n nor +n undoes it */
-      else if (letter == 'o' || letter == 'O') {
+        if (positive_mode && !command_string)
+          *positive_mode = SHELL_DEP_STDIN_CODE_PARSES;
+      } else if (letter == 'o' || letter == 'O') {
         /* The next word is the option name; without one, Bash lists. */
         uint32_t operand = i + 1;
         while (operand < tokens->count &&
@@ -1670,6 +1693,12 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
       return incomplete ? SHELL_DEP_STDIN_CODE_UNKNOWN
                         : SHELL_DEP_STDIN_CODE_NONE;
   }
+  shell_dep_stdin_code_t mode =
+      noexec || dump_strings || (pretty_print && !interactive)
+          ? SHELL_DEP_STDIN_CODE_PARSES
+          : SHELL_DEP_STDIN_CODE_EXECUTES;
+  if (positive_mode && options_ended && !command_string)
+    *positive_mode = mode;
   bool operand = false;
   for (; !command_string && !stdin_flag && i < tokens->count; i++) {
     if (dep_skip_nonargument(tokens, &i))
@@ -1701,9 +1730,7 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
     return SHELL_DEP_STDIN_CODE_UNKNOWN;
   if (stdin_required)
     *stdin_required = stdin_flag && options_ended;
-  return noexec || dump_strings || (pretty_print && !interactive)
-             ? SHELL_DEP_STDIN_CODE_PARSES
-             : SHELL_DEP_STDIN_CODE_EXECUTES;
+  return mode;
 }
 
 /* The stdin-code fact for a simple command whose executed target is
@@ -1721,11 +1748,11 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
   if (dep_static_word_names(&name, "bash") ||
       dep_static_word_names(&name, "rbash"))
     return dep_bash_stdin_code(tokens, command, (dep_bash_startup_env_t){0},
-                               false, NULL);
+                               false, NULL, NULL);
   /* Other shell interpreters are not modeled. */
-  static const char *const shells[] = {"sh",   "dash", "ash",  "ksh",
-                                       "mksh", "zsh",  "yash", "posh",
-                                       "fish", "csh",  "tcsh", "busybox"};
+  static const char *const shells[] = {
+      "sh",  "dash", "ash",  "ksh",  "ksh93", "rksh93", "mksh",
+      "zsh", "yash", "posh", "fish", "csh",   "tcsh",   "busybox"};
   for (size_t i = 0; i < sizeof(shells) / sizeof(shells[0]); i++)
     if (dep_static_word_names(&name, shells[i]))
       return SHELL_DEP_STDIN_CODE_UNKNOWN;
@@ -1916,7 +1943,7 @@ static SHELL_NONNULL(1) bool dep_prior_export_may_feed_bash(
   for (uint32_t i = 0; i < cmd->token_count; ++i)
     argv.tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
   return dep_bash_stdin_code(&argv, cmd->effective_command_token, env, false,
-                             NULL) != SHELL_DEP_STDIN_CODE_NONE;
+                             NULL, NULL) != SHELL_DEP_STDIN_CODE_NONE;
 }
 
 /* Share the contextual replay with the public validator. A NULL update
@@ -2010,7 +2037,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       }
       if (replaced &&
           dep_bash_stdin_code(&argv, cmd->effective_command_token,
-                              (dep_bash_startup_env_t){0}, false,
+                              (dep_bash_startup_env_t){0}, false, NULL,
                               NULL) == SHELL_DEP_STDIN_CODE_UNKNOWN) {
         if (!update)
           return false;
@@ -2055,7 +2082,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     if (export_builtin || declaration) {
       bool exports = export_builtin;
       bool disables_export = false, unexports = false, lowercases = false;
-      bool global = false;
+      bool removes_lowercase = false, global = false;
       uint32_t first_operand = cmd->effective_command_token + 1;
       for (; first_operand < cmd->token_count; ++first_operand) {
         dep_token_t word = {cmd->tokens[first_operand],
@@ -2085,8 +2112,12 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
           exports |= option.sign == '-';
           unexports |= option.sign == '+';
         }
-        if (option.lowercase_flag)
-          lowercases = option.sign == '-';
+        /* Bash accumulates attribute additions and removals separately.
+         * Enabling uppercase also removes lowercase; removals win even
+         * when a later flag requests the same attribute again. */
+        lowercases |= option.lowercase_flag && option.sign == '-';
+        removes_lowercase |= (option.lowercase_flag && option.sign == '+') ||
+                             (option.uppercase_flag && option.sign == '-');
         global |= option.global;
       }
       if (disables_export)
@@ -2094,8 +2125,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       for (uint32_t i = first_operand; i < cmd->token_count; ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
         dep_stdin_note_export_word(&word, &state, exports, unexports,
-                                   lowercases, global || export_builtin,
-                                   prefixes[node]);
+                                   lowercases && !removes_lowercase,
+                                   global || export_builtin, prefixes[node]);
       }
       continue;
     }
@@ -3778,6 +3809,7 @@ typedef struct {
   dep_exec_kind_t kind;
   dep_token_t target;
   bool persistent_redirects;
+  bool terminal_option_error;
   uint8_t outcomes;
 } dep_exec_analysis_t;
 
@@ -5940,6 +5972,9 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
   if (phases & (OPTIONS | OPERAND))
     outcomes |= DEP_STATUS_MAY_SUCCEED;
   result.outcomes = outcomes;
+  /* An invalid retained option has no remaining argv role. Unlike a missing
+   * -a operand, appending more words cannot make it a valid invocation. */
+  result.terminal_option_error = !phases && outcomes == DEP_STATUS_MAY_FAIL;
   result.persistent_redirects =
       persistent && (outcomes & DEP_STATUS_MAY_SUCCEED) != 0;
   if (outcomes == DEP_STATUS_TERMINAL && !unknown_target && have_target) {
@@ -20285,6 +20320,8 @@ static bool dep_validation_truncated_stdin_code(const shell_dep_cmd_t *cmd) {
     return cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE;
   if (dep_token_static_equals(word, "exec")) {
     dep_exec_analysis_t exec = dep_analyze_exec(&argv, effective, persistent);
+    if (exec.terminal_option_error)
+      return cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE;
     if (exec.kind != DEP_EXEC_REPLACE) {
       /* A runtime-dependent replacement already reached in the prefix
        * cannot become a single known target by appending more words. An
@@ -20306,8 +20343,14 @@ static bool dep_validation_truncated_stdin_code(const shell_dep_cmd_t *cmd) {
   if (dep_static_word_names(&name, "bash") ||
       dep_static_word_names(&name, "rbash")) {
     bool stdin_required;
-    shell_dep_stdin_code_t retained = dep_bash_stdin_code(
-        &argv, effective, (dep_bash_startup_env_t){0}, true, &stdin_required);
+    shell_dep_stdin_code_t positive_mode;
+    shell_dep_stdin_code_t retained =
+        dep_bash_stdin_code(&argv, effective, (dep_bash_startup_env_t){0}, true,
+                            &stdin_required, &positive_mode);
+    if (cmd->stdin_code != SHELL_DEP_STDIN_CODE_NONE &&
+        positive_mode != SHELL_DEP_STDIN_CODE_UNKNOWN &&
+        cmd->stdin_code != positive_mode)
+      return false;
     return (!stdin_required && cmd->stdin_code == SHELL_DEP_STDIN_CODE_NONE) ||
            retained == SHELL_DEP_STDIN_CODE_UNKNOWN ||
            retained == cmd->stdin_code;
@@ -20356,7 +20399,8 @@ static bool dep_validation_possible_persistent_exec(const shell_dep_cmd_t *cmd,
     return false;
   dep_exec_analysis_t exec = dep_analyze_exec(&argv, effective, persistent);
   return exec.persistent_redirects ||
-         (truncated && exec.kind != DEP_EXEC_REPLACE);
+         (truncated && exec.kind != DEP_EXEC_REPLACE &&
+          !exec.terminal_option_error);
 }
 
 /* A predicate observation keeps source spelling, so use the owner's word

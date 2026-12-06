@@ -478,7 +478,8 @@ typedef enum {
  * Quoted and escaped builtin export
  * operands are also recognized after quote removal. Since Bash re-expands a
  * stored BASH_ENV/ENV filename at startup, even a literal, quote-removed value
- * containing parameter/command substitution syntax or a leading tilde may
+ * containing parameter/command substitution syntax, a leading tilde, or
+ * an escaped newline may
  * acquire an fd-zero spelling. Such values are likewise UNKNOWN. Since
  * reachability and runtime environment effects are not proven, such a
  * possibility makes the later command UNKNOWN rather than a definite NONE.
