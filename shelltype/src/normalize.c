@@ -1116,6 +1116,74 @@ static bool span_is_long_option(st_text_span_t token) {
   return true;
 }
 
+static bool span_is_ipv6(st_text_span_t token);
+
+/* A bracketed URI host is an IP literal, not a registered name or IPv4
+ * address. Preserve IPvFuture and the classifier's scoped IPv6 spelling. */
+static bool span_is_uri_ip_literal(st_text_span_t token) {
+  if (span_is_ipv6(token))
+    return true;
+  if (token.length < 4 || (token.data[0] != 'v' && token.data[0] != 'V'))
+    return false;
+  size_t i = 1;
+  while (i < token.length && shell_ascii_xdigit((unsigned char)token.data[i]))
+    i++;
+  if (i == 1 || i + 1 >= token.length || token.data[i++] != '.')
+    return false;
+  for (; i < token.length; i++) {
+    unsigned char c = (unsigned char)token.data[i];
+    if (!shell_ascii_alnum(c) && !strchr("-._~!$&'()*+,;=:", c))
+      return false;
+  }
+  return true;
+}
+
+/* RFC 3986 registered names and userinfo share unreserved characters,
+ * sub-delimiters and percent escapes. Only userinfo also permits colons.
+ * Preserve the classifier's existing allowance for non-ASCII text. */
+static bool span_is_uri_authority_component(st_text_span_t token,
+                                            bool userinfo) {
+  for (size_t i = 0; i < token.length; i++) {
+    unsigned char c = (unsigned char)token.data[i];
+    if (c == '%') {
+      if (token.length - i < 3 ||
+          !shell_ascii_xdigit((unsigned char)token.data[i + 1]) ||
+          !shell_ascii_xdigit((unsigned char)token.data[i + 2]))
+        return false;
+      i += 2;
+    } else if (c < 0x80 && !shell_ascii_alnum(c) &&
+               !strchr("-._~!$&'()*+,;=", c) && !(userinfo && c == ':')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* HTTP paths, queries and fragments share pchar; slash and question mark
+ * delimit or occur within those components. A second raw # is invalid.
+ * As for authority components, preserve non-ASCII text. */
+static bool span_is_uri_tail(st_text_span_t token) {
+  bool fragment = false;
+  for (size_t i = 0; i < token.length; i++) {
+    unsigned char c = (unsigned char)token.data[i];
+    if (c == '#') {
+      if (fragment)
+        return false;
+      fragment = true;
+    } else if (c == '%') {
+      if (token.length - i < 3 ||
+          !shell_ascii_xdigit((unsigned char)token.data[i + 1]) ||
+          !shell_ascii_xdigit((unsigned char)token.data[i + 2]))
+        return false;
+      i += 2;
+    } else if (c < 0x80 && !shell_ascii_alnum(c) &&
+               !strchr("-._~!$&'()*+,;=:@/?", c)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool span_is_url(st_text_span_t token) {
   const char *colon = span_find(token, ':');
   if (!colon)
@@ -1150,7 +1218,9 @@ static bool span_is_url(st_text_span_t token) {
     bool userinfo = false;
     for (size_t i = host; i < end; i++) {
       if (token.data[i] == '@') {
-        if (userinfo)
+        if (userinfo ||
+            !span_is_uri_authority_component(
+                (st_text_span_t){token.data + host, i - host}, true))
           return false;
         userinfo = true;
         host = i + 1;
@@ -1168,15 +1238,17 @@ static bool span_is_url(st_text_span_t token) {
           return false;
         port++;
       }
-      if (port == host + 1 || port == end)
+      if (port == host + 1 || port == end ||
+          !span_is_uri_ip_literal(
+              (st_text_span_t){token.data + host + 1, port - host - 1}))
         return false;
       port++;
     } else {
-      while (port < end && token.data[port] != ':') {
-        if (token.data[port] == '[' || token.data[port] == ']')
-          return false;
+      while (port < end && token.data[port] != ':')
         port++;
-      }
+      if (!span_is_uri_authority_component(
+              (st_text_span_t){token.data + host, port - host}, false))
+        return false;
     }
     if (port < end) {
       if (token.data[port++] != ':')
@@ -1185,6 +1257,9 @@ static bool span_is_url(st_text_span_t token) {
         if (!shell_ascii_digit((unsigned char)token.data[port]))
           return false;
     }
+    if (!span_is_uri_tail(
+            (st_text_span_t){token.data + end, token.length - end}))
+      return false;
   }
   return true;
 }
@@ -1839,14 +1914,19 @@ static bool span_is_glob_pattern(st_text_span_t token) {
    * candidate states instead of rescanning suffixes. */
   enum { HEAD = 1u, NEGATED = 2u, BODY = 4u };
   unsigned states = 0;
-  bool wild = false;
+  bool wild = false, pending_operator = false;
   for (size_t i = 0; i < token.length; i++) {
     char c = token.data[i];
     bool escaped = c == '\\' && i + 1 < token.length;
     if (escaped)
       c = token.data[++i];
-    if (!escaped && memchr(operators, c, sizeof(operators) - 1))
-      return false;
+    if (!escaped && memchr(operators, c, sizeof(operators) - 1)) {
+      /* Operator bytes are literal bracket members. Preserve the existing
+       * rejection outside brackets, including candidates that never close. */
+      if (!states)
+        return false;
+      pending_operator = true;
+    }
     if (!escaped && (c == '*' || c == '?'))
       wild = true;
     unsigned next = 0;
@@ -1860,16 +1940,20 @@ static bool span_is_glob_pattern(st_text_span_t token) {
       }
     }
     if (states & BODY) {
-      if (!escaped && c == ']')
+      if (!escaped && c == ']') {
         wild = true;
-      else
+        pending_operator = false;
+        /* A complete bracket wins over overlapping candidates begun within
+         * it. Those must not admit a later, outside operator. */
+        next = 0;
+      } else
         next |= BODY;
     }
     if (!escaped && c == '[')
       next |= HEAD;
     states = next;
   }
-  return wild;
+  return wild && !pending_operator;
 }
 
 static bool span_is_range(st_text_span_t token) {
