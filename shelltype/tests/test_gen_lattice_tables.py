@@ -60,6 +60,13 @@ def main() -> None:
     # An inactive but intact declaration must not hide a changed live table.
     inactive_table = "#if 0\nconst st_token_type_t " + old_table + "\n#endif\n"
     inactive_damage = inactive_table + damage["join"]
+    # C removes a backslash-newline pair before recognizing // comments.
+    # The next physical line of the ANY row disappears, leaving a valid but
+    # short initializer whose missing tail is zero-filled by the compiler.
+    start = original.index("/* ST_TYPE_ANY */")
+    first_line = original.index("\n", original.index("{", start))
+    continued_comment = (original[:first_line + 1] + "// erase next line \\"
+                         + "\n" + original[first_line + 1:])
     # Adjacent row initializers without a comma are not valid positional C.
     missing_separator = re.sub(r"\},(\s*/\* ST_TYPE_)", r"}\1", original,
                                count=1)
@@ -76,6 +83,8 @@ def main() -> None:
             "trailing-column-comma": re.sub(
                 r"(ST_TYPE_ANY)\}", r"\1,}", original, count=1),
             "spaced-terminator": original.replace("};", "} ;"),
+            "spliced-token": original.replace("ST_TYPE_ANY}",
+                                              "ST_TYPE_" + "\\" + "\nANY}", 1),
         }
         for name, text in equivalent.items():
             assert text != original, name
@@ -85,6 +94,7 @@ def main() -> None:
             assert result.returncode == 0, (name, result.stdout, result.stderr)
         for name, text in (("comment-hides-damage", hidden_damage),
                            ("missing-row-separator", missing_separator),
+                           ("continued-line-comment", continued_comment),
                            ("inactive-table-hides-damage", inactive_damage)):
             changed = Path(temporary) / f"{name}.c"
             changed.write_text(text, encoding="utf-8")

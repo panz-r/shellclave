@@ -378,6 +378,9 @@ def generate_compat_table(le_matrix: Dict[str, Dict[str, bool]]) -> str:
 
 def parse_hand_coded_tables(c: str) -> Tuple[List[List[str]], List[List[str]]]:
     """Read positional initializers, not the non-semantic C row comments."""
+    # C translation phase 2 removes physical backslash-newline pairs before
+    # phase 3 recognizes comments or tokens. Match the live initializers.
+    c = c.replace("\\\n", "")
     # Ignore comment and quoted-literal contents before locating declarations
     # or closing braces. The generated tables contain only enums and bools.
     c = re.sub(
