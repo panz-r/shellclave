@@ -340,13 +340,14 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       pos = serialize_node(node->child, buffer, buffer_size, pos);
     }
     // Add redirect
-    if (node->redirect_fd >= 0) {
+    if (node->redirect_fd >= 0 || node->is_stderr_redirect) {
+      int fd = node->redirect_fd >= 0 ? node->redirect_fd : 2;
       /* An IO number must start a new token, not extend the preceding
        * command/argument word (e.g. "echo2>" redirects stdout). */
       if (node->child)
         pos = append_str(buffer, buffer_size, pos, " ");
       char fd_str[16];
-      snprintf(fd_str, sizeof(fd_str), "%d", node->redirect_fd);
+      snprintf(fd_str, sizeof(fd_str), "%d", fd);
       pos = append_str(buffer, buffer_size, pos, fd_str);
     }
     if (node->is_stderr_redirect) {
@@ -399,7 +400,10 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
     }
     // Only output closing delimiter if heredoc is valid/closed
     if (node->is_valid) {
-      pos = append_str(buffer, buffer_size, pos, "\n");
+      /* Only an unterminated, nonempty body needs a separating newline. */
+      const char *body = node->child ? node->child->value : NULL;
+      if (body && *body && body[strlen(body) - 1] != '\n')
+        pos = append_str(buffer, buffer_size, pos, "\n");
       if (node->value)
         pos = append_str(buffer, buffer_size, pos, node->value);
     }

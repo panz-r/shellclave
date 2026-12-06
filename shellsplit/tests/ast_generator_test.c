@@ -349,6 +349,17 @@ static int verify_generator_oracle(void) {
   failed +=
       verify_ast_fixture("descriptor boundary", ast, "echo 2> /tmp/out", true);
 
+  for (size_t append = 0; append < 2; append++) {
+    ast = shell_ast_create();
+    ast->root =
+        shell_ast_add_redirect(ast, shell_ast_add_command(ast, "echo"),
+                               "/tmp/out", -1, false, append != 0, true);
+    ast->has_valid_structure = true;
+    failed += verify_ast_fixture(
+        "implicit stderr descriptor", ast,
+        append ? "echo 2>> /tmp/out" : "echo 2> /tmp/out", true);
+  }
+
   ast = shell_ast_create();
   shell_ast_add_unclosed_brace(ast);
   failed +=
@@ -358,6 +369,17 @@ static int verify_generator_oracle(void) {
   ast->root = shell_ast_add_heredoc(ast, "EOF", "payload");
   ast->has_valid_structure = true;
   failed += verify_ast_fixture("heredoc body node accounting", ast,
+                               "<<EOF\npayload\nEOF", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_heredoc(ast, "EOF", "");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("empty heredoc body", ast, "<<EOF\nEOF", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_heredoc(ast, "EOF", "payload\n");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("newline-terminated heredoc body", ast,
                                "<<EOF\npayload\nEOF", true);
 
   ast = shell_ast_create();

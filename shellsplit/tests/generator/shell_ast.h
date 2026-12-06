@@ -42,7 +42,7 @@ typedef struct ast_node {
   /* Loop iteration name or case pattern for control-compound test nodes. */
   char *control_word;
   char *redirect_target;   // File for redirect
-  int redirect_fd;         // File descriptor for redirect (-1 for none)
+  int redirect_fd;         // Explicit descriptor (-1 for operator default)
   bool is_input_redirect;  // true for <, false for >
   bool is_append;          // true for >>
   bool is_stderr_redirect; // true for 2>
