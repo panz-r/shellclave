@@ -14,6 +14,37 @@ source = project.read_text(encoding="utf-8")
 function = re.search(r"^  function\(shellclave_stage_smoke_seeds .*?^  endfunction\(\)",
                      source, re.MULTILINE | re.DOTALL)
 assert function is not None
+# The staging directory is replaced, so it must not contain a selected
+# input or the resolved target of a selected symlink. Validate before
+# deleting anything, in both the configure-time and staging paths.
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    helper = Path(__file__).resolve().parents[1] / "scripts/stage_fuzz_seeds.py"
+    destination = root / "destination"
+    seed = destination / "nested/seed"
+    seed.parent.mkdir(parents=True)
+    seed.write_bytes(b"original seed")
+    alias = root / "alias"
+    alias.symlink_to(seed)
+    outside = root / "outside"
+    outside.write_bytes(b"outside seed")
+    link_inside = destination / "link"
+    link_inside.symlink_to(outside)
+    indirect = root / "indirect"
+    indirect.symlink_to(link_inside)
+    for source in (seed, alias, link_inside, indirect):
+        for options in (["--check"], []):
+            result = subprocess.run(
+                [sys.executable, str(helper), *options, str(destination),
+                 str(source)], capture_output=True, timeout=10)
+            assert result.returncode != 0, (source, options, result.stderr)
+            assert b"inside staging destination" in result.stderr
+            assert seed.read_bytes() == b"original seed"
+            assert all(p.is_symlink() for p in (alias, link_inside, indirect))
+    subprocess.run([sys.executable, str(helper), str(destination), str(outside)],
+                   check=True, timeout=10)
+    assert (destination / "outside").read_bytes() == outside.read_bytes()
+
 # No C/C++ toolchain or external library is needed by the staging recipe.
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
@@ -64,9 +95,50 @@ with tempfile.TemporaryDirectory() as temporary:
     second.parent.mkdir()
     second.write_bytes(b"second")
     destination = root / "duplicate-stage"
+    destination.mkdir()
+    sentinel = destination / "sentinel"
+    sentinel.write_bytes(b"keep")
     for mode in (["--check"], []):
         result = subprocess.run([sys.executable, str(project_dir / helper),
                                  *mode, str(destination), str(seed), str(second)],
                                 capture_output=True, timeout=10)
         assert result.returncode != 0, "duplicate seed filename accepted"
-        assert not destination.exists(), "invalid seed set published"
+        assert b"duplicate" in result.stderr
+        assert list(destination.iterdir()) == [sentinel], "invalid seed set published"
+        assert sentinel.read_bytes() == b"keep"
+
+    # Staging is destructive to its destination, not to the selected source
+    # files. Reject overlap during both configuration checks and staging.
+    for link in (False, True):
+        for mode in (["--check"], []):
+            destination = root / "overlapping-stage"
+            source = destination / "nested" / "seed"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            if link:
+                source.symlink_to(second)
+            else:
+                source.write_bytes(b"original")
+            result = subprocess.run([sys.executable, str(project_dir / helper),
+                                     *mode, str(destination), str(source)],
+                                    capture_output=True, timeout=10)
+            assert result.returncode != 0, "overlapping seed destination accepted"
+            assert source.exists(), "selected seed was removed"
+            assert source.read_bytes() == (b"second" if link else b"original")
+            source.unlink()
+
+    # CMake false constants are also legal filenames. A one-entry manifest
+    # containing one of them must not be mistaken for an empty list.
+    for name in ("0", "OFF", "NO"):
+        (seed_dir / name).write_bytes(b"selected")
+        cmake_file = project_dir / "CMakeLists.txt"
+        cmake_file.write_text(
+            "cmake_minimum_required(VERSION 3.20)\n"
+            "project(seed_stage NONE)\n"
+            f'set(Python3_EXECUTABLE "{sys.executable}")\n'
+            f"set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS {name})\n"
+            + function.group(0) + "\nshellclave_stage_smoke_seeds(shellsplit)\n",
+            encoding="utf-8")
+        subprocess.run([cmake, "-S", str(project_dir), "-B", str(build)],
+                       check=True, timeout=10)
+        subprocess.run(stage, check=True, timeout=10)
+        assert (build / "fuzz-smoke-seeds/shellsplit" / name).read_bytes() == b"selected"

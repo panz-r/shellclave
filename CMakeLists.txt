@@ -1126,7 +1126,7 @@ if(SHELLCLAVE_BUILD_FUZZERS)
     set(manifest "${SHELLCLAVE_${fuzzer_upper}_SMOKE_SEEDS}")
     set(smoke_seed_dir
       "${CMAKE_CURRENT_SOURCE_DIR}/${fuzzer_name}/fuzz/smoke-seeds")
-    if(NOT manifest)
+    if(manifest STREQUAL "")
       message(FATAL_ERROR "${fuzzer_name} smoke seed manifest is empty")
     endif()
     set(smoke_seed_files)
