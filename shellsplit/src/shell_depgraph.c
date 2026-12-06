@@ -1473,6 +1473,7 @@ static SHELL_NONNULL(1) dep_bash_startup_env_t
 typedef struct {
   bool may_sh;
   bool definitely_sh;
+  bool definitely_su;
   bool clear_env;
   bool login;
 } dep_bash_exec_startup_t;
@@ -1690,7 +1691,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
     return (startup_stdin_possible && interactive && !posix_mode && !norc &&
             !login && !exec.definitely_sh) ||
                    (env.bash_env && !interactive && !posix_mode &&
-                    !privileged && !exec.definitely_sh) ||
+                    !privileged && !exec.definitely_sh &&
+                    !(login && exec.definitely_su)) ||
                    (env.posix_env && interactive && !privileged &&
                     (posix_mode || exec.may_sh))
                ? SHELL_DEP_STDIN_CODE_UNKNOWN
@@ -1774,6 +1776,17 @@ static SHELL_NONNULL(1, 2) void dep_startup_note_value(
                    (var->lowercases && dep_startup_lowercase_may_fd_zero(word));
 }
 
+/* ENVVAR values retain the raw assignment-value spelling, including any
+ * expansion syntax. The document may outlive adjacent command nodes. */
+static SHELL_NONNULL(1, 2) void dep_startup_note_doc_value(
+    dep_prior_startup_var_t *var, const shell_dep_doc_t *doc) {
+  dep_token_t value = {doc->value, doc->value_len};
+  dep_static_word_t decoded = {0};
+  bool dynamic = (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) ||
+                 (value.len && !dep_static_word(&value, &decoded));
+  dep_startup_note_value(var, &decoded, dynamic);
+}
+
 typedef struct {
   char name[10];
   size_t name_length;
@@ -1846,7 +1859,8 @@ static SHELL_NONNULL(1, 2) unsigned dep_startup_operand_name(
 
 static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
     const dep_token_t *token, dep_prior_startup_state_t *state, bool exports,
-    bool unexports, bool lowercases) {
+    bool unexports, bool lowercases, bool global_or_export,
+    const shell_dep_doc_t *const prefixes[2]) {
   dep_startup_export_operand_t operand;
   bool dynamic;
   if (!dep_startup_export_operand(token, &operand, &dynamic))
@@ -1857,6 +1871,11 @@ static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
     return;
   dep_prior_startup_var_t *var =
       name == 1 ? &state->bash_env : &state->posix_env;
+  const shell_dep_doc_t *prefix = prefixes[name - 1];
+  /* An ordinary declaration changes a shadowing prefix, not its outer
+   * binding. Global declarations and export promotion cross that scope. */
+  if (prefix && !global_or_export && !exports)
+    return;
   var->lowercases |= lowercases;
   /* Do not erase earlier possibilities: this declaration may not be reached.
    * But an operand that explicitly removes export does not by itself supply
@@ -1866,6 +1885,8 @@ static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
   var->exported |= exports;
   if (operand.equals)
     dep_startup_note_value(var, &operand.value, dynamic || append);
+  else if (exports && prefix)
+    dep_startup_note_doc_value(var, prefix);
   else if (exports)
     var->possible = true; /* The preexisting value is not known to be safe. */
 }
@@ -1875,10 +1896,13 @@ static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
  * invalidate only a definite absence, not the command's syntax or reachability.
  */
 static SHELL_NONNULL(1, 2) void dep_stdin_note_written_name(
-    const dep_token_t *word, dep_prior_startup_state_t *state) {
-  if (state->bash_env.exported && dep_token_static_equals(word, "BASH_ENV"))
+    const dep_token_t *word, dep_prior_startup_state_t *state,
+    bool bash_shadowed, bool posix_shadowed) {
+  if (!bash_shadowed && state->bash_env.exported &&
+      dep_token_static_equals(word, "BASH_ENV"))
     state->bash_env.possible = true;
-  if (state->posix_env.exported && dep_token_static_equals(word, "ENV"))
+  if (!posix_shadowed && state->posix_env.exported &&
+      dep_token_static_equals(word, "ENV"))
     state->posix_env.possible = true;
 }
 
@@ -1906,6 +1930,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
    * edge order, which can differ after graph joins. Only active ENV edges
    * establish an assignment for this owner. */
   const shell_dep_doc_t *prefixes[SHELL_DEP_MAX_NODES][2] = {{0}};
+  uint8_t assignment_vars[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t e = 0; e < graph->edge_count; ++e) {
     const shell_dep_edge_t *edge = &graph->edges[e];
     if (edge->type != SHELL_EDGE_ENV || edge->flags != 0 ||
@@ -1922,32 +1947,34 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       var = 1;
     else
       continue;
+    const shell_dep_cmd_t *owner = &graph->nodes[edge->to].cmd;
+    if (!owner->token_count) {
+      if (!owner->effective_command_known)
+        assignment_vars[edge->from] = (uint8_t)(var + 1);
+      continue;
+    }
+    /* ENV also represents declaration operands. Only assignments before
+     * the first argv word are command-prefix shadows. */
+    if ((uintptr_t)doc->name >= (uintptr_t)owner->tokens[0])
+      continue;
     const shell_dep_doc_t **last = &prefixes[edge->to][var];
     if (!*last || (uintptr_t)doc->name > (uintptr_t)(*last)->name)
       *last = doc;
   }
-  bool assignment_only = false;
   for (uint32_t node = 0; node < graph->node_count; ++node) {
     if (graph->nodes[node].type == SHELL_NODE_DOC) {
-      const shell_dep_doc_t *doc = &graph->nodes[node].doc;
-      /* An argv-less scalar assignment can replace an exported value. Its
-       * ENVVAR document follows its CMD, so preserve that command context. */
-      if (assignment_only && doc->kind == SHELL_DOC_ENVVAR && doc->value) {
-        dep_token_t value = {doc->value, doc->value_len};
-        dep_static_word_t decoded = {0};
-        bool dynamic = (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) ||
-                       (value.len && !dep_static_word(&value, &decoded));
-        if (shell_dep_doc_env_name_equals(doc, "BASH_ENV", 8))
-          dep_startup_note_value(&state.bash_env, &decoded, dynamic);
-        if (shell_dep_doc_env_name_equals(doc, "ENV", 3))
-          dep_startup_note_value(&state.posix_env, &decoded, dynamic);
-      }
+      /* Substitution commands can intervene between an assignment-only CMD
+       * and its ENVVAR documents. Follow the active ownership edge instead
+       * of interpreting a document using the most recent CMD. */
+      if (assignment_vars[node])
+        dep_startup_note_doc_value(
+            assignment_vars[node] == 1 ? &state.bash_env : &state.posix_env,
+            &graph->nodes[node].doc);
       continue;
     }
     if (graph->nodes[node].type != SHELL_NODE_CMD)
       continue;
     const shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
-    assignment_only = !cmd->effective_command_known && !cmd->token_count;
     if (!cmd->effective_command_known ||
         cmd->effective_command_token >= cmd->token_count)
       continue;
@@ -2028,6 +2055,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     if (export_builtin || declaration) {
       bool exports = export_builtin;
       bool disables_export = false, unexports = false, lowercases = false;
+      bool global = false;
       uint32_t first_operand = cmd->effective_command_token + 1;
       for (; first_operand < cmd->token_count; ++first_operand) {
         dep_token_t word = {cmd->tokens[first_operand],
@@ -2059,13 +2087,15 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
         }
         if (option.lowercase_flag)
           lowercases = option.sign == '-';
+        global |= option.global;
       }
       if (disables_export)
         continue;
       for (uint32_t i = first_operand; i < cmd->token_count; ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
         dep_stdin_note_export_word(&word, &state, exports, unexports,
-                                   lowercases);
+                                   lowercases, global || export_builtin,
+                                   prefixes[node]);
       }
       continue;
     }
@@ -2076,8 +2106,10 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
            ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
         unsigned role = shell_builtin_read_word(&roles, word.start, word.len);
+        /* read restores same-name prefix bindings on return. */
         if (role & SHELL_BUILTIN_ROLE_WRITE)
-          dep_stdin_note_written_name(&word, &state);
+          dep_stdin_note_written_name(&word, &state, prefixes[node][0] != NULL,
+                                      prefixes[node][1] != NULL);
       }
     } else if (dep_token_static_equals(&executable, "getopts")) {
       shell_builtin_getopts_t roles = {.phases = SHELL_GETOPTS_OPTIONS};
@@ -2087,7 +2119,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
         /* An option character can be '0', a relative descriptor pathname. */
         if (shell_builtin_getopts_word(&roles, word.start, word.len) &
             SHELL_BUILTIN_ROLE_WRITE)
-          dep_stdin_note_written_name(&word, &state);
+          dep_stdin_note_written_name(&word, &state, false, false);
       }
     } else if (dep_token_static_equals(&executable, "printf")) {
       /* The shared role parser identifies the last -v target, including an
@@ -2098,10 +2130,11 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
            ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
+        unsigned phase = roles.phase;
         unsigned role = shell_builtin_printf_word(&roles, word.start, word.len);
         if ((role & (SHELL_BUILTIN_ROLE_TARGET | SHELL_BUILTIN_ROLE_WRITE)) ==
             (SHELL_BUILTIN_ROLE_TARGET | SHELL_BUILTIN_ROLE_WRITE))
-          dep_stdin_note_written_name(&word, &state);
+          dep_stdin_note_written_name(&word, &state, false, false);
         if ((role & SHELL_BUILTIN_ROLE_TARGET) &&
             roles.phase == SHELL_PRINTF_OPTIONS) {
           bool attached = (role & SHELL_BUILTIN_ROLE_ATTACHED) != 0;
@@ -2112,11 +2145,18 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
                        ? 2
                        : 0;
         }
-        /* Match the opaque scalar-write effect used by named-variable
-         * analysis. An unresolved format can contain %n even without -v. */
+        /* An unresolved format can contain %n even without -v. */
         if (role & SHELL_BUILTIN_ROLE_DYNAMIC) {
-          state.bash_env.possible |= state.bash_env.exported;
-          state.posix_env.possible |= state.posix_env.exported;
+          /* A final single-word unknown format cannot supply a %n
+           * destination or a separate format after an attached -v target.
+           * An already selected -v target can still be written. */
+          bool may_write_other =
+              i + 1 < cmd->token_count || !dep_word_is_single_argument(&word) ||
+              (phase != SHELL_PRINTF_OPTIONS && phase != SHELL_PRINTF_FORMAT);
+          state.bash_env.possible |=
+              state.bash_env.exported && (may_write_other || target == 1);
+          state.posix_env.possible |=
+              state.posix_env.exported && (may_write_other || target == 2);
           break;
         }
         if ((role & (SHELL_BUILTIN_ROLE_FORMAT | SHELL_BUILTIN_ROLE_WRITE)) ==
@@ -6277,12 +6317,17 @@ static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
   return NULL;
 }
 
-/* Bash tests the basename of its invocation name, including the login-shell
- * spelling -sh. An opaque alias can name sh as well. This is a may fact,
- * not a resolution of the alias or a change to the executable identity. */
-static SHELL_NONNULL(1) bool dep_bash_alias_is_sh(
-    const dep_static_word_t *alias) {
-  return dep_static_word_names(alias, "sh") || dep_static_word_is(alias, "-sh");
+/* Bash tests the basename after removing one leading hyphen from it if
+ * the full invocation name begins with a hyphen. exec -l prepends that
+ * hyphen to the full name, not to its final path component. */
+static SHELL_NONNULL(1, 3, 4) bool dep_bash_alias_has_name(
+    const dep_static_word_t *alias, bool prepend_login, const char *name,
+    const char *dash_name) {
+  if (dep_static_word_names(alias, name))
+    return true;
+  return dep_static_word_names(alias, dash_name) &&
+         (prepend_login || (alias->length && alias->head[0] == '-')) &&
+         !(prepend_login && dep_static_word_is(alias, dash_name));
 }
 
 static SHELL_NONNULL(1) dep_bash_exec_startup_t
@@ -6311,23 +6356,18 @@ static SHELL_NONNULL(1) dep_bash_exec_startup_t
   /* Recover the known flags and last static -a operand from the same
    * option grammar that reached the replacement. Clearing the environment
    * and -l are monotone flags; a later -a can replace the invocation name. */
-  bool awaiting_alias = false, alias_login = false, alias_dash_sh = false;
+  bool awaiting_alias = false, alias_known = false;
+  dep_static_word_t alias = {0};
   for (uint32_t i = effective + 1; i < command; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     word = &tokens->tokens[i];
     if (awaiting_alias) {
-      dep_static_word_t alias;
-      if (!dep_static_word(word, &alias)) {
+      alias_known = dep_static_word(word, &alias);
+      if (!alias_known) {
         result.may_sh = true;
-        result.definitely_sh = false;
-        alias_login = alias_dash_sh = false;
         if (!dep_word_is_single_argument(word))
           return result;
-      } else {
-        result.may_sh = result.definitely_sh = dep_bash_alias_is_sh(&alias);
-        alias_login = alias.length && alias.head[0] == '-';
-        alias_dash_sh = dep_static_word_is(&alias, "-sh");
       }
       awaiting_alias = false;
       continue;
@@ -6338,7 +6378,6 @@ static SHELL_NONNULL(1) dep_bash_exec_startup_t
                                          dep_exec_option_dynamic, &option) ||
         option.unresolved) {
       result.may_sh = true;
-      result.definitely_sh = false;
       return result;
     }
     if (option.end_options)
@@ -6351,24 +6390,24 @@ static SHELL_NONNULL(1) dep_bash_exec_startup_t
       continue;
     if (option.attached_dynamic) {
       result.may_sh = true;
-      result.definitely_sh = false;
-      alias_login = alias_dash_sh = false;
+      alias_known = false;
       /* Without a literal suffix, the alias could be empty, turning this
        * into bare -a and consuming the next word. */
       if (!option.attached_static)
         return result;
     } else if (option.attached_static) {
-      result.may_sh = result.definitely_sh =
-          dep_bash_alias_is_sh(&option.alias);
-      alias_login = option.alias.length && option.alias.head[0] == '-';
-      alias_dash_sh = dep_static_word_is(&option.alias, "-sh");
+      alias = option.alias;
+      alias_known = true;
     } else
       awaiting_alias = true;
   }
-  /* exec -l prepends a hyphen, so the exact alias -sh becomes --sh. */
-  if (result.login && alias_dash_sh)
-    result.may_sh = result.definitely_sh = false;
-  result.login |= alias_login;
+  if (alias_known) {
+    result.may_sh = result.definitely_sh =
+        dep_bash_alias_has_name(&alias, result.login, "sh", "-sh");
+    result.definitely_su =
+        dep_bash_alias_has_name(&alias, result.login, "su", "-su");
+    result.login |= alias.length && alias.head[0] == '-';
+  }
   return result;
 }
 

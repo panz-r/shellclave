@@ -2922,6 +2922,159 @@ TEST(bash_stdin_code_retained_prefix_assignment) {
   pass_count++;
 }
 
+TEST(bash_stdin_code_assignment_doc_ownership) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; A=$(echo x) BASH_ENV=/dev/stdin; bash "
+       "-c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; A=$(echo x) ENV=/dev/stdin; bash --posix -i "
+       "-c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/stdin A=$(echo x); bash "
+       "-c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; A=$(X=1) BASH_ENV=/dev/stdin echo hi; "
+       "bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; A=$(echo x) BASH_ENV=/dev/null; bash -c "
+       ":",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_read_prefix_scope) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null read BASH_ENV; bash "
+       "-c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export ENV=/dev/null; ENV=/dev/null command read ENV; bash --posix "
+       "-i -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; OTHER=x read BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null read OTHER BASH_ENV; "
+       "bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null printf -v BASH_ENV "
+       "/dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_declaration_prefix_scope) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null declare "
+       "BASH_ENV=/dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export ENV=/dev/null; ENV=/dev/null typeset ENV=/dev/stdin; bash "
+       "--posix -i -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null declare -g "
+       "BASH_ENV=/dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null declare -x "
+       "BASH_ENV=/dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; OTHER=x declare BASH_ENV=/dev/stdin; "
+       "bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null export "
+       "BASH_ENV=/dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_export_prefix_promotion) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=/dev/null export BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/null declare -x BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/null typeset -x ENV; bash --posix -i -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin export BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=\"$file\" export BASH_ENV; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/null BASH_ENV=/dev/stdin export BASH_ENV; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin BASH_ENV=/dev/null export BASH_ENV; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV; bash -c :", "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/null export BASH_ENV=/dev/stdin; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_login_alias_basename) {
+  static const startup_filename_case_t cases[] = {
+      {"ENV=/dev/stdin exec -l -a /bin/-sh bash -i -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin exec -a -/bin/-sh bash -i -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -l -a /bin/-sh bash --noprofile -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin exec -a /bin/-sh bash -i -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin exec -l -a -sh bash -i -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin exec -l -a /bin/sh bash -i -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin exec -l -a /bin/-sh -a bash bash -i -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_su_login_startup) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=/dev/stdin exec -a -su bash --noprofile -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin exec -a su bash --noprofile -l -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin exec -l -a /bin/-su bash --noprofile -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin exec -a su bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -a /bin/-su bash --noprofile -l -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -l -a -su bash --noprofile -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -l -a bash bash --noprofile -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin exec -a \"$name\" bash --noprofile -l -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/stdin; exec -a -su bash --noprofile -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+TEST(bash_stdin_code_printf_last_opaque_format) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; printf \"$fmt\"; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export ENV=/dev/null; printf -- \"$fmt\"; bash --posix -i -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; printf -v OTHER \"$fmt\"; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; printf -v BASH_ENV \"$fmt\"; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf \"$fmt\" BASH_ENV; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf $fmt; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; printf \"$@\"; bash -c :", "/dev/fd",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -15992,6 +16145,13 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_full_argv_startup_replay);
   RUN(bash_stdin_code_dynamic_rcfile_operand);
   RUN(bash_stdin_code_retained_prefix_assignment);
+  RUN(bash_stdin_code_assignment_doc_ownership);
+  RUN(bash_stdin_code_read_prefix_scope);
+  RUN(bash_stdin_code_declaration_prefix_scope);
+  RUN(bash_stdin_code_export_prefix_promotion);
+  RUN(bash_stdin_code_login_alias_basename);
+  RUN(bash_stdin_code_su_login_startup);
+  RUN(bash_stdin_code_printf_last_opaque_format);
   RUN(declaration_option_bundles);
   RUN(bash_stdin_code_benign_declaration_options);
   RUN(posix_brace_group_input_and_redirect);

@@ -460,7 +460,10 @@ typedef enum {
  * consumption UNKNOWN. In interactive POSIX mode an explicit ENV assignment
  * has the analogous effect, including Bash invoked with an exec -a alias that
  * may name sh. A known sh invocation instead excludes BASH_ENV and the
- * Bash-specific rcfile. Privileged mode suppresses these environment startup
+ * Bash-specific rcfile. A known su invocation in login mode likewise excludes
+ * noninteractive BASH_ENV. These names follow Bash's invocation basename
+ * rules, including a login hyphen introduced by exec -l. Privileged mode
+ * suppresses these environment startup
  * variables; exec -c clears the inherited environment before starting the
  * replacement.
  * A retained earlier `export`, `declare -x`, or `typeset -x` (including
@@ -470,7 +473,9 @@ typedef enum {
  * The export attribute can survive a later scalar assignment,
  * `declare`/`typeset` assignment without `-x` or `+x`, `printf`, `getopts`,
  * or `read`; a later write can invalidate a previously safe startup-file
- * value. Quoted and escaped builtin export
+ * value. A command-local prefix shadows ordinary read and declaration writes;
+ * a declaration that promotes a prefix may instead export its retained value.
+ * Quoted and escaped builtin export
  * operands are also recognized after quote removal. Since Bash re-expands a
  * stored BASH_ENV/ENV filename at startup, even a literal, quote-removed value
  * containing parameter/command substitution syntax or a leading tilde may
