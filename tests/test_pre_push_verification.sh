@@ -197,6 +197,25 @@ rm -rf -- "$stamp"
 commit=$(g rev-parse HEAD)
 run_hook
 
+# A signal received during stamp publication must not be handled as success.
+cat > "$work/bin/mv" <<'SH'
+#!/bin/bash
+if [ "$1" = -T ]; then
+  kill -TERM "$PPID"
+fi
+exec /bin/mv "$@"
+SH
+chmod +x "$work/bin/mv"
+# Keep the fixture's failing sha256sum out of this PATH.
+mkdir "$work/publish-bin"
+mv "$work/bin/mv" "$work/publish-bin/mv"
+code=0
+PATH="$work/publish-bin:$PATH" "$verify" >"$work/cancel-publish.log" 2>&1 || code=$?
+if [ "$code" -ne 143 ] || grep -q '^verify-push: all checks passed' "$work/cancel-publish.log"; then
+  echo 'FAIL: verification continued after cancellation during publication' >&2
+  status=1
+fi
+
 # An inherited sanitizer environment must not disable failure detection
 # in the certification build. Use a real leaking binary when Clang/LSan
 # are available (the no-language fixture above also runs without Clang).

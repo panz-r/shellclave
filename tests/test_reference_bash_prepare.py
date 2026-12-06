@@ -138,3 +138,12 @@ fi
     assert Path(result.stdout.rstrip("\n")) == executable
     subprocess.run([str(executable), "-p", "-c", "ignored"],
                    capture_output=True, check=True, timeout=15)
+
+    # Relative paths beginning with '-' are directory names, including the
+    # exact spelling '-' (which cd would otherwise interpret as OLDPWD).
+    for name in ("-cache", "-"):
+        result = subprocess.run([str(script), name], cwd=root, env=env,
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, (name, result.stderr)
+        executable = Path(result.stdout.rstrip("\n"))
+        assert executable.is_file() and root / name in executable.parents

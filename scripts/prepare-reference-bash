@@ -21,7 +21,11 @@ for command in curl sha256sum tar patch make cc flock; do
     exit 1
   fi
 done
-mkdir -p "$cache_root"
+case "$cache_root" in
+  /*) ;;
+  *) cache_root="$PWD/$cache_root" ;;
+esac
+mkdir -p -- "$cache_root"
 # Preserve a trailing newline in a directory name across command substitution.
 cache_root=$(CDPATH= cd -- "$cache_root" && printf '%s.' "$PWD")
 cache_root=${cache_root%.}

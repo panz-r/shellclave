@@ -189,7 +189,9 @@ stamp_directory=$(dirname "$stamp_path")
 mkdir -p "$stamp_directory"
 temporary_stamp=$(mktemp "$stamp_path.XXXXXX")
 cleanup() { rm -f "$temporary_stamp"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 printf '%s %s %s\n' "$stamp_version" "$verified_commit" \
   "$digest" >"$temporary_stamp"
 # Publication must replace the exact stamp pathname, never move into it.
