@@ -49,8 +49,10 @@ shell_process_status_t shell_build_netargv_sequence_buffer(
  * backticks, process substitutions, and unquoted heredoc expansion bodies.
  * Dynamic or mutating arithmetic is rejected before stage collection. Nested
  * stages precede their enclosing
- * command; sibling stages retain source order. This is deterministic analysis
- * order, not a claim about runtime scheduling. An argv-less redirect-only or
+ * command; sibling stages retain source order. Compound-owned trailing
+ * redirect expansions follow the body's stages, rather than becoming children
+ * of its final command. This is deterministic analysis order, not a claim
+ * about runtime scheduling. An argv-less redirect-only or
  * structural empty Bash `time` stage, or arithmetic/conditional command, is
  * represented by one empty record: its empty payload is the anomaly-only
  * sentinel argv[0]. This is not a netargv transport and must never be used to

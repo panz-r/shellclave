@@ -453,6 +453,74 @@ static bool fragmented_glob_type_sequence(void) {
   return true;
 }
 
+/* Compound-owned redirect expansions are siblings of the body stages,
+ * not children of the final flattened simple command. Preserve declaration
+ * order for queued documents and child-before-parent for ordinary words. */
+static bool compound_redirect_sequence_order(void) {
+  static const struct {
+    const char *source, *expected;
+    size_t stages;
+  } cases[] = {
+      {"{ a; b; } >$(c)", "1:a,1:b,1:c,", 3},
+      {"( a ) >$(b)", "1:a,1:b,", 2},
+      {"if a; then b; fi >$(c)", "1:a,1:b,1:c,", 3},
+      {"case $(a) in *) b;; esac >$(c)", "1:a,1:b,1:c,", 3},
+      {"{ a; { b; } >$(c); } >$(d); e", "1:a,1:b,1:c,1:d,1:e,", 5},
+      {"{ a $(b); } >$(c)", "1:b,1:a,1:c,", 3},
+      {"{ a; case $(b) in esac; } >$(c)", "1:a,1:b,1:c,", 3},
+      {"{ a; } &>$(b)", "1:a,1:b,", 2},
+      {"{ a <<A; } <<B\n$(b)\nA\n$(c)\nB\nd", "1:b,1:a,1:c,1:d,", 4},
+      {"{ a; } <<A >$(b)\n$(c)\nA\nd", "1:a,1:c,1:b,1:d,", 4},
+      {"{ >$(a); } >$(b)", "1:a,0:,1:b,", 3},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source), count = 0, raw_count = 0, type_count = 0;
+    shell_netstring_buffer_t raw = {0}, type = {0}, paired_raw = {0},
+                             paired_type = {0};
+    bool ok = shell_build_anomaly_netseqs_buffer(source, length, NULL,
+                                                 &paired_raw, &paired_type,
+                                                 &count) == SHELL_PROCESS_OK &&
+              shell_build_command_netseq_buffer(
+                  source, length, NULL, &raw, &raw_count) == SHELL_PROCESS_OK &&
+              shell_build_type_netseq_buffer(source, length, NULL, &type,
+                                             &type_count) == SHELL_PROCESS_OK &&
+              count == cases[i].stages && raw_count == count &&
+              type_count == count && raw.length == strlen(cases[i].expected) &&
+              !memcmp(raw.data, cases[i].expected, raw.length) &&
+              paired_raw.length == raw.length &&
+              !memcmp(paired_raw.data, raw.data, raw.length) &&
+              paired_type.length == type.length &&
+              !memcmp(paired_type.data, type.data, type.length);
+    shell_netstring_iter_t names, types;
+    ok = ok &&
+         shell_netstring_iter_init(&names, raw.data, raw.length) ==
+             SHELL_NETSTRING_OK &&
+         shell_netstring_iter_init(&types, type.data, type.length) ==
+             SHELL_NETSTRING_OK;
+    for (size_t stage = 0; ok && stage < count; ++stage) {
+      shell_netstring_view_t name, typed, argv0;
+      shell_netstring_iter_t words;
+      ok = shell_netstring_iter_next(&names, &name) == SHELL_NETSTRING_OK &&
+           shell_netstring_iter_next(&types, &typed) == SHELL_NETSTRING_OK &&
+           shell_netstring_iter_init(&words, typed.payload,
+                                     typed.payload_length) ==
+               SHELL_NETSTRING_OK &&
+           shell_netstring_iter_next(&words, &argv0) == SHELL_NETSTRING_OK &&
+           name.payload_length == argv0.payload_length &&
+           !memcmp(name.payload, argv0.payload, name.payload_length);
+    }
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&type);
+    shell_netstring_buffer_free(&paired_raw);
+    shell_netstring_buffer_free(&paired_type);
+    if (!ok)
+      fprintf(stderr, "compound sequence case: %s\n", source);
+    CHECK(ok);
+  }
+  return true;
+}
+
 /* A deferred heredoc cannot repair a missing operand on the declaration line.
  */
 static bool heredoc_does_not_mask_missing_redirect(void) {
@@ -2506,6 +2574,7 @@ int main(void) {
       {"later combined append subscript boundaries",
        later_combined_append_subscript_boundaries},
       {"fragmented glob type sequence", fragmented_glob_type_sequence},
+      {"compound redirect sequence order", compound_redirect_sequence_order},
       {"heredoc does not mask missing redirect",
        heredoc_does_not_mask_missing_redirect},
       {"env name rejects embedded NUL", env_name_rejects_embedded_nul},

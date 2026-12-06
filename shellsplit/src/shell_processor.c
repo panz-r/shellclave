@@ -956,14 +956,21 @@ static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
   shell_lex_word_iterator_init(&words, command);
   shell_lex_word_view_t word = {0};
   bool prefix_open = command->kind == SHELL_COMMAND_SIMPLE;
+  bool body_seen = false;
   for (size_t i = 0; i < command->token_count; i++) {
     const shell_token_t *token = &command->tokens[i];
     if (i == word.after && shell_lex_word_next(&words, &word) &&
         word.role != SHELL_LEX_ROLE_SYNTAX &&
         word.role != SHELL_LEX_ROLE_REDIRECT_OPERAND)
       prefix_open = false;
-    /* A separator can be retained after the owning case has closed. Its
-     * position does not move the body command past the case's redirects. */
+    /* A flat command record may retain a compound's trailing redirects.
+     * Once the body command has been visited, leave closing events for the
+     * next record (or the final event drain). Otherwise a substitution in
+     * the compound tail would precede the last body stage, even though it
+     * is not a child of that stage. */
+    if (body_seen && cursor->closing < cursor->events->closing_count &&
+        cursor->events->closing_ends[cursor->closing] <= token->position)
+      break;
     if (shell_token_type_is_separator(token->type))
       continue;
     if (!anomaly_collect_compound_events(cursor, token->position))
@@ -972,6 +979,7 @@ static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
      * allocating tokenizer retained them on the final body record. */
     if (token->position < cursor->redirect_end)
       continue;
+    body_seen = true;
     if (token->type == SHELL_TOKEN_HEREDOC) {
       size_t operator_position;
       if (!anomaly_heredoc_operator_position(token, &operator_position) ||

@@ -18706,7 +18706,7 @@ TEST(compound_tail_anomaly_substitutions) {
       {"{ case x in esac; } <<<$(echo x)", "4:echo,", 1},
       {"{ case x in esac; } >$(echo x); :", "4:echo,1::,", 2},
       {"case x in esac >$(echo x); :", "4:echo,1::,", 2},
-      {"{ :; } >$(echo x); :", "4:echo,1::,1::,", 3},
+      {"{ :; } >$(echo x); :", "1::,4:echo,1::,", 3},
       {"{ :; case x in esac; } >$(echo x); :", "1::,4:echo,1::,", 3},
       {"{ case x in esac; } <<'E'\n$(echo x)\nE", "", 0},
       {"{ case x in esac; } >$(echo x) >$(printf y); :", "4:echo,6:printf,1::,",

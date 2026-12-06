@@ -1179,7 +1179,7 @@ static void semantics_test_compound_record_boundaries(void) {
        0},
       {"{ cat; } <<EOF\n$(printf body)\nEOF\n",
        {"3:cat,"},
-       "6:printf,3:cat,",
+       "3:cat,6:printf,",
        "<<EOF",
        0},
       {"{ { cat; } <<'INNER'\none\nINNER\n} <<'OUTER'\ntwo\nOUTER\n",
