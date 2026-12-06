@@ -2482,6 +2482,36 @@ TEST(bash_stdin_code_startup_regressions) {
   pass_count++;
 }
 
+TEST(bash_stdin_code_exec_invocation_name) {
+  static const struct {
+    const char *input;
+    shell_dep_stdin_code_t expected;
+  } cases[] = {
+      {"ENV=/dev/null exec -a sh bash -i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/null exec -ash bash -i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/null command exec -a -sh bash -i -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export ENV=/dev/null; exec -a sh bash -i -c :",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"exec -a sh bash -s", SHELL_DEP_STDIN_CODE_EXECUTES},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].input, &graph) == SHELL_DEP_OK);
+    int last = -1;
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        last = (int)j;
+    ASSERT(last >= 0);
+    if (graph.nodes[last].cmd.stdin_code != cases[i].expected)
+      printf("\n    invocation name: %s => %d (expected %d)\n", cases[i].input,
+             graph.nodes[last].cmd.stdin_code, cases[i].expected);
+    ASSERT(graph.nodes[last].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -15536,6 +15566,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_startup_value_reexpansion);
   RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
+  RUN(bash_stdin_code_exec_invocation_name);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);
   RUN(ambiguous_async_stdin_is_not_definite_pipe);

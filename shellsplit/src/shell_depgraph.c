@@ -1457,6 +1457,11 @@ static SHELL_NONNULL(1) dep_bash_startup_env_t
   return result;
 }
 
+/* The effective executable can be Bash even when exec -a changes argv[0]
+ * to sh. That invocation consults ENV for interactive startup. */
+static SHELL_NONNULL(1) bool dep_bash_exec_alias_may_sh(
+    const dep_token_list_t *tokens, uint32_t command);
+
 /* The reference Bash's invocation grammar for the executed command at index
  * command of tokens (see shell_dep_stdin_code_t). Leading arguments are first
  * matched against Bash's long option names with one or two hyphens, so
@@ -1618,7 +1623,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
   if (command_string || operand)
     return (startup_stdin_possible && interactive && !posix_mode && !norc) ||
                    (env.bash_env && !interactive && !posix_mode) ||
-                   (env.posix_env && interactive && posix_mode)
+                   (env.posix_env && interactive &&
+                    (posix_mode || dep_bash_exec_alias_may_sh(tokens, command)))
                ? SHELL_DEP_STDIN_CODE_UNKNOWN
                : SHELL_DEP_STDIN_CODE_NONE;
   if (incomplete && !options_ended)
@@ -1808,16 +1814,16 @@ static SHELL_NONNULL(1, 2) void dep_stdin_note_written_name(
 static SHELL_NONNULL(1, 2) bool dep_prior_export_may_feed_bash(
     const shell_dep_cmd_t *cmd, const char *assignment) {
   uint32_t first = cmd->effective_command_token;
-  if (first >= cmd->token_count ||
-      cmd->token_count - first >= SHELL_DEP_MAX_TOKENS)
+  if (first >= cmd->token_count || cmd->token_count >= SHELL_DEP_MAX_TOKENS)
     return true; /* Cannot establish NONE within the bounded replay. */
   dep_token_list_t argv = {0};
   argv.tokens[argv.count++] =
       (dep_token_t){assignment, (uint32_t)strlen(assignment)};
-  for (uint32_t i = first; i < cmd->token_count; ++i)
+  /* Keep the wrapper prefix: exec -a can select sh startup semantics. */
+  for (uint32_t i = 0; i < cmd->token_count; ++i)
     argv.tokens[argv.count++] =
         (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
-  return dep_bash_stdin_code(&argv, 1, false, NULL) !=
+  return dep_bash_stdin_code(&argv, first + 1, false, NULL) !=
          SHELL_DEP_STDIN_CODE_NONE;
 }
 
@@ -5525,6 +5531,7 @@ typedef struct {
   bool unresolved;
   bool end_options;
   size_t length;
+  dep_static_word_t alias;
 } dep_exec_option_t;
 
 static SHELL_NONNULL(2) bool dep_exec_option_byte(unsigned char byte,
@@ -5538,6 +5545,7 @@ static SHELL_NONNULL(2) bool dep_exec_option_byte(unsigned char byte,
     option->valid = option->saw_dash;
   } else if (option->tail_is_argv0) {
     option->attached_static = true;
+    dep_static_word_byte(byte, option->alias.length, &option->alias);
   } else if (!option->valid) {
     option->end_options = false;
   } else if (byte == 'c' || byte == 'l') {
@@ -6127,6 +6135,69 @@ static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
     return word;
   }
   return NULL;
+}
+
+/* Bash tests the basename of its invocation name, including the login-shell
+ * spelling -sh. An opaque alias can name sh as well. This is a may fact,
+ * not a resolution of the alias or a change to the executable identity. */
+static SHELL_NONNULL(1) bool dep_bash_alias_is_sh(
+    const dep_static_word_t *alias) {
+  return dep_static_word_names(alias, "sh") || dep_static_word_is(alias, "-sh");
+}
+
+static SHELL_NONNULL(1) bool dep_bash_exec_alias_may_sh(
+    const dep_token_list_t *tokens, uint32_t command) {
+  uint32_t first = 0;
+  for (; first < command; ++first) {
+    if (dep_skip_nonargument(tokens, &first))
+      continue;
+    shell_source_assignment_word_t assignment;
+    const dep_token_t *word = &tokens->tokens[first];
+    if (!shell_source_parse_scalar_assignment_word(word->start, word->len,
+                                                   &assignment))
+      break;
+  }
+  if (first >= command)
+    return false;
+  uint32_t effective = 0;
+  bool dynamic = false;
+  const dep_token_t *word = dep_effective_static_builtin(
+      tokens, first, &effective, &dynamic, NULL, NULL, NULL, NULL);
+  if (!word || effective >= command || !dep_token_static_equals(word, "exec"))
+    return false;
+
+  /* The caller has already established the exec replacement target. Reuse
+   * the exec option scanner to recover the last static -a operand, rather
+   * than looking for an arbitrary '-a' substring in the wrapper prefix. */
+  bool awaiting_alias = false, may_sh = false;
+  for (uint32_t i = effective + 1; i < command; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    word = &tokens->tokens[i];
+    if (awaiting_alias) {
+      dep_static_word_t alias;
+      if (!dep_static_word(word, &alias))
+        return true;
+      may_sh = dep_bash_alias_is_sh(&alias);
+      awaiting_alias = false;
+      continue;
+    }
+    dep_exec_option_t option = {0};
+    if (!shell_builtin_visit_single_word(word->start, word->len,
+                                         dep_exec_option_byte,
+                                         dep_exec_option_dynamic, &option) ||
+        option.dynamic)
+      return true;
+    if (option.end_options)
+      break;
+    if (!option.valid || !option.tail_is_argv0)
+      continue;
+    if (option.attached_static)
+      may_sh = dep_bash_alias_is_sh(&option.alias);
+    else
+      awaiting_alias = true;
+  }
+  return may_sh;
 }
 
 /* Wrapper resolution has already supplied the static target or explained

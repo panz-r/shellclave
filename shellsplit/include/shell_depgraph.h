@@ -454,7 +454,8 @@ typedef enum {
  * stdin-code consumption UNKNOWN, even when -c or a separate script supplies
  * the main source. A preceding BASH_ENV assignment that can name such a
  * source also makes noninteractive stdin-code consumption UNKNOWN. In
- * interactive POSIX mode an explicit ENV assignment has the analogous effect.
+ * interactive POSIX mode an explicit ENV assignment has the analogous effect,
+ * including Bash invoked with an exec -a alias that may name sh.
  * A retained earlier `export`, `declare -x`, or `typeset -x` (including
  * bundled/quote-removed declaration flags such as `-gx`) can establish those
  * variables for a later Bash command as well. The export attribute can
