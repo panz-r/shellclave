@@ -358,6 +358,14 @@ def normalize_user_host(match: re.Match[str]) -> str:
     return "user@example.invalid"
 
 
+def _check_ansi_c_escape(command: str, index: int) -> None:
+    # Numeric and control escapes can hide identifying spellings from the
+    # raw-source rejection rules. Only retain escapes that quote an explicit
+    # character; the fixture scanner is not an ANSI-C escape interpreter.
+    if index + 1 == len(command) or command[index + 1] not in "\\'\"?":
+        raise _Unanonymizable
+
+
 def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
     """Skip a substitution, array value or extended glob as one region.
 
@@ -372,6 +380,10 @@ def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
             raise _Unanonymizable
         end = start + match.end()
         body = command[start + 1:end - 1]
+        # Backticks have their own escape rules; do not try to interpret
+        # ANSI-C escapes inside them using the outer word's quote context.
+        if "$'" in body and "\\" in body:
+            raise _Unanonymizable
     else:
         body_start = start + (1 if command[start] == "(" else 2)
         index = body_start
@@ -381,6 +393,8 @@ def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
         while index < len(command):
             char = command[index]
             if char == "\\" and (quote != "'" or ansi_c):
+                if ansi_c:
+                    _check_ansi_c_escape(command, index)
                 index += 2
                 continue
             if quote != "'" and (command.startswith("$(", index) or char == "`"):
@@ -422,9 +436,13 @@ def _opaque_substitution_end(command: str, start: int, depth: int = 0) -> int:
     names = NETWORK_HOST_COMMANDS | TRANSFER_COMMANDS | {"case"}
     pattern = r"(?<![A-Za-z0-9_])(?:" + "|".join(sorted(names)) + r")(?![A-Za-z0-9_])"
     # This is deliberately only a rejection check, not a nested parser.
-    # Literal quote removal can assemble an executable name from fragments.
-    spelling = re.sub(r"\\(.)", r"\1", body).replace("'", "").replace('"', "")
-    if re.search(pattern, body) or re.search(pattern, spelling):
+    # Literal quote removal can assemble an executable or identifying key
+    # from fragments, including ANSI-C quoted fragments without escapes.
+    spelling = re.sub(r"\\(.)", r"\1", body).replace("$'", "'")
+    spelling = spelling.replace("'", "").replace('"', "")
+    if (re.search(pattern, body) or re.search(pattern, spelling)
+            or REJECT.search(spelling) or CREDENTIAL_URI.search(spelling)
+            or ("git" in spelling.lower() and GIT_IDENTITY_KEY.search(spelling))):
         raise _Unanonymizable
     return end
 
@@ -484,6 +502,8 @@ def _shell_words(command: str) -> list[tuple[int, int, str]]:
                 continue
             if quote:
                 if char == "\\" and (quote == '"' or ansi_c) and index + 1 < len(command):
+                    if ansi_c:
+                        _check_ansi_c_escape(command, index)
                     index += 2
                     continue
                 if char == quote:
@@ -544,16 +564,26 @@ def _word_payload(word: str) -> tuple[str, str] | None:
     return word, ""
 
 
-def _literal_word_value(word: str) -> str | None:
-    """Decode only static quote/escape fragments for endpoint recognition."""
+def _literal_word_value(word: str, *, decode_ansi_c: bool = False) -> str | None:
+    """Decode static quote/escape fragments for conservative recognition.
+
+    ANSI-C fragments are decoded only for rejection checks; endpoint rewriting
+    retains its existing conservative handling of ANSI-C words.
+    """
     parts: list[str] = []
     quote = ""
+    ansi_c = False
     index = 0
     while index < len(word):
         char = word[index]
         if quote == "'":
             if char == quote:
                 quote = ""
+                ansi_c = False
+            elif char == "\\" and ansi_c:
+                _check_ansi_c_escape(word, index)
+                index += 1
+                parts.append(word[index])
             else:
                 parts.append(char)
         elif char == "\\":
@@ -571,6 +601,10 @@ def _literal_word_value(word: str) -> str | None:
                 return None
             else:
                 parts.append(char)
+        elif decode_ansi_c and word.startswith("$'", index):
+            quote = "'"
+            ansi_c = True
+            index += 1
         elif char in "'\"":
             quote = char
         elif char in "$`*?[]{}~;|&()<>" or char in " \t\n":
@@ -889,7 +923,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
     # Apply the same conservative rejection policy to decoded words as to
     # raw source (including escaped or quoted Git executable names).
     literals = [value for start, end, kind in tokens if kind == "word"
-                if (value := _literal_word_value(command[start:end])) is not None]
+                if (value := _literal_word_value(command[start:end],
+                                             decode_ansi_c=True)) is not None]
     if ("git" in command.lower() or
             any(value.rsplit("/", 1)[-1].lower() == "git" for value in literals)):
         if any(GIT_IDENTITY_KEY.search(value) for value in literals):
@@ -1260,7 +1295,7 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
             if kind != "word":
                 continue
             raw = command[start:end]
-            literal = _literal_word_value(raw)
+            literal = _literal_word_value(raw, decode_ansi_c=True)
             if literal is None or literal == raw:
                 continue
             if REJECT.search(literal) or CREDENTIAL_URI.search(literal):

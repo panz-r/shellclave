@@ -8,6 +8,9 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 deny = ()
 
+assert module._literal_word_value("$'ab'cd", decode_ansi_c=True) == "abcd"
+assert module._literal_word_value("$'ab'cd") is None
+
 cases = {
     # Single-label network aliases are identifying too.
     'ssh build-worker': 'ssh example.invalid',
@@ -49,6 +52,16 @@ cases = {
     r'git config --global user.e\mail alice': None,
     r"g\it -c user.e'mail'=alice status": None,
     'git -c core.editor=vi status': 'git -c core.editor=vi status',
+
+    # Only escapes that quote an explicit character are supported.
+    r"echo $'a\x62'": None,
+    r"echo $'a\142'": None,
+    r"echo $'a\nb'": None,
+    r"echo $(printf '%s' $'a\x62')": None,
+    r"echo `printf '%s' $'a\x62'`": None,
+    r"echo 'a\x62'": r"echo 'a\x62'",
+    r"echo $'a\\b'": r"echo $'a\\b'",
+    "echo $(printf '%s' $'ab'cd)": "echo $(printf '%s' $'ab'cd)",
 
     # Project name replacements must not rename shell parameters.
     'echo "$LinkedList"': None,
