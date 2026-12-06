@@ -145,6 +145,10 @@ run_hook() {
 }
 printf 'shellclave-pre-push-v1 %s %s\n' "$commit" "$digest" > "$stamp"
 run_hook
+# Bash's line reader discards bytes after an embedded NUL. The stamp is
+# generated as exactly one textual record, not a NUL-terminated prefix.
+printf 'shellclave-pre-push-v1 %s %s\0garbage\n' "$commit" "$digest" > "$stamp"
+expect_failure 'stamp with trailing NUL and hidden bytes was accepted' run_hook
 printf 'shellclave-pre-push-v1 %s\n' "$commit" > "$stamp"
 expect_failure 'missing digest accepted after hash failure' env PATH="$work/bin:$PATH" bash -c 'printf "refs/heads/main %s refs/heads/main %s\n" "$1" "$2" | "$3"' bash "$commit" "$zero" "$hook"
 printf 'shellclave-pre-push-v1 %s %s\n' "$commit" "$digest" > "$stamp"
@@ -193,6 +197,23 @@ if [ -n "$(ls -A "$stamp")" ]; then
   status=1
 fi
 rm -rf -- "$stamp"
+# Deliver TERM precisely while the atomic publication command is active.
+# The rename may already have completed, but cancellation must not be
+# reported as a successful verification.
+mkdir "$work/publication-bin"
+cat > "$work/publication-bin/mv" <<'SH'
+#!/bin/bash
+/bin/mv "$@" || exit $?
+kill -TERM "$PPID"
+SH
+chmod +x "$work/publication-bin/mv"
+publication_status=0
+PATH="$work/publication-bin:$PATH" "$verify" || publication_status=$?
+if [ "$publication_status" -ne 143 ]; then
+  echo "FAIL: TERM during stamp publication exited $publication_status" >&2
+  status=1
+fi
+rm -f "$work/publication-bin/mv"
 "$verify"
 commit=$(g rev-parse HEAD)
 run_hook
