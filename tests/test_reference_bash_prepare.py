@@ -47,6 +47,7 @@ if [ "$1" = install ]; then
     mkdir -p "$prefix/bin"
     printf '#!/bin/sh\\nprintf 5.3.20\\n' > "$prefix/bin/bash"
     chmod +x "$prefix/bin/bash"
+    [ "${FAIL_INSTALL:-0}" = 0 ] || exit 1
 fi
 ''')
     for tool in (curl, make):
@@ -113,3 +114,27 @@ fi
             env=dict(env, FAIL_DOWNLOAD="1"), capture_output=True,
             text=True, timeout=15)
         assert result.returncode == 0 and result.stdout == expected, (name, result)
+
+    # A failed installation may already have copied a version-correct bash.
+    # It must not be published as a completed build on the next invocation.
+    cache = root / "partial-install-cache"
+    for _ in range(2):
+        result = subprocess.run([str(script), str(cache)],
+                                env=dict(env, FAIL_INSTALL="1"),
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode != 0 and not result.stdout, result
+    result = subprocess.run([str(script), str(cache)], env=env,
+                            capture_output=True, text=True, timeout=15,
+                            check=True)
+    executable = Path(result.stdout.rstrip("\n"))
+    assert executable.is_file(), executable
+
+    # Correct version bytes alone are insufficient if the version command
+    # failed. A completed cache with a broken executable needs rebuilding.
+    executable.write_text('#!/bin/sh\nprintf 5.3.20\nexit 1\n')
+    result = subprocess.run([str(script), str(cache)], env=env,
+                            capture_output=True, text=True, timeout=15,
+                            check=True)
+    assert Path(result.stdout.rstrip("\n")) == executable
+    subprocess.run([str(executable), "-p", "-c", "ignored"],
+                   capture_output=True, check=True, timeout=15)

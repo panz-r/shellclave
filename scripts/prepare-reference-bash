@@ -37,8 +37,11 @@ recipe=$(printf '%s\n' "${manifest_digest%% *}" "${script_digest%% *}" \
   | sha256sum | awk '{print $1}')
 installation="$cache_root/$reference_version-$recipe"
 executable="$installation/bin/bash"
-if [ -x "$executable" ] &&
-   [ "$("$executable" -p -c 'printf "%s.%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" "${BASH_VERSINFO[2]}"')" = "$reference_version" ]; then
+# Only a completed installation with a successful version probe is reusable.
+completion_marker="$installation/.complete"
+if [ -f "$completion_marker" ] && [ -x "$executable" ] &&
+   actual_version=$("$executable" -p -c 'printf "%s.%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" "${BASH_VERSINFO[2]}"') &&
+   [ "$actual_version" = "$reference_version" ]; then
   printf '%s\n' "$executable"
   exit 0
 fi
@@ -75,6 +78,9 @@ while read -r checksum filename; do
   fi
 done <"$manifest"
 
+# Do not install over a failed or invalid cached build. The cache lock is
+# still held, and the installation path is specific to this build recipe.
+rm -rf -- "$installation"
 build_directory=$(mktemp -d "$cache_root/build.XXXXXX")
 cleanup() { rm -rf -- "$build_directory"; }
 trap cleanup EXIT
@@ -99,4 +105,5 @@ if [ "$actual_version" != "$reference_version" ]; then
   echo "prepare-reference-bash: built $actual_version, expected $reference_version" >&2
   exit 1
 fi
+: > "$completion_marker"
 printf '%s\n' "$executable"
