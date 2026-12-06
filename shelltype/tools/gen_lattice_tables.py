@@ -15,7 +15,7 @@ Adding a new type requires only adding it to the appropriate chains.
 
 import re
 import sys
-from typing import Dict, List, Set
+from typing import Dict, List, Set, Tuple
 
 # ------------------------------------------------------------------
 # Declarative lattice definition
@@ -376,7 +376,7 @@ def generate_compat_table(le_matrix: Dict[str, Dict[str, bool]]) -> str:
 # Diff helper
 # ------------------------------------------------------------------
 
-def parse_hand_coded_tables(c: str) -> tuple[List[List[str]], List[List[str]]]:
+def parse_hand_coded_tables(c: str) -> Tuple[List[List[str]], List[List[str]]]:
     """Read positional initializers, not the non-semantic C row comments."""
     # Ignore comment and quoted-literal contents before locating declarations
     # or closing braces. The generated tables contain only enums and bools.

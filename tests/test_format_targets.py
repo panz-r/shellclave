@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as temporary:
         "project(format_targets NONE)\n"
         f'set(SHELLCLAVE_CLANG_FORMAT "{formatter}")\n'
         f'set(SHELLCLAVE_FORMAT_SOURCES "{fixture}")\n'
-        + targets.group(0).removesuffix("  else()") + "\n",
+        + targets.group(0)[:-len("  else()")] + "\n",
         encoding="utf-8")
     build = root / "build'quoted"
     subprocess.run([cmake, "-S", str(project_dir), "-B", str(build)], check=True)
