@@ -11,6 +11,16 @@ import unittest
 from unittest.mock import patch
 
 
+def reference_environment(locale="C", **overrides):
+    environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale,
+                       **overrides)
+    # Privileged mode does not ignore these inherited settings. Match the
+    # reference configuration in cmake/ReferenceBash.cmake.
+    for name in ("POSIXLY_CORRECT", "BASH_COMPAT", "BASH_XTRACEFD"):
+        environment.pop(name, None)
+    return environment
+
+
 class Probe:
     """One long-lived probe process. Starting one per source dominates the run
     under sanitizers, so requests are framed and answered in turn."""
@@ -165,10 +175,23 @@ class SourceStatusContract(unittest.TestCase):
 
     def syntax(self, source):
         # -n reads the entire source but never runs a command or substitution.
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        environment = reference_environment()
         return subprocess.run([self.bash, "--noprofile", "--norc", "-p", "-n"],
                               input=source, capture_output=True,
                               env=environment, timeout=10).returncode
+
+    def test_reference_shell_mode_isolated(self):
+        inherited = {"POSIXLY_CORRECT": "y", "BASH_COMPAT": "3.1",
+                     "BASH_XTRACEFD": "invalid"}
+        with patch.dict(os.environ, inherited):
+            result = subprocess.run(
+                [self.bash, "--noprofile", "--norc", "-p", "-c",
+                 "[[ ! -o posix ]] && [[ ! -v BASH_COMPAT ]] && "
+                 "printf '%s' ok"],
+                env=reference_environment(), capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"ok")
+        self.assertEqual(result.stderr, b"")
 
     def test_supported_and_unsupported_valid_sources(self):
         cases = [
@@ -281,7 +304,7 @@ class SourceStatusContract(unittest.TestCase):
                  b'case "[]" in [""]) printf match;; esac',
                  b'''printf '%s' "$(case 'x[' in x[) printf match;; esac)"''',
                  b"cat <(case 'x[' in x[) printf match;; esac)")
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        environment = reference_environment()
         for source in cases:
             with self.subTest(source=source):
                 reference = subprocess.run(
@@ -305,7 +328,7 @@ class SourceStatusContract(unittest.TestCase):
                   b"bad"),
                  (b"true; false | case x in x) exit ;; esac || printf bad",
                   b"")]
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        environment = reference_environment()
         for source, output in cases:
             with self.subTest(source=source):
                 reference = subprocess.run(
@@ -319,8 +342,7 @@ class SourceStatusContract(unittest.TestCase):
         cases = (b'printf "%s" "$(case x in x) time\n;; esac)"',
                  b'printf "%s" "$(case x in x) time\n;; y) ;; esac)"',
                  b": < <(case x in x) time -p\n;; esac)")
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C",
-                           TIMEFORMAT="real %R")
+        environment = reference_environment(TIMEFORMAT="real %R")
         for source in cases:
             with self.subTest(source=source):
                 reference = subprocess.run(
@@ -402,7 +424,7 @@ class SourceStatusContract(unittest.TestCase):
                 reference = subprocess.run(
                     [self.bash, "--noprofile", "--norc", "-p", "-n"],
                     input=source, capture_output=True,
-                    env=dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C"),
+                    env=reference_environment(),
                     timeout=10)
                 self.assertTrue(reference.stderr)
                 self.assertEqual(self.classify(source), 2)
@@ -430,7 +452,7 @@ class SourceStatusContract(unittest.TestCase):
                 # Bash can report malformed [[ grammar with exit status zero.
                 # A received outer closer cannot be repaired by appending ).
                 for source in (received, received + b"\n] ) ]]"):
-                    environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+                    environment = reference_environment()
                     result = subprocess.run(
                         [self.bash, "--noprofile", "--norc", "-p", "-n"],
                         input=source, capture_output=True, env=environment,
@@ -512,7 +534,7 @@ class SourceStatusContract(unittest.TestCase):
                     bytes(range(128, 256)),
                     "line\u2028separator\u0085data".encode()]
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for payload in payloads:
                 cases = [
                     (b"# " + payload, b""),
@@ -676,7 +698,7 @@ class SourceStatusContract(unittest.TestCase):
                 self.assertEqual(self.classify(source), 4)
 
     def test_fixed_executor_locale(self):
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        environment = reference_environment()
         for operation in (b"LC_ALL=POSIX", b"LC_ALL=POSIX printf ok",
                           b"export LC_ALL=POSIX", b"declare LC_ALL=POSIX",
                           b"unset LC_ALL", b"read LC_ALL <<<POSIX",
@@ -750,7 +772,7 @@ class SourceStatusContract(unittest.TestCase):
             return str(len(value)).encode() + b":" + value + b","
 
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             if locale != "C":
                 charmap = subprocess.run(["locale", "charmap"],
                                          env=environment, capture_output=True,
@@ -804,7 +826,7 @@ class SourceStatusContract(unittest.TestCase):
             ("cat <<$'E\\0ignored'X$'Y\\0ignored'W\npayload\nEXYW\n", "payload\n"),
         ]
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for source, expected in cases:
                 with self.subTest(locale=locale, source=source):
                     self.assertEqual(self.classify(source.encode()), 0)
@@ -855,7 +877,7 @@ class SourceStatusContract(unittest.TestCase):
             (b"cat <<EOF\n${v#${u:-$'${w:-$(printf a)}b\\0tail'}}\nEOF", b"c\n", b""),
         )
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for source, output, diagnostic in cases:
                 with self.subTest(locale=locale, source=source):
                     initial = (b"u=x; " if b"${u:+" in source
@@ -871,7 +893,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_nested_ansi_escape_translation(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for context in ("default", "pattern", "heredoc", "clipped"):
                 for depth in (1, 2):
                     for count in range(9):
@@ -911,7 +933,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_parameter_word_expansion_phases(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for context in ("heredoc-pattern", "shell-pattern-default",
                             "quoted-default", "quoted-nested-pattern",
                             "unquoted", "heredoc-direct-pattern"):
@@ -967,7 +989,7 @@ class SourceStatusContract(unittest.TestCase):
                                 self.assertEqual(self.classify(source), 0)
 
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for source, executed in (
                     (b'echo "${0#$\'<(printf child >&2)\\n\'}"', False),
                     (b'echo "${0:+$\'<(printf child >&2)\\n\'}"', False),
@@ -997,7 +1019,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_quotes_in_reexpanded_ansi_values(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for heredoc in (False, True):
                 for nested in (False, True):
                     for clipped in (False, True) if heredoc else (False,):
@@ -1045,7 +1067,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_heredoc_word_pattern_phase_boundaries(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for operator in (b"0:+", b"u:-"):
                 for opener, closer in ((b"$(", b")"), (b"`", b"`"),
                                        (b"<(", b")"), (b">(", b")")):
@@ -1092,7 +1114,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_heredoc_quote_inheritance_through_patterns(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for opener, closer in ((b"$(", b")"), (b"`", b"`"),
                                    (b"<(", b")"), (b">(", b")")):
                 child = opener + b"printf child >&2" + closer
@@ -1142,7 +1164,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_ansi_data_around_children(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for escape in (b"\\n", b"\\t", b"\\x61"):
                 for before in (False, True):
                     for opener, closer in ((b"$(", b")"), (b"`", b"`")):
@@ -1189,7 +1211,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_ansi_child_source_translation(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for context in ("default", "pattern", "clipped"):
                 for count in range(5):
                     child = (b'$(echo "' + b"\\" * count +
@@ -1242,7 +1264,7 @@ class SourceStatusContract(unittest.TestCase):
             b'echo "${0:+$$\'(printf child >&2)\'}"',
         )
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for source, diagnostic in joined:
                 with self.subTest(locale=locale, source=source):
                     self.assertEqual(self.syntax(source), 0)
@@ -1275,7 +1297,7 @@ class SourceStatusContract(unittest.TestCase):
             (b'cat <<EOF\n${0#"${0:+%s}"}\nEOF\n', False),
         )
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for prefix in (b"$", b"<", b">"):
                 for quotes in (b'""', b'""""', b'"\\\n"'):
                     operand = (b"$'" + prefix + b"'" + quotes +
@@ -1298,7 +1320,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_quoted_heredoc_pattern_phases(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for opener, closer in ((b"$(", b")"), (b"`", b"`"),
                                    (b"<(", b")"), (b">(", b")")):
                 for clipped in (False, True):
@@ -1332,7 +1354,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_ansi_decoded_parameter_syntax(self):
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
 
             def expand(source):
                 return subprocess.run(
@@ -1380,7 +1402,7 @@ class SourceStatusContract(unittest.TestCase):
             self.assertEqual(self.classify(source), 0)
             self.assertEqual(self.syntax(source), 0)
             for locale in ("C", "C.UTF-8"):
-                environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+                environment = reference_environment(locale)
                 result = subprocess.run(
                     [self.bash, "--noprofile", "--norc", "-p", "-c", source],
                     env=environment, capture_output=True, check=True, timeout=10)
@@ -1399,7 +1421,7 @@ class SourceStatusContract(unittest.TestCase):
             ("exec 3<<<payload; read 日本 IFS fd <&3; IFS= read -r value <&3; printf '%s' \"$value\"", "payload"),
         ]
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             for source, expected in cases:
                 with self.subTest(locale=locale, source=source):
                     self.assertEqual(self.classify(source.encode()), 0)
@@ -1414,7 +1436,7 @@ class SourceStatusContract(unittest.TestCase):
                   b"status=$?; IFS= read -r remaining <&3; "
                   b"printf 'read=%s;remaining=%s\\n' \"$status\" \"$remaining\"")
         for locale in ("C", "C.UTF-8"):
-            environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL=locale)
+            environment = reference_environment(locale)
             result = subprocess.run(
                 [self.bash, "--noprofile", "--norc", "-p", "-c", source],
                 env=environment, capture_output=True, check=True, timeout=10)
@@ -1461,14 +1483,13 @@ class SourceStatusContract(unittest.TestCase):
         result = subprocess.run(
             [self.bash, "--noprofile", "--norc", "-p", "-c",
              source + b"; declare -p a"],
-            capture_output=True, env=dict(os.environ, BASH_ENV="", ENV="",
-                                          LC_ALL="C"), timeout=10, check=True)
+            capture_output=True, env=reference_environment(), timeout=10, check=True)
         self.assertEqual(result.stdout, b'declare -a a=([0]="x")\n')
 
     def test_declaration_operand_boundaries_against_execution(self):
         # -n proves syntax, not argv boundaries. Fixed builtin-only execution
         # establishes that declaration operands are ordinary words here.
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        environment = reference_environment()
         for name in [b"declare", b"typeset", b"export", b"readonly", b"local"]:
             for quoted in (False, True):
                 operand = b"'a[1 + 2]=x'" if quoted else b"a[1 + 2]=x"
@@ -1487,7 +1508,7 @@ class SourceStatusContract(unittest.TestCase):
     def test_implicit_child_heredoc_eof(self):
         # These fixed programs use builtins only. Bash -n defers parsing some
         # backtick children, so confirm actual success and warning emission.
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        environment = reference_environment()
         for source in [b'printf "[%s]\\n" "$(: <<EOF)"',
                        b'printf "[%s]\\n" "`: <<EOF`"',
                        b'printf "[%s]\\n" "`: <<EOF\npayload\n`"',
@@ -1542,7 +1563,7 @@ class SourceStatusContract(unittest.TestCase):
         # empty. Bash 5.3.20 warns if that document contains a closing
         # parenthesis inside a command substitution, so use a backtick
         # fragment as the literal payload in the empty-delimiter cases.
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        environment = reference_environment()
         cases = []
         for operator in (b"<<", b"<<-", b"<\\\n<", b"<\\\n<-"):
             for delimiter in (b'""', b"$'\\0'"):
@@ -1636,7 +1657,7 @@ class SourceStatusContract(unittest.TestCase):
                 self.assertEqual(self.classify(source), 0)
 
     def test_special_parameter_extglob_tail_skips_line_continuations(self):
-        environment = dict(os.environ, BASH_ENV="", ENV="", LC_ALL="C")
+        environment = reference_environment()
         def extglob_syntax(source):
             return subprocess.run(
                 [self.bash, "--noprofile", "--norc", "-p", "-O", "extglob", "-n"],
@@ -1695,7 +1716,7 @@ class SourceStatusContract(unittest.TestCase):
             with self.subTest(source=source):
                 result = subprocess.run(
                     [self.bash, "--noprofile", "--norc", "-p", "-c", source],
-                    capture_output=True, timeout=10)
+                    capture_output=True, env=reference_environment(), timeout=10)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.classify(source), 4)
         for source in (b"echo ${#@", b"echo ${#@Q"):

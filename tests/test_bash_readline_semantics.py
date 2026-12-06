@@ -75,7 +75,7 @@ def run_terminal_reference(bash, script, payload, expected):
             time.sleep(0.01)
         if status is None:
             raise AssertionError("Readline shell did not exit")
-        if not sent or os.waitstatus_to_exitcode(status) != 0:
+        if not sent or not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
             raise AssertionError(f"Readline shell failed: {bytes(output)!r}")
         for marker in expected:
             if marker not in output:
