@@ -111,34 +111,27 @@ static SHELL_NONNULL(1, 3) bool abstract_parse_variable(
   if (position >= body_end)
     return false;
 
-  /* Share the selector's distinction between the special parameters #/!
-   * and the length/indirection operators. An operator on a special
-   * parameter (e.g. ${#:-x} or ${!%x}) must keep its own name. */
-  size_t next = shell_source_logical_following(text, body_end, position);
-  if (text[position] == '#' && next < body_end &&
-      shell_source_parameter_hash_is_length(text, length, next))
-    return abstract_parse_parameter_name(text, body_end, next, out, &position);
+  /* Include the closing brace so the shared scanner can distinguish a
+   * direct special parameter from a length or indirection operator. */
+  bool indirect, length_operator;
+  size_t after;
+  if (shell_source_skip_parameter_head(text, length, position, &after,
+                                       &indirect, &length_operator) !=
+      SHELL_SOURCE_PARAMETER_COMPLETE)
+    return false;
+  if (indirect || length_operator)
+    position = shell_source_logical_following(text, body_end, position);
+  if (!abstract_parse_parameter_name(text, body_end, position, out, &after))
+    return false;
 
-  /* `${!prefix*}` and `${!prefix@}` enumerate a dynamic set. */
-  if (text[position] == '!' && next < body_end &&
-      shell_source_parameter_indirect_target((unsigned char)text[next])) {
-    size_t after = 0;
-    if (!abstract_parse_parameter_name(text, body_end, next, out, &after))
-      return false;
-    size_t enumerator =
-        shell_source_skip_escaped_line_endings(text, body_end, after);
-    if (out->type == SHELL_ABSTRACT_EV && enumerator < body_end &&
-        (text[enumerator] == '*' || text[enumerator] == '@') &&
-        shell_source_logical_following(text, body_end, enumerator) ==
-            body_end) {
-      out->has_static_name = false;
-      out->name_length = 0;
-    }
-    return true;
+  /* A final '*' or '@' after an indirect name enumerates a dynamic set. */
+  if (indirect && out->type == SHELL_ABSTRACT_EV && after < body_end &&
+      (text[after] == '*' || text[after] == '@') &&
+      shell_source_logical_following(text, body_end, after) == body_end) {
+    out->has_static_name = false;
+    out->name_length = 0;
   }
-
-  size_t after = 0;
-  return abstract_parse_parameter_name(text, body_end, position, out, &after);
+  return true;
 }
 
 /* Full-token variable tokens can retain double-quoted literal surroundings.
