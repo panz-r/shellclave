@@ -79,6 +79,8 @@ function(shellclave_project_target target)
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
   endif()
+  # Instrumented library objects require runtime linker flags in consumers.
+  # Keep compile instrumentation local to Shellclave targets.
   if(SHELLCLAVE_ENABLE_COVERAGE)
     # Fault-injection seams change compiler block identities. Their counters
     # cannot be meaningfully merged with the shipping library's CFG. Always
@@ -89,23 +91,23 @@ function(shellclave_project_target target)
        NOT (SHELLCLAVE_COVERAGE_VARIANT STREQUAL "production" AND
             target MATCHES "^(shellsplit|shelltype|shellgate)_test$"))
       target_compile_options(${target} PRIVATE --coverage)
+      target_link_options(${target} PUBLIC --coverage)
     endif()
-    target_link_options(${target} PRIVATE --coverage)
   endif()
   if(SHELLCLAVE_ENABLE_SANITIZERS)
     target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-    target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+    target_link_options(${target} PUBLIC -fsanitize=address,undefined)
   endif()
   if(SHELLCLAVE_ENABLE_TSAN)
     target_compile_options(${target} PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
-    target_link_options(${target} PRIVATE -fsanitize=thread)
+    target_link_options(${target} PUBLIC -fsanitize=thread)
   endif()
   if(SHELLCLAVE_BUILD_FUZZERS)
     # Coverage-guided fuzzing needs optimized instrumented code, even when
     # verify-push requests Debug. Keep symbols/assertions and every sanitizer;
     # -O0 magnifies recursive predicate bookkeeping instead of exploring inputs.
     target_compile_options(${target} PRIVATE -O2 -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
-    target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+    target_link_options(${target} PUBLIC -fsanitize=address,undefined)
   endif()
   if(SHELLCLAVE_ENABLE_SANITIZERS OR SHELLCLAVE_BUILD_FUZZERS)
     shellclave_fatal_ubsan(${target})
@@ -870,6 +872,23 @@ if(BUILD_TESTING)
       -DSHELLCLAVE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_public_api_names.cmake)
   set_tests_properties(shellclave_public_api_names PROPERTIES LABELS api)
+
+  set(shellclave_instrumented_link_modes)
+  foreach(mode IN ITEMS ENABLE_COVERAGE ENABLE_SANITIZERS ENABLE_TSAN BUILD_FUZZERS)
+    if(SHELLCLAVE_${mode})
+      list(APPEND shellclave_instrumented_link_modes "${mode}")
+    endif()
+  endforeach()
+  if(shellclave_instrumented_link_modes)
+    add_test(NAME shellclave_instrumented_consumer_link
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_instrumented_link.py"
+        "${CMAKE_COMMAND}" "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+        "${CMAKE_C_COMPILER}" "${CMAKE_GENERATOR}"
+        ${shellclave_instrumented_link_modes})
+    set_tests_properties(shellclave_instrumented_consumer_link PROPERTIES
+      LABELS cmake TIMEOUT 60)
+  endif()
 
   # Inspect registrations, not executable existence: this also runs before a
   # selective build. CI's fresh aggregate-only build checks artifact creation.
