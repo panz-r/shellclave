@@ -111,40 +111,20 @@ static SHELL_NONNULL(1, 3) bool abstract_parse_variable(
   if (position >= body_end)
     return false;
 
-  /* `${#}` is the special parameter, while `${#name}` is the length of the
-   * named parameter. */
-  if (text[position] == '#') {
-    size_t special_position = position;
-    position = shell_source_logical_following(text, body_end, position);
-    if (position == body_end) {
-      out->type = SHELL_ABSTRACT_SV;
-      out->name_start = special_position;
-      out->name_length = 1;
-      out->has_static_name = true;
-      return true;
-    }
-    return abstract_parse_parameter_name(text, body_end, position, out,
-                                         &position);
-  }
+  /* Share the selector's distinction between the special parameters #/!
+   * and the length/indirection operators. An operator on a special
+   * parameter (e.g. ${#:-x} or ${!%x}) must keep its own name. */
+  size_t next = shell_source_logical_following(text, body_end, position);
+  if (text[position] == '#' && next < body_end &&
+      shell_source_parameter_hash_is_length(text, length, next))
+    return abstract_parse_parameter_name(text, body_end, next, out, &position);
 
-  /* `${!prefix*}` and `${!prefix@}` enumerate a dynamic set. Indirection
-   * otherwise still has a concrete source parameter (for example `${!name}`)
-   * that is useful metadata, while `original` preserves the indirection. */
-  if (text[position] == '!') {
-    size_t special_position = position;
-    position = shell_source_logical_following(text, body_end, position);
-    if (position == body_end) {
-      out->type = SHELL_ABSTRACT_SV;
-      out->name_start = special_position;
-      out->name_length = 1;
-      out->has_static_name = true;
-      return true;
-    }
+  /* `${!prefix*}` and `${!prefix@}` enumerate a dynamic set. */
+  if (text[position] == '!' && next < body_end &&
+      shell_source_parameter_indirect_target((unsigned char)text[next])) {
     size_t after = 0;
-    if (!abstract_parse_parameter_name(text, body_end, position, out, &after))
+    if (!abstract_parse_parameter_name(text, body_end, next, out, &after))
       return false;
-    /* The operator ends the expansion in the logical source: escaped line
-     * endings before it or after it are erased. */
     size_t enumerator =
         shell_source_skip_escaped_line_endings(text, body_end, after);
     if (out->type == SHELL_ABSTRACT_EV && enumerator < body_end &&

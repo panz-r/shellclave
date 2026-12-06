@@ -379,6 +379,35 @@ static shell_abstract_command_t *semantics_parse_abstract(const char *source) {
   return command;
 }
 
+/* An operator on # or ! does not change the selected parameter name. */
+static void semantics_test_special_parameter_metadata(void) {
+  static const struct {
+    const char *source, *name;
+  } cases[] = {
+      {"printf ${#:-fallback}", "#"},
+      {"printf ${!:-fallback}", "!"},
+      {"printf ${#-fallback}", "#"},
+      {"printf ${#%suffix}", "#"},
+      {"printf ${#?message}", "#"},
+      {"printf ${#@Q}", "#"},
+      {"printf \"${!:-fallback}\"", "!"},
+      {"printf ${#?}", "?"},
+      {"printf ${#}", "#"},
+      {"printf ${!}", "!"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    shell_abstract_command_t *result = NULL;
+    CHECK(shell_abstract_command_parse(cases[i].source, strlen(cases[i].source),
+                                       &result) == SHELL_ABSTRACT_OK);
+    CHECK(result && result->element_count == 1 && result->has_special_vars);
+    const shell_abstract_element_t *element = result->elements[0];
+    CHECK(element->type == SHELL_ABSTRACT_SV && element->data.var.is_braced &&
+          element->data.var.name &&
+          strcmp(element->data.var.name, cases[i].name) == 0);
+    shell_abstract_command_free(result);
+  }
+}
+
 /* Positional and special parameters are shell state, supplied by callback. */
 static bool semantics_abstraction_parameter(shell_abstract_type_t type,
                                             const char *name, void *context,
@@ -6621,6 +6650,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_diagnostic_source_boundary();
   semantics_test_complete_source_before_capacity();
   semantics_test_document_prefix_boundaries();
+  semantics_test_special_parameter_metadata();
   semantics_test_raw_token_classification();
   semantics_test_abstraction_expansion();
   semantics_test_word_fragments();
