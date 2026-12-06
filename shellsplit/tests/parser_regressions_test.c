@@ -2273,6 +2273,45 @@ static bool rejected_conditional_children(void) {
   return true;
 }
 
+/* A case pattern's closing ')' is a grammar boundary. An immediately adjacent
+ * pipeline negator must therefore retain reserved `!` meaning in every parser
+ * view rather than becoming an ordinary word. */
+static bool case_body_adjacent_negation_boundary(void) {
+  static const char *const compounds[] = {
+      "case x in a)! { :; };; esac",
+      "case x in a)! (:);; esac",
+      "case x in a)! if :; then :; fi;; esac",
+      "case x in a)! [[ x ]];; esac",
+      "case x in a)! ((1));; esac",
+      "case x in a)! case y in y) :;; esac;; esac",
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  for (size_t i = 0; i < sizeof(compounds) / sizeof(compounds[0]); ++i) {
+    const char *source = compounds[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK);
+  }
+
+  static const char simple[] = "case x in a)! :;; esac";
+  shell_command_t *commands = NULL;
+  size_t command_count = 0;
+  CHECK(shell_tokenize_commands(simple, sizeof(simple) - 1, &commands,
+                                &command_count) == SHELL_TOKENIZE_OK);
+  CHECK(command_count == 1 && commands[0].pipeline_negation_count == 1 &&
+        commands[0].pipeline_negated && commands[0].token_count >= 2 &&
+        commands[0].tokens[0].type == SHELL_TOKEN_PIPE_NEGATE &&
+        commands[0].tokens[0].position == 12 &&
+        commands[0].tokens[1].position == 14 &&
+        commands[0].tokens[1].length == 1 &&
+        commands[0].tokens[1].start[0] == ':');
+  shell_commands_free(commands, command_count);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -2407,6 +2446,8 @@ int main(void) {
       {"malformed heredoc name bounds", malformed_heredoc_name_bounds},
       {"heredoc cache declaration identity",
        heredoc_cache_declaration_identity},
+      {"case body adjacent negation boundary",
+       case_body_adjacent_negation_boundary},
   };
   unsigned failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

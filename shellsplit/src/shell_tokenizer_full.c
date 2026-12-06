@@ -112,7 +112,7 @@ static SHELL_NONNULL(1) bool token_at_word_boundary(
   char previous = state->input[state->position - 1];
   return shell_source_space((unsigned char)previous) || previous == ';' ||
          previous == '|' || previous == '&' || previous == '(' ||
-         previous == '{' || previous == '}';
+         previous == ')' || previous == '{' || previous == '}';
 }
 
 /* next() retains the end of the preceding logical word fragment. Operators
