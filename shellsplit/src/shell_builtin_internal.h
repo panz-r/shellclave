@@ -502,6 +502,7 @@ typedef struct {
   unsigned char sign;
   bool option, valid, end, query, readonly, array, attribute, integer;
   bool exports, unexports, global;
+  bool export_flag, lowercase_flag;
 } shell_builtin_declaration_option_t;
 
 static inline SHELL_NONNULL(2) bool shell_builtin_declaration_option_byte(
@@ -536,6 +537,8 @@ static inline SHELL_NONNULL(2) bool shell_builtin_declaration_option_byte(
   scan->readonly |= byte == 'r' && scan->sign == '-';
   scan->array |= byte == 'a' || byte == 'A';
   scan->integer |= byte == 'i';
+  scan->export_flag |= byte == 'x';
+  scan->lowercase_flag |= byte == 'l';
   scan->exports |= byte == 'x' && scan->sign == '-' &&
                    (scan->kind == SHELL_SOURCE_BUILTIN_DECLARE ||
                     scan->kind == SHELL_SOURCE_BUILTIN_TYPESET);

@@ -1,3 +1,4 @@
+#include "../src/shell_builtin_internal.h"
 #include "../src/shell_depgraph_internal.h"
 #include "depgraph_compare.h"
 #include "depgraph_invariants.h"
@@ -2477,6 +2478,71 @@ TEST(bash_stdin_code_startup_regressions) {
       printf("\n    stdin code: %s => %d (expected %d)\n", cases[i].input,
              graph.nodes[last_command].cmd.stdin_code, cases[i].expected);
     ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(declaration_option_bundles) {
+  static const struct {
+    const char *word;
+    shell_source_builtin_kind_t kind;
+    unsigned char sign;
+    bool valid, end, query, unexports, export_flag, lowercase_flag;
+  } cases[] = {
+      {"--", SHELL_SOURCE_BUILTIN_EXPORT, '-', true, true, false, false, false,
+       false},
+      {"-pn", SHELL_SOURCE_BUILTIN_EXPORT, '-', true, false, false, true, false,
+       false},
+      {"-p", SHELL_SOURCE_BUILTIN_EXPORT, '-', true, false, false, false, false,
+       false},
+      {"-Z", SHELL_SOURCE_BUILTIN_EXPORT, '-', false, false, false, false,
+       false, false},
+      {"-xp", SHELL_SOURCE_BUILTIN_TYPESET, '-', true, false, true, false, true,
+       false},
+      {"'-ggggggggggggggggggggggggggggggggggggggggx'",
+       SHELL_SOURCE_BUILTIN_DECLARE, '-', true, false, false, false, true,
+       false},
+      {"-llllllllllllllllllllllllllllllllllllllllx",
+       SHELL_SOURCE_BUILTIN_DECLARE, '-', true, false, false, false, true,
+       true},
+      {"+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       SHELL_SOURCE_BUILTIN_DECLARE, '+', true, false, false, false, true,
+       false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_builtin_declaration_option_t option = {.kind = cases[i].kind,
+                                                 .valid = true};
+    ASSERT(shell_source_visit_static_argument(
+        cases[i].word, strlen(cases[i].word),
+        shell_builtin_declaration_option_byte, &option));
+    ASSERT(option.option && option.sign == cases[i].sign &&
+           option.valid == cases[i].valid && option.end == cases[i].end &&
+           option.query == cases[i].query &&
+           option.unexports == cases[i].unexports &&
+           option.export_flag == cases[i].export_flag &&
+           option.lowercase_flag == cases[i].lowercase_flag);
+  }
+  pass_count++;
+}
+
+TEST(bash_stdin_code_benign_declaration_options) {
+  static const char *const cases[] = {
+      "export BASH_ENV=/dev/null -n; bash -c :",
+      "export -- BASH_ENV=/dev/null '-n'; bash -c :",
+      "export -p BASH_ENV=/dev/null; bash -c :",
+      "declare -xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx BASH_ENV=/dev/null; "
+      "bash -c :",
+      "declare -x +xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx "
+      "BASH_ENV=/dev/null; bash -c :",
+      "typeset -xp ENV=/dev/null; bash --posix -i -c :",
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i], &graph) == SHELL_DEP_OK);
+    int command = find_nth_cmd(&graph, 1);
+    ASSERT(command >= 0);
+    ASSERT(graph.nodes[command].cmd.stdin_code == SHELL_DEP_STDIN_CODE_NONE);
     ASSERT(shell_dep_graph_validate(&graph).valid);
   }
   pass_count++;
@@ -15567,6 +15633,8 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(bash_stdin_code_exec_invocation_name);
+  RUN(declaration_option_bundles);
+  RUN(bash_stdin_code_benign_declaration_options);
   RUN(posix_brace_group_input_and_redirect);
   RUN(static_file_identity_and_effective_group_pipe_routes);
   RUN(ambiguous_async_stdin_is_not_definite_pipe);

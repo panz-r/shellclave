@@ -1915,38 +1915,39 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     if (export_builtin || declaration) {
       bool exports = export_builtin;
       bool disables_export = false, lowercases = false;
-      for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
-           ++i) {
-        dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
-        if (declaration) {
-          /* Bash permits bundled declaration flags (such as -gx and -xg)
-           * and quote-removed option spelling. A subsequent +x cancels the
-           * export attribute in the same option list. */
-          dep_static_word_t option;
-          if (dep_static_word(&word, &option) && option.length > 1 &&
-              option.length <= DEP_WORD_HEAD &&
-              (option.head[0] == '-' || option.head[0] == '+')) {
-            if (dep_static_word_is(&option, "--"))
-              break;
-            for (size_t j = 1; j < option.length; ++j) {
-              if (option.head[j] == 'x')
-                exports = option.head[0] == '-';
-              if (option.head[j] == 'l')
-                lowercases = option.head[0] == '-';
-            }
-          } else {
-            break; /* Options precede declaration operands. */
-          }
-        } else if (dep_token_static_equals(&word, "-x")) {
-          exports = true;
+      uint32_t first_operand = cmd->effective_command_token + 1;
+      for (; first_operand < cmd->token_count; ++first_operand) {
+        dep_token_t word = {cmd->tokens[first_operand],
+                            cmd->token_lens[first_operand]};
+        /* Use the admission scanner rather than a bounded decoded head.
+         * Options precede operands; a later -n is an invalid identifier,
+         * not an option undoing a preceding successful export. Declaration
+         * flag bundles have no 32-byte limit. */
+        shell_builtin_declaration_option_t option = {
+            .kind = export_builtin ? SHELL_SOURCE_BUILTIN_EXPORT
+                                   : SHELL_SOURCE_BUILTIN_DECLARE,
+            .valid = true};
+        if (!shell_source_visit_static_argument(
+                word.start, word.len, shell_builtin_declaration_option_byte,
+                &option) ||
+            !option.option || option.length <= 1)
+          break;
+        if (option.end && option.valid) {
+          ++first_operand;
+          break;
         }
-        if (export_builtin && dep_token_static_equals(&word, "-n"))
+        if (!option.valid || option.query || option.unexports) {
           disables_export = true;
+          break;
+        }
+        if (option.export_flag)
+          exports = option.sign == '-';
+        if (option.lowercase_flag)
+          lowercases = option.sign == '-';
       }
       if (disables_export)
         continue;
-      for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
-           ++i) {
+      for (uint32_t i = first_operand; i < cmd->token_count; ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
         dep_stdin_note_export_word(&word, &state, exports, lowercases);
       }
