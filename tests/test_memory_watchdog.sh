@@ -90,6 +90,41 @@ for watchdog in "$@"; do
         fi
     done
 done
+# An unlimited or lightly loaded leaf can still be constrained by a parent.
+# Parent memory.current includes sibling usage as well as the target's usage.
+for watchdog in "$@"; do
+    for leaf_limit in max 200 50; do
+        result=$(bash -c '
+            source <(sed -n "/^get_cgroup_memory_percent() {/,/^}/p" "$1")
+            leaf_limit=$2
+            cat() {
+                case "$1" in
+                    /proc/123/cgroup) printf "0::/slice:worker/leaf\n";;
+                    /sys/fs/cgroup/slice:worker/leaf/memory.current) echo 48;;
+                    /sys/fs/cgroup/slice:worker/leaf/memory.max) echo "$leaf_limit";;
+                    /sys/fs/cgroup/slice:worker/memory.current) echo 95;;
+                    /sys/fs/cgroup/slice:worker/memory.max) echo 100;;
+                    *) return 1;;
+                esac
+            }
+            function [() {
+                if [[ "$1" == -f ]]; then
+                    [[ "$2" == /sys/fs/cgroup/slice:worker*/memory.current ||
+                       "$2" == /sys/fs/cgroup/slice:worker*/memory.max ]]
+                else
+                    builtin [ "$@"
+                fi
+            }
+            get_cgroup_memory_percent 123
+        ' _ "$watchdog" "$leaf_limit")
+        expected=95
+        [ "$leaf_limit" != 50 ] || expected=96
+        if [ "$result" != "$expected" ]; then
+            echo "FAIL: $watchdog ignored ancestor/leaf maximum ($leaf_limit): $result != $expected" >&2
+            status=1
+        fi
+    done
+done
 # The wrappers also support cgroup v1. A v2 membership on a hybrid host
 # does not imply that the memory controller is on the v2 hierarchy.
 for watchdog in "$@"; do
