@@ -1005,7 +1005,7 @@ static bool span_is_hex_hash(st_text_span_t token) {
   return has_alpha;
 }
 
-static bool span_is_ipv4(st_text_span_t token) {
+static bool span_is_ipv4(st_text_span_t token, bool strict_decimal) {
   size_t position = 0;
   for (size_t segment = 0; segment < 4; segment++) {
     if (position == token.length ||
@@ -1020,6 +1020,8 @@ static bool span_is_ipv4(st_text_span_t token) {
         return false;
       position++;
     }
+    if (strict_decimal && digits > 1 && token.data[position - digits] == '0')
+      return false;
     if (segment != 3) {
       if (position == token.length || token.data[position++] != '.')
         return false;
@@ -1116,12 +1118,13 @@ static bool span_is_long_option(st_text_span_t token) {
   return true;
 }
 
-static bool span_is_ipv6(st_text_span_t token);
+static bool span_is_ipv6(st_text_span_t token, bool strict_ipv4_tail);
 
 /* A bracketed URI host is an IP literal, not a registered name or IPv4
  * address. Preserve IPvFuture and the classifier's scoped IPv6 spelling. */
 static bool span_is_uri_ip_literal(st_text_span_t token) {
-  if (span_is_ipv6(token))
+  /* URI IPv6address uses RFC 3986 dec-octet for its dotted tail. */
+  if (span_is_ipv6(token, true))
     return true;
   if (token.length < 4 || (token.data[0] != 'v' && token.data[0] != 'V'))
     return false;
@@ -1159,7 +1162,7 @@ static bool span_is_uri_authority_component(st_text_span_t token,
   return true;
 }
 
-/* HTTP paths, queries and fragments share pchar; slash and question mark
+/* URI paths, queries and fragments share pchar; slash and question mark
  * delimit or occur within those components. A second raw # is invalid.
  * As for authority components, preserve non-ASCII text. */
 static bool span_is_uri_tail(st_text_span_t token) {
@@ -1206,61 +1209,59 @@ static bool span_is_url(st_text_span_t token) {
     if (c <= 0x20 || c == 0x7f)
       return false;
   }
-  /* An http or https URL names a host: its authority, up to the first slash,
-   * question mark or number sign, has a nonempty host after any userinfo.
-   * Hostless forms such as file:///tmp/x keep their meaning. */
-  if (span_eq_ci((st_text_span_t){token.data, scheme_length}, "http") ||
-      span_eq_ci((st_text_span_t){token.data, scheme_length}, "https")) {
-    size_t host = scheme_length + 3, end = host;
-    while (end < token.length && token.data[end] != '/' &&
-           token.data[end] != '?' && token.data[end] != '#')
-      end++;
-    bool userinfo = false;
-    for (size_t i = host; i < end; i++) {
-      if (token.data[i] == '@') {
-        if (userinfo ||
-            !span_is_uri_authority_component(
-                (st_text_span_t){token.data + host, i - host}, true))
-          return false;
-        userinfo = true;
-        host = i + 1;
-      }
+  /* The generic URI component grammar applies to every scheme. Only
+   * HTTP(S) additionally requires a nonempty host here; preserve hostless
+   * forms such as file:///tmp/x and the existing non-ASCII allowance. */
+  bool requires_host =
+      span_eq_ci((st_text_span_t){token.data, scheme_length}, "http") ||
+      span_eq_ci((st_text_span_t){token.data, scheme_length}, "https");
+  size_t host = scheme_length + 3, end = host;
+  while (end < token.length && token.data[end] != '/' &&
+         token.data[end] != '?' && token.data[end] != '#')
+    end++;
+  bool userinfo = false;
+  for (size_t i = host; i < end; i++) {
+    if (token.data[i] == '@') {
+      if (userinfo || !span_is_uri_authority_component(
+                          (st_text_span_t){token.data + host, i - host}, true))
+        return false;
+      userinfo = true;
+      host = i + 1;
     }
-    if (host >= end || token.data[host] == ':')
+  }
+  if (requires_host && (host >= end || token.data[host] == ':'))
+    return false;
+  size_t port = host;
+  if (host < end && token.data[host] == '[') {
+    /* An IP literal has nonempty content and a closing bracket. A
+     * trailing authority component must be a colon-prefixed port. */
+    port++;
+    while (port < end && token.data[port] != ']') {
+      if (token.data[port] == '[')
+        return false;
+      port++;
+    }
+    if (port == host + 1 || port == end ||
+        !span_is_uri_ip_literal(
+            (st_text_span_t){token.data + host + 1, port - host - 1}))
       return false;
-    size_t port = host;
-    if (token.data[host] == '[') {
-      /* An IP literal has nonempty content and a closing bracket. A
-       * trailing authority component must be a colon-prefixed port. */
+    port++;
+  } else {
+    while (port < end && token.data[port] != ':')
       port++;
-      while (port < end && token.data[port] != ']') {
-        if (token.data[port] == '[')
-          return false;
-        port++;
-      }
-      if (port == host + 1 || port == end ||
-          !span_is_uri_ip_literal(
-              (st_text_span_t){token.data + host + 1, port - host - 1}))
-        return false;
-      port++;
-    } else {
-      while (port < end && token.data[port] != ':')
-        port++;
-      if (!span_is_uri_authority_component(
-              (st_text_span_t){token.data + host, port - host}, false))
-        return false;
-    }
-    if (port < end) {
-      if (token.data[port++] != ':')
-        return false;
-      for (; port < end; port++)
-        if (!shell_ascii_digit((unsigned char)token.data[port]))
-          return false;
-    }
-    if (!span_is_uri_tail(
-            (st_text_span_t){token.data + end, token.length - end}))
+    if (!span_is_uri_authority_component(
+            (st_text_span_t){token.data + host, port - host}, false))
       return false;
   }
+  if (port < end) {
+    if (token.data[port++] != ':')
+      return false;
+    for (; port < end; port++)
+      if (!shell_ascii_digit((unsigned char)token.data[port]))
+        return false;
+  }
+  if (!span_is_uri_tail((st_text_span_t){token.data + end, token.length - end}))
+    return false;
   return true;
 }
 
@@ -1547,7 +1548,7 @@ static bool span_is_timestamp(st_text_span_t token) {
   return false;
 }
 
-static bool span_is_ipv6(st_text_span_t token) {
+static bool span_is_ipv6(st_text_span_t token, bool strict_ipv4_tail) {
   size_t end = token.length;
   const char *zone = span_find(token, '%');
   if (zone) {
@@ -1577,7 +1578,8 @@ static bool span_is_ipv6(st_text_span_t token) {
       digits++;
     }
     if (i < end && token.data[i] == '.') {
-      if (!span_is_ipv4((st_text_span_t){token.data + start, end - start}) ||
+      if (!span_is_ipv4((st_text_span_t){token.data + start, end - start},
+                        strict_ipv4_tail) ||
           groups > 6)
         return false;
       groups += 2;
@@ -1904,6 +1906,20 @@ static bool span_has_regex_metachar(st_text_span_t token) {
   return false;
 }
 
+/* Character classes have an inner closing bracket that is not the end of
+ * the enclosing bracket expression. Recognize the fixed Bash class names
+ * with bounded lookahead. */
+static size_t span_glob_character_class_length(st_text_span_t token) {
+  static const char *const classes[] = {
+      "[:alnum:]", "[:alpha:]", "[:ascii:]", "[:blank:]", "[:cntrl:]",
+      "[:digit:]", "[:graph:]", "[:lower:]", "[:print:]", "[:punct:]",
+      "[:space:]", "[:upper:]", "[:word:]",  "[:xdigit:]"};
+  for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++)
+    if (span_starts(token, classes[i]))
+      return strlen(classes[i]);
+  return 0;
+}
+
 static bool span_is_glob_pattern(st_text_span_t token) {
   static const char operators[] = "|&;<>()";
   if (token.length == 0 || token.data[0] == '-' || token.data[0] == '/')
@@ -1920,6 +1936,15 @@ static bool span_is_glob_pattern(st_text_span_t token) {
     bool escaped = c == '\\' && i + 1 < token.length;
     if (escaped)
       c = token.data[++i];
+    if (!escaped && c == '[' && states) {
+      size_t length = span_glob_character_class_length(
+          (st_text_span_t){token.data + i, token.length - i});
+      if (length) {
+        states = BODY;
+        i += length - 1;
+        continue;
+      }
+    }
     if (!escaped && memchr(operators, c, sizeof(operators) - 1)) {
       /* Operator bytes are literal bracket members. Preserve the existing
        * rejection outside brackets, including candidates that never close. */
@@ -2050,9 +2075,9 @@ static st_token_type_t st_token_classify_span(st_text_span_t token) {
     return ST_TYPE_ABS_PATH;
   if (span_is_url(token))
     return ST_TYPE_URL;
-  if (span_is_ipv4(token))
+  if (span_is_ipv4(token, false))
     return ST_TYPE_IPV4;
-  if (span_is_ipv6(token))
+  if (span_is_ipv6(token, false))
     return ST_TYPE_IPV6;
   if (span_is_mac(token))
     return ST_TYPE_MAC;
