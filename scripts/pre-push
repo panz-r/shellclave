@@ -8,8 +8,10 @@ readonly stamp_version=shellclave-pre-push-v1
 readonly fuzz_runs=1000
 readonly fuzz_max_len=8192
 
-repo_root=$(git rev-parse --show-toplevel)
-cd "$repo_root"
+# Preserve pathname newlines; remove only Git's output delimiter.
+repo_root=$(git rev-parse --show-toplevel && printf '.')
+repo_root=${repo_root%$'\n.'}
+cd -- "$repo_root"
 
 stamp_path=$(git rev-parse --git-path shellclave-pre-push-verification)
 zero_oid=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')

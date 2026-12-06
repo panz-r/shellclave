@@ -5,8 +5,10 @@ readonly stamp_version=shellclave-pre-push-v1
 readonly fuzz_runs=1000
 readonly fuzz_max_len=8192
 
-repo_root=$(git rev-parse --show-toplevel)
-cd "$repo_root"
+# Preserve pathname newlines; remove only Git's output delimiter.
+repo_root=$(git rev-parse --show-toplevel && printf '.')
+repo_root=${repo_root%$'\n.'}
+cd -- "$repo_root"
 
 build_root=${SHELLCLAVE_PREPUSH_BUILD_ROOT:-"$repo_root/.pre-push-build"}
 normal_build="$build_root/normal"

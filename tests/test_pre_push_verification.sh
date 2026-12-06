@@ -31,6 +31,52 @@ expect_failure() {
   fi
 }
 g() { git -c protocol.file.allow=always -c init.defaultBranch=main "$@"; }
+# A valid update from a subdirectory must reach the stamp check at the
+# repository root, even when the pathname ends in a newline.
+if ! (
+  newline_repo="$work/"$'repo trailing\n'
+  g init -q "$newline_repo" || exit 1
+  cd "$newline_repo" || exit 1
+  echo original > source || exit 1
+  g add source || exit 1
+  g commit -qm initial || exit 1
+  commit=$(g rev-parse HEAD) || exit 1
+  zero=$(g hash-object --stdin </dev/null | tr '0-9a-f' 0) || exit 1
+  mkdir sub && cd sub || exit 1
+  if printf 'refs/heads/main %s refs/heads/main %s\n' "$commit" "$zero" |
+      "$hook" >"$work/newline-hook.log" 2>&1; then
+    exit 1
+  fi
+  grep -q '^pre-push: no verified commit;' "$work/newline-hook.log"
+); then
+  echo 'FAIL: pre-push did not inspect the newline-path repository' >&2
+  status=1
+fi
+# Source verification must inspect that same repository, rather than fail
+# during root resolution (or accidentally inspect a similarly named one).
+if ! (
+  cd "$work/"$'repo trailing\n' || exit 1
+  echo modified > source || exit 1
+  # Some Git releases' git-submodule shell script has its own trailing
+  # newline bug. This fixture has no submodules; bypass only that no-op
+  # command to exercise the verifier's own pathname handling.
+  git() {
+    if [ "$1" = submodule ]; then
+      [ ! -e .gitmodules ]
+    else
+      command git "$@"
+    fi
+  }
+  export -f git
+  if "$verify" >"$work/newline-verify.log" 2>&1; then
+    exit 1
+  fi
+  grep -q 'tracked files must be committed' "$work/newline-verify.log"
+); then
+  echo 'FAIL: verification did not inspect the newline-path repository' >&2
+  status=1
+fi
+
 g init -q "$work/dep"
 (cd "$work/dep" && echo a > source && g add source && g commit -qm initial)
 g init -q "$work/super"
