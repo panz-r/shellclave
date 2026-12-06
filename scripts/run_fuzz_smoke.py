@@ -114,23 +114,18 @@ def fuzz_environment():
     environment = os.environ.copy()
     # Bound fake-stack retention, not use-after-return detection. The separate
     # sanitizer suite retains its ordinary leak and fake-stack settings.
-    # A verification run can require leak detection for fuzz smoke as well.
-    leak_option = any(
-        option.startswith("detect_leaks=")
-        for name in ("ASAN_OPTIONS", "LSAN_OPTIONS")
-        for option in environment.get(name, "").split(":"))
-    default_leaks = "" if leak_option else "detect_leaks=0"
-    for name, options in (
-            ("ASAN_OPTIONS", ":".join(filter(None, (
-                default_leaks, "min_uar_stack_size_log=16",
-                "max_uar_stack_size_log=16", "halt_on_error=1",
-                "exitcode=1")))),
-            ("LSAN_OPTIONS", ":".join(filter(None, (
-                default_leaks, "exitcode=1")))),
-            ("UBSAN_OPTIONS", "halt_on_error=1:exitcode=1")):
-        previous = environment.get(name, "")
-        if options:
-            environment[name] = f"{previous}:{options}" if previous else options
+    # Fuzz targets link ASan with integrated LSan. Set the default before
+    # inherited ASan options, and do not reset it in the later LSan options.
+    # The runtime then honors all supported flag spellings and included flag
+    # files, including explicit leak detection in either environment variable.
+    # Fatal error settings still follow the inherited options.
+    for name, defaults, required in (
+            ("ASAN_OPTIONS", "detect_leaks=0", "min_uar_stack_size_log=16:"
+             "max_uar_stack_size_log=16:halt_on_error=1:exitcode=1"),
+            ("LSAN_OPTIONS", "", "exitcode=1"),
+            ("UBSAN_OPTIONS", "", "halt_on_error=1:exitcode=1")):
+        environment[name] = ":".join(filter(None, (
+            defaults, environment.get(name, ""), required)))
     return environment
 
 

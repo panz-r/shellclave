@@ -159,12 +159,12 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(invocation["arguments"][:4],
                          ["-runs=1000", "-max_len=8192", "-timeout=10",
                           "-rss_limit_mb=1024"])
-        self.assertTrue(invocation["asan"].startswith("symbolize=0:"))
+        self.assertTrue(invocation["asan"].startswith("detect_leaks=0:symbolize=0:"))
         self.assertTrue(invocation["asan"].endswith(
             "max_uar_stack_size_log=16:halt_on_error=1:exitcode=1"))
         self.assertEqual(
             invocation["lsan"],
-            "verbosity=0:exitcode=0:detect_leaks=0:exitcode=1")
+            "verbosity=0:exitcode=0:exitcode=1")
         self.assertTrue(
             invocation["ubsan"].endswith("halt_on_error=1:exitcode=1"))
         self.assert_no_live_workers()
@@ -301,13 +301,45 @@ class SupervisorTests(unittest.TestCase):
 
     def test_explicit_leak_detection_survives_smoke_defaults(self):
         for name in ("ASAN_OPTIONS", "LSAN_OPTIONS"):
-            with self.subTest(name=name), patch.dict(
-                    os.environ, {"ASAN_OPTIONS": "", "LSAN_OPTIONS": ""}):
-                os.environ[name] = "detect_leaks=1:exitcode=1"
-                environment = supervisor.fuzz_environment()
-                self.assertIn("detect_leaks=1:exitcode=1", environment[name])
-                for setting in ("ASAN_OPTIONS", "LSAN_OPTIONS"):
-                    self.assertNotIn("detect_leaks=0", environment[setting])
+            for separator in (":", " ", ",", "\t", "\n", "\r"):
+                with self.subTest(name=name, separator=separator), patch.dict(
+                        os.environ, {"ASAN_OPTIONS": "", "LSAN_OPTIONS": ""}):
+                    flags = f"verbosity=0{separator}detect_leaks=1"
+                    os.environ[name] = flags
+                    environment = supervisor.fuzz_environment()
+                    self.assertIn(flags + ":", environment[name])
+                    self.assertTrue(environment["ASAN_OPTIONS"].startswith(
+                        "detect_leaks=0:"))
+                    self.assertEqual(environment["ASAN_OPTIONS"].count(
+                        "detect_leaks=0"), 1)
+                    self.assertNotIn("detect_leaks=0", environment["LSAN_OPTIONS"])
+
+    def test_actual_libfuzzer_leak_detection(self):
+        if self.probe is None:
+            self.skipTest("the libFuzzer probe is built only in fuzz builds")
+        # Keep the probe independent of external symbolizers.
+        with patch.dict(os.environ, {"ASAN_OPTIONS": "symbolize=0", "LSAN_OPTIONS": "",
+                                     "SHELLCLAVE_STARTUP_PROBE_LEAK": "1"}):
+            args = [self.probe, "-runs=1",
+                    f"-artifact_prefix={self.directory}/leak_"]
+            result = subprocess.run(args, env=supervisor.fuzz_environment(),
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            flags_file = self.directory / "sanitizer-flags"
+            flags_file.write_text("detect_leaks=1\n")
+            for name in ("ASAN_OPTIONS", "LSAN_OPTIONS"):
+                flag_sets = [f"verbosity=0{separator}detect_leaks=1"
+                             for separator in (":", " ", ",", "\t", "\n", "\r")]
+                flag_sets.append(f'include="{flags_file}"')
+                for flags in flag_sets:
+                    with self.subTest(name=name, flags=flags), patch.dict(
+                            os.environ, {name: "symbolize=0:" + flags}):
+                        result = subprocess.run(
+                            args, env=supervisor.fuzz_environment(),
+                            capture_output=True, timeout=10)
+                        self.assertNotEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(b"LeakSanitizer: detected memory leaks",
+                                      result.stderr)
 
     def test_actual_libfuzzer_sanitizer_failure(self):
         if self.probe is None:

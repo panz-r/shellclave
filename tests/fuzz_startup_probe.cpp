@@ -7,7 +7,18 @@
 #include <cstdlib>
 #include <unistd.h>
 
+/* Deliberately lose the allocation at function return. The volatile store
+ * keeps it observable in optimized builds; no library API is involved. */
+__attribute__((noinline)) static void leak_fixture() {
+  auto *bytes = new uint8_t[47];
+  static_cast<volatile uint8_t *>(bytes)[0] = 1;
+}
+
 extern "C" int LLVMFuzzerInitialize(int *, char ***) {
+  if (std::getenv("SHELLCLAVE_STARTUP_PROBE_LEAK")) {
+    leak_fixture();
+    return 0;
+  }
   if (std::getenv("SHELLCLAVE_STARTUP_PROBE_ASAN")) {
     // Deliberate out-of-bounds store in an instrumentation fixture. Keep
     // the index runtime-dependent so optimization cannot remove the test.
