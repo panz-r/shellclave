@@ -644,6 +644,8 @@ static SHELL_NONNULL(1) bool shell_processed_command_is_structure_only(
     case SHELL_TOKEN_PIPE_TIME_OPTION:
     case SHELL_TOKEN_PIPE_NEGATE:
     case SHELL_TOKEN_SEMICOLON:
+    case SHELL_TOKEN_AND:
+    case SHELL_TOKEN_OR:
     case SHELL_TOKEN_BACKGROUND:
       break;
     default:
@@ -2558,11 +2560,42 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
   *has_shell_features = parsed.group_count != 0;
   size_t total = 0;
   size_t rendered_count = 0;
+  shell_pipeline_index_t connectors;
+  bool indexed = false;
+  uint32_t range = 0;
   for (size_t i = 0; i < count; i++) {
     /* Sizing and emission must select the same records, independent of
      * any diagnostic word fragments carried by non-simple commands. */
     if (commands[i].kind != SHELL_COMMAND_SIMPLE ||
         shell_processed_command_is_omitted(&commands[i])) {
+      /* The outgoing pipe token prevents assignment-only omission, but an
+       * incoming pipe belongs to the preceding stage (which might be an
+       * empty compound with no flattened record). Recover the local list
+       * connector from the same supported parse, not flattened adjacency. */
+      if (commands[i].kind == SHELL_COMMAND_SIMPLE &&
+          shell_processed_command_is_assignment_only(&commands[i])) {
+        if (!indexed) {
+          shell_pipeline_index_connectors(command_line, command_length, &parsed,
+                                          &connectors);
+          indexed = true;
+        }
+        shell_processed_word_iterator_t words;
+        shell_processed_word_iterator_init(&words, &commands[i]);
+        shell_token_t word;
+        if (!shell_processed_word_iterator_next(&words, &word)) {
+          status = SHELL_PROCESS_EPARSE;
+          goto fail_sequence;
+        }
+        while (range < parsed.count &&
+               parsed.cmds[range].start + parsed.cmds[range].len <=
+                   word.position)
+          range++;
+        if (range == parsed.count || parsed.cmds[range].start > word.position ||
+            connectors.range_connector[range] == SHELL_TYPE_PIPELINE) {
+          status = SHELL_PROCESS_EPARSE;
+          goto fail_sequence;
+        }
+      }
       *has_shell_features = true;
       continue;
     }

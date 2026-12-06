@@ -2448,6 +2448,75 @@ static bool unfinished_command_subscript_rejected(void) {
   return true;
 }
 
+/* Policy omission follows the simple stage's local list connector, not
+ * adjacency in the flattened command array. */
+static bool assignment_pipeline_policy(void) {
+  static const char *const rejected[] = {
+      "a | x=1",      "a |& x=1",     "case x in esac | x=1",
+      "{ a | x=1; }", "a | x=1 y=2",  "x=1 | a",
+      "a | x=1; b",   "a | x=1 && b", "a | x=1 || b",
+      "a |\\\n x=1",  "x=1 >f"};
+  static const struct {
+    const char *source;
+    const char *sequence;
+    size_t count;
+  } accepted[] = {{"x=1", "", 0},
+                  {"a; x=1", "4:1:a,,", 1},
+                  {"a | case x in esac; x=1", "4:1:a,,", 1},
+                  {"a | { x=1; b; }", "4:1:a,,4:1:b,,", 2}};
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
+    shell_netstring_buffer_t sequence = {0};
+    size_t count = SIZE_MAX;
+    bool features = true;
+    shell_process_status_t status = shell_build_netargv_sequence_buffer(
+        rejected[i], strlen(rejected[i]), NULL, &sequence, &count, &features);
+    bool ok = status == SHELL_PROCESS_EPARSE && !sequence.data &&
+              sequence.length == 0 && count == 0 && !features;
+    shell_netstring_buffer_free(&sequence);
+    if (!ok)
+      fprintf(stderr, "assignment pipeline: %s status=%d\n", rejected[i],
+              status);
+    CHECK(ok);
+  }
+  for (size_t i = 0; i < sizeof(accepted) / sizeof(accepted[0]); i++) {
+    shell_netstring_buffer_t sequence = {0};
+    size_t count = SIZE_MAX;
+    bool features = false;
+    shell_process_status_t status = shell_build_netargv_sequence_buffer(
+        accepted[i].source, strlen(accepted[i].source), NULL, &sequence, &count,
+        &features);
+    bool ok = status == SHELL_PROCESS_OK && sequence.data && features &&
+              count == accepted[i].count &&
+              sequence.length == strlen(accepted[i].sequence) &&
+              memcmp(sequence.data, accepted[i].sequence, sequence.length) == 0;
+    shell_netstring_buffer_free(&sequence);
+    CHECK(ok);
+  }
+  return true;
+}
+
+static bool assignment_logical_list_policy(void) {
+  static const char *const sources[] = {"x=1 && a",        "x=1 || a",
+                                        "a && x=1",        "a || x=1",
+                                        "x=1 && y=2 || a", "{ x=1 || a; }"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+    shell_netstring_buffer_t sequence = {0};
+    size_t count = SIZE_MAX;
+    bool features = false;
+    shell_process_status_t status = shell_build_netargv_sequence_buffer(
+        sources[i], strlen(sources[i]), NULL, &sequence, &count, &features);
+    bool ok = status == SHELL_PROCESS_OK && sequence.data && features &&
+              count == 1 && sequence.length == sizeof("4:1:a,,") - 1 &&
+              memcmp(sequence.data, "4:1:a,,", sequence.length) == 0;
+    shell_netstring_buffer_free(&sequence);
+    if (!ok)
+      fprintf(stderr, "assignment logical list: %s status=%d\n", sources[i],
+              status);
+    CHECK(ok);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -2587,6 +2656,8 @@ int main(void) {
        unsupported_semantics_precede_capacity},
       {"unfinished command subscript rejected",
        unfinished_command_subscript_rejected},
+      {"assignment pipeline policy", assignment_pipeline_policy},
+      {"assignment logical list policy", assignment_logical_list_policy},
       {"case body adjacent negation boundary",
        case_body_adjacent_negation_boundary},
   };

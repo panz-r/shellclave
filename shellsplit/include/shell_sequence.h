@@ -23,8 +23,10 @@ extern "C" {
  * Redirect-only simple commands are rejected because they have no
  * policy-evaluable argv. Assignments before the command name are not argv: the
  * record starts at the executable and has_shell_features is set. A stage of
- * only assignments likewise contributes no record and sets that flag. Enclosing
- * group I/O cannot turn an empty timing endpoint into a policy subject.
+ * only assignments likewise contributes no record and sets that flag, unless
+ * it owns a redirect or is a simple member of a pipeline, in which case it is
+ * rejected. Enclosing group I/O cannot turn an empty timing endpoint into a
+ * policy subject.
  * Supported compound groups are brace, subshell, `if`, and static-pattern
  * `case` groups. They contain simple-command lists, pipelines and nested
  * supported groups. Loops, `select`, `coproc`, function declarations, array
