@@ -32,6 +32,7 @@ static _Thread_local shell_semantic_process_observer_t
 static _Thread_local void *semantic_token_context;
 static _Thread_local const char *semantic_case_source;
 static _Thread_local const shell_parse_result_t *semantic_case_parse;
+static _Thread_local bool semantic_needs_grammar;
 
 static bool unsupported_semantics_scan(const char *input, size_t input_length,
                                        bool parenthesized_substitution);
@@ -895,8 +896,10 @@ static bool unsupported_semantics_scan(const char *input, size_t input_length,
   static _Thread_local size_t depth;
   if (!input)
     return true;
-  if (depth > SHELL_SOURCE_MAX_EXECUTABLE_NESTING)
+  if (depth > SHELL_SOURCE_MAX_EXECUTABLE_NESTING) {
+    semantic_needs_grammar = true;
     return true;
+  }
   depth++;
   shell_source_scope_t previous = shell_source_scope_begin(input, input_length);
   bool unsupported = unsupported_semantics_scan_impl(
@@ -998,8 +1001,11 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       shell_conditional_t condition =
           shell_conditional_parse(input, input_length, token.position);
-      if (condition.frame != SHELL_CONDITIONAL_COMPLETE)
+      if (condition.frame != SHELL_CONDITIONAL_COMPLETE) {
+        semantic_needs_grammar =
+            condition.frame != SHELL_CONDITIONAL_UNSUPPORTED;
         return true;
+      }
       if (shell_conditional_operands_unsupported(input, &condition))
         return true;
       for (unsigned i = 0; semantic_variable_observer && i < condition.count;
@@ -1027,8 +1033,10 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
       continue;
     }
     if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
-      if (state.in_arithmetic)
+      if (state.in_arithmetic) {
+        semantic_needs_grammar = true;
         return true;
+      }
       const char *content;
       size_t content_length;
       shell_tokenizer_arithmetic_content(&token, true, &content,
@@ -1337,8 +1345,11 @@ static SHELL_NONNULL(1) bool unsupported_semantics_scan_impl(
           continue;
         }
         if (keyword || control_token_starts_function_definition(&token, input,
-                                                                input_length))
+                                                                input_length)) {
+          if (keyword && keyword->kind == SHELL_KEYWORD_CASE)
+            semantic_needs_grammar = true;
           return true;
+        }
       }
       /* Scalar assignment prefixes do not consume the command-word position.
        * Keep looking so `VAR=x declare -a values` cannot evade the semantic
@@ -1591,6 +1602,21 @@ static bool semantic_source_unsupported(const char *input, size_t input_length,
   semantic_case_source = previous_case_source;
   semantic_case_parse = previous_case_parse;
   return unsupported;
+}
+
+shell_semantic_preflight_t
+shell_tokenizer_semantic_preflight(const char *input, size_t input_length) {
+  bool previous_needs_grammar = semantic_needs_grammar;
+  semantic_needs_grammar = false;
+  bool unsupported = semantic_source_unsupported(input, input_length, NULL);
+  bool needs_grammar = semantic_needs_grammar ||
+                       shell_source_work_exhausted() ||
+                       shell_source_scratch_exhausted();
+  semantic_needs_grammar = previous_needs_grammar;
+  if (!unsupported)
+    return SHELL_SEMANTIC_PREFLIGHT_NO_FINDING;
+  return needs_grammar ? SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR
+                       : SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED;
 }
 
 bool shell_tokenizer_has_unsupported_semantics(const char *input,

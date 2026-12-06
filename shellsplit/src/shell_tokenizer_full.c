@@ -4087,6 +4087,13 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
     return bytes == SHELL_SOURCE_TRUNCATED ? SHELL_TOKENIZE_EOVERFLOW
                                            : SHELL_TOKENIZE_EINPUT;
   bool structure_case = false;
+  /* Inspect semantics before the bounded grammar walk. The latter can exhaust
+   * the source-operation budget, at which point a later semantic pass cannot
+   * prove unsupported syntax that lies beyond the retained prefix. */
+  shell_semantic_preflight_t preflight =
+      reject_unsupported
+          ? shell_tokenizer_semantic_preflight(input, input_length)
+          : SHELL_SEMANTIC_PREFLIGHT_NO_FINDING;
   shell_error_t syntax;
   if (reject_unsupported) {
     syntax =
@@ -4101,11 +4108,17 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
       syntax = shell_tokenizer_syntax_status(input, input_length, false);
     }
   }
-  if (syntax != SHELL_OK)
+  if (syntax != SHELL_OK) {
+    /* A fixed-range syntax walk can stop before later unsupported semantics.
+     * Unsupported source is a semantic rejection, not an arithmetic overflow;
+     * preserve that classification even when grammar metadata hit capacity. */
+    if (preflight == SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED &&
+        syntax == SHELL_ETRUNC)
+      return SHELL_TOKENIZE_EPARSE;
     return syntax == SHELL_ETRUNC ? SHELL_TOKENIZE_EOVERFLOW
                                   : SHELL_TOKENIZE_EPARSE;
-  if (reject_unsupported &&
-      shell_tokenizer_has_unsupported_semantics(input, input_length)) {
+  }
+  if (preflight != SHELL_SEMANTIC_PREFLIGHT_NO_FINDING) {
     /* Complete case grammar is required for these records even when the
      * caller accepts diagnostic prefixes for ordinary commands. */
     shell_parse_result_t parsed;
@@ -4114,7 +4127,9 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
     shell_error_t error =
         shell_parse_fast(input, input_length, &strict, &parsed);
     if (error == SHELL_ETRUNC)
-      return SHELL_TOKENIZE_EOVERFLOW;
+      return preflight == SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED
+                 ? SHELL_TOKENIZE_EPARSE
+                 : SHELL_TOKENIZE_EOVERFLOW;
     if (error != SHELL_OK || shell_tokenizer_parsed_has_unsupported_semantics(
                                  input, input_length, &parsed))
       return SHELL_TOKENIZE_EPARSE;
@@ -5334,7 +5349,9 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
     *command_count = 0;
-    status = SHELL_TOKENIZE_EOVERFLOW;
+    /* A definitive semantic rejection outranks syntax-work exhaustion. */
+    if (status != SHELL_TOKENIZE_EPARSE)
+      status = SHELL_TOKENIZE_EOVERFLOW;
   }
   shell_source_operation_end();
   return status;

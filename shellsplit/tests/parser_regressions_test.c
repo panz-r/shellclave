@@ -2312,6 +2312,44 @@ static bool case_body_adjacent_negation_boundary(void) {
   return true;
 }
 
+/* Unsupported semantics must retain EPARSE precedence over bounded-parser
+ * exhaustion. Otherwise callers can misclassify unsupported Bash syntax as a
+ * tunable capacity problem. */
+static bool unsupported_semantics_precede_capacity(void) {
+  static const char source[] =
+      "a | b | c | d | e | f | g | h | i | j | k | l | m | n | o | p | "
+      "q | r | s | t | u | v | w | x | y | z | aa | ab | ac | ad | ae | "
+      "af | ag | ah | ai | aj | ak | al | am | an | ao | ap | aq | ar | "
+      "as |x=$((1+2)) && y=$(echo \"$z\") && ls *.log && echo "
+      "\"${arr[@]}\"\n"
+      "bf | bg | bh | bi | bj | bk | bl | bm | bn | bo | bp | bq | br | "
+      "bs | bt | bu | bv | bw | bx | by | bz\n";
+  shell_command_info_t *flat = NULL;
+  size_t flat_count = 0;
+  CHECK(shell_process_command(source, sizeof(source) - 1, NULL, &flat,
+                              &flat_count) == SHELL_PROCESS_EPARSE);
+  shell_command_infos_free(flat, flat_count);
+
+  shell_transformed_command_t **transformed = NULL;
+  size_t transformed_count = 0;
+  CHECK(shell_transform_command_line(source, sizeof(source) - 1, NULL,
+                                     &transformed, &transformed_count) ==
+        SHELL_TRANSFORM_EPARSE);
+  shell_transformed_command_list_free(transformed, transformed_count);
+
+  char bounded_case[sizeof("case x in x) : ;; esac") +
+                    3 * SHELL_MAX_SUBCOMMANDS] = "case x in x) ";
+  for (size_t i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i)
+    strcat(bounded_case, ":; ");
+  strcat(bounded_case, ": ;; esac");
+  flat = NULL;
+  flat_count = 0;
+  CHECK(shell_process_command(bounded_case, strlen(bounded_case), NULL, &flat,
+                              &flat_count) == SHELL_PROCESS_EOVERFLOW);
+  shell_command_infos_free(flat, flat_count);
+  return true;
+}
+
 /* At an assignment-eligible command position Bash commits NAME[ to indexed
  * syntax. An unfinished subscript must not fall back to an ordinary command
  * word, while the same bytes remain ordinary in argument position and a
@@ -2476,6 +2514,8 @@ int main(void) {
       {"malformed heredoc name bounds", malformed_heredoc_name_bounds},
       {"heredoc cache declaration identity",
        heredoc_cache_declaration_identity},
+      {"unsupported semantics precede capacity",
+       unsupported_semantics_precede_capacity},
       {"unfinished command subscript rejected",
        unfinished_command_subscript_rejected},
       {"case body adjacent negation boundary",

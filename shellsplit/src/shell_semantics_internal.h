@@ -26,6 +26,18 @@ struct shell_test_program;
 bool shell_tokenizer_has_unsupported_semantics(const char *input,
                                                size_t input_length);
 
+/* A source-only finding may depend on the full grammar, for example
+ * a case without structural metadata or a conditional beyond its node limit.
+ * Only a confirmed unsupported finding can override a later capacity stop. */
+typedef enum {
+  SHELL_SEMANTIC_PREFLIGHT_NO_FINDING,
+  SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR,
+  SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED,
+} shell_semantic_preflight_t;
+
+shell_semantic_preflight_t
+shell_tokenizer_semantic_preflight(const char *input, size_t input_length);
+
 /* The unchanged strict parse supplies structural case records for source. */
 bool shell_tokenizer_parsed_has_unsupported_semantics(
     const char *input, size_t input_length, const shell_parse_result_t *parsed)
