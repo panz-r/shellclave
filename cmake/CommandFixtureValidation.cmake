@@ -1,3 +1,17 @@
+# CMake's JSON parser can accept a valid object followed by garbage (including
+# a raw NUL). Validate the complete file with Python's JSON parser first;
+# BUILD_TESTING already requires Python. Retain the CMake checks below for the
+# decoded command values and their byte domain.
+function(shellclave_read_command_fixture_file output path python)
+  execute_process(COMMAND "${python}" -m json.tool "${path}"
+    RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE error)
+  if(NOT "${status}" STREQUAL "0")
+    message(FATAL_ERROR "Invalid command fixture JSON: ${error}")
+  endif()
+  file(READ "${path}" data)
+  set(${output} "${data}" PARENT_SCOPE)
+endfunction()
+
 # Validate fixture text before it is emitted into a generated C string literal.
 # Test corpora intentionally model executable shell source, not arbitrary byte
 # streams: each entry must be a non-empty, printable one-line ASCII command.

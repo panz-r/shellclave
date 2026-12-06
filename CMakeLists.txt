@@ -728,7 +728,8 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_BINARY_DIR}/tests/shellclave_command_corpus_fixtures.h")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${shellclave_command_fixture_json}")
-  file(READ "${shellclave_command_fixture_json}" shellclave_command_fixture_data)
+  shellclave_read_command_fixture_file(shellclave_command_fixture_data
+    "${shellclave_command_fixture_json}" "${Python3_EXECUTABLE}")
   string(JSON shellclave_command_fixture_format ERROR_VARIABLE shellclave_fixture_error
     GET "${shellclave_command_fixture_data}" format)
   if(NOT shellclave_fixture_error STREQUAL "NOTFOUND" OR
@@ -789,7 +790,7 @@ if(BUILD_TESTING)
   set_tests_properties(shellclave_command_fixture_type
     PROPERTIES WILL_FAIL TRUE LABELS "fixtures")
   add_test(NAME shellclave_command_fixture_json
-    COMMAND "${CMAKE_COMMAND}" -P
+    COMMAND "${CMAKE_COMMAND}" "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}" -P
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestCommandFixtureJSON.cmake")
   set_tests_properties(shellclave_command_fixture_json
     PROPERTIES LABELS "fixtures")
