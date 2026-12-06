@@ -18,7 +18,11 @@ def read_seeds(paths):
         raise ValueError(f"smoke seed set must contain 1-{MAX_FILES} files")
     remaining = MAX_BYTES
     seeds = []
+    names = set()
     for path in paths:
+        if path.name in names:
+            raise ValueError(f"duplicate smoke seed filename: {path.name}")
+        names.add(path.name)
         # Do not block on a FIFO substituted for a configured regular file.
         # Check the opened object, not just its pathname, and bound the read
         # itself in case the file grows between validation and staging.

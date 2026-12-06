@@ -55,3 +55,18 @@ with tempfile.TemporaryDirectory() as temporary:
     assert result.returncode != 0, "FIFO accepted by configuration"
     result = subprocess.run(stage, capture_output=True, timeout=10)
     assert result.returncode != 0, "FIFO accepted by staging"
+
+    # Distinct inputs with the same destination filename must not silently
+    # overwrite one another. Validation and staging reject before publishing.
+    seed.unlink()
+    seed.write_bytes(b"first")
+    second = root / "other" / seed.name
+    second.parent.mkdir()
+    second.write_bytes(b"second")
+    destination = root / "duplicate-stage"
+    for mode in (["--check"], []):
+        result = subprocess.run([sys.executable, str(project_dir / helper),
+                                 *mode, str(destination), str(seed), str(second)],
+                                capture_output=True, timeout=10)
+        assert result.returncode != 0, "duplicate seed filename accepted"
+        assert not destination.exists(), "invalid seed set published"
