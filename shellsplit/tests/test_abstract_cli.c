@@ -64,13 +64,20 @@ static void cli_free(void *pointer) {
   free(pointer);
 }
 
-static SHELL_NONNULL(1) char *cli_getcwd(char *buffer, size_t capacity) {
+static char *cli_getcwd(char *buffer, size_t capacity) {
   fixture.cwd_calls++;
   if (fixture.unknown_cwd) {
     errno = ENOENT;
     return NULL;
   }
-  CHECK(capacity >= sizeof("/workspace"));
+  if (!buffer) {
+    CHECK(capacity == 0);
+    buffer = cli_malloc(sizeof("/workspace"));
+    if (!buffer)
+      return NULL;
+  } else {
+    CHECK(capacity >= sizeof("/workspace"));
+  }
   memcpy(buffer, "/workspace", sizeof("/workspace"));
   return buffer;
 }
@@ -209,13 +216,19 @@ static void run_case(unsigned cwd_mode, input_kind_t input_kind, size_t fail_at,
   CHECK(dup2(saved_out, STDOUT_FILENO) >= 0);
   CHECK(dup2(saved_err, STDERR_FILENO) >= 0);
   CHECK(close(saved_out) == 0 && close(saved_err) == 0);
+  bool cwd_failure =
+      cwd_mode == 2 && input_kind != HELP && input_kind != BAD_OPTION;
   bool failure = fail_at || missing || read_error || close_error ||
-                 input_kind == BAD_OPTION;
+                 cwd_failure || input_kind == BAD_OPTION;
   CHECK(status == (failure ? EXIT_FAILURE : EXIT_SUCCESS));
   CHECK(fixture.live == 0 && fixture.opens == fixture.closes);
-  if (fail_at)
-    CHECK(fixture.allocations == fail_at && fixture.expansions == 0);
+  if (fail_at) {
+    CHECK(fixture.allocations == (cwd_failure ? 1 : fail_at));
+    CHECK(fixture.expansions == 0);
+  }
   if (read_error)
+    CHECK(fixture.expansions == 0);
+  if (cwd_failure)
     CHECK(fixture.expansions == 0);
   if (!failure && input_kind != HELP) {
     CHECK(fixture.expansions == 1);

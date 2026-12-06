@@ -235,9 +235,8 @@ int main(int argc, char **argv) {
   const char *filename = NULL;
   bool expand = false;
   const char *cwd = NULL;
-  /* Runtime context only borrows CWD storage. Both argv and this buffer live
-   * through every command processed below; neither needs heap ownership. */
-  char cwd_buffer[4096];
+  /* The runtime context borrows this allocation through all commands. */
+  char *actual_cwd = NULL;
   shell_runtime_context_t ctx = {0};
   parameter_set_t parameters = {0};
   char **env_add = NULL;
@@ -256,9 +255,9 @@ int main(int argc, char **argv) {
     goto cleanup;
   }
 
-  // Parse arguments
+  // Parse CLI options only before the shell source operands.
   int opt;
-  while ((opt = getopt(argc, argv, "f:e:c:p:xh")) != -1) {
+  while ((opt = getopt(argc, argv, "+f:e:c:p:xh")) != -1) {
     switch (opt) {
     case 'f':
       if (filename) {
@@ -315,8 +314,13 @@ int main(int argc, char **argv) {
   // Build runtime context
   if (cwd) {
     ctx.cwd = cwd;
-  } else {
-    ctx.cwd = getcwd(cwd_buffer, sizeof(cwd_buffer));
+  } else if (expand) {
+    actual_cwd = getcwd(NULL, 0);
+    if (!actual_cwd) {
+      perror("Error: Cannot determine current working directory");
+      goto cleanup;
+    }
+    ctx.cwd = actual_cwd;
   }
 
   // Build environment (additions first so they take precedence)
@@ -461,6 +465,7 @@ cleanup:
     fprintf(stderr, "Error: Cannot close input file\n");
     status = EXIT_FAILURE;
   }
+  free(actual_cwd);
   free(command);
   free(line);
   free(env_add);
