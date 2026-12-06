@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression cases for syntax-preserving fixture anonymization."""
 import importlib.util
+import re
 import sys
 
 spec = importlib.util.spec_from_file_location("sanitizer", sys.argv[1])
@@ -31,6 +32,12 @@ cases = {
     'env --unset=DEBUG ssh worker.internal': 'env --unset=DEBUG ssh example.invalid',
     'env -C /tmp ssh worker.internal': 'env -C /tmp ssh example.invalid',
     'env -uDEBUG -i ssh worker.internal': 'env -uDEBUG -i ssh example.invalid',
+    'env -iv ssh worker.internal': 'env -iv ssh example.invalid',
+    'env -iuDEBUG ssh worker.internal': 'env -iuDEBUG ssh example.invalid',
+    'env -iu DEBUG ssh worker.internal': 'env -iu DEBUG ssh example.invalid',
+    'env -vC /tmp ssh worker.internal': 'env -vC /tmp ssh example.invalid',
+    'env -iuDEBUG -S "ssh worker.internal"': None,
+    'env -iu ssh echo worker.internal': 'env -iu ssh echo worker.internal',
     'env -u ssh echo worker.internal': 'env -u ssh echo worker.internal',
     'env --unset ssh echo worker.internal': 'env --unset ssh echo worker.internal',
     # Nested parameter operand quotes are not outer word boundaries.
@@ -350,5 +357,19 @@ for source, expected in cases.items():
         failures += 1
     elif actual is not None and module.sanitize(actual, deny) != actual:
         print(f"FAIL: not idempotent: {actual!r}", file=sys.stderr)
+        failures += 1
+# Caller-specified identifying spellings must also be checked after static
+# quote removal, just like built-in credential rejection rules.
+custom_deny = (re.compile("project-alias", re.IGNORECASE),)
+for source, expected in (
+        ("echo project-alias", None),
+        ("echo project-'alias'", None),
+        (r"echo project-\alias", None),
+        ('echo "project-"ALIAS', None),
+        ("echo project-other", "echo project-other")):
+    actual = module.sanitize(source, custom_deny)
+    if actual != expected:
+        print(f"FAIL: custom deny {source!r}: {actual!r} != {expected!r}",
+              file=sys.stderr)
         failures += 1
 sys.exit(bool(failures))

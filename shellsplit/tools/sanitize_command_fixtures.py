@@ -1022,15 +1022,17 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     # env splits this argument into a new argv. The ordinary
                     # word scanner cannot inspect its command/endpoint roles.
                     raise _Unanonymizable
-                if option in flags:
+                if option in flags or (value == "env" and option is not None
+                                       and re.fullmatch(r"-[iv]+", option)):
                     index += 1
-                elif value == "env" and option in env_operands:
+                elif (value == "env" and (option in env_operands or
+                      (option is not None and re.fullmatch(r"-[iv]*[uCa]", option)))):
                     if index + 1 >= len(words) or words[index + 1][2] != "word":
                         break
                     index += 2
                 elif (value == "env" and option is not None and
                       (option.startswith(("--unset=", "--chdir=", "--argv0="))
-                       or (len(option) > 2 and option[:2] in {"-u", "-C", "-a"}))):
+                       or re.match(r"^-[iv]*[uCa].", option))):
                     index += 1
                 else:
                     break
@@ -1299,6 +1301,8 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
             if literal is None or literal == raw:
                 continue
             if REJECT.search(literal) or CREDENTIAL_URI.search(literal):
+                raise _Unanonymizable
+            if any(pattern.search(literal) for pattern in deny):
                 raise _Unanonymizable
             if any(pattern.search(literal) and not pattern.search(raw)
                    for pattern in (URI_ENDPOINT, SCP_ENDPOINT, USER_HOST,
