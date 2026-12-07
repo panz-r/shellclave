@@ -3,6 +3,7 @@
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,3 +51,17 @@ with tempfile.TemporaryDirectory() as temporary:
             f"-DSHELLCLAVE_ANALYZE_BINARY={root / ('build-' + label)}",
             f"-DSHELLCLAVE_ANALYZE_GENERATOR={generator}", "-P", driver,
         ], env=environment, check=True, timeout=25)
+
+    # A multi-config generator can default to Release even when the driver
+    # requests a Debug build. Exercise the configuration actually built.
+    if shutil.which("ninja"):
+        environment.update(CMAKE_CONFIGURATION_TYPES="Release;Debug")
+        binary = root / "multi-config-build"
+        subprocess.run([
+            cmake, "-DSHELLCLAVE_ANALYZE_INSIDE=ON",
+            "-DSHELLCLAVE_ANALYZE_FIXTURE=clean",
+            f"-DSHELLCLAVE_ANALYZE_SOURCE={source}",
+            f"-DSHELLCLAVE_ANALYZE_BINARY={binary}",
+            "-DSHELLCLAVE_ANALYZE_GENERATOR=Ninja Multi-Config", "-P", driver,
+        ], env=environment, check=True, timeout=45)
+        assert (binary / "Debug/probe").is_file(), "analyzer did not build Debug"

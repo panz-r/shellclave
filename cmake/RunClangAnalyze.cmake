@@ -92,7 +92,7 @@ if(SHELLCLAVE_ANALYZE_INSIDE)
   endif()
   execute_process(
     COMMAND "${CMAKE_COMMAND}" --build "${SHELLCLAVE_ANALYZE_BINARY}"
-      --clean-first --parallel 2
+      --config Debug --clean-first --parallel 2
     RESULT_VARIABLE build_status)
   if(NOT "${build_status}" STREQUAL "0")
     message(FATAL_ERROR "Analyzer compilation failed (${build_status})")
