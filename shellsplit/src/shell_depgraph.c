@@ -3603,6 +3603,7 @@ typedef struct {
 static SHELL_NONNULL(1, 3) int dep_test_program_compare(const void *context,
                                                         uint32_t index,
                                                         const void *key) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TEST_PROGRAM_INDEX);
   const dep_test_programs_t *tests = context;
   uintptr_t left = (uintptr_t)tests->commands[index], right = (uintptr_t)key;
   return left < right ? -1 : left != right;
@@ -6031,13 +6032,18 @@ static SHELL_NONNULL(1, 3, 4) void dep_owner_use(
   dep_owner_use_t *uses = workspace->owner_uses[owner];
   uint32_t count = workspace->owner_use_count[owner], low = 0, high = count;
   while (low < high) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
     uint32_t middle = low + (high - low) / 2;
     if (uses[middle].fd < fd)
       low = middle + 1;
     else
       high = middle;
   }
+  if (low < count)
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
   if (low == count || uses[low].fd != fd) {
+    for (uint32_t moved = low; moved < count; ++moved)
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX);
     memmove(uses + low + 1, uses + low, (count - low) * sizeof(uses[0]));
     uses[low] = (dep_owner_use_t){fd, 0};
     workspace->owner_use_count[owner]++;
@@ -7372,6 +7378,7 @@ dep_snapshot_group_predecessor_type(const dep_parse_context_t *context,
 }
 
 static int dep_ordered_owner_compare(const void *left, const void *right) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_EVENT_ORDER);
   const dep_ordered_owner_t *a = left;
   const dep_ordered_owner_t *b = right;
   if (a->start != b->start)
@@ -13499,6 +13506,7 @@ static int dep_time_boundary_compare(const void *left, const void *right) {
 }
 
 static int dep_numeric_value_compare(const void *left, const void *right) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
   uint32_t a = *(const uint32_t *)left;
   uint32_t b = *(const uint32_t *)right;
   return a < b ? -1 : a != b;
@@ -13542,6 +13550,7 @@ static SHELL_NONNULL(1, 2) void dep_inventory_position(
     inventory->overflow = true;
     return;
   }
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
   inventory->positions[inventory->position_count++] =
       (uint32_t)(source - inventory->source);
 }
@@ -13556,6 +13565,7 @@ static SHELL_NONNULL(1, 2) void dep_inventory_low(
     inventory->overflow = true;
     return;
   }
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
   inventory->low[inventory->low_count++] =
       (dep_low_observation_t){(uint32_t)(source - inventory->source), fd};
 }
@@ -13566,6 +13576,12 @@ static SHELL_NONNULL(1, 2) int dep_low_observation_compare(const void *left,
   if (a->fd != b->fd)
     return a->fd < b->fd ? -1 : 1;
   return a->position < b->position ? -1 : a->position != b->position;
+}
+
+static int dep_low_observation_sort_compare(const void *left,
+                                            const void *right) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
+  return dep_low_observation_compare(left, right);
 }
 
 /* The fixed low-auxiliary range is below Bash's named-allocation minimum.
@@ -13643,6 +13659,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
 static SHELL_NONNULL(1, 3) int dep_observable_compare(const void *context,
                                                       uint32_t index,
                                                       const void *key) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
   const dep_observable_inventory_t *inventory = context;
   uint32_t value = inventory->fds[index], other = *(const uint32_t *)key;
   return value < other ? -1 : value != other;
@@ -13661,6 +13678,7 @@ static SHELL_NONNULL(1) void dep_inventory_add(
     inventory->overflow = true;
   else {
     if (match == candidate) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY);
       inventory->fds[inventory->count++] = fd;
     }
     inventory->required[match - 1] |= required;
@@ -13742,6 +13760,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_observe_test(
   if (!match)
     inventory->overflow = true;
   else if (match == candidate) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TEST_PROGRAM_INDEX);
     tests->commands[tests->count] = command;
     tests->programs[tests->count++] = *program;
   }
@@ -15473,6 +15492,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
                           &subgraph->cwd_buf, cwd_capacity, cwd_offsets))
     return false;
   for (uint32_t i = 0; i < subgraph->node_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     out_streams->unresolved_paths[node_offset + i] =
         subgraph_streams->unresolved_paths[i];
     out->nodes[out->node_count] = subgraph->nodes[i];
@@ -15503,12 +15523,14 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     out->node_count++;
   }
   for (uint32_t i = 0; i < subgraph->edge_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     shell_dep_edge_t *copy = &out->edges[out->edge_count++];
     *copy = subgraph->edges[i];
     copy->from += node_offset;
     copy->to += node_offset;
   }
   for (uint32_t i = 0; i < subgraph_streams->external_use_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     const dep_stream_use_t *use = &subgraph_streams->external_uses[i];
     dep_record_external_use(out_streams, node_offset + use->owner,
                             dep_stream_fd(use), (dep_fd_access_t)use->access,
@@ -17244,6 +17266,7 @@ static bool dep_group_event_append(dep_group_redirect_event_t *events,
 
 static SHELL_NONNULL(1, 2) int dep_group_event_compare(const void *left,
                                                        const void *right) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_EVENT_ORDER);
   const dep_group_redirect_event_t *a = left, *b = right;
   return a->position < b->position ? -1 : a->position != b->position;
 }
@@ -17946,7 +17969,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   qsort(observable.positions, observable.position_count,
         sizeof(observable.positions[0]), dep_numeric_value_compare);
   qsort(observable.low, observable.low_count, sizeof(observable.low[0]),
-        dep_low_observation_compare);
+        dep_low_observation_sort_compare);
   out->status = fast_result.status;
 
   if (fast_result.count == 0 && fast_result.group_count == 0) {

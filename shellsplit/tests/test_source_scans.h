@@ -113,6 +113,16 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_FD_NAME_BYTES,
   /* Graph edge/node visits during contextual startup replay. */
   SHELLSPLIT_TEST_WORK_STARTUP_REPLAY,
+  /* Prepared predicate-program index comparisons and insertions. */
+  SHELLSPLIT_TEST_WORK_TEST_PROGRAM_INDEX,
+  /* Descriptor inventory indexing, sorting and position recording. */
+  SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY,
+  /* Execution-owner and group-redirection ordering. */
+  SHELLSPLIT_TEST_WORK_EVENT_ORDER,
+  /* Child topology and external-use remapping during recursive joins. */
+  SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY,
+  /* Owner-local sorted descriptor index comparisons and record shifts. */
+  SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

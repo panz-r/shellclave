@@ -5287,6 +5287,35 @@ TEST(descriptor_metadata_scaling) {
   pass_count++;
 }
 
+/* Every stage below does real construction work even when no new persistent
+ * map fact is written. Do not rely on a nominal per-command charge to cover
+ * variable-sized index operations, sorting, or recursive copies. */
+TEST(construction_stage_work_accounting) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  static const struct {
+    const char *source;
+    shellsplit_test_metadata_kind_t kind;
+    size_t minimum;
+  } cases[] = {
+      {"if test -n \"$a\"; then :; fi; if test -n \"$b\"; then :; fi",
+       SHELLSPLIT_TEST_WORK_TEST_PROGRAM_INDEX, 4},
+      {"exec 4>f; exec 3>g; : >&4; : >&3",
+       SHELLSPLIT_TEST_WORK_DESCRIPTOR_INVENTORY, 2},
+      {"{ :; :; } 3>f 4>g; :; :", SHELLSPLIT_TEST_WORK_EVENT_ORDER, 1},
+      {"echo \"$(echo x; echo y)\"", SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY, 2},
+      {": 5>f 4>g 3>h", SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX, 3},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shellsplit_test_source_scan_reset();
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(shellsplit_test_metadata_work(cases[i].kind) >= cases[i].minimum);
+  }
+#endif
+  pass_count++;
+}
+
 TEST(nested_capture_publication_scaling) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   static const char *units[] = {"true; ", "exec 3>&1; ", "unset unused; "};
@@ -16588,6 +16617,7 @@ int main(int argc, char **argv) {
   RUN(pipeline_group_scope_state);
   RUN(unconnected_process_redirect_replaces_descriptor);
   RUN(descriptor_metadata_scaling);
+  RUN(construction_stage_work_accounting);
   RUN(nested_capture_publication_scaling);
   RUN(indexed_named_route_mutations);
   RUN(conditional_named_binding_invalidation);
