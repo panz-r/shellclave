@@ -1358,7 +1358,9 @@ static SHELL_NONNULL(1) bool dep_stdin_dotdot_may_alias(
   if (word->length > DEP_WORD_HEAD)
     /* The bounded head cannot prove a negative for a longer spelling.
      * Terminal directory syntax has already been excluded by the caller. */
-    return word->has_parent_component;
+    return word->has_parent_component &&
+           (dep_static_word_names(word, "stdin") ||
+            dep_static_word_names(word, "0"));
   size_t starts[DEP_WORD_HEAD], lengths[DEP_WORD_HEAD], count = 0;
   bool absolute = word->length && word->head[0] == '/';
   bool saw_parent = false, unresolved_parent = false;
@@ -1493,6 +1495,8 @@ static SHELL_NONNULL(1) bool dep_startup_filename_may_fd_zero(
 typedef struct {
   bool bash_env;
   bool posix_env;
+  /* A source-established PATH may lead a bare script name to fd zero. */
+  bool path_search;
 } dep_bash_startup_env_t;
 
 static SHELL_NONNULL(1) bool dep_startup_value_may_fd_zero(
@@ -1500,6 +1504,13 @@ static SHELL_NONNULL(1) bool dep_startup_value_may_fd_zero(
   dep_static_word_t decoded;
   return append || (value->len && (!dep_static_word(value, &decoded) ||
                                    dep_startup_filename_may_fd_zero(&decoded)));
+}
+
+static SHELL_NONNULL(1) bool dep_startup_path_may_search(
+    const dep_token_t *value, bool append) {
+  dep_static_word_t decoded;
+  return append || (value->len &&
+                    (!dep_static_word(value, &decoded) || decoded.length != 0));
 }
 
 static SHELL_NONNULL(1) dep_bash_startup_env_t
@@ -1517,10 +1528,16 @@ static SHELL_NONNULL(1) dep_bash_startup_env_t
     dep_token_t name = {token->start, (uint32_t)assignment.name_end};
     bool is_bash_env = dep_token_static_equals(&name, "BASH_ENV");
     bool is_posix_env = dep_token_static_equals(&name, "ENV");
-    if (!is_bash_env && !is_posix_env)
+    bool is_path = dep_token_static_equals(&name, "PATH");
+    if (!is_bash_env && !is_posix_env && !is_path)
       continue;
     dep_token_t value = {token->start + assignment.equals + 1,
                          token->len - assignment.equals - 1};
+    if (is_path) {
+      result.path_search =
+          dep_startup_path_may_search(&value, assignment.append);
+      continue;
+    }
     bool possible = dep_startup_value_may_fd_zero(&value, assignment.append);
     if (is_bash_env)
       result.bash_env = possible;
@@ -1769,7 +1786,11 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
      * but these conventional descriptor paths can refer to the inherited
      * fd 0 itself. They are subject to the executor's filesystem and fd
      * state; do not conclude that stdin cannot be shell code. */
-    if (dep_stdin_fd_zero_alias(&word))
+    if (dep_stdin_fd_zero_alias(&word) ||
+        (env.path_search && (dep_static_word_is(&word, "stdin") ||
+                             dep_static_word_is(&word, "0"))))
+      /* Bash tries PATH after failing to open a bare script name in CWD.
+       * Do not apply this rule to ./name, rcfile names or -c operands. */
       return SHELL_DEP_STDIN_CODE_UNKNOWN;
     operand = true;
     break;
@@ -1832,6 +1853,7 @@ typedef struct {
 typedef struct {
   dep_prior_startup_var_t bash_env;
   dep_prior_startup_var_t posix_env;
+  bool path_search;
 } dep_prior_startup_state_t;
 
 /* Bash's declare/typeset -l attribute transforms subsequent assignments to
@@ -1939,13 +1961,15 @@ static SHELL_NONNULL(1, 2) unsigned dep_startup_operand_name(
     return 1;
   if (length == 3 && !memcmp(operand->name, "ENV", 3))
     return 2;
+  if (length == 4 && !memcmp(operand->name, "PATH", 4))
+    return 3;
   return 0;
 }
 
 static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
     const dep_token_t *token, dep_prior_startup_state_t *state, bool exports,
     bool unexports, bool lowercases, bool global_or_export,
-    const shell_dep_doc_t *const prefixes[2]) {
+    const shell_dep_doc_t *const prefixes[3]) {
   dep_startup_export_operand_t operand;
   bool dynamic;
   if (!dep_startup_export_operand(token, &operand, &dynamic))
@@ -1954,9 +1978,18 @@ static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
   unsigned name = dep_startup_operand_name(&operand, &append);
   if (!name)
     return;
+  const shell_dep_doc_t *prefix = prefixes[name - 1];
+  if (name == 3) {
+    /* PATH may already be exported. A retained earlier assignment is a
+     * possibility, not proof that the command executed or changed it. */
+    if (!unexports && (!prefix || global_or_export || exports))
+      state->path_search |= operand.equals
+                                ? dynamic || append || operand.value.length != 0
+                                : exports;
+    return;
+  }
   dep_prior_startup_var_t *var =
       name == 1 ? &state->bash_env : &state->posix_env;
-  const shell_dep_doc_t *prefix = prefixes[name - 1];
   /* An ordinary declaration changes a shadowing prefix, not its outer
    * binding. Global declarations and export promotion cross that scope. */
   if (prefix && !global_or_export && !exports)
@@ -1976,19 +2009,20 @@ static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
     var->possible = true; /* The preexisting value is not known to be safe. */
 }
 
-/* Read/printf/getopts can mutate an already exported variable without
- * mentioning -x or an assignment word. The graph does not resolve side effects;
- * invalidate only a definite absence, not the command's syntax or reachability.
- */
+/* Read/printf/getopts can mutate startup-sensitive names without an assignment
+ * word. The graph does not resolve side effects; invalidate only a definite
+ * absence, not the command's syntax or reachability. */
 static SHELL_NONNULL(1, 2) void dep_stdin_note_written_name(
     const dep_token_t *word, dep_prior_startup_state_t *state,
-    bool bash_shadowed, bool posix_shadowed) {
+    bool bash_shadowed, bool posix_shadowed, bool path_shadowed) {
   if (!bash_shadowed && state->bash_env.exported &&
       dep_token_static_equals(word, "BASH_ENV"))
     state->bash_env.possible = true;
   if (!posix_shadowed && state->posix_env.exported &&
       dep_token_static_equals(word, "ENV"))
     state->posix_env.possible = true;
+  if (!path_shadowed && dep_token_static_equals(word, "PATH"))
+    state->path_search = true;
 }
 
 /* Reuse the reference Bash argument grammar with the retained environment
@@ -2014,7 +2048,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
    * Retain the last assignment per variable by its source occurrence, not
    * edge order, which can differ after graph joins. Only active ENV edges
    * establish an assignment for this owner. */
-  const shell_dep_doc_t *prefixes[SHELL_DEP_MAX_NODES][2] = {{0}};
+  const shell_dep_doc_t *prefixes[SHELL_DEP_MAX_NODES][3] = {{0}};
   uint8_t assignment_vars[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t e = 0; e < graph->edge_count; ++e) {
     if (update)
@@ -2032,6 +2066,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       var = 0;
     else if (shell_dep_doc_env_name_equals(doc, "ENV", 3))
       var = 1;
+    else if (shell_dep_doc_env_name_equals(doc, "PATH", 4))
+      var = 2;
     else
       continue;
     const shell_dep_cmd_t *owner = &graph->nodes[edge->to].cmd;
@@ -2055,7 +2091,12 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       /* Substitution commands can intervene between an assignment-only CMD
        * and its ENVVAR documents. Follow the active ownership edge instead
        * of interpreting a document using the most recent CMD. */
-      if (assignment_vars[node])
+      if (assignment_vars[node] == 3) {
+        const shell_dep_doc_t *doc = &graph->nodes[node].doc;
+        dep_token_t value = {doc->value, doc->value_len};
+        state.path_search |= dep_startup_path_may_search(
+            &value, (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0);
+      } else if (assignment_vars[node])
         dep_startup_note_doc_value(
             assignment_vars[node] == 1 ? &state.bash_env : &state.posix_env,
             &graph->nodes[node].doc);
@@ -2089,12 +2130,13 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
           dep_static_word_t decoded;
           if (dep_static_word(&word, &decoded))
             continue;
-          /* A dynamic operand can itself name either startup variable, or
+          /* A dynamic operand can name any startup-sensitive variable or
            * contain an assignment. A single-word dynamic executable alone
            * cannot supply an operand, but a multiword expansion can. */
           if (dynamic_target || !dep_word_is_single_argument(&word)) {
             state.bash_env.exported = state.bash_env.possible = true;
             state.posix_env.exported = state.posix_env.possible = true;
+            state.path_search = true;
           }
           dynamic_target = true;
         }
@@ -2148,20 +2190,25 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
          dep_static_word_names(&decoded, "rbash"))) {
       dep_bash_startup_env_t env = {
           .bash_env = state.bash_env.exported && state.bash_env.possible,
-          .posix_env = state.posix_env.exported && state.posix_env.possible};
-      for (unsigned var = 0; var < 2; ++var) {
+          .posix_env = state.posix_env.exported && state.posix_env.possible,
+          .path_search = state.path_search};
+      for (unsigned var = 0; var < 3; ++var) {
         const shell_dep_doc_t *doc = prefixes[node][var];
         if (!doc)
           continue;
         dep_token_t value = {doc->value, doc->value_len};
-        bool possible = dep_startup_value_may_fd_zero(
-            &value, (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0);
+        bool append = (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0;
+        if (var == 2) {
+          env.path_search = dep_startup_path_may_search(&value, append);
+          continue;
+        }
+        bool possible = dep_startup_value_may_fd_zero(&value, append);
         if (var == 0)
           env.bash_env = possible;
         else
           env.posix_env = possible;
       }
-      if ((env.bash_env || env.posix_env) &&
+      if ((env.bash_env || env.posix_env || env.path_search) &&
           dep_prior_export_may_feed_bash(cmd, env)) {
         if (!update)
           return false;
@@ -2237,6 +2284,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
           cmd->effective_command_wrapper != SHELL_DEP_COMMAND_BUILTIN;
       bool bash_shadowed = restores && prefixes[node][0] != NULL;
       bool posix_shadowed = restores && prefixes[node][1] != NULL;
+      bool path_shadowed = restores && prefixes[node][2] != NULL;
       for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
            ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
@@ -2249,9 +2297,10 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
           state.bash_env.possible |= state.bash_env.exported && !bash_shadowed;
           state.posix_env.possible |=
               state.posix_env.exported && !posix_shadowed;
+          state.path_search |= !path_shadowed;
         } else {
           dep_stdin_note_written_name(&word, &state, bash_shadowed,
-                                      posix_shadowed);
+                                      posix_shadowed, path_shadowed);
         }
       }
     } else if (dep_token_static_equals(&executable, "getopts")) {
@@ -2262,7 +2311,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
         /* An option character can be '0', a relative descriptor pathname. */
         if (shell_builtin_getopts_word(&roles, word.start, word.len) &
             SHELL_BUILTIN_ROLE_WRITE)
-          dep_stdin_note_written_name(&word, &state, false, false);
+          dep_stdin_note_written_name(&word, &state, false, false, false);
       }
     } else if (dep_token_static_equals(&executable, "printf")) {
       /* The shared role parser identifies the last -v target, including an
@@ -2277,16 +2326,18 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
         unsigned role = shell_builtin_printf_word(&roles, word.start, word.len);
         if ((role & (SHELL_BUILTIN_ROLE_TARGET | SHELL_BUILTIN_ROLE_WRITE)) ==
             (SHELL_BUILTIN_ROLE_TARGET | SHELL_BUILTIN_ROLE_WRITE))
-          dep_stdin_note_written_name(&word, &state, false, false);
+          dep_stdin_note_written_name(&word, &state, false, false, false);
         if ((role & SHELL_BUILTIN_ROLE_TARGET) &&
             roles.phase == SHELL_PRINTF_OPTIONS) {
           bool attached = (role & SHELL_BUILTIN_ROLE_ATTACHED) != 0;
-          target = dep_token_static_equals(&word,
-                                           attached ? "-vBASH_ENV" : "BASH_ENV")
-                       ? 1
-                   : dep_token_static_equals(&word, attached ? "-vENV" : "ENV")
-                       ? 2
-                       : 0;
+          target =
+              dep_token_static_equals(&word,
+                                      attached ? "-vBASH_ENV" : "BASH_ENV")
+                  ? 1
+              : dep_token_static_equals(&word, attached ? "-vENV" : "ENV") ? 2
+              : dep_token_static_equals(&word, attached ? "-vPATH" : "PATH")
+                  ? 3
+                  : 0;
         }
         /* An unresolved format can contain %n even without -v. */
         if (role & SHELL_BUILTIN_ROLE_DYNAMIC) {
@@ -2300,6 +2351,7 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
               state.bash_env.exported && (may_write_other || target == 1);
           state.posix_env.possible |=
               state.posix_env.exported && (may_write_other || target == 2);
+          state.path_search |= may_write_other || target == 3;
           break;
         }
         if ((role & (SHELL_BUILTIN_ROLE_FORMAT | SHELL_BUILTIN_ROLE_WRITE)) ==
@@ -2308,6 +2360,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
             state.bash_env.possible = true;
           if (target == 2 && state.posix_env.exported)
             state.posix_env.possible = true;
+          if (target == 3)
+            state.path_search = true;
         }
       }
     }

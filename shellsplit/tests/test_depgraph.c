@@ -1957,6 +1957,28 @@ TEST(bash_stdin_code_parent_components_may_alias) {
       {"bash --rcfile /dev/../dev/stdin -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --init-file /dev/../dev/fd/0 -i -c :",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
+      /* Parent-component evidence must survive the 32-byte decoded head.
+       * Quoted spellings and startup operands share this path classifier. */
+      {"bash ../../../../../../../../../../dev/stdin",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /dev/../dev/../dev/../dev/../dev/../dev/stdin",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash '/proc/self/../self/../self/../self/fd/0'",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=../../../../../../../../../../dev/stdin bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=../../../../../../../../../../dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /dev/../dev/../dev/../dev/../dev/../dev/stdin -i -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ../../../../../../../../../../dev/null",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash ../../../../../../../../../../dev/stdin/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /ordinary/long/directory/name/without/parents/stdin",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /ordinary/long/directory/not-a-parent.../stdin",
+       SHELL_DEP_STDIN_CODE_NONE},
       /* Do not merely look for a suffix: these paths do not lexically
        * reduce to any descriptor-zero alias. */
       {"bash /dev/../stdin", SHELL_DEP_STDIN_CODE_NONE},
@@ -2599,6 +2621,36 @@ static void check_startup_filename_cases(const startup_filename_case_t *cases,
     ASSERT(graph.nodes[last_command].cmd.stdin_code == cases[i].expected);
     ASSERT(shell_dep_graph_validate(&graph).valid);
   }
+}
+TEST(bash_stdin_code_explicit_script_path_search) {
+  static const startup_filename_case_t cases[] = {
+      {"PATH=/dev /bin/bash stdin", "/tmp", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev/fd /bin/bash 0", "/tmp", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev; /bin/bash stdin", "/tmp", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export PATH=/dev/fd; /bin/bash 0", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=; read PATH <<<'/dev'; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=; printf -v PATH /dev; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=; PATH=/tmp read PATH <<<'/dev'; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"PATH=; PATH=/tmp builtin read PATH <<<'/dev'; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev /bin/bash ./stdin", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
+      {"PATH=/dev /bin/bash -c : stdin", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
+      {"PATH=/dev exec -c /bin/bash stdin", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
+      {"export PATH=/dev; PATH= /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd(cases[0].input, cases[0].cwd, &graph) == SHELL_DEP_OK);
+  int command = find_nth_cmd(&graph, 0);
+  ASSERT(command >= 0);
+  graph.nodes[command].cmd.stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
 }
 TEST(bash_stdin_code_dynamic_export_dispatch) {
   static const startup_filename_case_t cases[] = {
@@ -16479,6 +16531,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(bash_stdin_code_exec_invocation_name);
+  RUN(bash_stdin_code_explicit_script_path_search);
   RUN(bash_stdin_code_dynamic_export_dispatch);
   RUN(bash_stdin_code_expanded_export_operand);
   RUN(bash_stdin_code_dynamic_lowercase_export);
