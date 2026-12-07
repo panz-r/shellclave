@@ -447,8 +447,10 @@ typedef enum {
  * /proc/self/fd/0 and Linux /proc/thread-self/fd/0), including
  * repeated-slash and standalone-dot path spellings, are UNKNOWN too, as are
  * relative forms that may resolve to those paths under the executor's CWD.
- * An explicit possibly nonempty PATH assignment can also make Bash's bare
- * script operands "stdin" and "0" UNKNOWN through its script-file search.
+ * An explicit possibly nonempty PATH assignment or builtin write can also
+ * make Bash's bare script operands "stdin" and "0" UNKNOWN through its
+ * script-file search. Substitutions in later prefix assignment values may
+ * inherit earlier temporary assignments, even before the command executes.
  * This does not resolve the ambient PATH or arbitrary filesystem aliases.
  * Paths of up to 32 decoded bytes that reduce lexically through parent
  * components to a possible descriptor alias also yield UNKNOWN, unless the

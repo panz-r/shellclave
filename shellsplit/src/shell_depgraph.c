@@ -1996,10 +1996,16 @@ static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
     return;
   var->lowercases |= lowercases;
   /* Do not erase earlier possibilities: this declaration may not be reached.
-   * But an operand that explicitly removes export does not by itself supply
-   * a new exported value. Bash applies attribute removals after additions. */
-  if (unexports)
+   * An ordinary unexport assignment does not supply a new exported value.
+   * With a same-name prefix, however, export and declarations that promote
+   * that prefix can assign the outer value while removing the temporary
+   * binding's export attribute. The outer export attribute may survive.
+   * Do not infer a new export from the removal itself. */
+  if (unexports) {
+    if (prefix && exports && operand.equals)
+      dep_startup_note_value(var, &operand.value, dynamic || append);
     return;
+  }
   var->exported |= exports;
   if (operand.equals)
     dep_startup_note_value(var, &operand.value, dynamic || append);
@@ -2038,6 +2044,66 @@ static SHELL_NONNULL(1) bool dep_prior_export_may_feed_bash(
                              NULL, NULL) != SHELL_DEP_STDIN_CODE_NONE;
 }
 
+/* A command's prefix assignments are evaluated in order. A substitution
+ * in a later assignment value can inherit an earlier prefix even though the
+ * ENVVAR document is published after the nested CMD. A risky prefix may
+ * therefore affect source positions after its value and before argv[0].
+ * Keep the union of such intervals (including overwritten earlier prefixes),
+ * rather than leaking temporary bindings to later commands. */
+typedef struct {
+  uintptr_t begin, end;
+} dep_startup_prefix_span_t;
+
+/* Bounded merge sort: no allocator or source decoding is needed for the
+ * index, and each pass visits a linear number of records. */
+static SHELL_NONNULL(1) void dep_startup_prefix_span_sort(
+    dep_startup_prefix_span_t *spans, uint32_t count, bool account) {
+  dep_startup_prefix_span_t scratch[SHELL_DEP_MAX_NODES];
+  dep_startup_prefix_span_t *source = spans, *destination = scratch;
+  for (uint32_t width = 1; width < count; width *= 2) {
+    for (uint32_t start = 0; start < count; start += 2 * width) {
+      uint32_t middle = start + width < count ? start + width : count;
+      uint32_t end = middle + width < count ? middle + width : count;
+      uint32_t left = start, right = middle;
+      for (uint32_t i = start; i < end; ++i) {
+        if (account)
+          DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
+        destination[i] =
+            right == end ||
+                    (left < middle && source[left].begin <= source[right].begin)
+                ? source[left++]
+                : source[right++];
+      }
+    }
+    dep_startup_prefix_span_t *swap = source;
+    source = destination;
+    destination = swap;
+  }
+  if (source != spans) {
+    for (uint32_t i = 0; i < count; ++i) {
+      if (account)
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
+      spans[i] = source[i];
+    }
+  }
+}
+
+static SHELL_NONNULL(1) bool dep_startup_prefix_span_contains(
+    const dep_startup_prefix_span_t *spans, uint32_t count, uintptr_t position,
+    bool account) {
+  uint32_t low = 0, high = count;
+  while (low < high) {
+    if (account)
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
+    uint32_t mid = low + (high - low) / 2;
+    if (spans[mid].begin <= position)
+      low = mid + 1;
+    else
+      high = mid;
+  }
+  return low && position < spans[low - 1].end;
+}
+
 /* Share the contextual replay with the public validator. A NULL update
  * graph requests verification of retained definite NONE claims, without
  * modifying caller metadata. Construction passes graph itself for updates. */
@@ -2050,6 +2116,9 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
    * establish an assignment for this owner. */
   const shell_dep_doc_t *prefixes[SHELL_DEP_MAX_NODES][3] = {{0}};
   uint8_t assignment_vars[SHELL_DEP_MAX_NODES] = {0};
+  uint16_t prefix_span_index[3][SHELL_DEP_MAX_NODES] = {{0}};
+  dep_startup_prefix_span_t prefix_spans[3][SHELL_DEP_MAX_NODES];
+  uint32_t prefix_span_count[3] = {0};
   for (uint32_t e = 0; e < graph->edge_count; ++e) {
     if (update)
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
@@ -2083,6 +2152,33 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     const shell_dep_doc_t **last = &prefixes[edge->to][var];
     if (!*last || (uintptr_t)doc->name > (uintptr_t)(*last)->name)
       *last = doc;
+    uintptr_t end = (uintptr_t)doc->value + doc->value_len;
+    uint16_t *index = &prefix_span_index[var][edge->to];
+    if (end < (uintptr_t)owner->tokens[0] &&
+        (!*index || end < prefix_spans[var][*index - 1].begin)) {
+      dep_token_t value = {doc->value, doc->value_len};
+      bool append = (doc->flags & SHELL_DEP_DOC_FLAG_ENVVAR_APPEND) != 0;
+      bool possible = var == 2 ? dep_startup_path_may_search(&value, append)
+                               : dep_startup_value_may_fd_zero(&value, append);
+      if (possible) {
+        if (!*index)
+          *index = (uint16_t)++prefix_span_count[var];
+        prefix_spans[var][*index - 1] =
+            (dep_startup_prefix_span_t){end, (uintptr_t)owner->tokens[0]};
+      }
+    }
+  }
+  for (unsigned var = 0; var < 3; ++var) {
+    dep_startup_prefix_span_sort(prefix_spans[var], prefix_span_count[var],
+                                 update != NULL);
+    /* A prefix maximum of ends makes membership a single binary search,
+     * even if nested assignment scopes overlap. */
+    for (uint32_t i = 1; i < prefix_span_count[var]; ++i) {
+      if (update)
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
+      if (prefix_spans[var][i - 1].end > prefix_spans[var][i].end)
+        prefix_spans[var][i].end = prefix_spans[var][i - 1].end;
+    }
   }
   for (uint32_t node = 0; node < graph->node_count; ++node) {
     if (update)
@@ -2192,6 +2288,13 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
           .bash_env = state.bash_env.exported && state.bash_env.possible,
           .posix_env = state.posix_env.exported && state.posix_env.possible,
           .path_search = state.path_search};
+      uintptr_t position = (uintptr_t)cmd->tokens[0];
+      env.bash_env |= dep_startup_prefix_span_contains(
+          prefix_spans[0], prefix_span_count[0], position, update != NULL);
+      env.posix_env |= dep_startup_prefix_span_contains(
+          prefix_spans[1], prefix_span_count[1], position, update != NULL);
+      env.path_search |= dep_startup_prefix_span_contains(
+          prefix_spans[2], prefix_span_count[2], position, update != NULL);
       for (unsigned var = 0; var < 3; ++var) {
         const shell_dep_doc_t *doc = prefixes[node][var];
         if (!doc)
@@ -2249,10 +2352,11 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
           ++first_operand;
           break;
         }
-        if (!option.valid || option.query || option.unexports) {
+        if (!option.valid || option.query) {
           disables_export = true;
           break;
         }
+        unexports |= option.unexports;
         if (option.export_flag) {
           exports |= option.sign == '-';
           unexports |= option.sign == '+';

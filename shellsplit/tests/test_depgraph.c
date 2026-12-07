@@ -2652,6 +2652,64 @@ TEST(bash_stdin_code_explicit_script_path_search) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
+TEST(bash_stdin_code_path_writes) {
+  static const startup_filename_case_t cases[] = {
+      {"read PATH <<< /dev; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"printf -v PATH /dev; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"printf -vPATH /dev; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"printf -v PATH /dev; PATH= /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"PATH=/tmp read PATH <<< /dev; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd(cases[0].input, cases[0].cwd, &graph) == SHELL_DEP_OK);
+  int command = find_nth_cmd(&graph, 1);
+  ASSERT(command >= 0);
+  graph.nodes[command].cmd.stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(bash_stdin_code_prefix_assignment_substitution) {
+  static const startup_filename_case_t cases[] = {
+      {"PATH=/dev x=$(/bin/bash stdin) :", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/dev/stdin x=$(bash -c :) :", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev x=$(/bin/bash stdin >/dev/null) :", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev x=$( { /bin/bash stdin; } ) :", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev x=$(/bin/bash stdin) PATH= :", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev printf %s \"$(/bin/bash stdin)\"", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"PATH=/dev x=$(PATH= /bin/bash stdin) :", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"PATH=/dev x=$(:) :; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"PATH=/dev x=$(:) :; PATH=/dev y=$(/bin/bash stdin) :", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev x=$(PATH=/dev y=$(/bin/bash stdin) :) :", "/tmp",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"PATH=/dev x=$(:) :; PATH=/dev y=$(:) :; /bin/bash stdin", "/tmp",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd(cases[0].input, cases[0].cwd, &graph) == SHELL_DEP_OK);
+  int command = find_nth_cmd(&graph, 1);
+  ASSERT(command >= 0);
+  graph.nodes[command].cmd.stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(bash_stdin_code_dynamic_export_dispatch) {
   static const startup_filename_case_t cases[] = {
       {"cmd=export; \"$cmd\" BASH_ENV=/dev/stdin; bash -c :", "/",
@@ -2941,6 +2999,32 @@ TEST(bash_stdin_code_declaration_unexport_assignment) {
        "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"declare +x BASH_ENV=/dev/stdin; export BASH_ENV; bash -c :", "/",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; "
+       "BASH_ENV=/dev/null export -n BASH_ENV=/dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; "
+       "BASH_ENV=/dev/null builtin export -n BASH_ENV=/dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; "
+       "ENV=/dev/null command export -n -- ENV=/dev/stdin; bash --posix -i -c "
+       ":",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; "
+       "BASH_ENV=/dev/null declare -x +x BASH_ENV=/dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; "
+       "BASH_ENV=/dev/null typeset +x -x BASH_ENV=/dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; export -n BASH_ENV=/dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/null export -n BASH_ENV=/dev/stdin; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null export -n BASH_ENV; "
+       "bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; "
+       "BASH_ENV=/dev/null declare +x BASH_ENV=/dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
   };
   check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
   pass_count++;
@@ -16561,6 +16645,8 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_invocation_grammar);
   RUN(bash_stdin_code_exec_invocation_name);
   RUN(bash_stdin_code_explicit_script_path_search);
+  RUN(bash_stdin_code_path_writes);
+  RUN(bash_stdin_code_prefix_assignment_substitution);
   RUN(bash_stdin_code_dynamic_export_dispatch);
   RUN(bash_stdin_code_expanded_export_operand);
   RUN(bash_stdin_code_dynamic_lowercase_export);
