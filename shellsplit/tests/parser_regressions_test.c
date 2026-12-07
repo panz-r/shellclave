@@ -1432,9 +1432,156 @@ static bool extglob_depth_refusal_work(void) {
     if (complete)
       CHECK(after == n);
     CHECK(shell_parse_draft(source, n, NULL, &draft) ==
-          (complete ? SHELL_SOURCE_COMPLETE : SHELL_SOURCE_INCOMPLETE));
+          (complete ? SHELL_SOURCE_COMPLETE : SHELL_SOURCE_TRUNCATED));
   }
   return true;
+}
+
+/* All three parser entry points must preserve structural refusal instead of
+ * treating balanced over-limit source as malformed (or as an unfinished
+ * word accepted by the diagnostic tokenizer). The fast result is not a
+ * qualified prefix when lexical framing or the body-span table failed. */
+static bool check_structural_limit(const char *source, size_t length,
+                                   bool full_has_limit) {
+  size_t workspace_size;
+  CHECK(shell_source_workspace_size(length, &workspace_size));
+  void *workspace = malloc(workspace_size);
+  CHECK(workspace);
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  limits.workspace = workspace;
+  limits.workspace_size = workspace_size;
+  shell_parse_result_t fast;
+  shell_source_status_t ds = shell_parse_draft(source, length, &limits, &draft);
+  shell_error_t fs = shell_parse_fast(source, length, &limits, &fast);
+  free(workspace);
+  CHECK(ds == SHELL_SOURCE_TRUNCATED && !draft.work_limit_exceeded);
+  CHECK(!draft.prefix_length && !draft.tail_start && !draft.prefix.count &&
+        !draft.prefix.group_count && draft.invalid_at == UINT32_MAX);
+  for (uint32_t h = 0; h < draft.header_count; ++h)
+    CHECK(!draft.headers[h].complete);
+  CHECK(fs == SHELL_ETRUNC && fast.status == SHELL_STATUS_TRUNCATED &&
+        !fast.count && !fast.group_count);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t ts =
+      shell_tokenize_commands(source, length, &commands, &count);
+  bool cleared = !commands && !count;
+  shell_commands_free(commands, count);
+  CHECK(full_has_limit ? ts == SHELL_TOKENIZE_EOVERFLOW && cleared
+                       : ts == SHELL_TOKENIZE_OK);
+  shell_processed_commands_t processed = {0};
+  shell_process_status_t ps =
+      shell_process_commands(source, length, NULL, &processed);
+  bool empty = !processed.commands && !processed.command_count &&
+               !processed.groups && !processed.group_count &&
+               !processed.group_io_ops && !processed.group_io_op_count &&
+               !processed.case_clauses && !processed.case_clause_count;
+  shell_processed_commands_free(&processed);
+  CHECK(ps == SHELL_PROCESS_EOUTPUT_LIMIT && empty);
+  /* An exhaustion must not poison the next independent operation. */
+  CHECK(shell_parse_draft(":", 1, NULL, &draft) == SHELL_SOURCE_COMPLETE);
+  CHECK(shell_parse_draft("echo $(echo", 11, NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(shell_parse_draft("echo )", 6, NULL, &draft) == SHELL_SOURCE_INVALID);
+  return true;
+}
+
+/* The bound is derived from the fixed test spellings, not from caller input.
+ * Nested case arms are the longest repeated fragment. */
+enum {
+  STRUCTURAL_TEST_SIZE = 64 * (SHELL_MAX_SUBCOMMANDS + SHELL_MAX_GROUPS + 2)
+};
+static void append_spelling(char *source, size_t *length, const char *text,
+                            size_t count) {
+  size_t n = strlen(text);
+  for (size_t i = 0; i < count; ++i) {
+    memcpy(source + *length, text, n);
+    *length += n;
+  }
+}
+
+static bool structural_recursive_lexing(void) {
+  char source[STRUCTURAL_TEST_SIZE];
+  static const char *const opens[] = {"@(", "$(echo ", "\"${X:-"};
+  static const char *const closes[] = {")", ")", "}\""};
+  for (size_t i = 0; i < sizeof(opens) / sizeof(*opens); ++i) {
+    size_t n = 0;
+    append_spelling(source, &n, "echo ", 1);
+    append_spelling(source, &n, opens[i], SHELL_MAX_SUBCOMMANDS + 1);
+    append_spelling(source, &n, ":", 1);
+    append_spelling(source, &n, closes[i], SHELL_MAX_SUBCOMMANDS + 1);
+    CHECK(check_structural_limit(source, n, true));
+  }
+  return true;
+}
+
+static bool check_pending_document_limit(const char *prefix,
+                                         const char *suffix) {
+  char source[STRUCTURAL_TEST_SIZE];
+  size_t n = 0;
+  append_spelling(source, &n, prefix, 1);
+  append_spelling(source, &n, " <<Q", SHELL_MAX_SUBCOMMANDS + 1);
+  append_spelling(source, &n, "\n", 1);
+  append_spelling(source, &n, "Q\n", SHELL_MAX_SUBCOMMANDS + 1);
+  append_spelling(source, &n, suffix, 1);
+  return check_structural_limit(source, n, true);
+}
+
+static bool structural_root_document_queue(void) {
+  return check_pending_document_limit("cat", "");
+}
+
+static bool structural_child_document_queue(void) {
+  return check_pending_document_limit("echo $(cat", ")");
+}
+
+static bool structural_delimiter_document_queue(void) {
+  return check_pending_document_limit("cat <<$(cat", ")\n");
+}
+
+static bool check_case_nesting_limit(const char *prefix, const char *suffix) {
+  char source[STRUCTURAL_TEST_SIZE];
+  size_t n = 0;
+  append_spelling(source, &n, prefix, 1);
+  append_spelling(source, &n, "case x in x) ", SHELL_MAX_GROUPS + 1);
+  append_spelling(source, &n, ":", 1);
+  append_spelling(source, &n, ";; esac ", SHELL_MAX_GROUPS + 1);
+  append_spelling(source, &n, suffix, 1);
+  return check_structural_limit(source, n, true);
+}
+
+static bool structural_root_case_nesting(void) {
+  return check_case_nesting_limit("", "");
+}
+
+static bool structural_child_case_nesting(void) {
+  return check_case_nesting_limit("echo $( ", ")");
+}
+
+static bool structural_literal_delimiter_nesting(void) {
+  char source[STRUCTURAL_TEST_SIZE];
+  size_t n = 0;
+  append_spelling(source, &n, "cat <<", 1);
+  size_t start = n;
+  append_spelling(source, &n, "${X:-", SHELL_MAX_SUBCOMMANDS);
+  append_spelling(source, &n, "a", 1);
+  append_spelling(source, &n, "}", SHELL_MAX_SUBCOMMANDS);
+  size_t word_length = n - start;
+  append_spelling(source, &n, "\n", 1);
+  memcpy(source + n, source + start, word_length);
+  n += word_length;
+  append_spelling(source, &n, "\n", 1);
+  return check_structural_limit(source, n, true);
+}
+
+static bool structural_document_span_table(void) {
+  char source[STRUCTURAL_TEST_SIZE];
+  size_t n = 0;
+  /* ')' is data, not a syntax error. Each declaration line has only one
+   * pending document; this exhausts the whole-source fast span table. */
+  append_spelling(source, &n, "cat <<'Q'\n)\nQ\n", SHELL_MAX_SUBCOMMANDS + 1);
+  return check_structural_limit(source, n, false);
 }
 
 static bool check_fast_features(const char *source, uint32_t required,
@@ -3282,6 +3429,16 @@ int main(void) {
       {"ordinary bracket draft capacity", ordinary_bracket_draft_capacity},
       {"extglob depth fallback", extglob_depth_fallback},
       {"extglob depth refusal work", extglob_depth_refusal_work},
+      {"structural recursive lexical limit", structural_recursive_lexing},
+      {"structural root document queue", structural_root_document_queue},
+      {"structural child document queue", structural_child_document_queue},
+      {"structural delimiter document queue",
+       structural_delimiter_document_queue},
+      {"structural root case nesting", structural_root_case_nesting},
+      {"structural child case nesting", structural_child_case_nesting},
+      {"structural literal delimiter nesting",
+       structural_literal_delimiter_nesting},
+      {"structural document span table", structural_document_span_table},
       {"indexed subscript feature scope", indexed_subscript_feature_scope},
       {"indexed value pathname context", indexed_value_pathname_context},
       {"indexed assignment word roles", indexed_assignment_word_roles},

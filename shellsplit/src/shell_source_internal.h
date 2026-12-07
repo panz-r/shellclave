@@ -42,9 +42,14 @@ static _Thread_local size_t shell_source_scan_returned_height;
 static _Thread_local size_t shell_source_scan_heights[SHELL_MAX_SUBCOMMANDS];
 #endif
 
+static inline void shell_source_scan_refuse(void) {
+  ++shell_source_scan_limit_epoch;
+  shell_source_structural_fail();
+}
+
 static inline bool shell_source_scan_enter(void) {
   if (shell_source_scan_depth >= SHELL_MAX_SUBCOMMANDS) {
-    ++shell_source_scan_limit_epoch;
+    shell_source_scan_refuse();
     return false;
   }
   shell_source_scan_heights[shell_source_scan_depth] = 1;
@@ -1539,8 +1544,10 @@ static SHELL_NONNULL(1, 7, 8) inline bool shell_source_visit_heredoc_sequence(
   while ((status = shell_source_next_heredoc_declaration(
               input, length, &position, &declaration, &operator_position,
               &state, pending_count != 0)) == SHELL_SOURCE_DECL_FOUND) {
-    if (pending_count == SHELL_SOURCE_MAX_PENDING_HEREDOCS)
+    if (pending_count == SHELL_SOURCE_MAX_PENDING_HEREDOCS) {
+      shell_source_scan_refuse();
       return false;
+    }
     pending[pending_count++] = declaration;
   }
   if (status == SHELL_SOURCE_DECL_MALFORMED || pending_count == 0)
@@ -1650,7 +1657,7 @@ shell_source_skip_arithmetic_expansion_depth(const char *input, size_t length,
                                              size_t position, size_t *after,
                                              size_t nesting) {
   if (nesting > SHELL_SOURCE_MAX_ARITHMETIC_NESTING) {
-    ++shell_source_scan_limit_epoch;
+    shell_source_scan_refuse();
     return false;
   }
   if (position >= length)
@@ -1661,7 +1668,7 @@ shell_source_skip_arithmetic_expansion_depth(const char *input, size_t length,
       cached <= length) {
     if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth ||
         height > SHELL_SOURCE_MAX_ARITHMETIC_NESTING - nesting + 1) {
-      ++shell_source_scan_limit_epoch;
+      shell_source_scan_refuse();
       return false;
     }
     shell_source_scan_child(height);
@@ -1714,7 +1721,7 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
                              &height) &&
       end <= length) {
     if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      ++shell_source_scan_limit_epoch;
+      shell_source_scan_refuse();
       return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
     }
     shell_source_scan_child(height);
@@ -2572,10 +2579,13 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
         if (c == 'c' && shell_source_match_plain_word(
                             input, length, position, "case", 4, &keyword_end)) {
           shell_source_case_header_t header;
-          if (case_count == SHELL_MAX_GROUPS ||
-              shell_source_case_read_selector(input, length, keyword_end,
+          if (case_count == SHELL_MAX_GROUPS) {
+            shell_source_scan_refuse();
+            return false;
+          }
+          if (shell_source_case_read_selector(input, length, keyword_end,
                                               &header) !=
-                  SHELL_SOURCE_CASE_COMPLETE)
+              SHELL_SOURCE_CASE_COMPLETE)
             return false;
           size_t marker = header.selector_end;
           if (pending_count) {
@@ -2803,8 +2813,11 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
       } else if (shell_source_match_logical_punctuation(
                      input, length, position, "<<", &operator_after)) {
         size_t delimiter_position = operator_after;
-        if (pending_count == sizeof(pending) / sizeof(pending[0]) ||
-            !shell_source_parse_heredoc_delimiter(
+        if (pending_count == sizeof(pending) / sizeof(pending[0])) {
+          shell_source_scan_refuse();
+          return false;
+        }
+        if (!shell_source_parse_heredoc_delimiter(
                 input, length, &delimiter_position, &pending[pending_count]))
           return false;
         pending_count++;
@@ -2888,7 +2901,7 @@ static inline bool shell_source_find_parentheses_cached(const char *input,
                              &height) &&
       cached <= length) {
     if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      ++shell_source_scan_limit_epoch;
+      shell_source_scan_refuse();
       return false;
     }
     shell_source_scan_child(height);
@@ -2953,7 +2966,7 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
   uintptr_t end = (uintptr_t)(input + length);
   if (root->after && root->after <= end) {
     if (root->height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      ++shell_source_scan_limit_epoch;
+      shell_source_scan_refuse();
       return false;
     }
     shell_source_scan_child(root->height);
@@ -3035,7 +3048,7 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
         goto unfinished;
       if (child->after && child->after <= end) {
         if (child->height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-          ++shell_source_scan_limit_epoch;
+          shell_source_scan_refuse();
           goto unfinished;
         }
         shell_source_scan_child(child->height);
@@ -3596,7 +3609,7 @@ shell_source_frame_parameter_expansion(const char *input, size_t length,
                              SHELL_SOURCE_INDEX_PARAMETER, &cached, &height) &&
       cached <= length) {
     if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      ++shell_source_scan_limit_epoch;
+      shell_source_scan_refuse();
       return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
     }
     shell_source_scan_child(height);
@@ -3717,7 +3730,7 @@ static inline bool shell_source_skip_complete_double_quote(const char *input,
                              &height) &&
       cached <= length) {
     if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      ++shell_source_scan_limit_epoch;
+      shell_source_scan_refuse();
       return false;
     }
     shell_source_scan_child(height);
@@ -5357,8 +5370,13 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
   size_t event_start = 0, event_after = 0;
   shell_source_substitution_kind_t event_kind = SHELL_SOURCE_SUBST_COMMAND;
   for (;;) {
+    size_t limit_epoch = shell_source_scan_limit_epoch;
     shell_source_scan_status_t status = shell_source_next_word_expansion_body(
         input, length, scan, &event_start, &event_after, &event_kind);
+    if (limit_epoch != shell_source_scan_limit_epoch) {
+      scan->exhausted = true;
+      status = SHELL_SOURCE_SCAN_MALFORMED;
+    }
     if ((status == SHELL_SOURCE_SCAN_INCOMPLETE ||
          status == SHELL_SOURCE_SCAN_MALFORMED) &&
         !scan->exhausted && shell_source_clipped_ansi(scan)) {

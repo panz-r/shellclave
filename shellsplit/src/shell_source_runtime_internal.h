@@ -84,7 +84,7 @@ typedef struct {
   void *workspace;
   uintptr_t workspace_begin, workspace_end;
   size_t workspace_size, scratch_used;
-  bool scratch_exhausted;
+  bool scratch_exhausted, structural_exhausted;
   void *owned_workspace;
   shell_source_array_index_t arrays;
   shell_source_array_boundary_t inline_arrays[SHELL_SOURCE_INLINE_ARRAYS];
@@ -164,6 +164,12 @@ void *shell_source_scratch_take_array(size_t count, size_t element_size,
                                       size_t alignment);
 void shell_source_scratch_release(size_t mark);
 bool shell_source_scratch_exhausted(void);
+/* Structural capacity is independent of the shared work and scratch budgets.
+ * A failed bounded probe is not a proof of missing or malformed syntax. Keep
+ * the refusal sticky through the enclosing public analysis, but allow other
+ * lexical probes to finish without poisoning their delimiter cache facts. */
+void shell_source_structural_fail(void);
+bool shell_source_structural_exhausted(void);
 /* Enter one borrowed lexical body, restoring its enclosing body on exit.
  * Index capacity belongs to this active scope and its ancestors, not to facts
  * from arbitrary siblings inspected earlier in the operation. */

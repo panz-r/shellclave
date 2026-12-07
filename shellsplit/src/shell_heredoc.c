@@ -176,10 +176,12 @@ static SHELL_NONNULL(1, 2) void literal_word_child(literal_parser_t *parser,
 }
 
 static SHELL_NONNULL(1) bool literal_enter(literal_parser_t *parser) {
-  if (++parser->depth >= SHELL_MAX_SUBCOMMANDS) {
+  if (parser->depth >= SHELL_MAX_SUBCOMMANDS - 1) {
+    shell_source_structural_fail();
     parser->status = SHELL_HEREDOC_WORD_INVALID;
     return false;
   }
+  ++parser->depth;
   if (parser->max_depth < parser->depth)
     parser->max_depth = parser->depth;
   return true;
@@ -249,6 +251,7 @@ static SHELL_NONNULL(1) literal_rope_t
     /* A cached boundary is reusable only with the full source extent and
      * the same remaining structural budget as a fresh matched-pair walk. */
     if (height >= SHELL_MAX_SUBCOMMANDS - parser->depth) {
+      shell_source_structural_fail();
       parser->status = SHELL_HEREDOC_WORD_INVALID;
       return result;
     }
@@ -699,6 +702,7 @@ static SHELL_NONNULL(1, 2, 3) bool literal_redirect(literal_parser_t *parser,
     return true;
   }
   if (parser->pending_count == SHELL_MAX_SUBCOMMANDS) {
+    shell_source_structural_fail();
     parser->status = SHELL_HEREDOC_WORD_INVALID;
     return true;
   }

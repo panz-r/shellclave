@@ -105,6 +105,7 @@ void shell_source_operation_begin(const char *input, size_t length) {
   source_operation.workspace_end = source_operation.end;
   source_operation.workspace_size = source_operation.scratch_used = 0;
   source_operation.scratch_exhausted = false;
+  source_operation.structural_exhausted = false;
   source_operation.owned_workspace = NULL;
   source_operation.arrays = (shell_source_array_index_t){0};
 }
@@ -328,6 +329,15 @@ void shell_source_scratch_release(size_t mark) {
 bool shell_source_scratch_exhausted(void) {
   return source_operation.scratch_exhausted ||
          (source_operation.depth && !source_operation.index);
+}
+
+void shell_source_structural_fail(void) {
+  if (source_operation.depth)
+    source_operation.structural_exhausted = true;
+}
+
+bool shell_source_structural_exhausted(void) {
+  return source_operation.depth && source_operation.structural_exhausted;
 }
 
 /* Reserve persistent facts from the arena's tail. Temporary source-scratch

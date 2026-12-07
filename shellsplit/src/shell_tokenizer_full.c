@@ -58,7 +58,8 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
                                   &state->workspace_size, true);
   bool valid = shell_source_bytes_valid(state->input, input_length) &&
                !shell_source_work_exhausted() &&
-               !shell_source_scratch_exhausted();
+               !shell_source_scratch_exhausted() &&
+               !shell_source_structural_exhausted();
   shell_source_iterator_end(previous, state->workspace, state->workspace_size);
   if (valid)
     state->length = input_length;
@@ -777,6 +778,8 @@ static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
   } else {
     token->is_escaped = memchr(token->start, '\\', token->length) != NULL;
   }
+  if (delimiter_valid && state->pending_heredoc_count >= SHELL_MAX_SUBCOMMANDS)
+    shell_source_structural_fail();
   if (!delimiter_valid ||
       state->pending_heredoc_count >= SHELL_MAX_SUBCOMMANDS) {
     state->heredoc_error = true;
@@ -1987,7 +1990,8 @@ static bool shell_tokenizer_next_impl(shell_tokenizer_state_t *state,
     else
       state->group_kinds &= (uint8_t)~SHELL_GROUP_CASE;
   }
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted()) {
     state->heredoc_error = true;
     state->position = state->length;
     memset(token, 0, sizeof(*token));
@@ -4104,7 +4108,8 @@ static shell_error_t tokenizer_syntax_status(const char *input,
           input, input_length, SHELL_LIST_END_TOP_LEVEL, 0, require_complete,
           parsed_case);
   }
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted())
     error = SHELL_ETRUNC;
   shell_source_operation_end();
   return error;
@@ -4580,15 +4585,20 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
     if (at_command && token_is_plain_word(input, length, token, "case")) {
       shell_source_case_header_t header;
       size_t end = token->position + token->length;
-      if (cursor->depth == SHELL_MAX_GROUPS ||
-          shell_tokenizer_case_header(state, end, &header) !=
-              SHELL_SOURCE_CASE_COMPLETE) {
+      if (cursor->depth == SHELL_MAX_GROUPS) {
+        shell_source_structural_fail();
+        cursor->failed = true;
+        return false;
+      }
+      if (shell_tokenizer_case_header(state, end, &header) !=
+          SHELL_SOURCE_CASE_COMPLETE) {
         cursor->failed = true;
         return false;
       }
       if (cursor->selectors) {
         shell_tokenized_compound_events_t *selectors = cursor->selectors;
         if (selectors->count == SHELL_MAX_GROUPS) {
+          shell_source_structural_fail();
           cursor->failed = true;
           return false;
         }
@@ -4626,6 +4636,7 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
   if (closing && cursor->selectors) {
     shell_tokenized_compound_events_t *selectors = cursor->selectors;
     if (selectors->closing_count == SHELL_MAX_GROUPS) {
+      shell_source_structural_fail();
       cursor->failed = true;
       return false;
     }
@@ -4784,7 +4795,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   }
 
   if (cases.failed || cases.depth)
-    return SHELL_TOKENIZE_EPARSE;
+    return shell_source_structural_exhausted() ? SHELL_TOKENIZE_EOVERFLOW
+                                               : SHELL_TOKENIZE_EPARSE;
   if (expect_command && pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE)
     count++;
 
@@ -5445,7 +5457,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     free(*commands);
     *commands = NULL;
     *command_count = 0;
-    return SHELL_TOKENIZE_EPARSE;
+    return shell_source_structural_exhausted() ? SHELL_TOKENIZE_EOVERFLOW
+                                               : SHELL_TOKENIZE_EPARSE;
   }
 
   // Compound constructs normally close before tokenization finishes, so their
@@ -5494,7 +5507,8 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
   }
   shell_tokenize_status_t status = shell_tokenize_commands_impl(
       input, input_length, commands, command_count, true, false, false, NULL);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
     *command_count = 0;
@@ -5516,7 +5530,8 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
   shell_tokenize_status_t status = shell_tokenize_commands_impl(
       input, input_length, commands, command_count, allow_initial_time,
       require_complete, true, closed_group);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
     *command_count = 0;

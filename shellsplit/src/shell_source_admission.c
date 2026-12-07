@@ -253,7 +253,8 @@ static SHELL_NONNULL(1) shell_source_status_t
  */
 shell_source_status_t shell_source_bytes_status(const char *input,
                                                 size_t length) {
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted())
     return SHELL_SOURCE_TRUNCATED;
   if (shell_source_operation_bytes_admitted(input, length))
     return SHELL_SOURCE_COMPLETE;
@@ -279,7 +280,8 @@ shell_source_status_t shell_source_bytes_status(const char *input,
     return SHELL_SOURCE_UNSUPPORTED;
   if (high_bytes) {
     shell_source_status_t status = source_byte_islands(input, length, 0);
-    if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+    if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+        shell_source_structural_exhausted())
       return SHELL_SOURCE_TRUNCATED;
     if (status != SHELL_SOURCE_COMPLETE)
       return status;

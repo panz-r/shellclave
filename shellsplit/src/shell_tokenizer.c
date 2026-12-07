@@ -113,8 +113,10 @@ static SHELL_NONNULL(1, 3, 5) bool collect_heredoc_body_spans(
     while ((status = shell_source_next_heredoc_declaration(
                 cmd, length, &position, &declaration, &operator_position,
                 &cursor, pending_count != 0)) == SHELL_SOURCE_DECL_FOUND) {
-      if (pending_count == SHELL_MAX_SUBCOMMANDS)
+      if (pending_count == SHELL_MAX_SUBCOMMANDS) {
+        shell_source_structural_fail();
         return false;
+      }
       pending_positions[pending_count] = operator_position;
       pending[pending_count++] = declaration;
     }
@@ -126,7 +128,11 @@ static SHELL_NONNULL(1, 3, 5) bool collect_heredoc_body_spans(
       size_t body_start = position;
       shell_source_heredoc_frame_t frame =
           shell_source_frame_heredoc(cmd, length, body_start, &pending[h]);
-      if (!frame.complete || *span_count == capacity)
+      if (*span_count == capacity) {
+        shell_source_structural_fail();
+        return false;
+      }
+      if (!frame.complete)
         return false;
       position = frame.after;
       heredoc_body_span_t *span = &spans[(*span_count)++];
@@ -1737,8 +1743,13 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   heredoc_body_span_t heredoc_bodies[SHELL_MAX_SUBCOMMANDS];
   uint32_t heredoc_body_count = 0;
   if (!collect_heredoc_body_spans(cmd, (uint32_t)cmd_len, heredoc_bodies,
-                                  SHELL_MAX_SUBCOMMANDS, &heredoc_body_count))
+                                  SHELL_MAX_SUBCOMMANDS, &heredoc_body_count)) {
+    if (shell_source_structural_exhausted()) {
+      result->status = SHELL_STATUS_TRUNCATED;
+      return SHELL_ETRUNC;
+    }
     heredoc_body_count = 0;
+  }
   uint32_t next_heredoc_body = 0;
   fast_array_context_t documents = {
       .prefix = shell_pipeline_prefix_state_initial(true),
@@ -3633,7 +3644,8 @@ shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
   shell_error_t error =
       shell_parse_fast_impl(cmd, cmd_len, limits, result, false);
   bool out_of_work = shell_source_work_exhausted();
-  if (out_of_work || shell_source_scratch_exhausted()) {
+  if (out_of_work || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted()) {
     memset(result, 0, sizeof(*result));
     result->status = SHELL_STATUS_TRUNCATED;
     if (out_of_work)
