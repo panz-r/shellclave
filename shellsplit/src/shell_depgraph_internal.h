@@ -81,6 +81,9 @@ bool shellsplit_test_process_pending_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_process_guard_retirement_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_collection_census_work_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_resolved_edge_scan_work_contract(void);
 /* depth nested conditionals each writing a descriptor of their own: every
  * join combines the version holding the writes inside it with the entry
  * version. True when each descriptor ends joined with its default. */

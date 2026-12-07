@@ -366,6 +366,7 @@ static SHELL_NONNULL(1) void dep_route_mark_map(dep_route_journal_t *journal,
 
 static SHELL_NONNULL(1, 2) void dep_route_mark_state(
     dep_route_journal_t *journal, const dep_route_state_t *state) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS);
   dep_route_iterator_t iterator = dep_route_iterator(state);
   uint32_t root;
   while (dep_route_next(&iterator, journal, &root))
@@ -375,9 +376,11 @@ static SHELL_NONNULL(1, 2) void dep_route_mark_state(
 static SHELL_NONNULL(1,
                      2) void dep_route_mark_flow(dep_route_journal_t *journal,
                                                  const dep_fd_flow_t *flow) {
-  for (unsigned i = 0; i < 5; i++)
+  for (unsigned i = 0; i < 5; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS);
     if (flow->mask & (1u << i))
       dep_route_mark_state(journal, &flow->state[i]);
+  }
 }
 
 /* A completed root-parse prefix has no borrowed route IDs outside these
@@ -465,9 +468,12 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
     return;
   for (const dep_domain_collection_t *pins = collection; pins;
        pins = pins->parent) {
-    for (uint32_t i = 0; i < sizeof(pins->roots) / sizeof(pins->roots[0]); i++)
+    for (uint32_t i = 0; i < sizeof(pins->roots) / sizeof(pins->roots[0]);
+         i++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS);
       if (pins->roots[i])
         dep_route_mark_state(journal, pins->roots[i]);
+    }
     for (uint32_t i = 0; i < pins->state_count; i++)
       dep_route_mark_state(journal, pins->states + i);
     if (pins->flow)
@@ -485,10 +491,12 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
   /* Prepared frame membership can union slots from several execution paths.
    * No one descriptor map necessarily retains that union snapshot; allocation
    * records own it until their journal/frame is released. */
-  for (uint32_t i = 0; i < journal->arena->allocation_count; i++)
+  for (uint32_t i = 0; i < journal->arena->allocation_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS);
     if (journal->arena->allocations[i].closed_slots)
       journal->arena->marks[journal->arena->allocations[i].closed_slots - 1] |=
           16u;
+  }
   /* Construction values stay live through the final walk, which shares
    * their arena; the final walk's slots are stale during construction. */
   for (uint32_t i = 0; i < workspace->snapshot_table_count; i++)
@@ -510,7 +518,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
     dep_route_mark_flow(journal, &root_frame->group_parent[i]);
   }
   for (uint32_t i = 0; i < workspace->snapshot_source_count; i++)
-    for (uint32_t m = 0; m < DEP_PRIOR_MEMO_CAPACITY; m++)
+    for (uint32_t m = 0; m < DEP_PRIOR_MEMO_CAPACITY; m++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS);
       if (workspace->snapshot_sources[i].prior_memo[m].valid) {
         /* The parent is the memo's key: keep its id from being reused. */
         dep_route_mark_map(journal,
@@ -518,6 +527,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
         dep_route_mark_map(journal,
                            workspace->snapshot_sources[i].prior_memo[m].result);
       }
+    }
   if (!frame) {
     const dep_fd_stream_t *construction =
         &workspace->snapshot_frames[0].fd_stream;

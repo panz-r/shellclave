@@ -7461,4 +7461,15 @@ bool shellsplit_test_process_guard_retirement_contract(void *workspace) {
               .count;
 }
 
+bool shellsplit_test_collection_census_work_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_fd_flow_t empty = {0};
+  shellsplit_test_source_scan_reset();
+  dep_route_mark_flow(j, &empty);
+  return shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS) ==
+         5;
+}
+
 #endif

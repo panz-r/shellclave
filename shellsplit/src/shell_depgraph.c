@@ -12353,6 +12353,7 @@ static SHELL_NONNULL(1) bool dep_add_unique_resolved_edge_refs(
     uint32_t prior_end, uint32_t from, uint32_t to, shell_dep_edge_type_t type,
     dep_fd_ref_t source_fd, dep_fd_ref_t target_fd, uint8_t flags) {
   for (uint32_t i = first_edge; i < prior_end; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN);
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (edge->from != from || edge->to != to || edge->type != type ||
         edge->flags != flags)
@@ -12370,6 +12371,25 @@ static SHELL_NONNULL(1) bool dep_add_unique_resolved_edge_refs(
   return dep_add_resolved_edge_refs(graph, max_edges, from, to, type, source_fd,
                                     target_fd, flags);
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+bool shellsplit_test_resolved_edge_scan_work_contract(void) {
+  shell_dep_graph_t graph = {.node_count = 5};
+  graph.nodes[0].type = SHELL_NODE_CMD;
+  shellsplit_test_source_scan_reset();
+  for (uint32_t i = 1; i < graph.node_count; ++i) {
+    graph.nodes[i].type = SHELL_NODE_DOC;
+    if (!dep_add_unique_resolved_edge_refs(
+            &graph, SHELL_DEP_MAX_EDGES, 0, graph.edge_count, 0, i,
+            SHELL_EDGE_WRITE, dep_fd_numeric(1),
+            dep_fd_numeric(SHELL_DEP_FD_NONE), 0))
+      return false;
+  }
+  return graph.edge_count == 4 &&
+         shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN) == 6;
+}
+#endif
 
 /* An output process substitution creates its collector before source-order
  * descriptor routing is resolved. If a later redirect or close replaces that

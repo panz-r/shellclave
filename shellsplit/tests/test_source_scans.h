@@ -101,6 +101,10 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX,
   /* Snapshot-record sweep, suffix reclamation and free-list rebuild. */
   SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION,
+  /* Root-census visits, including unused flow and memo slots. */
+  SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS,
+  /* Comparisons against previously published resolved edges. */
+  SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);
