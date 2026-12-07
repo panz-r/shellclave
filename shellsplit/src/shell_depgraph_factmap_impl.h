@@ -345,7 +345,8 @@ static void dep_route_mark_leaf(void *context, uint64_t key, uint32_t value) {
       access == DEP_FD_ACCESS_SETUP_FRAME ||
       access == DEP_FD_ACCESS_UNDO_ENTRY ||
       access == DEP_FD_ACCESS_PRIVATE_ENTRY)
-    dep_route_mark_tree(journal, fact->routes[0].value, true);
+    for (uint32_t i = 0; i < fact->count; ++i)
+      dep_route_mark_tree(journal, fact->routes[i].value, true);
   else if (access == DEP_FD_ACCESS_PROCESS_OWNED)
     /* Ownership is an isolated set of descriptor keys, with sentinel values
      * rather than snapshot IDs. Its root is live through this fact. */

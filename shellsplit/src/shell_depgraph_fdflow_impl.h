@@ -3808,6 +3808,35 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
     }
     return true;
   }
+  if (!equal && access == DEP_FD_ACCESS_SUBSTITUTION_STATUS) {
+    /* Status is a possibility mask. A missing phase has a contextual
+     * incoming status, not a zero mask; do not erase that distinction. */
+    if (!routes.count || !additional.count)
+      return false;
+    uint32_t status = 0;
+    for (uint32_t i = 0; i < routes.count; ++i)
+      status |= routes.routes[i].value;
+    for (uint32_t i = 0; i < additional.count; ++i)
+      status |= additional.routes[i].value;
+    dep_route_set_set(out, (dep_fd_route_t){DEP_ROUTE_INHERITED, status});
+    return true;
+  }
+  if (!equal && access == DEP_FD_ACCESS_PRIVATE_ENTRY &&
+      fd.value == DEP_SCALAR_IMPORT_EVENT) {
+    /* A scalar-shadow map is queried as a single root. Treat equivalent
+     * empty maps alike, but do not discard path-specific shadowing. */
+    uint32_t a = routes.count ? routes.routes[0].value : 0;
+    uint32_t b = additional.count ? additional.routes[0].value : 0;
+    return a == b;
+  }
+  if (access == DEP_FD_ACCESS_STDIN_REDIR) {
+    /* Only suppress async /dev/null setup if every path explicitly
+     * redirects stdin. Otherwise retain the possible setup and failure. */
+    dep_route_set_set(out, (dep_fd_route_t){DEP_ROUTE_INHERITED,
+                                            routes.routes[0].value &&
+                                                additional.routes[0].value});
+    return true;
+  }
   if (access == DEP_FD_ACCESS_NAMED_BINDINGS) {
     dep_fd_route_t a = routes.count ? routes.routes[0]
                                     : (dep_fd_route_t){DEP_ROUTE_INHERITED, 0};
@@ -6919,5 +6948,129 @@ bool shellsplit_test_private_entry_join_contract(void *workspace) {
     saw_second |= fact.routes[i].value == 12;
   }
   return saw_first && saw_second;
+}
+/* Test the actual join and read operations on valid facts produced by
+ * the state constructors, including both operand orders. */
+bool shellsplit_test_status_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *journal = &w->journal;
+  dep_route_state_t left = {0}, right = {0};
+  dep_fd_ref_t key = dep_fd_numeric(0);
+  dep_route_set_t a = {0}, b = {0};
+  dep_route_set_set(
+      &a, (dep_fd_route_t){DEP_ROUTE_INHERITED, DEP_STATUS_MAY_SUCCEED});
+  dep_route_set_set(
+      &b, (dep_fd_route_t){DEP_ROUTE_INHERITED,
+                           DEP_STATUS_MAY_FAIL | DEP_EXPANSION_INCOMING});
+  if (!dep_route_state_store_access(&left, journal, key,
+                                    DEP_FD_ACCESS_SUBSTITUTION_STATUS, a) ||
+      !dep_route_state_store_access(&right, journal, key,
+                                    DEP_FD_ACCESS_SUBSTITUTION_STATUS, b))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_route_state_t joined = reverse ? right : left;
+    if (!dep_fd_join(&joined, reverse ? &left : &right, journal))
+      return false;
+    dep_route_set_t status = dep_fd_raw_root_fact(
+        joined.root, journal, key, DEP_FD_ACCESS_SUBSTITUTION_STATUS);
+    if (status.count != 1 ||
+        status.routes[0].value != (DEP_STATUS_EITHER | DEP_EXPANSION_INCOMING))
+      return false;
+  }
+  const dep_route_state_t absent = {0};
+  dep_route_state_t missing = absent;
+  return !dep_fd_join(&left, &absent, journal) &&
+         !dep_fd_join(&missing, &right, journal);
+}
+
+bool shellsplit_test_shadow_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *journal = &w->journal;
+  dep_route_state_t left = {0}, right;
+  dep_prefix_assignment_set_t assignments = {
+      .names = {{.start = "fd", .len = 2}}, .count = 1};
+  dep_fd_ref_t fd = {.name = "fd", .name_len = 2, .value = SHELL_DEP_FD_NAMED};
+  if (!dep_prior_assignments_apply(&left, journal, &assignments, 0, 1, false))
+    return false;
+  right = left;
+  if (!dep_read_note_assignment(&right, journal, fd) ||
+      !dep_read_scalar_shadowed(left.root, journal, fd) ||
+      dep_read_scalar_shadowed(right.root, journal, fd))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_route_state_t joined = reverse ? right : left;
+    if (dep_fd_join(&joined, reverse ? &left : &right, journal))
+      return false; /* Cannot soundly collapse this distinction. */
+  }
+  return true;
+}
+
+bool shellsplit_test_async_stdin_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *journal = &w->journal;
+  dep_route_state_t left = {0}, right = {0};
+  if (!dep_stdin_marker_store(&left, journal, true) ||
+      !dep_stdin_marker_store(&right, journal, false))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_route_state_t joined = reverse ? right : left;
+    if (!dep_fd_join(&joined, reverse ? &left : &right, journal) ||
+        !dep_async_stdin(&joined, journal, false))
+      return false;
+    dep_route_set_t inputs = dep_fd_raw_fact(
+        &joined, journal, dep_fd_numeric(0), DEP_FD_ACCESS_READ);
+    bool null_input = false, inherited = false;
+    for (uint32_t i = 0; i < inputs.count; ++i) {
+      null_input |= inputs.routes[i].kind == DEP_ROUTE_NULL_INPUT;
+      inherited |= inputs.routes[i].kind == DEP_ROUTE_INHERITED;
+    }
+    if (!null_input || !inherited)
+      return false;
+  }
+  return true;
+}
+
+/* A setup frame may contain several entry roots after widening. No root
+ * named by that live fact may be reclaimed, including the second one. */
+bool shellsplit_test_multi_root_collection_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *journal = &w->journal;
+  dep_route_state_t left = {0}, right = {0}, a = {0}, b = {0};
+  dep_route_set_t value = {0}, holder = {0};
+  dep_route_set_set(&value, (dep_fd_route_t){DEP_ROUTE_INHERITED, 11});
+  if (!dep_route_state_append_one(&a, journal, dep_fd_numeric(20),
+                                  DEP_FD_ACCESS_WRITE, value))
+    return false;
+  value.routes[0].value = 12;
+  if (!dep_route_state_append_one(&b, journal, dep_fd_numeric(21),
+                                  DEP_FD_ACCESS_WRITE, value))
+    return false;
+  dep_route_set_set(&holder, (dep_fd_route_t){DEP_ROUTE_INHERITED, a.root});
+  if (!dep_route_state_append_one(&left, journal, dep_fd_numeric(5),
+                                  DEP_FD_ACCESS_SETUP_FRAME, holder))
+    return false;
+  holder.routes[0].value = b.root;
+  if (!dep_route_state_append_one(&right, journal, dep_fd_numeric(5),
+                                  DEP_FD_ACCESS_SETUP_FRAME, holder) ||
+      !dep_fd_join(&left, &right, journal))
+    return false;
+  shell_pmap_mark_begin(&journal->arena->maps);
+  memset(journal->arena->marks, 0,
+         journal->arena->snapshot_count * sizeof(*journal->arena->marks));
+  dep_route_mark_tree(journal, left.root, true);
+  dep_route_tree_collection_end(journal);
+  dep_route_snapshot_collection_end(journal);
+  return a.root <= journal->arena->maps.count &&
+         b.root <= journal->arena->maps.count &&
+         !shell_pmap_is_free(&journal->arena->maps, a.root) &&
+         !shell_pmap_is_free(&journal->arena->maps, b.root) &&
+         dep_test_fact_is(&a, journal, 20, DEP_FD_ACCESS_WRITE,
+                          DEP_ROUTE_INHERITED, 11) &&
+         dep_test_fact_is(&b, journal, 21, DEP_FD_ACCESS_WRITE,
+                          DEP_ROUTE_INHERITED, 12);
 }
 #endif

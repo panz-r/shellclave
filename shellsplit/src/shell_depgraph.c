@@ -12723,8 +12723,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 10, 12, 17) bool dep_fd_finish_owner_scope(
             dep_fd_raw_fact(executed_state, journal,
                             dep_fd_numeric(slot * DEP_SNAPSHOT_SETUP + phase),
                             DEP_FD_ACCESS_SUBSTITUTION_STATUS);
-        if (observed.count)
-          status = (uint8_t)observed.routes[0].value;
+        if (observed.count) {
+          status = 0;
+          for (uint32_t i = 0; i < observed.count; ++i)
+            status |= (uint8_t)observed.routes[i].value;
+        }
       }
       body_status = (status & DEP_STATUS_EITHER) |
                     ((status & DEP_EXPANSION_INCOMING) ? body_status : 0);
