@@ -71,10 +71,22 @@ def main() -> None:
     missing_separator = re.sub(r"\},(\s*/\* ST_TYPE_)", r"}\1", original,
                                count=1)
     assert missing_separator != original
+    # C removes backslash-newline before recognizing // comments. Hiding
+    # one physical initializer line this way changes the actual table.
+    spliced_damage = original.replace(
+        "     ST_TYPE_IPV4,        ST_TYPE_IPV6,       ST_TYPE_IPADDR,",
+        "    // hidden by line splicing " + chr(92) + "\n"
+        "     ST_TYPE_IPV4,        ST_TYPE_IPV6,       ST_TYPE_IPADDR,", 1)
+    assert spliced_damage != original
+    # Conversely a splice within a token does not change the C initializer.
+    spliced_equivalent = original.replace(
+        "{ST_TYPE_LITERAL,", "{ST_TYPE_LIT" + chr(92) + "\nERAL,", 1)
+    assert spliced_equivalent != original
     with tempfile.TemporaryDirectory() as temporary:
         # Neither comment text nor legal trailing commas change C's
         # positional initializer semantics.
         equivalent = {
+            "spliced-token-prefix": spliced_equivalent,
             "commented-declaration": (
                 "/* st_type_join[ST_TYPE_COUNT][ST_TYPE_COUNT] = {{0}}; */\n"
                 + original),
@@ -83,8 +95,8 @@ def main() -> None:
             "trailing-column-comma": re.sub(
                 r"(ST_TYPE_ANY)\}", r"\1,}", original, count=1),
             "spaced-terminator": original.replace("};", "} ;"),
-            "spliced-token": original.replace("ST_TYPE_ANY}",
-                                              "ST_TYPE_" + "\\" + "\nANY}", 1),
+            "spliced-token-suffix": original.replace(
+                "ST_TYPE_ANY}", "ST_TYPE_" + "\\" + "\nANY}", 1),
         }
         for name, text in equivalent.items():
             assert text != original, name
@@ -92,7 +104,8 @@ def main() -> None:
             changed.write_text(text, encoding="utf-8")
             result = check(tool, changed)
             assert result.returncode == 0, (name, result.stdout, result.stderr)
-        for name, text in (("comment-hides-damage", hidden_damage),
+        for name, text in (("spliced-comment-hides-damage", spliced_damage),
+                           ("comment-hides-damage", hidden_damage),
                            ("missing-row-separator", missing_separator),
                            ("continued-line-comment", continued_comment),
                            ("inactive-table-hides-damage", inactive_damage)):
