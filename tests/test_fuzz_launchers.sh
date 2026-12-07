@@ -331,4 +331,91 @@ CMAKE
         fi
     fi
 done
+# libFuzzer's -jobs driver joins argv into a shell command for re-exec.
+# Test whitespace and a single quote in both source and build paths. A
+# stand-in reproduces the joining behavior even in non-fuzz builds.
+fixture_root=$(cd -- "$work" && pwd)
+worker_fixture="$fixture_root/reexec-fixture"
+cat > "$worker_fixture" <<'PYTHON'
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+if "-help=1" in sys.argv:
+    sys.exit(0)
+if any(arg.startswith("-jobs=") for arg in sys.argv):
+    child = [arg for arg in sys.argv
+             if not arg.startswith(("-jobs=", "-workers="))]
+    sys.exit(subprocess.call(" ".join(child), shell=True))
+corpus, seeds = map(Path, sys.argv[1:3])
+assert (seeds / "selected").read_bytes() == b"worker seed"
+(corpus / "discovery").write_bytes(b"new input")
+artifact = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("-artifact_prefix="))
+Path(artifact + "probe").write_bytes(b"saved artifact")
+if os.environ["FUZZ_TEST_COMPONENT"] == "shellgate":
+    dictionary = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("-dict="))
+    assert Path(dictionary).read_text() == '"x"\n'
+Path(os.environ["FUZZ_WORKER_MARKER"]).write_text("worker started")
+PYTHON
+chmod +x "$worker_fixture"
+# When the actual runtime is installed, also verify that its worker receives
+# the selected seed. This probe has no dependency on the repository libraries.
+cat > "$fixture_root/reexec-probe.c" <<'C'
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+  if (size == 11 && memcmp(data, "worker seed", 11) == 0) {
+    FILE *marker = fopen(getenv("FUZZ_WORKER_MARKER"), "w");
+    if (!marker) abort();
+    if (fputs("worker started", marker) == EOF || fclose(marker) != 0) abort();
+  }
+  return 0;
+}
+C
+real_probe=""
+if command -v clang >/dev/null 2>&1 &&
+   clang -fsanitize=fuzzer "$fixture_root/reexec-probe.c" -o "$fixture_root/reexec-probe" \
+       >"$fixture_root/reexec-compile.log" 2>&1; then
+    real_probe="$fixture_root/reexec-probe"
+fi
+for component in shellsplit shellgate; do
+    tree="$fixture_root/worker paths '$component"
+    rm -rf -- "$tree"
+    mkdir -p "$tree/bin" "$tree/$component/fuzz/smoke-seeds"
+    cp "$repo/$component/fuzz/run_fuzzing_4h.sh" "$tree/$component/fuzz/"
+    launcher="$tree/$component/fuzz/run_fuzzing_4h.sh"
+    printf 'worker seed' > "$tree/$component/fuzz/smoke-seeds/selected"
+    printf '"x"\n' > "$tree/$component/fuzz/shell_dict.txt"
+    cat > "$tree/bin/cmake" <<'MOCK'
+#!/bin/bash
+if [ "$1" = --build ]; then
+    cp -- "$FUZZ_WORKER_FIXTURE" "$FUZZ_BUILD_DIR/fuzz_$FUZZ_TEST_COMPONENT"
+fi
+MOCK
+    chmod +x "$tree/bin/cmake"
+    for fixture in "$worker_fixture" "$real_probe"; do
+        [ -n "$fixture" ] || continue
+        rm -f -- "$tree/worker-started"
+        FUZZ_WORKER_FIXTURE="$fixture" FUZZ_TEST_COMPONENT="$component" \
+            FUZZ_WORKER_MARKER="$tree/worker-started" PATH="$tree/bin:$PATH" \
+            FUZZ_BUILD_DIR="$tree/build directory" \
+            bash "$launcher" 1 1 >"$tree/worker.log" 2>&1 ||
+            fail "$component: multi-worker re-exec failed for $(basename -- "$fixture")"
+        [ -s "$tree/worker-started" ] || fail "$component: worker did not exercise selected seed"
+        [ "$(cat "$tree/$component/fuzz/smoke-seeds/selected")" = 'worker seed' ] ||
+            fail "$component: selected seed changed"
+        [ -z "$(find "$tree/$component/fuzz/logs" -type l -print)" ] ||
+            fail "$component: session pathname aliases were not cleaned up"
+        if [ "$fixture" = "$worker_fixture" ]; then
+            [ "$component" = shellsplit ] && prefix=tokenizer_ || prefix=shellgate_
+            [ "$(cat "$tree/$component/fuzz/crashes/${prefix}probe" 2>/dev/null)" = 'saved artifact' ] ||
+                fail "$component: worker artifact was not preserved"
+        fi
+    done
+done
 exit "$status"
