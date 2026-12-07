@@ -97,6 +97,8 @@ bool shellsplit_test_observation_index_work_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_undo_target_join_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_optional_undo_join_contract(void *workspace)
+    SHELL_NONNULL(1);
 bool shellsplit_test_scratch_presence_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_unobserved_path_join_contract(void *workspace)

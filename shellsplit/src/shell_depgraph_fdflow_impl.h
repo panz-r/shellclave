@@ -3915,10 +3915,10 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
   *out = routes;
   if (!equal && access == DEP_FD_ACCESS_SCRATCH)
     return dep_scratch_join(out, &additional);
-  if (!equal && access == DEP_FD_ACCESS_UNDO_TARGET && routes.count &&
-      additional.count)
+  if (!equal && access == DEP_FD_ACCESS_UNDO_TARGET)
     /* One operation can resolve a named move source to different numeric
-     * targets. Both indirect saving and unwinding require one target. */
+     * targets, or may not prepare an undo at all. Both indirect saving and
+     * unwinding require one established target. */
     return false;
   if (!equal && access == DEP_FD_ACCESS_PRIVATE_ENTRY &&
       fd.value == DEP_OBSERVATION_ROOT_EVENT + 1 &&
@@ -7880,6 +7880,47 @@ bool shellsplit_test_undo_target_join_contract(void *workspace) {
   for (unsigned reverse = 0; reverse < 2; ++reverse) {
     dep_route_state_t joined = reverse ? right : left;
     if (dep_fd_join(&joined, reverse ? &left : &right, j))
+      return false;
+  }
+  return true;
+}
+
+/* A redirect that is an identity on one path prepares no undo there.
+ * Restoring the other path must not overwrite that path's original route. */
+bool shellsplit_test_optional_undo_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t saved = {0}, skipped = {0};
+  dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 1, .pos = 8};
+  if (!dep_test_store_word(&saved, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           11) ||
+      !dep_test_store_word(&skipped, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           12) ||
+      !dep_prepare_numeric_undo_one(&saved, j, &op, &op, 0,
+                                    DEP_ALLOCATION_TARGET_UNDO, false) ||
+      !dep_test_store_word(&saved, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           13))
+    return false;
+  uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (key == SHELL_DEP_FD_NONE ||
+      !dep_test_fact_is(&saved, j, key, DEP_FD_ACCESS_UNDO_TARGET,
+                        DEP_ROUTE_ALIAS, 1) ||
+      dep_fd_raw_fact(&skipped, j, dep_fd_numeric(key),
+                      DEP_FD_ACCESS_UNDO_TARGET)
+          .count)
+    return false;
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_route_state_t joined = reverse ? skipped : saved;
+    /* A representable union must preserve both routes; a refused widening
+     * is also sound. */
+    if (dep_fd_join(&joined, reverse ? &saved : &skipped, j) &&
+        (dep_fd_unwind_key(&joined, j, key, false, DEP_UNDO_DONE) !=
+             DEP_UNDO_DONE ||
+         !dep_test_has_route(&joined, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                             11) ||
+         !dep_test_has_route(&joined, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                             12)))
       return false;
   }
   return true;

@@ -1860,6 +1860,7 @@ int main(void) {
   CHECK(shellsplit_test_observation_export_join_contract(limits.workspace));
   CHECK(shellsplit_test_observation_index_work_contract(limits.workspace));
   CHECK(shellsplit_test_undo_target_join_contract(limits.workspace));
+  CHECK(shellsplit_test_optional_undo_join_contract(limits.workspace));
   CHECK(shellsplit_test_scratch_presence_join_contract(limits.workspace));
   CHECK(shellsplit_test_unobserved_path_join_contract(limits.workspace));
   CHECK(shellsplit_test_fd_name_byte_work_contract());
