@@ -12450,6 +12450,76 @@ TEST(cwd_combined_spelling_capacity) {
   pass_count++;
 }
 
+TEST(initial_cwd_long_spelling_capacity) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.cwd_buf_size = sizeof("/base");
+  char cwd[SHELL_DEP_CWD_BUF_SIZE + 32] = "/base/";
+  size_t end = strlen(cwd);
+  for (size_t i = 0; i < SHELL_DEP_CWD_BUF_SIZE / 2; ++i) {
+    cwd[end++] = '.';
+    cwd[end++] = '/';
+  }
+  cwd[end] = '\0';
+  static const char source[] = "cat ./x";
+  ASSERT(shell_dep_graph_parse(source, sizeof(source) - 1, cwd, &limits,
+                               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.cwd_buf.len == sizeof("/base") &&
+         !strcmp(graph.cwd_buf.data, "/base"));
+  uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(arg != UINT32_MAX && graph.nodes[graph.edges[arg].from].cmd.cwd_known);
+  /* A single oversized component canceled by its parent must also fit. */
+  strcpy(cwd, "/base/");
+  memset(cwd + 6, 'x', SHELL_DEP_CWD_BUF_SIZE);
+  strcpy(cwd + 6 + SHELL_DEP_CWD_BUF_SIZE, "/..");
+  ASSERT(shell_dep_graph_parse(source, sizeof(source) - 1, cwd, &limits,
+                               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(!strcmp(graph.cwd_buf.data, "/base"));
+  /* An actually oversized retained component must still fail closed. */
+  cwd[6 + SHELL_DEP_CWD_BUF_SIZE] = '\0';
+  ASSERT(shell_dep_graph_parse(source, sizeof(source) - 1, cwd, &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(cwd_oversized_operand_normalization) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.cwd_buf_size = sizeof("/base");
+  char source[2 * SHELL_DEP_CWD_BUF_SIZE + 64] = "cd ";
+  for (size_t count = SHELL_DEP_CWD_BUF_SIZE / 2;
+       count <= SHELL_DEP_CWD_BUF_SIZE; count *= 2) {
+    size_t end = 3;
+    for (size_t i = 0; i < count; i++) {
+      source[end++] = '.';
+      source[end++] = '/';
+    }
+    strcpy(source + end, " && cat ./x");
+    ASSERT(shell_dep_graph_parse(source, strlen(source), "/base", &limits,
+                                 &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.cwd_buf.len == sizeof("/base") &&
+           !strcmp(graph.cwd_buf.data, "/base"));
+    uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
+    ASSERT(arg != UINT32_MAX &&
+           graph.nodes[graph.edges[arg].from].cmd.cwd_known);
+  }
+  strcpy(source, "cd /base/");
+  memset(source + 9, 'x', SHELL_DEP_CWD_BUF_SIZE);
+  strcpy(source + 9 + SHELL_DEP_CWD_BUF_SIZE, "/..");
+  ASSERT(shell_dep_graph_parse(source, strlen(source), "/base", &limits,
+                               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source[9 + SHELL_DEP_CWD_BUF_SIZE] = '\0';
+  ASSERT(shell_dep_graph_parse(source, strlen(source), "/base", &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_numeric_self_dup) {
   shell_dep_graph_t graph;
   ASSERT(parse("exec 3>out; exec 4>&3", &graph) == SHELL_DEP_OK);
@@ -16972,6 +17042,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_proved_numeric_expansion_uncertainty);
   RUN(validation_rejects_duplicate_assignment_occurrence);
   RUN(validation_rejects_duplicate_open_occurrence);
+  RUN(cwd_oversized_operand_normalization);
+  RUN(initial_cwd_long_spelling_capacity);
   RUN(validation_rejects_unowned_static_dynamic_name);
   RUN(validation_rejects_wrong_group_opener_kind);
   RUN(validation_rejects_process_word_collector_setup);

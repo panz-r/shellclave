@@ -353,6 +353,67 @@ static size_t dep_normalize_path(char *path, uint32_t len,
   return w;
 }
 
+/* An arbitrarily long borrowed initial spelling may normalize to a small
+ * retained identity. Walk it backwards so components canceled by a later
+ * parent never require temporary storage. The immutable input and output do
+ * not alias, and capacity includes the terminating NUL. */
+static SHELL_NONNULL(1, 3) bool dep_normalize_long_cwd(const char *source,
+                                                       size_t length, char *out,
+                                                       size_t capacity) {
+  bool absolute = length && source[0] == '/';
+  size_t end = capacity - 1, parents = 0;
+  out[end] = '\0';
+  size_t position = length;
+  while (position) {
+    while (position && source[position - 1] == '/') {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+      --position;
+    }
+    size_t stop = position;
+    while (position && source[position - 1] != '/') {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+      --position;
+    }
+    size_t n = stop - position;
+    if (!n || (n == 1 && source[position] == '.'))
+      continue;
+    if (n == 2 && source[position] == '.' && source[position + 1] == '.') {
+      ++parents;
+      continue;
+    }
+    if (parents) {
+      --parents;
+      continue;
+    }
+    bool separator = end != capacity - 1;
+    if (n > end || (separator && n == end))
+      return false;
+    if (separator)
+      out[--end] = '/';
+    end -= n;
+    memcpy(out + end, source + position, n);
+  }
+  if (!absolute) {
+    while (parents) {
+      --parents;
+      bool separator = end != capacity - 1;
+      if (end < 2u + separator)
+        return false;
+      if (separator)
+        out[--end] = '/';
+      out[--end] = '.';
+      out[--end] = '.';
+    }
+  }
+  if (absolute || (length && end == capacity - 1)) {
+    if (!end)
+      return false;
+    out[--end] = absolute ? '/' : '.';
+  }
+  memmove(out, out + end, capacity - end);
+  return true;
+}
+
 typedef struct {
   unsigned char first;
 } dep_file_identity_measure_t;
@@ -667,38 +728,39 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
     cwd_resolve_dedup(shell_dep_graph_t *g, dep_cwd_index_t *index,
                       uint32_t current_offset, const char *rel,
                       uint32_t effective_size, uint32_t *status) {
-  /* The two bounded input spellings may together exceed the retained
-   * pool capacity before normalization (for example many ./ components).
-   * Only the normalized result consumes pool space. */
   char temp_path[2 * SHELL_DEP_CWD_BUF_SIZE];
-  size_t rel_len = strlen(rel);
-
-  if (rel[0] == '/') {
-    if (rel_len >= sizeof(temp_path)) {
-      *status |= SHELL_DEP_STATUS_TRUNCATED;
-      return current_offset;
-    }
-    memcpy(temp_path, rel, rel_len);
-    temp_path[rel_len] = '\0';
-  } else {
-    const char *current_cwd = g->cwd_buf.data + current_offset;
-    size_t cur_len = strlen(current_cwd);
-    bool separator = cur_len && current_cwd[cur_len - 1] != '/';
-    size_t prefix_len = cur_len + separator;
-    if (prefix_len + rel_len >= sizeof(temp_path)) {
-      *status |= SHELL_DEP_STATUS_TRUNCATED;
-      return current_offset;
-    }
-
-    if (cur_len)
-      memcpy(temp_path, current_cwd, cur_len);
-    if (separator)
-      temp_path[cur_len] = '/';
-    memcpy(temp_path + prefix_len, rel, rel_len);
-    temp_path[prefix_len + rel_len] = '\0';
+  const char *current = rel[0] == '/' ? "" : g->cwd_buf.data + current_offset;
+  size_t cur_len = strlen(current), rel_len = strlen(rel);
+  bool separator = cur_len && current[cur_len - 1] != '/';
+  size_t prefix_len = cur_len + separator;
+  size_t mark = shell_source_scratch_mark();
+  if (rel_len >= SIZE_MAX - prefix_len) {
+    *status |= SHELL_DEP_STATUS_TRUNCATED;
+    return current_offset;
   }
-
-  dep_normalize_path(temp_path, (uint32_t)strlen(temp_path), true);
+  size_t length = prefix_len + rel_len;
+  char *combined = length < sizeof(temp_path)
+                       ? temp_path
+                       : shell_source_scratch_take(length + 1);
+  if (!combined) {
+    *status |= SHELL_DEP_STATUS_TRUNCATED;
+    return current_offset;
+  }
+  memcpy(combined, current, cur_len);
+  if (separator)
+    combined[cur_len] = '/';
+  memcpy(combined + prefix_len, rel, rel_len + 1);
+  if (combined == temp_path)
+    dep_normalize_path(temp_path, (uint32_t)length, true);
+  else {
+    bool fits = dep_normalize_long_cwd(combined, length, temp_path,
+                                       SHELL_DEP_CWD_BUF_SIZE);
+    shell_source_scratch_release(mark);
+    if (!fits) {
+      *status |= SHELL_DEP_STATUS_TRUNCATED;
+      return current_offset;
+    }
+  }
   size_t norm_len = strlen(temp_path);
 
   uint32_t offset;
@@ -2688,43 +2750,32 @@ static bool dep_redirect_is_legacy_combined_output(const dep_token_t *redirect,
              target->start, target->len) == SHELL_PROCESS_LEGACY_REDIRECT_PATH;
 }
 
-/* Decode an effective static cd operand into the bounded CWD representation.
- * ANSI-C fragments have already applied their NUL truncation. Empty values and
- * output overflow make the destination unknowable.
- * tok is a parser-owned word; destination has destination_size writable bytes.
- * The immutable source and destination do not alias.
- * Runtime-dependent tilde expansion is not materialized as a symbolic HOME
- * string. truncated is an optional output for a static destination overflow. */
-static SHELL_NONNULL(1,
-                     2) bool decode_static_cwd_operand(const dep_token_t *tok,
-                                                       char *destination,
-                                                       size_t destination_size,
-                                                       bool *truncated) {
-  if (truncated)
-    *truncated = false;
+/* Decode an effective static cd operand. Large spellings borrow source scratch
+ * until the caller has normalized them; only the retained identity is bounded
+ * by the CWD pool. Runtime-dependent tilde expansion remains unknown. */
+static SHELL_NONNULL(1, 2) const
+    char *decode_static_cwd_operand(const dep_token_t *tok, char *local,
+                                    size_t local_size) {
   shell_source_word_expansion_t expansion = shell_source_word_expansion(
       tok->start, tok->len, SHELL_SOURCE_WORD_ARGUMENT);
-  if (destination_size == 0 || expansion.dynamic || expansion.leading_tilde)
-    return false;
+  if (expansion.dynamic || expansion.leading_tilde)
+    return NULL;
 
   size_t decoded_length = 0;
   if (shell_process_measure_word_value(tok->start, tok->len, &decoded_length) !=
           SHELL_PROCESS_OK ||
-      decoded_length == 0)
-    return false;
-  if (decoded_length >= destination_size) {
-    if (truncated)
-      *truncated = true;
-    return false;
-  }
-
+      decoded_length == 0 || decoded_length == SIZE_MAX)
+    return NULL;
+  char *destination = decoded_length < local_size
+                          ? local
+                          : shell_source_scratch_take(decoded_length + 1);
+  if (!destination)
+    return NULL;
   size_t written = 0;
-  /* The preceding measure established the value and capacity. */
   (void)shell_process_write_word_value(tok->start, tok->len, destination,
-                                       destination_size - 1, &written);
+                                       decoded_length, &written);
   destination[written] = '\0';
-
-  return true;
+  return destination;
 }
 
 /* CDPATH can redirect a relative operand unless its first component is exactly
@@ -18197,16 +18248,19 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   /* Initialize CWD buffer - copy initial_cwd as first entry */
   memset(&out->cwd_buf, 0, sizeof(out->cwd_buf));
   size_t init_len = init_cwd_length;
-  /* The configured limit bounds retained normalized identities, not the
-   * spelling used to compute them. The physical buffer also serves as the
-   * temporary normalization buffer. */
-  bool init_clipped = init_len >= sizeof(out->cwd_buf.data);
-  if (init_clipped)
-    init_len = sizeof(out->cwd_buf.data) - 1;
-  memcpy(out->cwd_buf.data, init_cwd, init_len);
-  out->cwd_buf.data[init_len] = '\0';
-  if (strcmp(init_cwd, ".") != 0) {
-    dep_normalize_path(out->cwd_buf.data, init_len, true);
+  /* The retained pool is bounded, not the initial spelling. Normalize long
+   * inputs separately without clipping away a later canceling component. */
+  bool init_clipped = false;
+  if (init_len >= sizeof(out->cwd_buf.data)) {
+    init_clipped = !dep_normalize_long_cwd(
+        init_cwd, init_len, out->cwd_buf.data, sizeof(out->cwd_buf.data));
+    if (init_clipped)
+      out->cwd_buf.data[0] = '\0';
+  } else {
+    memcpy(out->cwd_buf.data, init_cwd, init_len);
+    out->cwd_buf.data[init_len] = '\0';
+    if (strcmp(init_cwd, ".") != 0)
+      dep_normalize_path(out->cwd_buf.data, (uint32_t)init_len, true);
   }
   init_len = strlen(out->cwd_buf.data);
   if (init_len >= effective_cwd_buf_size) {
@@ -19010,14 +19064,13 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       range_cd_failure_writes[si] =
           cd_target_kind == DEP_CD_DYNAMIC || cd_target_kind == DEP_CD_HOME;
       if (cd_target_kind == DEP_CD_OPERAND && !cwd_isolated) {
-        char arg_buf[SHELL_DEP_CWD_BUF_SIZE];
-        bool truncated = false;
-        if (!decode_static_cwd_operand(cd_operand, arg_buf, sizeof(arg_buf),
-                                       &truncated)) {
+        char local[SHELL_DEP_CWD_BUF_SIZE];
+        size_t mark = shell_source_scratch_mark();
+        const char *arg_buf =
+            decode_static_cwd_operand(cd_operand, local, sizeof(local));
+        if (!arg_buf) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
-          if (truncated)
-            out->status |= SHELL_DEP_STATUS_TRUNCATED;
         } else if (cwd_operand_uses_cdpath(arg_buf)) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
@@ -19053,6 +19106,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                      dep_token_static_equals(effective_builtin, "export");
 
     if (out->node_count >= max_nodes) {
+        shell_source_scratch_release(mark);
       /* Earlier substitutions may still have private route markers awaiting
        * final resolution. Compound redirects have also been prebuilt before
        * entry evaluation: their provisional edges may represent failed or
