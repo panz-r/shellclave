@@ -2379,6 +2379,16 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
                 option.option && option.valid && option.sign == '-' &&
                 option.lowercase_flag)
               lowercases = true;
+            /* A dynamic executable may also select printf. Its attached -v
+             * target is not an export/declaration operand. */
+            if (!prefixes[node][0] && state.bash_env.exported &&
+                dep_token_static_equals(&word, "-vBASH_ENV"))
+              state.bash_env.possible = true;
+            if (!prefixes[node][1] && state.posix_env.exported &&
+                dep_token_static_equals(&word, "-vENV"))
+              state.posix_env.possible = true;
+            if (!prefixes[node][2] && dep_token_static_equals(&word, "-vPATH"))
+              state.path_search = true;
           }
           dep_stdin_note_export_word(&word, &state, true, false, lowercases,
                                      true, prefixes[node]);
