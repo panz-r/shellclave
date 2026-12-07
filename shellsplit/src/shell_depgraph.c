@@ -9609,7 +9609,9 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_source_closed_locally(
         dep_fd_raw_fact(&one, journal, source, DEP_FD_ACCESS_SETUP_FRAME);
     dep_route_set_t frame = dep_fd_raw_fact(
         &one, journal, dep_fd_numeric(SHELL_DEP_FD_NONE), DEP_FD_ACCESS_ENTRY);
-    if (!modified.count || !frame.count ||
+    if (modified.count != 1 || frame.count != 1 || modified.truncated ||
+        frame.truncated || modified.routes[0].kind != DEP_ROUTE_INHERITED ||
+        frame.routes[0].kind != DEP_ROUTE_INHERITED ||
         modified.routes[0].value != frame.routes[0].value)
       return false;
   }

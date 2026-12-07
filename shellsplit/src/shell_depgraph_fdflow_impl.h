@@ -2878,6 +2878,24 @@ typedef enum {
   DEP_UNDO_EXHAUSTED,
 } dep_undo_result_t;
 
+/* Entry facts are references to immutable roots. A forced join may retain
+ * several. Read the union of the requested facet, not the first root. */
+static SHELL_NONNULL(1, 2) dep_route_set_t
+    dep_fd_entry_fact(const dep_route_set_t *entries,
+                      const dep_route_journal_t *journal, dep_fd_ref_t fd,
+                      dep_fd_access_t access) {
+  dep_route_set_t result = {.ready = true, .truncated = entries->truncated};
+  for (uint32_t i = 0; i < entries->count; i++) {
+    dep_route_set_t fact =
+        dep_fd_raw_root_fact(entries->routes[i].value, journal, fd, access);
+    result.truncated |= fact.truncated;
+    for (uint32_t j = 0; j < fact.count; j++)
+      if (!dep_route_set_add(&result, fact.routes[j]))
+        return result;
+  }
+  return result;
+}
+
 /* Apply one undo in the selected execution version. Numeric and symbolic
  * scratch descriptors are read at unwind time, not copied from a stale entry
  * map. Only unobserved saves without a selector reuse the immutable entry.
@@ -2990,15 +3008,15 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
                                     dep_fd_numeric(saved.value),
                                     DEP_FD_ACCESS_SELECTOR)
                         .count) {
-          dep_route_state_t original =
-              dep_route_state_single(entry.routes[0].value);
           routes =
-              dep_fd_raw_fact(&original, journal, fd, (dep_fd_access_t)access);
+              dep_fd_entry_fact(&entry, journal, fd, (dep_fd_access_t)access);
         } else {
           routes =
               dep_fd_raw_fact(&before, journal, dep_fd_numeric(saved.value),
                               (dep_fd_access_t)access);
         }
+        if (routes.truncated)
+          return DEP_UNDO_EXHAUSTED;
         /* A path whose save is closed fails dup2 and keeps the descriptor:
          * that is the stopped outcome above, never a restored closure. */
         for (uint32_t i = 0; i < routes.count; i++)
@@ -3011,10 +3029,11 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
                                         (dep_fd_access_t)access, restored))
         return DEP_UNDO_EXHAUSTED;
     }
-    dep_route_state_t original = dep_route_state_single(entry.routes[0].value);
-    if (!dep_route_state_store_access(
-            state, journal, fd, DEP_FD_ACCESS_SCRATCH,
-            dep_fd_raw_fact(&original, journal, fd, DEP_FD_ACCESS_SCRATCH)))
+    dep_route_set_t scratch =
+        dep_fd_entry_fact(&entry, journal, fd, DEP_FD_ACCESS_SCRATCH);
+    if (scratch.truncated ||
+        !dep_route_state_store_access(state, journal, fd, DEP_FD_ACCESS_SCRATCH,
+                                      scratch))
       return DEP_UNDO_EXHAUSTED;
     if (keep && !dep_fd_join(state, &before, journal))
       return DEP_UNDO_EXHAUSTED;
@@ -3101,13 +3120,15 @@ static SHELL_NONNULL(1, 2, 3) bool dep_route_state_publish_one(
        * maybe-stopped list restores it on some paths only. */
       dep_route_state_t unrestored = *route_state;
       for (uint32_t access = DEP_FD_ACCESS_READ;
-           access <= DEP_FD_ACCESS_BINDING; access <<= 1)
-        if (!dep_route_state_store_access(
-                route_state, changes, dep_fd_numeric(op->fd),
-                (dep_fd_access_t)access,
-                dep_fd_raw_fact(&original, changes, dep_fd_numeric(op->fd),
-                                (dep_fd_access_t)access)))
+           access <= DEP_FD_ACCESS_BINDING; access <<= 1) {
+        dep_route_set_t fact =
+            dep_fd_raw_fact(&original, changes, dep_fd_numeric(op->fd),
+                            (dep_fd_access_t)access);
+        if (fact.truncated || !dep_route_state_store_access(
+                                  route_state, changes, dep_fd_numeric(op->fd),
+                                  (dep_fd_access_t)access, fact))
           return false;
+      }
       if (list == DEP_UNDO_MAYBE_STOPPED &&
           !dep_fd_join(route_state, &unrestored, changes))
         return false;
@@ -3223,8 +3244,15 @@ static SHELL_NONNULL(1, 2, 3) bool dep_route_state_publish(
     dep_route_set_t saved =
         dep_fd_raw_fact(&executed_branch, changes,
                         dep_fd_numeric(SHELL_DEP_FD_NONE), DEP_FD_ACCESS_ENTRY);
-    uint32_t original = saved.count == 1 ? saved.routes[0].value : entry_root;
-    dep_route_state_t branch = dep_route_state_single(original);
+    dep_route_state_t branch = dep_route_state_single(
+        saved.count ? saved.routes[0].value : entry_root);
+    /* A factored executed version can name several entry roots. Keep each
+     * origin available to the fallback restoration's facet queries. */
+    for (uint32_t i = 1; i < saved.count; i++)
+      if (!dep_route_state_add_root(&branch, changes, saved.routes[i].value))
+        return false;
+    if (saved.truncated)
+      return false;
     dep_route_state_inherit(&branch, &entry);
     dep_route_state_inherit(&branch, executed_state);
     if (!dep_route_state_publish_one(&branch, changes, &executed_branch, ops,
@@ -3807,6 +3835,13 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
           (dep_fd_route_t){DEP_ROUTE_INHERITED, i < 2 ? a & b : a | b};
     }
     return true;
+  }
+  if (!equal && access == DEP_FD_ACCESS_SETUP_FRAME &&
+      (!routes.count || !additional.count)) {
+    /* Missing means not proven modified in this frame, rather than the
+     * other path's frame. Root zero is safe to visit during collection. */
+    *out = routes.count ? routes : additional;
+    return dep_route_set_add(out, (dep_fd_route_t){DEP_ROUTE_DYNAMIC, 0});
   }
   if (!equal && access == DEP_FD_ACCESS_SUBSTITUTION_STATUS) {
     /* Status is a possibility mask. A missing phase has a contextual
@@ -7073,4 +7108,128 @@ bool shellsplit_test_multi_root_collection_contract(void *workspace) {
          dep_test_fact_is(&b, journal, 21, DEP_FD_ACCESS_WRITE,
                           DEP_ROUTE_INHERITED, 12);
 }
+
+/* All following tests use the same production map, join and transfer paths
+ * as the parser. Build the exceptional states directly, without depending on
+ * a particular source's widening threshold. */
+static bool dep_test_has_route(const dep_route_state_t *state,
+                               const dep_route_journal_t *journal, uint32_t fd,
+                               dep_fd_access_t access, dep_route_kind_t kind,
+                               uint32_t value) {
+  dep_route_set_t fact =
+      dep_fd_raw_fact(state, journal, dep_fd_numeric(fd), access);
+  return !fact.truncated &&
+         dep_route_set_contains(&fact, (dep_fd_route_t){kind, value});
+}
+
+static bool dep_test_store_word(dep_route_state_t *state,
+                                dep_route_journal_t *journal, uint32_t fd,
+                                dep_fd_access_t access, dep_route_kind_t kind,
+                                uint32_t value) {
+  dep_route_set_t fact = {0};
+  dep_route_set_set(&fact, (dep_fd_route_t){kind, value});
+  return dep_route_state_store_access(state, journal, dep_fd_numeric(fd),
+                                      access, fact);
+}
+
+bool shellsplit_test_setup_frame_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t left = {0}, right = {0};
+  if (!dep_test_store_word(&left, j, SHELL_DEP_FD_NONE, DEP_FD_ACCESS_ENTRY,
+                           DEP_ROUTE_INHERITED, 0))
+    return false;
+  right = left;
+  if (!dep_test_store_word(&left, j, 5, DEP_FD_ACCESS_SETUP_FRAME,
+                           DEP_ROUTE_INHERITED, 0))
+    return false;
+  dep_fd_op_t op = {.target_fd = 5};
+  if (!dep_fd_source_closed_locally(&op, &left, j) ||
+      dep_fd_source_closed_locally(&op, &right, j))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_route_state_t joined = reverse ? right : left;
+    if (!dep_fd_join(&joined, reverse ? &left : &right, j) ||
+        dep_fd_source_closed_locally(&op, &joined, j))
+      return false;
+  }
+  return true;
+}
+
+bool shellsplit_test_owner_entry_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t a = {0}, b = {0}, left, right;
+  if (!dep_test_store_word(&a, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 11) ||
+      !dep_test_store_word(&b, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 12))
+    return false;
+  /* A single command redirects stdout; its unobserved undo uses its entry. */
+  left = a;
+  right = b;
+  if (!dep_test_store_word(&left, j, SHELL_DEP_FD_NONE, DEP_FD_ACCESS_ENTRY,
+                           DEP_ROUTE_INHERITED, a.root) ||
+      !dep_test_store_word(&right, j, SHELL_DEP_FD_NONE, DEP_FD_ACCESS_ENTRY,
+                           DEP_ROUTE_INHERITED, b.root) ||
+      !dep_test_store_word(&left, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           13) ||
+      !dep_test_store_word(&right, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           13))
+    return false;
+  dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 1, .pos = 7};
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_route_state_t joined = reverse ? right : left;
+    dep_route_state_t published = reverse ? b : a;
+    if (!dep_fd_join(&joined, reverse ? &left : &right, j) ||
+        !dep_route_state_add_root(&published, j, reverse ? a.root : b.root) ||
+        !dep_route_state_publish(&published, j, &joined, &op, 1, false, NULL) ||
+        !dep_test_has_route(&published, j, 1, DEP_FD_ACCESS_WRITE,
+                            DEP_ROUTE_DOC, 11) ||
+        !dep_test_has_route(&published, j, 1, DEP_FD_ACCESS_WRITE,
+                            DEP_ROUTE_DOC, 12))
+      return false;
+  }
+  return true;
+}
+
+bool shellsplit_test_undo_entry_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t left = {0}, right = {0};
+  if (!dep_test_store_word(&left, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           11) ||
+      !dep_test_store_word(&right, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           12))
+    return false;
+  dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 1, .pos = 8};
+  /* The real undo preparer uses an indirect save when the place is not
+   * observable. Each path names its own immutable entry root. */
+  if (!dep_prepare_numeric_undo_one(&left, j, &op, &op, 0,
+                                    DEP_ALLOCATION_TARGET_UNDO, false) ||
+      !dep_prepare_numeric_undo_one(&right, j, &op, &op, 0,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (key == SHELL_DEP_FD_NONE ||
+      !dep_test_store_word(&left, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           13) ||
+      !dep_test_store_word(&right, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           13))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_route_state_t joined = reverse ? right : left;
+    if (!dep_fd_join(&joined, reverse ? &left : &right, j) ||
+        dep_fd_unwind_key(&joined, j, key, false, DEP_UNDO_DONE) !=
+            DEP_UNDO_DONE ||
+        !dep_test_has_route(&joined, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                            11) ||
+        !dep_test_has_route(&joined, j, 1, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                            12))
+      return false;
+  }
+  return true;
+}
+
 #endif

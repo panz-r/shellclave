@@ -62,6 +62,11 @@ bool shellsplit_test_async_stdin_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_multi_root_collection_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_setup_frame_join_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_owner_entry_join_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_undo_entry_join_contract(void *workspace) SHELL_NONNULL(1);
 /* depth nested conditionals each writing a descriptor of their own: every
  * join combines the version holding the writes inside it with the entry
  * version. True when each descriptor ends joined with its default. */
