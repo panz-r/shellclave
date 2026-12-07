@@ -2050,12 +2050,25 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       /* Runtime dispatch may select export or a declaration builtin. An
        * explicit startup-variable operand can therefore establish an
        * exported value even though the executable spelling is unknown. */
-      if (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC)
+      if (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC) {
+        bool dynamic_target = false;
         for (uint32_t t = 0; t < cmd->token_count; ++t) {
           dep_token_t word = {cmd->tokens[t], cmd->token_lens[t]};
           dep_stdin_note_export_word(&word, &state, true, false, false, true,
                                      prefixes[node]);
+          dep_static_word_t decoded;
+          if (dep_static_word(&word, &decoded))
+            continue;
+          /* A dynamic operand can itself name either startup variable, or
+           * contain an assignment. A single-word dynamic executable alone
+           * cannot supply an operand, but a multiword expansion can. */
+          if (dynamic_target || !dep_word_is_single_argument(&word)) {
+            state.bash_env.exported = state.bash_env.possible = true;
+            state.posix_env.exported = state.posix_env.possible = true;
+          }
+          dynamic_target = true;
         }
+      }
       continue;
     }
     if (cmd->effective_command_token >= cmd->token_count)
