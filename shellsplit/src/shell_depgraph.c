@@ -4359,7 +4359,7 @@ typedef struct {
 } dep_route_member_t;
 
 typedef struct {
-  uint32_t left, right, result;
+  uint32_t left, right, result, epoch;
 } dep_route_join_t;
 
 /* Route alternatives and path-dependent descriptor identities are separate
@@ -4564,6 +4564,7 @@ typedef struct dep_route_arena {
   /* Immutable map joins recur at outcome and scope boundaries. Reuse them
    * rather than traversing an unchanged descriptor map at every boundary. */
   dep_route_join_t joins[DEP_ROUTE_OPERATION_CAPACITY];
+  uint32_t join_epoch;
   /* Allocation identity is independent of the variable's current spelling.
    * Intern source operations once; paired opens and prefix versions reuse it.
    * Private slot numbers occupy the domain excluded from public io_numbers.
@@ -4820,6 +4821,8 @@ static SHELL_NONNULL(1) unsigned dep_member_height(
 
 static SHELL_NONNULL(1) uint32_t
     dep_member_clone(dep_route_journal_t *journal, uint32_t root) {
+  if (journal->arena->member_count == DEP_ROUTE_CHANGE_CAPACITY)
+    return 0;
   journal->arena->members[journal->arena->member_count] =
       journal->arena->members[root - 1];
   return ++journal->arena->member_count;
@@ -4843,9 +4846,12 @@ static SHELL_NONNULL(1) int dep_member_skew(const dep_route_journal_t *journal,
 
 static SHELL_NONNULL(1) uint32_t
     dep_member_rotate(dep_route_journal_t *journal, uint32_t root, bool left) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
   dep_route_member_t *member = &journal->arena->members[root - 1];
   uint32_t next =
       dep_member_clone(journal, left ? member->right : member->left);
+  if (!next)
+    return 0;
   dep_route_member_t *pivot = &journal->arena->members[next - 1];
   if (left) {
     member->right = pivot->left;
@@ -4859,34 +4865,54 @@ static SHELL_NONNULL(1) uint32_t
   return next;
 }
 
-/* The caller has established absence and reserved the path/rotation budget. */
+/* The caller has established absence. All modified nodes belong to the
+ * unpublished suffix, which the caller discards on exhaustion. */
 static SHELL_NONNULL(1) uint32_t
     dep_member_insert(dep_route_journal_t *journal, uint32_t root,
                       uint32_t value) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_MEMBERSHIP);
   if (!root) {
+    if (journal->arena->member_count == DEP_ROUTE_CHANGE_CAPACITY)
+      return 0;
     journal->arena->members[journal->arena->member_count] =
         (dep_route_member_t){.value = value, .height = 1};
     return ++journal->arena->member_count;
   }
   root = dep_member_clone(journal, root);
+  if (!root)
+    return 0;
   dep_route_member_t *member = &journal->arena->members[root - 1];
-  if (value < member->value)
-    member->left = dep_member_insert(journal, member->left, value);
+  bool left = value < member->value;
+  uint32_t child =
+      dep_member_insert(journal, left ? member->left : member->right, value);
+  if (!child)
+    return 0;
+  if (left)
+    member->left = child;
   else
-    member->right = dep_member_insert(journal, member->right, value);
+    member->right = child;
   int balance = dep_member_balance(journal, root);
   if (balance > 1) {
     if (dep_member_skew(journal, member->left) < 0) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
       member->left = dep_member_clone(journal, member->left);
+      if (!member->left)
+        return 0;
       member->left = dep_member_rotate(journal, member->left, true);
+      if (!member->left)
+        return 0;
     }
     return dep_member_rotate(journal, root, false);
   }
   if (balance < -1) {
     if (dep_member_skew(journal, member->right) > 0) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
       member->right = dep_member_clone(journal, member->right);
+      if (!member->right)
+        return 0;
       member->right = dep_member_rotate(journal, member->right, false);
+      if (!member->right)
+        return 0;
     }
     return dep_member_rotate(journal, root, true);
   }
@@ -4907,18 +4933,24 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_add_root(
     cursor = root < member->value ? member->left : member->right;
   }
   if (count == DEP_ROUTE_STATE_CAPACITY ||
-      journal->arena->link_count == DEP_ROUTE_CHANGE_CAPACITY ||
-      dep_member_height(journal, state->membership_root) + 5 >
-          DEP_ROUTE_CHANGE_CAPACITY - journal->arena->member_count) {
+      journal->arena->link_count == DEP_ROUTE_CHANGE_CAPACITY) {
     state->truncated = true;
     return false;
   }
+  uint32_t checkpoint = journal->arena->member_count;
+  uint32_t membership =
+      dep_member_insert(journal, state->membership_root, root);
+  if (!membership) {
+    journal->arena->member_count = checkpoint;
+    state->truncated = true;
+    return false;
+  }
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
   journal->arena->links[journal->arena->link_count] =
       (dep_route_link_t){root, state->alternative_head};
   state->alternative_head = ++journal->arena->link_count;
   state->alternative_count++;
-  state->membership_root =
-      dep_member_insert(journal, state->membership_root, root);
+  state->membership_root = membership;
   return true;
 }
 
@@ -13614,25 +13646,58 @@ static bool dep_fd_absence_entry(void *context, dep_fd_ref_t fd,
           entry ? journal->arena->snapshots[entry - 1].routes[0].value : 0,
           dep_fd_absence_entry, walk))
     return false;
-  if (access == DEP_FD_ACCESS_BINDING &&
-      dep_fd_fact(walk->body, journal, fd, DEP_FD_ACCESS_BINDING)
-              .routes[0]
-              .kind == DEP_ROUTE_INHERITED &&
-      dep_fd_fact(walk->failed, journal, fd, DEP_FD_ACCESS_BINDING)
-              .routes[0]
-              .kind == DEP_ROUTE_UNSEEN)
-    return dep_fd_mark_absent(walk->failed, journal, fd);
+  if (access == DEP_FD_ACCESS_BINDING && fd.value == SHELL_DEP_FD_NAMED) {
+    dep_route_set_t fact =
+        dep_fd_fact(walk->body, journal, fd, DEP_FD_ACCESS_BINDING);
+    for (uint32_t i = 0; i < fact.count; ++i)
+      if (fact.routes[i].kind == DEP_ROUTE_INHERITED)
+        return dep_fd_mark_absent(walk->failed, journal, fd);
+  }
   return true;
 }
 
-/* Visits the keys the body version root changed relative to entry_root. */
+/* Visit changed keys of every body version relative to the entry root. */
 static SHELL_NONNULL(1, 2, 3) bool dep_fd_setup_absences(
     dep_route_state_t *failed, const dep_route_state_t *body,
-    dep_route_journal_t *journal, uint32_t root, uint32_t entry_root) {
-  dep_fd_absence_walk_t walk = {failed, body, journal};
-  return dep_route_map_diff(journal, root, entry_root, dep_fd_absence_entry,
-                            &walk);
+    dep_route_journal_t *journal, uint32_t entry_root) {
+  dep_route_iterator_t versions = dep_route_iterator(body);
+  uint32_t root;
+  while (dep_route_next(&versions, journal, &root)) {
+    dep_route_state_t one = dep_route_state_single(root);
+    dep_fd_absence_walk_t walk = {failed, &one, journal};
+    if (!dep_route_map_diff(journal, root, entry_root, dep_fd_absence_entry,
+                            &walk))
+      return false;
+  }
+  return true;
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* The successful body may establish a name only on a nonprimary version. */
+bool shellsplit_test_group_absence_versions_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_fd_ref_t name = {
+      .name = "fd", .name_len = 2, .value = SHELL_DEP_FD_NAMED};
+  dep_route_state_t entry = {0}, allocated = {0};
+  dep_route_set_t fact = {0};
+  dep_route_set_set(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, UINT32_MAX});
+  if (!dep_route_state_store_access(&allocated, j, name, DEP_FD_ACCESS_BINDING,
+                                    fact))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_route_state_t body = reverse ? allocated : entry, failed = entry;
+    if (!dep_route_state_add_root(&body, j,
+                                  reverse ? entry.root : allocated.root) ||
+        !dep_fd_setup_absences(&failed, &body, j, entry.root))
+      return false;
+    fact = dep_fd_raw_fact(&failed, j, name, DEP_FD_ACCESS_BINDING);
+    if (fact.count != 1 || fact.routes[0].kind != DEP_ROUTE_UNAVAILABLE)
+      return false;
+  }
+  return true;
+}
+#endif
 
 static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_complete_group(
     const dep_parse_context_t *context, dep_fd_stream_t *stream, uint32_t group,
@@ -13645,8 +13710,7 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_complete_group(
   if (completion.added &&
       (!dep_fd_select(&body, DEP_STATUS_EITHER | DEP_STATUS_STOP, journal,
                       &body_names) ||
-       !dep_fd_setup_absences(&failed, &body_names, journal, body_names.root,
-                              entry.root)))
+       !dep_fd_setup_absences(&failed, &body_names, journal, entry.root)))
     return false;
   if (context->group_exec[group].isolated)
     failed = entry;

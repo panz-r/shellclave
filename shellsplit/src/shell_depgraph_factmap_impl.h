@@ -266,6 +266,17 @@ static SHELL_NONNULL(1, 3) uint32_t
                          dep_route_snapshot_compare, journal, key);
 }
 
+/* Invalidate borrowed identities without clearing every cache record at
+ * every recursive boundary or observation-role change. Zero is reserved
+ * for uninitialized entries. Only epoch wrap requires a complete clear. */
+static SHELL_NONNULL(1) void dep_route_joins_invalidate(
+    dep_route_arena_t *arena) {
+  if (++arena->join_epoch == 0) {
+    memset(arena->joins, 0, sizeof(arena->joins));
+    arena->join_epoch = 1;
+  }
+}
+
 /* Start an evaluation's value storage. Every journal sharing arena starts
  * afterwards; their earlier roots become invalid. */
 static SHELL_NONNULL(1) void dep_route_arena_reset(dep_route_arena_t *arena) {
@@ -293,6 +304,7 @@ static SHELL_NONNULL(1) void dep_route_arena_reset(dep_route_arena_t *arena) {
   arena->allocation_root = arena->allocation_count = 0;
   arena->presence_writer_root = arena->presence_writer_count = 0;
   memset(arena->joins, 0, sizeof(arena->joins));
+  arena->join_epoch = 1;
 }
 
 /* Start a pass over arena, which keeps its values: the other pass's roots
@@ -410,8 +422,13 @@ static SHELL_NONNULL(1) bool dep_route_collection_begin(
          route_available < DEP_ROUTE_OPERATION_CAPACITY)))
     return false;
   shell_pmap_mark_begin(&journal->arena->maps);
-  memset(journal->arena->marks, 0,
-         journal->arena->snapshot_count * sizeof(*journal->arena->marks));
+  /* As for map marks, charge the actual bulk-clear traffic in cache-line
+   * units. Collection must finish even after exhausting the budget. */
+  size_t bytes =
+      journal->arena->snapshot_count * sizeof(*journal->arena->marks);
+  for (size_t i = 0; i < bytes; i += 64)
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SNAPSHOT_MARK_RESET);
+  memset(journal->arena->marks, 0, bytes);
   return true;
 }
 
@@ -424,7 +441,7 @@ static SHELL_NONNULL(1) void dep_route_tree_collection_end(
   /* Joins borrow route IDs without retaining their inputs or result. Any
    * route sweep can recycle those IDs, including a route-only collection
    * that does not reclaim decision nodes. */
-  memset(journal->arena->joins, 0, sizeof(journal->arena->joins));
+  dep_route_joins_invalidate(journal->arena);
 }
 /* Snapshot identities are referenced by live route nodes. Keep their stable
  * IDs while reclaiming unreferenced interned values; a UINT32_MAX count marks
@@ -749,7 +766,7 @@ static SHELL_NONNULL(1, 2) void dep_route_journal_restore(
   }
   journal->arena->link_count = checkpoint->links;
   journal->arena->member_count = checkpoint->members;
-  memset(journal->arena->joins, 0, sizeof(journal->arena->joins));
+  dep_route_joins_invalidate(journal->arena);
   journal->arena->maps.allocations = checkpoint->map_allocations;
   journal->arena->maps.reuse = checkpoint->map_reuse;
   journal->arena->snapshot_allocations = checkpoint->snapshot_allocations;
@@ -769,8 +786,8 @@ static SHELL_NONNULL(1, 2) bool dep_route_map_put(dep_route_journal_t *journal,
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
   if (fd.value == SHELL_DEP_FD_NAMED && access == DEP_FD_ACCESS_BINDING)
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BINDING_INVALIDATION);
-  if (shell_pmap_available(&journal->arena->maps) < SHELL_PMAP_UPDATE_NODES)
-    return false;
+  /* set/erase leave the published root unchanged on exhaustion. Do not
+   * reserve a worst-case path for an unchanged or absent key. */
   uint64_t key;
   if (!snapshot)
     return !dep_route_key_find(journal, fd, access, &key) ||
@@ -783,10 +800,6 @@ static SHELL_NONNULL(1, 2) bool dep_route_map_put(dep_route_journal_t *journal,
 static SHELL_NONNULL(1, 2) bool dep_route_state_append_map(
     dep_route_state_t *state, dep_route_journal_t *changes, dep_fd_ref_t fd,
     dep_fd_access_t access, dep_route_set_t routes) {
-  if (shell_pmap_available(&changes->arena->maps) < SHELL_PMAP_UPDATE_NODES) {
-    state->truncated = true;
-    return false;
-  }
   uint32_t snapshot = dep_route_set_intern(changes, &routes);
   if (snapshot == 0 ||
       !dep_route_map_put(changes, &state->root, fd, access, snapshot)) {
@@ -981,16 +994,21 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
           shell_fd_partition_refine(&partition);
         /* Only parts that changed are appended: the others are already stored,
          * as all parts of a domain are stored together. */
-        for (uint32_t part = 0; part < SHELL_FD_PARTS; part++)
-          if ((partition.part[part].may_free != stored.part[part].may_free ||
-               partition.part[part].may_occupied !=
-                   stored.part[part].may_occupied) &&
-              !dep_route_state_append_one(
+        bool changed = false;
+        for (uint32_t part = 0; part < SHELL_FD_PARTS; part++) {
+          if (partition.part[part].may_free == stored.part[part].may_free &&
+              partition.part[part].may_occupied ==
+                  stored.part[part].may_occupied)
+            continue;
+          changed = true;
+          if (!dep_route_state_append_one(
                   &one, changes, dep_fd_numeric(part),
                   DEP_FD_ACCESS_PROCESS_DOMAIN,
                   dep_domain_fact(partition.part[part])))
             return false;
-        if (!dep_route_state_append_one(
+        }
+        if (changed &&
+            !dep_route_state_append_one(
                 &one, changes, dep_fd_numeric(DEP_DOMAIN_UNION),
                 DEP_FD_ACCESS_PROCESS_DOMAIN,
                 dep_domain_fact(shell_fd_partition_union(&partition))))

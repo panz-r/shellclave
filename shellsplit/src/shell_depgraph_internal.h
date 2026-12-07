@@ -100,6 +100,43 @@ bool shellsplit_test_alias_observation_cache_contract(void *workspace)
 bool shellsplit_test_occupied_domain_contract(void *workspace) SHELL_NONNULL(1);
 bool shellsplit_test_occupancy_scan_work_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_binding_refinement_cause_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_low_modes_work_contract(void *workspace) SHELL_NONNULL(1);
+bool shellsplit_test_binding_union_work_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_map_noop_capacity_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_process_cleanup_work_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_membership_publication_work_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_bulk_domain_query_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_low_case_correlation_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_widen_compatible_pair_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_widen_duplicate_root_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_binding_assumption_feasibility_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_domain_store_noop_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_join_cache_invalidation_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_snapshot_mark_reset_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_skipped_named_version_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_named_publication_versions_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_indirect_free_place_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_member_exact_capacity_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_group_absence_versions_contract(void *workspace)
+    SHELL_NONNULL(1);
 bool shellsplit_test_undo_target_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_optional_undo_join_contract(void *workspace)

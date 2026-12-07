@@ -1865,6 +1865,26 @@ int main(void) {
   CHECK(shellsplit_test_alias_observation_cache_contract(limits.workspace));
   CHECK(shellsplit_test_occupied_domain_contract(limits.workspace));
   CHECK(shellsplit_test_occupancy_scan_work_contract(limits.workspace));
+  CHECK(shellsplit_test_binding_refinement_cause_contract(limits.workspace));
+  CHECK(shellsplit_test_low_modes_work_contract(limits.workspace));
+  CHECK(shellsplit_test_binding_union_work_contract(limits.workspace));
+  CHECK(shellsplit_test_map_noop_capacity_contract(limits.workspace));
+  CHECK(shellsplit_test_process_cleanup_work_contract(limits.workspace));
+  CHECK(shellsplit_test_bulk_domain_query_contract(limits.workspace));
+  CHECK(shellsplit_test_low_case_correlation_contract(limits.workspace));
+  CHECK(shellsplit_test_widen_compatible_pair_contract(limits.workspace));
+  CHECK(shellsplit_test_widen_duplicate_root_contract(limits.workspace));
+  CHECK(shellsplit_test_binding_assumption_feasibility_contract(
+      limits.workspace));
+  CHECK(shellsplit_test_domain_store_noop_contract(limits.workspace));
+  CHECK(shellsplit_test_join_cache_invalidation_contract(limits.workspace));
+  CHECK(shellsplit_test_skipped_named_version_contract(limits.workspace));
+  CHECK(shellsplit_test_named_publication_versions_contract(limits.workspace));
+  CHECK(shellsplit_test_indirect_free_place_contract(limits.workspace));
+  CHECK(shellsplit_test_member_exact_capacity_contract(limits.workspace));
+  CHECK(shellsplit_test_group_absence_versions_contract(limits.workspace));
+  CHECK(shellsplit_test_snapshot_mark_reset_contract(limits.workspace));
+  CHECK(shellsplit_test_membership_publication_work_contract(limits.workspace));
   CHECK(shellsplit_test_available_truncation_join_contract(limits.workspace));
   CHECK(shellsplit_test_free_domain_binding_contract(limits.workspace));
   CHECK(shellsplit_test_partial_scratch_retirement_contract(limits.workspace));

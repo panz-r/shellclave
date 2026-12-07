@@ -149,9 +149,11 @@ static SHELL_NONNULL(1) inline void shell_pmap_memo_clear(
     shell_pmap_pool_t *pool) {
   if (pool->memo && ++pool->memo_epoch == 0) {
     /* The epoch wrapped: blocks of 255 clears ago look current again. */
-    memset(pool->memo_blocks, 0,
-           (size_t)((pool->memo_size + SHELL_PMAP_MEMO_BLOCK - 1) /
-                    SHELL_PMAP_MEMO_BLOCK));
+    size_t bytes =
+        (pool->memo_size + SHELL_PMAP_MEMO_BLOCK - 1) / SHELL_PMAP_MEMO_BLOCK;
+    /* Invalidation is mandatory even if the construction budget is spent. */
+    (void)SHELL_PMAP_CHARGE((bytes + 63) / 64);
+    memset(pool->memo_blocks, 0, bytes);
     pool->memo_epoch = 1;
   }
   pool->memo_used = 0;

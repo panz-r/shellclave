@@ -141,6 +141,12 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING,
   /* Final boundary-use preflight and timing node census. */
   SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS,
+  /* Process owner cleanup: entry, guard and slot visits. */
+  SHELLSPLIT_TEST_WORK_PROCESS_CLEANUP,
+  /* Persistent alternative-list publication and AVL rotations. */
+  SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION,
+  /* Bulk initialization of snapshot collector marks, in cache lines. */
+  SHELLSPLIT_TEST_WORK_SNAPSHOT_MARK_RESET,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

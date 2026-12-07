@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static size_t work, fresh, hits;
+static size_t work, fresh, hits, avl_rebalances, charged;
+#define SHELL_AVL_REBALANCE_WORK() (++avl_rebalances)
+#define SHELL_PMAP_CHARGE(units) ((charged += (units)), true)
 #define SHELL_PMAP_WORK() (work++)
 #define SHELL_PMAP_FRESH() (fresh++)
 #define SHELL_PMAP_MEMO_HIT() (hits++)
@@ -869,7 +871,29 @@ static void structures_test_pmap_diff_within(void) {
   TEST("a bounded diff counts differing keys and stops past the limit", ok);
 }
 
+/* Clearing an epoch directory is real memory traffic, even though no
+ * memo entries need to be traversed. */
+static void structures_test_memo_wrap_work(void) {
+  enum { BLOCKS = 129, ENTRIES = BLOCKS * SHELL_PMAP_MEMO_BLOCK };
+  static shell_pmap_memo_entry_t entries[ENTRIES];
+  uint8_t directory[BLOCKS];
+  shell_pmap_pool_t pool;
+  shell_pmap_init(&pool, structures_nodes, structures_table, structures_marks,
+                  structures_CAPACITY, structures_TABLE);
+  shell_pmap_attach_memo(&pool, entries, ENTRIES, directory);
+  memset(directory, 1, sizeof(directory));
+  while (pool.memo_epoch != UINT8_MAX)
+    shell_pmap_memo_clear(&pool);
+  charged = 0;
+  shell_pmap_memo_clear(&pool);
+  bool valid = pool.memo_epoch == 1 && charged == (BLOCKS + 63) / 64;
+  for (unsigned i = 0; i < BLOCKS; ++i)
+    valid &= directory[i] == 0;
+  TEST("memo epoch wrap charges directory reset", valid);
+}
+
 static void structures_run_pmap(void) {
+  structures_test_memo_wrap_work();
   structures_state = RNG_SEED;
   printf("persistent map\n");
   structures_test_pmap_matches_reference();
@@ -926,6 +950,7 @@ static void structures_test_avl_capacity_is_failure_atomic(void) {
     valid &= unchanged == expected_root && match == 0 &&
              memcmp(structures_nodes, expected, sizeof(structures_nodes)) == 0;
   }
+  avl_rebalances = 0;
   for (uint32_t member = 0; member < 3; member++) {
     uint32_t match = 0;
     uint32_t unchanged =
@@ -935,6 +960,7 @@ static void structures_test_avl_capacity_is_failure_atomic(void) {
              memcmp(structures_nodes, expected, sizeof(structures_nodes)) == 0;
   }
   TEST("capacity is failure-atomic", valid);
+  TEST("duplicate index lookup does not rebalance", avl_rebalances == 0);
 }
 
 enum { structures_RECORDS = 512 };

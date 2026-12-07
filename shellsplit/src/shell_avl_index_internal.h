@@ -55,8 +55,13 @@ static inline SHELL_NONNULL(1) uint32_t
   return next;
 }
 
+#ifndef SHELL_AVL_REBALANCE_WORK
+#define SHELL_AVL_REBALANCE_WORK() ((void)0)
+#endif
+
 static inline SHELL_NONNULL(1) uint32_t
     shell_avl_rebalance(shell_avl_node_t *nodes, uint32_t root) {
+  SHELL_AVL_REBALANCE_WORK();
   shell_avl_node_t *node = &nodes[root - 1];
   int balance = shell_avl_balance(nodes, root);
   if (balance > 1) {
@@ -92,7 +97,9 @@ static inline SHELL_NONNULL(1, 5, 6, 7, 8) uint32_t
   uint32_t child =
       shell_avl_insert(nodes, order > 0 ? node->left : node->right, candidate,
                        capacity, compare, context, key, match);
-  if (!*match)
+  /* A found key did not change the child. No height/link stores or
+   * rebalancing are needed on the lookup path. */
+  if (*match != candidate)
     return root;
   if (order > 0)
     node->left = (uint16_t)child;
