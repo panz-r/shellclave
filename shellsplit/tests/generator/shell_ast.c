@@ -278,6 +278,41 @@ static size_t append_heredoc_delimiter(char *buffer, size_t buffer_size,
   return pos;
 }
 
+/* Logical lists bind more tightly than sequential/background lists and
+ * associate to the left. A nested operand that would lose its grouping
+ * needs a compound command, not a subshell with different shell state. */
+static bool is_logical_list(const ast_node_t *node) {
+  return node && node->type == AST_SEQUENCE && node->value &&
+         (strcmp(node->value, "&&") == 0 || strcmp(node->value, "||") == 0);
+}
+
+static size_t serialize_command_operand(const ast_node_t *node, char *buffer,
+                                        size_t buffer_size, size_t pos,
+                                        bool group) {
+  /* A complete heredoc needs a newline after its delimiter before any
+   * enclosing operator or closer. The brace group supplies a command
+   * boundary without appending a semicolon to the delimiter line. */
+  bool document = node && node->type == AST_HEREDOC && node->is_valid;
+  group = group || document;
+  if (group)
+    pos = append_str(buffer, buffer_size, pos, "{ ");
+  pos = serialize_node(node, buffer, buffer_size, pos);
+  if (group) {
+    if (document)
+      pos = append_str(buffer, buffer_size, pos,
+                       pos && buffer[pos - 1] == '\n' ? "}" : "\n}");
+    else
+      pos = append_str(buffer, buffer_size, pos, "; }");
+  }
+  return pos;
+}
+
+/* A pipeline stage cannot contain an ungrouped list or timing prefix:
+ * time binds to a whole pipeline, not just its first command. */
+static bool pipeline_operand_needs_group(const ast_node_t *node) {
+  return node && (node->type == AST_SEQUENCE || node->type == AST_TIME);
+}
+
 static size_t serialize_node(const ast_node_t *node, char *buffer,
                              size_t buffer_size, size_t pos) {
   if (!node || !buffer || pos >= buffer_size)
@@ -297,7 +332,8 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
         /* An argument subshell denotes command substitution. */
         pos = append_str(buffer, buffer_size, pos, "$( ");
         if (arg->child)
-          pos = serialize_node(arg->child, buffer, buffer_size, pos);
+          pos = serialize_command_operand(arg->child, buffer, buffer_size, pos,
+                                          false);
         if (arg->is_valid)
           pos = append_str(buffer, buffer_size, pos, " )");
       } else {
@@ -308,11 +344,14 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
 
   case AST_PIPELINE:
     if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos =
+          serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                    pipeline_operand_needs_group(node->child));
     }
     pos = append_str(buffer, buffer_size, pos, " | ");
     if (node->next) {
-      pos = serialize_node(node->next, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->next, buffer, buffer_size, pos,
+                                      pipeline_operand_needs_group(node->next));
     }
     break;
 
@@ -321,12 +360,18 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
                      node->value ? node->value : "time");
     pos = append_str(buffer, buffer_size, pos, " ");
     if (node->child)
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      false);
     break;
 
   case AST_SEQUENCE:
     if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      bool background = node->value && strcmp(node->value, "&") == 0;
+      bool group = (is_logical_list(node) || background) &&
+                   node->child->type == AST_SEQUENCE &&
+                   !is_logical_list(node->child);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      group);
     }
     if (node->value) {
       pos = append_str(buffer, buffer_size, pos, " ");
@@ -336,14 +381,17 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       pos = append_str(buffer, buffer_size, pos, " ; ");
     }
     if (node->next) {
-      pos = serialize_node(node->next, buffer, buffer_size, pos);
+      bool group = is_logical_list(node) && node->next->type == AST_SEQUENCE;
+      pos = serialize_command_operand(node->next, buffer, buffer_size, pos,
+                                      group);
     }
     break;
 
   case AST_SUBSHELL:
     pos = append_str(buffer, buffer_size, pos, "( ");
     if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      false);
     }
     if (node->is_valid) {
       pos = append_str(buffer, buffer_size, pos, " )");
@@ -355,7 +403,8 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
                      node->brace_form == AST_BRACE_CROSSED_SUBSHELL ? "{ ( "
                                                                     : "{ ");
     if (node->child)
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      false);
     if (node->brace_form == AST_BRACE_COMPLETE && node->is_valid)
       pos = append_str(buffer, buffer_size, pos, "; } ");
     else if (node->brace_form == AST_BRACE_MISSING_SEPARATOR)
@@ -366,9 +415,17 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       pos = append_str(buffer, buffer_size, pos, "; ");
     break;
 
-  case AST_REDIRECT:
+  case AST_REDIRECT: {
+    /* The redirect is owned by the entire child. Without a compound
+     * boundary, Bash attaches it to the last stage of a list or pipeline,
+     * or to the timed command rather than the timing construct. */
+    bool group = node->child &&
+                 (pipeline_operand_needs_group(node->child) ||
+                  node->child->type == AST_PIPELINE ||
+                  (node->child->type == AST_HEREDOC && node->child->is_valid));
     if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      group);
     }
     // Add redirect
     if (node->redirect_fd >= 0 || node->is_stderr_redirect) {
@@ -380,9 +437,11 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       char fd_str[16];
       snprintf(fd_str, sizeof(fd_str), "%d", fd);
       pos = append_str(buffer, buffer_size, pos, fd_str);
-    } else if (pos && buffer[pos - 1] >= '0' && buffer[pos - 1] <= '9') {
-      /* A default redirect must not turn a preceding numeric argument (or
-       * command name) into an explicit I/O number. */
+    } else if (group ||
+               (pos && buffer[pos - 1] >= '0' && buffer[pos - 1] <= '9')) {
+      /* Separate a generated closing brace from the redirect. A default
+       * redirect also must not turn a preceding numeric argument or
+       * command name into an explicit I/O number. */
       pos = append_str(buffer, buffer_size, pos, " ");
     }
     if (node->is_stderr_redirect) {
@@ -403,6 +462,7 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       pos = append_str(buffer, buffer_size, pos, node->redirect_target);
     }
     break;
+  }
 
   case AST_VARIABLE:
     if (node->is_braced) {
@@ -441,8 +501,13 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       const char *body = node->child ? node->child->value : NULL;
       if (body && *body && body[strlen(body) - 1] != '\n')
         pos = append_str(buffer, buffer_size, pos, "\n");
-      if (node->value)
+      if (node->value) {
+        size_t delimiter_start = pos;
         pos = append_heredoc_delimiter(buffer, buffer_size, pos, node->value);
+        /* An empty delimiter still occupies a line, not just EOF. */
+        if (pos == delimiter_start)
+          pos = append_str(buffer, buffer_size, pos, "\n");
+      }
     }
     break;
 
@@ -453,7 +518,8 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       pos = append_str(buffer, buffer_size, pos, ">(");
     }
     if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      false);
     }
     pos = append_str(buffer, buffer_size, pos, ")");
     break;
@@ -467,7 +533,8 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
                      node->control_word ? node->control_word : "*");
     pos = append_str(buffer, buffer_size, pos, ") ");
     if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      false);
     }
     pos = append_str(buffer, buffer_size, pos, " ;;");
     if (node->is_valid) {
@@ -478,11 +545,13 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
   case AST_IF:
     pos = append_str(buffer, buffer_size, pos, "if ");
     if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      false);
     }
     pos = append_str(buffer, buffer_size, pos, "; then ");
     if (node->next) {
-      pos = serialize_node(node->next, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->next, buffer, buffer_size, pos,
+                                      false);
     }
     if (node->is_valid) {
       pos = append_str(buffer, buffer_size, pos, "; fi");
@@ -499,11 +568,16 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       pos = append_str(buffer, buffer_size, pos, " in ");
     }
     if (node->next) {
-      pos = serialize_node(node->next, buffer, buffer_size, pos);
+      if (node->value && strcmp(node->value, "for") == 0)
+        pos = serialize_node(node->next, buffer, buffer_size, pos);
+      else
+        pos = serialize_command_operand(node->next, buffer, buffer_size, pos,
+                                        false);
     }
     pos = append_str(buffer, buffer_size, pos, "; do ");
     if (node->child) {
-      pos = serialize_node(node->child, buffer, buffer_size, pos);
+      pos = serialize_command_operand(node->child, buffer, buffer_size, pos,
+                                      false);
     }
     if (node->is_valid) {
       pos = append_str(buffer, buffer_size, pos, "; done");

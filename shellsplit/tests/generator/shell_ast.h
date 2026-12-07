@@ -87,7 +87,7 @@ ast_node_t *shell_ast_add_command_with_args(shell_ast_t *ast,
                                             const char *command,
                                             const char **args, size_t num_args);
 
-// Pipeline: cmd1 | cmd2
+// Pipeline: cmd1 | cmd2 (group list and timing operands when needed).
 ast_node_t *shell_ast_add_pipeline(shell_ast_t *ast, ast_node_t *cmd1,
                                    ast_node_t *cmd2);
 
@@ -95,7 +95,8 @@ ast_node_t *shell_ast_add_pipeline(shell_ast_t *ast, ast_node_t *cmd1,
 ast_node_t *shell_ast_add_time(shell_ast_t *ast, ast_node_t *pipeline,
                                const char *prefix);
 
-// Sequence: cmd1 ; cmd2 or cmd1 && cmd2 or cmd1 || cmd2
+// Sequence: cmd1 ; cmd2, cmd1 && cmd2, cmd1 || cmd2, or cmd1 & cmd2.
+// Nested operands are grouped when precedence or background scope requires it.
 ast_node_t *shell_ast_add_sequence(shell_ast_t *ast, ast_node_t *cmd1,
                                    ast_node_t *cmd2, const char *separator);
 
@@ -106,6 +107,7 @@ ast_node_t *shell_ast_add_subshell(shell_ast_t *ast, ast_node_t *content);
 ast_node_t *shell_ast_add_brace_group(shell_ast_t *ast, ast_node_t *content);
 
 // Redirect: cmd > file or cmd < file or cmd 2>&1 (target "&1").
+// Wrap list, pipeline and timing operands to preserve redirect ownership.
 ast_node_t *shell_ast_add_redirect(shell_ast_t *ast, ast_node_t *cmd,
                                    const char *target, int fd, bool is_input,
                                    bool is_append, bool is_stderr);
@@ -119,7 +121,8 @@ ast_node_t *shell_ast_add_arithmetic(shell_ast_t *ast, const char *expr,
                                      bool is_unclosed);
 
 // Heredoc: <<EOF ... EOF. The delimiter is a source word (ordinary single
-// or double quotes and backslash quoting are supported).
+// or double quotes and backslash quoting are supported). A complete document
+// used as a nested command is grouped to keep its delimiter on its own line.
 ast_node_t *shell_ast_add_heredoc(shell_ast_t *ast, const char *delimiter,
                                   const char *content);
 

@@ -411,6 +411,149 @@ static int verify_generator_oracle(void) {
     failed += verify_ast_fixture("default redirect after numeric word", ast,
                                  default_redirects[i].expected, true);
   }
+
+  /* A binary logical-list AST must retain its grouping even though Bash
+   * gives && and || equal precedence and binds ; more loosely. */
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_sequence(
+      ast, shell_ast_add_command(ast, "a"),
+      shell_ast_add_sequence(ast, shell_ast_add_command(ast, "b"),
+                             shell_ast_add_command(ast, "c"), "||"),
+      "&&");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("right nested logical list", ast,
+                               "a && { b || c; }", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_sequence(
+      ast,
+      shell_ast_add_sequence(ast, shell_ast_add_command(ast, "a"),
+                             shell_ast_add_command(ast, "b"), ";"),
+      shell_ast_add_command(ast, "c"), "||");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("left nested sequential list", ast,
+                               "{ a ; b; } || c", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_sequence(
+      ast, shell_ast_add_command(ast, "a"),
+      shell_ast_add_sequence(ast, shell_ast_add_command(ast, "b"),
+                             shell_ast_add_command(ast, "c"), ";"),
+      "&&");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("right nested sequential list", ast,
+                               "a && { b ; c; }", true);
+
+  /* Backgrounding a list must not detach just its final command. */
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_sequence(
+      ast,
+      shell_ast_add_sequence(ast, shell_ast_add_command(ast, "a"),
+                             shell_ast_add_command(ast, "b"), ";"),
+      shell_ast_add_command(ast, "c"), "&");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("backgrounded sequential list", ast,
+                               "{ a ; b; } & c", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_sequence(
+      ast,
+      shell_ast_add_sequence(ast, shell_ast_add_command(ast, "a"),
+                             shell_ast_add_command(ast, "b"), "&&"),
+      shell_ast_add_command(ast, "c"), "&");
+  ast->has_valid_structure = true;
+  failed +=
+      verify_ast_fixture("backgrounded logical list", ast, "a && b & c", true);
+
+  /* A pipeline operand is a command, not an ungrouped list or timing
+   * prefix which can capture the entire pipeline. */
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_pipeline(
+      ast,
+      shell_ast_add_sequence(ast, shell_ast_add_command(ast, "a"),
+                             shell_ast_add_command(ast, "b"), ";"),
+      shell_ast_add_command(ast, "c"));
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("pipeline left list operand", ast,
+                               "{ a ; b; } | c", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_pipeline(
+      ast, shell_ast_add_command(ast, "a"),
+      shell_ast_add_sequence(ast, shell_ast_add_command(ast, "b"),
+                             shell_ast_add_command(ast, "c"), "&&"));
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("pipeline right list operand", ast,
+                               "a | { b && c; }", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_pipeline(
+      ast, shell_ast_add_time(ast, shell_ast_add_command(ast, "a"), "time"),
+      shell_ast_add_command(ast, "b"));
+  ast->has_valid_structure = true;
+  failed +=
+      verify_ast_fixture("timed pipeline stage", ast, "{ time a; } | b", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_redirect(
+      ast,
+      shell_ast_add_pipeline(ast, shell_ast_add_command(ast, "a"),
+                             shell_ast_add_command(ast, "b")),
+      "/tmp/out", -1, false, false, false);
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("pipeline-owned redirect", ast,
+                               "{ a | b; } > /tmp/out", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_redirect(
+      ast,
+      shell_ast_add_sequence(ast, shell_ast_add_command(ast, "a"),
+                             shell_ast_add_command(ast, "b"), "&&"),
+      "/tmp/in", -1, true, false, false);
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("list-owned redirect", ast,
+                               "{ a && b; } < /tmp/in", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_redirect(
+      ast, shell_ast_add_time(ast, shell_ast_add_command(ast, "a"), "time"),
+      "/tmp/err", 2, false, false, true);
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("timing-owned redirect", ast,
+                               "{ time a; } 2> /tmp/err", true);
+
+  /* A heredoc terminator must occupy its own line even when a command
+   * operator or compound closer follows the heredoc AST. */
+  ast = shell_ast_create();
+  ast->root =
+      shell_ast_add_sequence(ast, shell_ast_add_heredoc(ast, "EOF", "payload"),
+                             shell_ast_add_command(ast, "b"), ";");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("heredoc list operand", ast,
+                               "{ <<EOF\npayload\nEOF\n} ; b", true);
+
+  ast = shell_ast_create();
+  ast->root =
+      shell_ast_add_subshell(ast, shell_ast_add_heredoc(ast, "EOF", "payload"));
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("heredoc subshell body", ast,
+                               "( { <<EOF\npayload\nEOF\n} )", true);
+
+  ast = shell_ast_create();
+  ast->root =
+      shell_ast_add_pipeline(ast, shell_ast_add_heredoc(ast, "EOF", "payload"),
+                             shell_ast_add_command(ast, "b"));
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("heredoc pipeline operand", ast,
+                               "{ <<EOF\npayload\nEOF\n} | b", true);
+
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_if(ast, shell_ast_add_command(ast, "a"),
+                               shell_ast_add_heredoc(ast, "EOF", "payload"));
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("heredoc if body", ast,
+                               "if a; then { <<EOF\npayload\nEOF\n}; fi", true);
+
   ast = shell_ast_create();
   shell_ast_add_unclosed_brace(ast);
   failed +=
@@ -433,10 +576,26 @@ static int verify_generator_oracle(void) {
   failed += verify_ast_fixture("newline-terminated heredoc body", ast,
                                "<<EOF\npayload\nEOF", true);
 
+  ast = shell_ast_create();
+  ast->root = shell_ast_add_heredoc(ast, "''", "");
+  ast->has_valid_structure = true;
+  failed +=
+      verify_ast_fixture("empty delimiter and body", ast, "<<''\n\n", true);
+
+  ast = shell_ast_create();
+  ast->root =
+      shell_ast_add_sequence(ast, shell_ast_add_heredoc(ast, "''", "payload"),
+                             shell_ast_add_command(ast, "b"), ";");
+  ast->has_valid_structure = true;
+  failed += verify_ast_fixture("nested empty heredoc delimiter", ast,
+                               "{ <<''\npayload\n\n} ; b", true);
+
   static const struct {
     const char *word;
     const char *source;
   } quoted_heredocs[] = {
+      {"''", "<<''\npayload\n\n"},
+      {"\"\"", "<<\"\"\npayload\n\n"},
       {"'EOF'", "<<'EOF'\npayload\nEOF"},
       {"\"EOF\"", "<<\"EOF\"\npayload\nEOF"},
       {"E\\OF", "<<E\\OF\npayload\nEOF"},
