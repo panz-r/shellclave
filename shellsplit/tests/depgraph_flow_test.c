@@ -1234,6 +1234,35 @@ static void scaling_check_cwd_index(void) {
   shellsplit_graph_fixture_destroy(&fixture);
 }
 
+/* Each nested command uses the same enclosing file through a private import.
+ * These are distinct public edges, so a linear dedup scan is quadratic. */
+static void scaling_check_import_edge_index(void) {
+  shellsplit_graph_fixture_t fixture;
+  CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_FIXED, 0, 1,
+                                      false, 0));
+  size_t previous = 0;
+  for (unsigned count = 4; count <= 32; count *= 2) {
+    char source[2048] = "exec 3>out; echo \"$(";
+    for (unsigned i = 0; i < count; ++i)
+      strcat(source, "echo x >&3; ");
+    strcat(source, ")\"");
+    shellsplit_test_source_scan_reset();
+    shell_dep_graph_t *graph = fixture.graph[0];
+    CHECK(shell_dep_graph_parse(source, strlen(source), "/", &fixture.limits,
+                                graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(graph).valid);
+    size_t work =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX);
+    if (getenv("FD_SCALING_REPORT"))
+      fprintf(stderr, "import edge index n=%u work=%zu\n", count, work);
+    CHECK(work >= count && work <= 8 * count * scaling_log2_ceiling(count));
+    if (previous)
+      CHECK(work * 10 <= 30 * previous);
+    previous = work;
+  }
+  shellsplit_graph_fixture_destroy(&fixture);
+}
+
 /* The join of versions is a union of persistent maps: nested conditionals
  * that each write a descriptor of their own join the version holding every
  * write inside with the entry version at every level. A join that walked the
@@ -1291,6 +1320,7 @@ static int run_scaling(int argc, char **argv) {
   scaling_check_families();
   scaling_check_nested_join();
   scaling_check_cwd_index();
+  scaling_check_import_edge_index();
 #endif
   puts("fd scaling tests passed");
   return EXIT_SUCCESS;
