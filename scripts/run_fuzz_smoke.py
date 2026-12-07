@@ -6,6 +6,7 @@ from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,9 +55,20 @@ def cancellation_scope():
 
     previous = {signum: signal.signal(signum, cancel)
                 for signum in (signal.SIGINT, signal.SIGTERM)}
+    # SIG_IGN for SIGCHLD survives exec on Linux. In that case the kernel
+    # reaps children before subprocess.wait() can obtain their status, and
+    # Python can report success for a failed fuzzer. Restore waitable children
+    # while we own the subprocess, then restore the caller's disposition.
+    if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+        previous[signal.SIGCHLD] = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    # Signal masks also survive exec. Install our handlers before unblocking
+    # cancellation, so pending signals are deferred to the normal cleanup.
+    previous_mask = signal.pthread_sigmask(
+        signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})
     try:
         yield cancelled
     finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 
@@ -154,6 +166,24 @@ def run_smoke(fuzzer, seeds, work_root, runs, max_length, artifact_prefix, *,
     if not seeds:
         print("fuzz supervisor: seed directory must not be empty", file=sys.stderr)
         return 1
+    seeds = str(Path(seeds).absolute())
+    # Staging produces a flat directory of selected files. An empty directory
+    # starts from an unrelated empty corpus, and libFuzzer truncates inputs
+    # larger than -max_len; neither exercises the selected corpus faithfully.
+    selected = list(Path(seeds).iterdir())
+    if not selected:
+        print("fuzz supervisor: no selected seed files", file=sys.stderr)
+        return 1
+    for seed in selected:
+        status = seed.stat()
+        if not stat.S_ISREG(status.st_mode):
+            print(f"fuzz supervisor: selected seed is not a regular file: {seed}",
+                  file=sys.stderr)
+            return 1
+        if status.st_size > int(max_length):
+            print(f"fuzz supervisor: selected seed exceeds max_length: {seed}",
+                  file=sys.stderr)
+            return 1
     with cancellation_scope() as cancelled:
         root = Path(work_root).absolute()
         root.parent.mkdir(parents=True, exist_ok=True)
@@ -163,7 +193,7 @@ def run_smoke(fuzzer, seeds, work_root, runs, max_length, artifact_prefix, *,
             result = run_group(
                 [fuzzer, f"-runs={runs}", f"-max_len={max_length}", "-timeout=10",
                  "-rss_limit_mb=1024", f"-artifact_prefix={artifact_prefix}",
-                 corpus, os.fspath(Path(seeds).absolute())],
+                 corpus, seeds],
                 environment=fuzz_environment(), timeout_seconds=timeout_seconds,
                 grace_seconds=grace_seconds, cancellation=cancelled)
         return 128 + cancelled[0] if cancelled[0] else result

@@ -77,6 +77,17 @@ with tempfile.TemporaryDirectory() as temporary:
     seed.write_bytes(b"x" * (1024 * 1024 + 1))
     result = subprocess.run(stage, capture_output=True, timeout=10)
     assert result.returncode != 0, "oversized seed staged after configuration"
+    # libFuzzer ignores empty files in a seed corpus. Reject them during
+    # both configuration and staging, preserving the previous corpus.
+    seed.write_bytes(b"")
+    result = subprocess.run([cmake, "-S", str(project_dir), "-B", str(build)],
+                            capture_output=True, timeout=10)
+    assert result.returncode != 0, "empty seed accepted by configuration"
+    result = subprocess.run([sys.executable, str(project_dir / helper),
+                             str(build / "fuzz-smoke-seeds/shellsplit"), str(seed)],
+                            capture_output=True, timeout=10)
+    assert result.returncode != 0, "empty seed accepted by staging"
+    assert (build / "fuzz-smoke-seeds/shellsplit/seed").read_bytes() == b"x" * (1024 * 1024)
     # A FIFO is neither a missing file nor a directory. Reject it instead
     # of accepting it as a seed (or hanging while trying to copy it).
     seed.unlink()
@@ -142,3 +153,19 @@ with tempfile.TemporaryDirectory() as temporary:
                        check=True, timeout=10)
         subprocess.run(stage, check=True, timeout=10)
         assert (build / "fuzz-smoke-seeds/shellsplit" / name).read_bytes() == b"selected"
+
+    # The declared minimum is Python 3.8, whose PurePath lacks
+    # is_relative_to. Exercise the helper with that API absent even on
+    # newer interpreters running the tests.
+    without_is_relative_to = (
+        "import pathlib, runpy, sys; "
+        "[delattr(cls, 'is_relative_to') for cls in pathlib.Path.__mro__ "
+        "if 'is_relative_to' in cls.__dict__]; "
+        "assert not hasattr(pathlib.Path, 'is_relative_to'); "
+        "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+    )
+    result = subprocess.run([sys.executable, "-c", without_is_relative_to,
+                             str(project_dir / helper), "--check",
+                             str(root / "compatible-stage"), str(second)],
+                            capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")

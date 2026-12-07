@@ -181,6 +181,47 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 17, result.stderr)
         self.check_smoke_storage()
 
+    def test_inherited_ignored_sigchld_preserves_failure(self):
+        # SIG_IGN survives exec; the kernel otherwise automatically reaps
+        # the failed child before subprocess can collect its exit status.
+        result = subprocess.run(
+            [sys.executable, str(RUNNER), "startup", "/bin/false",
+             str(self.directory / "artifacts/ignored_chld_")],
+            preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN),
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_inherited_blocked_cancellation(self):
+        # An inherited signal mask survives exec too. The supervisor must
+        # accept cancellation and unblock the TERM used to stop its workers.
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signum=signum):
+                for name in ("primary.pid", "descendant.pid"):
+                    (self.directory / name).unlink(missing_ok=True)
+                process = subprocess.Popen(
+                    [sys.executable, __file__, "--supervise",
+                     str(self.directory), "cancel"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    preexec_fn=lambda: signal.pthread_sigmask(
+                        signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM}))
+                try:
+                    wait_file(self.directory / "descendant.pid")
+                    process.send_signal(signum)
+                    _output, errors = process.communicate(timeout=3)
+                    self.assertEqual(process.returncode, 128 + signum, errors)
+                    self.check_smoke_storage()
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    for name in ("primary.pid", "descendant.pid"):
+                        path = self.directory / name
+                        if path.exists():
+                            try:
+                                os.kill(int(path.read_text()), signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                    process.communicate(timeout=5)
+
     def test_signal_status(self):
         result = self.run_fixture("signal")
         self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
@@ -269,6 +310,55 @@ class SupervisorTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.directory / "invocation.json").exists())
 
+    def test_missing_selected_corpus(self):
+        seeds = self.directory / "seeds"
+        (seeds / "selected").unlink()
+        for fuzzer in (str(self.directory / "fuzzer"), self.probe):
+            if fuzzer is None:
+                continue
+            with self.subTest(fuzzer=fuzzer):
+                env = dict(os.environ, FUZZ_SUPERVISOR_TEST_DIR=str(self.directory),
+                           FUZZ_SUPERVISOR_TEST_MODE="success",
+                           SHELLCLAVE_STARTUP_PROBE_LEAK="1")
+                result = subprocess.run(
+                    [sys.executable, str(RUNNER), "smoke", fuzzer, str(seeds),
+                     str(self.directory / "work/corpus"), "10", "64",
+                     str(self.directory / "artifacts/fuzz_")],
+                    env=env, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("no selected seed files", result.stderr)
+                self.assertFalse((self.directory / "invocation.json").exists())
+                self.assertFalse((self.directory / "work").exists())
+
+    def test_oversized_selected_seed(self):
+        seeds = self.directory / "seeds"
+        (seeds / "selected").write_bytes(b"x" * 65)
+        env = dict(os.environ, FUZZ_SUPERVISOR_TEST_DIR=str(self.directory),
+                   FUZZ_SUPERVISOR_TEST_MODE="success",
+                   SHELLCLAVE_STARTUP_PROBE_LEAK="1")
+        for fuzzer in (str(self.directory / "fuzzer"), self.probe):
+            if fuzzer is None:
+                continue
+            with self.subTest(fuzzer=fuzzer):
+                result = subprocess.run(
+                    [sys.executable, str(RUNNER), "smoke", fuzzer, str(seeds),
+                     str(self.directory / "work/corpus"), "10", "64",
+                     str(self.directory / "artifacts/fuzz_")],
+                    env=env, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("exceeds max_length", result.stderr)
+                self.assertFalse((self.directory / "invocation.json").exists())
+                self.assertFalse((self.directory / "work").exists())
+        # The boundary is inclusive; exactly max_length bytes are valid.
+        (seeds / "selected").write_bytes(b"x" * 64)
+        result = subprocess.run(
+            [sys.executable, str(RUNNER), "smoke", str(self.directory / "fuzzer"),
+             str(seeds), str(self.directory / "work/corpus"), "10", "64",
+             str(self.directory / "artifacts/fuzz_")],
+            env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((seeds / "selected").read_bytes(), b"x" * 64)
+
     def test_dash_prefixed_seed_directory(self):
         # A legal relative pathname is not a libFuzzer option. Verify the
         # supervisor argv even in non-fuzz builds, and exercise libFuzzer
@@ -345,6 +435,7 @@ class SupervisorTests(unittest.TestCase):
         try:
             os.chdir(self.directory)
             Path("-runs=0").mkdir()
+            Path("-runs=0/selected").write_bytes(b"selected seed")
             with patch.object(supervisor, "run_group", return_value=0) as run:
                 self.assertEqual(supervisor.run_smoke(
                     str(self.directory / "fuzzer"), "-runs=0", "-corpus",
@@ -398,6 +489,34 @@ class SupervisorTests(unittest.TestCase):
                         self.assertNotEqual(result.returncode, 0, result.stderr)
                         self.assertIn(b"LeakSanitizer: detected memory leaks",
                                       result.stderr)
+
+    def test_relative_work_corpus_on_older_python(self):
+        # Before Python 3.12, mkdtemp returned a relative name when dir
+        # was relative. Reproduce that contract on newer interpreters too.
+        original = tempfile.mkdtemp
+
+        def legacy_mkdtemp(*args, **kwargs):
+            path = original(*args, **kwargs)
+            directory = kwargs.get("dir", args[2] if len(args) > 2 else None)
+            if directory is not None and not os.path.isabs(directory):
+                return os.path.relpath(path)
+            return path
+
+        previous = os.getcwd()
+        try:
+            os.chdir(self.directory)
+            with patch.object(tempfile, "mkdtemp", legacy_mkdtemp), patch.dict(
+                    os.environ, {"FUZZ_SUPERVISOR_TEST_DIR": str(self.directory),
+                                 "FUZZ_SUPERVISOR_TEST_MODE": "success"}):
+                result = supervisor.run_smoke(
+                    str(self.directory / "fuzzer"), str(self.directory / "seeds"),
+                    "-work/corpus", "10", "64", str(self.directory / "artifacts/fuzz_"))
+            self.assertEqual(result, 0)
+            invocation = json.loads((self.directory / "invocation.json").read_text())
+            self.assertTrue(os.path.isabs(invocation["corpus"]), invocation)
+            self.assertEqual(list(Path("-work").iterdir()), [])
+        finally:
+            os.chdir(previous)
 
     def test_actual_libfuzzer_sanitizer_failure(self):
         if self.probe is None:

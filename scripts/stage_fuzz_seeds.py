@@ -33,6 +33,9 @@ def read_seeds(paths):
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise ValueError(f"smoke seed is not a regular file: {path}")
             data = source.read(remaining + 1)
+        # libFuzzer ignores zero-byte corpus files rather than loading them.
+        if not data:
+            raise ValueError(f"smoke seed is empty: {path}")
         if len(data) > remaining:
             raise ValueError("smoke seed set exceeds the 1 MiB size limit")
         remaining -= len(data)
