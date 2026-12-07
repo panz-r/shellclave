@@ -14,6 +14,33 @@ from pathlib import Path
 # Each input is synthetic fixture data, never executed. None means that
 # quote/option semantics cannot be preserved by this heuristic rewriter.
 PRIVACY_CASES = {
+    # Unix sockets carry filesystem paths, not DNS endpoint operands.
+    'nc -U local.sock': 'nc -U local.sock',
+    'ncat --unixsock local.sock': 'ncat --unixsock local.sock',
+    'ping -l 3 worker.internal': 'ping -l 3 example.invalid',
+    'ssh -p"$port" worker.internal': None,
+    'ssh worker.internal "-b$bind"': None,
+    'env --argv0="${name}suffix" ssh worker.internal': None,
+    'exec -a"${name}suffix" ssh worker.internal': None,
+    'ssh worker_name': 'ssh example.invalid',
+    'scp worker_name:/file .': 'scp example.invalid:/file .',
+    'echo $(echo "/home/alice space")': None,
+    "echo $(echo 'alice@host:/file private')": None,
+    'env --argv=SampleName ssh worker.internal': None,
+    'env --ignore-env ssh worker.internal': 'env --ignore-env ssh example.invalid',
+    # Whitespace-only source is not a command, even when valid ASCII.
+    "   ": None,
+    # Previously only the username and address were normalized here.
+    "scp 'alice@[2001:db8:1234::42]:/private/path' .":
+        "scp 'user@[2001:db8::1]:/org/repo' .",
+    # The URI scheme is not an scp-style host label.
+    "scp scp://worker.internal/private .": "scp scp://example.invalid/org/repo .",
+    "env --ignore-signal ssh worker.internal":
+        "env --ignore-signal ssh example.invalid",
+    "rsync --rsync-path 'cd /srv/private && rsync' worker.internal:/file .": None,
+    "rsync --address source.internal worker.internal::module .": None,
+    "ncat --ssl-cert file.pem worker.internal 80":
+        "ncat --ssl-cert file.pem example.invalid 80",
     # Rejection markers assembled by quote removal.
     "curl -H 'Author'ization:synthetic": None,
     'echo API_"KEY"=synthetic': None,
@@ -116,8 +143,7 @@ PRIVACY_CASES = {
     'sftp -D "/usr/lib/sftp-server -d private.directory" worker.internal': None,
     'sftp -vD "/usr/lib/sftp-server -d private.directory" worker.internal': None,
     'sftp -D"$program" worker.internal': None,
-    "sftp -D /usr/lib/sftp-server worker.internal":
-        "sftp -D /usr/lib/sftp-server example.invalid",
+    "sftp -D /usr/lib/sftp-server worker.internal": None,
     # Even non-sensitive dynamic options can hide a following literal host.
     'ssh -p"$port" worker.internal': None,
     'ping -c"$count" worker.internal': None,
@@ -177,6 +203,12 @@ def check_privacy_regressions(sanitizer: Path) -> None:
         # Already partially normalized outputs from the old tool must not
         # pass verification just because their remaining names are unchanged.
         for command in (
+            "   ",
+            "scp 'user@[2001:db8::1]:/private/path' .",
+            "env --ignore-signal ssh worker.internal",
+            "rsync --rsync-path 'cd /srv/private && rsync' example.invalid:/file .",
+            "rsync --address source.internal example.invalid::module .",
+            "ncat --ssl-cert file.pem worker.internal 80",
             "ping 2001:db8::1%worker-interface",
             "telnet -l alice example.invalid",
             "nc -x proxy.internal:8080 example.invalid 1234",
@@ -460,7 +492,7 @@ def main() -> None:
     assert fixture["commands"] == [
         "cd /home/user/private && ls /work/project",
         "cat /project/DataStoreIterator.c ok",
-        "git clone https://example.invalid/org/repo.git",
+        "git clone https://user@example.invalid/org/repo.git",
         "git fetch user@example.invalid:org/repo.git",
         "ssh user@example.invalid uname -a",
         "ssh -l user example.invalid uname -a",

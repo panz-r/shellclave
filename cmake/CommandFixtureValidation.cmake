@@ -52,8 +52,9 @@ function(shellclave_read_command_fixture output fixture_data fixture_index)
 endfunction()
 
 function(shellclave_validate_command_fixture fixture fixture_index)
-  if("${fixture}" STREQUAL "")
-    message(FATAL_ERROR "Command fixture ${fixture_index} must not be empty")
+  if("${fixture}" MATCHES "^ *$")
+    message(FATAL_ERROR
+      "Command fixture ${fixture_index} must not be empty or whitespace-only")
   endif()
   string(REGEX MATCH "[^ -~]" shellclave_fixture_invalid_byte "${fixture}")
   if(NOT "${shellclave_fixture_invalid_byte}" STREQUAL "")
