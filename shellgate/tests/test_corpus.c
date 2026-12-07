@@ -3,12 +3,12 @@
 
 #include "shell_depgraph.h"
 #include "shell_netstring.h"
-#include "shellclave_command_corpus_fixtures.h"
 #include "shellgate.h"
 #include "shelltype.h"
 #include <float.h>
 #include <inttypes.h>
 #include <math.h>
+#include <shellclave_command_corpus_fixtures.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

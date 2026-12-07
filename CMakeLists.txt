@@ -790,6 +790,13 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestCommandFixtureEscaping.cmake")
   set_tests_properties(shellclave_command_fixture_escaping
     PROPERTIES LABELS "fixtures")
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    add_test(NAME shellgate_generated_corpus_header
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_corpus_generated_header.py"
+        "${CMAKE_C_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(shellgate_generated_corpus_header PROPERTIES LABELS "fixtures;shellgate")
+  endif()
   add_test(NAME shelltype_lattice_table_checker
     COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/shelltype/tests/test_gen_lattice_tables.py"
