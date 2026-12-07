@@ -175,7 +175,23 @@ def run_smoke(fuzzer, seeds, work_root, runs, max_length, artifact_prefix, *,
         print("fuzz supervisor: no selected seed files", file=sys.stderr)
         return 1
     for seed in selected:
-        status = seed.stat()
+        # A stat-able but unreadable seed is silently skipped by libFuzzer.
+        # Open nonblocking and inspect the opened file, so an accidental
+        # FIFO also cannot stall the supervisor before its process deadline.
+        if not seed.is_file():
+            print(f"fuzz supervisor: selected seed is not a regular file: {seed}",
+                  file=sys.stderr)
+            return 1
+        try:
+            fd = os.open(seed, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as error:
+            print(f"fuzz supervisor: cannot open selected seed: {seed}: {error}",
+                  file=sys.stderr)
+            return 1
+        try:
+            status = os.fstat(fd)
+        finally:
+            os.close(fd)
         if not stat.S_ISREG(status.st_mode):
             print(f"fuzz supervisor: selected seed is not a regular file: {seed}",
                   file=sys.stderr)

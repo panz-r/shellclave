@@ -330,6 +330,45 @@ class SupervisorTests(unittest.TestCase):
                 self.assertFalse((self.directory / "invocation.json").exists())
                 self.assertFalse((self.directory / "work").exists())
 
+    def test_unreadable_selected_seed(self):
+        seed = self.directory / "seeds/selected"
+        # A regular file can be stat-able but unreadable. Model only the
+        # failing open for a deterministic check even when running as root.
+        real_open = os.open
+
+        def open_seed(path, *args, **kwargs):
+            if Path(path) == seed:
+                raise PermissionError("fixture: unreadable seed")
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(supervisor.os, "open", side_effect=open_seed), \
+                patch.object(supervisor, "run_group", return_value=0) as launch:
+            status = supervisor.run_smoke(
+                str(self.directory / "fuzzer"), str(seed.parent),
+                str(self.directory / "work/corpus"), "10", "64",
+                str(self.directory / "artifacts/fuzz_"))
+            self.assertNotEqual(status, 0)
+            launch.assert_not_called()
+            self.assertFalse((self.directory / "work").exists())
+
+        # Also exercise a real permission failure where the test user lacks
+        # DAC override, including the actual libFuzzer probe if available.
+        seed.chmod(0)
+        try:
+            if not os.access(seed, os.R_OK):
+                for fuzzer in (str(self.directory / "fuzzer"), self.probe):
+                    if fuzzer is None:
+                        continue
+                    result = subprocess.run(
+                        [sys.executable, str(RUNNER), "smoke", fuzzer,
+                         str(seed.parent), str(self.directory / "work/corpus"),
+                         "10", "64", str(self.directory / "artifacts/fuzz_")],
+                        capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("cannot open selected seed", result.stderr)
+        finally:
+            seed.chmod(0o600)
+
     def test_oversized_selected_seed(self):
         seeds = self.directory / "seeds"
         (seeds / "selected").write_bytes(b"x" * 65)
