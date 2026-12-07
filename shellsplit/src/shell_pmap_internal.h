@@ -174,8 +174,9 @@ static SHELL_NONNULL(1, 2, 4) inline void shell_pmap_attach_memo(
   pool->memo = entries;
   pool->memo_blocks = blocks;
   pool->memo_size = size;
-  memset(blocks, 0,
-         (size_t)((size + SHELL_PMAP_MEMO_BLOCK - 1) / SHELL_PMAP_MEMO_BLOCK));
+  size_t bytes = (size + SHELL_PMAP_MEMO_BLOCK - 1) / SHELL_PMAP_MEMO_BLOCK;
+  (void)SHELL_PMAP_CHARGE((bytes + 63) / 64);
+  memset(blocks, 0, bytes);
   pool->memo_epoch = 1;
   pool->memo_used = 0;
 }

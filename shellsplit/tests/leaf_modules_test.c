@@ -880,7 +880,13 @@ static void structures_test_memo_wrap_work(void) {
   shell_pmap_pool_t pool;
   shell_pmap_init(&pool, structures_nodes, structures_table, structures_marks,
                   structures_CAPACITY, structures_TABLE);
+  memset(directory, 1, sizeof(directory));
+  charged = 0;
   shell_pmap_attach_memo(&pool, entries, ENTRIES, directory);
+  bool initialized = charged == (BLOCKS + 63) / 64;
+  for (unsigned i = 0; i < BLOCKS; ++i)
+    initialized &= directory[i] == 0;
+  TEST("memo attachment charges directory initialization", initialized);
   memset(directory, 1, sizeof(directory));
   while (pool.memo_epoch != UINT8_MAX)
     shell_pmap_memo_clear(&pool);

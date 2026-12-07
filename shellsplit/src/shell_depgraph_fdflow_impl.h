@@ -577,6 +577,8 @@ static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
                              const dep_route_journal_t *journal, uint32_t fd) {
   dep_route_set_t binding =
       dep_fd_fact(state, journal, dep_fd_numeric(fd), DEP_FD_ACCESS_BINDING);
+  if (binding.truncated)
+    return (dep_fd_occupancy_t){true, true};
   dep_fd_occupancy_t result = {0};
   for (uint32_t route = 0; route < binding.count; route++) {
     switch (binding.routes[route].kind) {
@@ -1810,6 +1812,8 @@ static SHELL_NONNULL(1, 2) bool dep_fd_add_free_saves(
 /* A scratch fact may explicitly retain the ordinary-descriptor alternative
  * after widening. Aliases alone describe possible ownership. */
 static SHELL_NONNULL(1) bool dep_scratch_definite(const dep_route_set_t *fact) {
+  if (fact->truncated)
+    return false;
   bool definite = false;
   for (uint32_t i = 0; i < fact->count; ++i) {
     if (fact->routes[i].kind == DEP_ROUTE_ABSENT)
@@ -1820,6 +1824,8 @@ static SHELL_NONNULL(1) bool dep_scratch_definite(const dep_route_set_t *fact) {
 }
 
 static SHELL_NONNULL(1) bool dep_scratch_possible(const dep_route_set_t *fact) {
+  if (fact->truncated)
+    return true;
   for (uint32_t i = 0; i < fact->count; ++i)
     if (fact->routes[i].kind == DEP_ROUTE_INHERITED ||
         fact->routes[i].kind == DEP_ROUTE_ALIAS)
@@ -3857,19 +3863,27 @@ static SHELL_NONNULL(1, 2) bool dep_fd_bound(const dep_route_state_t *state,
                                              dep_fd_ref_t fd) {
   if (fd.value != SHELL_DEP_FD_NAMED)
     return true;
-  dep_route_set_t facts =
-      dep_fd_raw_fact(state, journal, fd, DEP_FD_ACCESS_BINDING);
-  dep_route_set_t effect_state =
-      dep_fd_raw_fact(state, journal, fd, DEP_FD_ACCESS_EFFECT_STATE);
-  if (dep_effect_state_has(&effect_state, DEP_EFFECT_STATE_ORPHANED_ALLOCATION))
+  if (state->truncated)
     return false;
   bool live = false;
-  for (uint32_t i = 0; i < facts.count; i++) {
-    if (facts.routes[i].kind == DEP_ROUTE_DYNAMIC ||
-        facts.routes[i].kind == DEP_ROUTE_UNSEEN)
+  dep_route_iterator_t versions = dep_route_iterator(state);
+  uint32_t root;
+  while (dep_route_next(&versions, journal, &root)) {
+    dep_route_set_t facts =
+        dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_BINDING);
+    dep_route_set_t effect_state =
+        dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_EFFECT_STATE);
+    if (facts.truncated || effect_state.truncated ||
+        dep_effect_state_has(&effect_state,
+                             DEP_EFFECT_STATE_ORPHANED_ALLOCATION))
       return false;
-    live |= facts.routes[i].kind == DEP_ROUTE_INHERITED ||
-            facts.routes[i].kind == DEP_ROUTE_ALIAS;
+    for (uint32_t i = 0; i < facts.count; i++) {
+      if (facts.routes[i].kind == DEP_ROUTE_DYNAMIC ||
+          facts.routes[i].kind == DEP_ROUTE_UNSEEN)
+        return false;
+      live |= facts.routes[i].kind == DEP_ROUTE_INHERITED ||
+              facts.routes[i].kind == DEP_ROUTE_ALIAS;
+    }
   }
   return live;
 }
@@ -3919,11 +3933,9 @@ static SHELL_NONNULL(1, 2) dep_fd_route_t
  * representative route in the owner's final state, one alias hop resolved.
  * A descriptor without one (dep_owner_use_present) is untouched: INHERITED. */
 static SHELL_NONNULL(1, 2) dep_fd_route_t
-    dep_owner_state_route(const dep_route_state_t *state,
-                          const dep_route_journal_t *journal, dep_fd_ref_t fd,
-                          dep_fd_access_t access) {
-  if (!dep_owner_use_present(state, journal, fd))
-    return (dep_fd_route_t){DEP_ROUTE_INHERITED, fd.value};
+    dep_owner_state_route_one(const dep_route_state_t *state,
+                              const dep_route_journal_t *journal,
+                              dep_fd_ref_t fd, dep_fd_access_t access) {
   dep_fd_route_t route = dep_fd_published_route(state, journal, fd, access);
   if (route.kind != DEP_ROUTE_ALIAS)
     return route;
@@ -3933,11 +3945,40 @@ static SHELL_NONNULL(1, 2) dep_fd_route_t
              : (dep_fd_route_t){DEP_ROUTE_INHERITED, route.value};
 }
 
+/* Select a representative only after resolving each version's association.
+ * An open slot on a different path cannot make a closed alias usable. */
+static SHELL_NONNULL(1, 2) dep_fd_route_t
+    dep_owner_state_route(const dep_route_state_t *state,
+                          const dep_route_journal_t *journal, dep_fd_ref_t fd,
+                          dep_fd_access_t access) {
+  if (!dep_owner_use_present(state, journal, fd))
+    return (dep_fd_route_t){DEP_ROUTE_INHERITED, fd.value};
+  if (!state->alternative_count)
+    return dep_owner_state_route_one(state, journal, fd, access);
+  dep_route_iterator_t versions = dep_route_iterator(state);
+  uint32_t root;
+  dep_fd_route_t fallback = {DEP_ROUTE_INHERITED, fd.value};
+  bool first = true;
+  while (dep_route_next(&versions, journal, &root)) {
+    dep_route_state_t one = dep_route_state_single(root);
+    dep_fd_route_t route = dep_owner_state_route_one(&one, journal, fd, access);
+    if (route.kind != DEP_ROUTE_CLOSED && route.kind != DEP_ROUTE_ABSENT &&
+        route.kind != DEP_ROUTE_UNAVAILABLE)
+      return route;
+    if (first)
+      fallback = route;
+    first = false;
+  }
+  return fallback;
+}
+
 /* Binding outcomes are independent of access mode: a write-only descriptor
  * passes read's -u existence check, but never contributes a READ capability.
  * Unknown inherited descriptors retain both possible validation outcomes. */
 static SHELL_NONNULL(1) uint8_t
     dep_read_binding_outcomes(const dep_route_set_t *facts) {
+  if (facts->truncated)
+    return DEP_STATUS_EITHER;
   uint8_t outcomes = 0;
   for (uint32_t i = 0; i < facts->count; i++) {
     dep_route_kind_t kind = facts->routes[i].kind;
@@ -3984,12 +4025,8 @@ static SHELL_NONNULL(2, 4) dep_route_set_t
                                  const dep_route_set_t *facts) {
   dep_route_set_t binding =
       dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_BINDING);
-  for (uint32_t i = 0; i < binding.count; i++)
-    if ((binding.routes[i].kind == DEP_ROUTE_CLOSED ||
-         binding.routes[i].kind == DEP_ROUTE_ABSENT ||
-         binding.routes[i].kind == DEP_ROUTE_UNAVAILABLE) &&
-        binding.routes[i].value == UINT32_MAX)
-      return *facts;
+  if (!dep_binding_excludes_unrequired_absence(&binding))
+    return *facts;
   dep_route_set_t feasible = {.ready = facts->ready,
                               .truncated = facts->truncated};
   for (uint32_t i = 0; i < facts->count; i++)
@@ -4002,6 +4039,8 @@ static SHELL_NONNULL(2, 4) dep_route_set_t
  * allocation identity; different nonempty aliases have the same option role. */
 static SHELL_NONNULL(1) unsigned dep_read_value_class(
     const dep_route_set_t *facts) {
+  if (facts->truncated)
+    return 3u;
   unsigned value = 0;
   for (uint32_t i = 0; i < facts->count; i++) {
     dep_route_kind_t kind = facts->routes[i].kind;
@@ -4391,22 +4430,47 @@ static bool dep_fd_union_roots(dep_route_journal_t *journal, uint32_t left,
 /* The occupancy fact joining part of the two versions' process domains; l and
  * r are the facts they store. A version without one has the occupancy of its
  * binding facts. */
-static dep_route_set_t dep_fd_domain_joined(dep_route_journal_t *journal,
-                                            uint32_t left_root,
-                                            uint32_t right_root, uint32_t part,
-                                            uint32_t l, uint32_t r) {
-  dep_route_state_t left = dep_route_state_single(left_root);
-  dep_route_state_t right = dep_route_state_single(right_root);
+typedef struct {
+  bool ready;
+  shell_fd_occupancy_t masks;
+  shell_fd_partition_t partition;
+} dep_fd_domain_cache_t;
+
+static SHELL_NONNULL(1, 5) shell_fd_occupancy_t
+    dep_fd_domain_join_part(dep_route_journal_t *journal, uint32_t root,
+                            uint32_t part, uint32_t snapshot,
+                            dep_fd_domain_cache_t *cache) {
+  if (snapshot)
+    return dep_domain_value(&journal->arena->snapshots[snapshot - 1]);
+  if (!cache->ready) {
+    dep_route_state_t one = dep_route_state_single(root);
+    cache->masks = dep_fd_occupancy_masks(&one, journal);
+    cache->partition = shell_fd_partition_split(&cache->masks);
+    cache->ready = true;
+  }
+  return part == DEP_DOMAIN_UNION ? cache->masks : cache->partition.part[part];
+}
+
+static SHELL_NONNULL(1, 7) dep_route_set_t
+    dep_fd_domain_joined_cached(dep_route_journal_t *journal,
+                                uint32_t left_root, uint32_t right_root,
+                                uint32_t part, uint32_t l, uint32_t r,
+                                dep_fd_domain_cache_t caches[2]) {
   shell_fd_occupancy_t joined =
-      l ? dep_domain_value(&journal->arena->snapshots[l - 1])
-      : part == DEP_DOMAIN_UNION ? dep_fd_occupancy_masks(&left, journal)
-                                 : dep_fd_domain(&left, journal).part[part];
+      dep_fd_domain_join_part(journal, left_root, part, l, &caches[0]);
   shell_fd_occupancy_t other =
-      r ? dep_domain_value(&journal->arena->snapshots[r - 1])
-      : part == DEP_DOMAIN_UNION ? dep_fd_occupancy_masks(&right, journal)
-                                 : dep_fd_domain(&right, journal).part[part];
+      dep_fd_domain_join_part(journal, right_root, part, r, &caches[1]);
   shell_fd_occupancy_join(&joined, &other);
   return dep_domain_fact(joined);
+}
+
+static SHELL_NONNULL(1) dep_route_set_t
+    dep_fd_domain_joined(dep_route_journal_t *journal, uint32_t left_root,
+                         uint32_t right_root, uint32_t part, uint32_t l,
+                         uint32_t r) {
+  dep_fd_domain_cache_t caches[2] = {0};
+  return dep_fd_domain_joined_cached(journal, left_root, right_root, part, l, r,
+                                     caches);
 }
 
 /* Join the fact of one key of the version rooted at source into state, whose
@@ -4437,6 +4501,7 @@ static bool dep_fd_force_key(dep_route_state_t *state,
 typedef struct {
   dep_route_journal_t *journal;
   uint32_t left_root, right_root, *root;
+  dep_fd_domain_cache_t domains[2];
 } dep_fd_context_keys_t;
 
 /* A key decided per version, stored differently by the two versions: the
@@ -4450,8 +4515,9 @@ static bool dep_fd_context_key(void *context, dep_fd_ref_t fd,
     return true;
   uint32_t id;
   if (access == DEP_FD_ACCESS_PROCESS_DOMAIN) {
-    dep_route_set_t fact = dep_fd_domain_joined(
-        journal, walk->left_root, walk->right_root, fd.value, l, r);
+    dep_route_set_t fact =
+        dep_fd_domain_joined_cached(journal, walk->left_root, walk->right_root,
+                                    fd.value, l, r, walk->domains);
     id = dep_route_set_intern(journal, &fact);
     if (!id)
       return false;
@@ -4485,7 +4551,10 @@ static bool dep_fd_force_context_keys(dep_route_journal_t *journal,
   uint32_t left = shell_pmap_restrict(&journal->arena->maps, left_root, 0, 12);
   uint32_t right =
       shell_pmap_restrict(&journal->arena->maps, right_root, 0, 12);
-  dep_fd_context_keys_t walk = {journal, left_root, right_root, root};
+  dep_fd_context_keys_t walk = {.journal = journal,
+                                .left_root = left_root,
+                                .right_root = right_root,
+                                .root = root};
   return left == right ||
          dep_route_map_diff(journal, left, right, dep_fd_context_key, &walk);
 }
@@ -4802,6 +4871,25 @@ static bool dep_fd_exact_context_key(void *context, dep_fd_ref_t fd,
                         : dep_fd_raw_root_own_fact(walk->roots.right, journal,
                                                    fd, access);
   dep_fd_key_exact(journal, &walk->roots, fd, access, &a, &b, walk->relation);
+  if (!walk->relation->apart && access == DEP_FD_ACCESS_PROCESS_DOMAIN &&
+      fd.value == DEP_DOMAIN_UNION && journal->read_observations.active) {
+    /* The domain can refine a binding without changing its stored fact.
+     * Preserve differences in occupancy of observed physical descriptors. */
+    dep_route_state_t left = dep_route_state_single(walk->roots.left);
+    dep_route_state_t right = dep_route_state_single(walk->roots.right);
+    shell_fd_occupancy_t x =
+        l ? dep_domain_value(&a) : dep_fd_occupancy_masks(&left, journal);
+    shell_fd_occupancy_t y =
+        r ? dep_domain_value(&b) : dep_fd_occupancy_masks(&right, journal);
+    uint64_t changed =
+        (x.may_free ^ y.may_free) | (x.may_occupied ^ y.may_occupied);
+    for (uint32_t slot = 0; changed; ++slot, changed >>= 1)
+      if ((changed & 1) &&
+          dep_read_binding_observation(journal, dep_fd_numeric(slot))) {
+        walk->relation->apart = true;
+        break;
+      }
+  }
   if (walk->relation->apart)
     DEP_TRACE(SHELLSPLIT_TRACE_APART, DEP_ACCESS_INDEX(access));
   return !walk->relation->apart;
@@ -6087,22 +6175,19 @@ static SHELL_NONNULL(1, 3, 4) uint8_t
  * models the use. */
 static SHELL_NONNULL(1) bool dep_fd_binding_exists(
     const dep_route_set_t *binding, dep_route_journal_t *requirements) {
-  for (uint32_t i = 0; i < binding->count; i++) {
-    dep_fd_route_t route = binding->routes[i];
-    bool missing = route.kind == DEP_ROUTE_CLOSED ||
-                   route.kind == DEP_ROUTE_UNAVAILABLE ||
-                   route.kind == DEP_ROUTE_ABSENT;
-    if (missing && route.value != UINT32_MAX) {
-      if (requirements) {
+  if (!dep_binding_excludes_unrequired_absence(binding))
+    return false;
+  if (requirements)
+    for (uint32_t i = 0; i < binding->count; i++) {
+      dep_fd_route_t route = binding->routes[i];
+      if (route.kind == DEP_ROUTE_CLOSED ||
+          route.kind == DEP_ROUTE_UNAVAILABLE ||
+          route.kind == DEP_ROUTE_ABSENT) {
         requirements->open_cause_required[route.value] = true;
         requirements->open_cause_any_required = true;
       }
-    } else if (route.kind == DEP_ROUTE_CLOSED ||
-               route.kind == DEP_ROUTE_UNAVAILABLE ||
-               route.kind == DEP_ROUTE_ABSENT)
-      return false;
-  }
-  return !binding->truncated;
+    }
+  return true;
 }
 
 /* Whether a reached operation which cannot succeed fails only where a
@@ -9073,6 +9158,383 @@ bool shellsplit_test_member_exact_capacity_contract(void *workspace) {
   return dep_route_state_add_root(&final, j, b.root) &&
          j->arena->member_count == DEP_ROUTE_CHANGE_CAPACITY &&
          dep_route_state_count(&final) == 2;
+}
+
+/* An aggregate route cap must not conceal a later unbound execution path. */
+static SHELL_NONNULL(1) bool dep_test_bound_complete(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_fd_ref_t name = {
+      .name = "fd", .name_len = 2, .value = SHELL_DEP_FD_NAMED};
+  dep_route_state_t a = {0}, b = {0};
+  dep_route_set_t fact = {0};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_ALIAS, 10 + i}))
+      return false;
+  if (!dep_route_state_store_access(&a, j, name, DEP_FD_ACCESS_BINDING, fact))
+    return false;
+  dep_route_set_set(&fact, (dep_fd_route_t){DEP_ROUTE_ALIAS, 30});
+  if (!dep_route_state_store_access(&b, j, name, DEP_FD_ACCESS_BINDING, fact))
+    return false;
+  dep_route_state_t both = a;
+  if (!dep_route_state_add_root(&both, j, b.root) ||
+      !dep_fd_bound(&both, j, name))
+    return false;
+  if (!dep_route_set_add(&fact,
+                         (dep_fd_route_t){DEP_ROUTE_DYNAMIC, UINT32_MAX}) ||
+      !dep_route_state_store_access(&b, j, name, DEP_FD_ACCESS_BINDING, fact))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    both = reverse ? b : a;
+    if (!dep_route_state_add_root(&both, j, reverse ? a.root : b.root) ||
+        dep_fd_bound(&both, j, name))
+      return false;
+  }
+  return true;
+}
+
+/* The existence proof may not accept an empty or unknown binding. */
+static bool dep_test_binding_proof(void) {
+  dep_route_set_t binding = {0};
+  if (dep_fd_binding_exists(&binding, NULL))
+    return false;
+  dep_route_set_set(&binding, (dep_fd_route_t){DEP_ROUTE_INHERITED, 10});
+  if (!dep_fd_binding_exists(&binding, NULL))
+    return false;
+  for (unsigned i = 0; i < 2; ++i) {
+    dep_route_set_t both = binding;
+    if (!dep_route_set_add(
+            &both, (dep_fd_route_t){i ? DEP_ROUTE_UNSEEN : DEP_ROUTE_DYNAMIC,
+                                    UINT32_MAX}) ||
+        dep_fd_binding_exists(&both, NULL))
+      return false;
+  }
+  return true;
+}
+
+/* A possible missing binding without a recorded cause cannot justify
+ * excluding closed input routes from either access-feasibility reader. */
+static SHELL_NONNULL(1) bool dep_test_unknown_access(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_fd_ref_t fd = dep_fd_numeric(10);
+  dep_route_set_t input = {0};
+  dep_route_set_set(&input, (dep_fd_route_t){DEP_ROUTE_DOC, 11});
+  if (!dep_route_set_add(&input,
+                         (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX}))
+    return false;
+  for (unsigned i = 0; i < 2; ++i) {
+    dep_route_set_t binding = {0};
+    dep_route_set_set(
+        &binding,
+        (dep_fd_route_t){i ? DEP_ROUTE_UNSEEN : DEP_ROUTE_DYNAMIC, UINT32_MAX});
+    dep_route_state_t state = {0};
+    if (!dep_route_state_store_access(&state, j, fd, DEP_FD_ACCESS_BINDING,
+                                      binding))
+      return false;
+    dep_route_set_t a = dep_access_required_feasible(state.root, j, fd, &input);
+    dep_route_set_t b = dep_read_feasible_access(&binding, &input);
+    if (a.count != 2 || b.count != 2)
+      return false;
+  }
+  return true;
+}
+
+/* A truncated route set is not an exhaustive outcome/value classification. */
+static bool dep_test_truncated_read(void) {
+  dep_route_set_t fact = {0};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_ALIAS, 10 + i}))
+      return false;
+  if (dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX}))
+    return false;
+  return fact.truncated &&
+         dep_read_binding_outcomes(&fact) == DEP_STATUS_EITHER &&
+         dep_read_value_class(&fact) == 3u &&
+         dep_read_access_outcomes(&fact) == DEP_STATUS_EITHER;
+}
+
+/* The heavy-child pivot was copied along the insertion path already.
+ * Both single and double rotations must fit three remaining records. */
+static SHELL_NONNULL(1) bool dep_test_rotation_capacity(void *workspace) {
+  const unsigned orders[][3] = {{0, 1, 2}, {0, 2, 1}, {2, 1, 0}, {2, 0, 1}};
+  for (unsigned order = 0; order < 4; ++order) {
+    dep_test_fresh_workspace(workspace);
+    dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+    dep_route_state_t roots[3] = {{0}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (!dep_test_store_word(&roots[i], j, 1, DEP_FD_ACCESS_WRITE,
+                               DEP_ROUTE_DOC, 11 + i))
+        return false;
+    dep_route_state_t tree = {0};
+    if (!dep_route_state_add_root(&tree, j, roots[orders[order][0]].root) ||
+        !dep_route_state_add_root(&tree, j, roots[orders[order][1]].root))
+      return false;
+    dep_route_state_t saved = tree;
+    dep_route_member_t old = j->arena->members[tree.membership_root - 1];
+    while (j->arena->member_count < DEP_ROUTE_CHANGE_CAPACITY - 3) {
+      dep_route_state_t one = {0};
+      if (!dep_route_state_add_root(&one, j, roots[0].root))
+        return false;
+    }
+    if (!dep_route_state_add_root(&tree, j, roots[orders[order][2]].root) ||
+        dep_route_state_count(&tree) != 4 ||
+        j->arena->member_count != DEP_ROUTE_CHANGE_CAPACITY ||
+        dep_member_height(j, tree.membership_root) != 2 ||
+        memcmp(&old, &j->arena->members[saved.membership_root - 1],
+               sizeof(old)))
+      return false;
+    /* Existing keys remain findable even at capacity. */
+    for (unsigned i = 0; i < 3; ++i)
+      if (!dep_route_state_add_root(&tree, j, roots[i].root) ||
+          dep_route_state_count(&tree) != 4)
+        return false;
+  }
+  return true;
+}
+
+/* A new alternative needs a single membership-tree descent. */
+static SHELL_NONNULL(1) bool dep_test_membership_descent(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t tree = {0}, roots[2] = {{0}};
+  for (unsigned i = 0; i < 2; ++i)
+    if (!dep_test_store_word(&roots[i], j, 1, DEP_FD_ACCESS_WRITE,
+                             DEP_ROUTE_DOC, 11 + i))
+      return false;
+  if (!dep_route_state_add_root(&tree, j, roots[0].root))
+    return false;
+  shellsplit_test_source_scan_reset();
+  return dep_route_state_add_root(&tree, j, roots[1].root) &&
+         dep_route_state_count(&tree) == 3 &&
+         shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ROUTE_MEMBERSHIP) ==
+             2;
+}
+
+bool shellsplit_test_round14_contract(void *workspace, unsigned test) {
+  switch (test) {
+  case 0:
+    return dep_test_bound_complete(workspace);
+  case 1:
+    return dep_test_binding_proof();
+  case 2:
+    return dep_test_unknown_access(workspace);
+  case 3:
+    return dep_test_truncated_read();
+  case 4:
+    return dep_test_rotation_capacity(workspace);
+  case 5:
+    return dep_test_membership_descent(workspace);
+  default:
+    return false;
+  }
+}
+
+/* A domain-only change may distinguish an observed physical descriptor. */
+static SHELL_NONNULL(1) bool dep_test_domain_exact_observation(
+    void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t a = {0}, b = {0};
+  const uint64_t bit = UINT64_C(1) << 10;
+  shell_fd_occupancy_t x = {~UINT64_C(7), UINT64_C(7) | bit};
+  x.may_free &= ~bit;
+  shell_fd_occupancy_t y = {x.may_free | bit, x.may_occupied & ~bit};
+  shell_fd_partition_t pa = shell_fd_partition_split(&x);
+  shell_fd_partition_t pb = shell_fd_partition_split(&y);
+  if (!dep_fd_domain_store(&a, j, &pa) || !dep_fd_domain_store(&b, j, &pb) ||
+      !dep_read_observe(&j->read_observations, dep_fd_numeric(10),
+                        DEP_READ_OBSERVE_ACCESS) ||
+      dep_fd_domain_origins(&a, j) != dep_fd_domain_origins(&b, j) ||
+      dep_fd_occupancy(&a, j, 10).may_be_free ||
+      dep_fd_occupancy(&b, j, 10).may_be_occupied)
+    return false;
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    bool apart = false;
+    if (!dep_fd_exact_roots(j, reverse ? b.root : a.root,
+                            reverse ? a.root : b.root, false, &apart) ||
+        !apart)
+      return false;
+  }
+  return true;
+}
+
+/* An incomplete binding is not proof of occupation. */
+static SHELL_NONNULL(1) bool dep_test_incomplete_occupancy(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_set_t fact = {.ready = true};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, i}))
+      return false;
+  if (dep_route_set_add(&fact,
+                        (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX}) ||
+      !fact.truncated)
+    return false;
+  dep_route_state_t a = {0};
+  if (!dep_route_state_store_access(&a, j, dep_fd_numeric(10),
+                                    DEP_FD_ACCESS_BINDING, fact))
+    return false;
+  dep_fd_occupancy_t occupancy = dep_fd_occupancy(&a, j, 10);
+  return occupancy.may_be_free && occupancy.may_be_occupied;
+}
+
+/* The representative must resolve the alias in the version that owns it. */
+static SHELL_NONNULL(1) bool dep_test_correlated_representative(
+    void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t a = {0}, b = {0};
+  if (!dep_test_store_word(&a, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_ALIAS,
+                           10) ||
+      !dep_test_store_word(&a, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_CLOSED,
+                           UINT32_MAX) ||
+      !dep_test_store_word(&b, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_ALIAS,
+                           11) ||
+      !dep_test_store_word(&b, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 12) ||
+      !dep_test_store_word(&b, j, 11, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 13))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_route_state_t state = reverse ? b : a;
+    if (!dep_route_state_add_root(&state, j, reverse ? a.root : b.root))
+      return false;
+    dep_fd_route_t route = dep_owner_state_route(&state, j, dep_fd_numeric(3),
+                                                 DEP_FD_ACCESS_WRITE);
+    if (route.kind != DEP_ROUTE_DOC || route.value != 13)
+      return false;
+  }
+  dep_route_state_t untouched = {0}, opened = {0};
+  if (!dep_test_store_word(&opened, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           13) ||
+      !dep_route_state_add_root(&untouched, j, opened.root))
+    return false;
+  dep_fd_route_t route = dep_owner_state_route(&untouched, j, dep_fd_numeric(3),
+                                               DEP_FD_ACCESS_WRITE);
+  return route.kind == DEP_ROUTE_DOC && route.value == 13;
+}
+
+/* Capturing an incomplete physical selection must not assert completeness. */
+static SHELL_NONNULL(1) bool dep_test_incomplete_capture(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_fd_ref_t name = {
+      .name = "fd", .name_len = 2, .value = SHELL_DEP_FD_NAMED};
+  dep_read_plan_t plan = {.active = true, .entry_dependent = true, .count = 1};
+  plan.words[0] =
+      (dep_read_word_t){.capture = true, .may_fd = true, .parameter = name};
+  dep_route_set_t fact = {.ready = true};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_ALIAS, 10 + i}))
+      return false;
+  if (dep_route_set_add(&fact,
+                        (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX}) ||
+      !fact.truncated)
+    return false;
+  dep_route_state_t state = {0};
+  return dep_route_state_store_access(&state, j, name, DEP_FD_ACCESS_BINDING,
+                                      fact) &&
+         dep_read_capture(&plan, &state, j) == SHELL_DEP_ETRUNC;
+}
+
+/* A failed existence proof must not publish an order-dependent requirement. */
+static SHELL_NONNULL(1) bool dep_test_failed_proof_requirements(
+    void *workspace) {
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_test_fresh_workspace(workspace);
+    dep_route_workspace_t *w = workspace;
+    dep_route_journal_t *j = &w->journal;
+    char spelling[] = ">out";
+    dep_parse_context_t context = {.cmd = spelling, .workspace = w};
+    dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 3, .pos = 0};
+    dep_route_state_t failed = {0}, completed = {0};
+    if (!dep_failure_mark_opens(&failed, j, &completed, &op, 1, &context) ||
+        j->open_cause_count != 1)
+      return false;
+    dep_route_set_t fact = {.ready = true};
+    dep_fd_route_t caused = {DEP_ROUTE_CLOSED, 0},
+                   unknown = {DEP_ROUTE_DYNAMIC, UINT32_MAX};
+    if (!dep_route_set_add(&fact, reverse ? unknown : caused) ||
+        !dep_route_set_add(&fact, reverse ? caused : unknown) ||
+        dep_fd_binding_exists(&fact, j) || j->open_cause_required[0] ||
+        j->open_cause_any_required)
+      return false;
+    dep_route_set_set(&fact, caused);
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, 3}) ||
+        !dep_fd_binding_exists(&fact, j) || !j->open_cause_required[0] ||
+        !j->open_cause_any_required)
+      return false;
+  }
+  return true;
+}
+
+/* A stored/unstored domain join must census the unstored root only once. */
+static SHELL_NONNULL(1) bool dep_test_domain_join_work(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t plain = {0};
+  for (uint32_t fd = 10; fd < 64; ++fd)
+    if (!dep_test_store_word(&plain, j, fd, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX))
+      return false;
+  shellsplit_test_source_scan_reset();
+  shell_fd_partition_t expected = dep_fd_domain(&plain, j);
+  size_t census = shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_MAP_STEPS);
+  dep_route_state_t stored = plain;
+  if (!dep_fd_domain_store(&stored, j, &expected))
+    return false;
+  shellsplit_test_source_scan_reset();
+  uint32_t root;
+  if (!dep_fd_force_join_roots(j, plain.root, stored.root, &root))
+    return false;
+  size_t work = shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_MAP_STEPS);
+  dep_route_state_t joined = dep_route_state_single(root);
+  shell_fd_partition_t actual = dep_fd_domain(&joined, j);
+  if (memcmp(&actual, &expected, sizeof(actual)))
+    return false;
+  return census && work < 3 * census;
+}
+
+/* Incomplete scratch ownership must never establish definite ownership. */
+static bool dep_test_incomplete_scratch(void) {
+  dep_route_set_t fact = {.ready = true};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, i}))
+      return false;
+  if (dep_route_set_add(&fact,
+                        (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX}) ||
+      !fact.truncated)
+    return false;
+  if (!dep_scratch_possible(&fact) || dep_scratch_definite(&fact))
+    return false;
+  fact = (dep_route_set_t){.ready = true};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_ABSENT, i}))
+      return false;
+  if (dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, 10}) ||
+      !fact.truncated)
+    return false;
+  return dep_scratch_possible(&fact) && !dep_scratch_definite(&fact);
+}
+
+bool shellsplit_test_round15_contract(void *workspace, unsigned test) {
+  switch (test) {
+  case 0:
+    return dep_test_domain_exact_observation(workspace);
+  case 1:
+    return dep_test_incomplete_occupancy(workspace);
+  case 2:
+    return dep_test_correlated_representative(workspace);
+  case 3:
+    return dep_test_incomplete_capture(workspace);
+  case 4:
+    return dep_test_failed_proof_requirements(workspace);
+  case 5:
+    return dep_test_domain_join_work(workspace);
+  case 6:
+    return dep_test_incomplete_scratch();
+  default:
+    return false;
+  }
 }
 
 #endif

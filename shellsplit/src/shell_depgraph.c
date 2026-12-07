@@ -4848,10 +4848,8 @@ static SHELL_NONNULL(1) uint32_t
     dep_member_rotate(dep_route_journal_t *journal, uint32_t root, bool left) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
   dep_route_member_t *member = &journal->arena->members[root - 1];
-  uint32_t next =
-      dep_member_clone(journal, left ? member->right : member->left);
-  if (!next)
-    return 0;
+  /* The heavy child is on the insertion path, hence already private. */
+  uint32_t next = left ? member->right : member->left;
   dep_route_member_t *pivot = &journal->arena->members[next - 1];
   if (left) {
     member->right = pivot->left;
@@ -4865,55 +4863,47 @@ static SHELL_NONNULL(1) uint32_t
   return next;
 }
 
-/* The caller has established absence. All modified nodes belong to the
- * unpublished suffix, which the caller discards on exhaustion. */
+/* Copy only the insertion path, after establishing absence at its leaf.
+ * A duplicate lookup returns its original root without allocating anything.
+ * The rotation pivots lie on the changed path and are already private. */
 static SHELL_NONNULL(1) uint32_t
     dep_member_insert(dep_route_journal_t *journal, uint32_t root,
-                      uint32_t value) {
+                      uint32_t value, bool allow_new) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_MEMBERSHIP);
   if (!root) {
-    if (journal->arena->member_count == DEP_ROUTE_CHANGE_CAPACITY)
+    if (!allow_new || journal->arena->member_count == DEP_ROUTE_CHANGE_CAPACITY)
       return 0;
     journal->arena->members[journal->arena->member_count] =
         (dep_route_member_t){.value = value, .height = 1};
     return ++journal->arena->member_count;
   }
+  const dep_route_member_t *old = &journal->arena->members[root - 1];
+  if (value == old->value)
+    return root;
+  bool left = value < old->value;
+  uint32_t before = left ? old->left : old->right;
+  uint32_t child = dep_member_insert(journal, before, value, allow_new);
+  if (!child)
+    return 0;
+  if (child == before)
+    return root;
   root = dep_member_clone(journal, root);
   if (!root)
     return 0;
   dep_route_member_t *member = &journal->arena->members[root - 1];
-  bool left = value < member->value;
-  uint32_t child =
-      dep_member_insert(journal, left ? member->left : member->right, value);
-  if (!child)
-    return 0;
   if (left)
     member->left = child;
   else
     member->right = child;
   int balance = dep_member_balance(journal, root);
   if (balance > 1) {
-    if (dep_member_skew(journal, member->left) < 0) {
-      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
-      member->left = dep_member_clone(journal, member->left);
-      if (!member->left)
-        return 0;
+    if (dep_member_skew(journal, member->left) < 0)
       member->left = dep_member_rotate(journal, member->left, true);
-      if (!member->left)
-        return 0;
-    }
     return dep_member_rotate(journal, root, false);
   }
   if (balance < -1) {
-    if (dep_member_skew(journal, member->right) > 0) {
-      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
-      member->right = dep_member_clone(journal, member->right);
-      if (!member->right)
-        return 0;
+    if (dep_member_skew(journal, member->right) > 0)
       member->right = dep_member_rotate(journal, member->right, false);
-      if (!member->right)
-        return 0;
-    }
     return dep_member_rotate(journal, root, true);
   }
   return root;
@@ -4924,27 +4914,18 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_add_root(
   uint32_t count = dep_route_state_count(state);
   if (state->root == root)
     return true;
-  uint32_t cursor = state->membership_root;
-  while (cursor) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_MEMBERSHIP);
-    const dep_route_member_t *member = &journal->arena->members[cursor - 1];
-    if (member->value == root)
-      return true;
-    cursor = root < member->value ? member->left : member->right;
-  }
-  if (count == DEP_ROUTE_STATE_CAPACITY ||
-      journal->arena->link_count == DEP_ROUTE_CHANGE_CAPACITY) {
-    state->truncated = true;
-    return false;
-  }
+  bool allow_new = count < DEP_ROUTE_STATE_CAPACITY &&
+                   journal->arena->link_count < DEP_ROUTE_CHANGE_CAPACITY;
   uint32_t checkpoint = journal->arena->member_count;
   uint32_t membership =
-      dep_member_insert(journal, state->membership_root, root);
+      dep_member_insert(journal, state->membership_root, root, allow_new);
   if (!membership) {
     journal->arena->member_count = checkpoint;
     state->truncated = true;
     return false;
   }
+  if (membership == state->membership_root)
+    return true;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION);
   journal->arena->links[journal->arena->link_count] =
       (dep_route_link_t){root, state->alternative_head};
@@ -8685,6 +8666,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
              SHELL_VARIABLE_UNSTABLE))
           dep_route_set_set(&binding,
                             (dep_fd_route_t){DEP_ROUTE_DYNAMIC, UINT32_MAX});
+        if (binding.truncated)
+          return SHELL_DEP_ETRUNC;
         /* Misses left by a failed required open lie on paths the
          * requirements exclude (dep_required_feasible); they stay beside the
          * live descriptor so the read can drop them. */
@@ -8825,6 +8808,8 @@ static unsigned dep_read_operand_phase(unsigned kind) {
  * cell's selected descriptor. */
 static SHELL_NONNULL(1) unsigned dep_read_access_outcomes(
     const dep_route_set_t *input) {
+  if (input->truncated)
+    return DEP_STATUS_EITHER;
   unsigned result = 0;
   for (uint32_t i = 0; i < input->count; i++) {
     dep_route_kind_t kind = input->routes[i].kind;
@@ -8842,6 +8827,23 @@ static SHELL_NONNULL(1) unsigned dep_read_access_outcomes(
   return result;
 }
 
+/* Unknown or incomplete bindings cannot establish that all missing
+ * descriptors occur solely on required-open failure paths. */
+static SHELL_NONNULL(1) bool dep_binding_excludes_unrequired_absence(
+    const dep_route_set_t *binding) {
+  if (!binding->count || binding->truncated)
+    return false;
+  for (uint32_t i = 0; i < binding->count; i++) {
+    dep_fd_route_t route = binding->routes[i];
+    if (route.kind == DEP_ROUTE_DYNAMIC || route.kind == DEP_ROUTE_UNSEEN ||
+        ((route.kind == DEP_ROUTE_CLOSED || route.kind == DEP_ROUTE_ABSENT ||
+          route.kind == DEP_ROUTE_UNAVAILABLE) &&
+         route.value == UINT32_MAX))
+      return false;
+  }
+  return true;
+}
+
 /* The read-access facts of a descriptor with binding which remain possible
  * under the graph's requirements. Access facts carry no failed-open cause;
  * the binding does. When every missing binding route records one, the
@@ -8851,12 +8853,8 @@ static SHELL_NONNULL(1) unsigned dep_read_access_outcomes(
 static SHELL_NONNULL(1, 2) dep_route_set_t
     dep_read_feasible_access(const dep_route_set_t *binding,
                              const dep_route_set_t *input) {
-  for (uint32_t i = 0; i < binding->count; i++)
-    if ((binding->routes[i].kind == DEP_ROUTE_CLOSED ||
-         binding->routes[i].kind == DEP_ROUTE_ABSENT ||
-         binding->routes[i].kind == DEP_ROUTE_UNAVAILABLE) &&
-        binding->routes[i].value == UINT32_MAX)
-      return *input;
+  if (!dep_binding_excludes_unrequired_absence(binding))
+    return *input;
   dep_route_set_t feasible = {.ready = input->ready,
                               .truncated = input->truncated};
   for (uint32_t i = 0; i < input->count; i++)

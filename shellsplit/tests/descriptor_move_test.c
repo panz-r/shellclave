@@ -1882,6 +1882,18 @@ int main(void) {
   CHECK(shellsplit_test_named_publication_versions_contract(limits.workspace));
   CHECK(shellsplit_test_indirect_free_place_contract(limits.workspace));
   CHECK(shellsplit_test_member_exact_capacity_contract(limits.workspace));
+  for (unsigned test = 0; test < 6; ++test) {
+    if (!shellsplit_test_round14_contract(limits.workspace, test)) {
+      fprintf(stderr, "round fourteen contract %u failed\n", test);
+      return EXIT_FAILURE;
+    }
+  }
+  for (unsigned test = 0; test < 7; ++test) {
+    if (!shellsplit_test_round15_contract(limits.workspace, test)) {
+      fprintf(stderr, "round fifteen contract %u failed\n", test);
+      return EXIT_FAILURE;
+    }
+  }
   CHECK(shellsplit_test_group_absence_versions_contract(limits.workspace));
   CHECK(shellsplit_test_snapshot_mark_reset_contract(limits.workspace));
   CHECK(shellsplit_test_membership_publication_work_contract(limits.workspace));
