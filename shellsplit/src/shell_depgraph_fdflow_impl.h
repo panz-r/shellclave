@@ -967,24 +967,12 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_guard_prepare(
   return true;
 }
 
-/* Reuse the nearest established operand decision. A newly encountered scope
- * has not forked yet; its nearest established ancestor still dominates it. */
+/* Keep versions in which no enclosing operand guard proves the substitution
+ * was skipped. An interned key can still have no decision in this version. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_process_guard_select(
     const dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_process_guard_t *guard, dep_route_state_t *selected,
     bool *possible) {
-  uint32_t key = SHELL_DEP_FD_NONE;
-  const dep_process_guard_t *cursor = guard;
-  for (; cursor; cursor = cursor->parent) {
-    key = dep_process_guard_key(journal, cursor, false);
-    if (key != SHELL_DEP_FD_NONE)
-      break;
-  }
-  if (key == SHELL_DEP_FD_NONE) {
-    *selected = *state;
-    *possible = true;
-    return true;
-  }
   *selected = (dep_route_state_t){0};
   *possible = false;
   dep_route_iterator_t iterator = dep_route_iterator(state);
@@ -992,10 +980,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_process_guard_select(
   while (dep_route_next(&iterator, journal, &root)) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
     dep_route_state_t one = dep_route_state_single(root);
-    if (!dep_fd_raw_fact(&one, journal, dep_fd_numeric(key),
-                         DEP_FD_ACCESS_PROCESS_SLOT)
-             .routes[0]
-             .value)
+    bool may_execute = true;
+    for (const dep_process_guard_t *cursor = guard; cursor;
+         cursor = cursor->parent) {
+      uint32_t key = dep_process_guard_key(journal, cursor, false);
+      if (key == SHELL_DEP_FD_NONE)
+        continue;
+      dep_route_set_t fact = dep_fd_raw_fact(&one, journal, dep_fd_numeric(key),
+                                             DEP_FD_ACCESS_PROCESS_SLOT);
+      if (!fact.count)
+        continue; /* A key interned on another version proves nothing here. */
+      bool yes = false;
+      for (uint32_t i = 0; i < fact.count; i++)
+        yes |= fact.routes[i].value != 0;
+      if (!yes) {
+        may_execute = false;
+        break;
+      }
+    }
+    if (!may_execute)
       continue;
     if (!*possible) {
       *selected = one;
@@ -1554,10 +1557,14 @@ static SHELL_NONNULL(1, 2, 3) bool dep_process_close_owner(
         /* A place that may not hold this end keeps what it held: the same
          * byte route can be a duplicate there, so only an exact place is
          * replaced. */
+        bool certain = places == 1 && slots.count == 1 &&
+                       dep_route_root_snapshot(
+                           dep_process_owned_root(&one, journal), journal, fd,
+                           DEP_FD_ACCESS_PROCESS_OWNED) == DEP_OWNED_CERTAIN;
         for (unsigned access = DEP_FD_ACCESS_READ;
              access <= DEP_FD_ACCESS_BINDING; access <<= 1) {
           dep_route_set_t closed =
-              places == 1
+              certain
                   ? (dep_route_set_t){.ready = true}
                   : dep_fd_raw_fact(&one, journal, fd, (dep_fd_access_t)access);
           if (!dep_route_set_add(
@@ -7230,6 +7237,84 @@ bool shellsplit_test_undo_entry_join_contract(void *workspace) {
       return false;
   }
   return true;
+}
+
+bool shellsplit_test_process_guard_selection_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_process_guard_t parent = {.source = "parent", .depth = 1};
+  dep_process_guard_t child = {
+      .source = "child", .parent = &parent, .depth = 2};
+  uint32_t pk = dep_process_guard_key(j, &parent, true);
+  uint32_t ck = dep_process_guard_key(j, &child, true);
+  dep_route_state_t pending = {0}, skipped = {0}, reached = {0}, selected;
+  bool possible;
+  if (pk == SHELL_DEP_FD_NONE || ck == SHELL_DEP_FD_NONE ||
+      !dep_test_store_word(&pending, j, pk, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 1) ||
+      !dep_test_store_word(&skipped, j, pk, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 0) ||
+      !dep_test_store_word(&reached, j, pk, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 1) ||
+      !dep_test_store_word(&reached, j, ck, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 1))
+    return false;
+  /* Child key is interned, but has no choice yet on pending's path. */
+  if (!dep_process_guard_select(&pending, j, &child, &selected, &possible) ||
+      !possible || selected.root != pending.root ||
+      !dep_process_guard_select(&skipped, j, &child, &selected, &possible) ||
+      possible ||
+      !dep_process_guard_select(&reached, j, &child, &selected, &possible) ||
+      !possible)
+    return false;
+  dep_route_state_t left = pending, right = pending;
+  if (!dep_test_store_word(&left, j, ck, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 0) ||
+      !dep_test_store_word(&right, j, ck, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_INHERITED, 1) ||
+      !dep_fd_join(&left, &right, j) ||
+      !dep_process_guard_select(&left, j, &child, &selected, &possible) ||
+      !possible)
+    return false;
+  return true;
+}
+
+bool shellsplit_test_process_partial_cleanup_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_process_route_map_t map = {0};
+  map.first[0] = 1;
+  map.track[0] = true;
+  map.entries[0] =
+      (dep_process_route_t){.position = 8, .source = "pipe", .temporary = true};
+  dep_parse_context_t context = {.process_routes = &map};
+  dep_fd_op_t op = {.pos = 8, .fd_name = "pipe"};
+  uint32_t key = dep_process_key(j, &op, true);
+  dep_route_state_t left = {0}, right = {0};
+  if (key == SHELL_DEP_FD_NONE ||
+      !dep_test_store_word(&left, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           11) ||
+      !dep_test_store_word(&left, j, 10, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_process_owned_set(&left, j, dep_fd_numeric(10), true) ||
+      !dep_test_store_word(&left, j, key, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_ALIAS, 10) ||
+      !dep_test_store_word(&right, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           12) ||
+      !dep_test_store_word(&right, j, 10, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_test_store_word(&right, j, key, DEP_FD_ACCESS_PROCESS_SLOT,
+                           DEP_ROUTE_ABSENT, UINT32_MAX))
+    return false;
+  if (!dep_fd_join(&left, &right, j) ||
+      !dep_process_close_owner(&left, j, &context, 0))
+    return false;
+  return dep_test_has_route(&left, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                            12) &&
+         dep_test_has_route(&left, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_CLOSED,
+                            UINT32_MAX);
 }
 
 #endif
