@@ -78,6 +78,17 @@ fi
                                 env=dict(env, FAIL_DOWNLOAD="1"),
                                 capture_output=True, text=True, timeout=15)
         assert result.returncode != 0, name
+    # A cached archive does not replace a checksum record in a new manifest.
+    manifest = scripts / "reference-bash.sha256"
+    cache = root / "missing-archive-record"
+    (cache / "downloads").mkdir(parents=True)
+    shutil.copy2(archive, cache / "downloads" / archive.name)
+    manifest.write_text("# version=5.3.20\n# no archive record\n")
+    result = subprocess.run([str(script), str(cache)], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0, "accepted an archive without a checksum record"
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n")
+
     # A relative cache directory beginning with '-' is a pathname, not a
     # mkdir option. It should be accepted and returned as an absolute path.
     result = subprocess.run([str(script), "-reference-cache"], cwd=root,
@@ -213,6 +224,28 @@ fi
             child_pid = int(child_file.read_text())
             try:
                 os.kill(child_pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    # A successful primary probe may leave a child holding stdout and stderr.
+    # Redirect the probe before command substitution waits on those pipes.
+    child_file.unlink()
+    executable.write_text(
+        '#!/bin/sh\nsleep 30 </dev/null &\n'
+        'printf "%s" "$!" > "$PROBE_CHILD"\nprintf 5.3.20\n')
+    try:
+        result = subprocess.run([str(script), str(cache)],
+                                env=dict(env, PROBE_CHILD=str(child_file)),
+                                capture_output=True, text=True, timeout=5,
+                                check=True)
+        assert Path(result.stdout.rstrip("\n")) == executable
+        result = subprocess.run(["flock", "-n", str(cache / ".lock"), "true"],
+                                capture_output=True, timeout=5)
+        assert result.returncode == 0, "version-probe output retained cache lock"
+    finally:
+        if child_file.is_file():
+            try:
+                os.kill(int(child_file.read_text()), signal.SIGTERM)
             except ProcessLookupError:
                 pass
 

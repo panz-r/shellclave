@@ -52,10 +52,21 @@ completion_marker="$installation/.complete"
 # Match the bounded version check in cmake/ReferenceBash.cmake. A stale
 # executable that hangs must not hold the shared cache lock indefinitely.
 probe_version() {
+  local probe_directory status=0
+  probe_directory=$(mktemp -d "$cache_root/probe.XXXXXX") || return 1
+  # Regular files prevent a surviving descendant from retaining a pipe held
+  # by the caller after the primary process and its timeout have exited.
   timeout --kill-after=1s 5s env -u POSIXLY_CORRECT -u BASH_COMPAT \
     -u BASH_XTRACEFD BASH_ENV= ENV= "$executable" --noprofile --norc -p -c \
     'printf "%s.%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" "${BASH_VERSINFO[2]}"' \
-    9>&-
+    >"$probe_directory/stdout" 2>"$probe_directory/stderr" 9>&- || status=$?
+  # Bound reads in case a descendant is still writing either file.
+  head -c 65536 "$probe_directory/stderr" >&2 || true
+  if [ "$status" -eq 0 ]; then
+    head -c 1024 "$probe_directory/stdout" || status=$?
+  fi
+  rm -rf -- "$probe_directory"
+  return "$status"
 }
 if [ -f "$completion_marker" ] && [ -x "$executable" ] &&
    actual_version=$(probe_version) &&
@@ -74,9 +85,13 @@ verify_artifact() {
 
 downloads="$cache_root/downloads"
 mkdir -p "$downloads"
+archive_record=false
 while read -r checksum filename || [ -n "$checksum$filename" ]; do
   if [[ "$checksum" == \#* ]] || [ -z "$checksum" ]; then
     continue
+  fi
+  if [ "$filename" = "bash-$release_version.tar.gz" ]; then
+    archive_record=true
   fi
   artifact="$downloads/$filename"
   if [ -f "$artifact" ] &&
@@ -95,6 +110,12 @@ while read -r checksum filename || [ -n "$checksum$filename" ]; do
     exit 1
   fi
 done <"$manifest"
+# An archive left in the download cache by a previous recipe is not a
+# substitute for a checksum record in the current manifest.
+if [ "$archive_record" = false ]; then
+  echo "prepare-reference-bash: missing checksum record for bash-$release_version.tar.gz" >&2
+  exit 1
+fi
 
 # Do not install over a failed or invalid cached build. The cache lock is
 # still held, and the installation path is specific to this build recipe.
