@@ -29,9 +29,11 @@ WATCHDOG_PID=""
 FUZZER_PID=""
 SESSION_DIR=""
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && printf '%s.' "$PWD")"
+script_parent=$(dirname -- "${BASH_SOURCE[0]}" && printf '.')
+script_parent=${script_parent%$'\n.'}
+SCRIPT_DIR="$(CDPATH= cd -P -- "$script_parent/." && printf '%s.' "$PWD")"
 SCRIPT_DIR=${SCRIPT_DIR%.}
-REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && printf '%s.' "$PWD")"
+REPO_ROOT="$(CDPATH= cd -P -- "$SCRIPT_DIR/../.." && printf '%s.' "$PWD")"
 REPO_ROOT=${REPO_ROOT%.}
 BUILD_DIR="${FUZZ_BUILD_DIR:-$REPO_ROOT/build-fuzz}"
 # libFuzzer's -jobs logs are relative to its working directory. Resolve the
@@ -100,6 +102,7 @@ cleanup() {
         fi
         wait "$FUZZER_PID" 2>/dev/null || true
     fi
+    rm -f -- "$LOG_DIR"/{fuzz-target,session-corpus,seed-corpus,artifacts,fuzz-dictionary}
     if [ -n "$SESSION_DIR" ]; then
         rm -rf "$SESSION_DIR"
     fi
@@ -111,11 +114,29 @@ trap 'exit 143' TERM
 
 FUZZER_BIN="$BUILD_DIR/fuzz_shellgate"
 echo "Configuring and rebuilding fuzz_shellgate (clang required for libFuzzer)..."
-cmake -S "$REPO_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Debug \
-    "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=$BUILD_DIR" \
-    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-    -DBUILD_TESTING=OFF -DSHELLCLAVE_BUILD_TOOLS=OFF \
-    -DSHELLCLAVE_BUILD_FUZZERS=ON
+compiler_changed=false
+if [ -f "$BUILD_DIR/CMakeCache.txt" ]; then
+    fuzz_cc=$(command -v clang)
+    fuzz_cxx=$(command -v clang++)
+    cached_cc=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' "$BUILD_DIR/CMakeCache.txt")
+    cached_cxx=$(sed -n 's/^CMAKE_CXX_COMPILER:[^=]*=//p' "$BUILD_DIR/CMakeCache.txt")
+    if { [ -n "$cached_cc" ] && [ "$cached_cc" != "$fuzz_cc" ]; } ||
+       { [ -n "$cached_cxx" ] && [ "$cached_cxx" != "$fuzz_cxx" ]; }; then
+        compiler_changed=true
+    fi
+fi
+configure_fuzzer() {
+    cmake -S "$REPO_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Debug \
+        "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=$BUILD_DIR" \
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+        -DBUILD_TESTING=OFF -DSHELLCLAVE_BUILD_TOOLS=OFF \
+        -DSHELLCLAVE_ENABLE_TSAN=OFF -DSHELLCLAVE_ENABLE_COVERAGE=OFF \
+        -DSHELLCLAVE_BUILD_FUZZERS=ON
+}
+if [ "$compiler_changed" = true ]; then
+    configure_fuzzer || true
+fi
+configure_fuzzer
 cmake --build "$BUILD_DIR" --config Debug --target fuzz_shellgate
 
 SEED_DIR="$SCRIPT_DIR/smoke-seeds"
@@ -123,10 +144,18 @@ SESSION_ROOT="$BUILD_DIR/fuzz-session-shellgate"
 mkdir -p "$SESSION_ROOT"
 SESSION_DIR="$(mktemp -d "$SESSION_ROOT/XXXXXX")"
 
+# In -jobs mode libFuzzer builds worker shell commands from argv without
+# quoting pathnames. Use shell-safe relative aliases in the private log
+# directory; the real corpus and crash paths can contain arbitrary bytes.
+ln -s -- "$FUZZER_BIN" "$LOG_DIR/fuzz-target"
+ln -s -- "$SESSION_DIR" "$LOG_DIR/session-corpus"
+ln -s -- "$SEED_DIR" "$LOG_DIR/seed-corpus"
+ln -s -- "$SCRIPT_DIR/crashes" "$LOG_DIR/artifacts"
+
 FUZZER_ARGS=(
-    "$SESSION_DIR"
-    "$SEED_DIR"
-    "-artifact_prefix=$SCRIPT_DIR/crashes/shellgate_"
+    "./session-corpus"
+    "./seed-corpus"
+    "-artifact_prefix=./artifacts/shellgate_"
     "-max_len=4096"
     "-max_total_time=$DURATION"
     "-jobs=$WORKERS"
@@ -136,7 +165,8 @@ FUZZER_ARGS=(
 )
 
 if [ -f "$SCRIPT_DIR/shell_dict.txt" ]; then
-    FUZZER_ARGS+=("-dict=$SCRIPT_DIR/shell_dict.txt")
+    ln -s -- "$SCRIPT_DIR/shell_dict.txt" "$LOG_DIR/fuzz-dictionary"
+    FUZZER_ARGS+=("-dict=./fuzz-dictionary")
 fi
 
 echo ""
@@ -171,11 +201,11 @@ fi
 cd "$LOG_DIR"
 if [ -n "$ISOLATION" ]; then
     echo "Memory limit $MEMORY_LIMIT enforced through $ISOLATION"
-    setsid timeout --kill-after=5s "$((DURATION + 60))" "$SCRIPT_DIR/run_in_cgroup.sh" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
+    setsid timeout --kill-after=5s "$((DURATION + 60))" "$SCRIPT_DIR/run_in_cgroup.sh" ./fuzz-target "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 else
     echo "WARNING: memory limit $MEMORY_LIMIT is NOT enforced (no cgroup or" \
         "systemd scope available); only libFuzzer's rss_limit_mb applies"
-    setsid timeout --kill-after=5s "$((DURATION + 60))" "$FUZZER_BIN" "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
+    setsid timeout --kill-after=5s "$((DURATION + 60))" ./fuzz-target "${FUZZER_ARGS[@]}" > "$LOG_DIR/fuzzer.log" 2>&1 &
 fi
 FUZZER_PID=$!
 

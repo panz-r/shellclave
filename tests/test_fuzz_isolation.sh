@@ -55,6 +55,11 @@ MOCK
         -e '/^set -e$/a export TEST_SUPERVISOR_PID=$$' \
         "$repo/$component/fuzz/run_in_cgroup.sh" > "$wrapper"
 
+    # An executable name can start with a dash. Bash exec must not consume
+    # its name as an option and accidentally run one of its arguments.
+    printf '#!/bin/bash\n[ "$1" = label ] && [ "$2" = true ] || exit 99\nexit 37\n' > "$tree/bin/-a"
+    chmod +x "$tree/bin/-a"
+
     for version in 1 2; do
         rm -rf "$fake" "$tree/started"
         mkdir -p "$fake"
@@ -84,6 +89,17 @@ MOCK
             >"$tree/stdin-$version.log" 2>&1
         code=$?
         check "$component v$version preserves workload stdin" test "$code" -eq 0
+
+        rm -rf "$fake"
+        mkdir -p "$fake"
+        if [ "$version" = 1 ]; then
+            mkdir -p "$fake/memory" "$fake/cpu"
+        else
+            touch "$fake/cgroup.controllers"
+        fi
+        PATH="$tree/bin:$PATH" bash "$wrapper" -a label true >"$tree/dash-command-$version.log" 2>&1
+        code=$?
+        check "$component v$version runs dash-prefixed executable" test "$code" -eq 37
     done
 
     rm -rf "$fake" "$tree/started"

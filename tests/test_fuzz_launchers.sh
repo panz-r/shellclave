@@ -30,11 +30,24 @@ if [ -n "\${MOCK_CONFIG_ONLY:-}" ]; then
 fi
 sleep "\${BUILD_DELAY:-0}"
 case "\$*" in
+*-S*) printf '%s\n' "\$@" > "$tree/configure.args" ;;
 *--build*)
     mkdir -p "$tree/build"
     cat > "$fuzzer" <<'FUZZER'
 #!/bin/bash
 case "\$*" in *-help=1*) exit 0 ;; esac
+# libFuzzer reconstructs worker commands from these arguments. Ensure the
+# aliases contain only shell-safe bytes and still name the intended objects.
+if [ -n "\${MOCK_CHECK_WORKER_PATHS:-}" ]; then
+    for arg in "\$0" "\$@"; do
+        [[ "\$arg" =~ ^[A-Za-z0-9_./=-]+\$ ]] || exit 91
+        case "\$arg" in
+            -artifact_prefix=*) [ -d "\$(dirname "\${arg#*=}")" ] || exit 92 ;;
+            -dict=*) [ -f "\${arg#*=}" ] || exit 93 ;;
+        esac
+    done
+    [ -d "\$1" ] && [ -d "\$2" ] || exit 94
+fi
 echo started >> "$tree/started"
 # Check the actual environment of the launched workload.
 printf '%s\n' "\${ASAN_OPTIONS:-}" "\${LSAN_OPTIONS:-}" "\${UBSAN_OPTIONS:-}" > "$tree/sanitizer-options"
@@ -72,6 +85,23 @@ MOCK
     grep -Fxq "$tree/physical/build" "$tree/configure-args" ||
         fail "$component: configure used the wrong physical build directory"
     [ -d "$tree/physical/build" ] || fail "$component: physical build directory missing"
+    rm -rf "$tree/build"
+
+    # A symlinked fuzz directory is not under the alias's lexical parent.
+    # Also preserve a newline at the end of the alias name during dirname.
+    mkdir -p "$tree/alias/other"
+    for link_name in tools $'tools trailing\n'; do
+        link="$tree/alias/other/$link_name"
+        ln -s "$tree/$component/fuzz" "$link"
+        rm -f "$tree/configure-args"
+        MOCK_CONFIG_ONLY=1 PATH="$tree/bin:$PATH" \
+            FUZZ_BUILD_DIR="$tree/build" bash "$link/run_fuzzing_4h.sh" 1 60 \
+            >"$tree/script-path.log" 2>&1
+        code=$?
+        [ "$code" -eq 77 ] || fail "$component: symlinked launcher exited $code"
+        [ "$(sed -n '2p' "$tree/configure-args" 2>/dev/null)" = "$tree" ] ||
+            fail "$component: symlinked launcher selected the wrong source tree"
+    done
     rm -rf "$tree/build"
 
     # An unrelated process whose command line resembles a session's.
@@ -188,6 +218,38 @@ DATE
         [ -e "$tree/started" ] || fail "$component: configured build path was not used"
     done
 
+    # -jobs reconstructs a shell command, so the argv seen by libFuzzer
+    # must not contain the caller's space/quote-bearing build pathname.
+    name="build space'quote"
+    mkdir -p "$tree/$name"
+    cp "$fuzzer" "$tree/$name/fuzz_$component"
+    if [ "$component" = shellgate ]; then
+        printf 'word="example"\n' > "$tree/$component/fuzz/shell_dict.txt"
+    fi
+    rm -f "$tree/started"
+    MOCK_CHECK_WORKER_PATHS=1 MOCK_QUICK=1 PATH="$tree/bin:$PATH" \
+        FUZZ_BUILD_DIR="$tree/$name" bash "$launcher" 1 60 \
+        >"$tree/worker-path.log" 2>&1 || fail "$component: unsafe worker paths"
+    [ -e "$tree/started" ] || fail "$component: worker path fixture did not run"
+    # CMake retains options across reconfiguration; the launcher must
+    # explicitly reset modes incompatible with fuzz-only builds.
+    for flag in SHELLCLAVE_ENABLE_TSAN SHELLCLAVE_ENABLE_COVERAGE; do
+        grep -Fxq -- "-D$flag=OFF" "$tree/configure.args" ||
+            fail "$component: cached $flag not disabled"
+    done
+
+    # mkdir follows symlinks before '..'. The later cd must not select a
+    # different (logical) build directory or fail to find the built fuzzer.
+    mkdir -p "$tree/physical/inner" "$tree/physical/linked-build" "$tree/linked-build"
+    rm -f "$tree/build-link"
+    ln -s "$tree/physical/inner" "$tree/build-link"
+    cp "$fuzzer" "$tree/physical/linked-build/fuzz_$component"
+    rm -f "$tree/started"
+    MOCK_QUICK=1 PATH="$tree/bin:$PATH" \
+        FUZZ_BUILD_DIR="$tree/build-link/../linked-build" bash "$launcher" 1 60 \
+        >"$tree/path.log" 2>&1 || fail "$component: symlink/.. build path failed"
+    [ -e "$tree/started" ] || fail "$component: physical build path was not used"
+
     # An unprivileged shellgate session goes through a systemd scope when one
     # is available, and says so when it is not; it never silently shows a
     # limit it does not enforce.
@@ -217,6 +279,42 @@ SYSTEMD
             fail "$component: unisolated run failed"
         grep -q "NOT enforced" "$tree/direct.log" ||
             fail "$component: the missing isolation was not reported"
+    fi
+    # Real CMake compiler migration: changing an existing compiler can
+    # discard the requested cache options, even if configure returns zero.
+    if command -v gcc >/dev/null && command -v g++ >/dev/null &&
+       command -v clang >/dev/null && command -v clang++ >/dev/null; then
+        migration="$tree/migration"
+        mkdir -p "$migration/$component/fuzz/smoke-seeds"
+        cp "$launcher" "$migration/$component/fuzz/"
+        cat > "$migration/CMakeLists.txt" <<'CMAKE'
+cmake_minimum_required(VERSION 3.20)
+project(compiler_migration C CXX)
+include(CTest)
+option(SHELLCLAVE_BUILD_TOOLS "Tools" ON)
+option(SHELLCLAVE_BUILD_FUZZERS "Fuzzers" OFF)
+if(SHELLCLAVE_BUILD_FUZZERS)
+  if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "Fuzzers require Clang")
+  endif()
+  add_executable(fuzz_shellsplit fixture.c)
+  add_executable(fuzz_shellgate fixture.c)
+endif()
+CMAKE
+        printf 'int main(void) { return 0; }\n' > "$migration/fixture.c"
+        if cmake -S "$migration" -B "$migration/build" \
+            -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+            -DBUILD_TESTING=OFF >"$tree/migration-initial.log" 2>&1; then
+            FUZZ_BUILD_DIR="$migration/build" \
+                bash "$migration/$component/fuzz/run_fuzzing_4h.sh" 1 1 \
+                >"$tree/migration.log" 2>&1 || fail "$component: compiler migration failed"
+            for setting in BUILD_TESTING:BOOL=OFF SHELLCLAVE_BUILD_TOOLS:BOOL=OFF SHELLCLAVE_BUILD_FUZZERS:BOOL=ON; do
+                grep -Fxq "$setting" "$migration/build/CMakeCache.txt" ||
+                    fail "$component: compiler migration lost $setting"
+            done
+        else
+            echo "SKIP: $component: GCC/G++ configuration unavailable"
+        fi
     fi
 done
 exit "$status"
