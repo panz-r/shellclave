@@ -123,6 +123,12 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY,
   /* Owner-local sorted descriptor index comparisons and record shifts. */
   SHELLSPLIT_TEST_WORK_OWNER_USE_INDEX,
+  /* Endpoint liveness census, pruning, and graph index remapping. */
+  SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION,
+  /* Capture endpoint census and final publication passes. */
+  SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS,
+  /* Allocation choice identity comparisons and updates. */
+  SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

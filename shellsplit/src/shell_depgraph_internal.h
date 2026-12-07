@@ -99,6 +99,7 @@ bool shellsplit_test_undo_target_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_optional_undo_join_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_allocation_choice_work_contract(void);
 bool shellsplit_test_read_frontier_reuse_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_scratch_presence_join_contract(void *workspace)

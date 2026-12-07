@@ -1035,11 +1035,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_process_guard_select(
 static SHELL_NONNULL(1) bool dep_allocation_choice_add(
     dep_allocation_choices_t *choices, dep_fd_route_t slot,
     shell_fd_occupancy_t domain, int low_state) {
-  for (uint32_t i = 0; i < choices->count; i++)
+  for (uint32_t i = 0; i < choices->count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
     if (choices->slots[i].value == slot.value)
       return true;
+  }
   if (choices->count == sizeof(choices->slots) / sizeof(choices->slots[0]))
     return false;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
   choices->slots[choices->count] = slot;
   choices->low_states[choices->count] = (int8_t)low_state;
   choices->domains[choices->count++] = domain;
@@ -1310,9 +1313,12 @@ static SHELL_NONNULL(1, 2) bool dep_process_add_choice(
     dep_route_set_t *slots, shell_fd_occupancy_t *domains, uint32_t slot,
     shell_fd_occupancy_t domain) {
   uint32_t i = 0;
-  for (; i < slots->count; i++)
+  for (; i < slots->count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
     if (slots->routes[i].value == slot)
       break;
+  }
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES);
   if (i == slots->count) {
     if (!dep_route_set_add(slots, (dep_fd_route_t){DEP_ROUTE_ALIAS, slot}))
       return false;
@@ -7924,6 +7930,26 @@ bool shellsplit_test_optional_undo_join_contract(void *workspace) {
       return false;
   }
   return true;
+}
+
+/* The two descriptor-allocation choice collectors both search by slot.
+ * Cover duplicates as well as insertion and the process-domain merge. */
+bool shellsplit_test_allocation_choice_work_contract(void) {
+  dep_allocation_choices_t choices = {0};
+  dep_route_set_t slots = {0};
+  shell_fd_occupancy_t domains[SHELL_DEP_TIME_MAX_EXTERNAL_FDS] = {{0}};
+  shell_fd_occupancy_t domain = {UINT64_MAX, UINT64_MAX};
+  shellsplit_test_source_scan_reset();
+  for (unsigned i = 0; i < 3; ++i) {
+    uint32_t slot = i == 1 ? 11 : 10;
+    if (!dep_allocation_choice_add(
+            &choices, (dep_fd_route_t){DEP_ROUTE_ALIAS, slot}, domain, -1) ||
+        !dep_process_add_choice(&slots, domains, slot, domain))
+      return false;
+  }
+  return choices.count == 2 && slots.count == 2 &&
+         shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES) == 9;
 }
 
 /* One path owns a scratch slot, another holds an ordinary descriptor.

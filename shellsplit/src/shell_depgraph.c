@@ -3602,6 +3602,7 @@ typedef struct {
   shell_avl_node_t pipe_index[SHELL_DEP_MAX_EDGES];
   uint32_t pipe_root;
   uint32_t pipe_use_count;
+  bool may_have_prunable_endpoints;
   /* Semantic expansion facts, independent of effective descriptor edges.
    * Child joins and endpoint compaction use the same node mapping as streams.
    * Recursive results live in the existing caller-owned workspace. */
@@ -12658,6 +12659,7 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
   bool setup[SHELL_DEP_MAX_NODES] = {false};
   bool any_discarded = false;
   for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
     const shell_dep_edge_t *current = &graph->edges[edge];
     if (current->type == SHELL_EDGE_WRITE)
       fed[current->to] = retained[current->to] = true;
@@ -12670,6 +12672,7 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
     }
   }
   for (uint32_t node = 0; node < graph->node_count; node++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
     if (graph->nodes[node].type != SHELL_NODE_ENDPOINT ||
         graph->nodes[node].endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE)
       continue;
@@ -12693,8 +12696,10 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
 
   uint32_t remap[SHELL_DEP_MAX_NODES];
   uint32_t kept_nodes = 0;
-  for (uint32_t node = 0; node < graph->node_count; node++)
+  for (uint32_t node = 0; node < graph->node_count; node++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
     remap[node] = discard[node] ? UINT32_MAX : kept_nodes++;
+  }
 
   /* Deferred stream uses record executions and TIME producers by their current
    * graph indices. Validate every owner and pipeline anchor before compaction:
@@ -12706,6 +12711,7 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
         streams->pipe_use_count > SHELL_DEP_MAX_EDGES)
       return false;
     for (uint32_t use = 0; use < streams->fd_import_use_count; use++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
       uint32_t owner = streams->fd_import_uses[use].owner;
       if (owner >= graph->node_count || discard[owner] ||
           (!dep_is_execution_node(graph, owner) &&
@@ -12718,6 +12724,7 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
       uint32_t count =
           list == 0 ? streams->capture_use_count : streams->pipe_use_count;
       for (uint32_t use = 0; use < count; use++) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
         uint32_t owner = uses[use].owner;
         if (owner >= graph->node_count || discard[owner] ||
             (!dep_is_execution_node(graph, owner) &&
@@ -12733,6 +12740,7 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
 
   uint32_t kept_edges = 0;
   for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
     shell_dep_edge_t current = graph->edges[edge];
     if (discard[current.from] || discard[current.to])
       continue;
@@ -12743,6 +12751,7 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
   graph->edge_count = kept_edges;
 
   for (uint32_t node = 0; node < graph->node_count; node++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
     if (discard[node])
       continue;
     shell_dep_node_t current = graph->nodes[node];
@@ -12771,16 +12780,23 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
       streams->unresolved_paths[remap[node]] = streams->unresolved_paths[node];
   }
   if (streams) {
-    for (uint32_t use = 0; use < streams->external_use_count; use++)
+    for (uint32_t use = 0; use < streams->external_use_count; use++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
       streams->external_uses[use].owner =
           remap[streams->external_uses[use].owner];
-    for (uint32_t use = 0; use < streams->fd_import_use_count; use++)
+    }
+    for (uint32_t use = 0; use < streams->fd_import_use_count; use++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
       streams->fd_import_uses[use].owner =
           remap[streams->fd_import_uses[use].owner];
-    for (uint32_t use = 0; use < streams->capture_use_count; use++)
+    }
+    for (uint32_t use = 0; use < streams->capture_use_count; use++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
       streams->capture_uses[use].owner =
           remap[streams->capture_uses[use].owner];
+    }
     for (uint32_t use = 0; use < streams->pipe_use_count; use++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
       streams->pipe_uses[use].owner = remap[streams->pipe_uses[use].owner];
       streams->pipe_uses[use].anchor = remap[streams->pipe_uses[use].anchor];
     }
@@ -12789,6 +12805,7 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
   if (streams) {
     streams->external_root = 0;
     for (uint32_t use = 0; use < streams->external_use_count; use++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
       uint32_t match = 0;
       streams->external_root = shell_avl_insert(
           streams->external_index, streams->external_root, use + 1,
@@ -15413,7 +15430,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                    range_node, group_node, max_nodes, max_edges,
                                    workspace, streams))
     return SHELL_DEP_EPARSE;
-  if (!dep_prune_unfed_endpoints(graph, streams))
+  if (streams->may_have_prunable_endpoints &&
+      !dep_prune_unfed_endpoints(graph, streams))
     return SHELL_DEP_EPARSE;
   return SHELL_DEP_OK;
 }
@@ -15477,8 +15495,11 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
     const shell_dep_graph_t *graph, const dep_subgraph_streams_t *streams,
     dep_fd_access_t access, dep_endpoint_list_t *endpoints) {
   endpoints->count = 0;
+  if (!streams->capture_use_count)
+    return;
   dep_import_join_t *scratch = streams->join;
   for (uint32_t i = 0; i < graph->node_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
     scratch->group_parent[i] = UINT32_MAX;
     scratch->capture_first_child[i] = UINT32_MAX;
     scratch->capture_next_child[i] = UINT32_MAX;
@@ -15514,6 +15535,7 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
    * the structural forest. A leaf never searches its ancestors. TIME nodes
    * without GROUP membership remain roots and retain their own endpoint. */
   for (uint32_t root_node = 0; root_node < graph->node_count; root_node++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
     if (scratch->group_parent[root_node] != UINT32_MAX)
       continue;
     uint32_t node = root_node;
@@ -15558,6 +15580,7 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
   uint32_t root = 0, count = 0;
   /* Keep the original use order when rendering the reconciled endpoints. */
   for (uint32_t i = 0; i < streams->capture_use_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
     const dep_stream_use_t *use = &streams->capture_uses[i];
     if (use->access != access ||
         (graph->nodes[use->owner].type == SHELL_NODE_GROUP &&
@@ -15568,6 +15591,7 @@ static SHELL_NONNULL(1, 2, 4) void dep_collect_capture_endpoints(
                           dep_stream_fd(use), access, use->anchor);
   }
   for (uint32_t i = 0; i < count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS);
     endpoints->nodes[i] = scratch->endpoints[i].owner;
     endpoints->fds[i] = dep_stream_fd(&scratch->endpoints[i]);
   }
@@ -15641,6 +15665,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
   if (!dep_merge_cwd_pool(&out->cwd_buf, &out_streams->cwd_index,
                           &subgraph->cwd_buf, cwd_capacity, cwd_offsets))
     return false;
+  out_streams->may_have_prunable_endpoints |=
+      subgraph_streams->may_have_prunable_endpoints;
   for (uint32_t i = 0; i < subgraph->node_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     out_streams->unresolved_paths[node_offset + i] =
@@ -15977,6 +16003,7 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_connect_substitution(
     if (!retain_unconnected)
       return true;
     uint32_t endpoint = out->node_count++;
+    out_streams->may_have_prunable_endpoints = true;
     out->nodes[endpoint].type = SHELL_NODE_ENDPOINT;
     out->nodes[endpoint].endpoint.reserved = DEP_ENDPOINT_PROCESS_PIPE;
     if (route_edge)
@@ -16010,6 +16037,7 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_connect_substitution(
   }
 
   uint32_t collector = out->node_count++;
+  out_streams->may_have_prunable_endpoints = true;
   out->nodes[collector].type = SHELL_NODE_ENDPOINT;
   out->nodes[collector].endpoint.reserved = 0;
   if (kind == DEP_SUBST_PROCESS_OUTPUT) {
@@ -16125,6 +16153,7 @@ static SHELL_NONNULL(1, 5, 6, 7, 10, 11) bool dep_install_process_pipe(
                                       streams))
     return false;
   uint32_t pipe = out->node_count++;
+  out_streams->may_have_prunable_endpoints = true;
   out->nodes[pipe].type = SHELL_NODE_ENDPOINT;
   out->nodes[pipe].endpoint.reserved = DEP_ENDPOINT_PROCESS_PIPE;
   for (uint32_t i = 0; i < endpoints.count; i++) {

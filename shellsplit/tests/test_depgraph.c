@@ -5400,6 +5400,30 @@ TEST(construction_stage_work_accounting) {
   pass_count++;
 }
 
+TEST(endpoint_compaction_work_accounting) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse("echo x > >(cat) >out", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION) > 0);
+#endif
+  pass_count++;
+}
+
+TEST(capture_endpoint_work_accounting) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse("echo \"$(echo x; echo y)\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS) >
+         0);
+#endif
+  pass_count++;
+}
+
 TEST(nested_capture_publication_scaling) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   static const char *units[] = {"true; ", "exec 3>&1; ", "unset unused; "};
@@ -16725,6 +16749,8 @@ int main(int argc, char **argv) {
   RUN(unconnected_process_redirect_replaces_descriptor);
   RUN(descriptor_metadata_scaling);
   RUN(construction_stage_work_accounting);
+  RUN(endpoint_compaction_work_accounting);
+  RUN(capture_endpoint_work_accounting);
   RUN(nested_capture_publication_scaling);
   RUN(indexed_named_route_mutations);
   RUN(conditional_named_binding_invalidation);
