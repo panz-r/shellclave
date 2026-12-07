@@ -438,10 +438,11 @@ static size_t serialize_node(const ast_node_t *node, char *buffer,
       snprintf(fd_str, sizeof(fd_str), "%d", fd);
       pos = append_str(buffer, buffer_size, pos, fd_str);
     } else if (group ||
-               (pos && buffer[pos - 1] >= '0' && buffer[pos - 1] <= '9')) {
-      /* Separate a generated closing brace from the redirect. A default
-       * redirect also must not turn a preceding numeric argument or
-       * command name into an explicit I/O number. */
+               (pos && ((buffer[pos - 1] >= '0' && buffer[pos - 1] <= '9') ||
+                        buffer[pos - 1] == '}'))) {
+      /* Separate a closing brace or numeric word from the redirect. A
+       * default redirect must not turn a preceding literal {name} or
+       * numeric argument into a named descriptor or explicit I/O number. */
       pos = append_str(buffer, buffer_size, pos, " ");
     }
     if (node->is_stderr_redirect) {

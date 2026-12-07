@@ -412,6 +412,31 @@ static int verify_generator_oracle(void) {
                                  default_redirects[i].expected, true);
   }
 
+  /* A default redirect adjacent to a literal {name} would instead
+   * allocate a named file descriptor and consume the argument. */
+  static const struct {
+    const char *target;
+    bool input;
+    bool append;
+    const char *expected;
+  } named_boundaries[] = {
+      {"/tmp/out", false, false, "echo {fd} > /tmp/out"},
+      {"/tmp/in", true, false, "echo {fd} < /tmp/in"},
+      {"/tmp/out", false, true, "echo {fd} >> /tmp/out"},
+  };
+  for (size_t i = 0; i < sizeof(named_boundaries) / sizeof(named_boundaries[0]);
+       i++) {
+    ast = shell_ast_create();
+    const char *args[] = {"{fd}"};
+    ast->root = shell_ast_add_redirect(
+        ast, shell_ast_add_command_with_args(ast, "echo", args, 1),
+        named_boundaries[i].target, -1, named_boundaries[i].input,
+        named_boundaries[i].append, false);
+    ast->has_valid_structure = true;
+    failed += verify_ast_fixture("default redirect after named fd word", ast,
+                                 named_boundaries[i].expected, true);
+  }
+
   /* A binary logical-list AST must retain its grouping even though Bash
    * gives && and || equal precedence and binds ; more loosely. */
   ast = shell_ast_create();
