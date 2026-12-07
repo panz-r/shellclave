@@ -2990,6 +2990,24 @@ TEST(bash_stdin_code_assignment_doc_ownership) {
 }
 TEST(bash_stdin_code_read_prefix_scope) {
   static const startup_filename_case_t cases[] = {
+      {"unset SUFFIX; export BASH_ENV=/dev/null; read -r BASH_ENV\"$SUFFIX\" "
+       "<<< /dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"unset SUFFIX; export ENV=/dev/null; read -r ENV\"$SUFFIX\" "
+       "<<< /dev/stdin; bash --posix -i -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"unset SUFFIX; export BASH_ENV=/dev/null; BASH_ENV=/dev/null "
+       "read -r BASH_ENV\"$SUFFIX\" <<< /dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null builtin read BASH_ENV "
+       "<<< /dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; ENV=/dev/null command builtin read ENV "
+       "<<< /dev/stdin; bash --posix -i -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null builtin command read "
+       "BASH_ENV <<< /dev/stdin; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
       {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null read BASH_ENV; bash "
        "-c :",
        "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},

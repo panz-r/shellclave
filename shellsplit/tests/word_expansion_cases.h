@@ -2246,7 +2246,7 @@ static const struct {
      false},
     {"exec {fd}>/tmp/read-route; f\\\nd=99 command builtin read f\\\nd <<<one; "
      "printf x >&$fd",
-     true, false},
+     false, false},
     {"exec {REPLY}>/tmp/read-route; REPLY=99 read <<<one; printf x >&$REPLY",
      true, false},
     {"exec {fd}>/tmp/read-route; fd=99 unset fd; printf x >&$fd", true, false},

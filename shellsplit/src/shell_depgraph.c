@@ -2214,14 +2214,28 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
 
     if (dep_token_static_equals(&executable, "read")) {
       shell_builtin_read_t roles = {.writing = SHELL_READ_OPTIONS};
+      /* Direct read and command read restore same-name prefixes; a
+       * final builtin wrapper writes through them instead. */
+      bool restores =
+          cmd->effective_command_wrapper != SHELL_DEP_COMMAND_BUILTIN;
+      bool bash_shadowed = restores && prefixes[node][0] != NULL;
+      bool posix_shadowed = restores && prefixes[node][1] != NULL;
       for (uint32_t i = cmd->effective_command_token + 1; i < cmd->token_count;
            ++i) {
         dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
         unsigned role = shell_builtin_read_word(&roles, word.start, word.len);
-        /* read restores same-name prefix bindings on return. */
-        if (role & SHELL_BUILTIN_ROLE_WRITE)
-          dep_stdin_note_written_name(&word, &state, prefixes[node][0] != NULL,
-                                      prefixes[node][1] != NULL);
+        if (!(role & SHELL_BUILTIN_ROLE_WRITE))
+          continue;
+        /* The shared role scanner can admit a projected dynamic target.
+         * Its literal spelling does not exclude either startup variable. */
+        if (role & SHELL_BUILTIN_ROLE_DYNAMIC) {
+          state.bash_env.possible |= state.bash_env.exported && !bash_shadowed;
+          state.posix_env.possible |=
+              state.posix_env.exported && !posix_shadowed;
+        } else {
+          dep_stdin_note_written_name(&word, &state, bash_shadowed,
+                                      posix_shadowed);
+        }
       }
     } else if (dep_token_static_equals(&executable, "getopts")) {
       shell_builtin_getopts_t roles = {.phases = SHELL_GETOPTS_OPTIONS};
@@ -4630,7 +4644,7 @@ typedef struct {
   const char *operation;
   uint32_t count;
   /* Only dynamic/captured argv needs per-version entry interpretation. */
-  bool active, ifs_restored, entry_dependent;
+  bool active, ifs_restored, entry_dependent, restores_prefixes;
 } dep_read_plan_t;
 
 enum {
@@ -6644,13 +6658,17 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
     return;
   bool dynamic = false;
   uint32_t effective = command;
+  shell_dep_command_wrapper_t wrapper;
   const dep_token_t *builtin = dep_effective_static_builtin(
-      tokens, command, &effective, &dynamic, NULL, NULL, NULL, NULL);
+      tokens, command, &effective, &dynamic, NULL, &wrapper, NULL, NULL);
   if (!builtin || dynamic ||
       shell_source_static_builtin_kind(builtin->start, builtin->len) !=
           SHELL_SOURCE_BUILTIN_READ)
     return;
   plan->active = true;
+  /* The final `builtin` wrapper writes through a temporary assignment;
+   * direct read and `command read` restore the shadowed binding. */
+  plan->restores_prefixes = wrapper != SHELL_DEP_COMMAND_BUILTIN;
   plan->operation = builtin->start;
   plan->default_effect = (dep_named_effect_t){.token = {"REPLY", 5},
                                               .kind = DEP_NAMED_EFFECT_TOKEN};
@@ -6754,8 +6772,9 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
             word->empty_effect.token = (dep_token_t){"IFS", 3};
           }
           if (word->empty_effect.token.len)
-            word->empty_restored = dep_prefix_assignment_contains(
-                prefixes, &word->empty_effect.token);
+            word->empty_restored = plan->restores_prefixes &&
+                                   dep_prefix_assignment_contains(
+                                       prefixes, &word->empty_effect.token);
         }
       }
     }
@@ -6765,10 +6784,11 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
     unsigned role = shell_builtin_read_word(&roles, token->start, token->len);
     if ((role & SHELL_BUILTIN_ROLE_WRITE) &&
         !(role & SHELL_BUILTIN_ROLE_DYNAMIC))
-      word->restored = dep_prefix_assignment_contains(prefixes, token);
+      word->restored = plan->restores_prefixes &&
+                       dep_prefix_assignment_contains(prefixes, token);
     dynamic_target |= (role & SHELL_BUILTIN_ROLE_DYNAMIC) != 0;
   }
-  if (dynamic_target)
+  if (dynamic_target && plan->restores_prefixes)
     plan->ifs_restored =
         dep_prefix_assignment_contains(prefixes, &(dep_token_t){"IFS", 3});
 }
@@ -6833,9 +6853,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   }
   bool dynamic_builtin = false;
   uint32_t effective_command = command;
-  const dep_token_t *builtin =
-      dep_effective_static_builtin(&tokens, command, &effective_command,
-                                   &dynamic_builtin, NULL, NULL, NULL, NULL);
+  shell_dep_command_wrapper_t wrapper;
+  const dep_token_t *builtin = dep_effective_static_builtin(
+      &tokens, command, &effective_command, &dynamic_builtin, NULL, &wrapper,
+      NULL, NULL);
   if (dynamic_builtin) {
     mutations->effects[mutations->count++] = (dep_named_effect_t){
         .token = tokens.tokens[command], .kind = DEP_NAMED_EFFECT_OPAQUE_UNSET};
@@ -6856,8 +6877,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   }
   shell_source_builtin_kind_t builtin_kind =
       shell_source_static_builtin_kind(builtin->start, builtin->len);
+  /* The final `builtin` wrapper bypasses ordinary restoration of a same-name
+   * temporary assignment for read and unset. */
+  bool restores_prefixes = wrapper != SHELL_DEP_COMMAND_BUILTIN;
   if (builtin_kind == SHELL_SOURCE_BUILTIN_UNSET) {
-    mutations->restored_prefixes = prefix_assignments;
+    mutations->restored_prefixes =
+        restores_prefixes ? prefix_assignments : NULL;
     shell_builtin_unset_t state = {.options = true};
     bool conditional_unsets = false;
     for (uint32_t i = effective_command + 1; i < tokens.count; i++) {
@@ -6878,7 +6903,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
          * remaining operands. */
         mutations->effects[mutations->count++] = (dep_named_effect_t){
             .token = *target, .kind = DEP_NAMED_EFFECT_OPAQUE_UNSET};
-        mutations->ifs_maybe_unset = !prefix_ifs.ifs_write;
+        mutations->ifs_maybe_unset =
+            !restores_prefixes || !prefix_ifs.ifs_write;
         continue;
       }
       {
@@ -6895,7 +6921,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
         mutations->effects[mutations->count++] = effect;
         if (dep_effect_is_ifs(effect.token.start, effect.token.len,
                               effect.kind) &&
-            !dep_prefix_assignment_contains(prefix_assignments, target)) {
+            (!restores_prefixes ||
+             !dep_prefix_assignment_contains(prefix_assignments, target))) {
           if (conditional_unsets)
             mutations->ifs_maybe_unset = true;
           else {
@@ -6909,7 +6936,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   }
 
   if (builtin_kind == SHELL_SOURCE_BUILTIN_READ) {
-    mutations->restored_prefixes = prefix_assignments;
+    mutations->restored_prefixes =
+        restores_prefixes ? prefix_assignments : NULL;
     shell_builtin_read_t state = {.writing = SHELL_READ_OPTIONS};
     for (uint32_t i = effective_command + 1; i < tokens.count; i++) {
       if (dep_skip_nonargument(&tokens, &i))
@@ -6922,7 +6950,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
       if (roles & SHELL_BUILTIN_ROLE_DYNAMIC) {
         mutations->effects[mutations->count++] = (dep_named_effect_t){
             .token = *target, .kind = DEP_NAMED_EFFECT_OPAQUE_WRITE};
-        if (!prefix_ifs.ifs_write)
+        if (!restores_prefixes || !prefix_ifs.ifs_write)
           dep_ifs_note(mutations, DEP_IFS_DIGITS, false);
         continue;
       }
@@ -6932,7 +6960,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
         mutations->effects[mutations->count++] = effect;
         if (dep_effect_is_ifs(effect.token.start, effect.token.len,
                               effect.kind) &&
-            !dep_prefix_assignment_contains(prefix_assignments, target))
+            (!restores_prefixes ||
+             !dep_prefix_assignment_contains(prefix_assignments, target)))
           dep_ifs_note(mutations, DEP_IFS_DIGITS, false);
       }
     }
@@ -12613,8 +12642,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_read_mutations(
     const dep_read_plan_t *plan, const dep_read_result_t *read,
     const dep_prefix_assignment_set_t *prefixes, const dep_route_state_t *state,
     const dep_route_journal_t *journal, dep_named_mutations_t *mutations) {
-  *mutations = (dep_named_mutations_t){.restored_prefixes = prefixes,
-                                       .operation = plan->operation};
+  *mutations = (dep_named_mutations_t){
+      .restored_prefixes = plan->restores_prefixes ? prefixes : NULL,
+      .operation = plan->operation};
   for (uint32_t i = 0; i < plan->count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_READ_INPUT);
     if (!(read->targets & (UINT64_C(1) << i)))

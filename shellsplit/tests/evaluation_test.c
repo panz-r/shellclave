@@ -4857,6 +4857,28 @@ static int run_presence(int argc, char **argv) {
       {"unset CONFIG; printf -v CONFIG %s value; [[ -v CONFIG ]]",
        SHELL_CONDITIONAL_TRUE},
       {"CONFIG=; read -t0 CONFIG; [[ -v CONFIG ]]", SHELL_CONDITIONAL_TRUE},
+      /* The final wrapper determines whether same-name temporary assignments
+       * are restored after these builtins. */
+      {"CONFIG=old; CONFIG=temp unset CONFIG; [[ -v CONFIG ]]",
+       SHELL_CONDITIONAL_TRUE},
+      {"CONFIG=old; CONFIG=temp builtin unset CONFIG; [[ -v CONFIG ]]",
+       SHELL_CONDITIONAL_FALSE},
+      {"CONFIG=old; CONFIG=temp command builtin unset CONFIG; [[ -v CONFIG ]]",
+       SHELL_CONDITIONAL_FALSE},
+      {"CONFIG=old; CONFIG=temp builtin command unset CONFIG; [[ -v CONFIG ]]",
+       SHELL_CONDITIONAL_TRUE},
+      {"unset CONFIG; CONFIG=temp read -n0 CONFIG; [[ -v CONFIG ]]",
+       SHELL_CONDITIONAL_FALSE},
+      {"unset CONFIG; CONFIG=temp builtin read -n0 CONFIG; [[ -v CONFIG ]]",
+       SHELL_CONDITIONAL_TRUE},
+      {"unset CONFIG; CONFIG=temp command builtin read CONFIG <<<a; "
+       "[[ -v CONFIG ]]",
+       SHELL_CONDITIONAL_TRUE},
+      {"unset CONFIG; CONFIG=temp builtin command read CONFIG <<<a; "
+       "[[ -v CONFIG ]]",
+       SHELL_CONDITIONAL_FALSE},
+      {"unset REPLY; REPLY=temp builtin read <<<a; [[ -v REPLY ]]",
+       SHELL_CONDITIONAL_TRUE},
       {"exec {fd}>&1 && { exec {fd}>&-; [[ -v fd ]]; }",
        SHELL_CONDITIONAL_TRUE},
       {"exec {fd}>&1 && { unset fd; [[ -v fd ]]; }", SHELL_CONDITIONAL_FALSE},
