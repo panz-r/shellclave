@@ -3520,11 +3520,225 @@ static bool blocked_array_assignment_word_boundary(void) {
   return true;
 }
 
+/* Cache keys must distinguish source views with different ownership of the
+ * same physical opening parenthesis, for both positive and negative facts. */
+static bool parenthesis_cache_array_context(void) {
+  static const struct {
+    const char *source;
+    bool plain_complete;
+    size_t plain_after;
+  } cases[] = {{"a=([a)]=x)", true, 4},
+               {"a=(case)", false, 0},
+               {"a=([a(]=x)", false, 0}};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    for (unsigned order = 0; order < 2; order++) {
+      shell_source_operation_begin(source, length);
+      for (unsigned scan = 0; scan < 4; scan++) {
+        bool array = (scan + order) % 2 == 0;
+        size_t after = 0;
+        bool complete = shell_source_find_balanced_parentheses(
+            array ? source : source + 2, array ? length : length - 2,
+            array ? 2 : 0, &after);
+        ok &= complete == (array || cases[i].plain_complete);
+        if (complete)
+          ok &= after == (array ? length : cases[i].plain_after);
+      }
+      shell_source_operation_end();
+    }
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool brace_fragment_extglob_context(void) {
+  static const char *const words[] = {"{a@(#),x}",   "{a@(case),x}",
+                                      "{a@(<<),x}",  "{a@\\\n(#),x}",
+                                      "{a@(a|b),x}", "{a@(x$(echo y)),z}"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++) {
+    size_t length = strlen(words[i]);
+    shell_source_operation_begin(words[i], length);
+    shell_source_brace_fragment_t fragment =
+        shell_source_scan_brace_fragment(words[i], length, 0);
+    shell_source_operation_end();
+    ok &= fragment.valid && fragment.complete && fragment.own_expands &&
+          fragment.dynamic && fragment.after == length;
+    char path[128];
+    int written = snprintf(path, sizeof(path), "%s/f", words[i]);
+    CHECK(written > 0 && (size_t)written < sizeof(path));
+    ok &= shell_process_classify_legacy_output_target(path, (size_t)written) ==
+          SHELL_PROCESS_LEGACY_REDIRECT_PATH;
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool control_list_pipeline_prefix_reset(void) {
+  static const struct {
+    const char *source;
+    shell_pipeline_time_mode_t time;
+    unsigned negations;
+  } cases[] = {
+      {"if :; then time case x in x) :;; esac; fi", SHELL_PIPE_TIME_DEFAULT, 0},
+      {"if :; then ! case x in x) :;; esac; fi", SHELL_PIPE_TIME_NONE, 1},
+      {"if time case x in x) :;; esac; then :; fi", SHELL_PIPE_TIME_DEFAULT, 0},
+      {"if :; then :; else ! case x in x) :;; esac; fi", SHELL_PIPE_TIME_NONE,
+       1},
+      {"if :; then :; elif time -p case x in x) :;; esac; then :; fi",
+       SHELL_PIPE_TIME_POSIX, 0},
+      {"if :; then time ! case x in x) :;; esac; fi", SHELL_PIPE_TIME_DEFAULT,
+       1}};
+  bool ok = true;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    const char *source = cases[i].source;
+    shell_parse_result_t result;
+    if (shell_parse_fast(source, strlen(source), &strict, &result) !=
+        SHELL_OK) {
+      ok = false;
+      continue;
+    }
+    bool found = false;
+    for (size_t g = 0; g < result.group_count; g++) {
+      const shell_group_t *group = &result.groups[g];
+      if (group->kind == SHELL_GROUP_CASE) {
+        found = true;
+        ok &= group->pipeline_time_mode == cases[i].time &&
+              group->pipeline_negation_count == cases[i].negations &&
+              group->case_first_clause != UINT16_MAX;
+      }
+    }
+    ok &= found;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, strlen(source), &commands, &count);
+    ok &= status == SHELL_TOKENIZE_OK;
+    bool body = false;
+    for (size_t c = 0; c < count; c++)
+      for (size_t t = 0; t < commands[c].token_count; t++) {
+        const shell_token_t *token = &commands[c].tokens[t];
+        body |= (token->group_kinds & SHELL_GROUP_CASE) && token->length == 1 &&
+                token->start[0] == ':';
+      }
+    ok &= body;
+    shell_commands_free(commands, count);
+  }
+  ok &= strict_tokenizer_status("while :; do time case x in x) :;; esac; done",
+                                SHELL_OK);
+  ok &= strict_tokenizer_status("while time case x in x) :;; esac; do :; done",
+                                SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool control_unmatched_parenthesis_validation(void) {
+  static const char *const invalid[] = {
+      "while :; do :; done )", "); while :; do :; done",
+      "while :; do :; done; { :; ) }", "coproc :; )"};
+  static const char *const valid[] = {
+      "( while :; do :; done )",
+      "while :; do :; done; ( : )",
+      "while :; do :; done; case x in (x) :;; esac",
+      "while :; do :; done; echo ')'",
+      "while :; do :; done; echo \\)",
+      "while :; do :; done; cat <<E\n)\nE"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    ok &= strict_tokenizer_status(invalid[i], SHELL_EPARSE);
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++)
+    ok &= strict_tokenizer_status(valid[i], SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool control_unfinished_subscript_validation(void) {
+  static const char *const invalid[] = {"while :; do :; done; a[",
+                                        "a[; while :; do :; done",
+                                        "while a[; do :; done",
+                                        "while :; do a[; done",
+                                        "coproc :; a[",
+                                        "while :; do :; done; a=1 b["};
+  static const char *const valid[] = {
+      "while :; do :; done; echo a[",
+      "while :; do :; done; > a[",
+      "while :; do :; done; a=1 >f a[",
+      "while :; do :; done; declare a[",
+      "while :; do :; done; a[0]=x",
+      "while :; do :; done; a'['",
+      "while :; do :; done; case x in (a[) :;; esac"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    ok &= strict_tokenizer_status(invalid[i], SHELL_EPARSE);
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++)
+    ok &= strict_tokenizer_status(valid[i], SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool control_orphan_case_terminator_validation(void) {
+  static const char *const invalid[] = {"while :; do :; done;;",
+                                        "while :; do :; done;&",
+                                        "while :; do :; done;;&",
+                                        "coproc : ;;",
+                                        "while :; do :; done; echo x;\\\n;",
+                                        "while :; do :; done; echo x;;"};
+  static const char *const valid[] = {
+      "while :; do :; done; case x in x) :;; esac",
+      "while :; do :; done; case x in x) :;& y) :;;& z) :;; esac",
+      "while :; do :; done; echo ';;'", "while :; do :; done; cat <<E\n;;\nE"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    ok &= strict_tokenizer_status(invalid[i], SHELL_EPARSE);
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++)
+    ok &= strict_tokenizer_status(valid[i], SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+/* A simple coproc cannot discharge an enclosing or later loop frame. */
+static bool control_coproc_list_completeness(void) {
+  static const char *const invalid[] = {
+      "while :; do coproc :", "coproc :; while :; do :",
+      "while :; do coproc :; done; for x in a; do :",
+      "coproc :; for x in a; do :", "coproc :; done"};
+  static const char *const valid[] = {"coproc :",
+                                      "while :; do coproc :; done",
+                                      "coproc :; while :; do :; done",
+                                      "coproc :; for x in a; do :; done",
+                                      "coproc echo 'done'",
+                                      "coproc echo 'case'",
+                                      "coproc case x in x) :;; esac",
+                                      "coproc W case x in x) :;; esac"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    ok &= strict_tokenizer_status(invalid[i], SHELL_EPARSE);
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++)
+    ok &= strict_tokenizer_status(valid[i], SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"parenthesis cache array context", parenthesis_cache_array_context},
+      {"brace fragment extglob context", brace_fragment_extglob_context},
+      {"control list pipeline prefix reset",
+       control_list_pipeline_prefix_reset},
+      {"control unmatched parenthesis validation",
+       control_unmatched_parenthesis_validation},
+      {"control unfinished subscript validation",
+       control_unfinished_subscript_validation},
+      {"control orphan case terminator validation",
+       control_orphan_case_terminator_validation},
+      {"control coproc list completeness", control_coproc_list_completeness},
       {"declaration array document boundary",
        declaration_array_document_boundary},
       {"declaration array adjacent hash", declaration_array_adjacent_hash},

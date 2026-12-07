@@ -33,6 +33,9 @@ enum {
   SHELL_SOURCE_INDEX_HEREDOC_BODY_EOF,
   SHELL_SOURCE_INDEX_HEREDOC_BODY_STRIP,
   SHELL_SOURCE_INDEX_HEREDOC_BODY_STRIP_EOF,
+  /* Compound-array parentheses own index punctuation and element words. */
+  SHELL_SOURCE_INDEX_ARRAY_PARENS,
+  SHELL_SOURCE_INDEX_UNCLOSED_ARRAY_PARENS,
 };
 typedef struct {
   uintptr_t begin, end, frontier;

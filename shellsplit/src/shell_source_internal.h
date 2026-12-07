@@ -2882,12 +2882,16 @@ static inline bool shell_source_find_parentheses_cached(const char *input,
       !pattern && before &&
       (input[before - 1] == '<' || input[before - 1] == '>') &&
       shell_source_logical_next_is(input, length, position, '(', NULL);
-  const unsigned found_kind = pattern ? SHELL_SOURCE_INDEX_EXTGLOB
+  bool compound_array =
+      !pattern && shell_source_compound_array_open(input, length, position);
+  const unsigned found_kind = pattern          ? SHELL_SOURCE_INDEX_EXTGLOB
+                              : compound_array ? SHELL_SOURCE_INDEX_ARRAY_PARENS
                               : adjacent_process_openers
                                   ? SHELL_SOURCE_INDEX_ADJACENT_PROCESS
                                   : SHELL_SOURCE_INDEX_PARENS;
   const unsigned failed_kind =
       pattern                    ? SHELL_SOURCE_INDEX_UNCLOSED_EXTGLOB
+      : compound_array           ? SHELL_SOURCE_INDEX_UNCLOSED_ARRAY_PARENS
       : adjacent_process_openers ? SHELL_SOURCE_INDEX_UNCLOSED_ADJACENT_PROCESS
                                  : SHELL_SOURCE_INDEX_UNCLOSED_PARENS;
   size_t height;
@@ -6588,8 +6592,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
                shell_source_logical_next_is(input, length, position, '(',
                                             &substitution_open)) {
       dynamic = true;
-      complete = shell_source_find_balanced_parentheses(
-          input, length, substitution_open, &after);
+      complete = shell_source_skip_extglob(input, length, position, &after);
     }
     if (dynamic) {
       previous = 'x';

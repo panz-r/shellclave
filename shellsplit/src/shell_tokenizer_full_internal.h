@@ -198,6 +198,7 @@ typedef struct {
   bool enabled, saw_case, failed, closed_case, case_terminator;
   size_t depth;
   bool arm_pending;
+  size_t coproc_case_at; /* Optional named/unnamed coproc case body. */
   shell_tokenized_compound_events_t *selectors;
 } shell_tokenizer_case_cursor_t;
 

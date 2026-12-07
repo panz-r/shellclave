@@ -2077,9 +2077,9 @@ static SHELL_NONNULL(1) bool control_function_name_starts(const char *input,
  * must still reject a simple command where Bash requires a compound body.
  * This is only a first-token predicate; the existing structural scanners own
  * the compound's detailed framing. */
-static SHELL_NONNULL(1) bool control_function_body_starts_compound(
-    const char *input, size_t input_length, size_t position) {
-  position = shell_source_skip_list_trivia(input, input_length, position);
+static SHELL_NONNULL(1) bool control_starts_compound(const char *input,
+                                                     size_t input_length,
+                                                     size_t position) {
   if (position >= input_length)
     return false;
   if (input[position] == '(' ||
@@ -2098,6 +2098,29 @@ static SHELL_NONNULL(1) bool control_function_body_starts_compound(
          keyword->kind == SHELL_KEYWORD_FOR ||
          keyword->kind == SHELL_KEYWORD_SELECT ||
          keyword->kind == SHELL_KEYWORD_CASE;
+}
+
+static SHELL_NONNULL(1) bool control_function_body_starts_compound(
+    const char *input, size_t input_length, size_t position) {
+  return control_starts_compound(
+      input, input_length,
+      shell_source_skip_list_trivia(input, input_length, position));
+}
+
+/* A coproc may name a following compound. Do not consume a simple command
+ * name as a coproc name, or cross a physical list terminator. */
+static SHELL_NONNULL(1) size_t
+    control_coproc_body_start(const char *input, size_t length, size_t start) {
+  if (control_starts_compound(input, length, start))
+    return start;
+  size_t end;
+  if (start < length &&
+      shell_source_skip_shell_word(input, length, start, &end) && end > start) {
+    size_t body = shell_source_skip_inline_continuations(input, length, end);
+    if (body > end && control_starts_compound(input, length, body))
+      return body;
+  }
+  return start;
 }
 
 typedef enum {
@@ -2215,8 +2238,10 @@ static SHELL_NONNULL(1) shell_control_syntax_t
      * at command position, and `fi` ends the compound. */
     if (command_start &&
         (keyword == SHELL_KEYWORD_IF || keyword == SHELL_KEYWORD_THEN ||
-         keyword == SHELL_KEYWORD_ELIF || keyword == SHELL_KEYWORD_ELSE))
+         keyword == SHELL_KEYWORD_ELIF || keyword == SHELL_KEYWORD_ELSE)) {
+      pipeline_prefix = semantic_pipeline_prefix_initial();
       continue;
+    }
     if (command_start && keyword == SHELL_KEYWORD_FI) {
       command_start = false;
       continue;
@@ -2249,6 +2274,7 @@ static SHELL_NONNULL(1) shell_control_syntax_t
         frame->body_started = true;
         frame->misplaced_marker = false;
         saw_control = true;
+        pipeline_prefix = semantic_pipeline_prefix_initial();
         continue;
       }
       if ((frame->type == CONTROL_FRAME_LOOP &&
@@ -2339,7 +2365,16 @@ static SHELL_NONNULL(1) shell_control_syntax_t
           shell_source_match_pipeline_negator(input, input_length, after,
                                               &negator_after))
         return SHELL_CONTROL_SYNTAX_PREFIX;
-      return SHELL_CONTROL_SYNTAX_COMPLETE;
+      size_t body = control_coproc_body_start(input, input_length, after);
+      if (control_starts_compound(input, input_length, body)) {
+        /* Retain the existing diagnostic treatment of a compound coproc. */
+        return SHELL_CONTROL_SYNTAX_COMPLETE;
+      }
+      /* A simple coprocess is one command, not the end of the enclosing
+       * source. Keep all pending loop frames and examine subsequent lists. */
+      saw_control = true;
+      command_start = false;
+      continue;
     } else if (keyword == SHELL_KEYWORD_CASE) {
       if (list_parses_case && !saw_control)
         return SHELL_CONTROL_SYNTAX_NONE;
@@ -2360,6 +2395,8 @@ static SHELL_NONNULL(1) shell_control_syntax_t
           .misplaced_marker = false,
       };
       saw_control = true;
+      if (keyword == SHELL_KEYWORD_WHILE || keyword == SHELL_KEYWORD_UNTIL)
+        pipeline_prefix = semantic_pipeline_prefix_initial();
       continue;
     }
     /* Any first simple-command word, including an assignment prefix, consumes
@@ -2911,6 +2948,10 @@ static shell_error_t shell_list_validate_substitutions(const char *input,
   shell_token_t token;
   for (;;) {
     shell_tokenizer_case_words_t words = {0};
+    int prior_paren_depth = tokenizer.paren_depth;
+    uint8_t prior_prefix = tokenizer.lexical_prefix;
+    size_t prior_word_end = tokenizer.lexical_operand_end;
+    bool prior_redirect = tokenizer.lexical_redirect_operand;
     if (!shell_tokenizer_next_case_structured(&tokenizer, &cases, &token,
                                               &words))
       break;
@@ -2930,6 +2971,33 @@ static shell_error_t shell_list_validate_substitutions(const char *input,
     if (token.position > input_length ||
         token.length > input_length - token.position)
       return SHELL_EPARSE;
+    /* Unsupported control compounds bypass the full list grammar. They
+     * cannot make an unmatched lexical closer or a bare clause terminator
+     * valid. The structured case iterator has already consumed arm headers
+     * and converted owned clause terminators to ordinary list separators. */
+    if (require_complete &&
+        ((token.type == SHELL_TOKEN_GROUP_END && token.start[0] == ')' &&
+          prior_paren_depth == 0) ||
+         token.type == SHELL_TOKEN_CASE_TERMINATE ||
+         token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+         token.type == SHELL_TOKEN_CASE_TEST_NEXT))
+      return SHELL_EPARSE;
+    /* A leading NAME[ can own structural punctuation only when the
+     * forward lexer authorizes that role. A failed subscript frame must
+     * not fall back to an ordinary word in the unsupported-control path. */
+    if (require_complete && control_token_is_word(&token) &&
+        (prior_prefix & LEXICAL_ASSIGNMENT_ALLOWED) &&
+        !(prior_prefix & LEXICAL_SUBSCRIPT_BLOCKED) &&
+        !(prior_redirect && prior_word_end == 0) &&
+        (!prior_word_end ||
+         !shell_tokenizer_token_continues_word(&token, prior_word_end))) {
+      size_t open = shell_source_prefix_identifier_end(input, input_length,
+                                                       token.position);
+      size_t after;
+      if (open > token.position && open < input_length && input[open] == '[' &&
+          !shell_source_skip_array_subscript(input, input_length, open, &after))
+        return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
+    }
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       /* The compound token includes grammar and comments. Only its operands
        * are word-expansion spans; conditional parsing owns the trivia. */
@@ -4602,7 +4670,17 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
     bool after_compound = state->lexical_compound_end;
     if (!shell_tokenizer_next_unstructured(state, token))
       return false;
-    if (at_command && token_is_plain_word(input, length, token, "case")) {
+    if (at_command && token_is_plain_word(input, length, token, "coproc")) {
+      size_t start = shell_source_skip_inline_continuations(
+          input, length, token->position + token->length);
+      size_t body = control_coproc_body_start(input, length, start);
+      if (shell_source_match_plain_word(input, length, body, "case", 4, NULL))
+        cursor->coproc_case_at = body;
+    }
+    if ((at_command || (cursor->coproc_case_at != 0 &&
+                        token->position == cursor->coproc_case_at)) &&
+        token_is_plain_word(input, length, token, "case")) {
+      cursor->coproc_case_at = 0;
       shell_source_case_header_t header;
       size_t end = token->position + token->length;
       if (cursor->depth == SHELL_MAX_GROUPS) {
