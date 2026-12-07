@@ -1100,6 +1100,62 @@ cases.update({
     "echo A[0]=x ssh worker.internal": "echo A[0]=x ssh worker.internal",
 })
 cases.update({
+    # curl authentication operands can contain credentials without marker
+    # names, and short clusters can spell those options too.
+    'curl -u alice:opaque https://worker.internal/file': None,
+    'curl --user=alice:opaque https://worker.internal/file': None,
+    'curl -U alice:opaque https://worker.internal/file': None,
+    'curl --proxy-user alice:opaque https://worker.internal/file': None,
+    'curl -vu"alice:opaque" https://worker.internal/file': None,
+    'curl -b session_id=opaque https://worker.internal/file': None,
+    'curl --tlsuser alice https://worker.internal/file': None,
+    "env curl --use'r'=alice:opaque https://worker.internal/file": None,
+    'echo $(curl -u alice:opaque https://worker.internal/file)': None,
+    "c'url' -u alice:$VALUE https://worker.internal/file": None,
+    'curl -ooutput -XPUT https://worker.internal/file':
+        'curl -ooutput -XPUT https://example.invalid/org/repo',
+    'curl --user-agent sample https://worker.internal/file':
+        'curl --user-agent sample https://example.invalid/org/repo',
+    # A host-keyed connection override cannot be retained independently
+    # of the URL whose authority is normalized.
+    'curl --resolve worker.internal:443:192.0.2.42 https://worker.internal/file': None,
+    'curl --resolve=worker.internal:443:192.0.2.42 https://worker.internal/file': None,
+    'curl --connect-to worker.internal:443:other.internal:443 https://worker.internal/file': None,
+    'curl -x proxy.internal:8080 https://worker.internal/file': None,
+    'curl -vxproxy.internal:8080 https://worker.internal/file': None,
+    'curl --preproxy proxy.internal:8080 https://worker.internal/file': None,
+    'curl --noproxy worker.internal https://worker.internal/file': None,
+    'curl --socks5-hostname proxy.internal:1080 https://worker.internal/file': None,
+    'echo $(curl --connect-to worker.internal:443:other.internal:443 https://worker.internal/file)': None,
+    # Proxy settings also enter through the environment, independently of
+    # curl's argv; exclusion lists must stay consistent with the URL host.
+    'NO_PROXY=worker.internal curl https://worker.internal/file': None,
+    'no_proxy=worker.internal,other.internal curl https://worker.internal/file': None,
+    'HTTPS_PROXY=proxy.internal:8080 curl https://worker.internal/file': None,
+    'http_proxy=proxy.internal:8080 curl http://worker.internal/file': None,
+    'env HTT"PS_PROXY"=proxy.internal:8080 curl https://worker.internal/file': None,
+    'NO_PROXY+=worker.internal curl https://worker.internal/file': None,
+    'echo "$NO_PROXY"': 'echo "$NO_PROXY"',
+    # Signing identities are distinct from commit authorship identities.
+    'git -c user.signingKey=alice status': None,
+    'git -c user.signingkey=0123456789abcdef status': None,
+    'git -c gpg.ssh.defaultKeyCommand="ssh -l alice" status': None,
+    "g'it' -c user.signing'Key'=alice status": None,
+    'echo $(git -c user.signingKey=alice status)': None,
+    'git -c commit.gpgsign=true status': 'git -c commit.gpgsign=true status',
+    # Assign remote-transfer operand roles before matching bare IPv6 text.
+    'rsync cafe::': 'rsync example.invalid::',
+    'rsync cafe::/': 'rsync example.invalid::/',
+    'rsync cafe::/module .': 'rsync example.invalid::/module .',
+    'rsync a:b::c .': 'rsync example.invalid:b::c .',
+    'scp a:b::c .': 'scp example.invalid:b::c .',
+    'sftp a:b::c': 'sftp example.invalid:b::c',
+    "scp 'a:b::c' .": "scp 'example.invalid:b::c' .",
+    'echo a:b::c': 'echo 2001:db8::1',
+    'ping 01.2.3.4': 'ping 192.0.2.1',
+
+})
+cases.update({
     # Dynamic env operands and command-valued Git/rsync settings.
     "env 'X'=$VALUE ssh worker.internal": None,
     'env "X=$VALUE" ssh worker.internal': None,

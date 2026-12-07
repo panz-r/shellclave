@@ -135,7 +135,8 @@ REJECT = re.compile(
 # forms all place the identifying key in the command text. SSH transports,
 # proxy endpoints, and URL-valued configuration are likewise opaque.
 GIT_SENSITIVE_CONFIG_KEY = re.compile(
-    r"(?:\b|(?<=c))(?:(?:user|author|committer)\.(?:name|email)|core\.sshcommand|"
+    r"(?:\b|(?<=c))(?:(?:user|author|committer)\.(?:name|email)|"
+    r"user\.signingkey|gpg\.ssh\.defaultkeycommand|core\.sshcommand|"
     r"http\.proxy|remote\.[^\s'\"=]+\.(?:proxy|url|pushurl)|"
     r"url\.[^\s'\"]+?\.(?:insteadof|pushinsteadof))\b",
     re.IGNORECASE,
@@ -160,14 +161,38 @@ def _git_sensitive_spelling(text: str) -> bool:
                 or GIT_FALLBACK_EMAIL_ASSIGNMENT.search(text))
 
 
-# Git also takes author/committer identity directly from its environment.
-# Git and rsync can take an entire transport command from an environment
-# variable. Its argument roles cannot be checked by the outer word scanner.
-# RSYNC_PROXY is an identifying host:port pair.
-# Match assignments, not references to these variable names.
+# rsync can execute a command supplied in this environment variable.
 SENSITIVE_ENV_ASSIGNMENT = re.compile(
     r"\bRSYNC_CONNECT_PROG\+?="
 )
+
+# These curl options can carry credentials or define host-specific routes
+# that must stay consistent with the URL authority.
+CURL_SENSITIVE_OPTIONS = frozenset({
+    "--user", "--proxy-user", "--tlsuser", "--proxy-tlsuser", "--cookie",
+    "--resolve", "--connect-to", "--proxy", "--proxy1.0", "--preproxy",
+    "--noproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname",
+})
+CURL_SHORT_OPERANDS = frozenset("AEbCcDdeFHhKmoPQrTtUuwXxYyz")
+
+
+def _curl_sensitive_option(value: str) -> bool:
+    if value.startswith("--"):
+        return value.split("=", 1)[0] in CURL_SENSITIVE_OPTIONS
+    if value.startswith("-"):
+        for char in value[1:]:
+            if char in "uUbx":
+                return True
+            if char in CURL_SHORT_OPERANDS:
+                # The rest of the cluster belongs to this option's operand.
+                break
+    return False
+
+
+def _curl_sensitive_spelling(text: str) -> bool:
+    return (re.search(r"(?<![A-Za-z0-9_])curl(?![A-Za-z0-9_])", text) is not None
+            and any(_curl_sensitive_option(word)
+                    for word in re.split(r"[\s;|&()<>]+", text)))
 
 # Only known flag prefixes are scanned, as for OpenSSH clusters below.
 RSYNC_CLUSTER_FLAGS = "0468aAbcCdDEFghHiIJkKlLmnNoOpPqRrsStUuVvWxyXz"
@@ -674,6 +699,7 @@ def _require_no_opaque_endpoint(
             or GIT_IDENTITY_ASSIGNMENT.search(spelling)
             or SENSITIVE_ENV_ASSIGNMENT.search(spelling)
             or TRANSPORT_ASSIGNMENT.search(spelling)
+            or _curl_sensitive_spelling(spelling)
             or any(pattern.search(spelling) for pattern in deny)
             or ("git" in spelling.lower() and _git_sensitive_spelling(spelling))):
         raise _Unanonymizable
@@ -1027,10 +1053,7 @@ def _normalize_ipv4_literals(command: str) -> str:
 
 
 def _is_ipv4_address(value: str) -> bool:
-    try:
-        return isinstance(ipaddress.ip_address(value), ipaddress.IPv4Address)
-    except ValueError:
-        return False
+    return IPV4_ADDRESS.fullmatch(value) is not None
 
 
 def _next_operand(words: list[tuple[int, int, str]], index: int) -> int:
@@ -1756,7 +1779,7 @@ def _normalize_network_redirect(raw: str) -> str | None:
 
 TRANSPORT_ASSIGNMENT = re.compile(
     r"(?<![A-Za-z0-9_])(GIT_SSH_COMMAND|RSYNC_RSH|RSYNC_PROXY|"
-    r"(?:http|https|all|no)_proxy|(?:HTTP|HTTPS|ALL|NO)_PROXY)(\+?=)"
+    r"(?i:(?:http|https|ftp|all|no)_proxy))(\+?=)"
 )
 ASSIGNMENT_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local"})
 
@@ -2623,6 +2646,8 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
     try:
         git_present = "git" in command.lower()
         git_sensitive_present = False
+        curl_present = False
+        curl_sensitive_present = False
         possible_let = re.search(r"(?<![A-Za-z0-9_])let(?![A-Za-z0-9_])", command) is not None
         for start, end, kind in _shell_words(command, deny=deny):
             if kind != "word":
@@ -2639,6 +2664,8 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
                 git_present = True
             spelling = literal if literal is not None else _dynamic_rejection_spelling(raw)
             git_sensitive_present |= _git_sensitive_spelling(spelling)
+            curl_present |= literal is not None and literal.rsplit("/", 1)[-1] == "curl"
+            curl_sensitive_present |= _curl_sensitive_option(spelling)
             if literal is None:
                 fragments = _literal_word_value(raw, decode_ansi_c=True,
                                                 inspect_dynamic=True)
@@ -2673,7 +2700,8 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
             _reject_partial_quoted_paths(literal)
         # In particular, replacing a URI in a url.*.insteadOf key could
         # consume the key suffix and assignment before contextual checks.
-        if git_present and git_sensitive_present:
+        if ((git_present and git_sensitive_present)
+                or (curl_present and curl_sensitive_present)):
             raise _Unanonymizable
     except _Unanonymizable:
         return None
