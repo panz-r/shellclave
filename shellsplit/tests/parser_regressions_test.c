@@ -4644,11 +4644,389 @@ static bool list_loop_header_validation(void) {
   return true;
 }
 
+static bool quoted_backtick_brace_dispatch(void) {
+  static const char *const valid[] = {
+      "echo \"`{ :; }`\"",  "echo \"`{ :; }`x\"; :", "echo \"`{ :; } `\"",
+      "echo \"` { :; }`\"", "echo \"${x:-{}}\"; :",  "echo \"`echo x`\"",
+  };
+  bool ok =
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  /* A complete quoted word must not swallow a following list. */
+  const char *source = "echo \"`{ :; }`x\"; :";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  bool separator = false;
+  ok &= shell_tokenizer_init(&state, source, strlen(source), NULL);
+  while (shell_tokenizer_next(&state, &token))
+    separator |= token.type == SHELL_TOKEN_SEMICOLON;
+  ok &= separator && !state.in_quotes;
+  CHECK(ok);
+  return true;
+}
+
+static bool arithmetic_for_separator_count(void) {
+  static const char *const invalid[] = {
+      "for ((i=0)); do :; done",           "for ((i=0;i<2)); do :; done",
+      "for ((i=0;i<2;i++;x)); do :; done", "for ((i=\";\";i<2)); do :; done",
+      "echo $(for ((i=0)); do :; done)",
+  };
+  static const char *const valid[] = {
+      "for ((;;)); do :; done",
+      "for ((i=0;i<2;i++)); do :; done",
+      "for ((i=$(printf \";\");i<3;i++)); do :; done",
+      "for ((i=\";\";i<3;i++)); do :; done",
+      "for ((i=${x:-;};i<3;i++)); do :; done",
+      "for ((i=1\\;2;i<3;i++)); do :; done",
+      "for ((i=(1;2);i<3)); do :; done",
+      "for ((i=a[1;2];i<3)); do :; done",
+      "echo $(for ((;;)); do :; done)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool case_arm_compound_scope(void) {
+  static const char *const invalid[] = {
+      "while :; do :; done; case x in x) ( :;; y) : );; esac",
+      "while :; do :; done; case x in x) { :;; y) :; };; esac",
+      "echo $(while :; do :; done; case x in x) if :; then :;; y) :; fi;; "
+      "esac)",
+      "while :; do :; done; case x in x) { :;& y) :; };; esac",
+      "while :; do :; done; case x in x) { :;;& y) :; };; esac",
+  };
+  static const char *const valid[] = {
+      "while :; do :; done; case x in x) ( : );; y) :;; esac",
+      "while :; do :; done; case x in x) { :; };; y) :;; esac",
+      "echo $(while :; do :; done; case x in x) if :; then :; fi;; y) :;; "
+      "esac)",
+      "echo $(while :; do :; done; if :; then case x in x) :;; y) :;; esac; "
+      "fi)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool modifier_only_binary_operand(void) {
+  static const char *const invalid[] = {
+      "while :; do :; done; time | :",
+      "while :; do :; done; time -p | :",
+      "while :; do :; done; time -- | :",
+      "while :; do :; done; time ! | :",
+      "while :; do :; done; time && :",
+      "while :; do :; done; time || :",
+      "while :; do :; done; ! | :",
+      "while :; do :; done; ! && :",
+      "echo $(while :; do :; done; time | :)",
+  };
+  static const char *const valid[] = {
+      "while :; do :; done; time ; :",
+      "while :; do :; done; time : | :",
+      "while :; do :; done; time -p : && :",
+      "while :; do :; done; : | time",
+      "while :; do :; done; : | time -p",
+      "while :; do :; done; echo time | :",
+      "while :; do :; done; \"time\" | :",
+      "while :; do :; done; time a=1 | :",
+      "while :; do :; done; time >f | :",
+      "while :; do :; done; time ! : | :",
+      "while :; do :; done; time # comment\n:",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool conditional_marker_order(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; if :; fi)",
+      "echo $(while :; do :; done; if :; else :; fi)",
+      "echo $(while :; do :; done; if :; then :; then :; fi)",
+      "echo $(while :; do :; done; if :; then :; else :; elif :; then :; fi)",
+      "echo $(while :; do :; done; if :; then :; else :; else :; fi)",
+      "echo $(while :; do :; done; if :; then :)",
+      "echo $(while :; do :; done; then :)",
+      "echo $(while :; do :; done; fi)",
+  };
+  static const char *const valid[] = {
+      "echo $(while :; do :; done; if :; then :; fi)",
+      "echo $(while :; do :; done; if :; then :; elif :; then :; else :; fi)",
+      "echo $(while :; do :; done; if :; then if :; then :; fi; fi)",
+      "echo $(while :; do :; done; if :; then echo then else fi; fi)",
+      "echo $(while :; do :; done; if :; then >f; fi)",
+      "echo $(while :; do :; done; if :; then :; elif :; then :; elif :; then "
+      ":; fi)",
+      "echo $(while :; do :; done; for then in a; do :; done)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool conditional_marker_scope(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; if :; then ( :; fi ))",
+      "echo $(while :; do :; done; if :; then { :; fi; })",
+      "echo $(while :; do :; done; ( if :; then :; ) fi)",
+      "echo $(while :; do :; done; { if :; then :; } fi)",
+      "echo $(while :; do :; done; if :; then case x in x) :; fi;; esac)",
+  };
+  static const char *const valid[] = {
+      "echo $(while :; do :; done; if :; then ( : ); fi)",
+      "echo $(while :; do :; done; if :; then { :; }; fi)",
+      "echo $(while :; do :; done; ( if :; then :; fi ))",
+      "echo $(while :; do :; done; { if :; then :; fi; })",
+      "echo $(while :; do :; done; if :; then case x in x) :;; esac; fi)",
+      "echo $(while :; do :; done; case x in x) if :; then :; fi;; esac)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool mixed_group_delimiter_order(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; ( { :; ) })",
+      "echo $(while :; do :; done; { ( :; } ))",
+  };
+  static const char *const valid[] = {
+      "echo $(while :; do :; done; ( { :; } ))",
+      "echo $(while :; do :; done; { ( : ); })",
+      "echo $(while :; do :; done; f() { :; })",
+      "echo $(while :; do :; done; f() ( : ))",
+      "echo $(while :; do :; done; echo \"( }\")",
+      "echo $(while :; do :; done; cat <<E\n{ )\nE\n)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool pending_conditional_operand(void) {
+  static const char *const invalid[] = {
+      "while :; do if : | then :; fi; done",
+      "while :; do if :; then : | fi; done",
+      "echo $(while :; do :; done; if :; then : && fi)",
+      "echo $(while :; do :; done; if :; then : | else :; fi)",
+      "echo $(while :; do :; done; if :; then : || elif :; then :; fi)",
+      "while :; do if : | # continuation\nthen :; fi; done",
+  };
+  static const char *const valid[] = {
+      "while :; do if : | :; then :; fi; done",
+      "while :; do if :; then : && :; fi; done",
+      "echo $(while :; do :; done; if :; then : |\n:; fi)",
+      "while :; do if :; then echo then; else echo fi; fi; done",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool pending_loop_operand(void) {
+  static const char *const invalid[] = {
+      "while : | do :; done",
+      "while :; do : | done",
+      "while :; do : && done",
+      "until : || do :; done",
+      "echo $(while :; do : | # continuation\ndone)",
+  };
+  static const char *const valid[] = {
+      "while : | :; do :; done",          "while :; do : && :; done",
+      "echo $(while :; do : |\n:; done)", "while :; do echo done; done",
+      "while :; do : | echo do; done",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool pending_pipe_negation_role(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; : | ! :)",
+      "echo $(while :; do :; done; : |\n! :)",
+      "echo $(while :; do :; done; : |& ! :)",
+      "echo $(while :; do :; done; : | # continuation\n! :)",
+      "while :; do :; done; : | ! :",
+  };
+  static const char *const valid[] = {
+      "echo $(while :; do :; done; : || ! :)",
+      "echo $(while :; do :; done; : | !word)",
+      "echo $(while :; do :; done; : | '!')",
+      "echo $(while :; do :; done; : | ( ! : ))",
+      "echo $(while :; do :; done; : |& echo !)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool pending_pipe_time_role(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; : |\n\ntime :)",
+      "echo $(while :; do :; done; : |&\ntime :)",
+      "echo $(while :; do :; done; : | # continuation\n\ntime :)",
+  };
+  static const char *const valid[] = {
+      "echo $(while :; do :; done; : | time :)",
+      "echo $(while :; do :; done; : |\ntime :)",
+      "echo $(while :; do :; done; : | \\\n time :)",
+      "echo $(while :; do :; done; : |\n\n\"time\" :)",
+      "echo $(while :; do :; done; : || time :)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool simple_command_group_boundary(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; echo ( : ))",
+      "echo $(while :; do :; done; x=1 ( : ))",
+      "echo $(while :; do :; done; >f ( : ))",
+      "while :; do echo ( : ); done",
+      "while :; do :; done; echo (:)",
+  };
+  static const char *const valid[] = {
+      "echo $(while :; do :; done; echo \"( : )\")",
+      "echo $(while :; do :; done; ( : ))",
+      "while :; do : | ( : ); done",
+      "while :; do time ( : ); done",
+      "while :; do function f ( : ); done",
+      "while :; do a=(x y); done",
+      "coproc W declare a=(x)#foo",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool orphan_brace_word_role(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; })",
+      "while :; do :; done; }",
+      "echo $(while :; do }; done)",
+      "echo $(while :; do :; done; : | })",
+  };
+  static const char *const valid[] = {
+      "while :; do :; done; echo }",
+      "while :; do :; done; echo > }",
+      "while :; do :; done; ( echo } )",
+      "while :; do :; done; echo \"}\"",
+      "while :; do :; done; \\}",
+      "while :; do :; done; }x",
+      "while :; do { :; }; done",
+      "while :; do case x in }) :;; esac; done",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool implicit_prefix_closer(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; time)",
+      "echo $(while :; do :; done; time -p)",
+      "echo $(while :; do :; done; time !)",
+      "echo $(while :; do :; done; !)",
+      "while :; do :; done; ( time )",
+      "while :; do time done",
+      "echo <(while :; do :; done; time)",
+  };
+  static const char *const valid[] = {
+      "while :; do :; done; time",
+      "echo $(while :; do :; done; time;)",
+      "echo `while :; do :; done; time`",
+      "while :; do :; done; { time; }",
+      "while :; do time; done",
+      "echo $(while :; do :; done; time ! :)",
+      "while :; do :; done; ( time; )",
+      "while :; do !; done",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool empty_case_with_loop(void) {
+  static const char *const valid[] = {
+      "while :; do case x in esac; done",
+      "for x in a; do case x in esac; done",
+      "echo $(while :; do :; done; case x in esac)",
+      "while :; do case esac in esac; done",
+      "while :; do case x in # no arms\nesac; done",
+      "while :; do case x in x) :;; esac done",
+  };
+  bool ok =
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool case_pattern_control_word_role(void) {
+  static const char *const valid[] = {
+      "while :; do case x in do) :;; done) :;; esac; done",
+      "while :; do case x in done) :;; esac; done",
+      "while :; do case x in do|done) :;; esac; done",
+      "echo $(while :; do case x in done) :;; esac; done)",
+      "while :; do case x in then) :;; esac; done",
+      "while :; do case x in (then) :;; esac; done",
+      "while :; do case x in in) :;; esac; done",
+      "while :; do case x in (done) :;; esac; done",
+  };
+  bool ok =
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"quoted backtick brace dispatch", quoted_backtick_brace_dispatch},
+      {"arithmetic for separator count", arithmetic_for_separator_count},
+      {"case arm compound scope", case_arm_compound_scope},
+      {"modifier only binary operand", modifier_only_binary_operand},
+      {"conditional marker order", conditional_marker_order},
+      {"conditional marker scope", conditional_marker_scope},
+      {"mixed group delimiter order", mixed_group_delimiter_order},
+      {"pending conditional operand", pending_conditional_operand},
+      {"pending loop operand", pending_loop_operand},
+      {"pending pipe negation role", pending_pipe_negation_role},
+      {"pending pipe time role", pending_pipe_time_role},
+      {"simple command group boundary", simple_command_group_boundary},
+      {"orphan brace word role", orphan_brace_word_role},
+      {"implicit prefix closer", implicit_prefix_closer},
+      {"empty case with loop", empty_case_with_loop},
+      {"case pattern control word role", case_pattern_control_word_role},
       {"parenthesis cache array context", parenthesis_cache_array_context},
       {"brace fragment extglob context", brace_fragment_extglob_context},
       {"control list pipeline prefix reset",
