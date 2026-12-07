@@ -5421,6 +5421,75 @@ static SHELL_NONNULL(1, 4) inline bool shell_source_skip_complete_shell_word(
   return true;
 }
 
+/* A compound assignment contains element words, not a command list. Only
+ * an element-leading, unquoted [subscript]= or [subscript]+= owns an index.
+ * Keep raw offsets so the index and value can use different lexical scopes.
+ * last_index_close is a bounded negative prefilter, computed once per body;
+ * ordinary bracket patterns need not build subscript framing facts. */
+typedef struct {
+  size_t position, last_index_close;
+} shell_source_array_elements_t;
+
+typedef struct {
+  size_t start, value, end;
+  bool word;
+} shell_source_array_element_t;
+
+static inline SHELL_NONNULL(1) shell_source_array_elements_t
+    shell_source_array_elements(const char *input, size_t length) {
+  shell_source_array_elements_t elements = {0};
+  for (size_t cursor = length; cursor != 0;) {
+    --cursor;
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      break;
+    if (input[cursor] != ']')
+      continue;
+    size_t op = shell_source_logical_following(input, length, cursor);
+    if (op < length && input[op] == '+')
+      op = shell_source_logical_following(input, length, op);
+    if (op < length && input[op] == '=') {
+      elements.last_index_close = cursor;
+      break;
+    }
+  }
+  return elements;
+}
+
+static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
+    const char *input, size_t length, shell_source_array_elements_t *elements,
+    shell_source_array_element_t *element) {
+  size_t start =
+      shell_source_skip_list_trivia(input, length, elements->position);
+  if (start >= length || shell_source_work_exhausted())
+    return false;
+  *element = (shell_source_array_element_t){
+      .start = start, .value = start, .word = true};
+  size_t after;
+  if (input[start] == '[' && start < elements->last_index_close &&
+      shell_source_skip_array_subscript(input, length, start, &after)) {
+    size_t op = shell_source_skip_escaped_line_endings(input, length, after);
+    if (op < length && input[op] == '+')
+      op = shell_source_logical_following(input, length, op);
+    if (op < length && input[op] == '=')
+      element->value = op + 1;
+  }
+  if (element->value == length) {
+    after = length;
+  } else if (!shell_source_skip_complete_shell_word(input, length,
+                                                    element->value, &after)) {
+    /* Preserve diagnostic recovery for unframed elements; the lexical
+     * projection does not establish compound-array semantic support. */
+    after = length;
+    element->word = false;
+  } else if (after == start) {
+    after = start + 1;
+    element->word = false;
+  }
+  elements->position = element->end = after;
+  return true;
+}
+
 /* Recognize Bash's file-content substitution from its complete body, not its
  * first byte. A single fd-0 input redirect may have list trivia and one final
  * semicolon. Other commands, descriptors, or redirects are ordinary shell

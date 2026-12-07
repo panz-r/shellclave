@@ -637,6 +637,32 @@ static SHELL_NONNULL(1,
   }
 }
 
+/* Array element values are words, not commands. An explicit index and its
+ * assignment value suppress pathname features; executable substitutions
+ * still establish independent command contexts. */
+static SHELL_NONNULL(1,
+                     3) void detect_array_value_features(const char *input,
+                                                         size_t length,
+                                                         uint32_t *features) {
+  shell_source_array_elements_t elements =
+      shell_source_array_elements(input, length);
+  shell_source_array_element_t element;
+  while (shell_source_next_array_element(input, length, &elements, &element)) {
+    const char *word = input + element.start;
+    size_t word_length = element.end - element.start;
+    if (element.start == element.value && element.word) {
+      unsigned glob =
+          shell_source_word_glob_kinds(word, word_length) |
+          shell_source_word_parameter_value_glob_kinds(word, word_length);
+      if (glob & SHELL_SOURCE_GLOB_PLAIN)
+        *features |= SHELL_FEAT_GLOBS;
+      if (glob & SHELL_SOURCE_GLOB_EXTENDED)
+        *features |= SHELL_FEAT_EXTGLOB;
+    }
+    detect_expansion_features(word, word_length, false, false, features, false);
+  }
+}
+
 /* Gather features in one immutable source range. Only command-body contexts
  * collect lexical control words; operand contexts still discover executable
  * children and give each child its own command-body context. */
@@ -652,6 +678,8 @@ static SHELL_NONNULL(1, 4) void detect_features_with_prefix(
 
   if (context == FAST_FEATURE_CASE_PATTERNS) {
     detect_case_pattern_features(cmd + start, len, features);
+  } else if (context == FAST_FEATURE_ARRAY_VALUE) {
+    detect_array_value_features(cmd + start, len, features);
   } else if (context == FAST_FEATURE_COMMAND_BODY) {
     fast_case_feature_span_t spans[SHELL_MAX_GROUPS + SHELL_MAX_CASE_CLAUSES];
     size_t span_count = 0;
@@ -968,8 +996,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       /* Probe assignment syntax only at a lexical assignment start, never at
        * every suffix of a long identifier. The context advances monotonically.
        */
-      if (context != FAST_FEATURE_ARRAY_VALUE &&
-          fast_array_assignment_at(&array_context, i) &&
+      if (fast_array_assignment_at(&array_context, i) &&
           skip_array_assignment(p, len, i, &after, &subscript_start,
                                 &subscript_after, &value_start, &value_after)) {
         *features |= SHELL_FEAT_ARRAY;

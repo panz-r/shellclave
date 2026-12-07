@@ -82,6 +82,49 @@ static SHELL_NONNULL(1) shell_source_status_t
   return SHELL_SOURCE_COMPLETE;
 }
 
+/* A compound-array token frames both an assignment prefix and element data.
+ * Qualify explicit indices as code, but ordinary element values as words.
+ * Comments belong to neither island. */
+static SHELL_NONNULL(1) shell_source_status_t
+    array_byte_islands(const char *word, size_t length, size_t depth) {
+  if (ascii_span(word, 0, length))
+    return shell_source_work_exhausted() ? SHELL_SOURCE_TRUNCATED
+                                         : SHELL_SOURCE_COMPLETE;
+  size_t equals;
+  if (!shell_source_assignment_equals(word, length, &equals))
+    return word_byte_islands(word, length, depth, false, false, false);
+  size_t open = shell_source_logical_following(word, length, equals);
+  if (open == length || word[open] != '(')
+    return word_byte_islands(word, length, depth, false, false, false);
+  shell_source_status_t status =
+      word_byte_islands(word, open + 1, depth, false, false, false);
+  if (status != SHELL_SOURCE_COMPLETE)
+    return status;
+  /* A compound-array token has a complete closing parenthesis. */
+  const char *body = word + open + 1;
+  size_t body_length = length - open - 2;
+  shell_source_array_elements_t elements =
+      shell_source_array_elements(body, body_length);
+  shell_source_array_element_t element;
+  while (
+      shell_source_next_array_element(body, body_length, &elements, &element)) {
+    if (element.value != element.start) {
+      status =
+          word_byte_islands(body + element.start, element.value - element.start,
+                            depth, false, false, false);
+      if (status != SHELL_SOURCE_COMPLETE)
+        return status;
+    }
+    status =
+        word_byte_islands(body + element.value, element.end - element.value,
+                          depth, false, element.word, false);
+    if (status != SHELL_SOURCE_COMPLETE)
+      return status;
+  }
+  return shell_source_work_exhausted() ? SHELL_SOURCE_TRUNCATED
+                                       : SHELL_SOURCE_COMPLETE;
+}
+
 static SHELL_NONNULL(1) shell_source_status_t
     source_byte_islands_body(const char *source, size_t length, size_t depth) {
   if (depth >= SHELL_MAX_SUBCOMMANDS)
@@ -96,7 +139,7 @@ static SHELL_NONNULL(1) shell_source_status_t
    * their scoped code checks. Deferred bodies are qualified separately below.
    * The root boundary already checked NUL and prohibited control/DEL bytes
    * everywhere, including skipped data. */
-  while (shell_tokenizer_next_unstructured(&lexer, &token)) {
+  while (shell_tokenizer_next(&lexer, &token)) {
     size_t end = token.position + token.length;
     if (token.type == SHELL_TOKEN_HEREDOC) {
       if (lexer.heredoc_error) {
@@ -160,8 +203,10 @@ static SHELL_NONNULL(1) shell_source_status_t
         return status;
     } else {
       shell_source_status_t status =
-          word_byte_islands(token.start, token.length, depth, false,
-                            token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT, false);
+          token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT
+              ? array_byte_islands(token.start, token.length, depth)
+              : word_byte_islands(token.start, token.length, depth, false, true,
+                                  false);
       if (status != SHELL_SOURCE_COMPLETE)
         return status;
     }

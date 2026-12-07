@@ -4226,6 +4226,24 @@ static SHELL_NONNULL(1, 2,
                      3) void note_word_expansions(shell_command_t *command,
                                                   const shell_token_t *token,
                                                   uint32_t *controls) {
+  if (token->type == SHELL_TOKEN_ARRAY_ASSIGNMENT &&
+      shell_source_array_assignment_is_compound(token->start, token->length)) {
+    /* The fast lexical projection already distinguishes array element words,
+     * indices, comments and executable children. Do not rescan this token as
+     * a single word: that would give comments quote and expansion semantics. */
+    uint32_t features =
+        shell_tokenizer_body_features(token->start, token->length);
+    command->has_subshells |= (features & SHELL_FEAT_SUBSHELL) != 0;
+    command->has_variables |= (features & SHELL_FEAT_VARS) != 0;
+    command->has_arithmetic |= (features & SHELL_FEAT_ARITH) != 0;
+    command->has_globs |=
+        (features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
+    command->has_background |= (features & SHELL_FEAT_BACKGROUND) != 0;
+    command->has_groups |= (features & SHELL_FEAT_GROUP) != 0;
+    *controls |= features & (SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS |
+                             SHELL_FEAT_IF | SHELL_FEAT_CASE);
+    return;
+  }
   if (note_expansions(command, token->start, token->length, false, controls))
     command->has_variables |= shell_tokenizer_token_has_variable(token);
 }

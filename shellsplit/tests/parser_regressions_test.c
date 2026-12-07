@@ -2327,6 +2327,162 @@ static bool compound_array_word_globs(void) {
   return true;
 }
 
+/* These tests exercise the lexical APIs deliberately. Compound-array
+ * semantics remain outside the draft/evaluation admission contract. */
+static bool lexical_fast_features(const char *source, uint32_t required,
+                                  uint32_t forbidden) {
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  CHECK(shell_parse_fast(source, strlen(source), &limits, &result) == SHELL_OK);
+  uint32_t features = 0;
+  for (uint32_t i = 0; i < result.count; ++i)
+    features |= result.cmds[i].features;
+  CHECK((features & required) == required && !(features & forbidden));
+  return true;
+}
+
+static bool lexical_byte_admission(const char *source, bool admit) {
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  CHECK(shell_parse_fast(source, strlen(source), &limits, &result) ==
+        (admit ? SHELL_OK : SHELL_EPARSE));
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status =
+      shell_tokenize_commands(source, strlen(source), &commands, &count);
+  shell_commands_free(commands, count);
+  CHECK(status == (admit ? SHELL_TOKENIZE_OK : SHELL_TOKENIZE_EINPUT));
+  return true;
+}
+
+static bool case_pattern_byte_domains(void) {
+  CHECK(lexical_byte_admission("case x in a[\xc3\xa9]=x) :;; esac", true));
+  CHECK(lexical_byte_admission("case x in (a[\xc3\xa9]=x) :;; esac", true));
+  CHECK(lexical_byte_admission("case x in ([[) ((\xc3\xa9));; esac", false));
+  CHECK(lexical_byte_admission("case x in ([[) : $((\xc3\xa9));; esac", false));
+  CHECK(lexical_byte_admission("case x in ([[) a[\xc3\xa9]=x;; esac", false));
+  CHECK(lexical_byte_admission("case x in ([[) echo \xc3\xa9;; esac", true));
+  return true;
+}
+
+static bool compound_array_byte_domains(void) {
+  static const char *const accepted[] = {
+      "a=(\xc3\xa9)",         "a=(\"\xc3\xa9\")",     "a=($'\xc3\xa9')",
+      "a=([0]=\xc3\xa9)",     "a=([0]+=\xc3\xa9)",    "a=(x # \xc3\xa9\n y)",
+      "declare a=(\xc3\xa9)", "a=([0]\\\n=\xc3\xa9)", "a=(x$(echo \xc3\xa9))"};
+  static const char *const rejected[] = {"a[\xc3\xa9]=x",
+                                         "a[\xc3\xa9]=(x)",
+                                         "a=([\xc3\xa9]=x)",
+                                         "a=([\xc3\xa9]+=x)",
+                                         "a=($((\xc3\xa9)))",
+                                         "a=([0]=$((\xc3\xa9)))",
+                                         "a=(x # \xc3\xa9\n $((\xc3\xa9)))",
+                                         "a=($(a[\xc3\xa9]=x))"};
+  for (size_t i = 0; i < sizeof(accepted) / sizeof(*accepted); ++i)
+    CHECK(lexical_byte_admission(accepted[i], true));
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i)
+    CHECK(lexical_byte_admission(rejected[i], false));
+  CHECK(shell_parse_draft("a=(x)", 5, NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  return true;
+}
+
+static bool lexical_full_expansions(const char *source, bool variables,
+                                    bool globs, bool subshells,
+                                    bool arithmetic) {
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool correct = count == 1 && commands[0].has_variables == variables &&
+                 commands[0].has_globs == globs &&
+                 commands[0].has_subshells == subshells &&
+                 commands[0].has_arithmetic == arithmetic;
+  shell_commands_free(commands, count);
+  if (!correct)
+    fprintf(stderr, "compound-array feature mismatch: %s\n", source);
+  CHECK(correct);
+  return true;
+}
+
+static bool compound_array_comment_features(void) {
+  CHECK(
+      lexical_full_expansions("a=(x # $var\n y)", false, false, false, false));
+  CHECK(lexical_full_expansions("a=(x # $(echo *)\n y)", false, false, false,
+                                false));
+  CHECK(lexical_full_expansions("a=(x # $((x))\n y)", false, false, false,
+                                false));
+  CHECK(lexical_full_expansions("a=(x # '\n $v)", true, false, false, false));
+  CHECK(
+      lexical_full_expansions("a=(x # \"\n $((x)))", true, false, false, true));
+  CHECK(lexical_full_expansions("a=(x#$v)", true, false, false, false));
+  CHECK(lexical_full_expansions("a=('#' $v $(echo *) $((x)))", true, true, true,
+                                true));
+  return true;
+}
+
+static bool compound_array_full_globs(void) {
+  CHECK(lexical_full_expansions("a=(*)", false, true, false, false));
+  CHECK(lexical_full_expansions("a=(x [a])", false, true, false, false));
+  CHECK(lexical_full_expansions("a=(x @(a))", false, true, false, false));
+  CHECK(lexical_full_expansions("a=(x ${v:-*})", true, true, false, false));
+  CHECK(lexical_full_expansions("a=(b[i]=*)", false, true, false, false));
+  CHECK(lexical_full_expansions("declare a=(*)", false, true, false, false));
+  CHECK(lexical_full_expansions("a=(' * ' \\* \"${v:-*}\")", true, false, false,
+                                false));
+  return true;
+}
+
+static bool compound_array_index_scope(void) {
+  const uint32_t forbidden = SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+                             SHELL_FEAT_HEREDOC | SHELL_FEAT_GROUP |
+                             SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB;
+  static const char *const sources[] = {
+      "a=([1|2]=x)",   "a=([1&2]=x)", "a=([1<<2]=x)",     "a=([1?2:3]=x)",
+      "a=([1+(2)]=x)", "a=([0]=x)",   "a=([1|2]\\\n+=x)", "a=([0]= [1]=x)"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i)
+    CHECK(lexical_fast_features(sources[i], SHELL_FEAT_ARRAY, forbidden));
+  CHECK(lexical_fast_features("a=([$v]=x)", SHELL_FEAT_ARRAY | SHELL_FEAT_VARS,
+                              forbidden));
+  CHECK(lexical_fast_features(
+      "a=([$(echo *)]=x)",
+      SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS, 0));
+  CHECK(lexical_fast_features("a=([ab])", SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS,
+                              0));
+  return true;
+}
+
+static bool compound_array_assignment_value_scope(void) {
+  const uint32_t patterns = SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB;
+  CHECK(lexical_fast_features("a=([0]=@(a))", SHELL_FEAT_ARRAY, patterns));
+  CHECK(lexical_fast_features("a=([0]=*)", SHELL_FEAT_ARRAY, patterns));
+  CHECK(lexical_fast_features("a=([0]=${v:-*})",
+                              SHELL_FEAT_ARRAY | SHELL_FEAT_VARS, patterns));
+  CHECK(lexical_fast_features("a=([0]+=*)", SHELL_FEAT_ARRAY, patterns));
+  CHECK(lexical_fast_features(
+      "a=([0]=$(echo *))",
+      SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS, 0));
+  CHECK(lexical_fast_features("a=([0]=* *)",
+                              SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS, 0));
+  CHECK(lexical_fast_features("a=(b[i]=@(a))",
+                              SHELL_FEAT_ARRAY | SHELL_FEAT_EXTGLOB, 0));
+  return true;
+}
+
+static bool compound_array_conditional_words(void) {
+  CHECK(lexical_fast_features("a=([[ x ]])", SHELL_FEAT_ARRAY,
+                              SHELL_FEAT_CONDITIONALS));
+  CHECK(lexical_fast_features("a=([[ x ]]* )",
+                              SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS,
+                              SHELL_FEAT_CONDITIONALS));
+  CHECK(lexical_fast_features(
+      "a=($( [[ x ]] ))",
+      SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL | SHELL_FEAT_CONDITIONALS, 0));
+  return true;
+}
+
 static bool indirect_parameter_transforms(void) {
   static const char transforms[] = "akuAEKLPQU";
   for (size_t i = 0; i < sizeof(transforms) - 1; ++i) {
@@ -2631,6 +2787,14 @@ int main(void) {
       {"heredoc case guard", heredoc_case_guard},
       {"heredoc arithmetic guard", heredoc_arithmetic_guard},
       {"heredoc conditional guard", heredoc_conditional_guard},
+      {"case pattern byte domains", case_pattern_byte_domains},
+      {"compound array byte domains", compound_array_byte_domains},
+      {"compound array comment features", compound_array_comment_features},
+      {"compound array full globs", compound_array_full_globs},
+      {"compound array index scope", compound_array_index_scope},
+      {"compound array assignment value scope",
+       compound_array_assignment_value_scope},
+      {"compound array conditional words", compound_array_conditional_words},
       {"compound array word globs", compound_array_word_globs},
       {"nested case array features", nested_case_array_features},
       {"named fd after brace", named_fd_after_brace},
