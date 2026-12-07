@@ -409,7 +409,7 @@ def parse_hand_coded_tables(c: str) -> Tuple[List[List[str]], List[List[str]]]:
             raise ValueError(f"missing table {name}")
         if len(tables) != 1:
             raise ValueError(f"ambiguous declarations of {name}")
-        if re.search(r"(?m)^[ \t]*(?:#|%:)",
+        if re.search(r"(?m)^[ \t\v\f\r]*(?:#|%:)",
                      c[preamble.end():tables[0].end()]):
             raise ValueError(f"unsupported preprocessor directive before or in {name}")
         body = tables[0].group(1)

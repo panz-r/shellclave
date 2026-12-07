@@ -73,7 +73,13 @@ def main() -> None:
                      + original[declaration_start:join_end]
                      + "\n#endif\n" + original[join_end:])
     for name, text in (("macro-changed-table", macro_damage),
-                       ("inactive-only-table", inactive_only)):
+                       ("inactive-only-table", inactive_only),
+                       ("vertical-tab-directive", macro_damage.replace(
+                           "#define ST_TYPE_LITERAL", "\v#define ST_TYPE_LITERAL", 1).replace(
+                           "#undef ST_TYPE_LITERAL", "\v#undef ST_TYPE_LITERAL", 1)),
+                       ("form-feed-directive", macro_damage.replace(
+                           "#define ST_TYPE_LITERAL", "\f#define ST_TYPE_LITERAL", 1).replace(
+                           "#undef ST_TYPE_LITERAL", "\f#undef ST_TYPE_LITERAL", 1))):
         with tempfile.TemporaryDirectory() as temporary:
             changed = Path(temporary) / f"{name}.c"
             changed.write_text(text, encoding="utf-8")
