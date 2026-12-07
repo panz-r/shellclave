@@ -82,6 +82,12 @@ def main() -> None:
     spliced_equivalent = original.replace(
         "{ST_TYPE_LITERAL,", "{ST_TYPE_LIT" + chr(92) + "\nERAL,", 1)
     assert spliced_equivalent != original
+    # C11 trigraph replacement precedes line splicing, unlike GNU dialects
+    # with trigraphs disabled. Neither ambiguous source may be certified.
+    trigraph_damage = spliced_damage.replace(chr(92) + "\n", "??/\n", 1)
+    trigraph_equivalent = spliced_equivalent.replace(chr(92) + "\n", "??/\n", 1)
+    assert trigraph_damage != spliced_damage
+    assert trigraph_equivalent != spliced_equivalent
     with tempfile.TemporaryDirectory() as temporary:
         # Neither comment text nor legal trailing commas change C's
         # positional initializer semantics.
@@ -104,7 +110,9 @@ def main() -> None:
             changed.write_text(text, encoding="utf-8")
             result = check(tool, changed)
             assert result.returncode == 0, (name, result.stdout, result.stderr)
-        for name, text in (("spliced-comment-hides-damage", spliced_damage),
+        for name, text in (("trigraph-comment-hides-damage", trigraph_damage),
+                           ("ambiguous-trigraph-spliced-token", trigraph_equivalent),
+                           ("spliced-comment-hides-damage", spliced_damage),
                            ("comment-hides-damage", hidden_damage),
                            ("missing-row-separator", missing_separator),
                            ("continued-line-comment", continued_comment),
