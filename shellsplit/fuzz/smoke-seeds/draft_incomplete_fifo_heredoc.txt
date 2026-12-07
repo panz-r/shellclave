@@ -1,0 +1,4 @@
+cat <<A <<B
+foo
+A
+bar

@@ -9912,53 +9912,148 @@ static void run_fixed_oracles() {
   fixed_oracle_phase("complete");
 }
 
+/* Retained source records are inspectable even when the draft cannot qualify
+ * a prefix. Check bounds before following counts, indices or borrowed spans,
+ * and use the owning record's interval rather than only the input length. */
+static bool draft_span_inside(shell_source_span_t span, size_t start,
+                              size_t end) {
+  return span.start >= start && span.start <= end &&
+         span.length <= end - span.start;
+}
+
+static bool draft_records_valid(const char *source, size_t length,
+                                shell_source_status_t status,
+                                const shell_source_result_t &draft) {
+  if (draft.header_count > SHELL_SOURCE_MAX_HEADERS ||
+      draft.redirect_count > SHELL_SOURCE_MAX_REDIRECTS ||
+      draft.heredoc_count > SHELL_SOURCE_MAX_HEREDOCS ||
+      draft.prefix.count > SHELL_MAX_SUBCOMMANDS ||
+      draft.prefix.group_count > SHELL_MAX_GROUPS ||
+      draft.prefix.case_clause_count > SHELL_MAX_CASE_CLAUSES ||
+      draft.prefix_length > length || draft.tail_start != draft.prefix_length)
+    return false;
+  const bool qualified =
+      status == SHELL_SOURCE_COMPLETE || status == SHELL_SOURCE_INCOMPLETE;
+  if (!qualified &&
+      (draft.prefix_length || draft.prefix.count || draft.prefix.group_count ||
+       draft.prefix.case_clause_count))
+    return false;
+  if (status == SHELL_SOURCE_COMPLETE && draft.prefix_length != length)
+    return false;
+  if (draft.invalid_at != UINT32_MAX &&
+      (status != SHELL_SOURCE_INVALID || draft.invalid_at > length))
+    return false;
+
+  uint32_t redirect_total = 0;
+  for (uint32_t h = 0; h < draft.header_count; h++) {
+    const auto &header = draft.headers[h];
+    if ((!qualified && header.complete) ||
+        (status == SHELL_SOURCE_COMPLETE && !header.complete) ||
+        !draft_span_inside(header.source, 0, length) ||
+        header.word_count > SHELL_DEP_MAX_TOKENS ||
+        header.assignment_count > header.word_count ||
+        header.conditional_operand_count > 2 ||
+        header.redirect_count > draft.redirect_count)
+      return false;
+    const size_t start = header.source.start;
+    const size_t end = start + header.source.length;
+    size_t previous_end = start;
+    for (uint32_t w = 0; w < header.word_count; w++) {
+      const auto &word = header.words[w];
+      if (!draft_span_inside(word, previous_end, end))
+        return false;
+      previous_end = word.start + word.length;
+    }
+    /* Zero-initialized optional spans need not point into this header. */
+    for (auto span : {header.case_selector, header.arithmetic_expression,
+                      header.conditional_expression})
+      if (span.length && !draft_span_inside(span, start, end))
+        return false;
+    for (uint32_t i = 0; i < header.conditional_operand_count; i++)
+      if (!draft_span_inside(header.conditional_operands[i], start, end))
+        return false;
+
+    uint32_t redirect = header.first_redirect;
+    size_t previous_start = start;
+    for (uint32_t r = 0; r < header.redirect_count; r++) {
+      if (redirect >= draft.redirect_count)
+        return false;
+      const auto &record = draft.redirects[redirect];
+      const auto &io = record.io;
+      /* Combined redirects have two operations with the same source span. */
+      if (record.header != h || io.source_start < previous_start ||
+          io.source_start > io.source_end || io.source_end > end ||
+          io.operand_start < io.source_start ||
+          io.operand_start > io.operand_end || io.operand_end > io.source_end)
+        return false;
+      if (io.kind == SHELL_GROUP_IO_HEREDOC) {
+        if (record.heredoc >= draft.heredoc_count ||
+            draft.heredocs[record.heredoc].redirect != redirect)
+          return false;
+      } else if (record.heredoc != UINT32_MAX) {
+        return false;
+      }
+      previous_start = io.source_start;
+      ++redirect_total;
+      redirect = record.next;
+    }
+    if (redirect != UINT32_MAX)
+      return false;
+  }
+  /* Owner identity and a terminating singly linked list prohibit duplicate
+   * visits; equal totals additionally rule out unreachable redirects. */
+  if (redirect_total != draft.redirect_count)
+    return false;
+
+  for (uint32_t d = 0; d < draft.heredoc_count; d++) {
+    const auto &doc = draft.heredocs[d];
+    if (doc.header >= draft.header_count ||
+        doc.confirmed_length > doc.content.value_len ||
+        (doc.complete && (!doc.body_started || !doc.header_complete)))
+      return false;
+    const auto &header = draft.headers[doc.header];
+    if (!draft_span_inside(doc.declaration, header.source.start,
+                           header.source.start + header.source.length) ||
+        !draft_span_inside(doc.delimiter_word, doc.declaration.start,
+                           doc.declaration.start + doc.declaration.length))
+      return false;
+    if (doc.redirect != UINT32_MAX &&
+        (doc.redirect >= draft.redirect_count ||
+         draft.redirects[doc.redirect].heredoc != d ||
+         draft.redirects[doc.redirect].header != doc.header))
+      return false;
+    if (doc.body_started) {
+      if (!doc.header_complete || doc.body_start > length ||
+          doc.content.value_len > length - doc.body_start ||
+          doc.content.value != source + doc.body_start)
+        return false;
+      if (doc.complete &&
+          (doc.confirmed_length != doc.content.value_len ||
+           doc.closing_delimiter.start !=
+               doc.body_start + doc.content.value_len ||
+           !draft_span_inside(doc.closing_delimiter, doc.body_start, length)))
+        return false;
+    } else if (doc.content.value_len || doc.confirmed_length) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static int test_draft_source(const char *source, size_t length) {
   auto *draft = static_cast<shell_source_result_t *>(
       malloc(sizeof(shell_source_result_t)));
   if (!draft)
     return 0;
   shell_source_status_t status = shell_parse_draft(source, length, NULL, draft);
-  bool valid = draft->prefix_length <= length && draft->tail_start <= length;
-  if (status != SHELL_SOURCE_COMPLETE && status != SHELL_SOURCE_INCOMPLETE)
-    valid &= draft->prefix_length == 0 && draft->prefix.count == 0;
-  else {
-    valid &= status != SHELL_SOURCE_COMPLETE || draft->prefix_length == length;
-    if (draft->prefix_length) {
-      shell_parse_result_t strict = {};
-      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
-      limits.strict_mode = true;
-      valid &= shell_parse_fast(source, draft->prefix_length, &limits,
-                                &strict) == SHELL_OK;
-      valid &= shellsplit_test_parse_equal(&strict, &draft->prefix);
-    }
-    for (uint32_t h = 0; h < draft->header_count; h++) {
-      const auto &header = draft->headers[h];
-      valid &= status != SHELL_SOURCE_COMPLETE || header.complete;
-      valid &= header.source.start <= length &&
-               header.source.length <= length - header.source.start;
-      uint32_t redirect = header.first_redirect;
-      for (uint32_t r = 0; r < header.redirect_count; r++) {
-        if (redirect >= draft->redirect_count) {
-          valid = false;
-          break;
-        }
-        valid &= draft->redirects[redirect].header == h;
-        redirect = draft->redirects[redirect].next;
-      }
-      valid &= redirect == UINT32_MAX;
-      for (uint32_t w = 0; w < header.word_count; w++)
-        valid &= header.words[w].start <= length &&
-                 header.words[w].length <= length - header.words[w].start;
-    }
-    for (uint32_t d = 0; d < draft->heredoc_count; d++) {
-      const auto &doc = draft->heredocs[d];
-      valid &= doc.header < draft->header_count &&
-               doc.confirmed_length <= doc.content.value_len;
-      valid &= !doc.complete || (doc.body_started && doc.header_complete);
-      if (doc.redirect != UINT32_MAX)
-        valid &= doc.redirect < draft->redirect_count &&
-                 draft->redirects[doc.redirect].heredoc == d;
-    }
+  bool valid = draft_records_valid(source, length, status, *draft);
+  if (valid && draft->prefix_length) {
+    shell_parse_result_t strict = {};
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    valid = shell_parse_fast(source, draft->prefix_length, &limits, &strict) ==
+                SHELL_OK &&
+            shellsplit_test_parse_equal(&strict, &draft->prefix);
   }
   free(draft);
   return !valid;

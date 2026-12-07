@@ -1,0 +1,1 @@
+echo before; cat >out; while :; do :; done

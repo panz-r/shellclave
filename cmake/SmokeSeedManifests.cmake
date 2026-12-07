@@ -15,7 +15,6 @@ set(SHELLCLAVE_SHELLGATE_SMOKE_SEEDS
   substitution.txt)
 
 set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
-  arithmetic.txt
   arithmetic_command.txt
   arithmetic_expansion_status.txt
   arithmetic_loop.txt
@@ -24,7 +23,6 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   background_operator.txt
   backtick_substitution_quotes.txt
   bare_separator.txt
-  basic_commands.txt
   case_arithmetic_process_loop.txt
   case_select.txt
   comments_and_newlines.txt
@@ -41,6 +39,9 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   dense_function_pipeline_loop.txt
   dense_functions_arrays.txt
   dense_loop_pipeline_filter.txt
+  draft_incomplete_fifo_heredoc.txt
+  draft_invalid_retained_heredoc.txt
+  draft_unsupported_retained_redirect.txt
   empty_commands.txt
   escaped_quoting.txt
   file_substitution.txt
@@ -74,7 +75,6 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   redirections.txt
   select_loop.txt
   special_variables.txt
-  substitution.txt
   tab_heredoc.txt
   trailing_separator.txt
   unclosed_arithmetic.txt
