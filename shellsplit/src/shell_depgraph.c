@@ -18569,7 +18569,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       range_cd_failure_writes[si] =
           cd_target_kind == DEP_CD_DYNAMIC || cd_target_kind == DEP_CD_HOME;
       if (cd_target_kind == DEP_CD_OPERAND && !cwd_isolated) {
-        char arg_buf[256];
+        char arg_buf[SHELL_DEP_CWD_BUF_SIZE];
         bool truncated = false;
         if (!decode_static_cwd_operand(cd_operand, arg_buf, sizeof(arg_buf),
                                        &truncated)) {

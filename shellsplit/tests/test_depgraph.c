@@ -12134,6 +12134,17 @@ TEST(normalized_cwd_capacity) {
   ASSERT(graph.cwd_buf.len == sizeof("/base"));
   uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
   ASSERT(arg != UINT32_MAX && graph.nodes[graph.edges[arg].from].cmd.cwd_known);
+  /* Raw spelling can exceed 255 bytes and still fit after normalization. */
+  char redundant[512] = "cd /base/";
+  for (unsigned i = 0; i < 150; ++i)
+    strcat(redundant, "./");
+  strcat(redundant, " && cat ./x");
+  ASSERT(shell_dep_graph_parse(redundant, strlen(redundant), "/base", &limits,
+                               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.cwd_buf.len == sizeof("/base"));
+  arg = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(arg != UINT32_MAX && graph.nodes[graph.edges[arg].from].cmd.cwd_known);
   /* A genuinely new, non-fitting directory still loses certainty. */
   static const char different[] = "cd /other && cat ./x";
   ASSERT(shell_dep_graph_parse(different, sizeof(different) - 1, "/base",
