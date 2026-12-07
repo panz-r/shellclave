@@ -244,6 +244,17 @@ fi
     assert Path(result.stdout.rstrip("\n")) == executable
     assert "sleep 8" not in executable.read_text(), "unbounded cached version probe reused"
 
+    # A comment can mention a patch filename without selecting that patch.
+    manifest = scripts / "reference-bash.sha256"
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n"
+                        "# bash53-020\n")
+    cache = root / "commented-patch"
+    result = subprocess.run([str(script), str(cache)], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.rstrip("\n")).is_file()
+    assert not (cache / "downloads/bash53-020").exists()
+
     # A checksum record at EOF remains valid without a final newline. Cover
     # both an archive-only manifest and a manifest ending in a patch record.
     manifest = scripts / "reference-bash.sha256"

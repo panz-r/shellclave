@@ -105,6 +105,9 @@ trap cleanup EXIT
 tar -xzf "$downloads/bash-$release_version.tar.gz" -C "$build_directory"
 source_directory="$build_directory/bash-$release_version"
 while read -r checksum filename || [ -n "$checksum$filename" ]; do
+  if [[ "$checksum" == \#* ]] || [ -z "$checksum" ]; then
+    continue
+  fi
   case "$filename" in
     bash??-???) patch --directory "$source_directory" --strip 0 \
                      --input "$downloads/$filename" >&2;;
