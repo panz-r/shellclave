@@ -232,6 +232,7 @@ typedef struct {
    * command. */
   bool token_after_compound;
   bool token_loop_introducer;
+  bool token_pending_command;
   bool token_array_assignment;
   bool token_pathname_suppressed;
   bool declaration_operands;
@@ -288,9 +289,14 @@ static SHELL_NONNULL(1, 2) void fast_array_context_init(
 
 static SHELL_NONNULL(1) bool fast_array_context_next(
     fast_array_context_t *context) {
-  bool before_command_position = context->state.lexical_command_position;
+  bool pending = shell_tokenizer_pending_command(&context->state);
+  bool before_command_position = context->state.lexical_command_position ||
+                                 context->state.lexical_compound_end || pending;
   context->token_loop_introducer = false;
-  uint8_t prior_prefix = context->state.lexical_prefix;
+  context->token_pending_command =
+      pending && context->state.lexical_case_phase != LEXICAL_PENDING_COMMAND;
+  uint8_t prior_prefix =
+      pending ? LEXICAL_ASSIGNMENT_ALLOWED : context->state.lexical_prefix;
   size_t prior_end = context->state.lexical_operand_end;
   bool prior_redirect = context->state.lexical_redirect_operand;
   if (!shell_tokenizer_next_unstructured(&context->state, &context->token))
@@ -349,6 +355,11 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
   context->token_keyword = SHELL_KEYWORD_NONE;
   bool was_compound_end = context->compound_end;
   context->token_after_compound = was_compound_end;
+  if (context->token_pending_command) {
+    context->command_start = context->prefix_open = true;
+    context->prefix = shell_pipeline_prefix_state_initial(false);
+    context->word_end = 0;
+  }
   context->before_prefix = context->prefix;
   context->before_prefix_open = context->prefix_open;
   context->before_syntax_end = context->syntax_end;
@@ -422,7 +433,13 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
   /* The words that introduce another command, or end the compound, are
    * structure at command position: `if` `then` `elif` `else` open a command
    * list like a brace does, `fi` ends the compound like its closer. */
-  bool at_command = context->command_start && context->prefix_open;
+  bool at_command = (context->command_start && context->prefix_open) || pending;
+  if (context->token_loop_introducer) {
+    context->command_start = context->prefix_open = true;
+    context->prefix = shell_pipeline_prefix_state_initial(true);
+    context->word_end = 0;
+    return true;
+  }
   if (at_command || was_compound_end) {
     size_t after = 0;
     const shell_keyword_t *keyword =
@@ -452,8 +469,9 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
         context->compound_end = true;
         return true;
       case SHELL_KEYWORD_CASE:
-        if (at_command)
+        if (at_command) {
           context->token_keyword = keyword->kind;
+        }
         break;
       default:
         break;
@@ -2267,9 +2285,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     bool command_boundary =
         delimiter_token &&
         (structural_delimiter || documents.before_prefix_open) &&
-        (only_whitespace_before_delimiter ||
+        (only_whitespace_before_delimiter || documents.token_pending_command ||
          (execution_pipeline_start && documents.before_prefix_open)) &&
-        !directly_after_closed_group;
+        (!directly_after_closed_group || documents.token_pending_command);
     /* When a compound is itself a later pipeline member, its first inner
      * command shares the flattened PIPELINE range type used to connect the
      * outer source to the group. That inherited type must not make an inner
@@ -2298,6 +2316,14 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         collect_case = syntax == SHELL_OK;
       }
       if (keyword == SHELL_KEYWORD_CASE && collect_case) {
+        /* Preserve unsupported coproc prefixes and unseparated loop headers
+         * when the following case acquires its own structural descriptor. */
+        if ((documents.token_pending_command ||
+             (loop_body_start != UINT32_MAX && loop_body_start < pos &&
+              loop_body_start >
+                  fast_range_trim_start(cmd, subcmd_start, pos))) &&
+            subcmd_start < pos)
+          FLUSH_PENDING_RANGE();
         shell_source_case_header_t header;
         if (shell_tokenizer_case_header(&documents.state,
                                         documents.token.position +
@@ -2378,7 +2404,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       shell_keyword_kind_t keyword = documents.token_keyword;
       /* A conditional or arithmetic command still pending ends at the keyword
        * that follows it directly. */
-      if (documents.token_after_compound && subcmd_start < pos)
+      if ((documents.token_after_compound || documents.token_pending_command) &&
+          subcmd_start < pos)
         FLUSH_PENDING_RANGE();
       uint32_t keyword_end =
           (uint32_t)(documents.token.position + documents.token.length);
@@ -2485,6 +2512,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     }
     if (!in_quotes && arith_depth == 0 && substitution_paren_depth == 0 &&
         brace_open && command_boundary) {
+      if (documents.token_pending_command && subcmd_start < pos)
+        FLUSH_PENDING_RANGE();
       if (brace_group_stack_depth == SHELL_MAX_SUBCOMMANDS) {
         result->status = SHELL_STATUS_ERROR;
         result->count = subcmd_idx;
@@ -2719,6 +2748,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
           result->count = subcmd_idx;
           return SHELL_EPARSE;
         }
+        if (documents.token_pending_command && subcmd_start < pos)
+          FLUSH_PENDING_RANGE();
         paren_depth++;
         if (pos > 0 && (cmd[pos - 1] == '$' || cmd[pos - 1] == '<' ||
                         cmd[pos - 1] == '>')) {

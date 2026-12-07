@@ -2141,6 +2141,98 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
   }
 }
 
+/* The short list-loop header `for WORD do` (also select) does not require
+ * a separator before do. Bash's grammar permits a general WORD here;
+ * identifier validity is a later semantic question. */
+static inline SHELL_NONNULL(1) size_t
+    shell_source_for_direct_do_start(const char *input, size_t length,
+                                     size_t start) {
+  size_t end;
+  if (start >= length || input[start] == '#' ||
+      !shell_source_skip_shell_word(input, length, start, &end) || end == start)
+    return length;
+  size_t body = shell_source_skip_inline_continuations(input, length, end);
+  return body > end && shell_source_match_plain_word(input, length, body, "do",
+                                                     2, NULL)
+             ? body
+             : length;
+}
+
+/* A coprocess body starts with a simple command or a compound command,
+ * optionally named in the latter case. Share the lookahead with the forward
+ * lexer and deferred scanners; do not make an ordinary argument reserved. */
+static inline SHELL_NONNULL(1) bool shell_source_compound_command_start(
+    const char *input, size_t length, size_t start) {
+  if (start >= length)
+    return false;
+  if (input[start] == '(')
+    return true;
+  static const char *const compounds[] = {"{",     "[[",  "if",     "while",
+                                          "until", "for", "select", "case"};
+  for (size_t i = 0; i < sizeof(compounds) / sizeof(*compounds); ++i)
+    if (shell_source_match_plain_word(input, length, start, compounds[i],
+                                      strlen(compounds[i]), NULL))
+      return true;
+  return false;
+}
+
+static inline SHELL_NONNULL(1) size_t
+    shell_source_coproc_body_start(const char *input, size_t length,
+                                   size_t start) {
+  if (start >= length || input[start] == '#' || input[start] == '\n' ||
+      input[start] == ';' || input[start] == '&' || input[start] == '|' ||
+      input[start] == ')' ||
+      shell_source_match_plain_word(input, length, start, "}", 1, NULL))
+    return length;
+  if (shell_source_compound_command_start(input, length, start))
+    return start;
+  size_t end;
+  /* An ASSIGNMENT_WORD is part of the simple body, not the optional WORD
+   * name of a compound coprocess. Do not frame its following '(' as a
+   * compound body, or give its later arguments reserved-word roles. */
+  size_t identifier = shell_source_prefix_identifier_end(input, length, start);
+  if (identifier != start) {
+    size_t suffix = identifier;
+    if (suffix < length && input[suffix] == '[' &&
+        !shell_source_skip_array_subscript(input, length, suffix, &suffix))
+      return start;
+    suffix = shell_source_skip_escaped_line_endings(input, length, suffix);
+    if (suffix < length && input[suffix] == '+')
+      suffix = shell_source_logical_following(input, length, suffix);
+    if (suffix < length && input[suffix] == '=')
+      return start;
+  }
+  if (shell_source_skip_shell_word(input, length, start, &end) && end > start) {
+    size_t body = shell_source_skip_inline_continuations(input, length, end);
+    if (shell_source_compound_command_start(input, length, body))
+      return body;
+  }
+  return start;
+}
+
+/* The keyword spelling has a name and optional empty declarator. This
+ * same-line lookahead must not jump over a pending here-document's LF. A
+ * physical newline already restores lexical command position. */
+static inline SHELL_NONNULL(1) size_t
+    shell_source_function_body_start(const char *input, size_t length,
+                                     size_t start) {
+  if (start >= length ||
+      !(shell_ascii_alpha((unsigned char)input[start]) || input[start] == '_'))
+    return length;
+  size_t end;
+  if (!shell_source_skip_shell_word(input, length, start, &end) || end == start)
+    return length;
+  size_t body = shell_source_skip_inline_continuations(input, length, end);
+  if (body < length && input[body] == '(') {
+    size_t close =
+        shell_source_skip_inline_continuations(input, length, body + 1);
+    if (close < length && input[close] == ')')
+      body = shell_source_skip_inline_continuations(input, length, close + 1);
+  }
+  return shell_source_compound_command_start(input, length, body) ? body
+                                                                  : length;
+}
+
 /* Walk one declaration line, retaining case and pipeline context across
  * successive declarations. Quoted and nested words remain opaque. */
 static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
@@ -2219,6 +2311,35 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
         state->word_boundary = state->compound_end = true;
         state->prefix_open = state->command_start = false;
         continue;
+      }
+      if (state->command_start &&
+          ((c == 'f' && shell_source_match_plain_word(input, length, position,
+                                                      "for", 3, &after)) ||
+           (c == 's' && shell_source_match_plain_word(input, length, position,
+                                                      "select", 6, &after)))) {
+        size_t body = shell_source_for_direct_do_start(
+            input, length,
+            shell_source_skip_inline_continuations(input, length, after));
+        if (body < length) {
+          *cursor = body;
+          continue;
+        }
+      }
+      if (state->command_start &&
+          ((c == 'c' && shell_source_match_plain_word(input, length, position,
+                                                      "coproc", 6, &after)) ||
+           (c == 'f' && shell_source_match_plain_word(
+                            input, length, position, "function", 8, &after)))) {
+        size_t start =
+            shell_source_skip_inline_continuations(input, length, after);
+        size_t body =
+            c == 'c' ? shell_source_coproc_body_start(input, length, start)
+                     : shell_source_function_body_start(input, length, start);
+        if (body < length) {
+          *cursor = body;
+          state->time_allowed = false;
+          continue;
+        }
       }
       if (state->command_start && c == 'c' &&
           shell_source_match_plain_word(input, length, position, "case", 4,
@@ -2576,6 +2697,40 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
           position = keyword_end - 1;
           word_boundary = false;
           continue;
+        }
+        if ((c == 'f' &&
+             shell_source_match_plain_word(input, length, position, "for", 3,
+                                           &keyword_end)) ||
+            (c == 's' &&
+             shell_source_match_plain_word(input, length, position, "select", 6,
+                                           &keyword_end))) {
+          size_t body = shell_source_for_direct_do_start(
+              input, length,
+              shell_source_skip_inline_continuations(input, length,
+                                                     keyword_end));
+          if (body < length) {
+            position = body - 1;
+            word_boundary = true;
+            continue;
+          }
+        }
+        if ((c == 'c' &&
+             shell_source_match_plain_word(input, length, position, "coproc", 6,
+                                           &keyword_end)) ||
+            (c == 'f' &&
+             shell_source_match_plain_word(input, length, position, "function",
+                                           8, &keyword_end))) {
+          size_t start = shell_source_skip_inline_continuations(input, length,
+                                                                keyword_end);
+          size_t body =
+              c == 'c' ? shell_source_coproc_body_start(input, length, start)
+                       : shell_source_function_body_start(input, length, start);
+          if (body < length) {
+            position = body - 1;
+            word_boundary = true;
+            time_allowed = false;
+            continue;
+          }
         }
         if (c == 'c' && shell_source_match_plain_word(
                             input, length, position, "case", 4, &keyword_end)) {

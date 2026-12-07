@@ -26,6 +26,21 @@ enum {
   LEXICAL_TIME_MASK = 15,
 };
 
+/* Private modes of lexical_case_phase. The pending-command mode holds a
+ * source offset instead of a case-data extent; no public layout changes. */
+enum {
+  LEXICAL_CASE_NONE,
+  LEXICAL_CASE_HEADER,
+  LEXICAL_CASE_ARM,
+  LEXICAL_CASE_PATTERN,
+  LEXICAL_PENDING_COMMAND,
+  LEXICAL_PENDING_COPROC_BODY,
+  LEXICAL_PENDING_FUNCTION_BODY,
+};
+
+bool shell_tokenizer_pending_command(const shell_tokenizer_state_t *state)
+    SHELL_NONNULL(1);
+
 /* A leading redirect preserves the pending contextual command word only
  * when no earlier assignment blocked that lexical role. */
 static inline SHELL_NONNULL(1) bool shell_tokenizer_contextual_prefix(
@@ -198,7 +213,6 @@ typedef struct {
   bool enabled, saw_case, failed, closed_case, case_terminator;
   size_t depth;
   bool arm_pending;
-  size_t coproc_case_at; /* Optional named/unnamed coproc case body. */
   shell_tokenized_compound_events_t *selectors;
 } shell_tokenizer_case_cursor_t;
 

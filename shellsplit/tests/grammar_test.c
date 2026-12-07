@@ -10056,7 +10056,8 @@ static int run_tokenizer(int argc, char **argv) {
       {"Edge: pipe-and operator", "cmd1 |& cmd2", 2},
       {"Edge: parenthesized pipeline stages", "(cmd1) | (cmd2)", 2},
       {"Edge: brace expansion", "echo {a,b,c}.txt", 1},
-      {"Edge: function definition", "function foo { echo hello; }", 2},
+      {"Edge: function body closer is structural",
+       "function foo { echo hello; }", 1},
   };
   tokenizer_run_tokenizer_cases(syntax_edge_cases,
                                 sizeof(syntax_edge_cases) /
