@@ -198,6 +198,24 @@ if [ -e "$stamp" ]; then
   status=1
   rm -f "$stamp"
 fi
+# CTest reads custom configuration left in a reused build directory, even
+# in ordinary test mode. Its ignore list can conceal a failing test while
+# another test still satisfies --no-tests=error. Both supported custom
+# filenames must be rejected at the certification boundary.
+for custom in CTestCustom.cmake CTestCustom.ctest; do
+  for stage in normal asan; do
+    printf 'set(CTEST_CUSTOM_TESTS_IGNORE tool)\n' > "$SHELLCLAVE_PREPUSH_BUILD_ROOT/$stage/$custom"
+  done
+  expect_failure "verification accepted custom CTest ignore file ($custom)" "$verify"
+  if [ -e "$stamp" ]; then
+    echo "FAIL: stamp published with ignored failing CTest test ($custom)" >&2
+    status=1
+    rm -f "$stamp"
+  fi
+  for stage in normal asan; do
+    rm "$SHELLCLAVE_PREPUSH_BUILD_ROOT/$stage/$custom"
+  done
+done
 # The sanitizer configuration must independently restore the tool tests.
 sed 's/if(SHELLCLAVE_BUILD_TOOLS)/if(SHELLCLAVE_BUILD_TOOLS AND SHELLCLAVE_ENABLE_SANITIZERS)/' CMakeLists.txt > "$work/CMakeLists.txt"
 mv "$work/CMakeLists.txt" CMakeLists.txt
@@ -208,6 +226,18 @@ if [ -e "$stamp" ]; then
   status=1
   rm -f "$stamp"
 fi
+# Independently exercise the sanitizer boundary: the normal suite is now
+# passing, and only the sanitizer tool test fails.
+for custom in CTestCustom.cmake CTestCustom.ctest; do
+  printf 'set(CTEST_CUSTOM_TESTS_IGNORE tool)\n' > "$SHELLCLAVE_PREPUSH_BUILD_ROOT/asan/$custom"
+  expect_failure "sanitizer verification accepted custom CTest ignore file ($custom)" "$verify"
+  if [ -e "$stamp" ]; then
+    echo "FAIL: stamp published with ignored sanitizer test ($custom)" >&2
+    status=1
+    rm -f "$stamp"
+  fi
+  rm "$SHELLCLAVE_PREPUSH_BUILD_ROOT/asan/$custom"
+done
 # With the tool test fixed, the script reaches stamp generation. Hash failures
 # must not publish a malformed stamp, even if they print plausible output.
 sed 's/-E false)/-E true)/' CMakeLists.txt > "$work/CMakeLists.txt"
@@ -255,9 +285,19 @@ rm -f "$stamp"
 if ! SHELLCLAVE_PREPUSH_BUILD_ROOT=-verification-build "$verify"; then
   echo 'FAIL: verification rejected a dash-leading build root' >&2
   status=1
-elif [ ! -f ./-verification-build/normal/CMakeCache.txt ] || [ ! -f "$stamp" ]; then
-  echo 'FAIL: verification did not use the requested build root' >&2
-  status=1
+else
+  for stage in normal asan fuzz; do
+    if [ ! -f "./-verification-build/$stage/CMakeCache.txt" ]; then
+      echo "FAIL: verification did not configure -verification-build/$stage" >&2
+      status=1
+    fi
+  done
+  if [ ! -f "$stamp" ]; then
+    echo 'FAIL: verification did not publish the requested build stamp' >&2
+    status=1
+  else
+    run_hook
+  fi
 fi
 
 # A signal received during stamp publication must not be handled as success.
@@ -277,6 +317,20 @@ PATH="$work/publish-bin:$PATH" "$verify" >"$work/cancel-publish.log" 2>&1 || cod
 if [ "$code" -ne 143 ] || grep -q '^verify-push: all checks passed' "$work/cancel-publish.log"; then
   echo 'FAIL: verification continued after cancellation during publication' >&2
   status=1
+fi
+
+# CTest requires a configuration when the generator supports several.
+if command -v ninja >/dev/null 2>&1 &&
+   cmake --help | grep 'Ninja Multi-Config' >/dev/null; then
+  rm -f "$stamp"
+  if ! CMAKE_GENERATOR='Ninja Multi-Config' \
+       SHELLCLAVE_PREPUSH_BUILD_ROOT="$work/multi-build" "$verify"; then
+    echo 'FAIL: multi-config verification did not select Debug' >&2
+    status=1
+  elif [ ! -f "$stamp" ]; then
+    echo 'FAIL: multi-config verification did not publish its stamp' >&2
+    status=1
+  fi
 fi
 
 # An inherited sanitizer environment must not disable failure detection

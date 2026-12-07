@@ -21,8 +21,13 @@ fi
 cd -- "$repo_root"
 
 build_root=${SHELLCLAVE_PREPUSH_BUILD_ROOT:-"$repo_root/.pre-push-build"}
-# CMake interprets a dash-leading relative directory as an option.
-case "$build_root" in -*) build_root="./$build_root";; esac
+# The configured root is relative to the repository, but CMake would parse a
+# leading dash as another -B option. Pass every relative root as an absolute
+# repository path.
+case "$build_root" in
+  /*) ;;
+  *) build_root="$repo_root/$build_root" ;;
+esac
 normal_build="$build_root/normal"
 asan_build="$build_root/asan"
 fuzz_build="$build_root/fuzz"
@@ -156,6 +161,20 @@ require_clean_sources
 verified_commit=$(git rev-parse --verify HEAD^{commit})
 reference_bash=$("$repo_root/scripts/prepare-reference-bash" "$build_root/reference-bash")
 
+run_verification_tests() {
+  local build=$1 custom
+  # CTest automatically reads these files from a reused build directory.
+  # In particular CTEST_CUSTOM_TESTS_IGNORE can omit failing tests while
+  # --no-tests=error still succeeds on the remaining tests.
+  for custom in CTestCustom.cmake CTestCustom.ctest; do
+    if [ -e "$build/$custom" ] || [ -L "$build/$custom" ]; then
+      echo "verify-push: remove custom CTest configuration: $build/$custom" >&2
+      return 1
+    fi
+  done
+  ctest --test-dir "$build" -C Debug --output-on-failure --no-tests=error
+}
+
 echo "verify-push: configuring normal build"
 cmake -S . -B "$normal_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
   -DSHELLCLAVE_BUILD_TOOLS=ON \
@@ -164,7 +183,7 @@ cmake -S . -B "$normal_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
 cmake --build "$normal_build" --config Debug --clean-first
 cmake --build "$normal_build" --config Debug --target format-check clang-analyze
-ctest --test-dir "$normal_build" -C Debug --output-on-failure --no-tests=error
+run_verification_tests "$normal_build"
 
 echo "verify-push: configuring sanitizer build"
 cmake -S . -B "$asan_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
@@ -179,7 +198,7 @@ cmake --build "$asan_build" --config Debug --clean-first
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:exitcode=1
 export LSAN_OPTIONS=detect_leaks=1:exitcode=1
 export UBSAN_OPTIONS=halt_on_error=1:exitcode=1
-ctest --test-dir "$asan_build" -C Debug --output-on-failure --no-tests=error
+run_verification_tests "$asan_build"
 
 echo "verify-push: configuring fuzz build"
 compiler_changed=false
