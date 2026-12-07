@@ -667,7 +667,10 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
     cwd_resolve_dedup(shell_dep_graph_t *g, dep_cwd_index_t *index,
                       uint32_t current_offset, const char *rel,
                       uint32_t effective_size, uint32_t *status) {
-  char temp_path[SHELL_DEP_CWD_BUF_SIZE];
+  /* The two bounded input spellings may together exceed the retained
+   * pool capacity before normalization (for example many ./ components).
+   * Only the normalized result consumes pool space. */
+  char temp_path[2 * SHELL_DEP_CWD_BUF_SIZE];
   size_t rel_len = strlen(rel);
 
   if (rel[0] == '/') {
