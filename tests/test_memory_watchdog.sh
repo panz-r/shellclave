@@ -158,6 +158,42 @@ for watchdog in "$@"; do
         fi
     done
 done
+# Hierarchical v1 accounting includes descendants in ancestor usage.
+# Non-hierarchical parents do not constrain their children's memory usage.
+for watchdog in "$@"; do
+    for hierarchical in 0 1; do
+        result=$(bash -c '
+            source <(sed -n "/^get_cgroup_memory_percent() {/,/^}/p" "$1")
+            hierarchical=$2
+            cat() {
+                case "$1" in
+                    /proc/123/cgroup) printf "5:memory:/slice:worker/leaf\n";;
+                    /sys/fs/cgroup/memory/slice:worker/leaf/memory.usage_in_bytes) echo 48;;
+                    /sys/fs/cgroup/memory/slice:worker/leaf/memory.limit_in_bytes) echo 200;;
+                    /sys/fs/cgroup/memory/slice:worker/memory.usage_in_bytes) echo 95;;
+                    /sys/fs/cgroup/memory/slice:worker/memory.limit_in_bytes) echo 100;;
+                    /sys/fs/cgroup/memory/slice:worker/memory.use_hierarchy) echo "$hierarchical";;
+                    *) return 1;;
+                esac
+            }
+            function [() {
+                if [[ "$1" == -f ]]; then
+                    [[ "$2" == /sys/fs/cgroup/memory/slice:worker*/memory.usage_in_bytes ||
+                       "$2" == /sys/fs/cgroup/memory/slice:worker*/memory.limit_in_bytes ]]
+                else
+                    builtin [ "$@"
+                fi
+            }
+            get_cgroup_memory_percent 123
+        ' _ "$watchdog" "$hierarchical")
+        expected=24
+        [ "$hierarchical" != 1 ] || expected=95
+        if [ "$result" != "$expected" ]; then
+            echo "FAIL: $watchdog v1 hierarchy ($hierarchical): $result != $expected" >&2
+            status=1
+        fi
+    done
+done
 # Zombies and processes exiting during collection have no VmRSS field.
 # Exercise one monitoring iteration with a synthetic procfs response.
 cat > "$work/missing-rss" <<'EOF'

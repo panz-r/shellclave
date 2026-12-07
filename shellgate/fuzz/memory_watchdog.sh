@@ -102,9 +102,12 @@ get_cgroup_memory_percent() {
 # Find all child PIDs
 get_all_children() {
     local parent=$1
+    # The target may be the supervisor that launched this watchdog. Its
+    # monitoring subprocesses are not part of the monitored workload.
+    [ "$parent" != "$$" ] || return 0
     local children
     children=$(pgrep -P "$parent" 2>/dev/null || true)
-    echo "$parent $children"
+    echo "$parent"
     for child in $children; do
         get_all_children "$child"
     done
@@ -116,7 +119,7 @@ get_tree_rss() {
     local total=0
     for pid in $(get_all_children "$TARGET_PID" | tr ' ' '\n' | sort -u); do
         local rss
-        rss=$(cat /proc/$pid/status 2>/dev/null | grep VmRSS | awk '{print $2}' || echo 0)
+        rss=$(cat /proc/$pid/status 2>/dev/null | awk '$1 == "VmRSS:" {print $2}' || echo 0)
         total=$((total + ${rss:-0}))
     done
     echo "$total"
@@ -212,7 +215,7 @@ while true; do
 
     # Also check if any individual child is using too much memory
     for pid in $(get_all_children "$TARGET_PID" | tr ' ' '\n' | sort -u); do
-        child_rss=$(cat /proc/$pid/status 2>/dev/null | grep VmRSS | awk '{print $2}' || echo 0)
+        child_rss=$(cat /proc/$pid/status 2>/dev/null | awk '$1 == "VmRSS:" {print $2}' || echo 0)
         # If any single child uses >1.5GB, it's likely hitting the 2GB limit
         if [ "${child_rss:-0}" -gt 1500000 ]; then  # 1.5GB in KB
             echo "WARNING: Child PID $pid using ${child_rss}KB RSS"

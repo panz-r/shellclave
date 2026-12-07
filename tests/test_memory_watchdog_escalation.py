@@ -129,7 +129,45 @@ def check_unreaped_target(watchdog: str) -> None:
         target.wait(timeout=2)
 
 
+def check_rss_field(watchdog: str) -> None:
+    # Linux's process name is user-controlled. A real Name: VmRSS entry
+    # must not be interpreted as a second resident-memory measurement.
+    with tempfile.TemporaryDirectory():
+        target = subprocess.Popen([
+            sys.executable, "-c",
+            "import ctypes,time; "
+            "ctypes.CDLL(None).prctl(15, b'VmRSS', 0, 0, 0); time.sleep(30)",
+        ])
+        try:
+            status = Path(f"/proc/{target.pid}/status")
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                lines = status.read_text().splitlines()
+                if (lines[0].split()[-1] == "VmRSS" and
+                        any(line.startswith("State:") and line.split()[1] == "S"
+                            for line in lines) and
+                        any(line.startswith("VmRSS:") for line in lines)):
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("named test process did not start")
+            expected = next(line.split()[1] for line in lines
+                            if line.startswith("VmRSS:"))
+            result = subprocess.run(["bash", "-c", '''
+source <(sed -n '/^get_tree_rss() {/,/^}/p' "$1")
+get_all_children() { echo "$1"; }
+TARGET_PID=$2
+get_tree_rss
+''', "_", watchdog, str(target.pid)],
+                                    capture_output=True, text=True, timeout=3)
+            assert result.returncode == 0 and result.stdout.strip() == expected, result
+        finally:
+            target.terminate()
+            target.wait(timeout=2)
+
+
 if __name__ == "__main__":
     for path in sys.argv[1:]:
+        check_rss_field(path)
         check_unreaped_target(path)
         check(path)
