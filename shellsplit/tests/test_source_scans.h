@@ -129,6 +129,16 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS,
   /* Allocation choice identity comparisons and updates. */
   SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES,
+  /* Prior-assignment memo probes and source-ordered range selection. */
+  SHELLSPLIT_TEST_WORK_PRIOR_ASSIGNMENT_LOOKUP,
+  /* Recursive predicate/status transfer and exited guard traversal. */
+  SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER,
+  /* Retired child-local journal records. */
+  SHELLSPLIT_TEST_WORK_JOURNAL_RESTORE,
+  /* Guard creation and ancestry bookkeeping (excluding index comparisons). */
+  SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING,
+  /* Final boundary-use preflight and timing node census. */
+  SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

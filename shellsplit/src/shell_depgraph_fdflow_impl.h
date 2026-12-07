@@ -371,11 +371,15 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prior_assignments(
   for (; dep_route_next(&versions, journal, &parent); version++) {
     uint32_t facts = dep_route_facts(journal, parent);
     dep_prior_memo_t *memo = NULL;
-    for (uint32_t i = 0; i < DEP_PRIOR_MEMO_CAPACITY; i++)
+    for (uint32_t i = 0; i < DEP_PRIOR_MEMO_CAPACITY; i++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PRIOR_ASSIGNMENT_LOOKUP);
       if (source->prior_memo[i].valid &&
           source->prior_memo[i].version == version &&
-          source->prior_memo[i].assignment_only == assignment_only)
+          source->prior_memo[i].assignment_only == assignment_only) {
         memo = &source->prior_memo[i];
+        break;
+      }
+    }
     uint32_t count = 0;
     dep_route_state_t one = dep_route_state_single(facts);
     if (memo && (!memo->count ||
@@ -391,8 +395,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prior_assignments(
       }
     }
     uint32_t end = count;
-    while (end < assignments->count && assignments->names[end].start < position)
+    while (end < assignments->count) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PRIOR_ASSIGNMENT_LOOKUP);
+      if (assignments->names[end].start >= position)
+        break;
       end++;
+    }
     if (!dep_prior_assignments_apply(&one, journal, assignments, count, end,
                                      assignment_only))
       return false;

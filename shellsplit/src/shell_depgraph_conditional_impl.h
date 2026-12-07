@@ -64,6 +64,7 @@ static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
                        dep_process_guard_compare, map, source, &match);
   if (!match)
     return NULL;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
   map->guards[map->guard_count++] =
       (dep_process_guard_t){.source = source,
                             .parent = parent,

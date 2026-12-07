@@ -12520,6 +12520,66 @@ TEST(cwd_oversized_operand_normalization) {
   pass_count++;
 }
 
+TEST(journal_restore_work_accounting) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse("echo \"$(exec 3>out; echo x >&3)\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_JOURNAL_RESTORE) >
+         0);
+#endif
+  pass_count++;
+}
+
+TEST(guard_bookkeeping_work_accounting) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse("echo \"${value:-$(printf b)}\"", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING) >
+         0);
+#endif
+  pass_count++;
+}
+
+TEST(publication_census_work_accounting) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse("time :; :", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS) >= graph.node_count);
+#endif
+  pass_count++;
+}
+
+TEST(prior_assignment_lookup_work_accounting) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse("a=one b=$(echo x) c=$(echo y) :", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_PRIOR_ASSIGNMENT_LOOKUP) > 0);
+#endif
+  pass_count++;
+}
+
+TEST(observation_transfer_work_accounting) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shell_dep_graph_t graph;
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse("x=$(test -v a); :", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER) >= 5);
+#endif
+  pass_count++;
+}
+
 TEST(validation_rejects_numeric_self_dup) {
   shell_dep_graph_t graph;
   ASSERT(parse("exec 3>out; exec 4>&3", &graph) == SHELL_DEP_OK);
@@ -16982,6 +17042,13 @@ int main(int argc, char **argv) {
   RUN(normalized_cwd_capacity);
   RUN(cwd_root_separator_capacity);
   RUN(cwd_combined_spelling_capacity);
+  RUN(cwd_oversized_operand_normalization);
+  RUN(journal_restore_work_accounting);
+  RUN(guard_bookkeeping_work_accounting);
+  RUN(publication_census_work_accounting);
+  RUN(initial_cwd_long_spelling_capacity);
+  RUN(prior_assignment_lookup_work_accounting);
+  RUN(observation_transfer_work_accounting);
   RUN(validation_rejects_numeric_self_dup);
   RUN(validation_rejects_duplicate_cwd_transition);
   RUN(validation_rejects_non_if_branching_list_successors);
@@ -17042,8 +17109,6 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_proved_numeric_expansion_uncertainty);
   RUN(validation_rejects_duplicate_assignment_occurrence);
   RUN(validation_rejects_duplicate_open_occurrence);
-  RUN(cwd_oversized_operand_normalization);
-  RUN(initial_cwd_long_spelling_capacity);
   RUN(validation_rejects_unowned_static_dynamic_name);
   RUN(validation_rejects_wrong_group_opener_kind);
   RUN(validation_rejects_process_word_collector_setup);

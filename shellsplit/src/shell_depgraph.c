@@ -3664,6 +3664,7 @@ typedef struct {
    * substitutions preserve status; comment-only $() does too, but comment-only
    * backticks execute an empty child and return success in reference Bash. */
   uint8_t empty_kind;
+  bool has_time_nodes;
   /* Private join metadata: public graph edges remain the sole externally
    * visible representation of inherited descriptor byte flow. */
   dep_fd_imports_t fd_imports;
@@ -8903,6 +8904,7 @@ static SHELL_NONNULL(1, 2) bool dep_observation_leave(
     const dep_process_guard_t *previous, const dep_process_guard_t *next) {
   const dep_process_guard_t *common = previous, *other = next;
   while (common != other) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
     if (common && (!other || common->depth >= other->depth))
       common = common->parent;
     else
@@ -8919,6 +8921,7 @@ static SHELL_NONNULL(1, 2) bool dep_observation_leave(
     dep_route_state_inherit(&one, state);
     for (const dep_process_guard_t *guard = previous; guard != common;
          guard = guard->parent) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
       if (guard->observed)
         continue;
       uint32_t key = dep_process_guard_key(journal, guard, false);
@@ -8989,12 +8992,14 @@ static SHELL_NONNULL(1, 2, 3) bool dep_observation_apply(
       continue;
     for (uint32_t c = operation->clauses; c;
          c = program->transfer.clauses[c - 1].next) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
       const dep_observation_clause_t *clause =
           &program->transfer.clauses[c - 1];
       dep_route_state_t one = entry;
       bool possible = true;
       for (uint32_t condition = clause->conditions; condition && possible;
            condition = program->transfer.conditions[condition - 1].next) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
         const dep_observation_condition_t *test =
             &program->transfer.conditions[condition - 1];
         /* Children return presence conditions only. */
@@ -9151,16 +9156,17 @@ static SHELL_NONNULL(1, 2) bool dep_observation_export(
   dep_route_journal_t *journal = &workspace->journal;
   const dep_fd_flow_t *flow = final;
   if (!journal->read_observations.active) {
-    for (unsigned outcome = 0; outcome < 5; outcome++)
-      if (flow->mask & (1u << outcome))
-        transfer->clauses[transfer->clause_count++] =
-            (dep_observation_clause_t){
-                .status = dep_substitution_status((uint8_t)(1u << outcome))};
+    for (unsigned pending = flow->mask; pending; pending &= pending - 1) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
+      uint8_t outcome = (uint8_t)(pending & -pending);
+      transfer->clauses[transfer->clause_count++] = (dep_observation_clause_t){
+          .status = dep_substitution_status(outcome)};
+    }
     return true;
   }
-  for (unsigned outcome = 0; outcome < 5; outcome++) {
-    if (!(flow->mask & (1u << outcome)))
-      continue;
+  for (unsigned pending = flow->mask; pending; pending &= pending - 1) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER);
+    unsigned outcome = (unsigned)__builtin_ctz(pending);
     dep_route_iterator_t versions = dep_route_iterator(&flow->state[outcome]);
     uint32_t root;
     while (dep_route_next(&versions, journal, &root)) {
@@ -15432,30 +15438,39 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
 
   /* Imported timing routes may fan out to several pipe aliases. Summaries
    * count retained edges and deferred capture/import uses, never promises. */
-  uint32_t retained_reports[SHELL_DEP_MAX_NODES] = {0};
-  for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
-    const shell_dep_edge_t *item = &graph->edges[edge];
-    if (graph->nodes[item->from].type == SHELL_NODE_TIME &&
-        item->type != SHELL_EDGE_TIME)
-      retained_reports[item->from]++;
-  }
-  for (uint32_t use = 0; use < streams->capture_use_count; use++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
-    retained_reports[streams->capture_uses[use].owner]++;
-  }
-  for (uint32_t use = 0; use < streams->fd_import_use_count; use++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
-    retained_reports[streams->fd_import_uses[use].owner]++;
-  }
-  for (uint32_t timer = 0; timer < graph->node_count; timer++) {
-    if (graph->nodes[timer].type != SHELL_NODE_TIME)
-      continue;
-    uint32_t retained = retained_reports[timer];
-    if (retained == 0)
-      graph->nodes[timer].time.report_route_flags &=
-          ~SHELL_TIME_REPORT_ROUTE_GRAPH;
-    dep_finalize_time_report_route(graph, timer, retained);
+  uint32_t timers[SHELL_DEP_MAX_NODES], timer_count = 0;
+  if (streams->has_time_nodes)
+    for (uint32_t node = 0; node < graph->node_count; node++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS);
+      if (graph->nodes[node].type == SHELL_NODE_TIME)
+        timers[timer_count++] = node;
+    }
+  if (timer_count) {
+    uint32_t retained_reports[SHELL_DEP_MAX_NODES] = {0};
+    for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
+      const shell_dep_edge_t *item = &graph->edges[edge];
+      if (graph->nodes[item->from].type == SHELL_NODE_TIME &&
+          item->type != SHELL_EDGE_TIME)
+        retained_reports[item->from]++;
+    }
+    for (uint32_t use = 0; use < streams->capture_use_count; use++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
+      retained_reports[streams->capture_uses[use].owner]++;
+    }
+    for (uint32_t use = 0; use < streams->fd_import_use_count; use++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
+      retained_reports[streams->fd_import_uses[use].owner]++;
+    }
+    for (uint32_t i = 0; i < timer_count; i++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS);
+      uint32_t timer = timers[i];
+      uint32_t retained = retained_reports[timer];
+      if (retained == 0)
+        graph->nodes[timer].time.report_route_flags &=
+            ~SHELL_TIME_REPORT_ROUTE_GRAPH;
+      dep_finalize_time_report_route(graph, timer, retained);
+    }
   }
 
   workspace->pipe_count = pipe_count;
@@ -15716,6 +15731,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
   if (!dep_merge_cwd_pool(&out->cwd_buf, &out_streams->cwd_index,
                           &subgraph->cwd_buf, cwd_capacity, cwd_offsets))
     return false;
+  out_streams->has_time_nodes |= subgraph_streams->has_time_nodes;
   out_streams->may_have_prunable_endpoints |=
       subgraph_streams->may_have_prunable_endpoints;
   for (uint32_t i = 0; i < subgraph->node_count; i++) {
@@ -16671,6 +16687,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_process_word_guard(
   const shell_source_expansion_scope_t *pending[SHELL_MAX_SUBCOMMANDS + 1];
   uint32_t count = 0, cursor = scan->scope_count;
   while (scope->guard_start) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
     *guard = dep_process_guard_find(map, word->start + scope->guard_start - 1);
     if (*guard)
       break;
@@ -16698,6 +16715,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_process_word_guard(
                          dep_process_guard_compare, map, source, &match);
     if (!match)
       return false;
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
     map->guards[map->guard_count++] = (dep_process_guard_t){
         .source = source,
         .parent = *guard,
@@ -16706,8 +16724,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_process_word_guard(
     *guard = &map->guards[match - 1];
   }
   for (const dep_process_guard_t *current = process ? *guard : NULL;
-       current && !current->observed; current = current->parent)
+       current && !current->observed; current = current->parent) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
     map->guards[current - map->guards].observed = true;
+  }
   return true;
 }
 
@@ -17959,6 +17979,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) bool dep_add_pipeline_time_nodes(
       continue;
     }
     uint32_t timer = graph->node_count++;
+    streams->has_time_nodes = true;
     graph->nodes[timer] = (shell_dep_node_t){
         .type = SHELL_NODE_TIME,
         .time = {.start = cmd + descriptor->start,
@@ -18006,6 +18027,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) bool dep_add_pipeline_time_nodes(
       continue;
     }
     uint32_t timer = graph->node_count++;
+    streams->has_time_nodes = true;
     graph->nodes[timer] = (shell_dep_node_t){
         .type = SHELL_NODE_TIME,
         .time = {.start = cmd + start,
@@ -19087,6 +19109,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           if (cwd_status & SHELL_DEP_STATUS_TRUNCATED)
             cd_next_cwd_known = false;
         }
+        shell_source_scratch_release(mark);
       } else if (cd_target_kind == DEP_CD_HOME && !cwd_isolated) {
         cd_next_cwd_known = false;
         cd_next_cwd_absolute = false;
@@ -19106,7 +19129,6 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                      dep_token_static_equals(effective_builtin, "export");
 
     if (out->node_count >= max_nodes) {
-        shell_source_scratch_release(mark);
       /* Earlier substitutions may still have private route markers awaiting
        * final resolution. Compound redirects have also been prebuilt before
        * entry evaluation: their provisional edges may represent failed or
@@ -20165,7 +20187,8 @@ static int dep_external_use_compare(const void *left, const void *right) {
  * an unused boundary node or an out-of-bounds public relation. */
 static SHELL_NONNULL(1, 2, 3) void dep_publish_external_routes(
     shell_dep_graph_t *graph, dep_subgraph_streams_t *streams,
-    const shell_dep_limits_t *limits) {
+    const shell_dep_limits_t *limits, const uint32_t *timers,
+    uint32_t timer_count) {
   qsort(streams->external_uses, streams->external_use_count,
         sizeof(streams->external_uses[0]), dep_external_use_compare);
   uint32_t max_nodes = limits->max_nodes < SHELL_DEP_MAX_NODES
@@ -20174,12 +20197,12 @@ static SHELL_NONNULL(1, 2, 3) void dep_publish_external_routes(
   uint32_t max_edges = limits->max_edges < SHELL_DEP_MAX_EDGES
                            ? limits->max_edges
                            : SHELL_DEP_MAX_EDGES;
-  for (uint32_t node = 0; node < graph->node_count; node++)
-    if (graph->nodes[node].type == SHELL_NODE_TIME) {
-      graph->nodes[node].time.report_external_fd_count = 0;
-      graph->nodes[node].time.report_route_flags &=
-          ~SHELL_TIME_REPORT_ROUTE_EXTERNAL;
-    }
+  for (uint32_t i = 0; i < timer_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS);
+    shell_dep_time_t *time = &graph->nodes[timers[i]].time;
+    time->report_external_fd_count = 0;
+    time->report_route_flags &= ~SHELL_TIME_REPORT_ROUTE_EXTERNAL;
+  }
   uint32_t inherited = SHELL_DEP_FD_NONE, endpoint = UINT32_MAX;
   for (uint32_t use = 0; use < streams->external_use_count; use++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_BOUNDARY);
@@ -20259,38 +20282,50 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
    * of silently dropping a possible byte dependency. UINT32_MAX denotes
    * the separate implicit /dev/null resource. */
   for (uint32_t use = 0; use < streams->external_use_count; ++use) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS);
     uint32_t anchor = streams->external_uses[use].anchor;
     if (anchor > 2 && anchor != UINT32_MAX)
       return dep_stop_graph_construction(graph, SHELL_DEP_EUNMODELED);
   }
+  /* Publication appends only FD and implicit document endpoints. Reuse the
+   * same timer inventory for resetting and finalizing report metadata. */
+  uint32_t timers[SHELL_DEP_MAX_NODES], timer_count = 0;
+  if (streams->has_time_nodes)
+    for (uint32_t node = 0; node < graph->node_count; node++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS);
+      if (graph->nodes[node].type == SHELL_NODE_TIME)
+        timers[timer_count++] = node;
+    }
   if (streams->external_use_count)
-    dep_publish_external_routes(graph, streams, limits);
+    dep_publish_external_routes(graph, streams, limits, timers, timer_count);
   (void)dep_stdin_code_prior_exports(graph, graph);
   if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
     status = SHELL_DEP_ETRUNC;
-  uint32_t retained_reports[SHELL_DEP_MAX_NODES] = {0};
-  for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
-    if (graph->edges[edge].type != SHELL_EDGE_TIME &&
-        graph->nodes[graph->edges[edge].to].type != SHELL_NODE_FD)
-      retained_reports[graph->edges[edge].from]++;
-  }
-  for (uint32_t timer = 0; timer < graph->node_count; timer++) {
-    if (graph->nodes[timer].type != SHELL_NODE_TIME)
-      continue;
-    shell_dep_time_t *time = &graph->nodes[timer].time;
-    uint32_t retained = retained_reports[timer];
-    bool missing =
-        (time->report_route_flags & SHELL_TIME_REPORT_ROUTE_GRAPH) &&
-        (retained == 0 ||
-         (time->report_route == SHELL_TIME_REPORT_MULTIPLE &&
-          time->report_route_flags == SHELL_TIME_REPORT_ROUTE_GRAPH &&
-          retained < 2));
-    if (missing)
-      time->report_route_flags |= SHELL_TIME_REPORT_ROUTE_UNKNOWN;
-    if (retained == 0)
-      time->report_route_flags &= ~SHELL_TIME_REPORT_ROUTE_GRAPH;
-    dep_finalize_time_report_route(graph, timer, retained);
+  if (timer_count) {
+    uint32_t retained_reports[SHELL_DEP_MAX_NODES] = {0};
+    for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES);
+      if (graph->edges[edge].type != SHELL_EDGE_TIME &&
+          graph->nodes[graph->edges[edge].to].type != SHELL_NODE_FD)
+        retained_reports[graph->edges[edge].from]++;
+    }
+    for (uint32_t i = 0; i < timer_count; i++) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS);
+      uint32_t timer = timers[i];
+      shell_dep_time_t *time = &graph->nodes[timer].time;
+      uint32_t retained = retained_reports[timer];
+      bool missing =
+          (time->report_route_flags & SHELL_TIME_REPORT_ROUTE_GRAPH) &&
+          (retained == 0 ||
+           (time->report_route == SHELL_TIME_REPORT_MULTIPLE &&
+            time->report_route_flags == SHELL_TIME_REPORT_ROUTE_GRAPH &&
+            retained < 2));
+      if (missing)
+        time->report_route_flags |= SHELL_TIME_REPORT_ROUTE_UNKNOWN;
+      if (retained == 0)
+        time->report_route_flags &= ~SHELL_TIME_REPORT_ROUTE_GRAPH;
+      dep_finalize_time_report_route(graph, timer, retained);
+    }
   }
   if (shell_source_work_exhausted()) {
     dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);

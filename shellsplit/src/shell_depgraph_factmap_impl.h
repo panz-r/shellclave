@@ -714,6 +714,7 @@ static SHELL_NONNULL(1) dep_route_checkpoint_t
 static SHELL_NONNULL(1, 2) void dep_route_journal_restore(
     dep_route_journal_t *journal, const dep_route_checkpoint_t *checkpoint) {
   while (journal->arena->allocation_count > checkpoint->allocations) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_JOURNAL_RESTORE);
     journal->arena->allocation_root = shell_avl_erase(
         journal->arena->allocation_index, journal->arena->allocation_root,
         dep_allocation_compare, journal,
@@ -721,6 +722,7 @@ static SHELL_NONNULL(1, 2) void dep_route_journal_restore(
     journal->arena->allocation_count--;
   }
   while (journal->arena->snapshot_count > checkpoint->snapshots) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_JOURNAL_RESTORE);
     journal->arena->snapshot_root = dep_snapshot_index_remove(
         journal, journal->arena->snapshot_root,
         &journal->arena->snapshots[journal->arena->snapshot_count - 1]);
@@ -728,6 +730,7 @@ static SHELL_NONNULL(1, 2) void dep_route_journal_restore(
   }
   shell_pmap_rollback(&journal->arena->maps, checkpoint->maps);
   while (journal->arena->presence_writer_count > checkpoint->writers) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_JOURNAL_RESTORE);
     journal->arena->presence_writer_root = shell_avl_erase(
         journal->arena->presence_writer_index,
         journal->arena->presence_writer_root, dep_presence_writer_compare,
@@ -737,6 +740,7 @@ static SHELL_NONNULL(1, 2) void dep_route_journal_restore(
     journal->arena->presence_writer_count--;
   }
   while (journal->arena->name_count > checkpoint->names) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_JOURNAL_RESTORE);
     journal->arena->name_root =
         shell_avl_erase(journal->arena->name_index, journal->arena->name_root,
                         dep_route_name_compare, journal,
