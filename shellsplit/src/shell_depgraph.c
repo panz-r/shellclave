@@ -2046,8 +2046,19 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     if (graph->nodes[node].type != SHELL_NODE_CMD)
       continue;
     const shell_dep_cmd_t *cmd = &graph->nodes[node].cmd;
-    if (!cmd->effective_command_known ||
-        cmd->effective_command_token >= cmd->token_count)
+    if (!cmd->effective_command_known) {
+      /* Runtime dispatch may select export or a declaration builtin. An
+       * explicit startup-variable operand can therefore establish an
+       * exported value even though the executable spelling is unknown. */
+      if (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC)
+        for (uint32_t t = 0; t < cmd->token_count; ++t) {
+          dep_token_t word = {cmd->tokens[t], cmd->token_lens[t]};
+          dep_stdin_note_export_word(&word, &state, true, false, false, true,
+                                     prefixes[node]);
+        }
+      continue;
+    }
+    if (cmd->effective_command_token >= cmd->token_count)
       continue;
     dep_token_t executable = {cmd->tokens[cmd->effective_command_token],
                               cmd->token_lens[cmd->effective_command_token]};
