@@ -7702,6 +7702,25 @@ TEST(spaced_duplicate_followed_by_redirect) {
   pass_count++;
 }
 
+TEST(group_herestring_final_backslash) {
+  static const struct {
+    const char *source, *operand;
+  } cases[] = {{"{ :; } <<<abc\\", "abc\\"},
+               {"{ :; } <<<\\", "\\"},
+               {"{ :; } <<<abc", "abc"}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(count_doc_kind(&graph, SHELL_DOC_HERESTRING) == 1);
+    int doc = find_doc(&graph, SHELL_DOC_HERESTRING);
+    ASSERT(doc >= 0);
+    ASSERT_STRN_EQ(graph.nodes[doc].doc.value, graph.nodes[doc].doc.value_len,
+                   cases[i].operand);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_here_string_word) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat <<<payload", &graph) == SHELL_DEP_OK);
@@ -16945,6 +16964,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_cross_group_list_connector);
   RUN(validation_rejects_incorrect_empty_comparison_truth);
   RUN(spaced_duplicate_followed_by_redirect);
+  RUN(group_herestring_final_backslash);
   RUN(validation_rejects_missing_here_string_word);
   RUN(validation_rejects_empty_measured_command_span);
   RUN(validation_rejects_close_without_redirect_metadata);

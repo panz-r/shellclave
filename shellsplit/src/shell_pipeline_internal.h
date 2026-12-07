@@ -257,8 +257,23 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
       if (depth != 0 && parsed->groups[stack[depth - 1]].end == end) {
         closed = stack[--depth];
       }
+      /* Even when a truncated parse omitted the enclosing descriptor, its
+       * closer ends the inner list. A following pipe or ampersand belongs
+       * to the compound, not the last retained inner range. */
+      if (parsed->status & SHELL_STATUS_TRUNCATED)
+        last_range = UINT32_MAX;
       connector = SHELL_TYPE_SIMPLE;
       command_position = false;
+      continue;
+    }
+    if ((parsed->status & SHELL_STATUS_TRUNCATED) &&
+        (token.type == SHELL_TOKEN_CASE_TERMINATE ||
+         token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+         token.type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+      last_range = UINT32_MAX;
+      closed = UINT16_MAX;
+      connector = SHELL_TYPE_SIMPLE;
+      command_position = true;
       continue;
     }
     size_t end = token.position + token.length;

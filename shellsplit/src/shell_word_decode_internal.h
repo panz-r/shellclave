@@ -143,7 +143,12 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
       continue;
     }
     size_t dynamic_after = i;
-    if (shell_word_dynamic_region(text, length, i, quote, &dynamic_after)) {
+    bool dynamic =
+        shell_word_dynamic_region(text, length, i, quote, &dynamic_after);
+    if (shell_source_structural_exhausted() || shell_source_work_exhausted() ||
+        shell_source_scratch_exhausted())
+      return SHELL_PROCESS_EOUTPUT_LIMIT;
+    if (dynamic) {
       for (; i < dynamic_after; i++) {
         shell_process_status_t status =
             decoded_word_emit(sink, (unsigned char)text[i]);

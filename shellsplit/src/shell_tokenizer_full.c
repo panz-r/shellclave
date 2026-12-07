@@ -1212,6 +1212,13 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       current_char == '[') {
     shell_conditional_t condition =
         shell_conditional_parse(state->input, state->length, state->position);
+    /* The complete-list validators consume the partial conditional record to
+     * retain diagnostic operands. Public iteration has no such limit token:
+     * report the same exhaustion as other bounded lexical scanners. */
+    if (public_diagnostics && condition.frame == SHELL_CONDITIONAL_LIMIT) {
+      shell_source_structural_fail();
+      return false;
+    }
     if (condition.frame != SHELL_CONDITIONAL_NONE) {
       *token = (shell_token_t){.type = SHELL_TOKEN_CONDITIONAL_COMMAND,
                                .start = state->input + state->position,

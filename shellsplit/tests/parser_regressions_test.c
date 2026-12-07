@@ -1,6 +1,7 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
+#include "../src/shell_conditional_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_source_internal.h"
 #include "../src/shell_tokenizer_full_internal.h"
@@ -1582,6 +1583,316 @@ static bool structural_document_span_table(void) {
    * pending document; this exhausts the whole-source fast span table. */
   append_spelling(source, &n, "cat <<'Q'\n)\nQ\n", SHELL_MAX_SUBCOMMANDS + 1);
   return check_structural_limit(source, n, false);
+}
+
+static bool count_decoded_byte(unsigned char byte, size_t offset,
+                               void *context) {
+  (void)byte;
+  (void)offset;
+  ++*(size_t *)context;
+  return true;
+}
+
+static bool isolated_word_structural_limit(void) {
+  char source[STRUCTURAL_TEST_SIZE];
+  char destination[STRUCTURAL_TEST_SIZE];
+  for (size_t depth = SHELL_MAX_SUBCOMMANDS; depth <= SHELL_MAX_SUBCOMMANDS + 1;
+       ++depth) {
+    size_t n = 0;
+    append_spelling(source, &n, "$(echo 'hello' ", 1);
+    append_spelling(source, &n, "$(echo ", depth - 1);
+    append_spelling(source, &n, "x", 1);
+    append_spelling(source, &n, ")", depth);
+    bool complete = depth == SHELL_MAX_SUBCOMMANDS;
+    shell_process_status_t expected =
+        complete ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT;
+    size_t length = 123, visited = 0;
+    char *decoded = NULL;
+    shell_process_status_t status =
+        shell_decode_word(source, n, &decoded, &length);
+    bool ok =
+        status == expected &&
+        (complete ? decoded && length == n && memcmp(decoded, source, n) == 0
+                  : !decoded && length == 0);
+    free(decoded);
+    CHECK(ok);
+    CHECK(shell_measure_decoded_word(source, n, &length) == expected &&
+          length == (complete ? n : 0));
+    CHECK(shell_measure_processed_word(source, n, &length) == expected &&
+          length == (complete ? n : 0));
+    CHECK(shell_visit_decoded_word(source, n, count_decoded_byte, &visited,
+                                   &length) == expected &&
+          length == (complete ? n : 0) && visited == length);
+    if (complete) {
+      CHECK(shell_write_decoded_word(source, n, destination,
+                                     sizeof(destination),
+                                     &length) == expected &&
+            length == n && memcmp(destination, source, n) == 0);
+      CHECK(shell_write_processed_word(source, n, destination,
+                                       sizeof(destination),
+                                       &length) == expected &&
+            length == n && memcmp(destination, source, n) == 0);
+    }
+  }
+  return true;
+}
+
+static bool truncated_complete_groups_only(void) {
+  static const char *const sources[] = {"echo a; { :; :; }", "{ { :; }; :; }",
+                                        "{ :; }; { :; :; }"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    for (unsigned strict = 0; strict <= 1; ++strict) {
+      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+      limits.strict_mode = strict;
+      limits.max_subcommands = i == 2 ? 2 : 1;
+      shell_parse_result_t result;
+      CHECK(shell_parse_fast(sources[i], strlen(sources[i]), &limits,
+                             &result) == SHELL_ETRUNC);
+      CHECK(result.count == limits.max_subcommands &&
+            result.group_count == (i == 2 ? 1u : 0u));
+      if (i == 2)
+        CHECK(result.groups[0].start == 0 && result.groups[0].end == 6);
+    }
+  }
+  return true;
+}
+
+static bool truncated_complete_case_clauses_only(void) {
+  static const struct {
+    const char *source;
+    uint32_t groups, clauses;
+  } cases[] = {{"case x in x) :; :;; esac", 0, 0},
+               {"{ case x in x) :;; esac; :; }", 0, 0},
+               {"case x in x) :;; esac; case y in y) :;; esac", 1, 1}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    limits.max_subcommands = 1;
+    shell_parse_result_t result;
+    CHECK(shell_parse_fast(cases[i].source, strlen(cases[i].source), &limits,
+                           &result) == SHELL_ETRUNC);
+    CHECK(result.count == 1 && result.group_count == cases[i].groups &&
+          result.case_clause_count == cases[i].clauses);
+    if (cases[i].clauses)
+      CHECK(result.groups[0].case_first_clause == 0 &&
+            result.groups[0].case_clause_count == 1 &&
+            result.case_clauses[0].body_end >
+                result.case_clauses[0].body_start &&
+            result.case_clauses[0].next == UINT16_MAX);
+  }
+  return true;
+}
+
+static bool diagnostic_completed_heredoc_prefix(void) {
+  static const char source[] = "cat <<'Q'\n$X\nQ\ncat <<'R'\n";
+  shell_parse_result_t result;
+  CHECK(shell_parse_fast(source, sizeof(source) - 1, NULL, &result) ==
+        SHELL_OK);
+  CHECK(result.count == 4 && result.cmds[2].start == 15);
+  for (uint32_t i = 0; i < result.count; ++i)
+    CHECK(!(result.cmds[i].features & SHELL_FEAT_VARS));
+  return true;
+}
+
+static bool diagnostic_unfinished_heredoc_body(void) {
+  static const char *const sources[] = {"cat <<'Q'\n)\n", "cat <<'Q'\n$X\n",
+                                        "cat <<'Q'\n; & ||\n"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_parse_result_t result;
+    CHECK(shell_parse_fast(sources[i], strlen(sources[i]), NULL, &result) ==
+          SHELL_OK);
+    CHECK(result.count == 2 && result.cmds[1].start == 4 &&
+          result.cmds[1].len == 5 &&
+          !(result.cmds[1].features & SHELL_FEAT_VARS));
+    CHECK(shell_parse_draft(sources[i], strlen(sources[i]), NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+  }
+  return true;
+}
+
+/* A document can split one execution stage into several lexical ranges.
+ * Truncation does not erase the stage's known outgoing connector. Compare
+ * the prefix with the complete result, including a non-local pipe control. */
+static bool check_truncated_document_features(const char *source,
+                                              uint32_t feature, bool expected) {
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t complete, prefix;
+  CHECK(shell_parse_fast(source, strlen(source), &limits, &complete) ==
+            SHELL_OK &&
+        complete.count > 1);
+  CHECK(((complete.cmds[0].features & feature) != 0) == expected);
+  limits.max_subcommands = 1;
+  CHECK(shell_parse_fast(source, strlen(source), &limits, &prefix) ==
+            SHELL_ETRUNC &&
+        prefix.count == 1);
+  CHECK(prefix.cmds[0].features == complete.cmds[0].features);
+  return true;
+}
+
+static bool truncated_document_pipeline_feature(void) {
+  CHECK(check_truncated_document_features("cat <<Q | cat\nQ\n",
+                                          SHELL_FEAT_PIPELINE, true));
+  CHECK(check_truncated_document_features("<<Q cat | :\nQ\n",
+                                          SHELL_FEAT_PIPELINE, true));
+  CHECK(check_truncated_document_features("cat <<<x | :", SHELL_FEAT_PIPELINE,
+                                          true));
+  CHECK(check_truncated_document_features("(cat <<Q) | :\nQ\n",
+                                          SHELL_FEAT_PIPELINE, false));
+  CHECK(check_truncated_document_features(
+      "case x in x) cat <<Q;; esac | :\nQ\n", SHELL_FEAT_PIPELINE, false));
+  return true;
+}
+
+static bool truncated_document_background_feature(void) {
+  CHECK(check_truncated_document_features("<<Q cat &\nQ\n",
+                                          SHELL_FEAT_BACKGROUND, true));
+  CHECK(check_truncated_document_features("cat <<Q a &\nQ\n",
+                                          SHELL_FEAT_BACKGROUND, true));
+  CHECK(check_truncated_document_features("<<<x cat &", SHELL_FEAT_BACKGROUND,
+                                          true));
+  CHECK(check_truncated_document_features("cat <<Q a; : &\nQ\n",
+                                          SHELL_FEAT_BACKGROUND, false));
+  return true;
+}
+
+static bool diagnostic_unfinished_herestring_ranges(void) {
+  static const char *const sources[] = {"a<<<\"", "a<<<${X", "a<<<$(b",
+                                        "a<<<`b", "a<<<@("};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = false;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "echo before; %s", sources[i]);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    shell_parse_result_t result;
+    CHECK(shell_parse_fast(source, (size_t)n, &limits, &result) ==
+          SHELL_EPARSE);
+    CHECK(result.count == 1 && result.cmds[0].start == 0 &&
+          result.cmds[0].len == strlen("echo before"));
+  }
+  return true;
+}
+
+static bool final_backslash_herestring_ranges(void) {
+  static const char *const sources[] = {"cat <<<\\", "cat <<<abc\\",
+                                        "cat <<<*\\", "cat <<<\"a b\"\\"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    shell_parse_result_t result;
+    size_t n = strlen(sources[i]);
+    CHECK(shell_parse_fast(sources[i], n, &limits, &result) == SHELL_OK);
+    CHECK(result.count == 2 && result.cmds[0].start == 0 &&
+          result.cmds[0].len == 3 && result.cmds[1].start == 4 &&
+          result.cmds[1].len == n - 4 &&
+          result.cmds[1].type == SHELL_TYPE_HERESTRING &&
+          result.cmds[1].features == SHELL_FEAT_HERESTRING);
+    limits.max_subcommands = 1;
+    CHECK(shell_parse_fast(sources[i], n, &limits, &result) == SHELL_ETRUNC);
+    CHECK(result.count == 1 && result.cmds[0].start == 0 &&
+          result.cmds[0].len == 3);
+    CHECK(shell_parse_draft(sources[i], n, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+  }
+  return true;
+}
+
+static bool final_backslash_combined_redirect(void) {
+  static const char *const sources[] = {"cat &>\\", "cat &>abc\\",
+                                        "cat &>>abc\\", "cat &>\"a b\"\\"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    shell_parse_result_t result;
+    size_t n = strlen(sources[i]);
+    CHECK(shell_parse_fast(sources[i], n, &limits, &result) == SHELL_OK);
+    CHECK(result.count == 1 && result.cmds[0].start == 0 &&
+          result.cmds[0].len == n);
+    shell_processed_commands_t processed = {0};
+    shell_process_status_t status =
+        shell_process_commands(sources[i], n, NULL, &processed);
+    bool ok = status == SHELL_PROCESS_OK && processed.command_count == 1;
+    shell_processed_commands_free(&processed);
+    CHECK(ok);
+  }
+  return true;
+}
+
+static bool public_conditional_lexical_limit(void) {
+  /* A complete source may exhaust either the node inventory or the parser's
+   * recursion depth. Neither is ordinary lexical end-of-input. */
+  char source[STRUCTURAL_TEST_SIZE];
+  for (unsigned nested = 0; nested < 2; ++nested) {
+    size_t n = 0;
+    append_spelling(source, &n, "[[ ", 1);
+    append_spelling(source, &n, nested ? "(" : "x && ",
+                    nested ? SHELL_CONDITIONAL_MAX_NODES
+                           : SHELL_CONDITIONAL_MAX_NODES / 2);
+    append_spelling(source, &n, "x", 1);
+    if (nested)
+      append_spelling(source, &n, ")", SHELL_CONDITIONAL_MAX_NODES);
+    append_spelling(source, &n, " ]]; echo later", 1);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, n, NULL));
+    CHECK(!shell_tokenizer_next(&state, &token));
+    CHECK(state.heredoc_error && state.position == n &&
+          token.type == SHELL_TOKEN_END && !token.start && !token.length);
+    CHECK(!shell_tokenizer_next(&state, &token));
+    CHECK(state.heredoc_error && token.type == SHELL_TOKEN_END);
+    CHECK(shell_tokenizer_init(&state, "[[ x ]]", 7, NULL));
+    CHECK(shell_tokenizer_next(&state, &token) &&
+          token.type == SHELL_TOKEN_CONDITIONAL_COMMAND &&
+          !state.heredoc_error && token.length == 7);
+  }
+  return true;
+}
+
+static bool final_backslash_legacy_output(void) {
+  static const char *const sources[] = {"cat >&\\", "cat >&abc\\", "cat >&$X\\",
+                                        "{ cat; } >&abc\\"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_processed_commands_t processed = {0};
+    shell_process_status_t status = shell_process_commands(
+        sources[i], strlen(sources[i]), NULL, &processed);
+    bool ok = status == SHELL_PROCESS_OK && processed.command_count == 1;
+    if (i == 3)
+      ok = ok && processed.group_io_op_count == 2 &&
+           processed.group_io_ops[0].kind == SHELL_GROUP_IO_WRITE_FILE &&
+           processed.group_io_ops[1].kind == SHELL_GROUP_IO_WRITE_FILE &&
+           processed.group_io_ops[0].fd == 1 &&
+           processed.group_io_ops[1].fd == 2;
+    shell_processed_commands_free(&processed);
+    CHECK(ok);
+  }
+  CHECK(shell_process_classify_legacy_output_target("1\\", 2) ==
+        SHELL_PROCESS_LEGACY_REDIRECT_PATH);
+  CHECK(shell_process_classify_legacy_output_target("1", 1) ==
+        SHELL_PROCESS_LEGACY_REDIRECT_DUPLICATION);
+  return true;
+}
+
+static bool final_backslash_group_herestring_features(void) {
+  static const struct {
+    const char *source;
+    uint32_t features;
+  } cases[] = {
+      {"{ :; } <<<*\\", SHELL_FEAT_GROUP | SHELL_FEAT_HERESTRING},
+      {"{ :; } <<<*", SHELL_FEAT_GROUP | SHELL_FEAT_HERESTRING},
+      {"{ :; } <<<$(echo *)\\", SHELL_FEAT_GROUP | SHELL_FEAT_HERESTRING |
+                                    SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    shell_parse_result_t result;
+    CHECK(shell_parse_fast(cases[i].source, strlen(cases[i].source), &limits,
+                           &result) == SHELL_OK);
+    CHECK(result.group_count == 1 &&
+          result.groups[0].features == cases[i].features);
+    CHECK(result.count == 1);
+  }
+  return true;
 }
 
 static bool check_fast_features(const char *source, uint32_t required,
@@ -3844,6 +4155,26 @@ int main(void) {
       {"structural literal delimiter nesting",
        structural_literal_delimiter_nesting},
       {"structural document span table", structural_document_span_table},
+      {"isolated word structural limit", isolated_word_structural_limit},
+      {"truncated complete groups only", truncated_complete_groups_only},
+      {"truncated complete case clauses only",
+       truncated_complete_case_clauses_only},
+      {"diagnostic completed heredoc prefix",
+       diagnostic_completed_heredoc_prefix},
+      {"diagnostic unfinished heredoc body",
+       diagnostic_unfinished_heredoc_body},
+      {"truncated document pipeline feature",
+       truncated_document_pipeline_feature},
+      {"truncated document background feature",
+       truncated_document_background_feature},
+      {"diagnostic unfinished here-string ranges",
+       diagnostic_unfinished_herestring_ranges},
+      {"final backslash here-string ranges", final_backslash_herestring_ranges},
+      {"final backslash combined redirect", final_backslash_combined_redirect},
+      {"public conditional lexical limit", public_conditional_lexical_limit},
+      {"final backslash legacy output", final_backslash_legacy_output},
+      {"final backslash group here-string features",
+       final_backslash_group_herestring_features},
       {"indexed subscript feature scope", indexed_subscript_feature_scope},
       {"indexed value pathname context", indexed_value_pathname_context},
       {"indexed assignment word roles", indexed_assignment_word_roles},

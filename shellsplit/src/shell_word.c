@@ -46,7 +46,8 @@ static SHELL_NONNULL(1, 5) shell_process_status_t
 /* Standalone allocating adapters need the same lexical backing as a complete
  * source parse. Internal semantic consumers already own their operation. */
 static shell_process_status_t finish_word_scope(shell_process_status_t status) {
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted())
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   shell_source_operation_end();
   return status;

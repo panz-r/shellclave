@@ -232,8 +232,12 @@ static SHELL_NONNULL(1) bool legacy_output_has_path_forcing_literal(
         position = continued;
         continue;
       }
-      if (position + 1 >= length)
-        return false;
+      if (position + 1 >= length) {
+        /* A complete unquoted word may end in a literal backslash. It
+         * cannot be a decimal descriptor or a close marker. */
+        legacy_output_note_literal(&scan, (unsigned char)'\\');
+        break;
+      }
       legacy_output_note_literal(&scan, (unsigned char)text[position + 1]);
       position += 2;
       logical_word_start = false;

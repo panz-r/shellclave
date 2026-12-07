@@ -17461,7 +17461,8 @@ static SHELL_NONNULL(1, 3, 4, 6) uint32_t
       uint32_t operand = (uint32_t)shell_source_skip_inline_continuations(
           cmd, end, here_string_after);
       size_t after = operand;
-      if (!shell_source_skip_shell_word(cmd, end, operand, &after) ||
+      if (operand == end ||
+          !shell_source_skip_complete_shell_word(cmd, end, operand, &after) ||
           after == operand || after > UINT32_MAX || count == capacity) {
         *complete = false;
         return count;
