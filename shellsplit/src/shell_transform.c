@@ -13,6 +13,11 @@ static const char *VAR_PLACEHOLDER = "VAR_VALUE";
 static const char *GLOB_PLACEHOLDER = "FILE_PATTERN";
 static const char *SUBSHELL_PLACEHOLDER = "TEMP_FILE";
 
+static bool transform_scan_exhausted(void) {
+  return shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+         shell_source_structural_exhausted();
+}
+
 /* A variable may be adjacent to literal bytes within one shell word. Preserve
  * those bytes in the diagnostic display: `--limit=${count}` is one argv item,
  * not two items and not merely a bare generic variable. */
@@ -39,6 +44,8 @@ static SHELL_NONNULL(1, 2, 3) shell_transform_status_t
     literal_start = variable_after;
     *replaced = true;
   }
+  if (transform_scan_exhausted())
+    return SHELL_TRANSFORM_EOUTPUT_LIMIT;
   if (!*replaced)
     return SHELL_TRANSFORM_OK;
 
@@ -57,18 +64,28 @@ static SHELL_NONNULL(1, 2, 3) shell_transform_status_t
   while (shell_source_next_variable_expansion(
       text, length, &scan, &variable_start, &variable_after)) {
     size_t literal_length = variable_start - literal_start;
+    size_t placeholder_length = strlen(VAR_PLACEHOLDER);
+    if (literal_length > output_length - written ||
+        placeholder_length > output_length - written - literal_length)
+      goto exhausted;
     memcpy(replacement + written, text + literal_start, literal_length);
     written += literal_length;
-    size_t placeholder_length = strlen(VAR_PLACEHOLDER);
     memcpy(replacement + written, VAR_PLACEHOLDER, placeholder_length);
     written += placeholder_length;
     literal_start = variable_after;
   }
+  if (transform_scan_exhausted() ||
+      length - literal_start != output_length - written)
+    goto exhausted;
   memcpy(replacement + written, text + literal_start, length - literal_start);
   written += length - literal_start;
   replacement[written] = '\0';
   *out = replacement;
   return SHELL_TRANSFORM_OK;
+
+exhausted:
+  free(replacement);
+  return SHELL_TRANSFORM_EOUTPUT_LIMIT;
 }
 
 /* A quoted variable token normally stands for exactly one expansion, such as
@@ -170,34 +187,45 @@ static void free_transformed_tokens(shell_transformed_token_t *tokens,
   free(tokens);
 }
 
-/* Remove outer-word escaped physical line endings from diagnostic fragments.
- * Preserve nested expansion spelling: its own quotation context is not the
- * outer word's quote state. In particular a child's literal backslash-LF must
- * not disappear merely because the child is inside a double-quoted word. */
-static SHELL_NONNULL(1) size_t
-    transform_fragment_display_write(const char *text, char *destination) {
-  size_t length = strlen(text);
+/* A display scan must use the live token span, never a transformed string:
+ * the active operation's persistent array boundaries are indexed by source
+ * address. Project parameter replacements while visiting that same span.
+ * Preserve nested expansion spelling, whose quotation context is separate
+ * from the outer word's. The allocated transformed spelling is an upper
+ * bound for the display (only outer backslash-LF bytes are removed). */
+static SHELL_NONNULL(1, 4, 6) bool transform_fragment_display_write(
+    const char *text, size_t length, bool replace_variables, char *destination,
+    size_t capacity, size_t *written_out) {
   char quote = '\0';
   size_t written = 0;
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
-  bool opaque = memchr(text, '\n', length) && memchr(text, '\\', length) &&
+  bool opaque = (replace_variables ||
+                 (memchr(text, '\n', length) && memchr(text, '\\', length))) &&
                 shell_source_next_word_fragment(text, length, &scan, &fragment);
   for (size_t i = 0; i < length; i++) {
     if (opaque && i == fragment.start) {
-      if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
-        /* The opener is outer-word syntax, not part of the quoted payload.
-         * Preserve escapes in the payload, but remove continuations between
-         * the dollar and its opening apostrophe. */
-        if (destination)
-          destination[written] = '$';
-        written++;
-        i = shell_source_skip_escaped_line_endings(text, length, i + 1);
-      }
-      size_t count = fragment.after - i;
-      if (destination)
+      if (replace_variables && fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
+        size_t count = strlen(VAR_PLACEHOLDER);
+        if (count > capacity - written)
+          return false;
+        memcpy(destination + written, VAR_PLACEHOLDER, count);
+        written += count;
+      } else {
+        if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
+          /* Erase continuations between the dollar and its opening quote,
+           * not literal escapes within the ANSI-C payload. */
+          if (written == capacity)
+            return false;
+          destination[written++] = '$';
+          i = shell_source_skip_escaped_line_endings(text, length, i + 1);
+        }
+        size_t count = fragment.after - i;
+        if (count > capacity - written)
+          return false;
         memcpy(destination + written, text + i, count);
-      written += count;
+        written += count;
+      }
       quote = fragment.quote;
       i = fragment.after - 1;
       opaque = shell_source_next_word_fragment(text, length, &scan, &fragment);
@@ -208,14 +236,13 @@ static SHELL_NONNULL(1) size_t
       i++;
       continue;
     }
-    if (destination)
-      destination[written] = c;
-    written++;
+    if (written == capacity)
+      return false;
+    destination[written++] = c;
     if (c == '\\' && quote != '\'' && i + 1 < length) {
-      if (destination)
-        destination[written] = text[i + 1];
-      written++;
-      i++;
+      if (written == capacity)
+        return false;
+      destination[written++] = text[++i];
       continue;
     }
     if (quote == '\0') {
@@ -225,22 +252,20 @@ static SHELL_NONNULL(1) size_t
       quote = '\0';
     }
   }
-  return written;
+  *written_out = written;
+  return !transform_scan_exhausted();
 }
 
-/* tokens has one transformed entry per source token; status is writable.
- * A NULL destination in transform_fragment_display_write() measures output. */
+/* tokens has one transformed entry per source token; status is writable. */
 static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
     const shell_command_t *command, shell_transformed_token_t *tokens,
     size_t token_count, shell_transform_status_t *status) {
   size_t total_length = 0;
   for (size_t i = 0; i < token_count; i++) {
-    size_t part_length =
-        transform_fragment_display_write(tokens[i].transformed, NULL);
+    size_t part_length = strlen(tokens[i].transformed);
     bool separator = i > 0 && !shell_lex_fragments_share_word(
                                   &command->tokens[i - 1], &command->tokens[i]);
-    if (part_length > SIZE_MAX - total_length ||
-        (separator && total_length == SIZE_MAX)) {
+    if (part_length > SIZE_MAX - total_length) {
       *status = SHELL_TRANSFORM_EOVERFLOW;
       return NULL;
     }
@@ -257,7 +282,7 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
     *status = SHELL_TRANSFORM_EOVERFLOW;
     return NULL;
   }
-  if (!shell_source_work_charge(total_length)) {
+  if (transform_scan_exhausted() || !shell_source_work_charge(total_length)) {
     *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
     return NULL;
   }
@@ -273,9 +298,27 @@ static SHELL_NONNULL(1, 2, 4) char *build_transformed_command(
     if (i > 0 && !shell_lex_fragments_share_word(&command->tokens[i - 1],
                                                  &command->tokens[i]))
       *pos++ = ' ';
-    size_t length =
-        transform_fragment_display_write(tokens[i].transformed, pos);
-    pos += length;
+    size_t capacity = strlen(tokens[i].transformed);
+    bool unchanged = tokens[i].transformed == tokens[i].original;
+    bool replace_variables =
+        !unchanged && tokens[i].type == SHELL_TRANSFORM_VARIABLE &&
+        strcmp(tokens[i].transformed, VAR_PLACEHOLDER) != 0;
+    if (unchanged || replace_variables) {
+      const shell_token_t *source = &command->tokens[i];
+      size_t length;
+      if (!transform_fragment_display_write(source->start, source->length,
+                                            replace_variables, pos, capacity,
+                                            &length)) {
+        free(buffer);
+        *status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+        return NULL;
+      }
+      pos += length;
+    } else {
+      /* A whole-token placeholder contains no shell source. */
+      memcpy(pos, tokens[i].transformed, capacity);
+      pos += capacity;
+    }
   }
   *pos = '\0';
   return buffer;
@@ -511,7 +554,7 @@ shell_transform_command(const shell_command_t *cmd,
     return SHELL_TRANSFORM_ENOMEM;
   shell_transform_status_t status =
       transform_command_body(cmd, limits, transformed_cmd);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+  if (transform_scan_exhausted()) {
     shell_transformed_command_free(*transformed_cmd);
     *transformed_cmd = NULL;
     status = SHELL_TRANSFORM_EOUTPUT_LIMIT;

@@ -5006,6 +5006,55 @@ static bool case_pattern_control_word_role(void) {
   return true;
 }
 
+/* The persistent subscript index belongs to the original source allocation.
+ * Diagnostic rendering must never scan an owned copy against that index.
+ * Exercise exact-length allocations, including the spilled array index and
+ * an embedded parameter replacement next to a nested literal backslash-LF. */
+static bool transform_source_owned_boundaries(void) {
+  static const struct {
+    const char *source, *display;
+    bool complete_supported;
+  } cases[] = {
+      {"echo \"$(a[[[[[[[[[0]]]]]]]]] x; echo 'x\\\ny')\"",
+       "echo \"$(a[[[[[[[[[0]]]]]]]]] x; echo 'x\\\ny')\"", true},
+      {"echo \"$x$(a[[[[[[[[[0]]]]]]]]] x; echo 'x\\\ny')\\\n-tail\"",
+       "echo \"VAR_VALUE$(a[[[[[[[[[0]]]]]]]]] x; echo 'x\\\ny')-tail\"", true},
+      {"echo \"$(a[[[[[[[[[0]]]]]]]]]=x :; echo 'x\\\ny')\"",
+       "echo \"$(a[[[[[[[[[0]]]]]]]]]=x :; echo 'x\\\ny')\"", false},
+      {"echo \"$(a[0] x; echo 'x\\\ny')\"", "echo \"$(a[0] x; echo 'x\\\ny')\"",
+       true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    size_t length = strlen(cases[i].source);
+    char *source = malloc(length);
+    CHECK(source != NULL);
+    memcpy(source, cases[i].source, length);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+              SHELL_TOKENIZE_OK &&
+          count == 1);
+    shell_transformed_command_t *transformed = NULL;
+    CHECK(shell_transform_command(commands, NULL, &transformed) ==
+              SHELL_TRANSFORM_OK &&
+          transformed != NULL);
+    CHECK(strcmp(transformed->display_text, cases[i].display) == 0);
+    shell_transformed_command_free(transformed);
+    shell_commands_free(commands, count);
+    if (cases[i].complete_supported) {
+      shell_transformed_command_t **all = NULL;
+      count = 0;
+      CHECK(shell_transform_command_line(source, length, NULL, &all, &count) ==
+                SHELL_TRANSFORM_OK &&
+            count == 1);
+      CHECK(strcmp(all[0]->display_text, cases[i].display) == 0);
+      shell_transformed_command_list_free(all, count);
+    }
+    free(source);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -5093,6 +5142,7 @@ int main(void) {
       {"nested pipeline time document", nested_pipeline_time_document},
       {"arithmetic command comparison validation",
        arithmetic_command_comparison_validation},
+      {"transform source-owned boundaries", transform_source_owned_boundaries},
       {"ASCII island diagnostic", ascii_island_diagnostic},
       {"rejected conditional children", rejected_conditional_children},
       {"group here-string chain", group_here_string_chain},
