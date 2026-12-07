@@ -18,6 +18,30 @@ cat > "$work/no-signal" <<'EOF'
 kill() { printf '%s\n' "unexpected kill: $*" >> "$WATCHDOG_KILL_LOG"; return 1; }
 sleep() { :; }
 EOF
+# A process may disappear, or be a zombie with no VmRSS, between the
+# process-tree enumeration and the per-process RSS warning check.
+cat > "$work/missing-rss" <<'EOF'
+checks=0
+kill() {
+    [ "$1" = -0 ] || return 1
+    checks=$((checks + 1))
+    [ "$checks" -eq 1 ]
+}
+sleep() { :; }
+pgrep() { return 1; }
+cat() { return 1; }
+EOF
+for watchdog in "$@"; do
+    rc=0
+    WATCHDOG_TARGET_PID=12345 WATCHDOG_INTERVAL=1 WATCHDOG_THRESHOLD=95 \
+        WATCHDOG_MEMORY_TOTAL_KB=100000 BASH_ENV="$work/missing-rss" \
+        timeout 5 bash "$watchdog" >"$work/missing-rss.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ] || grep -q 'integer expression expected' "$work/missing-rss.log"; then
+        echo "FAIL: $watchdog did not handle missing VmRSS" >&2
+        cat "$work/missing-rss.log" >&2
+        status=1
+    fi
+done
 # Exercise the actual cgroup lookup in isolation. Colon is legal in a cgroup
 # directory name. Stub only the filesystem reads; never signal a process.
 for watchdog in "$@"; do
