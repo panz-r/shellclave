@@ -2612,6 +2612,21 @@ TEST(bash_stdin_code_dynamic_export_dispatch) {
   check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
   pass_count++;
 }
+TEST(bash_stdin_code_dynamic_lowercase_export) {
+  static const startup_filename_case_t cases[] = {
+      {"cmd=declare; \"$cmd\" -lx BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"cmd=typeset; \"$cmd\" -lx ENV=/DEV/STDIN; bash --posix -ic :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"cmd=declare; \"$cmd\" -lx BASH_ENV=/DEV/STDIN; BASH_ENV=/dev/null bash "
+       "-c :",
+       "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"cmd=export; \"$cmd\" BASH_ENV=/DEV/STDIN; bash -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
 TEST(bash_stdin_code_expanded_export_operand) {
   static const startup_filename_case_t cases[] = {
       {"cmd=export; name=BASH_ENV; \"$cmd\" \"$name=/dev/stdin\"; bash -c :",
@@ -16412,6 +16427,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_exec_invocation_name);
   RUN(bash_stdin_code_dynamic_export_dispatch);
   RUN(bash_stdin_code_expanded_export_operand);
+  RUN(bash_stdin_code_dynamic_lowercase_export);
   RUN(bash_stdin_code_printf_count_startup_filename);
   RUN(bash_stdin_code_printf_opaque_startup_write);
   RUN(bash_stdin_code_getopts_startup_write);

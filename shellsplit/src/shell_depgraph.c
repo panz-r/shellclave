@@ -2051,11 +2051,23 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
        * explicit startup-variable operand can therefore establish an
        * exported value even though the executable spelling is unknown. */
       if (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC) {
-        bool dynamic_target = false;
+        bool dynamic_target = false, lowercases = false;
         for (uint32_t t = 0; t < cmd->token_count; ++t) {
           dep_token_t word = {cmd->tokens[t], cmd->token_lens[t]};
-          dep_stdin_note_export_word(&word, &state, true, false, false, true,
-                                     prefixes[node]);
+          /* Dynamic dispatch can select a declaration builtin. A -l
+           * attribute can turn /DEV/STDIN into /dev/stdin before export. */
+          if (dynamic_target) {
+            shell_builtin_declaration_option_t option = {
+                .kind = SHELL_SOURCE_BUILTIN_DECLARE, .valid = true};
+            if (shell_source_visit_static_argument(
+                    word.start, word.len, shell_builtin_declaration_option_byte,
+                    &option) &&
+                option.option && option.valid && option.sign == '-' &&
+                option.lowercase_flag)
+              lowercases = true;
+          }
+          dep_stdin_note_export_word(&word, &state, true, false, lowercases,
+                                     true, prefixes[node]);
           dep_static_word_t decoded;
           if (dep_static_word(&word, &decoded))
             continue;
