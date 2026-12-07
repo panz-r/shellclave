@@ -133,6 +133,8 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_PRIOR_ASSIGNMENT_LOOKUP,
   /* Recursive predicate/status transfer and exited guard traversal. */
   SHELLSPLIT_TEST_WORK_OBSERVATION_TRANSFER,
+  /* Descriptor inventory visits during allocation searches. */
+  SHELLSPLIT_TEST_WORK_ALLOCATION_INVENTORY,
   /* Retired child-local journal records. */
   SHELLSPLIT_TEST_WORK_JOURNAL_RESTORE,
   /* Guard creation and ancestry bookkeeping (excluding index comparisons). */

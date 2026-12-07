@@ -364,6 +364,8 @@ static SHELL_NONNULL(1, 2) inline bool shell_pmap_set(shell_pmap_pool_t *pool,
   shell_pmap_node_t node = *shell_pmap_node(pool, current);
   uint32_t result;
   if (node.bit == SHELL_PMAP_LEAF) {
+    if (node.key == key && node.u.value == value && node.summary == summary)
+      return true;
     uint32_t leaf = shell_pmap_leaf(pool, key, value, summary);
     if (!leaf)
       return false;

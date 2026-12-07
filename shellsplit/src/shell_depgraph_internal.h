@@ -95,11 +95,24 @@ bool shellsplit_test_observation_export_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_observation_index_work_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_alias_observation_cache_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_occupied_domain_contract(void *workspace) SHELL_NONNULL(1);
+bool shellsplit_test_occupancy_scan_work_contract(void *workspace)
+    SHELL_NONNULL(1);
 bool shellsplit_test_undo_target_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_optional_undo_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_allocation_choice_work_contract(void);
+bool shellsplit_test_available_truncation_join_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_free_domain_binding_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_partial_scratch_retirement_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_allocation_inventory_work_contract(void *workspace)
+    SHELL_NONNULL(1);
 bool shellsplit_test_read_frontier_reuse_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_scratch_presence_join_contract(void *workspace)

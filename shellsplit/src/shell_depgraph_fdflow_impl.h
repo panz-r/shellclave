@@ -76,6 +76,20 @@ bool shellsplit_test_route_state_contract(void *workspace, uint32_t count) {
 }
 #endif
 
+/* Exactness depends on the observation roles of private allocations. A new
+ * alias may strengthen those roles after a pair has already been memoized.
+ * Neither exact folds nor the root-pair cache may answer with the old roles. */
+static void dep_allocation_observe(dep_route_journal_t *journal, uint32_t slot,
+                                   unsigned roles) {
+  dep_allocation_t *allocation =
+      &journal->arena->allocations[slot - SHELL_DEP_FD_MAX - 1];
+  if ((allocation->observations | roles) == allocation->observations)
+    return;
+  allocation->observations |= roles;
+  shell_pmap_memo_clear(&journal->arena->maps);
+  memset(journal->arena->joins, 0, sizeof(journal->arena->joins));
+}
+
 /* A selected single execution version; ownership never comes from a concrete
  * capability baseline. Missing and explicitly empty sets both mean no ends. */
 static SHELL_NONNULL(1, 2) uint32_t
@@ -541,6 +555,33 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_domain_stored(
   return true;
 }
 
+/* Read the binding once the caller has ruled out a stored domain. */
+static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
+    dep_fd_binding_occupancy(const dep_route_state_t *state,
+                             const dep_route_journal_t *journal, uint32_t fd) {
+  dep_route_set_t binding =
+      dep_fd_fact(state, journal, dep_fd_numeric(fd), DEP_FD_ACCESS_BINDING);
+  dep_fd_occupancy_t result = {0};
+  for (uint32_t route = 0; route < binding.count; route++) {
+    switch (binding.routes[route].kind) {
+    case DEP_ROUTE_CLOSED:
+    case DEP_ROUTE_ABSENT:
+    case DEP_ROUTE_UNAVAILABLE:
+      result.may_be_free = true;
+      break;
+    case DEP_ROUTE_UNSEEN:
+    case DEP_ROUTE_DYNAMIC:
+      result.may_be_free = true;
+      result.may_be_occupied = true;
+      break;
+    default:
+      result.may_be_occupied = true;
+      break;
+    }
+  }
+  return result;
+}
+
 static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
     dep_fd_occupancy(const dep_route_state_t *state,
                      const dep_route_journal_t *journal, uint32_t fd) {
@@ -572,27 +613,7 @@ static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
     return (dep_fd_occupancy_t){(value.may_free & bit) != 0,
                                 (value.may_occupied & bit) != 0};
   }
-  dep_route_set_t binding =
-      dep_fd_fact(state, journal, dep_fd_numeric(fd), DEP_FD_ACCESS_BINDING);
-  dep_fd_occupancy_t result = {0};
-  for (uint32_t route = 0; route < binding.count; route++) {
-    switch (binding.routes[route].kind) {
-    case DEP_ROUTE_CLOSED:
-    case DEP_ROUTE_ABSENT:
-    case DEP_ROUTE_UNAVAILABLE:
-      result.may_be_free = true;
-      break;
-    case DEP_ROUTE_UNSEEN:
-    case DEP_ROUTE_DYNAMIC:
-      result.may_be_free = true;
-      result.may_be_occupied = true;
-      break;
-    default:
-      result.may_be_occupied = true;
-      break;
-    }
-  }
-  return result;
+  return dep_fd_binding_occupancy(state, journal, fd);
 }
 
 /* Occupancy of fds 0..63 on this version: the union of its process domain,
@@ -607,7 +628,9 @@ static SHELL_NONNULL(1, 2) shell_fd_occupancy_t
     return dep_domain_value(&domain);
   shell_fd_occupancy_t masks = {0, 0};
   for (uint32_t fd = 0; fd < 64; fd++) {
-    dep_fd_occupancy_t one = dep_fd_occupancy(state, journal, fd);
+    dep_fd_occupancy_t one = state->alternative_count
+                                 ? dep_fd_occupancy(state, journal, fd)
+                                 : dep_fd_binding_occupancy(state, journal, fd);
     /* A descriptor without any binding fact is unconstrained. */
     if (!one.may_be_free && !one.may_be_occupied)
       one.may_be_free = one.may_be_occupied = true;
@@ -737,10 +760,20 @@ static SHELL_NONNULL(1, 2, 3) bool dep_allocation_rank_slots(
     dep_route_set_t *numeric, uint32_t rank, bool *abstract, uint32_t minimum) {
   bool possible[2] = {true, false};
   uint32_t previous = minimum;
-  for (uint32_t i = 0; i < journal->observable_fd_count; i++) {
+  /* The inventory is sorted. Ignore the prefix below F_DUPFD's minimum,
+   * and stop once every feasible path has already found its rank. */
+  uint32_t lo = 0, hi = journal->observable_fd_count;
+  while (lo < hi) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_INVENTORY);
+    uint32_t middle = lo + (hi - lo) / 2;
+    if (journal->observable_fds[middle] < minimum)
+      lo = middle + 1;
+    else
+      hi = middle;
+  }
+  for (uint32_t i = lo; i < journal->observable_fd_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_INVENTORY);
     uint32_t fd = journal->observable_fds[i];
-    if (fd < minimum)
-      continue;
     if (fd > previous) {
       /* There are only two ranks. Any nonempty unobserved interval can
        * contribute the one extra free slot needed to reach the second. */
@@ -767,7 +800,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_allocation_rank_slots(
     }
     possible[0] = next[0];
     possible[1] = next[1];
-    if (fd == UINT32_MAX)
+    if ((!possible[0] && !possible[1]) || fd == UINT32_MAX)
       break;
     previous = fd + 1;
   }
@@ -896,6 +929,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_named_allocation_choices(
   dep_route_set_t available =
       dep_fd_raw_fact(state, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
                       DEP_FD_ACCESS_AVAILABLE);
+  if (available.truncated && low_free &&
+      shell_fd_occupancy_feasible(&choices->slots[0].tail_domain))
+    return false;
   for (uint32_t candidate = 0; candidate < available.count; candidate++)
     if (available.routes[candidate].kind == DEP_ROUTE_ALIAS &&
         available.routes[candidate].value > SHELL_DEP_FD_MAX &&
@@ -1216,9 +1252,13 @@ static SHELL_NONNULL(1, 2, 8) bool dep_allocation_domain_choices(
   bool relative = source_places && !source_known;
   shell_fd_occupancy_t domain = dep_fd_occupancy_masks(state, journal);
   bool observable[64] = {false};
-  for (uint32_t i = 0; i < journal->observable_fd_count; i++)
-    if (journal->observable_fds[i] < 64)
-      observable[journal->observable_fds[i]] = true;
+  for (uint32_t i = 0; i < journal->observable_fd_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_INVENTORY);
+    uint32_t fd = journal->observable_fds[i];
+    if (fd >= 64)
+      break;
+    observable[fd] = true;
+  }
   shell_fd_occupancy_t hidden = {0, 0}, hidden_only = {0, 0};
   unsigned hidden_count = 0;
   uint32_t hidden_fd = 0;
@@ -1347,11 +1387,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) bool dep_process_choices(
     const dep_fd_op_t *op, dep_route_set_t *slots, uint32_t key,
     shell_fd_occupancy_t *domains, shell_fd_allocation_t *places) {
   bool observable[64] = {false};
-  for (uint32_t i = 0; i < journal->observable_fd_count; i++)
-    if (journal->observable_fds[i] < 64 &&
-        (journal->observable_fds[i] >= DEP_BASH_VARREDIR_MIN_FD ||
-         (op->process_observed_low & (1u << journal->observable_fds[i]))))
-      observable[journal->observable_fds[i]] = true;
+  for (uint32_t i = 0; i < journal->observable_fd_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ALLOCATION_INVENTORY);
+    uint32_t fd = journal->observable_fds[i];
+    if (fd >= 64)
+      break;
+    if (fd >= DEP_BASH_VARREDIR_MIN_FD ||
+        (op->process_observed_low & (1u << fd)))
+      observable[fd] = true;
+  }
   shell_fd_occupancy_t domain = dep_fd_occupancy_masks(state, journal);
   unsigned rank = op->access == DEP_FD_ACCESS_READ ? 1 : 2;
   shell_fd_allocation_t end = shell_fd_pipe_end(&domain, rank);
@@ -2402,10 +2446,9 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply_one(
       for (uint32_t slot = 0; slot < slots.count; slot++)
         if (slots.routes[slot].kind == DEP_ROUTE_ALIAS &&
             slots.routes[slot].value > SHELL_DEP_FD_MAX)
-          changes->arena
-              ->allocations[slots.routes[slot].value - SHELL_DEP_FD_MAX - 1]
-              .observations |=
-              dep_read_observation(&changes->read_observations, target);
+          dep_allocation_observe(
+              changes, slots.routes[slot].value,
+              dep_read_observation(&changes->read_observations, target));
     if (named && indirect)
       for (uint32_t access = DEP_FD_ACCESS_READ;
            access <= DEP_FD_ACCESS_BINDING; access <<= 1)
@@ -3165,9 +3208,18 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
                           DEP_FD_ACCESS_SELECTOR)
               .count)
         (void)dep_route_set_add(&available, undo.routes[slot]);
-      if (!dep_route_state_store_access(
-              state, journal, dep_fd_numeric(undo.routes[slot].value),
-              DEP_FD_ACCESS_SCRATCH, (dep_route_set_t){.ready = true}))
+      dep_fd_ref_t place = dep_fd_numeric(undo.routes[slot].value);
+      dep_route_set_t marks = {.ready = true};
+      if (undo.count != 1 && place.value != key) {
+        /* A path which did not save here can retain another shell-owned
+         * descriptor at this place. Do not clear its scratch status on all
+         * paths just because this undo could have used the place. */
+        marks = dep_fd_raw_fact(state, journal, place, DEP_FD_ACCESS_SCRATCH);
+        if (!dep_scratch_join(&marks, &(dep_route_set_t){.ready = true}))
+          return DEP_UNDO_EXHAUSTED;
+      }
+      if (!dep_route_state_store_access(state, journal, place,
+                                        DEP_FD_ACCESS_SCRATCH, marks))
         return DEP_UNDO_EXHAUSTED;
     }
   if (!dep_route_state_store_access(state, journal,
@@ -3576,14 +3628,27 @@ static SHELL_NONNULL(2) dep_route_set_t
         /* A stored closed binding may record the failed open behind it. */
         uint32_t stored =
             dep_route_root_snapshot(root, journal, fd, DEP_FD_ACCESS_BINDING);
-        if (access == DEP_FD_ACCESS_BINDING && stored &&
-            journal->arena->snapshots[stored - 1].count &&
-            journal->arena->snapshots[stored - 1].routes[0].kind ==
-                DEP_ROUTE_CLOSED)
-          return journal->arena->snapshots[stored - 1];
-        dep_route_set_t closed = {0};
-        dep_route_set_set(&closed,
-                          (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX});
+        dep_route_set_t closed = {.ready = true};
+        if (access == DEP_FD_ACCESS_BINDING && stored) {
+          const dep_route_set_t *binding =
+              &journal->arena->snapshots[stored - 1];
+          closed.truncated = binding->truncated;
+          for (uint32_t i = 0; i < binding->count; i++) {
+            dep_fd_route_t route = binding->routes[i];
+            if (route.kind == DEP_ROUTE_CLOSED ||
+                route.kind == DEP_ROUTE_ABSENT ||
+                route.kind == DEP_ROUTE_UNAVAILABLE)
+              (void)dep_route_set_add(
+                  &closed, (dep_fd_route_t){DEP_ROUTE_CLOSED, route.value});
+            else if (route.kind == DEP_ROUTE_UNSEEN ||
+                     route.kind == DEP_ROUTE_DYNAMIC)
+              (void)dep_route_set_add(
+                  &closed, (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX});
+          }
+        }
+        if (!closed.count)
+          (void)dep_route_set_add(
+              &closed, (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX});
         return closed;
       }
       proven_live = !(value.may_free & bit);
@@ -3592,9 +3657,25 @@ static SHELL_NONNULL(2) dep_route_set_t
   uint32_t change = dep_route_root_snapshot(root, journal, fd, access);
   if (change) {
     dep_route_set_t fact = journal->arena->snapshots[change - 1];
-    if (proven_live && access == DEP_FD_ACCESS_BINDING && fact.count == 1 &&
-        fact.routes[0].kind == DEP_ROUTE_UNSEEN)
-      fact.routes[0].kind = DEP_ROUTE_INHERITED;
+    if (proven_live) {
+      dep_route_set_t live = {.ready = fact.ready, .truncated = fact.truncated};
+      for (uint32_t i = 0; i < fact.count; i++) {
+        dep_fd_route_t route = fact.routes[i];
+        if (route.kind == DEP_ROUTE_CLOSED ||
+            (access == DEP_FD_ACCESS_BINDING &&
+             (route.kind == DEP_ROUTE_ABSENT ||
+              route.kind == DEP_ROUTE_UNAVAILABLE)))
+          continue;
+        if (access == DEP_FD_ACCESS_BINDING && fact.count == 1 &&
+            route.kind == DEP_ROUTE_UNSEEN)
+          route.kind = DEP_ROUTE_INHERITED;
+        live.routes[live.count++] = route;
+      }
+      /* An indirect save can account for occupancy independently of this
+       * descriptor's own routes. Its routes are added by the caller. */
+      if (live.count)
+        fact = live;
+    }
     return fact;
   }
   if (fd.value == SHELL_DEP_FD_NAMED && access == DEP_FD_ACCESS_BINDING &&
@@ -3892,7 +3973,7 @@ typedef struct {
 
 static bool dep_route_sets_equal(const dep_route_set_t *a,
                                  const dep_route_set_t *b) {
-  if (a->count != b->count)
+  if (a->count != b->count || a->truncated != b->truncated)
     return false;
   for (uint32_t i = 0; i < a->count; i++)
     if (a->routes[i].kind != b->routes[i].kind ||
@@ -4122,7 +4203,9 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
       return true;
     }
   }
-  /* Facts that keep their order, or are sets: every alternative of both. */
+  /* Facts that keep their order, or are sets: every alternative of both.
+   * In particular, AVAILABLE may be an incomplete list of reused slots. */
+  out->truncated |= additional.truncated;
   for (uint32_t i = 0; i < additional.count; i++)
     if (!dep_route_set_add(out, additional.routes[i]))
       return false;
@@ -8074,6 +8157,250 @@ bool shellsplit_test_fd_name_byte_work_contract(void) {
   return dep_fd_ref_compare(a, b) == 0 &&
          shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FD_NAME_BYTES) ==
              sizeof(left) + sizeof(right);
+}
+
+/* An overflowed reusable-slot set must never compare equal to a complete
+ * set with the same retained prefix. Force both snapshot creation orders. */
+bool shellsplit_test_available_truncation_join_contract(void *workspace) {
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_test_fresh_workspace(workspace);
+    dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+    dep_route_set_t complete = {.ready = true};
+    for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+      if (!dep_route_set_add(&complete,
+                             (dep_fd_route_t){DEP_ROUTE_ALIAS, 10 + i}))
+        return false;
+    dep_route_set_t incomplete = complete;
+    if (dep_route_set_add(&incomplete,
+                          (dep_fd_route_t){DEP_ROUTE_ALIAS, 1000}) ||
+        !incomplete.truncated)
+      return false;
+    dep_route_state_t a = {0}, b = {0};
+    dep_fd_ref_t holder = dep_fd_numeric(SHELL_DEP_FD_NONE);
+    if (!dep_route_state_store_access(&a, j, holder, DEP_FD_ACCESS_AVAILABLE,
+                                      reverse ? incomplete : complete) ||
+        !dep_route_state_store_access(&b, j, holder, DEP_FD_ACCESS_AVAILABLE,
+                                      reverse ? complete : incomplete))
+      return false;
+    if (dep_fd_join(&a, &b, j) &&
+        !dep_fd_raw_fact(&a, j, holder, DEP_FD_ACCESS_AVAILABLE).truncated)
+      return false;
+  }
+  return true;
+}
+
+/* A stored occupancy restriction filters mixed bindings; a failed-open
+ * cause on the free path must survive, independent of stored route order. */
+bool shellsplit_test_free_domain_binding_contract(void *workspace) {
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_test_fresh_workspace(workspace);
+    dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+    dep_route_state_t state = {0};
+    dep_route_set_t binding = {0};
+    dep_fd_route_t live = {DEP_ROUTE_INHERITED, UINT32_MAX};
+    dep_fd_route_t closed = {DEP_ROUTE_CLOSED, 25};
+    if (!dep_route_set_add(&binding, reverse ? closed : live) ||
+        !dep_route_set_add(&binding, reverse ? live : closed) ||
+        !dep_route_state_store_access(&state, j, dep_fd_numeric(10),
+                                      DEP_FD_ACCESS_BINDING, binding))
+      return false;
+    shell_fd_occupancy_t domain = {UINT64_MAX,
+                                   UINT64_MAX & ~(UINT64_C(1) << 10)};
+    shell_fd_partition_t partition = shell_fd_partition_split(&domain);
+    if (!dep_fd_domain_store(&state, j, &partition) ||
+        !dep_test_fact_is(&state, j, 10, DEP_FD_ACCESS_BINDING,
+                          DEP_ROUTE_CLOSED, 25))
+      return false;
+  }
+  return true;
+}
+
+/* On the no-save path the slot can still contain an earlier shell-owned
+ * scratch descriptor. Preparing both paths and joining must not make its
+ * ownership disappear when the inner undo is retired. */
+bool shellsplit_test_partial_scratch_retirement_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  uint32_t selector = 0;
+  j->next_selector = &selector;
+  j->scratch_observable = true;
+  j->observable_fds[0] = 10;
+  j->observable_fd_count = 1;
+  dep_route_state_t saved = {0}, unsaved = {0};
+  dep_fd_op_t outer = {
+      .kind = DEP_FD_OP_DOCUMENT, .fd = 1, .pos = 4, .undo_observable = true};
+  dep_fd_op_t op = {
+      .kind = DEP_FD_OP_DOCUMENT, .fd = 3, .pos = 8, .undo_observable = true};
+  if (!dep_prepare_numeric_undo_one(&unsaved, j, &outer, &outer, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t outer_key =
+      dep_undo_slot(j, &outer, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (outer_key == SHELL_DEP_FD_NONE ||
+      !dep_test_fact_is(&unsaved, j, outer_key, DEP_FD_ACCESS_SAVED,
+                        DEP_ROUTE_ALIAS, 10) ||
+      !dep_fd_discard_undo(&unsaved, j, outer_key) ||
+      !dep_test_store_word(&saved, j, 3, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_test_store_word(&saved, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           11) ||
+      !dep_prepare_numeric_undo_one(&saved, j, &op, &op, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false) ||
+      !dep_prepare_numeric_undo_one(&unsaved, j, &op, &op, 1,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (key == SHELL_DEP_FD_NONE ||
+      !dep_test_fact_is(&saved, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS,
+                        10) ||
+      !dep_test_fact_is(&unsaved, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ABSENT,
+                        UINT32_MAX))
+    return false;
+  for (unsigned i = 0; i < 2; ++i) {
+    dep_route_state_t *one = i ? &saved : &unsaved;
+    if (!dep_test_store_word(one, j, 3, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_test_store_word(one, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 13))
+      return false;
+  }
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_route_state_t joined = reverse ? saved : unsaved;
+    if (!dep_fd_join(&joined, reverse ? &unsaved : &saved, j) ||
+        dep_fd_unwind_key(&joined, j, key, false, DEP_UNDO_DONE) !=
+            DEP_UNDO_DONE)
+      return false;
+    dep_route_set_t marks =
+        dep_fd_raw_fact(&joined, j, dep_fd_numeric(10), DEP_FD_ACCESS_SCRATCH);
+    if (!dep_scratch_possible(&marks) || dep_scratch_definite(&marks))
+      return false;
+  }
+  return true;
+}
+
+/* Once the first definitely free tail descriptor has been selected, no
+ * subsequent observable descriptor can satisfy rank 1. */
+bool shellsplit_test_allocation_inventory_work_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t state = {0};
+  if (!dep_test_store_word(&state, j, 64, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_CLOSED, UINT32_MAX))
+    return false;
+  size_t prior_lookup = 0;
+  for (uint32_t count = 8; count <= 128; count *= 2) {
+    j->observable_fd_count = count;
+    for (uint32_t i = 0; i < count; ++i)
+      j->observable_fds[i] = 64 + i;
+    shellsplit_test_source_scan_reset();
+    dep_route_set_t slots = {0};
+    bool abstract = false;
+    if (!dep_allocation_rank_slots(&state, j, &slots, 1, &abstract, 64) ||
+        abstract || slots.count != 1 || slots.routes[0].value != 64)
+      return false;
+    size_t lookup =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+    size_t visits = shellsplit_test_metadata_work(
+        SHELLSPLIT_TEST_WORK_ALLOCATION_INVENTORY);
+    if (!visits || visits > 10 || (prior_lookup && lookup > prior_lookup))
+      return false;
+    prior_lookup = lookup;
+  }
+  return true;
+}
+
+/* An allocation can acquire an observation through a later alias. Cached
+ * exactness for the same immutable roots must reflect that new role. */
+bool shellsplit_test_alias_observation_cache_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_fd_op_t op = {
+      .fd = SHELL_DEP_FD_NAMED, .fd_name = "a", .fd_name_len = 1, .pos = 1};
+  uint32_t slot = dep_allocation_slot(j, &op);
+  dep_fd_ref_t alias = {
+      .value = SHELL_DEP_FD_NAMED, .name = "b", .name_len = 1};
+  if (slot == SHELL_DEP_FD_NONE ||
+      !dep_read_observe(&j->read_observations, alias, DEP_READ_OBSERVE_ACCESS))
+    return false;
+  dep_route_state_t a = {0}, b = {0};
+  if (!dep_test_store_word(&a, j, slot, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_test_store_word(&b, j, slot, DEP_FD_ACCESS_BINDING, DEP_ROUTE_CLOSED,
+                           UINT32_MAX))
+    return false;
+  bool apart = false;
+  dep_route_state_t merged = a;
+  if (!dep_fd_merge_root(&merged, j, b.root, &apart) || apart)
+    return false;
+  dep_allocation_observe(j, slot,
+                         dep_read_observation(&j->read_observations, alias));
+  apart = false;
+  if (!dep_fd_exact_roots(j, a.root, b.root, false, &apart) || !apart)
+    return false;
+  apart = false;
+  merged = a;
+  return dep_fd_merge_root(&merged, j, b.root, &apart) && apart &&
+         merged.root == a.root;
+}
+
+/* Selecting fd 11 as the first free slot proves fd 10 is occupied. A
+ * previously joined closed alternative is incompatible with that choice. */
+bool shellsplit_test_occupied_domain_contract(void *workspace) {
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_test_fresh_workspace(workspace);
+    dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+    dep_route_state_t opened = {0}, closed = {0};
+    if (!dep_test_store_word(&opened, j, 10, DEP_FD_ACCESS_BINDING,
+                             DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_test_store_word(&opened, j, 10, DEP_FD_ACCESS_READ,
+                             DEP_ROUTE_UNAVAILABLE, UINT32_MAX) ||
+        !dep_test_store_word(&opened, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                             11))
+      return false;
+    dep_route_state_t joined = reverse ? closed : opened;
+    if (!dep_fd_join(&joined, reverse ? &opened : &closed, j))
+      return false;
+    shell_fd_occupancy_t domain = dep_fd_occupancy_masks(&joined, j), selected;
+    if (dep_allocation_choice_masks(&selected, &domain, 10, 11, 1, -1) == -2 ||
+        !dep_allocation_select(&joined, j, selected, -1) ||
+        dep_fd_occupancy(&joined, j, 10).may_be_free ||
+        !dep_test_fact_is(&joined, j, 10, DEP_FD_ACCESS_BINDING,
+                          DEP_ROUTE_INHERITED, UINT32_MAX) ||
+        !dep_test_fact_is(&joined, j, 10, DEP_FD_ACCESS_READ,
+                          DEP_ROUTE_UNAVAILABLE, UINT32_MAX) ||
+        !dep_test_fact_is(&joined, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                          11))
+      return false;
+  }
+  return true;
+}
+
+/* All 64 binding queries share the same absent domain. Do not separately
+ * probe for that domain in every occupancy query. */
+bool shellsplit_test_occupancy_scan_work_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t state = {0};
+  if (!dep_test_store_word(&state, j, 10, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_test_store_word(&state, j, 11, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_CLOSED, UINT32_MAX))
+    return false;
+  shellsplit_test_source_scan_reset();
+  shell_fd_occupancy_t expected = {0, 0};
+  for (uint32_t fd = 0; fd < 64; fd++) {
+    dep_fd_occupancy_t one = dep_fd_occupancy(&state, j, fd);
+    if (!one.may_be_free && !one.may_be_occupied)
+      one.may_be_free = one.may_be_occupied = true;
+    expected.may_free |= (uint64_t)one.may_be_free << fd;
+    expected.may_occupied |= (uint64_t)one.may_be_occupied << fd;
+  }
+  size_t repeated =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_MAP_STEPS);
+  shellsplit_test_source_scan_reset();
+  shell_fd_occupancy_t actual = dep_fd_occupancy_masks(&state, j);
+  size_t bulk = shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_MAP_STEPS);
+  return actual.may_free == expected.may_free &&
+         actual.may_occupied == expected.may_occupied && repeated >= bulk + 63;
 }
 
 #endif
