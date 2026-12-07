@@ -101,16 +101,18 @@ static SHELL_NONNULL(1, 3, 5) bool collect_heredoc_body_spans(
   size_t pending_positions[SHELL_MAX_SUBCOMMANDS];
   *span_count = 0;
   size_t position = 0;
+  shell_source_declaration_cursor_t cursor = {.word_boundary = true,
+                                              .prefix_open = true,
+                                              .command_start = true,
+                                              .time_allowed = true};
   while (position < length) {
     uint32_t pending_count = 0;
-    bool word_boundary = true, prefix_open = true, command_start = true;
     shell_source_pending_heredoc_t declaration;
     size_t operator_position = 0;
     shell_source_declaration_status_t status;
     while ((status = shell_source_next_heredoc_declaration(
                 cmd, length, &position, &declaration, &operator_position,
-                &word_boundary, &prefix_open, &command_start)) ==
-           SHELL_SOURCE_DECL_FOUND) {
+                &cursor, pending_count != 0)) == SHELL_SOURCE_DECL_FOUND) {
       if (pending_count == SHELL_MAX_SUBCOMMANDS)
         return false;
       pending_positions[pending_count] = operator_position;
@@ -119,6 +121,7 @@ static SHELL_NONNULL(1, 3, 5) bool collect_heredoc_body_spans(
     if (status == SHELL_SOURCE_DECL_MALFORMED)
       return false;
     position = shell_source_next_line(cmd, length, position);
+    shell_source_declaration_newline(&cursor);
     for (uint32_t h = 0; h < pending_count; h++) {
       size_t body_start = position;
       shell_source_heredoc_frame_t frame =

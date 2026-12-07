@@ -3054,11 +3054,163 @@ static bool loop_pathname_word_roles(void) {
   return true;
 }
 
+static SHELL_NONNULL(1) bool strict_tokenizer_status(const char *source,
+                                                     shell_error_t expected) {
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t result;
+  shell_error_t status =
+      shell_parse_fast(source, strlen(source), &strict, &result);
+  if (status != expected)
+    fprintf(stderr, "strict status %d, wanted %d: %s\n", status, expected,
+            source);
+  return status == expected;
+}
+
+static bool array_comment_substitution_validation(void) {
+  const char *const sources[] = {"a=(x # $(|)\ny)",
+                                 "a=(x # ${\ny)",
+                                 "a=(x # `\ny)",
+                                 "declare a=(x # $(echo |)\ny)",
+                                 "echo $(a=(x # $(|)\ny))",
+                                 "a=(x # $(|)\n$(echo y))"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= strict_tokenizer_status(sources[i], SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool array_comment_hidden_invalid_substitution(void) {
+  const char *const sources[] = {"a=(x # '\n$(|))",
+                                 "a=(x # '\n$(echo |))",
+                                 "a=(x # '\n${v:-$(|)})",
+                                 "a=(x # '\n[0]=$(|))",
+                                 "a=($(|))",
+                                 "a=([0]=$(|))"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= strict_tokenizer_status(sources[i], SHELL_EPARSE);
+  CHECK(ok);
+  return true;
+}
+
+static bool blocked_subscript_validation(void) {
+  const char *const sources[] = {
+      "a=1 >f a[", "a=1 >f a[; :", "a=1 2>&- a[; :", "a=1 >f a[;] x"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= strict_tokenizer_status(sources[i], SHELL_OK);
+  ok &= strict_tokenizer_status("a[", SHELL_EPARSE);
+  ok &= strict_tokenizer_status("a=1 a[", SHELL_EPARSE);
+  CHECK(ok);
+  return true;
+}
+
+static bool document_before_case_pattern(void) {
+  const char *const sources[] = {"cat <<E; case x in (a[) :;; esac\n)\nE",
+                                 "cat <<E; case x in (a[) :;; esac\n)\nE\n",
+                                 "case x in x) cat <<E;; (a[) :;; esac\n)\nE",
+                                 "case x in x) cat <<E;& (a[) :;; esac\n)\nE",
+                                 "case x in x) cat <<E;;& (a[) :;; esac\n)\nE",
+                                 "cat <<E; case x\n)\nE\nin (a[) :;; esac",
+                                 "cat <<E; case x in\n)\nE\n(a[) :;; esac"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= strict_tokenizer_status(sources[i], SHELL_OK);
+  ok &= strict_tokenizer_status("cat <<E; case x in (a[) :;; esac\n$(|)\nE",
+                                SHELL_EPARSE);
+  CHECK(ok);
+  return true;
+}
+
+static bool document_after_case_pattern(void) {
+  const char *const sources[] = {
+      "case x in (a[) :;; esac; cat <<E\n* & |\nE",
+      "case x in (a[) :;; esac; cat <<E\n)\nE",
+      "case x in x) :;; (a[) :;; esac; cat <<E\n* & |\nE",
+      "case x in (a[) :;; esac; cat <<E\n$var\nE"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= check_case_lexical_features(
+        sources[i],
+        SHELL_FEAT_CASE | SHELL_FEAT_HEREDOC | (i == 3 ? SHELL_FEAT_VARS : 0),
+        SHELL_FEAT_GLOBS | SHELL_FEAT_BACKGROUND | SHELL_FEAT_PIPELINE, 0, 0);
+  CHECK(ok);
+  return true;
+}
+
+static bool pipeline_time_document_projection(void) {
+  const char *const sources[] = {
+      ": | time a[<<E\n)\nE",         ": |& time a[<<E\n)\nE",
+      ": |\ntime a[<<E\n)\nE",        ": | # comment\ntime a[<<E\n)\nE",
+      ": | t\\\nime a[<<E\n* & |\nE", ": |\\\n& time a[<<E\n* & |\nE"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= check_case_lexical_features(
+        sources[i], SHELL_FEAT_PIPELINE | SHELL_FEAT_HEREDOC,
+        SHELL_FEAT_GLOBS | SHELL_FEAT_BACKGROUND, 0, 0);
+  /* A reserved time at a real pipeline head still owns the next word. */
+  ok &= strict_tokenizer_status("time a[<<E\n)\nE", SHELL_EPARSE);
+  CHECK(ok);
+  return true;
+}
+
+static bool nested_pipeline_time_document(void) {
+  const char *const sources[] = {
+      "echo $( : | time a[<<E\n)\nE\n)", "echo <( : | time a[<<E\n)\nE\n)",
+      "echo $( : |& time a[<<E\n)\nE\n)", "echo $( : |\ntime a[<<E\n)\nE\n)",
+      "echo $( : | # comment\ntime a[<<E\n)\nE\n)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ok &= check_case_lexical_features(
+        sources[i],
+        SHELL_FEAT_PIPELINE | SHELL_FEAT_HEREDOC |
+            (i == 1 ? SHELL_FEAT_PROCESS_SUB : SHELL_FEAT_SUBSHELL),
+        SHELL_FEAT_GLOBS | SHELL_FEAT_BACKGROUND, 0, 0);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, sources[i], strlen(sources[i]), NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.type ==
+          (i == 1 ? SHELL_TOKEN_PROCESS_SUB : SHELL_TOKEN_SUBSHELL));
+    CHECK(token.position + token.length == strlen(sources[i]));
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool arithmetic_command_comparison_validation(void) {
+  const char *const sources[] = {"((x<(1<<2)))",       "((x>(1<<2)))",
+                                 "((x<(1&1<<2)))",     "(( x <( 1 << 2 ) ))",
+                                 "echo $((x<(1<<2)))", "((x<(1<<$(echo 2))))"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= check_case_lexical_features(
+        sources[i], SHELL_FEAT_ARITH,
+        SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_HEREDOC, 0, 0);
+  ok &= strict_tokenizer_status("((x<(1<<$(|))))", SHELL_EPARSE);
+  CHECK(ok);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"array comment substitution validation",
+       array_comment_substitution_validation},
+      {"array comment hidden invalid substitution",
+       array_comment_hidden_invalid_substitution},
+      {"blocked subscript validation", blocked_subscript_validation},
+      {"document before case pattern", document_before_case_pattern},
+      {"document after case pattern", document_after_case_pattern},
+      {"pipeline time document projection", pipeline_time_document_projection},
+      {"nested pipeline time document", nested_pipeline_time_document},
+      {"arithmetic command comparison validation",
+       arithmetic_command_comparison_validation},
       {"ASCII island diagnostic", ascii_island_diagnostic},
       {"rejected conditional children", rejected_conditional_children},
       {"group here-string chain", group_here_string_chain},

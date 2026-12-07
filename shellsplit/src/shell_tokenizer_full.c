@@ -2835,6 +2835,41 @@ static bool shell_list_validate_heredoc_body(const char *input,
   return validation->error == SHELL_OK;
 }
 
+/* A compound assignment contains element words and comments, not one
+ * expansion word. Validate each region in the context that framed it. */
+static SHELL_NONNULL(1) shell_error_t
+    shell_list_validate_array_substitutions(const shell_token_t *token,
+                                            size_t depth,
+                                            bool require_complete) {
+  size_t equals;
+  if (!shell_source_assignment_equals(token->start, token->length, &equals))
+    return shell_list_validate_substitution_span(token->start, token->length,
+                                                 depth, require_complete);
+  size_t open =
+      shell_source_logical_following(token->start, token->length, equals);
+  if (open >= token->length || token->start[open] != '(' ||
+      token->start[token->length - 1] != ')')
+    return shell_list_validate_substitution_span(token->start, token->length,
+                                                 depth, require_complete);
+  shell_error_t error = shell_list_validate_substitution_span(
+      token->start, open, depth, require_complete);
+  if (error != SHELL_OK)
+    return error;
+  const char *body = token->start + open + 1;
+  size_t length = token->length - open - 2;
+  shell_source_array_elements_t elements =
+      shell_source_array_elements(body, length);
+  shell_source_array_element_t element;
+  while (shell_source_next_array_element(body, length, &elements, &element)) {
+    error = shell_list_validate_substitution_span(body + element.start,
+                                                  element.end - element.start,
+                                                  depth, require_complete);
+    if (error != SHELL_OK)
+      return error;
+  }
+  return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_OK;
+}
+
 static shell_error_t shell_list_validate_substitutions(const char *input,
                                                        size_t input_length,
                                                        size_t recursion_depth,
@@ -2894,6 +2929,25 @@ static shell_error_t shell_list_validate_substitutions(const char *input,
             return error;
         }
       }
+      continue;
+    }
+    if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
+      const char *content;
+      size_t content_length;
+      shell_tokenizer_arithmetic_content(&token, !tokenizer.in_arithmetic,
+                                         &content, &content_length);
+      shell_error_t error = shell_list_validate_expansion_span(
+          content, content_length, recursion_depth, require_complete, false,
+          true);
+      if (error != SHELL_OK)
+        return error;
+      continue;
+    }
+    if (token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT) {
+      shell_error_t error = shell_list_validate_array_substitutions(
+          &token, recursion_depth, require_complete);
+      if (error != SHELL_OK)
+        return error;
       continue;
     }
     if (token.type != SHELL_TOKEN_HEREDOC) {
@@ -3068,6 +3122,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       }
     }
     bool at_command = tokenizer.lexical_command_position;
+    bool subscript_blocked =
+        (tokenizer.lexical_prefix & LEXICAL_SUBSCRIPT_BLOCKED) != 0;
     int loop_depth_before = tokenizer.loop_depth;
     if (!shell_tokenizer_next_unstructured(&tokenizer, &token))
       break;
@@ -3108,6 +3164,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
                                    input, input_length, token.position,
                                    state.assignment_prefix_open, &array_end)
                              : ARRAY_WORD_NONE;
+    if (subscript_blocked && array == ARRAY_WORD_UNCLASSIFIED)
+      array = ARRAY_WORD_NONE;
     if (array == ARRAY_WORD_COMPOUND || array == ARRAY_WORD_UNCLASSIFIED) {
       /* Array recovery is not modeled. An unresolved subscript cannot prove
        * an outer group/list error, and cannot qualify a recovery prefix. A
