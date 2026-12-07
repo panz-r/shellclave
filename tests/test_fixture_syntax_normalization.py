@@ -13,6 +13,83 @@ assert module._literal_word_value("$'ab'cd", decode_ansi_c=True) == "abcd"
 assert module._literal_word_value("$'ab'cd") is None
 
 cases = {
+    # Local file URLs are not SCP-style remotes.
+    'git clone file:///tmp/local': 'git clone file:///tmp/local',
+    'git clone file://localhost/tmp/local': 'git clone file://localhost/tmp/local',
+    'git clone "file:///tmp/local"': 'git clone "file:///tmp/local"',
+    'git clone file:///home/alice/repo': 'git clone file:///home/user/repo',
+    'git clone file://worker.internal/private': None,
+    'scp file://tmp/local .': 'scp example.invalid://tmp/local .',
+    # Git shell aliases introduce opaque shell source.
+    "git -c 'alias.sync=!ssh worker.internal' sync": None,
+    "git config alias.sync '!ssh worker.internal'": None,
+    "git -calias.sync='!ssh worker.internal' sync": None,
+    "git config 'alias.sync' '!ssh worker.internal'": None,
+    'git -c "alias.sync=!ssh worker.internal $args" sync': None,
+    'git config alias.sync "!ssh worker.internal $args"': None,
+    'git -c alias.st=status st': 'git -c alias.st=status st',
+    # Quoting the name does not make an identifying assignment harmless.
+    "export 'GIT_AUTHOR_NAME'=\"$name\"": None,
+    "export 'RSYNC_PROXY'=\"$proxy\"": None,
+    "export GIT_'AUTHOR_NAME'=\"Alice $suffix\"": None,
+    "declare -x $'GIT_SSH_COMMAND'=\"$transport\"": None,
+    "export 'OTHER'=\"$name\"": "export 'OTHER'=\"$name\"",
+    # Legacy substitutions must not carry anonymous-fixture comment prose.
+    'echo `echo ok # SampleName`': None,
+    'echo "`echo ok # SampleName`"': None,
+    'echo `echo ok`': 'echo `echo ok`',
+    # iputils argument-taking options do not supply the destination.
+    'ping -e 5 worker.internal': 'ping -e 5 example.invalid',
+    'ping6 -e 1 worker.internal': 'ping6 -e 1 example.invalid',
+    'ping -6 -F 0x123 worker.internal': 'ping -6 -F 0x123 example.invalid',
+    'ping -6 -vF 123 worker.internal': 'ping -6 -vF 123 example.invalid',
+    'ping -6 -N subject-name=worker.internal worker.internal': None,
+    'ping6 -Nsubject-fqdn=worker.internal worker.internal': None,
+    # iputils accepts IPv4 intermediate route hops before the final host.
+    'ping -4 first.internal worker.internal': 'ping -4 example.invalid example.invalid',
+    'ping -T tsprespec first.internal worker.internal':
+        'ping -T tsprespec example.invalid example.invalid',
+    'ping "$hop" worker.internal': 'ping "$hop" example.invalid',
+    'ping -4 first.internal -c 2 worker.internal':
+        'ping -4 example.invalid -c 2 example.invalid',
+    # SCP direct local-server mode carries a separate command language.
+    'scp -D /srv/worker/private-server worker.internal:/file .': None,
+    'scp -D customprogram worker.internal:/file .': None,
+    'scp -vD customprogram worker.internal:/file .': None,
+    'scp -Dcustomprogram worker.internal:/file .': None,
+    'scp -D "$program" worker.internal:/file .': None,
+    'scp -D "server --name SampleName" worker.internal:/file .': None,
+    'scp -S ssh worker.internal:/file .': 'scp -S ssh example.invalid:/file .',
+    # Absolute DNS names retain their root dot through each endpoint pass.
+    'curl http://worker.internal./path': 'curl http://example.invalid./org/repo',
+    'ssh ssh://worker.internal.': 'ssh ssh://example.invalid.',
+    'ssh ssh://alice@worker.internal.:2222': 'ssh ssh://user@example.invalid.:2222',
+    'scp alice@worker.internal.:/private/ .':
+        'scp user@example.invalid.:/org/repo/ .',
+    'ssh worker.internal.': 'ssh example.invalid.',
+    'scp worker.internal.:/private .': 'scp example.invalid.:/private .',
+    # Quote removal can reveal a numeric address, not just a DNS name.
+    "ping 323223'5777'": None,
+    r'ping 323223\5777': None,
+    "ping 030052'000401'": None,
+    'traceroute "323223"5777': None,
+    "telnet 323223'5777'": None,
+    "nc 323223'5777' 1234": None,
+    "netcat 030052'000401' 1234": None,
+    "ncat 323223'5777' https": None,
+    'ping "3232235777"': 'ping "3221225985"',
+    # A final service-name port also establishes a host-and-port form.
+    'nc 3232235777 http': 'nc 3221225985 http',
+    'ncat 3232235777 https': 'ncat 3221225985 https',
+    'netcat 030052000401 ssh': 'netcat 030000001001 ssh',
+    'nc 3232235777 http-alt': 'nc 3221225985 http-alt',
+    'nc 3232235777 >log "http"': 'nc 3221225985 >log "http"',
+    "nc 3232235777 ht'tp'": "nc 3221225985 ht'tp'",
+    # Numeric non-host operands and ordinary argument data stay intact.
+    "nc -l 12'34'": "nc -l 12'34'",
+    "nc -U 323223'5777'": "nc -U 323223'5777'",
+    'ncat 3 https --vsock': 'ncat 3 https --vsock',
+    "echo 323223'5777' http": "echo 323223'5777' http",
     # Leading dot, plus and percent characters belong to the username.
     'ssh +alice@worker.internal': 'ssh user@example.invalid',
     'ssh %alice@worker.internal': 'ssh user@example.invalid',

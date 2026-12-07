@@ -120,6 +120,13 @@ GIT_SENSITIVE_CONFIG_KEY = re.compile(
     r"\burl\.[^\s]*\.(?:push)?insteadof\b)",
     re.IGNORECASE,
 )
+
+# Shell aliases, unlike ordinary Git subcommand aliases, introduce an opaque
+# command language. Refuse them rather than certify nested operands.
+GIT_SHELL_ALIAS = re.compile(
+    r"""(?:\b|(?<=c))alias\.[A-Za-z0-9_-]+(?:=|['"]?[ \t]+)['"]?!""",
+    re.IGNORECASE,
+)
 # EMAIL is Git's fallback identity when user.email is unset. Unlike the
 # Git-specific variables below, its generic name requires Git context.
 GIT_FALLBACK_EMAIL_ASSIGNMENT = re.compile(r"\bEMAIL\+?=")
@@ -555,7 +562,9 @@ def _opaque_substitution_end(command: str, start: int, depth: int = 0,
         body = command[start + 1:end - 1]
         # Backticks have their own escape rules; do not try to interpret
         # ANSI-C escapes inside them using the outer word's quote context.
-        if ("$'" in body and "\\" in body) or '$"' in body:
+        # Legacy substitution processing may also expose comment prose.
+        # Do not guess its quote or escape context in this opaque region.
+        if "#" in body or ("$'" in body and "\\" in body) or '$"' in body:
             raise _Unanonymizable
     else:
         opening, closing = ("[", "]") if command.startswith("$[", start) else ("(", ")")
@@ -939,7 +948,7 @@ def _reject_complex_endpoint(word: str, transfer: bool, *, ssh_alias: bool = Fal
     if value is not None and (
         (transfer and (TRANSFER_ENDPOINT.fullmatch(value)
                        or NUMERIC_TRANSFER_HOST.match(value)))
-        or (numeric_host and re.fullmatch(r"[0-9]+", value))
+        or (numeric_host and _integer_ipv4_replacement(value) is not None)
         or (not transfer and (HOSTNAME.fullmatch(value)
                               or (ssh_alias and SSH_HOST_ALIAS.fullmatch(value))))
     ):
@@ -1003,15 +1012,21 @@ def _next_operand(words: list[tuple[int, int, str]], index: int) -> int:
     return index + 1
 
 
-def _has_numeric_port(command: str, words: list[tuple[int, int, str]], index: int) -> bool:
+def _has_explicit_port(command: str, words: list[tuple[int, int, str]], index: int) -> bool:
     while index < len(words) and words[index][2] == "redirect":
         index = _skip_redirect(words, index)
     if index >= len(words) or words[index][2] != "word":
         return False
     start, end, _ = words[index]
     value = _literal_word_value(command[start:end])
-    if (value is None or re.fullmatch(r"[0-9]{1,5}", value) is None
-            or int(value) > 65535):
+    if value is None:
+        return False
+    numeric = re.fullmatch(r"[0-9]{1,5}", value) and int(value) <= 65535
+    # A service name can also occupy the port slot. Recognize its spelling
+    # rather than consulting the machine-dependent services database.
+    service = (re.fullmatch(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", value)
+               and re.search(r"[A-Za-z]", value))
+    if not (numeric or service):
         return False
     # Restrict the inference to a final, explicit port. Some getopt-based
     # implementations accept mode-changing options after positional words.
@@ -1019,6 +1034,13 @@ def _has_numeric_port(command: str, words: list[tuple[int, int, str]], index: in
     while index < len(words) and words[index][2] == "redirect":
         index = _skip_redirect(words, index)
     return index == len(words) or words[index][2] == "separator"
+
+
+def _integer_host_position(command: str, words: list[tuple[int, int, str]],
+                           index: int, name: str, vsock: bool) -> bool:
+    return (name in {"ping", "traceroute", "telnet"}
+            or (name in {"nc", "netcat", "ncat"} and not vsock
+                and _has_explicit_port(command, words, index + 1)))
 
 
 def _reject_trailing_network_options(command: str, words: list[tuple[int, int, str]],
@@ -1266,6 +1288,7 @@ def _ssh_cluster_operand(value: str, command_name: str) -> bool | None:
             if position == 1:
                 return None  # The ordinary option path handles this.
             if (flag in {"-J", "-o"}
+                    or (flag == "-D" and command_name == "scp")
                     or (flag in {"-l", "-L", "-R", "-W", "-b", "-B", "-D"}
                         and command_name == "ssh")
                     or (flag in {"-D", "-s"} and command_name == "sftp")):
@@ -1320,10 +1343,11 @@ def _require_rsync_environment(word: str, *, complete: bool) -> None:
 # rather than guessing at it.
 NETWORK_COMPLEX_OPTIONS = {
     "ssh": {"-b", "-B", "-D"},
+    "scp": {"-D"},
     "sftp": {"-D", "-s"},
     "telnet": {"-b", "--bind", "-k", "--realm"},
-    "ping": {"-I"},
-    "ping6": {"-I"},
+    "ping": {"-I", "-N"},
+    "ping6": {"-I", "-N"},
     "nc": {"-x", "-s", "-e", "-c", "-g"},
     "netcat": {"-x", "-s", "-e", "-c", "-g"},
     "ncat": {"--proxy", "-s", "--source", "-g", "--allow", "--deny",
@@ -1451,6 +1475,11 @@ def _require_network_option(value: str, words: list[tuple[int, int, str]],
                 return
             if name == "sftp" and text == "/usr/lib/openssh/sftp-server":
                 return
+        # Node-information query operands can themselves contain addresses.
+        # Only the simple query names are free of identifying subject data.
+        if (name in {"ping", "ping6"} and flag == "-N"
+                and text in {"name", "ipv4", "ipv6"}):
+            return
         # Direct and remote server modes can carry commands with arguments.
         # Allow only plain executable/subsystem spellings in this scanner.
         if (name == "sftp" and flag == "-s" and text is not None
@@ -1623,6 +1652,12 @@ def _normalize_git_clone(command: str, words: list[tuple[int, int, str]],
             raise _Unanonymizable
         return
     value, quote = operand
+    # Git's local-file transport is not SCP syntax. Preserve local paths and
+    # refuse other authorities rather than treating them as SSH hostnames.
+    if value.lower().startswith("file://"):
+        if not re.match(r"(?i:file://)(?:localhost)?/", value):
+            raise _Unanonymizable
+        return
     endpoint = TRANSFER_ENDPOINT.fullmatch(value)
     user_ipv6 = IPV6_USER_TRANSFER.fullmatch(value)
     ipv6 = GIT_IPV6_REMOTE.fullmatch(value)
@@ -1686,10 +1721,15 @@ def _check_sensitive_assignment(raw: str) -> None:
     # carry another command language or a proxy endpoint; dynamic values
     # and += cannot be inspected as complete transport operands.
     value = _literal_word_value(raw, decode_ansi_c=True)
-    if (GIT_IDENTITY_ASSIGNMENT.match(raw.lstrip("'\""))
+    # A dynamic value prevents full quote removal, but the assignment name
+    # can still be literal, including quote-assembled fragments.
+    prefix, equals, _ = raw.partition("=")
+    name = _literal_word_value(prefix, decode_ansi_c=True) if equals else None
+    assignment = name + "=" if name is not None else raw.lstrip("'\"")
+    if (GIT_IDENTITY_ASSIGNMENT.match(assignment)
             or (value is not None and GIT_IDENTITY_ASSIGNMENT.match(value))):
         raise _Unanonymizable
-    match = TRANSPORT_ASSIGNMENT.match(raw.lstrip("'\""))
+    match = TRANSPORT_ASSIGNMENT.match(assignment)
     if match is None and value is not None:
         match = TRANSPORT_ASSIGNMENT.match(value)
     if match is None:
@@ -1753,7 +1793,9 @@ def _normalize_contextual_endpoints(command: str) -> str:
             spellings.append(_dynamic_rejection_spelling(raw))
     if ("git" in command.lower() or
             any(value.rsplit("/", 1)[-1].lower() == "git" for value in literals)):
-        if any(_git_sensitive_spelling(value) for value in spellings):
+        if (any(_git_sensitive_spelling(value) for value in spellings)
+                or GIT_SHELL_ALIAS.search(command)
+                or GIT_SHELL_ALIAS.search(" ".join(literals))):
             raise _Unanonymizable
     words: list[tuple[int, int, str]] = []
     replacements: list[tuple[int, int, str]] = []
@@ -2101,15 +2143,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     continue
                 word_start, word_end, _ = words[index]
                 raw = command[word_start:word_end]
-                following_operand = (index + 1 < len(words)
-                    and words[index + 1][2] == "word"
-                    and (options_ended or not _has_option_prefix(
-                        command[words[index + 1][0]:words[index + 1][1]])))
-                numeric_host = (command_name not in {"nc", "netcat", "ncat"}
-                                or (command_name in {"nc", "netcat"}
-                                    and following_operand)
-                                or (command_name == "ncat"
-                                    and (following_operand or not listen_mode)))
+                numeric_host = _integer_host_position(
+                    command, words, index, command_name, vsock)
                 if destination_seen:
                     # OpenSSH restarts option parsing after the destination
                     # until the first remote command word or explicit --.
@@ -2152,7 +2187,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         # An attached dynamic operand may belong to a flag,
                         # not to the destination. Do not lose the next host.
                         raise _Unanonymizable
-                    if not options_ended and command_name not in {"ssh", "sftp"}:
+                    if (not options_ended
+                            and command_name not in {"ssh", "sftp", "ping", "ping6"}):
                         _reject_trailing_network_options(command, words, index, command_name)
                     if unix_socket:
                         break
@@ -2161,6 +2197,11 @@ def _normalize_contextual_endpoints(command: str) -> str:
                                              numeric_host=numeric_host)
                     if command_name == "sftp":
                         _reject_complex_endpoint(raw, transfer=True)
+                    # Ping accepts intermediate route hops followed by the
+                    # destination; all such positional operands are hosts.
+                    if command_name in {"ping", "ping6"}:
+                        index += 1
+                        continue
                     # A dynamic SSH destination can still precede options.
                     if command_name == "ssh" and not options_ended:
                         destination_seen = True
@@ -2242,16 +2283,16 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     if value in option_arity:
                         index = _next_operand(words, index)
                     continue
-                if not options_ended and command_name not in {"ssh", "sftp"}:
+                if (not options_ended
+                        and command_name not in {"ssh", "sftp", "ping", "ping6"}):
                     _reject_trailing_network_options(command, words, index, command_name)
                 if unix_socket:
                     break  # General path anonymization has already run.
                 if command_name == "sftp" and NUMERIC_TRANSFER_HOST.match(value):
                     raise _Unanonymizable
                 integer_host = None
-                if (command_name in {"ping", "traceroute", "telnet"}
-                        or (command_name in {"nc", "netcat", "ncat"} and not vsock
-                            and _has_numeric_port(command, words, index + 1))):
+                if _integer_host_position(
+                        command, words, index, command_name, vsock):
                     integer_host = _integer_ipv4_replacement(value)
                 ipv6_endpoint = (IPV6_USER_TRANSFER.fullmatch(value)
                                  if command_name == "sftp" else None)
@@ -2283,6 +2324,9 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     replacements.append(
                         (word_start, word_end, f"{quote}example.invalid{root_dot}{quote}")
                     )
+                if command_name in {"ping", "ping6"}:
+                    index += 1
+                    continue
                 if command_name == "ssh" and not options_ended:
                     destination_seen = True
                     index += 1
@@ -2334,6 +2378,8 @@ def _normalize_contextual_endpoints(command: str) -> str:
                     options_ended = True
                     continue
                 if not options_ended and command_name == "scp":
+                    _require_network_option(
+                        value, words, index - 1, command, command_name)
                     clustered_operand = _ssh_cluster_operand(value, command_name)
                     if clustered_operand is not None:
                         if clustered_operand:
