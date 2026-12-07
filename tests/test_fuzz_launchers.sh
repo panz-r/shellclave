@@ -104,6 +104,20 @@ MOCK
     done
     rm -rf "$tree/build"
 
+    # A symlink to the executable itself must also use the real source tree.
+    mkdir -p "$tree/alias/other/deeper"
+    link="$tree/alias/other/deeper/launcher"
+    ln -s "$launcher" "$link"
+    rm -f "$tree/configure-args"
+    MOCK_CONFIG_ONLY=1 PATH="$tree/bin:$PATH" \
+        FUZZ_BUILD_DIR="$tree/build" bash "$link" 1 60 \
+        >"$tree/file-alias.log" 2>&1
+    code=$?
+    [ "$code" -eq 77 ] || fail "$component: symlinked executable exited $code"
+    [ "$(sed -n '2p' "$tree/configure-args" 2>/dev/null)" = "$tree" ] ||
+        fail "$component: symlinked executable selected the wrong source tree"
+    rm -rf "$tree/build"
+
     # An unrelated process whose command line resembles a session's.
     (exec -a "fuzz_$component fuzz-session-$component bystander" sleep 300) &
     bystander=$!

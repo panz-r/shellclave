@@ -29,8 +29,10 @@ WATCHDOG_PID=""
 FUZZER_PID=""
 SESSION_DIR=""
 
-script_parent=$(dirname -- "${BASH_SOURCE[0]}" && printf '.')
-script_parent=${script_parent%$'\n.'}
+# Resolve the script itself as well as symlinked directories.
+script_path=$(readlink -f -- "${BASH_SOURCE[0]}" && printf '.')
+script_path=${script_path%$'\n.'}
+script_parent=${script_path%/*}
 SCRIPT_DIR="$(CDPATH= cd -P -- "$script_parent/." && printf '%s.' "$PWD")"
 SCRIPT_DIR=${SCRIPT_DIR%.}
 REPO_ROOT="$(CDPATH= cd -P -- "$SCRIPT_DIR/../.." && printf '%s.' "$PWD")"
