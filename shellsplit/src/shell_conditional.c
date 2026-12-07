@@ -76,6 +76,7 @@ typedef enum {
 static SHELL_NONNULL(1, 4, 5) conditional_token_t
     token_at(const char *s, size_t n, size_t p, const char *expected,
              size_t *after) {
+  const bool closer = *expected == ']';
   for (; *expected; ++expected) {
     size_t next = shell_source_skip_escaped_line_endings(s, n, p);
     SHELL_SOURCE_WORD_SCAN(next - p + 1);
@@ -89,12 +90,26 @@ static SHELL_NONNULL(1, 4, 5) conditional_token_t
   SHELL_SOURCE_WORD_SCAN(next - p + 1);
   if (next + 1 == n && s[next] == '\\')
     return CONDITIONAL_TOKEN_PREFIX;
+  /* A conditional closer is a reserved word, not punctuation. Adjacent
+   * process substitutions continue its word, just as for other keywords. */
+  if (closer && shell_source_process_substitution_open(s, n, next, NULL))
+    return CONDITIONAL_TOKEN_NONE;
   if (next == n || shell_source_space((unsigned char)s[next]) ||
       strchr(";|&()<>", s[next])) {
     *after = p;
     return CONDITIONAL_TOKEN_COMPLETE;
   }
   return CONDITIONAL_TOKEN_NONE;
+}
+
+/* In an operand position, a closer followed by a pending process opener
+ * is not yet a committed reserved word. After an existing operand the same
+ * punctuation can instead be an unfinished redirect on a closed command. */
+static SHELL_NONNULL(1, 4) bool operand_closer(const char *s, size_t n,
+                                               size_t p, size_t *after) {
+  return token_at(s, n, p, "]]", after) == CONDITIONAL_TOKEN_COMPLETE &&
+         !shell_source_pending_process_opener(
+             s, n, shell_source_skip_escaped_line_endings(s, n, *after));
 }
 
 #define COMPARISON_SPELLING(kind, name, ordinal, spelling) , spelling
@@ -150,13 +165,10 @@ static SHELL_NONNULL(1, 5, 6) bool operand(const char *s, size_t n, size_t p,
   r->operand_lengths[index] = n - p;
   if (!shell_source_skip_shell_word_impl(s, n, p, end, true))
     return false;
+  /* A pending process opener can begin or continue the received operand. */
+  if (shell_source_pending_process_opener(s, n, *end))
+    return false;
   if (*end == p) {
-    /* A final `<` or `>` can still acquire the `(` of a process substitution,
-     * also across an escaped line ending that has not arrived whole. */
-    if ((s[p] == '<' || s[p] == '>') &&
-        shell_source_parameter_at_eof(s, n,
-                                      shell_source_logical_following(s, n, p)))
-      return false;
     /* No operand began at this punctuation. Do not retain the rest of
      * the source as an unfinished word. */
     r->operand_count = (uint8_t)index;
@@ -196,7 +208,7 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
   p = trivia(s, n, p, true);
   size_t end = p, after;
   while (p < n) {
-    if (token_at(s, n, p, "]]", &after) == CONDITIONAL_TOKEN_COMPLETE) {
+    if (operand_closer(s, n, p, &after)) {
       r.frame = SHELL_CONDITIONAL_INVALID;
       r.end = p;
       r.after = after;
@@ -249,8 +261,7 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
     p = trivia(s, n, end, false);
     if (p == n)
       return r;
-    if (s[p] == '\n' || s[p] == '#' ||
-        token_at(s, n, p, "]]", &after) == CONDITIONAL_TOKEN_COMPLETE) {
+    if (s[p] == '\n' || s[p] == '#' || operand_closer(s, n, p, &after)) {
       r.frame = SHELL_CONDITIONAL_INVALID;
       return r;
     }
@@ -333,8 +344,7 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
       p = trivia(s, n, operator_end, false);
       if (p == n)
         return r;
-      if (s[p] == '\n' || s[p] == '#' ||
-          token_at(s, n, p, "]]", &after) == CONDITIONAL_TOKEN_COMPLETE) {
+      if (s[p] == '\n' || s[p] == '#' || operand_closer(s, n, p, &after)) {
         r.frame = SHELL_CONDITIONAL_INVALID;
         return r;
       }

@@ -183,6 +183,72 @@ static bool rejected_conditional_kind(void) {
   return true;
 }
 
+/* A process substitution continues the operand word; it is not a boundary
+ * for a preceding spelling of the conditional closing token. */
+static bool conditional_closer_process_word(void) {
+  static const char *const sources[] = {
+      "[[ ]]<(:) ]]",    "[[ ]]>(:) ]]",     "[[ -n ]]<(:) ]]",
+      "[[ -z ]]>(:) ]]", "[[ ]]\\\n<(:) ]]", "[[ -n ]]<\\\n(:) ]]"};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    shell_parse_result_t fast;
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.header_count == 2 && draft.headers[0].complete &&
+          draft.headers[0].kind == SHELL_COMMAND_CONDITIONAL &&
+          draft.headers[0].conditional_operand_count == 1 &&
+          draft.headers[1].complete && draft.headers[1].group_depth == 1);
+    shell_source_span_t operand = draft.headers[0].conditional_operands[0];
+    CHECK(operand.start == (size_t)(strstr(source, "]]") - source) &&
+          operand.start + operand.length == length - 3);
+    CHECK(draft.headers[1].word_count == 1 &&
+          source[draft.headers[1].words[0].start] == ':' &&
+          draft.headers[1].words[0].length == 1);
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK &&
+          fast.count == 1 && fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL &&
+          (fast.cmds[0].features & SHELL_FEAT_PROCESS_SUB));
+  }
+  static const char invalid[] = "[[ -n x ]]<(:)";
+  CHECK(shell_parse_draft(invalid, sizeof(invalid) - 1, NULL, &draft) ==
+        SHELL_SOURCE_INVALID);
+  return true;
+}
+
+/* The word is not committed while its final punctuation can still become
+ * a process substitution, including in an operand position spelling ]]. */
+static bool conditional_pending_process_word(void) {
+  static const char *const sources[] = {
+      "[[ x<",  "[[ -n x>",  "[[ x -eq 1<",  "[[ x<\\",   "[[ x<\\\n",
+      "[[ ]]<", "[[ -n ]]>", "[[ x -eq ]]<", "[[ ]]\\\n<"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(draft.need == SHELL_SOURCE_NEEDS_CONDITIONAL &&
+          draft.header_count == 1 && !draft.headers[0].complete);
+    const shell_source_header_t *header = &draft.headers[0];
+    CHECK(header->conditional_operand_count > 0);
+    shell_source_span_t word =
+        header->conditional_operands[header->conditional_operand_count - 1];
+    CHECK(word.start + word.length == length);
+    char completed[64];
+    int written = snprintf(completed, sizeof(completed), "%s%s(:) ]]", source,
+                           source[length - 1] == '\\' ? "\n" : "");
+    CHECK(written > 0 && (size_t)written < sizeof(completed));
+    CHECK(shell_parse_draft(completed, (size_t)written, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+  }
+  static const char redirect[] = "[[ x ]]<";
+  CHECK(shell_parse_draft(redirect, sizeof(redirect) - 1, NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(draft.need == SHELL_SOURCE_NEEDS_REDIRECT);
+  return true;
+}
+
 static bool unfinished_duplication_operand_span(void) {
   static const char *const sources[] = {"echo 2>&\"x", "echo 2>& \"x",
                                         "echo {fd}<& \\\n\"x"};
@@ -2635,6 +2701,8 @@ int main(void) {
       {"arithmetic command subshell fallback",
        arithmetic_command_subshell_fallback},
       {"rejected conditional kind", rejected_conditional_kind},
+      {"conditional closer process word", conditional_closer_process_word},
+      {"conditional pending process word", conditional_pending_process_word},
       {"unfinished duplication operand span",
        unfinished_duplication_operand_span},
       {"heredoc capacity preserves links", heredoc_capacity_preserves_links},

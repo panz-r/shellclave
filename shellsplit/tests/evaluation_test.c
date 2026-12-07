@@ -756,6 +756,137 @@ static unsigned conditional_condition_node(void) {
   return 0;
 }
 
+/* A process substitution continues the operand word even when its prefix
+ * happens to spell the conditional closer. All public views must preserve
+ * the operand and its executable child. */
+static void conditional_check_closer_word_boundary(void) {
+  static const struct {
+    const char *source, *word;
+    unsigned operands;
+    bool input;
+  } cases[] = {
+      {"[[ ]]<(echo y) ]]", "]]<(echo y)", 1, true},
+      {"[[ -n ]]>(echo y) ]]", "]]>(echo y)", 1, false},
+      {"[[ ]]<\\\n(echo y) == x ]]", "]]<\\\n(echo y)", 2, true},
+      {"[[ ]]>(echo y) != x ]]", "]]>(echo y)", 2, false},
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source), word_length = strlen(cases[i].word);
+    conditional_current = source;
+    CHECK(shell_parse_draft(source, length, NULL, conditional_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(conditional_draft->header_count == 2 &&
+          conditional_draft->prefix_length == length);
+    const shell_source_header_t *header = &conditional_draft->headers[0];
+    CHECK(header->complete && header->kind == SHELL_COMMAND_CONDITIONAL &&
+          header->conditional_operand_count == cases[i].operands);
+    shell_source_span_t word = header->conditional_operands[0];
+    CHECK(word.length == word_length &&
+          !memcmp(source + word.start, cases[i].word, word.length));
+    const shell_source_header_t *child = &conditional_draft->headers[1];
+    CHECK(
+        child->complete && child->kind == SHELL_COMMAND_SIMPLE &&
+        child->source.length == strlen("echo y") &&
+        !memcmp(source + child->source.start, "echo y", child->source.length));
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK &&
+          fast.count == 1 && fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL &&
+          (fast.cmds[0].features & SHELL_FEAT_PROCESS_SUB));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    CHECK(count == 1 && commands[0].token_count == 1 &&
+          commands[0].tokens[0].type == SHELL_TOKEN_CONDITIONAL_COMMAND &&
+          commands[0].tokens[0].length == length);
+    shell_token_regions_t regions =
+        shell_token_regions(&commands[0].tokens[0], true);
+    CHECK(regions.count == cases[i].operands &&
+          regions.regions[0].context == SHELL_TOKEN_REGION_CONDITIONAL &&
+          regions.regions[0].length == word_length &&
+          !memcmp(regions.regions[0].text, cases[i].word, word_length));
+    shell_commands_free(commands, count);
+    conditional_parse(source);
+    unsigned owner = conditional_condition_node(), executable = UINT_MAX;
+    const shell_dep_cmd_t *condition = &graph->nodes[owner].cmd;
+    CHECK(condition->conditional_operand_count == cases[i].operands &&
+          condition->conditional_operand_lengths[0] == word_length &&
+          !memcmp(condition->conditional_operands[0], cases[i].word,
+                  word_length));
+    for (unsigned n = 0; n < graph->node_count; ++n)
+      if (graph->nodes[n].type == SHELL_NODE_CMD &&
+          graph->nodes[n].cmd.kind == SHELL_COMMAND_SIMPLE) {
+        CHECK(executable == UINT_MAX);
+        executable = n;
+        const shell_dep_cmd_t *cmd = &graph->nodes[n].cmd;
+        CHECK(cmd->token_count == 2 && cmd->token_lens[0] == 4 &&
+              !memcmp(cmd->tokens[0], "echo", 4));
+      }
+    CHECK(executable != UINT_MAX);
+    if (cases[i].input) {
+      bool substitution = false;
+      for (unsigned e = 0; e < graph->edge_count; ++e)
+        substitution |= graph->edges[e].type == SHELL_EDGE_SUBST &&
+                        graph->edges[e].from == executable &&
+                        graph->edges[e].to == owner;
+      CHECK(substitution);
+    }
+  }
+  /* A final < or > in an operand position can still become part of a word.
+   * Preserve the full received operand while awaiting that continuation. */
+  static const struct {
+    const char *source, *word;
+    unsigned operands;
+  } prefixes[] = {
+      {"[[ ]]<", "]]<", 1},
+      {"[[ -n ]]>", "]]>", 1},
+      {"[[ x == ]]<", "]]<", 2},
+      {"[[ -n ]]<\\", "]]<\\", 1},
+      {"[[ -n ]]<\\\n", "]]<\\\n", 1},
+      {"[[ -n ]]\\\n<", "]]\\\n<", 1},
+      {"[[ -n abc<", "abc<", 1},
+  };
+  for (unsigned i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    conditional_current = prefixes[i].source;
+    size_t length = strlen(conditional_current);
+    CHECK(shell_parse_draft(conditional_current, length, NULL,
+                            conditional_draft) == SHELL_SOURCE_INCOMPLETE);
+    CHECK(conditional_draft->need == SHELL_SOURCE_NEEDS_CONDITIONAL &&
+          conditional_draft->header_count == 1 &&
+          !conditional_draft->prefix_length);
+    const shell_source_header_t *header = &conditional_draft->headers[0];
+    CHECK(!header->complete &&
+          header->conditional_operand_count == prefixes[i].operands);
+    shell_source_span_t word =
+        header->conditional_operands[prefixes[i].operands - 1];
+    CHECK(word.start + word.length == length &&
+          word.length == strlen(prefixes[i].word) &&
+          !memcmp(conditional_current + word.start, prefixes[i].word,
+                  word.length));
+    CHECK(shell_dep_graph_parse(conditional_current, length, "/workspace",
+                                &limits, graph) == SHELL_DEP_EPARSE);
+    CHECK(!graph->node_count && !graph->edge_count);
+  }
+  conditional_current = "[[ -n ]]<file";
+  CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
+                          NULL, conditional_draft) == SHELL_SOURCE_INVALID);
+  conditional_current = "[[ x ]]<";
+  CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
+                          NULL, conditional_draft) == SHELL_SOURCE_INCOMPLETE);
+  CHECK(conditional_draft->need == SHELL_SOURCE_NEEDS_REDIRECT);
+  /* A real redirect still terminates the reserved word. */
+  conditional_parse("[[ x ]]>out");
+  /* A process-substitution RHS retains its existing unsupported semantic
+   * classification; it is not a missing comparison operand. */
+  conditional_current = "[[ x == ]]<(echo y) ]]";
+  CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
+                          NULL, conditional_draft) == SHELL_SOURCE_UNSUPPORTED);
+  CHECK(conditional_draft->header_count == 2);
+}
+
 static unsigned conditional_file_node(const char *name) {
   for (unsigned i = 0; i < graph->node_count; ++i)
     if (graph->nodes[i].type == SHELL_NODE_DOC &&
@@ -3350,6 +3481,7 @@ static int run_conditional(int argc, char **argv) {
   conditional_check_file_comparison_continuations();
   conditional_check_test_grammar_refinement();
   conditional_check_expansion_regions();
+  conditional_check_closer_word_boundary();
   conditional_check_partial_condition_regions();
   conditional_check_comparisons();
   conditional_check_grouped_draft_summaries();
