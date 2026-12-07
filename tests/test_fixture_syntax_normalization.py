@@ -13,6 +13,157 @@ assert module._literal_word_value("$'ab'cd", decode_ansi_c=True) == "abcd"
 assert module._literal_word_value("$'ab'cd") is None
 
 cases = {
+    # Do not publish a partial user@host replacement when an additional @
+    # changes the destination split (SSH uses the final @).
+    'ssh alice@realm@worker.internal': None,
+    'scp alice@realm@worker.internal:/file .': None,
+    'ssh ssh://alice@realm@worker.internal': None,
+    # Single-number IPv4 hosts also occur in positional transfer remotes.
+    'scp 3221226029:/file .': None,
+    'rsync 3221226029::module .': None,
+    'sftp 3221226029:/file': None,
+    "scp '3221'226029:/file .": None,
+    'rsync 030000001055:/file .': None,
+    'scp worker.internal:/file .': 'scp example.invalid:/file .',
+    # Literal alternatives in parameter expansions can supply a destination.
+    'ssh ${host:-worker.internal}': None,
+    'ping "${host:-worker.internal}"': None,
+    'scp "${host:-worker.internal}:/file" .': None,
+    'rsync ${host:+worker.internal}::module .': None,
+    'echo ${value:-192.0.2.45}': None,
+    'echo "${value:-192.0.2.45}"': None,
+    'echo $(echo ${value:-192.0.2.45})': None,
+    'ssh "${host}"': 'ssh "${host}"',
+    'echo ${value:-ordinary}': 'echo ${value:-ordinary}',
+    # Rsync environment variables supply transport and proxy operands.
+    'RSYNC_RSH="ssh -l SampleName" rsync worker.internal:/file .': None,
+    'env RSYNC_RSH="ssh -l SampleName" rsync worker.internal:/file .': None,
+    'env "RSYNC_RSH=ssh -l SampleName" rsync worker.internal:/file .': None,
+    'RSYNC_RSH="$transport" rsync worker.internal:/file .': None,
+    'env "RSYNC_"RSH="$transport" rsync worker.internal:/file .': None,
+    'RSYNC_PROXY=source.internal:123 rsync worker.internal::module .': None,
+    'env RSYNC_PROXY=source.internal:123 rsync worker.internal::module .': None,
+    'RSYNC_RSH="ssh -p 22" rsync worker.internal:/file .':
+        'RSYNC_RSH="ssh -p 22" rsync example.invalid:/file .',
+    'RSYNC_PROXY= rsync worker.internal::module .':
+        'RSYNC_PROXY= rsync example.invalid::module .',
+    # copy-as specifies the execution account, not a transfer path.
+    'rsync --copy-as=SampleName:SampleGroup worker.internal:/file .': None,
+    'rsync --copy-as SampleName:SampleGroup worker.internal:/file .': None,
+    'rsync --copy-as SampleName worker.internal:/file .': None,
+    'rsync -M--copy-as=SampleName:SampleGroup worker.internal:/file .': None,
+    'rsync --remote-option=--copy-as=SampleName:SampleGroup worker.internal:/file .': None,
+    # A stop-at timestamp can contain a colon without specifying a remote.
+    'rsync --stop-at 2026-12-07T04:30 worker.internal:/file .':
+        'rsync --stop-at 2026-12-07T04:30 example.invalid:/file .',
+    'rsync --stop-at 04:30 worker.internal:/file .':
+        'rsync --stop-at 04:30 example.invalid:/file .',
+    'rsync --stop-at=2026-12-07T04:30 worker.internal:/file .':
+        'rsync --stop-at=2026-12-07T04:30 example.invalid:/file .',
+    # Arithmetic commands and arithmetic-for headers are not command lists.
+    '((ssh - worker))': None,
+    'for ((ssh - worker; x; y)); do echo ok; done': None,
+    '((ssh - worker)) && ssh worker.internal': None,
+    '((x - y)); ssh worker.internal': '((x - y)); ssh example.invalid',
+    'for ((i=0; i<3; i++)); do ssh worker.internal; done':
+        'for ((i=0; i<3; i++)); do ssh example.invalid; done',
+    # Dynamic shell options can conceal the command-string operand.
+    'bash "$options" -c "ssh worker.internal"': None,
+    'bash -c "$option" "ssh worker.internal"': None,
+    'sh "$options" -c "ssh worker.internal"': None,
+    'bash -- "$script" "ssh worker.internal"':
+        'bash -- "$script" "ssh worker.internal"',
+    'bash -c "echo ok" "ssh worker.internal"':
+        'bash -c "echo ok" "ssh worker.internal"',
+    # Git committer configuration carries the same identities as author/user.
+    'git config committer.name Alice': None,
+    'git clone -c committer.name=Alice remote:repo': None,
+    'git clone -qccommitter.name=Alice remote:repo': None,
+    "git -c committer.'email'=alice@worker.internal status": None,
+    # Git environment identity overrides are identifying assignments.
+    'GIT_AUTHOR_NAME=Alice git status': None,
+    'env GIT_COMMITTER_NAME=Alice git status': None,
+    'export GIT_AUTHOR_NAME=Alice': None,
+    'declare -x GIT_COMMITTER_NAME="Alice Smith"': None,
+    'env "GIT_AUTHOR_EMAIL=alice@worker.internal" git status': None,
+    'GIT_COMMITTER_EMAIL="$email" git status': None,
+    'bash -c "GIT_AUTHOR_NAME=Alice git status"': None,
+    'echo $(GIT_AUTHOR_NAME=Alice git status)': None,
+    'echo GIT_AUTHOR_NAME=Alice': 'echo GIT_AUTHOR_NAME=Alice',
+    'env GIT_AUTHOR_DATE=2020-01-01 git status':
+        'env GIT_AUTHOR_DATE=2020-01-01 git status',
+    # A host may retain identifying literals around a parameter expansion.
+    'ssh "${host:-worker}"': None,
+    'ssh "$prefix"worker.internal': None,
+    'ssh worker.internal"$suffix"': None,
+    'ping "${host:+worker.internal}"': None,
+    'git clone "$prefix"worker.internal:repo': None,
+    'scp worker.internal"$suffix":file .': None,
+    'git clone "${host:-worker.internal}:repo"': None,
+    'scp "${host:-worker.internal}":file .': None,
+    'scp ./local:"$suffix" .': 'scp ./local:"$suffix" .',
+    # mapfile/readarray callbacks are shell code, not data operands.
+    'mapfile -C "ssh worker.internal" -c 1': None,
+    'readarray -C "ssh worker.internal" -c 1': None,
+    'builtin mapfile -C "ssh worker.internal"': None,
+    'command readarray -tC"ssh worker.internal"': None,
+    'mapfile -n 2 -C "ssh worker.internal"': None,
+    'mapfile -C "echo ok" -c 1': 'mapfile -C "echo ok" -c 1',
+    'mapfile -d "ssh worker.internal"': 'mapfile -d "ssh worker.internal"',
+    # Transport assignments in opaque shell code cannot be validated.
+    "bash -c 'export RSYNC_PROXY=proxy.internal:8080'": None,
+    'echo $(export RSYNC_PROXY=proxy.internal:8080)': None,
+    "bash -c 'export GIT_SSH_COMMAND=\"$transport\"'": None,
+    'echo $(export GIT_SSH_COMMAND="custom -l alice")': None,
+    # ANSI-C quote removal also applies to assignment-taking builtins.
+    "export $'GIT_AUTHOR_NAME=Alice'": None,
+    "export $'RSYNC_PROXY=proxy.internal:8080'": None,
+    "declare -x $'GIT_COMMITTER_NAME'=Alice": None,
+    "export $'GIT_SSH_COMMAND=custom -l alice'": None,
+    "export $'RSYNC_RSH=ssh'": "export $'RSYNC_RSH=ssh'",
+    # GNU-style option permutation may expose identity or mode options after
+    # the first positional operand.
+    'ping worker.internal -I hidden-interface': None,
+    'traceroute worker.internal -s hidden.internal': None,
+    'nc worker.internal 1234 -s hidden.internal': None,
+    'nc local.sock -U': None,
+    'ncat worker.internal 1234 --ssl-servername hidden.internal': None,
+    'ping "$HOST" -I hidden-interface': None,
+    'ping -c 1 worker.internal': 'ping -c 1 example.invalid',
+    'nc worker.internal 1234 --': 'nc example.invalid 1234 --',
+    # Ncat's unique --unixsock prefixes are mode switches, not host flags.
+    'ncat --un local.sock': 'ncat --un local.sock',
+    'ncat --uni local.sock': 'ncat --uni local.sock',
+    'ncat --unix local.sock': 'ncat --unix local.sock',
+    # Leading-zero integer IPv4 operands use octal, not decimal.
+    'ping 030052000401': 'ping 030000001001',
+    'traceroute 030052000401': 'traceroute 030000001001',
+    'telnet 030052000401': 'telnet 030000001001',
+    'nc 030052000401 1234': 'nc 030000001001 1234',
+    'ncat "030052000401" 1234': 'ncat "030000001001" 1234',
+    'nc -l 01234': 'nc -l 01234',
+    'ncat --vsock 01234 1234': 'ncat --vsock 01234 1234',
+    # Project identifier rewrites must respect let arithmetic.
+    'let x+LinkedList': None,
+    'let x+ll_count': None,
+    'builtin let "x+LinkedList"': None,
+    "l'et' x+ll_count": None,
+    'echo $(let x+LinkedList)': None,
+    'let x+y': 'let x+y',
+    # EMAIL is a Git identity fallback, even without an @ in its value.
+    'EMAIL=Alice git commit': None,
+    "env E'MAIL'=Alice g'it' commit": None,
+    'EMAIL+=Alice git commit': None,
+    "echo $(env E'MAIL'=Alice git commit)": None,
+    'EMAIL=Alice echo ok': 'EMAIL=Alice echo ok',
+    'echo "$EMAIL"': 'echo "$EMAIL"',
+    # An rsync compression suffix pattern is not a transfer endpoint.
+    'rsync --skip-compress cache:part worker.internal:/file .':
+        'rsync --skip-compress cache:part example.invalid:/file .',
+    'rsync --skip-compress "cache:part" worker.internal:/file .':
+        'rsync --skip-compress "cache:part" example.invalid:/file .',
+    'rsync --skip-compress=cache:part worker.internal:/file .':
+        'rsync --skip-compress=cache:part example.invalid:/file .',
     # Credential-bearing URIs must be refused even for schemes that the
     # endpoint normalizer does not otherwise model.
     'curl ftp://alice:opaque@worker.internal/file': None,
