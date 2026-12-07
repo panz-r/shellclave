@@ -600,13 +600,73 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
   return true;
 }
 
+/* Each distinct directory is the initial directory or comes from a retained
+ * cd command (with at most one pending cd before a capacity stop). A joined
+ * complete child starts at a directory already in its parent's pool. Keep
+ * the index private: public CWD offsets and insertion order do not change. */
+#define DEP_CWD_INDEX_CAPACITY (SHELL_DEP_MAX_NODES + 2)
+typedef struct {
+  shell_avl_node_t links[DEP_CWD_INDEX_CAPACITY];
+  uint16_t offsets[DEP_CWD_INDEX_CAPACITY];
+  uint32_t root, count;
+} dep_cwd_index_t;
+_Static_assert(SHELL_DEP_CWD_BUF_SIZE <= UINT16_MAX,
+               "CWD entry offsets fit the index and import map");
+
+typedef struct {
+  const shell_dep_cwd_buf_t *pool;
+  const dep_cwd_index_t *index;
+} dep_cwd_index_view_t;
+
+static SHELL_NONNULL(1, 3) int dep_cwd_index_compare(const void *context,
+                                                     uint32_t entry,
+                                                     const void *pending) {
+  const dep_cwd_index_view_t *view = context;
+  const unsigned char *left =
+      (const unsigned char *)view->pool->data + view->index->offsets[entry];
+  const unsigned char *right = pending;
+  for (;;) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+    if (*left != *right)
+      return *left < *right ? -1 : 1;
+    if (!*left)
+      return 0;
+    ++left;
+    ++right;
+  }
+}
+
+/* A full byte pool still permits a lookup of an existing directory. Reserve
+ * an AVL entry only if a new spelling fits; insertion failure is atomic. */
+static SHELL_NONNULL(1, 2, 4,
+                     6) bool dep_cwd_intern(shell_dep_cwd_buf_t *pool,
+                                            dep_cwd_index_t *index,
+                                            uint32_t capacity, const char *path,
+                                            size_t bytes, uint32_t *offset) {
+  dep_cwd_index_view_t view = {pool, index};
+  uint32_t candidate = index->count + 1, match = 0;
+  uint32_t limit = bytes <= capacity - pool->len ? DEP_CWD_INDEX_CAPACITY : 0;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+  index->root = shell_avl_insert(index->links, index->root, candidate, limit,
+                                 dep_cwd_index_compare, &view, path, &match);
+  if (!match)
+    return false;
+  if (match == candidate) {
+    index->offsets[index->count++] = (uint16_t)pool->len;
+    memcpy(pool->data + pool->len, path, bytes);
+    pool->len += bytes;
+  }
+  *offset = index->offsets[match - 1];
+  return true;
+}
+
 /* current_offset references an installed pool entry. rel is a decoded nonempty
  * static path; relative targets require a known incoming directory.
  * effective_size is the validated pool bound. */
-static SHELL_NONNULL(1, 3, 5) uint32_t
-    cwd_resolve_dedup(shell_dep_graph_t *g, uint32_t current_offset,
-                      const char *rel, uint32_t effective_size,
-                      uint32_t *status) {
+static SHELL_NONNULL(1, 2, 4, 6) uint32_t
+    cwd_resolve_dedup(shell_dep_graph_t *g, dep_cwd_index_t *index,
+                      uint32_t current_offset, const char *rel,
+                      uint32_t effective_size, uint32_t *status) {
   char temp_path[SHELL_DEP_CWD_BUF_SIZE];
   size_t rel_len = strlen(rel);
 
@@ -637,29 +697,13 @@ static SHELL_NONNULL(1, 3, 5) uint32_t
   dep_normalize_path(temp_path, (uint32_t)strlen(temp_path), true);
   size_t norm_len = strlen(temp_path);
 
-  size_t pos = 0;
-  while (pos < g->cwd_buf.len) {
-    const char *existing = g->cwd_buf.data + pos;
-    size_t existing_len = strlen(existing);
-
-    if (existing_len == norm_len &&
-        memcmp(existing, temp_path, norm_len) == 0) {
-      return (uint32_t)pos;
-    }
-
-    pos += existing_len + 1;
-  }
-
-  if (g->cwd_buf.len + norm_len + 1 > effective_size) {
+  uint32_t offset;
+  if (!dep_cwd_intern(&g->cwd_buf, index, effective_size, temp_path,
+                      norm_len + 1, &offset)) {
     *status |= SHELL_DEP_STATUS_TRUNCATED;
     return current_offset;
   }
-
-  memcpy(g->cwd_buf.data + g->cwd_buf.len, temp_path, norm_len + 1);
-  uint32_t new_offset = (uint32_t)g->cwd_buf.len;
-  g->cwd_buf.len += norm_len + 1;
-
-  return new_offset;
+  return offset;
 }
 
 /* --- LIGHTWEIGHT TOKENIZER --- */
@@ -3304,6 +3348,7 @@ enum {
 #define DEP_EXTERNAL_USE_CAPACITY                                              \
   (3 * SHELL_DEP_MAX_NODES + 2 * SHELL_DEP_MAX_EDGES)
 typedef struct {
+  dep_cwd_index_t cwd_index;
   /* Inherited boundary uses stay symbolic until the root graph is complete.
    * Child joins remap owners, never duplicate full-command FD resources. */
   dep_stream_use_t external_uses[DEP_EXTERNAL_USE_CAPACITY];
@@ -15194,34 +15239,31 @@ static SHELL_NONNULL(1) void dep_add_subst_edge(shell_dep_graph_t *graph,
 }
 
 /* Join the child's unique CWD entries before publishing any nodes or
- * edges. New bytes beyond len remain private until the entire merge fits.
+ * edges. Roll back only entries installed by this join if it does not fit.
  * The map is indexed only at entry starts in the parser-produced child pool. */
-_Static_assert(SHELL_DEP_CWD_BUF_SIZE <= UINT16_MAX,
-               "CWD entry offsets fit the import map");
-static SHELL_NONNULL(1, 2, 4) bool dep_merge_cwd_pool(
-    shell_dep_cwd_buf_t *parent, const shell_dep_cwd_buf_t *child,
-    uint32_t capacity, uint16_t *offsets) {
+static SHELL_NONNULL(1, 2, 3, 5) bool dep_merge_cwd_pool(
+    shell_dep_cwd_buf_t *parent, dep_cwd_index_t *index,
+    const shell_dep_cwd_buf_t *child, uint32_t capacity, uint16_t *offsets) {
   size_t used = parent->len;
+  uint32_t count = index->count;
   for (size_t source = 0; source < child->len;) {
     const char *path = child->data + source;
     size_t bytes = strlen(path) + 1;
-    size_t target = 0;
-    while (target < used) {
-      size_t existing = strlen(parent->data + target) + 1;
-      if (existing == bytes && !memcmp(parent->data + target, path, bytes))
-        break;
-      target += existing;
-    }
-    if (target == used) {
-      if (bytes > capacity - used)
-        return false;
-      memcpy(parent->data + used, path, bytes);
-      used += bytes;
+    uint32_t target;
+    if (!dep_cwd_intern(parent, index, capacity, path, bytes, &target)) {
+      dep_cwd_index_view_t view = {parent, index};
+      while (index->count > count) {
+        const char *key = parent->data + index->offsets[index->count - 1];
+        index->root = shell_avl_erase(index->links, index->root,
+                                      dep_cwd_index_compare, &view, key);
+        --index->count;
+      }
+      parent->len = used;
+      return false;
     }
     offsets[source] = (uint16_t)target;
     source += bytes;
   }
-  parent->len = used;
   return true;
 }
 
@@ -15231,8 +15273,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     dep_subgraph_streams_t *out_streams,
     const dep_subgraph_streams_t *subgraph_streams) {
   uint16_t cwd_offsets[SHELL_DEP_CWD_BUF_SIZE];
-  if (!dep_merge_cwd_pool(&out->cwd_buf, &subgraph->cwd_buf, cwd_capacity,
-                          cwd_offsets))
+  if (!dep_merge_cwd_pool(&out->cwd_buf, &out_streams->cwd_index,
+                          &subgraph->cwd_buf, cwd_capacity, cwd_offsets))
     return false;
   for (uint32_t i = 0; i < subgraph->node_count; i++) {
     out_streams->unresolved_paths[node_offset + i] =
@@ -17679,6 +17721,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     initial_cwd_absolute = false;
   }
   out->cwd_buf.len = init_len + 1;
+  streams->cwd_index.links[0] = (shell_avl_node_t){.height = 1};
+  streams->cwd_index.offsets[0] = 0;
+  streams->cwd_index.root = streams->cwd_index.count = 1;
   uint32_t cwd_offset = 0;
   bool cwd_known = initial_cwd_known;
   bool cwd_absolute = initial_cwd_absolute;
@@ -18483,8 +18528,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
             cd_next_cwd_absolute = true;
           uint32_t cwd_status = SHELL_DEP_STATUS_OK;
           cd_next_cwd_offset =
-              cwd_resolve_dedup(out, cd_next_cwd_offset, arg_buf,
-                                effective_cwd_buf_size, &cwd_status);
+              cwd_resolve_dedup(out, &streams->cwd_index, cd_next_cwd_offset,
+                                arg_buf, effective_cwd_buf_size, &cwd_status);
           out->status |= cwd_status;
           if (cwd_status & SHELL_DEP_STATUS_TRUNCATED)
             cd_next_cwd_known = false;

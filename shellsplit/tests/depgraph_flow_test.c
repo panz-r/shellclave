@@ -1194,6 +1194,46 @@ static void scaling_check_families(void) {
   shellsplit_graph_fixture_destroy(&fixture);
 }
 
+/* Count actual CWD index work, not just descriptor metadata. Sequential
+ * distinct directories and recursive imports both used to rescan the entire
+ * pool. Use fixed-length spellings so a byte comparison has bounded cost. */
+static void scaling_check_cwd_index(void) {
+  shellsplit_graph_fixture_t fixture;
+  CHECK(shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_FIXED, 0, 1,
+                                      false, 0));
+  static const char *const units[] = {"cd /d%03u; ",
+                                      "echo \"$(cd /d%03u && echo ./x)\"; "};
+  for (unsigned family = 0; family < 2; ++family) {
+    size_t previous = 0;
+    for (unsigned count = 4; count <= (family ? 16u : 32u); count *= 2) {
+      char source[4096];
+      size_t used = 0;
+      for (unsigned i = 0; i < count; ++i) {
+        int bytes =
+            snprintf(source + used, sizeof(source) - used, units[family], i);
+        CHECK(bytes > 0 && (size_t)bytes < sizeof(source) - used);
+        used += (size_t)bytes;
+      }
+      shellsplit_test_source_scan_reset();
+      shell_dep_graph_t *graph = fixture.graph[0];
+      CHECK(shell_dep_graph_parse(source, used, "/", &fixture.limits, graph) ==
+            SHELL_DEP_OK);
+      CHECK(shell_dep_graph_validate(graph).valid);
+      CHECK(graph->cwd_buf.len == sizeof("/") + count * sizeof("/d000"));
+      size_t work =
+          shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+      if (getenv("FD_SCALING_REPORT"))
+        fprintf(stderr, "cwd index family=%u n=%u work=%zu\n", family, count,
+                work);
+      CHECK(work > 0 && work <= 16 * count * scaling_log2_ceiling(count));
+      if (previous)
+        CHECK(work * 10 <= 30 * previous);
+      previous = work;
+    }
+  }
+  shellsplit_graph_fixture_destroy(&fixture);
+}
+
 /* The join of versions is a union of persistent maps: nested conditionals
  * that each write a descriptor of their own join the version holding every
  * write inside with the entry version at every level. A join that walked the
@@ -1250,6 +1290,7 @@ static int run_scaling(int argc, char **argv) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   scaling_check_families();
   scaling_check_nested_join();
+  scaling_check_cwd_index();
 #endif
   puts("fd scaling tests passed");
   return EXIT_SUCCESS;
