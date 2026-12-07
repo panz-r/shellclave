@@ -11,6 +11,38 @@ repo=$2
 status=0
 fail() { echo "FAIL: $*" >&2; status=1; }
 
+# Exercise actual CMake output paths and configuration selection. A small
+# stand-in executable fails unless compiled in Debug, then exits immediately.
+if command -v ninja >/dev/null && command -v clang >/dev/null &&
+    command -v clang++ >/dev/null &&
+    cmake --help | grep -q 'Ninja Multi-Config'; then
+    for component in shellsplit shellgate; do
+        tree="$work/multi-config-$component"
+        rm -rf "$tree"
+        mkdir -p "$tree/$component/fuzz/smoke-seeds"
+        launcher="$tree/$component/fuzz/run_fuzzing_4h.sh"
+        cp "$repo/$component/fuzz/run_fuzzing_4h.sh" "$launcher"
+        cat > "$tree/CMakeLists.txt" <<CMAKE
+cmake_minimum_required(VERSION 3.17)
+project(LauncherProbe C)
+set(CMAKE_CONFIGURATION_TYPES "Release;Debug" CACHE STRING "" FORCE)
+add_executable(fuzz_$component probe.c)
+CMAKE
+        cat > "$tree/probe.c" <<'PROBE'
+int main(void) {
+#ifdef NDEBUG
+    return 3;
+#else
+    return 0;
+#endif
+}
+PROBE
+        CMAKE_GENERATOR='Ninja Multi-Config' FUZZ_BUILD_DIR="$tree/build" \
+            bash "$launcher" 1 1 >"$tree/launcher.log" 2>&1 ||
+            fail "$component: multi-config Debug launcher failed (see $tree/launcher.log)"
+    done
+fi
+
 for component in shellsplit shellgate; do
     tree="$work/$component"
     rm -rf "$tree"
