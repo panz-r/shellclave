@@ -9357,7 +9357,8 @@ static SHELL_NONNULL(1, 2, 3) dep_read_result_t
   uint64_t phases[4][DEP_READ_PHASES] = {{1}};
   dep_read_result_t result = {0};
   if (observations) {
-    memset(frontier, 0, 2 * sizeof(*frontier));
+    memset(frontier[0].ready, 0, sizeof(frontier[0].ready));
+    memset(frontier[1].ready, 0, sizeof(frontier[1].ready));
     *observations = (dep_read_versions_t){0};
     frontier[0].states[0][DEP_READ_OPTIONS][0] = *state;
     if (!dep_route_state_store_access(
@@ -9426,7 +9427,9 @@ static SHELL_NONNULL(1, 2, 3) dep_read_result_t
     }
     uint64_t next[4][DEP_READ_PHASES] = {{0}};
     if (observations)
-      memset(&frontier[(i + 1) & 1u], 0, sizeof(frontier[0]));
+      /* A cell is overwritten on its first insertion; only readiness
+       * needs clearing, not every inactive persistent-state handle. */
+      memset(frontier[(i + 1) & 1u].ready, 0, sizeof(frontier[0].ready));
     for (unsigned mode = 0; mode < 4; mode++) {
       for (unsigned phase = 0; phase < DEP_READ_PHASES; phase++) {
         uint64_t pending = phases[mode][phase];
@@ -12840,6 +12843,46 @@ dep_time_report_context_snapshot(const dep_route_workspace_t *workspace,
 #include "shell_depgraph_factmap_impl.h"
 
 #include "shell_depgraph_fdflow_impl.h"
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Evaluating read must invalidate old readiness, not repeatedly overwrite
+ * every dead cell. Exercise both initial and per-word frontier resets. */
+bool shellsplit_test_read_frontier_reuse_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_token_list_t tokens = {.count = 3};
+  for (uint32_t i = 0; i < SHELL_DEP_MAX_TOKENS; ++i)
+    tokens.tokens[i] = (dep_token_t){"", 0};
+  tokens.tokens[0] = (dep_token_t){"read", 4};
+  tokens.tokens[1] = (dep_token_t){"-r", 2};
+  tokens.tokens[2] = (dep_token_t){"x", 1};
+  dep_prefix_assignment_set_t prefixes = {0};
+  dep_read_plan_t plan;
+  dep_read_prepare(&plan, &tokens, &prefixes, &w->journal.read_observations);
+  if (!plan.active || plan.count != 2)
+    return false;
+  dep_route_state_t entry = {0};
+  dep_read_versions_t observations;
+  for (unsigned i = 0; i < 2; ++i) {
+    memset(w->read_frontiers[i].ready, 0xff,
+           sizeof(w->read_frontiers[i].ready));
+    w->read_frontiers[i]
+        .states[3][DEP_READ_STOPPED_TARGETS][SHELL_DEP_MAX_TOKENS]
+        .root = UINT32_MAX;
+  }
+  dep_read_result_t result = dep_read_evaluate_version(
+      &plan, &entry, &w->journal, &observations, w->read_frontiers);
+  if (result.exhausted || !result.input || !observations.mask)
+    return false;
+  for (unsigned i = 0; i < 2; ++i)
+    if (w->read_frontiers[i].ready[3][DEP_READ_STOPPED_TARGETS] ||
+        w->read_frontiers[i]
+                .states[3][DEP_READ_STOPPED_TARGETS][SHELL_DEP_MAX_TOKENS]
+                .root != UINT32_MAX)
+      return false;
+  return true;
+}
+#endif
 
 /* Project the same refined target roles used for input selection into scalar
  * mutation effects. The syntactic recognizer's union can include an identifier
