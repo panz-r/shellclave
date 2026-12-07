@@ -172,12 +172,12 @@ CREDENTIAL_URI = re.compile(
 # literal authority recognizer or contain an escape after a partial match.
 # Reject such authorities rather than leaking or partially replacing them.
 URI_ESCAPED_AUTHORITY = re.compile(
-    r"\b(?:https?|ssh|sftp|scp|git|rsync)://[^/\s?#]*%[0-9A-Fa-f]{2}",
+    r"\b(?:https?|ftps?|ssh|sftp|scp|git|rsync)://[^/\s?#]*%[0-9A-Fa-f]{2}",
     re.IGNORECASE,
 )
 
 URI_ENDPOINT = re.compile(
-    r"\b(?P<scheme>https?|ssh|sftp|scp|git|rsync)://"
+    r"\b(?P<scheme>https?|ftps?|ssh|sftp|scp|git|rsync)://"
     r"(?:(?P<user>[^/\s@]+)@)?"
     r"(?P<host>\[[^\]\s]+\]|[A-Za-z0-9_.~-]+)"
     r"(?P<port>:[0-9]+)?"
@@ -199,7 +199,9 @@ IPV6_USER_TRANSFER = re.compile(
 )
 
 USER_HOST = re.compile(
-    r"(?<![A-Za-z0-9_.+%@-])[A-Za-z0-9_.+%-]+@"
+    # Consume leading dot, plus and percent characters as part of the
+    # username. Preserve a leading dash, which may be an option prefix.
+    r"(?<![A-Za-z0-9_.+%])[A-Za-z0-9_.+%][A-Za-z0-9_.+%-]*@"
     r"(?P<host>\[[^\]\s]+\]|[A-Za-z0-9_.-]+)"
 )
 
@@ -220,7 +222,7 @@ SSH_HOST_ALIAS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 TRANSFER_ENDPOINT = re.compile(
     # Single-label aliases are also remote destinations. Do not mistake a
     # URI scheme or the first numeric group of an IPv6 literal for a host.
-    r"(?!(?i:https?|ssh|sftp|scp|git|rsync)://)(?![0-9]+\.?:)"
+    r"(?!(?i:https?|ftps?|ssh|sftp|scp|git|rsync)://)(?![0-9]+\.?:)"
     r"(?P<host>[A-Za-z0-9_][A-Za-z0-9_.-]*):(?P<path>.*)\Z"
 )
 
@@ -327,7 +329,7 @@ TRANSFER_OPTION_ARITY = {
         "--exclude-from", "--files-from",
         "--log-file", "--log-file-format", "--out-format", "--suffix",
         "--stop-at", "--stop-after", "--write-batch", "--only-write-batch",
-        "--read-batch", "--config", "--early-input", "--skip-compress",
+        "--read-batch", "--config", "--early-input", "--skip-compress", "--iconv",
     }),
 }
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
@@ -893,6 +895,19 @@ def _reject_complex_endpoint(word: str, transfer: bool, *, ssh_alias: bool = Fal
     # the complete word is dynamic. Do not retain it or guess its argv role.
     if value is None and PARAMETER_OPERAND.search(word):
         raise _Unanonymizable
+    fragments = (_literal_word_value(word, decode_ansi_c=True,
+                                     inspect_dynamic=True)
+                 if value is None else None)
+    if fragments is not None and "\0" in fragments:
+        # A dynamic host may still contain an identifying literal prefix or
+        # DNS suffix. A transfer path after the colon is not itself a host.
+        host, colon, _ = (fragments.partition(":") if transfer
+                          else (fragments, ":", ""))
+        literal_host = host.replace("\0", "")
+        if (colon and (not transfer or "/" not in host)
+                and re.search(r"[A-Za-z0-9_]", literal_host)
+                and not literal_host.startswith("-")):
+            raise _Unanonymizable
     if transfer and IPV6_USER_TRANSFER.fullmatch(
             value if value is not None else _dynamic_rejection_spelling(word)):
         raise _Unanonymizable
@@ -901,7 +916,9 @@ def _reject_complex_endpoint(word: str, transfer: bool, *, ssh_alias: bool = Fal
         # of a user@host operand. Ignore @ in parameter transformations and
         # the special $@ parameter itself.
         spelling = re.sub(r"\$\{[^{}'\"\\`$]*\}|\$@", "", word)
-        if (not transfer and "@" in spelling) or (
+        if (not transfer and "@" in spelling
+                and (fragments is None
+                     or re.search(r"[A-Za-z0-9_]", fragments.replace("\0", "")))) or (
                 transfer and re.match(r"^[^/:]*@[^/:]*:", spelling)):
             raise _Unanonymizable
     if value is None and not transfer and _dynamic_host_has_literal(word):

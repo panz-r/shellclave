@@ -13,6 +13,51 @@ assert module._literal_word_value("$'ab'cd", decode_ansi_c=True) == "abcd"
 assert module._literal_word_value("$'ab'cd") is None
 
 cases = {
+    # Leading dot, plus and percent characters belong to the username.
+    'ssh +alice@worker.internal': 'ssh user@example.invalid',
+    'ssh %alice@worker.internal': 'ssh user@example.invalid',
+    'echo .alice@worker.internal': 'echo user@example.invalid',
+    # FTP URLs are URLs, not SCP-style colon-separated Git repositories.
+    'git clone ftp://worker.internal/private/repo.git':
+        'git clone ftp://example.invalid/org/repo.git',
+    'git clone ftps://worker.internal/private/repo.git':
+        'git clone ftps://example.invalid/org/repo.git',
+    'curl ftp://worker.internal/private': 'curl ftp://example.invalid/org/repo',
+    'curl ftps://worker.internal/private': 'curl ftps://example.invalid/org/repo',
+    'curl ftp://alice:opaque@worker.internal/private': None,
+    # Function names need not be shell variable identifiers.
+    'function "test name" { ssh worker.internal; }':
+        'function "test name" { ssh example.invalid; }',
+    'function test-name() { ssh worker.internal; }':
+        'function test-name() { ssh example.invalid; }',
+    'function ssh { printf worker.internal; }': 'function ssh { printf worker.internal; }',
+    # An explicit --files-from host must agree with the transfer endpoint.
+    'rsync --files-from 3221226029:/file worker.internal:/dir .': None,
+    'rsync --files-from "worker.internal:/file list" worker.internal:/dir .': None,
+    'rsync --files-from "$list" worker.internal:/dir .': None,
+    'rsync --files-from :/file worker.internal:/dir .':
+        'rsync --files-from :/file example.invalid:/dir .',
+    'rsync --files-from list worker.internal:/dir .':
+        'rsync --files-from list example.invalid:/dir .',
+    # A charset alias can contain a colon without being a remote filename.
+    'rsync --iconv ISO_8859-1:1987 worker.internal:/dir .':
+        'rsync --iconv ISO_8859-1:1987 example.invalid:/dir .',
+    'rsync --iconv "ISO_8859-1:1987,UTF-8" worker.internal:/dir .':
+        'rsync --iconv "ISO_8859-1:1987,UTF-8" example.invalid:/dir .',
+    'rsync --iconv=ISO_8859-1:1987 worker.internal:/dir .':
+        'rsync --iconv=ISO_8859-1:1987 example.invalid:/dir .',
+    # Literal host prefixes and suffixes survive even when an expansion
+    # prevents decoding the entire destination as a static word.
+    'ssh $host.worker.internal': None,
+    'ssh "${host}.worker.internal"': None,
+    'ssh "worker-${host}"': None,
+    'ping "${host}.worker.internal"': None,
+    'scp "$host".worker.internal:/file .': None,
+    'rsync "$host".worker.internal::module .': None,
+    'scp "$host":/file .': 'scp "$host":/file .',
+    'ssh "$user@$host"': 'ssh "$user@$host"',
+    'rsync "$dir"/file worker.internal:/dir .':
+        'rsync "$dir"/file example.invalid:/dir .',
     # Do not publish a partial user@host replacement when an additional @
     # changes the destination split (SSH uses the final @).
     'ssh alice@realm@worker.internal': None,
