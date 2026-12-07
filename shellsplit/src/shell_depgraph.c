@@ -3963,8 +3963,9 @@ typedef struct {
   bool append;
 } dep_variable_token_t;
 
-/* names are each name's first assignment, in source order, so the names
- * assigned before a position are a prefix. special lists the indexes of
+/* names retain each name's first assignment position, in source order, so
+ * the names assigned before a position are a prefix. append records whether
+ * any assignment to that name appends. special lists the indexes of
  * predefined variables; names are distinct, so it is bounded by the
  * predefined variable registry, not by the command. */
 typedef struct {
@@ -6327,6 +6328,8 @@ static SHELL_NONNULL(1, 2) void dep_prefix_assignment_insert(
     if (inserted->variable)
       assignments->special[assignments->special_count++] =
           assignments->count - 1;
+  } else {
+    assignments->names[match - 1].append |= append;
   }
 }
 
@@ -7169,8 +7172,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
         }
       } else if ((roles & SHELL_BUILTIN_ROLE_PROMOTES_PREFIX) &&
                  dep_prefix_assignment_contains(prefix_assignments, argument)) {
+        /* Promotion copies the temporary value into the outer binding.
+         * Integer variables can evaluate it again, including side effects
+         * not modeled by the ordinary temporary-assignment path. */
         mutations->effects[mutations->count++] = (dep_named_effect_t){
-            .token = *argument, .kind = DEP_NAMED_EFFECT_TOKEN};
+            .token = *argument,
+            .kind = DEP_NAMED_EFFECT_TOKEN,
+            .prohibited_properties = SHELL_VARIABLE_INTEGER};
         if (dep_effect_is_ifs(argument->start, argument->len,
                               DEP_NAMED_EFFECT_TOKEN)) {
           mutations->ifs_write = prefix_ifs.ifs_write;

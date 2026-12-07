@@ -4123,6 +4123,56 @@ static SHELL_NONNULL(1) bool has_file_read(const char *path) {
   return false;
 }
 
+static void presence_check_integer_prefix_appends(void) {
+  /* Every append must satisfy the integer admission boundary, including
+   * repeated names and names split by a physical line continuation. */
+  static const char *const rejected[] = {
+      "unset X; SECONDS=0 SECONDS+='X=1' :; [[ -v X ]]",
+      "unset X; OPTIND=1 OPTIND+='X=1' :; [[ -v X ]]",
+      "unset X; RANDOM=0 RANDOM+='X=1' :; [[ -v X ]]",
+      "unset X; OPTIND=1 OPTIND+='X=1' OPTIND=2 :; [[ -v X ]]",
+      "unset X; OPTIND+='X=1' OPTIND=1 :; [[ -v X ]]",
+      "unset X; OPTIND=1 OPT\\\nIND+='X=1' :; [[ -v X ]]",
+  };
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i) {
+    presence_current = rejected[i];
+    CHECK(shell_dep_graph_parse(rejected[i], strlen(rejected[i]), "/workspace",
+                                &limits, graph) == SHELL_DEP_EPARSE);
+  }
+  /* Do not reject repeated ordinary assignments or an append after the
+   * predefined name has been despecialized by unset. */
+  CHECK(presence_truth("unset X; OPTIND=1 OPTIND=2 :; [[ -v X ]]") ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(presence_truth("unset X OPTIND; OPTIND=1 OPTIND+='X=1' :; "
+                       "[[ -v X ]]") == SHELL_CONDITIONAL_FALSE);
+  CHECK(presence_truth("unset X; ordinary=1 ordinary+='X=1' :; "
+                       "[[ -v X ]]") == SHELL_CONDITIONAL_FALSE);
+}
+
+static void presence_check_integer_prefix_promotion(void) {
+  static const char *const rejected[] = {
+      "unset X; OPTIND='X=1' export OPTIND; [[ -v X ]]",
+      "unset X; SECONDS='X=1' export SECONDS; [[ -v X ]]",
+      "unset X; RANDOM='X=1' export RANDOM; [[ -v X ]]",
+      "unset X; OPTIND='X=1' command export OPTIND; [[ -v X ]]",
+      "unset X; OPTIND='X=1' builtin export OPTIND; [[ -v X ]]",
+      "unset X; OPTIND='X=1' declare -x OPTIND; [[ -v X ]]",
+  };
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i) {
+    presence_current = rejected[i];
+    CHECK(shell_dep_graph_parse(rejected[i], strlen(rejected[i]), "/workspace",
+                                &limits, graph) == SHELL_DEP_EPARSE);
+  }
+  CHECK(presence_truth("unset X; OPTIND='X=1' :; [[ -v X ]]") ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(presence_truth("unset X; OPTIND='X=1' export OTHER; [[ -v X ]]") ==
+        SHELL_CONDITIONAL_FALSE);
+  CHECK(presence_truth("unset X OPTIND; OPTIND='X=1' export OPTIND; "
+                       "[[ -v X ]]") == SHELL_CONDITIONAL_FALSE);
+  CHECK(presence_truth("unset ordinary; ordinary=value export ordinary; "
+                       "[[ -v ordinary ]]") == SHELL_CONDITIONAL_TRUE);
+}
+
 static void presence_check_nonassignable_variables(void) {
   static const char *const names[] = {"FUNCNAME",    "GROUPS",
                                       "BASH_ARGC",   "BASH_ARGV",
@@ -4829,6 +4879,8 @@ static int run_presence(int argc, char **argv) {
   presence_check_high_read_targets();
   presence_check_sparse_read_targets();
   presence_check_parenthesized_admission();
+  presence_check_integer_prefix_appends();
+  presence_check_integer_prefix_promotion();
   presence_check_nonassignable_variables();
   presence_check_opaque_unsets();
   static const struct {
