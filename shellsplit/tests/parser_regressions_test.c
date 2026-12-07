@@ -2872,6 +2872,188 @@ static bool case_parameter_pattern_features(void) {
   return ok;
 }
 
+/* These lexical regressions intentionally use the strict fast parser, not
+ * the semantic draft layer: compound arrays and loops remain unsupported. */
+static bool complete_array_token(const char *source, bool escaped) {
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  bool found = false;
+  while (shell_tokenizer_next(&state, &token)) {
+    if (token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT) {
+      CHECK(!found && token.position + token.length == strlen(source));
+      CHECK(token.length && token.start[token.length - 1] == ')');
+      CHECK(!token.group_depth && token.is_escaped == escaped);
+      found = true;
+    } else {
+      CHECK(!found && token.type != SHELL_TOKEN_SUBSHELL_START &&
+            token.type != SHELL_TOKEN_SUBSHELL_END);
+    }
+  }
+  CHECK(found);
+  return true;
+}
+
+static bool compound_index_parentheses(void) {
+  const char *const valid[] = {"declare -A a=([a)]=x)", "declare -A a=([a(]=x)",
+                               "a=([a)]+=x)", "a=([a(]\\\n=x)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++) {
+    ok &= complete_array_token(valid[i], i == 3);
+    ok &= check_case_lexical_features(valid[i], SHELL_FEAT_ARRAY,
+                                      SHELL_FEAT_GROUP, -1, -1);
+  }
+  const char *const invalid[] = {"a=([a)]=x", "echo $(a=([a)]=x)"};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t result;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    ok &= shell_parse_fast(invalid[i], strlen(invalid[i]), &strict, &result) ==
+          SHELL_EPARSE;
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_index_hash_boundary(void) {
+  const char *const sources[] = {"declare -A a=([a # b]=x)", "a=([a # b]+=x)",
+                                 "a=(x # )\n y)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ok &= complete_array_token(sources[i], false);
+    ok &= check_case_lexical_features(sources[i], SHELL_FEAT_ARRAY,
+                                      SHELL_FEAT_GROUP, -1, -1);
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_literal_case_word(void) {
+  const char *const sources[] = {"a=(case)", "a=(case x)", "a=(case x in)",
+                                 "declare a=(case)", "echo $(a=(case))"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &=
+        check_case_lexical_features(sources[i], SHELL_FEAT_ARRAY,
+                                    SHELL_FEAT_CASE | SHELL_FEAT_GROUP, -1, -1);
+  ok &= check_case_lexical_features(
+      "a=($(case x in x) :;; esac))",
+      SHELL_FEAT_ARRAY | SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL, 0, -1, -1);
+  CHECK(ok);
+  return true;
+}
+
+static bool nested_compound_index_document(void) {
+  const char *const sources[] = {"echo $(a=([1<<2]=x); cat <<E\n)\nE\n)",
+                                 "echo $(a=([1<<2]=x); cat <<E\n$var\nE\n)",
+                                 "echo <(a=([1<<2]=x); cat <<E\n)\nE\n)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= check_case_lexical_features(
+        sources[i],
+        SHELL_FEAT_ARRAY | SHELL_FEAT_HEREDOC |
+            (i == 2 ? SHELL_FEAT_PROCESS_SUB : SHELL_FEAT_SUBSHELL) |
+            (i == 1 ? SHELL_FEAT_VARS : 0),
+        SHELL_FEAT_GROUP | SHELL_FEAT_BACKGROUND | SHELL_FEAT_PIPELINE, -1, -1);
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_index_document_projection(void) {
+  const char *const sources[] = {"a=([1<<2]=x); cat <<E\n)\nE\n",
+                                 "declare a=([1<<2]=x); cat <<E\n) & * |\nE\n",
+                                 "a=([1<\\\n<2]=x); cat <<E\n)\nE\n"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= check_case_lexical_features(
+        sources[i], SHELL_FEAT_ARRAY | SHELL_FEAT_HEREDOC,
+        SHELL_FEAT_GROUP | SHELL_FEAT_BACKGROUND | SHELL_FEAT_PIPELINE |
+            SHELL_FEAT_GLOBS,
+        0, 0);
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_index_escape_metadata(void) {
+  bool ok = complete_array_token("a=([a # b\\ c\n]=x)", true);
+  ok &= complete_array_token("a=([a # b]=x\\ y)", true);
+  ok &= complete_array_token("a=(x # \\x\n y)", false);
+  ok &= complete_array_token("a=(x \\\n y)", true);
+  ok &= complete_array_token("a=($(echo \\x))", false);
+  CHECK(ok);
+  return true;
+}
+
+static bool loop_range_body_features(void) {
+  bool ok = check_case_lexical_features(
+      "for x in a; do [[ x ]]; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS, 0, -1, -1);
+  ok &= check_case_lexical_features("for x in a; d\\\no ((x)); done",
+                                    SHELL_FEAT_LOOPS | SHELL_FEAT_ARITH |
+                                        SHELL_FEAT_VARS,
+                                    SHELL_FEAT_GROUP, -1, -1);
+  ok &= check_case_lexical_features("for x in a; do a=(x); done",
+                                    SHELL_FEAT_LOOPS | SHELL_FEAT_ARRAY,
+                                    SHELL_FEAT_GROUP, -1, -1);
+  ok &= check_case_lexical_features(
+      "for x in a; do case x in x) :;; esac; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_CASE, 0, -1, -1);
+  ok &= check_case_lexical_features("echo do a=*", SHELL_FEAT_GLOBS,
+                                    SHELL_FEAT_LOOPS, 1, -1);
+  CHECK(ok);
+  return true;
+}
+
+static bool loop_index_assignment_features(void) {
+  const char *const sources[] = {
+      "while a[1|2]=x; do :; done", "until a[1&2]=x; do :; done",
+      "for x in a; do a[1|2]=x; done", "echo $(for x in a; do a[1|2]=x; done)",
+      "echo $(while a[1|2]=x; do :; done)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= check_case_lexical_features(
+        sources[i], SHELL_FEAT_LOOPS | SHELL_FEAT_ARRAY,
+        SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND | SHELL_FEAT_GLOBS, 0, -1);
+  ok &= check_case_lexical_features("echo a[i]=*", SHELL_FEAT_GLOBS,
+                                    SHELL_FEAT_ARRAY, 1, -1);
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_assignment_prefix_retained(void) {
+  const char *const sources[] = {"echo $(a=(x) b[)]=x)", "echo $(a=(x) b[(]=x)",
+                                 "echo $(a=(x) b[1<<2]=x; cat <<E\n)\nE\n)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &=
+        check_case_lexical_features(sources[i],
+                                    SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL |
+                                        (i == 2 ? SHELL_FEAT_HEREDOC : 0),
+                                    SHELL_FEAT_GROUP | SHELL_FEAT_GLOBS, 0, -1);
+  CHECK(ok);
+  return true;
+}
+
+static bool loop_pathname_word_roles(void) {
+  const char *const literal[] = {
+      "while a=*; do :; done",      "until a=*; do :; done",
+      "while :; do a=*; done",      "while :; do declare a=*; done",
+      "time while a=*; do :; done", "while :; do while a=*; do :; done; done"};
+  const char *const patterns[] = {
+      "for x in *; do a=*; done", "while echo a=*; do :; done",
+      "for x in a; do echo a=*; done", "while :; do a=$(echo *); done",
+      "while :; do :; done; echo do a=*"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(literal) / sizeof(*literal); i++)
+    ok &= check_case_lexical_features(literal[i], SHELL_FEAT_LOOPS,
+                                      SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0,
+                                      -1);
+  for (size_t i = 0; i < sizeof(patterns) / sizeof(*patterns); i++)
+    ok &= check_case_lexical_features(
+        patterns[i], SHELL_FEAT_LOOPS | SHELL_FEAT_GLOBS, 0, 1, -1);
+  CHECK(ok);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -3029,6 +3211,18 @@ int main(void) {
       {"nested case terminator features", nested_case_terminator_features},
       {"case selector pattern features", case_selector_pattern_features},
       {"case parameter pattern features", case_parameter_pattern_features},
+      {"compound index parentheses", compound_index_parentheses},
+      {"compound index hash boundary", compound_index_hash_boundary},
+      {"compound literal case word", compound_literal_case_word},
+      {"nested compound index document", nested_compound_index_document},
+      {"compound index document projection",
+       compound_index_document_projection},
+      {"compound index escape metadata", compound_index_escape_metadata},
+      {"loop range body features", loop_range_body_features},
+      {"loop index assignment features", loop_index_assignment_features},
+      {"compound assignment prefix retained",
+       compound_assignment_prefix_retained},
+      {"loop pathname word roles", loop_pathname_word_roles},
   };
   unsigned failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

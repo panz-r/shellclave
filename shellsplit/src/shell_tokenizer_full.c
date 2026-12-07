@@ -384,21 +384,45 @@ static unsigned word_region_metadata(const char *input, size_t start,
   if (!memchr(input + start, '\\', end - start))
     requested &= ~WORD_REGION_ESCAPED;
   unsigned flags = 0;
+  if (array_body) {
+    /* The element walker distinguishes an index's literal '#' from a
+     * comment between words. Only the latter is omitted from metadata. */
+    const char *body = input + start;
+    size_t length = end - start, previous = 0;
+    shell_source_array_elements_t elements =
+        shell_source_array_elements(body, length);
+    shell_source_array_element_t element;
+    while ((flags & requested) != requested) {
+      bool have_element =
+          shell_source_next_array_element(body, length, &elements, &element);
+      size_t trivia_end = have_element ? element.start : length;
+      /* Erased continuations between elements belong to the outer token,
+       * but backslashes inside actual comments do not. */
+      for (size_t pos = previous; pos < trivia_end;) {
+        SHELL_SOURCE_WORD_SCAN(1);
+        if (body[pos] == '#') {
+          pos = shell_source_line_end(body, trivia_end, pos);
+        } else if (body[pos] == '\\' && pos + 1 < trivia_end &&
+                   body[pos + 1] == '\n') {
+          flags |= WORD_REGION_ESCAPED;
+          pos += 2;
+        } else {
+          pos++;
+        }
+      }
+      if (!have_element)
+        break;
+      flags |=
+          word_region_metadata(body, element.start, element.end, false, false,
+                               false, depth, requested & ~flags, false);
+      previous = element.end;
+    }
+    return flags;
+  }
   char quote = 0;
-  bool word_boundary = true;
   for (size_t pos = start; pos < end && (flags & requested) != requested;) {
     SHELL_SOURCE_WORD_SCAN(1);
     char c = input[pos];
-    if (array_body && !quote) {
-      if (shell_source_comment_starts(c, word_boundary)) {
-        do {
-          SHELL_SOURCE_LINE_SCAN(1);
-          pos++;
-        } while (pos < end && input[pos] != '\n');
-        continue;
-      }
-      word_boundary = shell_source_space((unsigned char)c);
-    }
     if (quote == '\'') {
       if (c == '\'')
         quote = 0;
@@ -1754,7 +1778,6 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   case SHELL_TOKEN_AND:
   case SHELL_TOKEN_OR:
   case SHELL_TOKEN_BACKGROUND:
-  case SHELL_TOKEN_GROUP_START:
   case SHELL_TOKEN_GROUP_END:
     state->lexical_command_position = true;
     state->lexical_compound_end = token->type == SHELL_TOKEN_GROUP_END;
@@ -1773,6 +1796,24 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       state->lexical_prefix = LEXICAL_ASSIGNMENT_ALLOWED;
     else
       state->lexical_prefix = LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
+    return true;
+  case SHELL_TOKEN_GROUP_START:
+    /* A diagnostic `(` after an ordinary word does not begin a command list.
+     * Preserve the punctuation token and raw nesting state, but keep later
+     * reserved words in the current simple-command context. The matching `)`
+     * may still reopen command position for unsupported function syntax. */
+    if (!state->lexical_command_position) {
+      state->lexical_compound_end = false;
+      state->lexical_redirect_operand = false;
+      state->lexical_operand_end = 0;
+      state->lexical_prefix = 0;
+      return true;
+    }
+    state->lexical_command_position = true;
+    state->lexical_compound_end = false;
+    state->lexical_redirect_operand = false;
+    state->lexical_operand_end = 0;
+    state->lexical_prefix = LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
     return true;
   default:
     break;
@@ -4248,8 +4289,49 @@ static SHELL_NONNULL(1, 2,
     command->has_variables |= shell_tokenizer_token_has_variable(token);
 }
 
+/* Loop keywords remain in the diagnostic token records, unlike if/case
+ * structure. Replay the forward lexical roles once across those records;
+ * neither an ordinary argument named "do" nor a quoted "while" opens a
+ * command prefix. No semantic support for loops is implied. */
+typedef struct {
+  shell_tokenizer_state_t state;
+  shell_tokenizer_case_cursor_t cases;
+  shell_token_t token;
+  bool ready, exhausted;
+} pathname_loop_cursor_t;
+
+static SHELL_NONNULL(2) bool pathname_loop_introducer(
+    pathname_loop_cursor_t *cursor, const shell_lex_word_view_t *word) {
+  if (!cursor || cursor->exhausted ||
+      (word->span.start[0] != 'w' && word->span.start[0] != 'u' &&
+       word->span.start[0] != 'd'))
+    return false;
+  while (!cursor->ready || cursor->token.position < word->span.position) {
+    shell_tokenizer_case_words_t skipped = {0};
+    if (!shell_tokenizer_next_case_structured(&cursor->state, &cursor->cases,
+                                              &cursor->token, &skipped)) {
+      cursor->exhausted = true;
+      return false;
+    }
+    cursor->ready = true;
+  }
+  if (cursor->token.position != word->span.position ||
+      cursor->token.length != word->span.length ||
+      !cursor->state.lexical_command_position || cursor->state.loop_depth <= 0)
+    return false;
+  size_t after;
+  const shell_keyword_t *keyword =
+      shell_source_keyword(cursor->state.input, cursor->state.length,
+                           cursor->token.position, &after);
+  return keyword && after == cursor->token.position + cursor->token.length &&
+         (keyword->kind == SHELL_KEYWORD_WHILE ||
+          keyword->kind == SHELL_KEYWORD_UNTIL ||
+          keyword->kind == SHELL_KEYWORD_DO);
+}
+
 /* Pathname expansion depends on the complete word's grammar role. */
-static SHELL_NONNULL(1) void note_pathname_features(shell_command_t *command) {
+static SHELL_NONNULL(1) void note_pathname_features(
+    shell_command_t *command, pathname_loop_cursor_t *loop_cursor) {
   shell_lex_word_iterator_t words;
   shell_lex_word_iterator_init(&words, command);
   shell_lex_word_view_t word;
@@ -4257,6 +4339,12 @@ static SHELL_NONNULL(1) void note_pathname_features(shell_command_t *command) {
   while (!command->has_globs && shell_lex_word_next(&words, &word)) {
     if (word.role == SHELL_LEX_ROLE_SYNTAX) {
       here_string = word.span.type == SHELL_TOKEN_HERESTRING;
+      continue;
+    }
+    if (pathname_loop_introducer(loop_cursor, &word)) {
+      words.prefix_open = true;
+      words.declaration_operands = false;
+      words.redirect_pending = false;
       continue;
     }
     if (shell_lex_word_suppresses_pathname(&word) ||
@@ -5310,8 +5398,15 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     saw_conditional |= (nested_controls & SHELL_FEAT_CONDITIONALS) != 0;
     saw_if |= (nested_controls & SHELL_FEAT_IF) != 0;
     saw_case |= (nested_controls & SHELL_FEAT_CASE) != 0;
+    pathname_loop_cursor_t loop_cursor = {0};
+    if (saw_loop) {
+      shell_tokenizer_init_prechecked(&loop_cursor.state, input, input_length);
+      loop_cursor.cases.enabled = structure_case;
+      if (!allow_initial_time)
+        loop_cursor.state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
+    }
     for (size_t i = 0; i < count; i++) {
-      note_pathname_features(&(*commands)[i]);
+      note_pathname_features(&(*commands)[i], saw_loop ? &loop_cursor : NULL);
       (*commands)[i].has_loops = saw_loop;
       (*commands)[i].has_conditionals = saw_conditional;
       (*commands)[i].has_if = saw_if;

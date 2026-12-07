@@ -218,6 +218,7 @@ typedef struct {
    * a keyword or closing brace there ends a list, as it does after a
    * command. */
   bool token_after_compound;
+  bool token_loop_introducer;
   bool token_array_assignment;
   bool token_pathname_suppressed;
   bool declaration_operands;
@@ -274,6 +275,8 @@ static SHELL_NONNULL(1, 2) void fast_array_context_init(
 
 static SHELL_NONNULL(1) bool fast_array_context_next(
     fast_array_context_t *context) {
+  bool before_command_position = context->state.lexical_command_position;
+  context->token_loop_introducer = false;
   uint8_t prior_prefix = context->state.lexical_prefix;
   size_t prior_end = context->state.lexical_operand_end;
   bool prior_redirect = context->state.lexical_redirect_operand;
@@ -309,6 +312,17 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
       context->token_pathname_suppressed = true;
   }
   context->ready = true;
+  if (context->token.start[0] == 'd' && before_command_position &&
+      context->state.lexical_command_position &&
+      context->state.loop_depth > 0) {
+    size_t after;
+    const shell_keyword_t *keyword =
+        shell_source_keyword(context->state.input, context->state.length,
+                             context->token.position, &after);
+    context->token_loop_introducer =
+        keyword && after == context->token.position + context->token.length &&
+        keyword->kind == SHELL_KEYWORD_DO;
+  }
   if (shell_token_type_is_separator(context->token.type) ||
       shell_token_type_is_expression_command(context->token.type) ||
       context->token.type == SHELL_TOKEN_GROUP_START ||
@@ -441,7 +455,7 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
   context->prefix_open = false;
   context->token_array_assignment =
       context->token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT &&
-      (context->command_start ||
+      ((prior_prefix & LEXICAL_ASSIGNMENT_ALLOWED) ||
        shell_source_array_assignment_is_compound(context->token.start,
                                                  context->token.length));
   shell_source_assignment_word_t assignment;
@@ -705,6 +719,28 @@ static SHELL_NONNULL(1,
                                              fast_feature_context_t context) {
   detect_features_with_prefix(cmd, start, len, features, allow_initial_time,
                               context, 0);
+}
+
+/* A flattened loop range can begin with a `do` whose opening keyword is
+ * outside the range. The forward lexer has already established that role.
+ * Restore the body command position without changing the emitted source span.
+ */
+static SHELL_NONNULL(1, 4) void detect_range_features(
+    const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
+    bool allow_initial_time, fast_feature_context_t context,
+    uint8_t tail_prefix, uint32_t loop_body_start) {
+  if (context == FAST_FEATURE_COMMAND_BODY && start == loop_body_start) {
+    size_t after;
+    if (shell_source_match_plain_word(cmd, start + len, start, "do", 2,
+                                      &after)) {
+      *features |= SHELL_FEAT_LOOPS;
+      len -= (uint32_t)(after - start);
+      start = (uint32_t)after;
+      allow_initial_time = true;
+    }
+  }
+  detect_features_with_prefix(cmd, start, len, features, allow_initial_time,
+                              context, tail_prefix);
 }
 
 uint32_t shell_tokenizer_body_features(const char *input, size_t length) {
@@ -1740,11 +1776,11 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
 /* Only a received list boundary reopens reserved-word recognition. The
  * original forward iterator has already committed the document's stage. */
 #define DETECT_RANGE_FEATURES(s, len, features)                                \
-  detect_features_with_prefix(                                                 \
-      cmd, (s), (len), (features), execution_pipeline_start,                   \
-      subcmd_start == fragment_start ? FAST_FEATURE_COMMAND_TAIL               \
-                                     : FAST_FEATURE_COMMAND_BODY,              \
-      fragment_prefix)
+  detect_range_features(cmd, (s), (len), (features), execution_pipeline_start, \
+                        subcmd_start == fragment_start                         \
+                            ? FAST_FEATURE_COMMAND_TAIL                        \
+                            : FAST_FEATURE_COMMAND_BODY,                       \
+                        fragment_prefix, loop_body_start)
 
   // Helper to trim outer whitespace and emit one parsed subcommand record.
 #define RECORD_SUBCMD(s, e, type_val)                                          \
@@ -1863,6 +1899,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   uint32_t pos = 0;
   uint32_t subcmd_start = 0;
   uint32_t fragment_start = UINT32_MAX;
+  uint32_t loop_body_start = UINT32_MAX;
   uint8_t fragment_prefix = 0;
   /* Emitted fragments are not stage boundaries. Keep their grammar context
    * across inline documents; prefix facts come from the forward iterator. */
@@ -1957,6 +1994,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       fast_case_boundary(&documents, pos, true);
       continue;
     }
+    if (!in_quotes && c == 'd' && fast_lexical_token_at(&documents, pos) &&
+        documents.token_loop_introducer)
+      loop_body_start = pos;
     if (!in_quotes && (c == '(' || c == '[') &&
         fast_lexical_token_at(&documents, pos) &&
         (documents.token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||

@@ -18433,6 +18433,39 @@ TEST(descriptor_graph_routes_and_identities) {
   return true;
 }
 
+/* Parentheses retained for malformed diagnostic input must not create a
+ * reserved-word position after an ordinary word. */
+TEST(public_iterator_malformed_parenthesis_context) {
+  const char source[] =
+      "zhi?e(dho(if true; then echo yes; fi; case value in }alca/ <<A <<B\n"
+      "foo\nA\nbarue) echo match;; esac\n";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, sizeof(source) - 1, NULL));
+  int if_peak = 0;
+  while (shell_tokenizer_next(&state, &token)) {
+    if (state.if_depth > if_peak)
+      if_peak = state.if_depth;
+  }
+  CHECK(if_peak == 0);
+
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, sizeof(source) - 1, &commands,
+                                &count) == SHELL_TOKENIZE_OK);
+  bool retained_then = false;
+  for (size_t i = 0; i < count; i++) {
+    for (size_t j = 0; j < commands[i].token_count; j++) {
+      const shell_token_t *current = &commands[i].tokens[j];
+      retained_then |= current->position == 19 && current->length == 4 &&
+                       memcmp(current->start, "then", 4) == 0;
+    }
+  }
+  shell_commands_free(commands, count);
+  CHECK(retained_then);
+  return true;
+}
+
 /* Case selectors and patterns do not affect command-position depths. */
 TEST(public_iterator_case_roles) {
   static const struct {
@@ -18845,6 +18878,7 @@ static int run_corpus(int argc, char **argv) {
   RUN(named_fd_process_substitutions_are_canonical);
   RUN(redirect_separator_boundaries);
   RUN(descriptor_graph_routes_and_identities);
+  RUN(public_iterator_malformed_parenthesis_context);
   RUN(public_iterator_case_roles);
   RUN(public_iterator_compound_group_metadata);
   RUN(public_iterator_malformed_case_group_recovery);

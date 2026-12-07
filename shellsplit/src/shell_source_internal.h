@@ -1281,6 +1281,31 @@ static inline bool shell_source_skip_shell_word(const char *input,
                                                 size_t length, size_t position,
                                                 size_t *after);
 
+/* A compound element index is opaque to the surrounding list scanner only
+ * when its closing bracket is followed by the assignment operator. */
+static inline SHELL_NONNULL(1, 4) bool shell_source_array_element_assignment(
+    const char *input, size_t length, size_t start, size_t *value) {
+  size_t after;
+  if (start >= length || input[start] != '[' ||
+      !shell_source_skip_array_subscript(input, length, start, &after))
+    return false;
+  after = shell_source_skip_escaped_line_endings(input, length, after);
+  if (after < length && input[after] == '+')
+    after = shell_source_logical_following(input, length, after);
+  if (after >= length || input[after] != '=')
+    return false;
+  *value = after + 1;
+  return true;
+}
+
+static inline SHELL_NONNULL(1) bool shell_source_compound_array_open(
+    const char *input, size_t length, size_t position) {
+  size_t before =
+      shell_source_skip_escaped_line_endings_backward(input, length, position);
+  return position < length && input[position] == '(' && before != 0 &&
+         input[before - 1] == '=';
+}
+
 /* The delimiter walkers encounter the same contextual NAME[...] words as the
  * lexer. Recognize their first subscript before treating any interior byte as
  * list punctuation. A scalar assignment prefix also leaves the next word
@@ -1327,13 +1352,12 @@ static inline SHELL_NONNULL(1, 4, 5) shell_source_prefix_word_status_t
     return SHELL_SOURCE_PREFIX_WORD_NONE;
   if (*assignment) {
     word_tail = shell_source_logical_following(input, length, position);
-    /* The existing list walker owns compound-array parentheses. Leave its
-     * '=' and '(' visible, after skipping any contextual subscript. */
+    /* A complete compound array is still an assignment prefix. Its closing
+     * parenthesis cannot terminate eligibility for the next NAME[...] word. */
     if (word_tail < length && input[word_tail] == '(') {
-      *assignment = false;
-      if (!indexed)
-        return SHELL_SOURCE_PREFIX_WORD_NONE;
-      *after = position;
+      if (!shell_source_find_balanced_parentheses(input, length, word_tail,
+                                                  after))
+        return SHELL_SOURCE_PREFIX_WORD_UNFINISHED;
       return SHELL_SOURCE_PREFIX_WORD_COMPLETE;
     }
   }
@@ -1569,6 +1593,15 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7,
         *prefix_open = *command_start = false;
         continue;
       }
+    }
+    /* Array values do not declare deferred documents in the enclosing list. */
+    if (c == '(' && !*word_boundary &&
+        shell_source_compound_array_open(input, length, position)) {
+      if (!shell_source_find_balanced_parentheses(input, length, position,
+                                                  cursor))
+        return SHELL_SOURCE_DECL_MALFORMED;
+      *word_boundary = *command_start = false;
+      continue;
     }
     *word_boundary = shell_source_word_separator(c);
     if (shell_source_skip_extglob(input, length, position, cursor))
@@ -2346,7 +2379,10 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
   shell_source_pending_heredoc_t pending[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
   size_t pending_count = 0;
   size_t case_depth[SHELL_MAX_GROUPS], case_count = 0;
-  size_t array_depth = 0;
+  size_t array_depth =
+      !pattern && shell_source_compound_array_open(input, length, position)
+          ? depth
+          : 0;
   bool case_arm_pending = false;
   bool command_start = true, conditional = false, prefix_open = true;
   bool word_boundary = true, prefix_assigned = false;
@@ -2359,6 +2395,15 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
     bool starts_word = word_boundary;
     word_boundary = shell_source_word_separator(c);
     size_t extglob_after = 0, pid_after = 0;
+    if (array_depth && starts_word && c == '[') {
+      size_t value;
+      if (shell_source_array_element_assignment(input, length, position,
+                                                &value)) {
+        position = value - 1;
+        word_boundary = false;
+        continue;
+      }
+    }
     if (!pattern && !array_depth) {
       size_t keyword_end;
       bool in_case_body = case_count && case_depth[case_count - 1] == depth;
@@ -2647,11 +2692,7 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
         /* Compound assignment parentheses enclose words, not command lists.
          * Executable substitutions in their elements still use this framer. */
         if (!pattern && !array_depth && !starts_word) {
-          size_t preceding = position;
-          while (preceding >= 2 && input[preceding - 1] == '\n' &&
-                 input[preceding - 2] == '\\')
-            preceding -= 2;
-          if (preceding && input[preceding - 1] == '=')
+          if (shell_source_compound_array_open(input, length, position))
             array_depth = depth;
         }
       }
@@ -5466,14 +5507,9 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
   *element = (shell_source_array_element_t){
       .start = start, .value = start, .word = true};
   size_t after;
-  if (input[start] == '[' && start < elements->last_index_close &&
-      shell_source_skip_array_subscript(input, length, start, &after)) {
-    size_t op = shell_source_skip_escaped_line_endings(input, length, after);
-    if (op < length && input[op] == '+')
-      op = shell_source_logical_following(input, length, op);
-    if (op < length && input[op] == '=')
-      element->value = op + 1;
-  }
+  if (start < elements->last_index_close)
+    (void)shell_source_array_element_assignment(input, length, start,
+                                                &element->value);
   if (element->value == length) {
     after = length;
   } else if (!shell_source_skip_complete_shell_word(input, length,
