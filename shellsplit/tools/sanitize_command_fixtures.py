@@ -50,6 +50,22 @@ class _Unanonymizable(Exception):
     """The command cannot be anonymized without changing its shell syntax."""
 
 
+def _reject_path_navigation(tail: str) -> None:
+    # The replaced component is one directory below the identifying root.
+    # A parent traversal can escape it and expose another account or project
+    # name. Do not normalize the path itself: symlinks may change its meaning.
+    depth = 1
+    for component in tail.split("/")[1:]:
+        if component in {"", "."}:
+            continue
+        if component == "..":
+            depth -= 1
+        else:
+            if depth <= 0:
+                raise _Unanonymizable
+            depth += 1
+
+
 def _identifying_path(replacement: str):
     def replace(match: re.Match[str]) -> str:
         component = LITERAL_COMPONENT.fullmatch(match.group(0))
@@ -58,6 +74,9 @@ def _identifying_path(replacement: str):
         # Do not mistake quoted whitespace or operators for the end of
         # an identifying component.
         tail = match.string[match.end():]
+        path_tail = re.match(r"/[^\s\"'`|&;()<>]*", tail)
+        if path_tail:
+            _reject_path_navigation(path_tail.group(0))
         if tail and (tail[0].isspace() or tail[0] in "|&;()<>"):
             if any(start <= match.start() < match.end() < end
                    for start, end, kind in _shell_words(match.string)
@@ -113,18 +132,19 @@ REJECT = re.compile(
 # Identity values are not safe fixture material even when a command only
 # configures them rather than printing them. Keep this deliberately broader
 # than one spelling of `git config`: Git's `-c`, `config --local`, and similar
-# forms all place the identifying key in the command text.
+# forms all place the identifying key in the command text. SSH transports,
+# proxy endpoints, and URL-valued configuration are likewise opaque.
 GIT_SENSITIVE_CONFIG_KEY = re.compile(
-    r"(?:(?:\b|(?<=c))(?:user|author|committer)\.(?:name|email)\b|"
-    r"(?:\b|(?<=c))core\.sshcommand\b|"
-    r"\burl\.[^\s]*\.(?:push)?insteadof\b)",
+    r"(?:\b|(?<=c))(?:(?:user|author|committer)\.(?:name|email)|core\.sshcommand|"
+    r"http\.proxy|remote\.[^\s'\"=]+\.(?:proxy|url|pushurl)|"
+    r"url\.[^\s'\"]+?\.(?:insteadof|pushinsteadof))\b",
     re.IGNORECASE,
 )
 
 # Shell aliases, unlike ordinary Git subcommand aliases, introduce an opaque
 # command language. Refuse them rather than certify nested operands.
 GIT_SHELL_ALIAS = re.compile(
-    r"""(?:\b|(?<=c))alias\.[A-Za-z0-9_-]+(?:=|['"]?[ \t]+)['"]?!""",
+    r"""(?:\b|(?<=c))alias\.[A-Za-z0-9_.-]+(?:=|['"]?[ \t]+)['"]?!""",
     re.IGNORECASE,
 )
 # EMAIL is Git's fallback identity when user.email is unset. Unlike the
@@ -411,6 +431,11 @@ def normalize_uri_endpoint(match: re.Match[str]) -> str:
     if match.start() and match.string[match.start() - 1] in "$\\":
         raise _Unanonymizable
     _require_literal_endpoint(match)
+    # The registered-name grammar includes sub-delimiters outside the
+    # supported hostname subset. Never replace only an authority prefix.
+    tail = match.string[match.end():]
+    if tail and tail[0] not in " \t\n'\";|&()<>":
+        raise _Unanonymizable
     # Retain brackets: an unquoted bracket pair can be shell pattern syntax.
     host = (
         "[2001:db8::1]" if match.group("host").startswith("[") else "example.invalid"
@@ -518,6 +543,9 @@ def _reject_partial_quoted_paths(decoded: str) -> None:
     # This is one decoded shell word. A raw-source delimiter after a
     # matched path may belong to the username or remote path, not delimit
     # an argument. Slash alone ends an identifying directory component.
+    for pattern, _ in IDENTIFYING_PATHS:
+        for match in pattern.finditer(decoded):
+            _reject_path_navigation(decoded[match.end():])
     for match in USER_HOST.finditer(decoded):
         prefix = decoded[:match.start()]
         if prefix and not (prefix.endswith("=") or prefix.endswith("://")
@@ -1611,6 +1639,17 @@ def _normalize_git_clone(command: str, words: list[tuple[int, int, str]],
         if value is None:
             if command[start:end].startswith(("-", "'-", '"-')):
                 raise _Unanonymizable
+            # A wholly expanded word can be an option. A later literal remote
+            # therefore has an ambiguous argv role.
+            for following in range(index + 1, len(words)):
+                left, right, kind = words[following]
+                if kind != "word":
+                    break
+                later = _literal_word_value(command[left:right],
+                                            decode_ansi_c=True)
+                if later is not None and (TRANSFER_ENDPOINT.fullmatch(later)
+                                          or GIT_IPV6_REMOTE.fullmatch(later)):
+                    raise _Unanonymizable
             break
         if value == "--":
             index += 1
@@ -1687,7 +1726,12 @@ def _normalize_network_redirect(raw: str) -> str | None:
     prefixes = ("/dev/tcp/", "/dev/udp/")
     literal = _literal_word_value(raw, decode_ansi_c=True)
     if literal is None:
-        if any(prefix in raw for prefix in prefixes):
+        # Quote removal can assemble the device prefix even when a later
+        # expansion prevents decoding the complete word.
+        parts = raw.split("/", 3)
+        head = (_literal_prefix_value("/".join(parts[:3]) + "/")
+                if len(parts) == 4 else None)
+        if head in prefixes or any(prefix in raw for prefix in prefixes):
             raise _Unanonymizable
         return None
     if not literal.startswith(prefixes):
@@ -1711,9 +1755,20 @@ def _normalize_network_redirect(raw: str) -> str | None:
 
 
 TRANSPORT_ASSIGNMENT = re.compile(
-    r"(?<![A-Za-z0-9_])(GIT_SSH_COMMAND|RSYNC_RSH|RSYNC_PROXY)(\+?=)"
+    r"(?<![A-Za-z0-9_])(GIT_SSH_COMMAND|RSYNC_RSH|RSYNC_PROXY|"
+    r"(?:http|https|all|no)_proxy|(?:HTTP|HTTPS|ALL|NO)_PROXY)(\+?=)"
 )
 ASSIGNMENT_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local"})
+
+
+def _literal_prefix_value(raw: str) -> str | None:
+    # A literal prefix can end inside a quote which closes later in the
+    # original word. Close that quote for static decoding of the prefix only.
+    for closer in ("", "'", '"'):
+        value = _literal_word_value(raw + closer, decode_ansi_c=True)
+        if value is not None:
+            return value
+    return None
 
 
 def _check_sensitive_assignment(raw: str) -> None:
@@ -1724,8 +1779,8 @@ def _check_sensitive_assignment(raw: str) -> None:
     # A dynamic value prevents full quote removal, but the assignment name
     # can still be literal, including quote-assembled fragments.
     prefix, equals, _ = raw.partition("=")
-    name = _literal_word_value(prefix, decode_ansi_c=True) if equals else None
-    assignment = name + "=" if name is not None else raw.lstrip("'\"")
+    decoded_prefix = _literal_prefix_value(prefix + equals) if equals else None
+    assignment = decoded_prefix if decoded_prefix is not None else raw.lstrip("'\"")
     if (GIT_IDENTITY_ASSIGNMENT.match(assignment)
             or (value is not None and GIT_IDENTITY_ASSIGNMENT.match(value))):
         raise _Unanonymizable
@@ -1737,7 +1792,7 @@ def _check_sensitive_assignment(raw: str) -> None:
     if value is None or match[2] == "+=":
         raise _Unanonymizable
     operand = value.partition("=")[2]
-    if match[1] == "RSYNC_PROXY":
+    if match[1].lower().endswith("_proxy"):
         if operand:
             raise _Unanonymizable
     else:
@@ -2192,6 +2247,19 @@ def _normalize_contextual_endpoints(command: str) -> str:
                         _reject_trailing_network_options(command, words, index, command_name)
                     if unix_socket:
                         break
+                    if (not options_ended and literal is None and command_name in
+                            {"ping", "ping6", "traceroute", "traceroute6"}):
+                        # A wholly expanded option may consume another word
+                        # before the destination. Reject a later literal host
+                        # whose role therefore cannot be established.
+                        for following in range(index + 1, len(words)):
+                            left, right, kind = words[following]
+                            if kind != "word":
+                                break
+                            later = _literal_word_value(command[left:right],
+                                                        decode_ansi_c=True)
+                            if later is not None and HOSTNAME.fullmatch(later):
+                                raise _Unanonymizable
                     _reject_complex_endpoint(raw, transfer=False,
                                              ssh_alias=command_name in {"ssh", "sftp"},
                                              numeric_host=numeric_host)
@@ -2514,9 +2582,17 @@ def _normalize_contextual_endpoints(command: str) -> str:
     return _replace_spans(command, sorted(replacements))
 
 
+# Named tilde prefixes encode an explicit login name, including in assignment
+# values and colon-separated path lists. Keep account-less tilde and
+# directory-stack forms. This raw-source check is deliberately conservative.
+NAMED_HOME = re.compile(r"(?:^|[ \t;|&()<>:=])~[A-Za-z_][A-Za-z0-9_.-]*"
+                        r"(?=$|[/ \t;|&()<>:\"'])")
+
+
 def _rejected(command: str, deny: tuple[re.Pattern[str], ...]) -> bool:
     return bool(
         REJECT.search(command)
+        or NAMED_HOME.search(command)
         or ("git" in command.lower() and _git_sensitive_spelling(command))
         or SENSITIVE_ENV_ASSIGNMENT.search(command)
         or NESTED_SSH_IDENTITY.search(command)
@@ -2611,7 +2687,22 @@ def _sanitize_once(command: str, deny: tuple[re.Pattern[str], ...]) -> str | Non
     # A slash can be an arithmetic operator rather than a path separator.
     # Without a full parser, refuse path rewrites in the presence of possible
     # arithmetic regions or array subscripts, as for other identifier rewrites.
-    arithmetic = (possible_let or "((" in command or "$[" in command or
+    # declare/typeset/local -i evaluate assignment values arithmetically.
+    # Use a rejection projection to catch quoted command and flag fragments
+    # without attempting to evaluate attributes.
+    declaration_spelling = _dynamic_rejection_spelling(command)
+    possible_integer_declaration = (
+        re.search(r"(?<![A-Za-z0-9_])(?:declare|typeset|local)(?![A-Za-z0-9_])",
+                  declaration_spelling) is not None
+        and re.search(r"(?:^|[ \t])-[A-Za-z]*i[A-Za-z]*(?=$|[ \t;|&()<>])",
+                      declaration_spelling) is not None)
+    # In ${parameter:offset[:length]}, both offsets are arithmetic. Exclude
+    # the colon-prefixed default and assignment operators.
+    possible_substring = re.search(
+        r"\$\{(?:!?[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!_-]):(?![-+=?])",
+        command) is not None
+    arithmetic = (possible_let or possible_integer_declaration or
+                  possible_substring or "((" in command or "$[" in command or
                   re.search(r"[A-Za-z_][A-Za-z0-9_]*\[", command) is not None)
     for original, replacement in PATH_REPLACEMENTS:
         if arithmetic and original in command:

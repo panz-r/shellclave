@@ -13,6 +13,60 @@ assert module._literal_word_value("$'ab'cd", decode_ansi_c=True) == "abcd"
 assert module._literal_word_value("$'ab'cd") is None
 
 cases = {
+    # URL-valued Git configuration, proxy settings and shell aliases can
+    # carry identifying network endpoints or opaque shell source.
+    'git -c url.ssh://worker.internal/.insteadOf=abc status': None,
+    "g'it' -c url.ssh://worker.internal/.insteadOf=abc status": None,
+    "git -c u'rl'.ssh://worker.internal/.insteadOf=abc status": None,
+    'git config url.ssh://worker.internal/.pushInsteadOf abc': None,
+    "git -c 'url.ssh://worker.internal/.insteadOf=abc' status": None,
+    'git config remote.origin.url worker.internal:repo': None,
+    'git config remote.origin.pushurl worker.internal:repo': None,
+    "git -c alias.foo.bar='!ssh worker.internal' foo.bar": None,
+    "git config alias.foo.bar '!ssh worker.internal'": None,
+    'git -c alias.foo.bar=status foo.bar':
+        'git -c alias.foo.bar=status foo.bar',
+    'git -c remote.team+build.proxy=proxy.internal:8080 status': None,
+    'git config remote.team@build.proxy proxy.internal:8080': None,
+    'git -c remote.team+build.fetch=refs/heads/main status':
+        'git -c remote.team+build.fetch=refs/heads/main status',
+    'git -c http.proxy=proxy.internal:8080 clone remote:repo': None,
+    'git config http.proxy proxy.internal:8080': None,
+    'git -c remote.origin.proxy=proxy.internal:8080 status': None,
+    'git -c http.sslVerify=true status': 'git -c http.sslVerify=true status',
+    'https_proxy=proxy.internal:8080 curl https://worker.internal/file': None,
+    'export NO_PROXY=worker.internal': None,
+    'env ALL_PROXY=proxy.internal:8080 git status': None,
+    'export \'http_proxy\'="$proxy"': None,
+    "bash -c 'export HTTPS_PROXY=proxy.internal:8080'": None,
+    'https_proxy= curl https://worker.internal/file':
+        'https_proxy= curl https://example.invalid/org/repo',
+    'git clone --no-checkout worker.internal:repo':
+        'git clone --no-checkout example.invalid:org/repo',
+    # Access-list file operands are filenames, not positional addresses.
+    'ncat -l --allowfile rules.txt worker.internal 123':
+        'ncat -l --allowfile rules.txt example.invalid 123',
+    'ncat -l --denyfile rules.txt worker.internal 123':
+        'ncat -l --denyfile rules.txt example.invalid 123',
+    'ncat -l --allowfile=rules.txt worker.internal 123':
+        'ncat -l --allowfile=rules.txt example.invalid 123',
+    # Quote removal can assemble a network-device prefix or assignment name.
+    'echo >/dev/"tcp"/worker.internal/$port': None,
+    'echo >/dev/"udp"/worker.internal/"$port"': None,
+    'echo >"/dev/"tcp/worker.internal/$port': None,
+    'echo >/tmp/"$name"': 'echo >/tmp/"$name"',
+    'export $\'GIT_AUTHOR_NAME=\'"$name"': None,
+    'declare -x $\'GIT_SSH_COMMAND=\'"$transport"': None,
+    'export GIT_\'AUTHOR_NAME=\'"Alice $suffix"': None,
+    'export $\'OTHER=\'"$name"': 'export $\'OTHER=\'"$name"',
+    # A wholly expanded word can be an option rather than the destination.
+    'opt=-n; ping "$opt" worker.internal': None,
+    'opt=-q; git clone "$opt" worker.internal:repo': None,
+    'opt=-m; traceroute "$opt" 5 worker.internal': None,
+    'git clone -- "$repo" local': 'git clone -- "$repo" local',
+    'git clone -- "$repo" worker:repo': 'git clone -- "$repo" worker:repo',
+    'ping "$host"': 'ping "$host"',
+    'git clone "$repo" local': 'git clone "$repo" local',
     # Local file URLs are not SCP-style remotes.
     'git clone file:///tmp/local': 'git clone file:///tmp/local',
     'git clone file://localhost/tmp/local': 'git clone file://localhost/tmp/local',
@@ -49,7 +103,7 @@ cases = {
     'ping -4 first.internal worker.internal': 'ping -4 example.invalid example.invalid',
     'ping -T tsprespec first.internal worker.internal':
         'ping -T tsprespec example.invalid example.invalid',
-    'ping "$hop" worker.internal': 'ping "$hop" example.invalid',
+    'ping "$hop" worker.internal': None,
     'ping -4 first.internal -c 2 worker.internal':
         'ping -4 example.invalid -c 2 example.invalid',
     # SCP direct local-server mode carries a separate command language.
@@ -90,6 +144,52 @@ cases = {
     "nc -U 323223'5777'": "nc -U 323223'5777'",
     'ncat 3 https --vsock': 'ncat 3 https --vsock',
     "echo 323223'5777' http": "echo 323223'5777' http",
+
+    # Integer attributes and substring offsets make their operands arithmetic.
+    'declare -i x=x/home/alice': None,
+    'typeset -i x=x/home/alice': None,
+    'f() { local -i x=x/home/alice; }': None,
+    'echo $(declare -i x=x/home/alice)': None,
+    'declare -ix x=x/workspace': None,
+    "de'clare' -'i' x=x/home/alice": None,
+    'declare -i x=x+y': 'declare -i x=x+y',
+    'declare x=/home/alice': 'declare x=/home/user',
+    'echo "${value:x/workspace}"': None,
+    'echo "${value:0:x/workspace}"': None,
+    'echo "${value: -x/workspace}"': None,
+    'echo "${value:1:-x/workspace}"': None,
+    'echo "${value:x/handoff}"': None,
+    'echo "${1:x/workspace}"': None,
+    'echo "${!ref:x/workspace}"': None,
+    'echo "${value:-/workspace}"': 'echo "${value:-/project}"',
+    'echo "${value:=/workspace}"': 'echo "${value:=/project}"',
+    'echo "${value:+/handoff}"': 'echo "${value:+/transfer}"',
+    'echo "${value:1:2}"': 'echo "${value:1:2}"',
+    # Quote removal must not hide project-specific spellings.
+    'echo "Linked"List': None,
+    "echo lin'ked_list'": None,
+    r'echo l\l_count': None,
+    "echo $(echo Link'edList')": None,
+    "echo 'LinkedList'": "echo 'DataStore'",
+    # Named tilde prefixes carry an explicit account name.
+    'echo ~alice/private': None,
+    'echo ~alice': None,
+    'HOME=~alice/bin echo ok': None,
+    'PATH=~alice/bin:~bob/bin echo ok': None,
+    'echo $(echo ~alice/private)': None,
+    'echo ~/file ~ ~+ ~- ~+1 ~-1 ~1':
+        'echo ~/file ~ ~+ ~- ~+1 ~-1 ~1',
+    # Never rewrite only a prefix of a URI authority or a path that traverses
+    # from one identifying root component to another.
+    'echo ssh://worker!private': None,
+    'echo sftp://worker+private': None,
+    'echo ssh://worker=private': None,
+    'echo rsync://worker,private': None,
+    'echo ssh://worker.internal': 'echo ssh://example.invalid',
+    'echo /home/alice/../bob/file': None,
+    'echo "/Users/Alice/../Bob/file"': None,
+    'echo /w/proj1/sub/../../proj2/file': None,
+    'echo /home/alice/sub/../file': 'echo /home/user/sub/../file',
     # Leading dot, plus and percent characters belong to the username.
     'ssh +alice@worker.internal': 'ssh user@example.invalid',
     'ssh %alice@worker.internal': 'ssh user@example.invalid',
