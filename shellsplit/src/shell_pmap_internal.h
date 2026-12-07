@@ -229,10 +229,14 @@ static SHELL_NONNULL(1, 2) inline bool shell_pmap_same(
 static SHELL_NONNULL(1) inline void shell_pmap_unintern(shell_pmap_pool_t *pool,
                                                         uint32_t id) {
   uint32_t slot = shell_pmap_hash(pool, shell_pmap_node(pool, id));
-  while (pool->table[slot] != id)
+  while (pool->table[slot] != id) {
+    SHELL_PMAP_WORK();
     slot = (slot + 1) & pool->table_mask;
+  }
+  SHELL_PMAP_WORK();
   for (uint32_t next = (slot + 1) & pool->table_mask;;
        next = (next + 1) & pool->table_mask) {
+    SHELL_PMAP_WORK();
     uint16_t moved = pool->table[next];
     if (!moved)
       break;
@@ -576,6 +580,8 @@ static SHELL_NONNULL(1, 4) inline bool shell_pmap_diff(
  * the high-water mark. Live ids never change. */
 static SHELL_NONNULL(1) inline void shell_pmap_mark_begin(
     shell_pmap_pool_t *pool) {
+  /* Collection must finish even after exhausting the source-work budget. */
+  (void)SHELL_PMAP_CHARGE(1 + pool->count / 64);
   memset(pool->marks, 0, pool->count * sizeof(*pool->marks));
 }
 
@@ -585,6 +591,7 @@ static SHELL_NONNULL(1) inline void shell_pmap_mark(
     shell_pmap_pool_t *pool, uint32_t root,
     void (*leaf)(void *context, uint64_t key, uint32_t value), void *context) {
   while (root && !pool->marks[root - 1]) {
+    SHELL_PMAP_WORK();
     pool->marks[root - 1] = 1;
     const shell_pmap_node_t *node = shell_pmap_node(pool, root);
     if (node->bit == SHELL_PMAP_LEAF) {
@@ -603,20 +610,26 @@ static SHELL_NONNULL(1) inline bool shell_pmap_is_free(
 }
 
 static SHELL_NONNULL(1) inline void shell_pmap_sweep(shell_pmap_pool_t *pool) {
-  for (uint32_t id = 1; id <= pool->count; id++)
+  for (uint32_t id = 1; id <= pool->count; id++) {
+    SHELL_PMAP_WORK();
     if (!pool->marks[id - 1] && !shell_pmap_is_free(pool, id)) {
       shell_pmap_unintern(pool, id);
       pool->nodes[id - 1].bit = SHELL_PMAP_LEAF + 1;
     }
-  while (pool->count && shell_pmap_is_free(pool, pool->count))
+  }
+  while (pool->count && shell_pmap_is_free(pool, pool->count)) {
+    SHELL_PMAP_WORK();
     pool->count--;
+  }
   pool->free = pool->free_count = 0;
-  for (uint32_t id = pool->count; id; id--)
+  for (uint32_t id = pool->count; id; id--) {
+    SHELL_PMAP_WORK();
     if (shell_pmap_is_free(pool, id)) {
       pool->nodes[id - 1].u.child.left = pool->free;
       pool->free = (uint16_t)id;
       pool->free_count++;
     }
+  }
   pool->allocations = 0;
   shell_pmap_memo_clear(pool);
 }
@@ -626,6 +639,7 @@ static SHELL_NONNULL(1) inline void shell_pmap_sweep(shell_pmap_pool_t *pool) {
 static SHELL_NONNULL(1) inline void shell_pmap_rollback(shell_pmap_pool_t *pool,
                                                         uint32_t count) {
   while (pool->count > count) {
+    SHELL_PMAP_WORK();
     if (!shell_pmap_is_free(pool, pool->count))
       shell_pmap_unintern(pool, pool->count);
     pool->count--;

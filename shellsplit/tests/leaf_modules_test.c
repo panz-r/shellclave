@@ -701,6 +701,33 @@ static void structures_test_pmap_union_collection(void) {
   TEST("a collection clears the memo and unions stay correct", ok);
 }
 
+static void structures_test_pmap_collection_work(void) {
+  structures_reset_union();
+  uint32_t live = 0, dead = 0, value = 0;
+  bool built = shell_pmap_set(&structures_pool, &live, 1, 1, 0) &&
+               shell_pmap_set(&structures_pool, &dead, 2, 2, 0);
+  shell_pmap_mark_begin(&structures_pool);
+  work = 0;
+  shell_pmap_mark(&structures_pool, live, NULL, NULL);
+  bool charged = work > 0;
+  work = 0;
+  shell_pmap_sweep(&structures_pool);
+  TEST("map collection charges marking and sweeping",
+       built && charged && work > 0 &&
+           shell_pmap_get(&structures_pool, live, 1, &value) && value == 1);
+
+  structures_pool.reuse = false;
+  uint32_t checkpoint = structures_pool.count;
+  dead = 0;
+  built = shell_pmap_set(&structures_pool, &dead, 2, 2, 0);
+  work = 0;
+  shell_pmap_rollback(&structures_pool, checkpoint);
+  structures_pool.reuse = true;
+  TEST("map rollback charges released nodes",
+       built && work > 0 && structures_pool.count == checkpoint &&
+           shell_pmap_get(&structures_pool, live, 1, &value) && value == 1);
+}
+
 /* The bits a fold returns for key pairs that differ. */
 static uint32_t structures_fn_bits(void *context, uint64_t key, uint32_t l,
                                    uint32_t r) {
@@ -855,6 +882,7 @@ static void structures_run_pmap(void) {
   structures_test_pmap_union_context_free();
   structures_test_pmap_union_nested_diamonds();
   structures_test_pmap_union_collection();
+  structures_test_pmap_collection_work();
   structures_test_pmap_union_memo_full();
   structures_test_pmap_fold_matches_model();
   structures_test_pmap_diff_within();
