@@ -107,6 +107,12 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN,
   /* Presence writer and portable observation indexes: visits/inserts. */
   SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX,
+  /* Failed-open cause registration and publication. */
+  SHELLSPLIT_TEST_WORK_OPEN_CAUSES,
+  /* Physical identifier bytes revisited during name decoding/comparison. */
+  SHELLSPLIT_TEST_WORK_FD_NAME_BYTES,
+  /* Graph edge/node visits during contextual startup replay. */
+  SHELLSPLIT_TEST_WORK_STARTUP_REPLAY,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

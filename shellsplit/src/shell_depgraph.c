@@ -1240,6 +1240,9 @@ typedef struct {
   size_t fd_zero_length;
   bool fd_zero_slash;
   bool fd_zero_pending_dot;
+  /* Recognize complete parent components beyond the bounded head. */
+  uint8_t parent_component_length;
+  bool has_parent_component;
   /* Bash re-expands BASH_ENV/ENV when it starts. A quote-removed literal
    * containing expansion syntax can then become a stdin-backed pathname. */
   bool startup_reexpansion_possible;
@@ -1264,6 +1267,14 @@ static SHELL_NONNULL(3) bool dep_static_word_byte(unsigned char byte,
   dep_static_word_t *word = context;
   if (position < DEP_WORD_HEAD)
     word->head[position] = (char)byte;
+  if (byte == '/') {
+    word->has_parent_component |= word->parent_component_length == 2;
+    word->parent_component_length = 0;
+  } else if (byte == '.' && word->parent_component_length < 2) {
+    word->parent_component_length++;
+  } else {
+    word->parent_component_length = 3;
+  }
   /* A stored escaped newline can disappear when Bash expands BASH_ENV/ENV
    * at startup, even if quote removal in the parent preserved both bytes. */
   if (position && byte == '\n' && word->tail[DEP_WORD_TAIL - 1] == '\\')
@@ -1345,7 +1356,9 @@ static SHELL_NONNULL(1) bool dep_stdin_requires_directory(
 static SHELL_NONNULL(1) bool dep_stdin_dotdot_may_alias(
     const dep_static_word_t *word) {
   if (word->length > DEP_WORD_HEAD)
-    return false;
+    /* The bounded head cannot prove a negative for a longer spelling.
+     * Terminal directory syntax has already been excluded by the caller. */
+    return word->has_parent_component;
   size_t starts[DEP_WORD_HEAD], lengths[DEP_WORD_HEAD], count = 0;
   bool absolute = word->length && word->head[0] == '/';
   bool saw_parent = false, unresolved_parent = false;
@@ -2004,6 +2017,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
   const shell_dep_doc_t *prefixes[SHELL_DEP_MAX_NODES][2] = {{0}};
   uint8_t assignment_vars[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t e = 0; e < graph->edge_count; ++e) {
+    if (update)
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
     const shell_dep_edge_t *edge = &graph->edges[e];
     if (edge->type != SHELL_EDGE_ENV || edge->flags != 0 ||
         graph->nodes[edge->from].type != SHELL_NODE_DOC ||
@@ -2034,6 +2049,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       *last = doc;
   }
   for (uint32_t node = 0; node < graph->node_count; ++node) {
+    if (update)
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
     if (graph->nodes[node].type == SHELL_NODE_DOC) {
       /* Substitution commands can intervene between an assignment-only CMD
        * and its ENVVAR documents. Follow the active ownership edge instead
@@ -3170,10 +3187,18 @@ static SHELL_NONNULL(3, 4) bool dep_fd_name_next_byte(const char *name,
   size_t cursor = *position;
   if (cursor == name_len)
     return false;
-  cursor = shell_source_skip_escaped_line_endings(name, name_len, cursor);
+  /* The lexical helper does not charge its physical continuation scan.
+   * These comparisons revisit spellings after the initial source scan. */
+  while (name && cursor + 1 < name_len && name[cursor] == '\\' &&
+         name[cursor + 1] == '\n') {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FD_NAME_BYTES);
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FD_NAME_BYTES);
+    cursor += 2;
+  }
   *position = (uint32_t)cursor;
   if (cursor == name_len)
     return false;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_FD_NAME_BYTES);
   *byte = (unsigned char)name[cursor++];
   *position = (uint32_t)cursor;
   return true;
@@ -3181,6 +3206,8 @@ static SHELL_NONNULL(3, 4) bool dep_fd_name_next_byte(const char *name,
 
 static bool dep_fd_name_equal(const char *left, uint32_t left_len,
                               const char *right, uint32_t right_len) {
+  if (left == right && left_len == right_len)
+    return true;
   uint32_t left_position = 0;
   uint32_t right_position = 0;
   unsigned char left_byte = 0;
@@ -4286,8 +4313,11 @@ struct dep_route_journal {
    * documents' open edges SHELL_DEP_EDGE_FLAG_REQUIRED. Root-parse scoped
    * with unmodeled. */
   const char *open_causes[DEP_OPEN_CAUSE_CAPACITY];
+  shell_avl_node_t open_cause_index[DEP_OPEN_CAUSE_CAPACITY];
+  uint32_t open_cause_root;
   uint32_t open_cause_count;
   bool open_cause_required[DEP_OPEN_CAUSE_CAPACITY];
+  bool open_cause_any_required;
 };
 _Static_assert(DEP_ROUTE_SNAPSHOT_CAPACITY + 1u <= UINT16_MAX,
                "route snapshot IDs fit packed journal nodes");
@@ -5166,7 +5196,8 @@ static SHELL_NONNULL(1) bool dep_record_fd_import_use(
 static int dep_fd_ref_compare(dep_fd_ref_t a, dep_fd_ref_t b) {
   if (a.value != b.value)
     return a.value < b.value ? -1 : 1;
-  if (a.value != SHELL_DEP_FD_NAMED)
+  if (a.value != SHELL_DEP_FD_NAMED ||
+      (a.name == b.name && a.name_len == b.name_len))
     return 0;
   uint32_t ap = 0, bp = 0;
   unsigned char ab = 0, bb = 0;
@@ -15925,19 +15956,17 @@ static SHELL_NONNULL(1) shell_dep_error_t
  * documents are both bounded by graph capacity. */
 static SHELL_NONNULL(1, 2) void dep_flag_required_opens(
     shell_dep_graph_t *graph, const dep_route_journal_t *journal) {
-  bool required[SHELL_DEP_MAX_NODES] = {false}, any = false;
-  for (uint32_t cause = 0; cause < journal->open_cause_count; cause++)
-    any |= journal->open_cause_required[cause];
-  if (!any)
+  if (!journal->open_cause_any_required)
     return;
+  bool required[SHELL_DEP_MAX_NODES] = {false};
   for (uint32_t node = 0; node < graph->node_count; node++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
     const char *source = dep_document_source(&graph->nodes[node]);
-    for (uint32_t cause = 0; source && cause < journal->open_cause_count;
-         cause++)
-      required[node] |= journal->open_cause_required[cause] &&
-                        journal->open_causes[cause] == source;
+    uint32_t cause = source ? dep_open_cause_find(journal, source) : UINT32_MAX;
+    required[node] = cause != UINT32_MAX && journal->open_cause_required[cause];
   }
   for (uint32_t edge = 0; edge < graph->edge_count; edge++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
     shell_dep_edge_t *item = &graph->edges[edge];
     if ((required[item->from] || required[item->to]) &&
         (item->type == SHELL_EDGE_FD_OPEN || item->type == SHELL_EDGE_READ ||
@@ -15945,6 +15974,65 @@ static SHELL_NONNULL(1, 2) void dep_flag_required_opens(
       item->flags |= SHELL_DEP_EDGE_FLAG_REQUIRED;
   }
 }
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Exercise both registration and flag publication, not only AVL internals.
+ * Required flags must still refer to exact source occurrences, and IDs
+ * must survive duplicate registration in reverse order. */
+bool shellsplit_test_open_cause_index_contract(void *workspace,
+                                               shell_dep_graph_t *graph) {
+  dep_route_workspace_t *w = workspace;
+  static const char spellings[64] = {0};
+  size_t prior = 0;
+  for (uint32_t count = 8; count <= sizeof(spellings); count *= 2) {
+    dep_test_fresh_workspace(workspace);
+    dep_route_journal_t *j = &w->journal;
+    dep_parse_context_t context = {.cmd = spellings, .workspace = w};
+    shellsplit_test_source_scan_reset();
+    for (unsigned reverse = 0; reverse < 2; ++reverse)
+      for (uint32_t i = 0; i < count; ++i) {
+        uint32_t pos = reverse ? count - i - 1 : i;
+        dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 3, .pos = pos};
+        dep_route_state_t failed = {0}, completed = {0};
+        if (!dep_failure_mark_opens(&failed, j, &completed, &op, 1, &context) ||
+            !dep_test_fact_is(&failed, j, 3, DEP_FD_ACCESS_BINDING,
+                              DEP_ROUTE_CLOSED, pos))
+          return false;
+      }
+    if (j->open_cause_count != count)
+      return false;
+    memset(graph, 0, sizeof(*graph));
+    graph->node_count = count + 1;
+    graph->edge_count = count;
+    graph->nodes[0].type = SHELL_NODE_CMD;
+    for (uint32_t i = 0; i < count; ++i) {
+      /* Exercise requirement marking through the production binding check. */
+      if ((i % 2) == 0) {
+        dep_route_set_t binding = {0};
+        dep_route_set_set(&binding, (dep_fd_route_t){DEP_ROUTE_CLOSED, i});
+        if (!dep_fd_binding_exists(&binding, j))
+          return false;
+      }
+      graph->nodes[i + 1].type = SHELL_NODE_DOC;
+      graph->nodes[i + 1].doc.kind = SHELL_DOC_FILE;
+      graph->nodes[i + 1].doc.path = spellings + i;
+      graph->edges[i] =
+          (shell_dep_edge_t){.from = 0, .to = i + 1, .type = SHELL_EDGE_WRITE};
+    }
+    dep_flag_required_opens(graph, j);
+    for (uint32_t i = 0; i < count; ++i)
+      if (!!(graph->edges[i].flags & SHELL_DEP_EDGE_FLAG_REQUIRED) !=
+          ((i % 2) == 0))
+        return false;
+    size_t work =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
+    if (!work || (prior && work > prior * 3))
+      return false;
+    prior = work;
+  }
+  return true;
+}
+#endif
 
 /* A process-substitution redirect operand is one contiguous shell word:
  * `>(command)` or `<(command)`. Keep recursive routing in one place so a
@@ -19912,6 +20000,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
     if (root) {
       root->journal.unmodeled = false;
       root->journal.open_cause_count = 0;
+      root->journal.open_cause_root = 0;
+      root->journal.open_cause_any_required = false;
     }
     shell_dep_error_t status = shell_dep_graph_parse_raw(
         cmd, cmd_len, initial_cwd, initial_cwd_known, initial_cwd_absolute,

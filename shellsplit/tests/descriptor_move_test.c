@@ -1859,6 +1859,17 @@ int main(void) {
   CHECK(shellsplit_test_presence_writer_join_contract(limits.workspace));
   CHECK(shellsplit_test_observation_export_join_contract(limits.workspace));
   CHECK(shellsplit_test_observation_index_work_contract(limits.workspace));
+  CHECK(shellsplit_test_undo_target_join_contract(limits.workspace));
+  CHECK(shellsplit_test_scratch_presence_join_contract(limits.workspace));
+  CHECK(shellsplit_test_unobserved_path_join_contract(limits.workspace));
+  CHECK(shellsplit_test_fd_name_byte_work_contract());
+  CHECK(shellsplit_test_open_cause_index_contract(limits.workspace, graph));
+  shellsplit_test_source_scan_reset();
+  CHECK(shell_dep_graph_parse(":; :; :", 7, "/", &limits, graph) ==
+        SHELL_DEP_OK);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY) >=
+        graph->node_count + graph->edge_count);
+
   for (uint32_t count = 8; count <= SHELL_DEP_MAX_NODES; count *= 2) {
     shellsplit_test_source_scan_reset();
     CHECK(shellsplit_test_route_state_contract(limits.workspace, count));

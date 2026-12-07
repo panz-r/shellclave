@@ -1641,6 +1641,46 @@ static SHELL_NONNULL(1, 2) bool dep_fd_add_free_saves(
                        saved, (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX});
 }
 
+/* A scratch fact may explicitly retain the ordinary-descriptor alternative
+ * after widening. Aliases alone describe possible ownership. */
+static SHELL_NONNULL(1) bool dep_scratch_definite(const dep_route_set_t *fact) {
+  bool definite = false;
+  for (uint32_t i = 0; i < fact->count; ++i) {
+    if (fact->routes[i].kind == DEP_ROUTE_ABSENT)
+      return false;
+    definite |= fact->routes[i].kind == DEP_ROUTE_INHERITED;
+  }
+  return definite;
+}
+
+static SHELL_NONNULL(1) bool dep_scratch_possible(const dep_route_set_t *fact) {
+  for (uint32_t i = 0; i < fact->count; ++i)
+    if (fact->routes[i].kind == DEP_ROUTE_INHERITED ||
+        fact->routes[i].kind == DEP_ROUTE_ALIAS)
+      return true;
+  return false;
+}
+
+/* Unlike generic route union, an empty scratch fact means ordinary, not
+ * no incoming alternative. Keep that information alongside possible saves. */
+static SHELL_NONNULL(1, 2) bool dep_scratch_join(dep_route_set_t *out,
+                                                 const dep_route_set_t *other) {
+  bool ordinary = !dep_scratch_definite(out) || !dep_scratch_definite(other);
+  out->truncated |= other->truncated;
+  for (uint32_t i = 0; i < other->count; ++i)
+    if (!dep_route_set_add(out, other->routes[i]))
+      return false;
+  if (!dep_scratch_possible(out)) {
+    out->count = 0;
+    out->ready = true;
+    return true;
+  }
+  if (ordinary && dep_scratch_definite(out))
+    return dep_route_set_add(out,
+                             (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX});
+  return true;
+}
+
 /* Each immutable version owns either one selected scratch slot or no save.
  * Keep that ownership separate from the contents of a slot on another path;
  * disposing an undo must never revive its own temporary saved copy. */
@@ -1693,11 +1733,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
     /* exec restores a target that was a shell-owned scratch descriptor. A
      * place only marked as possibly holding a save may or may not be one:
      * record both answers. */
-    bool definite_scratch = false, possible_scratch = false;
-    for (uint32_t i = 0; i < scratch.count; i++) {
-      definite_scratch |= scratch.routes[i].kind != DEP_ROUTE_ALIAS;
-      possible_scratch |= scratch.routes[i].kind == DEP_ROUTE_ALIAS;
-    }
+    bool definite_scratch = dep_scratch_definite(&scratch);
+    bool possible_scratch = dep_scratch_possible(&scratch);
     dep_route_set_t exec_restore = {0};
     dep_route_set_set(
         &exec_restore,
@@ -1952,7 +1989,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo(
   if (!effective.undo_observable) {
     dep_route_set_t scratch = dep_fd_raw_fact(
         state, journal, dep_fd_numeric(op->fd), DEP_FD_ACCESS_SCRATCH);
-    if (!scratch.count)
+    if (!dep_scratch_possible(&scratch))
       return true;
     /* An inner command can overwrite a save owned by an enclosing compound.
      * Its cleanup is observable even without a numeric reader in this owner. */
@@ -2648,11 +2685,12 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_apply(
          * undo observable too. Establish that before choosing low-open
          * modes, not later inside undo preparation after a fixed rank was
          * selected. */
-        if (!effective.undo_observable &&
-            dep_fd_raw_fact(&one, changes, dep_fd_numeric(effective.fd),
-                            DEP_FD_ACCESS_SCRATCH)
-                .count)
-          effective.undo_observable = true;
+        if (!effective.undo_observable) {
+          dep_route_set_t scratch =
+              dep_fd_raw_fact(&one, changes, dep_fd_numeric(effective.fd),
+                              DEP_FD_ACCESS_SCRATCH);
+          effective.undo_observable = dep_scratch_possible(&scratch);
+        }
         DEP_TRACE(SHELLSPLIT_TRACE_OPERATION,
                   dep_fd_operation_outcomes(&effective, &one, changes) & 31u);
         if (!(dep_fd_operation_outcomes(&effective, &one, changes) &
@@ -2905,6 +2943,16 @@ static SHELL_NONNULL(1, 2) dep_route_set_t
     dep_route_set_t fact =
         dep_fd_raw_root_fact(entries->routes[i].value, journal, fd, access);
     result.truncated |= fact.truncated;
+    if (access == DEP_FD_ACCESS_SCRATCH) {
+      if (!i) {
+        result = fact;
+        result.truncated |= entries->truncated;
+      } else if (!dep_scratch_join(&result, &fact)) {
+        result.truncated = true;
+        return result;
+      }
+      continue;
+    }
     for (uint32_t j = 0; j < fact.count; j++)
       if (!dep_route_set_add(&result, fact.routes[j]))
         return result;
@@ -3848,6 +3896,21 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
   if (!equal)
     DEP_TRACE(SHELLSPLIT_TRACE_FORCE, DEP_ACCESS_INDEX(access));
   *out = routes;
+  if (!equal && access == DEP_FD_ACCESS_SCRATCH)
+    return dep_scratch_join(out, &additional);
+  if (!equal && access == DEP_FD_ACCESS_UNDO_TARGET && routes.count &&
+      additional.count)
+    /* One operation can resolve a named move source to different numeric
+     * targets. Both indirect saving and unwinding require one target. */
+    return false;
+  if (!equal && access == DEP_FD_ACCESS_PRIVATE_ENTRY &&
+      fd.value == DEP_OBSERVATION_ROOT_EVENT + 1 &&
+      (!routes.count || !additional.count)) {
+    /* No observed predicate is an unconstrained path. Do not export the
+     * other path's constraints as if they were common to both. */
+    *out = (dep_route_set_t){.ready = true};
+    return true;
+  }
   if (!equal && access == DEP_FD_ACCESS_READ_ARGUMENT)
     /* Capture and descriptor selection consume a single argument alternative.
      * Widening distinct captured values would drop a possible input route. */
@@ -5753,8 +5816,10 @@ static SHELL_NONNULL(1) bool dep_fd_binding_exists(
                    route.kind == DEP_ROUTE_UNAVAILABLE ||
                    route.kind == DEP_ROUTE_ABSENT;
     if (missing && route.value != UINT32_MAX) {
-      if (requirements)
+      if (requirements) {
         requirements->open_cause_required[route.value] = true;
+        requirements->open_cause_any_required = true;
+      }
     } else if (route.kind == DEP_ROUTE_CLOSED ||
                route.kind == DEP_ROUTE_UNAVAILABLE ||
                route.kind == DEP_ROUTE_ABSENT)
@@ -5804,6 +5869,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_fd_missing_excused(
   }
   for (uint32_t i = 0; i < binding.count; i++)
     requirements->open_cause_required[binding.routes[i].value] = true;
+  requirements->open_cause_any_required = true;
   return true;
 }
 
@@ -5833,6 +5899,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_save_added(
   dep_route_set_t before =
       dep_fd_raw_fact(earlier, journal, fd, DEP_FD_ACCESS_SCRATCH);
   for (uint32_t i = 0; i < current.count; i++) {
+    if (current.routes[i].kind == DEP_ROUTE_ABSENT)
+      continue;
     bool held = false;
     for (uint32_t j = 0; !held && j < before.count; j++)
       held = current.routes[i].kind == before.routes[j].kind &&
@@ -6516,6 +6584,49 @@ static SHELL_NONNULL(1, 2, 4, 6) bool dep_failure_mark_target(
   return true;
 }
 
+/* Causes use stable zero-based IDs; the index is one-based and keyed by
+ * the exact source occurrence (including occurrences in recursive graphs). */
+static SHELL_NONNULL(1, 3) int dep_open_cause_compare(const void *context,
+                                                      uint32_t index,
+                                                      const void *pending) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
+  const dep_route_journal_t *registry = context;
+  uintptr_t a = (uintptr_t)registry->open_causes[index];
+  uintptr_t b = (uintptr_t)pending;
+  return a < b ? -1 : a > b;
+}
+
+static SHELL_NONNULL(1, 2) uint32_t
+    dep_open_cause_find(const dep_route_journal_t *registry,
+                        const char *spelling) {
+  uint32_t root = registry->open_cause_root;
+  while (root) {
+    int order = dep_open_cause_compare(registry, root - 1, spelling);
+    if (!order)
+      return root - 1;
+    const shell_avl_node_t *node = &registry->open_cause_index[root - 1];
+    root = order > 0 ? node->left : node->right;
+  }
+  return UINT32_MAX;
+}
+
+static SHELL_NONNULL(1, 2) uint32_t
+    dep_open_cause_intern(dep_route_journal_t *registry, const char *spelling) {
+  uint32_t candidate = registry->open_cause_count + 1, match = 0;
+  registry->open_cause_root =
+      shell_avl_insert(registry->open_cause_index, registry->open_cause_root,
+                       candidate, DEP_OPEN_CAUSE_CAPACITY,
+                       dep_open_cause_compare, registry, spelling, &match);
+  if (!match)
+    return UINT32_MAX;
+  if (match == candidate) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OPEN_CAUSES);
+    registry->open_causes[registry->open_cause_count] = spelling;
+    registry->open_cause_required[registry->open_cause_count++] = false;
+  }
+  return match - 1;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 6) bool dep_failure_mark_opens(
     dep_route_state_t *failed, dep_route_journal_t *journal,
     const dep_route_state_t *completed, const dep_fd_op_t *ops,
@@ -6526,16 +6637,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) bool dep_failure_mark_opens(
     dep_fd_op_kind_t kind = ops[op].kind;
     if (kind == DEP_FD_OP_DOCUMENT || kind == DEP_FD_OP_DYNAMIC) {
       const char *spelling = context->cmd + ops[op].pos;
-      uint32_t cause = 0;
-      while (cause < registry->open_cause_count &&
-             registry->open_causes[cause] != spelling)
-        cause++;
-      if (cause == registry->open_cause_count) {
-        if (cause == DEP_OPEN_CAUSE_CAPACITY)
-          return true;
-        registry->open_causes[registry->open_cause_count] = spelling;
-        registry->open_cause_required[registry->open_cause_count++] = false;
-      }
+      uint32_t cause = dep_open_cause_intern(registry, spelling);
+      if (cause == UINT32_MAX)
+        return true;
       if (cause_count == SHELL_DEP_TIME_MAX_EXTERNAL_FDS)
         return true;
       causes[cause_count++] = cause;
@@ -7725,6 +7829,123 @@ bool shellsplit_test_observation_index_work_contract(void *workspace) {
          dep_observation_clause_intern(&transfer, &index, clause) &&
          shellsplit_test_metadata_work(
              SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX) == 6;
+}
+
+/* A named move-source can have a different physical target per version.
+ * The operation-private key remains the same. Never publish a nonsingleton
+ * undo target to the singleton consumers. */
+bool shellsplit_test_undo_target_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t left = {0}, right = {0};
+  dep_fd_op_t logical = {.kind = DEP_FD_OP_CLOSE,
+                         .fd = SHELL_DEP_FD_NAMED,
+                         .fd_name = "x",
+                         .fd_name_len = 1,
+                         .pos = 8};
+  dep_fd_op_t physical = logical;
+  physical.fd = 1;
+  if (!dep_prepare_numeric_undo_one(&left, j, &physical, &logical, 0,
+                                    DEP_ALLOCATION_MOVE_UNDO, false))
+    return false;
+  physical.fd = 2;
+  if (!dep_prepare_numeric_undo_one(&right, j, &physical, &logical, 0,
+                                    DEP_ALLOCATION_MOVE_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &logical, DEP_ALLOCATION_MOVE_UNDO, false);
+  if (key == SHELL_DEP_FD_NONE ||
+      !dep_test_fact_is(&left, j, key, DEP_FD_ACCESS_UNDO_TARGET,
+                        DEP_ROUTE_ALIAS, 1) ||
+      !dep_test_fact_is(&right, j, key, DEP_FD_ACCESS_UNDO_TARGET,
+                        DEP_ROUTE_ALIAS, 2))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_route_state_t joined = reverse ? right : left;
+    if (dep_fd_join(&joined, reverse ? &left : &right, j))
+      return false;
+  }
+  return true;
+}
+
+/* One path owns a scratch slot, another holds an ordinary descriptor.
+ * A subsequent exec must retain both restore and keep possibilities. */
+bool shellsplit_test_scratch_presence_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t scratch = {0}, ordinary = {0};
+  if (!dep_test_store_word(&ordinary, j, 10, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX))
+    return false;
+  scratch = ordinary;
+  if (!dep_test_store_word(&scratch, j, 10, DEP_FD_ACCESS_SCRATCH,
+                           DEP_ROUTE_INHERITED, UINT32_MAX))
+    return false;
+  dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 10, .pos = 8};
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_route_state_t joined = reverse ? ordinary : scratch;
+    if (!dep_fd_join(&joined, reverse ? &scratch : &ordinary, j) ||
+        !dep_prepare_numeric_undo_one(&joined, j, &op, &op, 0,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+    if (key == SHELL_DEP_FD_NONE ||
+        !dep_test_has_route(&joined, j, key, DEP_FD_ACCESS_UNDO_EXEC,
+                            DEP_ROUTE_INHERITED, 0) ||
+        !dep_test_has_route(&joined, j, key, DEP_FD_ACCESS_UNDO_EXEC,
+                            DEP_ROUTE_INHERITED, 1))
+      return false;
+  }
+  return true;
+}
+
+bool shellsplit_test_unobserved_path_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_fd_ref_t name = {.name = "x", .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  dep_route_state_t observed = {0}, unobserved = {0};
+  dep_route_set_t fact = {0};
+  dep_route_set_set(&fact,
+                    (dep_fd_route_t){DEP_ROUTE_INHERITED, SHELL_TEST_TRUE});
+  if (!dep_observation_remember(&observed, j, name,
+                                DEP_FD_ACCESS_VARIABLE_PRESENCE, fact))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_route_state_t joined = reverse ? unobserved : observed;
+    if (!dep_fd_join(&joined, reverse ? &observed : &unobserved, j))
+      return false;
+    dep_route_set_t root = dep_fd_raw_fact(
+        &joined, j, dep_fd_numeric(DEP_OBSERVATION_ROOT_EVENT + 1),
+        DEP_FD_ACCESS_PRIVATE_ENTRY);
+    dep_observation_transfer_t transfer = {0};
+    dep_observation_index_t index = {0};
+    dep_observation_clause_t clause = {0};
+    if (root.count &&
+        !dep_observation_export_conditions(&transfer, &clause, j,
+                                           root.routes[0].value, 0, &index))
+      return false;
+    if (clause.conditions)
+      return false;
+  }
+  return true;
+}
+
+bool shellsplit_test_fd_name_byte_work_contract(void) {
+  char left[1024], right[1026];
+  memset(left, 'x', sizeof(left));
+  right[0] = '\\';
+  right[1] = '\n';
+  memcpy(right + 2, left, sizeof(left));
+  dep_fd_ref_t a = {
+      .name = left, .name_len = sizeof(left), .value = SHELL_DEP_FD_NAMED};
+  dep_fd_ref_t b = {
+      .name = right, .name_len = sizeof(right), .value = SHELL_DEP_FD_NAMED};
+  shellsplit_test_source_scan_reset();
+  return dep_fd_ref_compare(a, b) == 0 &&
+         shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FD_NAME_BYTES) ==
+             sizeof(left) + sizeof(right);
 }
 
 #endif

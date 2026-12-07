@@ -2844,6 +2844,20 @@ TEST(bash_stdin_code_dynamic_exec_alias_operand) {
   check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
   pass_count++;
 }
+TEST(bash_stdin_code_long_parent_alias) {
+  static const startup_filename_case_t cases[] = {
+      {"bash /tmp/././././././././././././././././../dev/stdin", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"BASH_ENV=/tmp/././././././././././././././././../dev/stdin bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash /tmp/././././././././././././././././.../dev/stdin", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash /tmp/././././././././././././././././../dev/stdin/", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
 TEST(bash_stdin_code_alias_requires_directory) {
   static const startup_filename_case_t cases[] = {
       {"bash /dev/../dev/stdin/", "/", SHELL_DEP_STDIN_CODE_NONE},
@@ -16478,6 +16492,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_login_rcfile);
   RUN(bash_stdin_code_static_sh_startup_modes);
   RUN(bash_stdin_code_dynamic_exec_alias_operand);
+  RUN(bash_stdin_code_long_parent_alias);
   RUN(bash_stdin_code_alias_requires_directory);
   RUN(bash_stdin_code_declaration_unexport_assignment);
   RUN(bash_stdin_code_full_argv_startup_replay);
