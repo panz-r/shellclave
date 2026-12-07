@@ -2341,6 +2341,7 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
     bool pattern, bool adjacent_process_openers) {
   if (input[position] != '(')
     return false;
+  const size_t limit_epoch = shell_source_scan_limit_epoch;
   size_t depth = 1;
   shell_source_pending_heredoc_t pending[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
   size_t pending_count = 0;
@@ -2351,6 +2352,9 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
   bool word_boundary = true, prefix_assigned = false;
   for (position++; position < length && depth > 0; position++) {
     SHELL_SOURCE_DELIMITER_SCAN(input, position);
+    if (limit_epoch != shell_source_scan_limit_epoch ||
+        shell_source_work_exhausted())
+      return false;
     char c = input[position];
     bool starts_word = word_boundary;
     word_boundary = shell_source_word_separator(c);
@@ -2661,7 +2665,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
       depth--;
     }
   }
-  if (depth != 0)
+  if (depth != 0 || limit_epoch != shell_source_scan_limit_epoch ||
+      shell_source_work_exhausted())
     return false;
   *after = position;
   return true;

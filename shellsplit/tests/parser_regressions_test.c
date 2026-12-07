@@ -1404,6 +1404,39 @@ static bool extglob_depth_fallback(void) {
   return true;
 }
 
+/* A refused nested extglob must not retry the same suffix as raw parentheses
+ * at every enclosing level. Charge actual delimiter work, not wall time. */
+static bool extglob_depth_refusal_work(void) {
+  enum { LEVELS = SHELL_MAX_SUBCOMMANDS + 8 };
+  char source[3 * LEVELS + 6];
+  for (size_t levels = SHELL_MAX_SUBCOMMANDS; levels <= LEVELS; levels += 8) {
+    size_t n = 0;
+    memcpy(source + n, "echo ", 5);
+    n += 5;
+    for (size_t i = 0; i < levels; ++i) {
+      source[n++] = '@';
+      source[n++] = '(';
+    }
+    source[n++] = 'x';
+    for (size_t i = 0; i < levels; ++i)
+      source[n++] = ')';
+
+    shell_source_operation_begin(source, n);
+    shell_source_work_limit(4096);
+    size_t after = 0;
+    bool complete = shell_source_skip_extglob(source, n, 5, &after);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(!exhausted);
+    CHECK(complete == (levels == SHELL_MAX_SUBCOMMANDS));
+    if (complete)
+      CHECK(after == n);
+    CHECK(shell_parse_draft(source, n, NULL, &draft) ==
+          (complete ? SHELL_SOURCE_COMPLETE : SHELL_SOURCE_INCOMPLETE));
+  }
+  return true;
+}
+
 static bool check_fast_features(const char *source, uint32_t required,
                                 uint32_t forbidden) {
   CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
@@ -2650,6 +2683,7 @@ int main(void) {
       {"declaration operand scratch", declaration_operand_scratch},
       {"ordinary bracket draft capacity", ordinary_bracket_draft_capacity},
       {"extglob depth fallback", extglob_depth_fallback},
+      {"extglob depth refusal work", extglob_depth_refusal_work},
       {"indexed subscript feature scope", indexed_subscript_feature_scope},
       {"indexed value pathname context", indexed_value_pathname_context},
       {"indexed assignment word roles", indexed_assignment_word_roles},
