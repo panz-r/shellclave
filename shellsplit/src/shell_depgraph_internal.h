@@ -71,6 +71,8 @@ bool shellsplit_test_process_guard_selection_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_process_partial_cleanup_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_snapshot_sweep_work_contract(void *workspace)
+    SHELL_NONNULL(1);
 /* depth nested conditionals each writing a descriptor of their own: every
  * join combines the version holding the writes inside it with the entry
  * version. True when each descriptor ends joined with its default. */

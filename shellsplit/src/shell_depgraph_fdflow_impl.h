@@ -7317,4 +7317,22 @@ bool shellsplit_test_process_partial_cleanup_contract(void *workspace) {
                             UINT32_MAX);
 }
 
+bool shellsplit_test_snapshot_sweep_work_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  for (uint32_t i = 0; i < 32; i++) {
+    dep_route_set_t fact = {0};
+    dep_route_set_set(&fact, (dep_fd_route_t){DEP_ROUTE_DOC, i});
+    if (!dep_route_set_intern(j, &fact))
+      return false;
+    j->arena->marks[i] = 16u;
+  }
+  shellsplit_test_source_scan_reset();
+  dep_route_snapshot_collection_end(j);
+  return j->arena->snapshot_count == 32 &&
+         shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION) == 64;
+}
+
 #endif

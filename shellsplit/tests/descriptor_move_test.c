@@ -1846,6 +1846,7 @@ int main(void) {
   CHECK(shellsplit_test_undo_entry_join_contract(limits.workspace));
   CHECK(shellsplit_test_process_guard_selection_contract(limits.workspace));
   CHECK(shellsplit_test_process_partial_cleanup_contract(limits.workspace));
+  CHECK(shellsplit_test_snapshot_sweep_work_contract(limits.workspace));
   for (uint32_t count = 8; count <= SHELL_DEP_MAX_NODES; count *= 2) {
     shellsplit_test_source_scan_reset();
     CHECK(shellsplit_test_route_state_contract(limits.workspace, count));

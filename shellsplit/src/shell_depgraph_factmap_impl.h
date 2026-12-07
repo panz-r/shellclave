@@ -429,6 +429,7 @@ static SHELL_NONNULL(1) void dep_route_tree_collection_end(
 static SHELL_NONNULL(1) void dep_route_snapshot_collection_end(
     dep_route_journal_t *journal) {
   for (uint32_t i = 0; i < journal->arena->snapshot_count; i++) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION);
     dep_route_set_t *snapshot = &journal->arena->snapshots[i];
     if (snapshot->count == UINT32_MAX || (journal->arena->marks[i] & 16u))
       continue;
@@ -438,15 +439,19 @@ static SHELL_NONNULL(1) void dep_route_snapshot_collection_end(
   }
   while (journal->arena->snapshot_count &&
          journal->arena->snapshots[journal->arena->snapshot_count - 1].count ==
-             UINT32_MAX)
+             UINT32_MAX) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION);
     journal->arena->snapshot_count--;
+  }
   journal->arena->snapshot_free = journal->arena->snapshot_free_count = 0;
-  for (uint32_t i = journal->arena->snapshot_count; i-- != 0;)
+  for (uint32_t i = journal->arena->snapshot_count; i-- != 0;) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION);
     if (journal->arena->snapshots[i].count == UINT32_MAX) {
       journal->arena->snapshot_index[i].left = journal->arena->snapshot_free;
       journal->arena->snapshot_free = (uint16_t)(i + 1);
       journal->arena->snapshot_free_count++;
     }
+  }
   journal->arena->snapshot_allocations = 0;
 }
 

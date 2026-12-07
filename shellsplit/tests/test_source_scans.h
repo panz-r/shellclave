@@ -99,6 +99,8 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_CWD_INDEX,
   /* Public edge identity comparisons and insertions at recursive joins. */
   SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX,
+  /* Snapshot-record sweep, suffix reclamation and free-list rebuild. */
+  SHELLSPLIT_TEST_WORK_SNAPSHOT_COLLECTION,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);
