@@ -89,9 +89,9 @@ array_word_t shell_tokenizer_array_assignment_probe(const char *input,
                                                     bool leading, size_t *end)
     SHELL_NONNULL(1, 5);
 
-/* Complete-word extent beginning at a parser-produced word token. An indexed
- * assignment token already owns its balanced subscript and ends at '=';
- * scan only the RHS, never reinterpret its subscript as outer word syntax.
+/* Complete-word extent beginning at a parser-produced word token. An array
+ * assignment token owns its balanced subscript/prefix or compound body;
+ * scan only adjacent value fragments, never reinterpret those owned bytes.
  * False means an unfinished word. source is the token's immutable source. */
 bool shell_tokenizer_word_end(const char *source, size_t length,
                               const shell_token_t *token, size_t *end)

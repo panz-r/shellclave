@@ -1065,7 +1065,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
           detect_expansion_features(p + subscript_start + 1,
                                     subscript_after - subscript_start - 2,
                                     false, false, features, false);
-        if (value_start == 0 && after < len) {
+        if (after < len) {
+          /* Both array forms can have adjacent assignment-value fragments. */
           size_t end;
           if (shell_source_skip_complete_shell_word(p, len, after, &end))
             pathname_suppressed_until = end;

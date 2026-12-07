@@ -1367,9 +1367,8 @@ static inline SHELL_NONNULL(1, 4, 5) shell_source_prefix_word_status_t
      * parenthesis cannot terminate eligibility for the next NAME[...] word. */
     if (word_tail < length && input[word_tail] == '(') {
       if (!shell_source_find_balanced_parentheses(input, length, word_tail,
-                                                  after))
+                                                  &word_tail))
         return SHELL_SOURCE_PREFIX_WORD_UNFINISHED;
-      return SHELL_SOURCE_PREFIX_WORD_COMPLETE;
     }
   }
   if (!shell_source_skip_shell_word(input, length, word_tail, after))
@@ -2392,7 +2391,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
       if (!shell_source_find_balanced_parentheses(input, length, position,
                                                   cursor))
         return SHELL_SOURCE_DECL_MALFORMED;
-      state->word_boundary = state->command_start = false;
+      /* The compound argument did not open a command list. Do not retain
+       * the assignment eligibility provisionally granted at its '('. */
+      state->word_boundary = state->prefix_open = state->command_start = false;
       continue;
     }
     state->word_boundary = shell_source_word_separator(c);
@@ -2851,7 +2852,9 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
         return false;
       if (array_depth == depth) {
         array_depth = 0;
-        command_start = prefix_open = false;
+        /* An adjacent '#' after a compound assignment is word data, not
+         * a comment. A real separating blank can reopen the word boundary. */
+        word_boundary = command_start = prefix_open = false;
       }
       depth--;
     }

@@ -3342,11 +3342,202 @@ static bool arithmetic_command_comparison_validation(void) {
   return true;
 }
 
+static bool declaration_array_document_boundary(void) {
+  const char *const sources[] = {
+      "declare a=(x) a[; cat <<E\n)\nE\n", "declare a=(x) a[<<E\n)\nE\n",
+      "declare a=(x) a[; cat <<E\n* & |\nE\n",
+      "echo $(declare a=(x) a[; cat <<E\n* & |\nE\n)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++)
+    ok &= check_case_lexical_features(
+        sources[i],
+        SHELL_FEAT_ARRAY | SHELL_FEAT_HEREDOC |
+            (i == 3 ? SHELL_FEAT_SUBSHELL : 0),
+        SHELL_FEAT_GLOBS | SHELL_FEAT_BACKGROUND | SHELL_FEAT_PIPELINE, 0, 0);
+  ok &= strict_tokenizer_status("a=(x) a[; cat <<E\n)\nE\n", SHELL_EPARSE);
+  CHECK(ok);
+  return true;
+}
+
+static bool declaration_array_adjacent_hash(void) {
+  const char *const sources[] = {
+      "echo $(declare a=(x)#foo)", "echo <(declare a=(x)#foo)",
+      "echo $(declare a=(x)# )", "echo $(declare a=(x) # comment\n)",
+      "echo $(a=(x)#foo)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ok &= strict_tokenizer_status(sources[i], SHELL_OK);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, sources[i], strlen(sources[i]), NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.type ==
+          (i == 1 ? SHELL_TOKEN_PROCESS_SUB : SHELL_TOKEN_SUBSHELL));
+    CHECK(token.position + token.length == strlen(sources[i]));
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool array_element_list_operator_validation(void) {
+  const char *const invalid[] = {
+      "a=(x; y)",        "a=(x | y)",  "a=(x & y)",   "a=(x >f)",
+      "a=(x <f)",        "a=(x (y))",  "a=(x ((y)))", "a=(x && y)",
+      "a=(x || y)",      "a=(x ;; y)", "a=([0]=;)",   "declare a=(x; y)",
+      "echo $(a=(x; y))"};
+  const char *const valid[] = {
+      "a=(x ! y)",           "a=([x (y)]=z)",       "a=(\\; \"|\" \\& \"(\")",
+      "a=(<(echo x))",       "a=([0]= [1]=x)",      "a=(x # ; | >\ny)",
+      "a=($(echo x | cat))", "a=([0]=$(echo x; :))"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    ok &= strict_tokenizer_status(invalid[i], SHELL_EPARSE);
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++)
+    ok &= strict_tokenizer_status(valid[i], SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_assignment_adjacent_pathname_features(void) {
+  const char *const literal[] = {
+      "a=(x)*",       "a=(x)#*",        "a=(x)@(a)",
+      "a=(x)${v:-*}", "declare a=(x)*", "declare a=(x)#*",
+      "a=(x)b=*",     "a=(x)\\\n*",     "echo $(a=(x)*)"};
+  const char *const patterns[] = {"a=(*)", "a=(x) *", "a=(x)$(echo *)",
+                                  "a=(x)@(a) *"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(literal) / sizeof(*literal); i++)
+    ok &= check_case_lexical_features(literal[i], SHELL_FEAT_ARRAY,
+                                      SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0,
+                                      -1);
+  for (size_t i = 0; i < sizeof(patterns) / sizeof(*patterns); i++)
+    ok &= check_case_lexical_features(
+        patterns[i], SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS, 0, 1, -1);
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_assignment_adjacent_prefix_framing(void) {
+  const char *const sources[] = {"echo $(a=(x)y b[)]=v)",
+                                 "echo $(a=(x)#foo b[)]=v)",
+                                 "echo $(a=(x)$(echo x) b[)]=v)",
+                                 "echo $(a=(x)\"q\" b[)]=v)",
+                                 "echo $(a=(x)\\\ny b[)]=v)",
+                                 "echo <(a=(x)y b[(]=v)",
+                                 "echo $(a=(x)y b[1<<2]=v; cat <<E\n)\nE\n)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    ok &= check_case_lexical_features(
+        sources[i],
+        SHELL_FEAT_ARRAY |
+            (i == 5 ? SHELL_FEAT_PROCESS_SUB : SHELL_FEAT_SUBSHELL) |
+            (i == 6 ? SHELL_FEAT_HEREDOC : 0),
+        SHELL_FEAT_GLOBS | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND, 0, 0);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, sources[i], strlen(sources[i]), NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.type ==
+          (i == 5 ? SHELL_TOKEN_PROCESS_SUB : SHELL_TOKEN_SUBSHELL));
+    CHECK(token.position + token.length == strlen(sources[i]));
+  }
+  ok &= check_case_lexical_features("a=(x)y b[1<<2]=v; cat <<E\n)\nE\n",
+                                    SHELL_FEAT_ARRAY | SHELL_FEAT_HEREDOC,
+                                    SHELL_FEAT_GLOBS, 0, 0);
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_assignment_adjacent_word_extent(void) {
+  const char *const invalid[] = {"a=(x)y b[", "a=(x)\"q\" b[", "a=(x)#foo b[",
+                                 "a=(x)$(echo x) b[", "a=(x)\\\ny b["};
+  const char *const valid[] = {"a=(x)y b[0]=v", "a=(x)y >out b[",
+                               "a=(x) echo b[", "a=(x)y b[)]=v"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++)
+    ok &= strict_tokenizer_status(invalid[i], SHELL_EPARSE);
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++)
+    ok &= strict_tokenizer_status(valid[i], SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool blocked_array_assignment_word_boundary(void) {
+  bool ok = true;
+  ok &= strict_tokenizer_status("a=1 >f b[)]=x", SHELL_EPARSE);
+  ok &= strict_tokenizer_status("a=1 >f b=(x)", SHELL_EPARSE);
+  ok &= strict_tokenizer_status("a=1 >f b[0]=(x)", SHELL_EPARSE);
+  ok &= check_case_lexical_features("a=1 >f b[1|2]=x", SHELL_FEAT_PIPELINE,
+                                    SHELL_FEAT_ARRAY, 0, 0);
+  ok &= check_case_lexical_features("a=1 >f b[1&2]=x", SHELL_FEAT_BACKGROUND,
+                                    SHELL_FEAT_ARRAY, 0, 1);
+  ok &= check_case_lexical_features("a=1 >f b[1<<2]=x\n)\n2]=x\n",
+                                    SHELL_FEAT_HEREDOC,
+                                    SHELL_FEAT_ARRAY | SHELL_FEAT_GROUP, 0, 0);
+  ok &=
+      check_case_lexical_features("a=1 >f b[1;2]=x", 0, SHELL_FEAT_ARRAY, 0, 0);
+  ok &=
+      check_case_lexical_features("a=1 >f b[1 2]=x", 0, SHELL_FEAT_ARRAY, 0, 0);
+  /* Do not remove the earlier contextual role or ordinary indexed words. */
+  ok &= check_case_lexical_features("a=1 b[1|2]=x", SHELL_FEAT_ARRAY,
+                                    SHELL_FEAT_PIPELINE, 0, 0);
+  ok &= check_case_lexical_features(">f b[1|2]=x", SHELL_FEAT_ARRAY,
+                                    SHELL_FEAT_PIPELINE, 0, 0);
+  ok &= check_case_lexical_features("a=1 >f b[0]=*", SHELL_FEAT_ARRAY,
+                                    SHELL_FEAT_GLOBS, 0, 0);
+  ok &= check_case_lexical_features("a=1 >f declare b=(x)", SHELL_FEAT_ARRAY,
+                                    SHELL_FEAT_GLOBS, 0, 0);
+  ok &= check_case_lexical_features("a=1 >f b[0]=x\\", SHELL_FEAT_ARRAY,
+                                    SHELL_FEAT_GLOBS, 0, 0);
+  /* An unfinished value does not erase the complete array prefix. */
+  {
+    const char *partial = "a=1 >f b[0]=${";
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    bool found = false;
+    CHECK(shell_tokenizer_init(&state, partial, strlen(partial), NULL));
+    while (shell_tokenizer_next(&state, &token))
+      if (token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT) {
+        CHECK(token.position == 7 && token.length == 5);
+        found = true;
+      }
+    CHECK(found);
+  }
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  const char *source = "a=1 >f b[1|2]=x";
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  bool pipe = false;
+  while (shell_tokenizer_next(&state, &token)) {
+    if (token.type == SHELL_TOKEN_PIPE) {
+      CHECK(token.position == 10 && token.length == 1);
+      pipe = true;
+    }
+  }
+  CHECK(pipe && ok);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"declaration array document boundary",
+       declaration_array_document_boundary},
+      {"declaration array adjacent hash", declaration_array_adjacent_hash},
+      {"array element list operator validation",
+       array_element_list_operator_validation},
+      {"compound assignment adjacent pathname features",
+       compound_assignment_adjacent_pathname_features},
+      {"compound assignment adjacent prefix framing",
+       compound_assignment_adjacent_prefix_framing},
+      {"compound assignment adjacent word extent",
+       compound_assignment_adjacent_word_extent},
+      {"blocked array assignment word boundary",
+       blocked_array_assignment_word_boundary},
       {"array comment substitution validation",
        array_comment_substitution_validation},
       {"array comment hidden invalid substitution",

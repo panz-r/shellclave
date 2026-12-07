@@ -181,17 +181,33 @@ array_word_t shell_tokenizer_array_assignment_probe(const char *input,
   return ARRAY_WORD_COMPOUND;
 }
 
+/* A redirect after an assignment blocks contextual subscript ownership.
+ * Retain ordinary indexed-assignment prefixes, but require their entire
+ * spelling through '=' to fit in one ordinary word. Compound assignments
+ * cannot be recognized in this blocked role. Do not scan the RHS here:
+ * an unfinished value must not erase a complete diagnostic prefix. */
+static SHELL_NONNULL(1, 6) array_word_t
+    array_assignment_in_role(const char *input, size_t length, size_t start,
+                             bool leading, bool blocked, size_t *end) {
+  array_word_t array = shell_tokenizer_array_assignment_probe(
+      input, length, start, leading, end);
+  if (!blocked)
+    return array;
+  if (array != ARRAY_WORD_INDEXED)
+    return ARRAY_WORD_NONE;
+  size_t word_end;
+  return shell_source_skip_shell_word(input, *end, start, &word_end) &&
+                 word_end == *end
+             ? ARRAY_WORD_INDEXED
+             : ARRAY_WORD_NONE;
+}
+
 bool shell_tokenizer_word_end(const char *source, size_t length,
                               const shell_token_t *token, size_t *end) {
   size_t start = token->position;
   size_t token_end = token->position + token->length;
-  if (token->type == SHELL_TOKEN_ARRAY_ASSIGNMENT) {
+  if (token->type == SHELL_TOKEN_ARRAY_ASSIGNMENT)
     start += token->length;
-    if (source[start - 1] == ')') {
-      *end = start;
-      return true;
-    }
-  }
   if (!shell_source_skip_shell_word(source, length, start, end))
     return false;
   /* A leading NAME[...] at command position can contain shell punctuation
@@ -1301,9 +1317,10 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       (state->lexical_prefix &
        (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS))) {
     size_t after = 0;
-    array_word_t array = shell_tokenizer_array_assignment_probe(
+    array_word_t array = array_assignment_in_role(
         state->input, state->length, state->position,
-        (state->lexical_prefix & LEXICAL_ASSIGNMENT_ALLOWED) != 0, &after);
+        (state->lexical_prefix & LEXICAL_ASSIGNMENT_ALLOWED) != 0,
+        (state->lexical_prefix & LEXICAL_SUBSCRIPT_BLOCKED) != 0, &after);
     size_t compound_open = after;
     if (array == ARRAY_WORD_COMPOUND &&
         !shell_source_find_balanced_parentheses(state->input, state->length,
@@ -2865,6 +2882,10 @@ static SHELL_NONNULL(1) shell_error_t
       shell_source_array_elements(body, length);
   shell_source_array_element_t element;
   while (shell_source_next_array_element(body, length, &elements, &element)) {
+    /* Bare list operators and unframed words may be retained for diagnostics,
+     * but neither is a complete array element. */
+    if (require_complete && !element.word)
+      return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
     error = shell_list_validate_substitution_span(body + element.start,
                                                   element.end - element.start,
                                                   depth, require_complete);
@@ -3163,13 +3184,12 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     /* Escapes inside a subscript/body do not quote its outer assignment
      * spelling. Recognize that spelling rather than using a whole-token flag.
      */
-    array_word_t array = array_candidate
-                             ? shell_tokenizer_array_assignment_probe(
-                                   input, input_length, token.position,
-                                   state.assignment_prefix_open, &array_end)
-                             : ARRAY_WORD_NONE;
-    if (subscript_blocked && array == ARRAY_WORD_UNCLASSIFIED)
-      array = ARRAY_WORD_NONE;
+    array_word_t array =
+        array_candidate
+            ? array_assignment_in_role(input, input_length, token.position,
+                                       state.assignment_prefix_open,
+                                       subscript_blocked, &array_end)
+            : ARRAY_WORD_NONE;
     if (array == ARRAY_WORD_COMPOUND || array == ARRAY_WORD_UNCLASSIFIED) {
       /* Array recovery is not modeled. An unresolved subscript cannot prove
        * an outer group/list error, and cannot qualify a recovery prefix. A
@@ -3918,8 +3938,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     if (!shell_token_type_is_redirection(token.type) &&
         token.position >= state.word_end) {
       size_t word_end;
-      /* Scalar indexed-assignment tokens end at '='. Their value fragments
-       * retain the same assignment role through the complete shell word. */
+      /* Array-assignment tokens can have adjacent value fragments. Retain
+       * their assignment role through the complete shell word. */
       if (!shell_tokenizer_word_end(input, input_length, &token, &word_end))
         /* Diagnostic tokenization may retain an unfinished word. Its
          * remaining fragments still consume one lexical role; completeness
