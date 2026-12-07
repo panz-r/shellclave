@@ -114,6 +114,15 @@ fi
     assert cache in Path(result.stdout.rstrip("\n")).parents
     assert Path(result.stdout.rstrip("\n")).is_file()
 
+    # A symlink to the script itself may be outside the scripts directory.
+    file_alias = alias / "reference builder"
+    file_alias.symlink_to(script)
+    result = subprocess.run([str(file_alias), str(cache)], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert cache in Path(result.stdout.rstrip("\n")).parents
+    assert Path(result.stdout.rstrip("\n")).is_file()
+
     # dirname's own output delimiter must not strip pathname newlines.
     newline_alias = alias / "tools trailing\n"
     newline_alias.symlink_to(scripts, target_is_directory=True)
@@ -234,3 +243,38 @@ fi
                             check=True)
     assert Path(result.stdout.rstrip("\n")) == executable
     assert "sleep 8" not in executable.read_text(), "unbounded cached version probe reused"
+
+    # A checksum record at EOF remains valid without a final newline. Cover
+    # both an archive-only manifest and a manifest ending in a patch record.
+    manifest = scripts / "reference-bash.sha256"
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}")
+    cache = root / "unterminated-archive-record"
+    result = subprocess.run([str(script), str(cache)], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.rstrip("\n")).is_file()
+    patch_file = root / "bash53-020"
+    patch_file.write_text(
+        "--- /dev/null\n+++ patched-marker\n@@ -0,0 +1 @@\n+patched\n")
+    patch_digest = hashlib.sha256(patch_file.read_bytes()).hexdigest()
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n"
+                        f"{patch_digest}  {patch_file.name}")
+    # Use the actual patch utility, with a download substitute that selects
+    # the requested artifact. Require the marker during the build.
+    curl.write_text('''#!/bin/bash
+set -eu
+while [ "$1" != --output ]; do shift; done
+case "$2" in
+  */bash53-020) cp "$TEST_PATCH" "$2";;
+  *) cp "$TEST_ARCHIVE" "$2";;
+esac
+''')
+    make.write_text(make.read_text().replace(
+        "set -eu\n", "set -eu\ntest -f patched-marker\n", 1))
+    cache = root / "unterminated-patch-record"
+    result = subprocess.run([str(script), str(cache)],
+                            env=dict(env, TEST_PATCH=str(patch_file)),
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert (cache / "downloads" / patch_file.name).read_bytes() == patch_file.read_bytes()
+    assert Path(result.stdout.rstrip("\n")).is_file()

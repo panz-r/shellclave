@@ -6,8 +6,10 @@ set -euo pipefail
 # Do not let CDPATH output or command substitution's newline stripping
 # change the repository pathname. Resolve the physical parent of the script
 # directory, which may have been reached through a symlink.
-script_parent=$(dirname -- "${BASH_SOURCE[0]}" && printf '.')
-script_parent=${script_parent%$'\n.'}
+# Resolve the script itself as well as symlinked directories.
+script_path=$(readlink -f -- "${BASH_SOURCE[0]}" && printf '.')
+script_path=${script_path%$'\n.'}
+script_parent=${script_path%/*}
 repo_root=$(CDPATH= cd -P -- "$script_parent/.." && printf '%s.' "$PWD")
 repo_root=${repo_root%.}
 manifest="$repo_root/scripts/reference-bash.sha256"
@@ -72,7 +74,7 @@ verify_artifact() {
 
 downloads="$cache_root/downloads"
 mkdir -p "$downloads"
-while read -r checksum filename; do
+while read -r checksum filename || [ -n "$checksum$filename" ]; do
   if [[ "$checksum" == \#* ]] || [ -z "$checksum" ]; then
     continue
   fi
@@ -102,7 +104,7 @@ cleanup() { rm -rf -- "$build_directory"; }
 trap cleanup EXIT
 tar -xzf "$downloads/bash-$release_version.tar.gz" -C "$build_directory"
 source_directory="$build_directory/bash-$release_version"
-while read -r checksum filename; do
+while read -r checksum filename || [ -n "$checksum$filename" ]; do
   case "$filename" in
     bash??-???) patch --directory "$source_directory" --strip 0 \
                      --input "$downloads/$filename" >&2;;
