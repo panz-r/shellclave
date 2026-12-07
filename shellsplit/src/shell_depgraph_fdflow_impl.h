@@ -3794,6 +3794,20 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
   if (!equal)
     DEP_TRACE(SHELLSPLIT_TRACE_FORCE, DEP_ACCESS_INDEX(access));
   *out = routes;
+  if (access == DEP_FD_ACCESS_EFFECT_STATE &&
+      fd.value == DEP_VARIABLE_STATE_EVENT) {
+    /* This is a positional mask, not a set of routes. A missing fact is
+     * the initial (all zero) mask. Only effects definite in both versions
+     * stay definite; effects possible in either version stay possible. */
+    *out = (dep_route_set_t){.count = 4};
+    for (unsigned i = 0; i < 4; ++i) {
+      uint32_t a = routes.count ? routes.routes[i].value : 0;
+      uint32_t b = additional.count ? additional.routes[i].value : 0;
+      out->routes[i] =
+          (dep_fd_route_t){DEP_ROUTE_INHERITED, i < 2 ? a & b : a | b};
+    }
+    return true;
+  }
   if (access == DEP_FD_ACCESS_NAMED_BINDINGS) {
     dep_fd_route_t a = routes.count ? routes.routes[0]
                                     : (dep_fd_route_t){DEP_ROUTE_INHERITED, 0};
@@ -6826,6 +6840,54 @@ bool shellsplit_test_domain_join_contract(void *workspace) {
   dep_route_set_t other = dep_fd_raw_fact(&reversed, journal, dep_fd_numeric(5),
                                           DEP_FD_ACCESS_BINDING);
   return live && closed && fact.count == other.count;
+}
+
+/* Force a join of capability masks rather than a route set, including a
+ * version with no recorded unset. Both operand orders must retain positions. */
+bool shellsplit_test_variable_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *journal = &w->journal;
+  dep_route_state_t initial = {0}, left = {0}, right = {0};
+  dep_route_set_t a = dep_variable_state(&initial, journal), b = a;
+  uint8_t variable = shell_builtin_name_index("RANDOM", 6);
+  uint8_t other = shell_builtin_name_index("SECONDS", 7);
+  uint32_t word = (variable - 1u) / 32u;
+  uint32_t bit = UINT32_C(1) << ((variable - 1u) % 32u);
+  uint32_t other_word = (other - 1u) / 32u;
+  uint32_t other_bit = UINT32_C(1) << ((other - 1u) % 32u);
+  a.routes[word].value |= bit;
+  a.routes[word + 2].value |= bit;
+  a.routes[other_word].value |= other_bit;
+  a.routes[other_word + 2].value |= other_bit;
+  b.routes[other_word].value |= other_bit;
+  b.routes[other_word + 2].value |= other_bit;
+  if (!dep_route_state_append_one(&left, journal,
+                                  dep_fd_numeric(DEP_VARIABLE_STATE_EVENT),
+                                  DEP_FD_ACCESS_EFFECT_STATE, a) ||
+      !dep_route_state_append_one(&right, journal,
+                                  dep_fd_numeric(DEP_VARIABLE_STATE_EVENT),
+                                  DEP_FD_ACCESS_EFFECT_STATE, b))
+    return false;
+  for (unsigned missing = 0; missing < 2; ++missing) {
+    dep_route_state_t rhs = missing ? initial : right;
+    dep_route_set_t expected =
+        missing ? dep_variable_state(&initial, journal) : b;
+    expected.routes[word + 2].value |= bit;
+    expected.routes[other_word + 2].value |= other_bit;
+    for (unsigned reverse = 0; reverse < 2; ++reverse) {
+      dep_route_state_t joined = reverse ? rhs : left;
+      const dep_route_state_t *source = reverse ? &left : &rhs;
+      if (!dep_fd_join(&joined, source, journal))
+        return false;
+      dep_route_set_t actual = dep_variable_state(&joined, journal);
+      if (!dep_route_sets_equal(&actual, &expected) ||
+          dep_variable_properties(variable, &joined, journal) !=
+              shell_builtin_variable_index_properties(variable))
+        return false;
+    }
+  }
+  return true;
 }
 
 /* Two parent versions fork the same private group, and the child versions are

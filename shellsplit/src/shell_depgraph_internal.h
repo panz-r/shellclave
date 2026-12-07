@@ -55,6 +55,7 @@ bool shellsplit_test_process_owned_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_private_entry_join_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_variable_join_contract(void *workspace) SHELL_NONNULL(1);
 /* depth nested conditionals each writing a descriptor of their own: every
  * join combines the version holding the writes inside it with the entry
  * version. True when each descriptor ends joined with its default. */

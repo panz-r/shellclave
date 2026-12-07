@@ -1836,6 +1836,7 @@ int main(void) {
   CHECK(shellsplit_test_domain_join_contract(limits.workspace));
   CHECK(shellsplit_test_nested_join_contract(limits.workspace, 40));
   CHECK(shellsplit_test_private_entry_join_contract(limits.workspace));
+  CHECK(shellsplit_test_variable_join_contract(limits.workspace));
   for (uint32_t count = 8; count <= SHELL_DEP_MAX_NODES; count *= 2) {
     shellsplit_test_source_scan_reset();
     CHECK(shellsplit_test_route_state_contract(limits.workspace, count));
