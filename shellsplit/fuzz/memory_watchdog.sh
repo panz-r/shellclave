@@ -84,8 +84,12 @@ get_cgroup_memory_percent() {
                [ -f "$directory/$limit_file" ]; then
                 current=$(cat "$directory/$usage_file" 2>/dev/null) || current=""
                 max=$(cat "$directory/$limit_file" 2>/dev/null) || max=""
-                if [[ "$current" =~ ^[0-9]+$ && "$max" =~ ^[1-9][0-9]*$ ]]; then
-                    percent=$((current * 100 / max))
+                if [[ "$current" =~ ^[0-9]+$ && "$max" =~ ^(0|[1-9][0-9]*)$ ]]; then
+                    if [ "$max" = 0 ]; then
+                        percent=100
+                    else
+                        percent=$((current * 100 / max))
+                    fi
                     if [ -z "$highest" ] || [ "$percent" -gt "$highest" ]; then
                         highest=$percent
                     fi

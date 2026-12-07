@@ -218,6 +218,49 @@ for watchdog in "$@"; do
         fi
     done
 done
+# A zero hard limit is not unlimited. It leaves no headroom, even when
+# current usage is zero. Test the actual lookup against synthetic procfs and
+# cgroup files without changing a host's limits.
+for watchdog in "$@"; do
+    for version in v1 v2; do
+        for current in 0 95; do
+            result=$(bash -c '
+                source <(sed -n "/^get_cgroup_memory_percent() {/,/^}/p" "$1")
+                version=$2 current_bytes=$3
+                cat() {
+                    case "$1" in
+                        /proc/123/cgroup)
+                            if [ "$version" = v1 ]; then
+                                echo "5:memory:/worker"
+                            else
+                                echo "0::/worker"
+                            fi;;
+                        /sys/fs/cgroup/worker/memory.current|/sys/fs/cgroup/memory/worker/memory.usage_in_bytes)
+                            echo "$current_bytes";;
+                        /sys/fs/cgroup/worker/memory.max|/sys/fs/cgroup/memory/worker/memory.limit_in_bytes)
+                            echo 0;;
+                        *) return 1;;
+                    esac
+                }
+                function [() {
+                    if [[ "$1" == -f ]]; then
+                        case "$2" in
+                            /sys/fs/cgroup/worker/memory.current|/sys/fs/cgroup/worker/memory.max|/sys/fs/cgroup/memory/worker/memory.usage_in_bytes|/sys/fs/cgroup/memory/worker/memory.limit_in_bytes) return 0;;
+                            *) return 1;;
+                        esac
+                    else
+                        builtin [ "$@"
+                    fi
+                }
+                get_cgroup_memory_percent 123
+            ' _ "$watchdog" "$version" "$current")
+            if [ "$result" != 100 ]; then
+                echo "FAIL: $watchdog ignored zero $version limit (usage $current): $result" >&2
+                status=1
+            fi
+        done
+    done
+done
 # Zombies and processes exiting during collection have no VmRSS field.
 # Exercise one monitoring iteration with a synthetic procfs response.
 cat > "$work/missing-rss" <<'EOF'
