@@ -680,16 +680,17 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
   } else {
     const char *current_cwd = g->cwd_buf.data + current_offset;
     size_t cur_len = strlen(current_cwd);
-    size_t prefix_len = cur_len ? cur_len + 1 : 0;
+    bool separator = cur_len && current_cwd[cur_len - 1] != '/';
+    size_t prefix_len = cur_len + separator;
     if (prefix_len + rel_len >= sizeof(temp_path)) {
       *status |= SHELL_DEP_STATUS_TRUNCATED;
       return current_offset;
     }
 
-    if (cur_len) {
+    if (cur_len)
       memcpy(temp_path, current_cwd, cur_len);
+    if (separator)
       temp_path[cur_len] = '/';
-    }
     memcpy(temp_path + prefix_len, rel, rel_len);
     temp_path[prefix_len + rel_len] = '\0';
   }

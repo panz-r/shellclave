@@ -12186,6 +12186,28 @@ TEST(normalized_cwd_capacity) {
   pass_count++;
 }
 
+TEST(cwd_root_separator_capacity) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.cwd_buf_size = sizeof("/");
+  /* Exactly fits the raw join buffer, provided the root's existing slash
+   * is not duplicated. The normalized identity needs only two bytes. */
+  char source[SHELL_DEP_CWD_BUF_SIZE + 32] = "cd ";
+  size_t end = 3;
+  for (size_t i = 0; i < (SHELL_DEP_CWD_BUF_SIZE - 2) / 2; i++) {
+    source[end++] = '.';
+    source[end++] = '/';
+  }
+  strcpy(source + end, " && cat ./x");
+  ASSERT(shell_dep_graph_parse(source, strlen(source), "/", &limits, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.cwd_buf.len == sizeof("/") && !strcmp(graph.cwd_buf.data, "/"));
+  uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(arg != UINT32_MAX && graph.nodes[graph.edges[arg].from].cmd.cwd_known);
+  pass_count++;
+}
+
 TEST(validation_rejects_numeric_self_dup) {
   shell_dep_graph_t graph;
   ASSERT(parse("exec 3>out; exec 4>&3", &graph) == SHELL_DEP_OK);
@@ -16639,6 +16661,7 @@ int main(int argc, char **argv) {
   RUN(recursive_cwd_pool_dedup);
   RUN(validation_rejects_non_cd_cwd_edge);
   RUN(normalized_cwd_capacity);
+  RUN(cwd_root_separator_capacity);
   RUN(validation_rejects_numeric_self_dup);
   RUN(validation_rejects_duplicate_cwd_transition);
   RUN(validation_rejects_non_if_branching_list_successors);
