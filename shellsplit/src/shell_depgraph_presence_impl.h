@@ -13,7 +13,8 @@ static SHELL_NONNULL(2) unsigned dep_presence_root(
                                            DEP_FD_ACCESS_VARIABLE_PRESENCE);
   if (entry) {
     dep_fd_route_t fact = journal->arena->snapshots[entry - 1].routes[0];
-    if (fact.value == generation)
+    if (fact.value == generation ||
+        (fact.kind == DEP_ROUTE_DYNAMIC && fact.value == UINT32_MAX))
       return fact.kind == DEP_ROUTE_INHERITED     ? SHELL_TEST_TRUE
              : fact.kind == DEP_ROUTE_UNAVAILABLE ? SHELL_TEST_FALSE
                                                   : 3u;
@@ -38,6 +39,7 @@ static SHELL_NONNULL(1,
                      3) int dep_presence_writer_compare(const void *context,
                                                         uint32_t index,
                                                         const void *pending) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
   const dep_route_journal_t *journal = context;
   const dep_presence_writer_t *a = &journal->arena->presence_writers[index],
                               *b = pending;
@@ -56,9 +58,11 @@ static SHELL_NONNULL(1, 3) uint32_t
                        journal->arena->presence_writer_root, candidate,
                        DEP_PRESENCE_WRITER_CAPACITY,
                        dep_presence_writer_compare, journal, &key, &match);
-  if (match == candidate)
+  if (match == candidate) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
     journal->arena->presence_writers[journal->arena->presence_writer_count++] =
         key;
+  }
   return match;
 }
 
@@ -89,7 +93,9 @@ static SHELL_NONNULL(1, 2) bool dep_presence_put(dep_route_state_t *state,
         old ? &journal->arena->snapshots[old - 1] : NULL;
     uint32_t identity = stamp;
     if (!operation && previous && previous->count > 1 &&
-        previous->routes[0].value == generation)
+        (previous->routes[0].value == generation ||
+         (previous->routes[0].kind == DEP_ROUTE_DYNAMIC &&
+          previous->routes[0].value == UINT32_MAX)))
       identity = previous->routes[1].value;
     dep_route_set_t fact = {.count = 2};
     fact.routes[0] =

@@ -89,6 +89,12 @@ bool shellsplit_test_partial_undo_failure_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_read_capture_join_contract(void *workspace)
     SHELL_NONNULL(1);
+bool shellsplit_test_presence_writer_join_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_observation_export_join_contract(void *workspace)
+    SHELL_NONNULL(1);
+bool shellsplit_test_observation_index_work_contract(void *workspace)
+    SHELL_NONNULL(1);
 /* depth nested conditionals each writing a descriptor of their own: every
  * join combines the version holding the writes inside it with the entry
  * version. True when each descriptor ends joined with its default. */

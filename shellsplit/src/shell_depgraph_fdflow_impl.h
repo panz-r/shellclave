@@ -3948,9 +3948,18 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
   }
   if (!equal && access == DEP_FD_ACCESS_VARIABLE_PRESENCE) {
     /* A presence read takes one fact, so a joined name is unknown. Differing
-     * epochs (key 0) take a generation no entry carries, which reads every
-     * name without an agreeing entry as unknown too. */
+     * epochs (key 0) take a generation no entry carries. A named executable
+     * presence fact also carries a writer stamp: uncertainty about a local
+     * write is not evidence that the binding came unchanged from entry. */
     dep_route_set_set(out, (dep_fd_route_t){DEP_ROUTE_DYNAMIC, UINT32_MAX});
+    if (fd.value == SHELL_DEP_FD_NAMED &&
+        (routes.count > 1 || additional.count > 1)) {
+      uint32_t a = routes.count > 1 ? routes.routes[1].value : 0;
+      uint32_t b = additional.count > 1 ? additional.routes[1].value : 0;
+      out->count = 2;
+      out->routes[1] =
+          (dep_fd_route_t){DEP_ROUTE_INHERITED, a == b ? a : UINT32_MAX};
+    }
     return true;
   }
   if (!equal && access == DEP_FD_ACCESS_PRIVATE_ENTRY &&
@@ -7612,6 +7621,110 @@ bool shellsplit_test_read_capture_join_contract(void *workspace) {
     return false;
   joined = right;
   return !dep_fd_join(&joined, &left, j);
+}
+
+/* Local writes with differing provenance must not turn a subsequent child
+ * predicate into a constraint on an unchanged inherited binding. */
+bool shellsplit_test_presence_writer_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_fd_ref_t name = {.name = "x", .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  dep_route_state_t left = {0}, right = {0};
+  if (!dep_read_observe(&j->read_observations, name,
+                        DEP_READ_OBSERVE_PRESENCE) ||
+      !dep_test_store_word(&left, j, SHELL_DEP_FD_NONE,
+                           DEP_FD_ACCESS_PRIVATE_SCOPE, DEP_ROUTE_INHERITED,
+                           UINT32_MAX))
+    return false;
+  right = left;
+  if (!dep_presence_store(&left, j, name, SHELL_TEST_TRUE, "first write") ||
+      !dep_presence_store(&right, j, name, SHELL_TEST_FALSE, "second write"))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_route_state_t joined = reverse ? right : left;
+    bool possible = false;
+    if (!dep_fd_join(&joined, reverse ? &left : &right, j) ||
+        !dep_presence_assume(&joined, j, name, SHELL_TEST_TRUE, &possible) ||
+        !possible ||
+        dep_fd_raw_fact(&joined, j,
+                        dep_fd_numeric(DEP_OBSERVATION_ROOT_EVENT + 1),
+                        DEP_FD_ACCESS_PRIVATE_ENTRY)
+            .count)
+      return false;
+    /* A second predicate must not wash out the uncertain writer either. */
+    if (!dep_presence_assume(&joined, j, name, SHELL_TEST_TRUE, &possible) ||
+        !possible ||
+        dep_fd_raw_fact(&joined, j,
+                        dep_fd_numeric(DEP_OBSERVATION_ROOT_EVENT + 1),
+                        DEP_FD_ACCESS_PRIVATE_ENTRY)
+            .count)
+      return false;
+  }
+  return true;
+}
+
+bool shellsplit_test_observation_export_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_fd_ref_t name = {.name = "x", .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  dep_route_state_t left = {0}, right = {0};
+  dep_route_set_t fact = {0};
+  dep_route_set_set(&fact,
+                    (dep_fd_route_t){DEP_ROUTE_INHERITED, SHELL_TEST_TRUE});
+  if (!dep_observation_remember(&left, j, name, DEP_FD_ACCESS_VARIABLE_PRESENCE,
+                                fact))
+    return false;
+  fact.routes[0].value = SHELL_TEST_FALSE;
+  if (!dep_observation_remember(&right, j, name,
+                                DEP_FD_ACCESS_VARIABLE_PRESENCE, fact))
+    return false;
+  dep_observation_transfer_t transfer = {0};
+  dep_observation_index_t index = {0};
+  dep_observation_clause_t clause = {0};
+  dep_fd_ref_t holder = dep_fd_numeric(DEP_OBSERVATION_ROOT_EVENT + 1);
+  dep_route_set_t root =
+      dep_fd_raw_fact(&left, j, holder, DEP_FD_ACCESS_PRIVATE_ENTRY);
+  if (!root.count ||
+      !dep_observation_export_conditions(&transfer, &clause, j,
+                                         root.routes[0].value, 0, &index) ||
+      !clause.conditions ||
+      transfer.conditions[clause.conditions - 1].value != SHELL_TEST_TRUE)
+    return false;
+  if (!dep_fd_join(&left, &right, j))
+    return false;
+  root = dep_fd_raw_fact(&left, j, holder, DEP_FD_ACCESS_PRIVATE_ENTRY);
+  clause.conditions = 0;
+  return root.count == 1 &&
+         dep_observation_export_conditions(&transfer, &clause, j,
+                                           root.routes[0].value, 0, &index) &&
+         !clause.conditions;
+}
+
+bool shellsplit_test_observation_index_work_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_fd_ref_t name = {.name = "x", .name_len = 1, .value = SHELL_DEP_FD_NAMED};
+  dep_observation_transfer_t transfer = {0};
+  dep_observation_index_t index = {0};
+  dep_observation_condition_t condition = {.fd = name,
+                                           .value = SHELL_TEST_TRUE};
+  dep_observation_clause_t clause = {.status = DEP_STATUS_MAY_SUCCEED};
+  static const char writer[] = "write";
+  shellsplit_test_source_scan_reset();
+  if (!dep_presence_writer(j, name, writer) ||
+      !dep_observation_condition_intern(&transfer, &index, condition) ||
+      !dep_observation_clause_intern(&transfer, &index, clause) ||
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX) !=
+          3)
+    return false;
+  return dep_presence_writer(j, name, writer) &&
+         dep_observation_condition_intern(&transfer, &index, condition) &&
+         dep_observation_clause_intern(&transfer, &index, clause) &&
+         shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX) == 6;
 }
 
 #endif

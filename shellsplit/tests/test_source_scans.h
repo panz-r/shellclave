@@ -105,6 +105,8 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS,
   /* Comparisons against previously published resolved edges. */
   SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN,
+  /* Presence writer and portable observation indexes: visits/inserts. */
+  SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

@@ -8741,6 +8741,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_observation_apply(
  * AVL indexes bound lookup independently of imported path/record count. */
 static int dep_observation_condition_compare(const void *context,
                                              uint32_t index, const void *key) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
   const dep_observation_transfer_t *transfer = context;
   const dep_observation_condition_t *a = &transfer->conditions[index];
   const dep_observation_condition_t *b = key;
@@ -8761,13 +8762,16 @@ static SHELL_NONNULL(1, 2) uint32_t
       index->condition_index, index->condition_root, candidate,
       DEP_OBSERVATION_CONDITION_CAPACITY, dep_observation_condition_compare,
       transfer, &condition, &match);
-  if (match == candidate)
+  if (match == candidate) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
     transfer->conditions[transfer->condition_count++] = condition;
+  }
   return match;
 }
 
 static int dep_observation_clause_compare(const void *context, uint32_t index,
                                           const void *key) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
   const dep_observation_transfer_t *transfer = context;
   const dep_observation_clause_t *a = &transfer->clauses[index];
   const dep_observation_clause_t *b = key;
@@ -8787,8 +8791,10 @@ static SHELL_NONNULL(1, 2) uint32_t
       shell_avl_insert(index->clause_index, index->clause_root, candidate,
                        SHELL_DEP_MAX_NODES * 5, dep_observation_clause_compare,
                        transfer, &clause, &match);
-  if (match == candidate)
+  if (match == candidate) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_OBSERVATION_INDEX);
     transfer->clauses[transfer->clause_count++] = clause;
+  }
   return match;
 }
 
@@ -8816,7 +8822,12 @@ static bool dep_observation_export_entry(void *context, dep_fd_ref_t fd,
                               dep_observation_export_entry, walk);
   /* Only presence is returned to the parent. A child's read outcome does
    * not refine the parent's descriptor or argument facts. */
-  if (access != DEP_FD_ACCESS_VARIABLE_PRESENCE)
+  if (access != DEP_FD_ACCESS_VARIABLE_PRESENCE || fact->count != 1 ||
+      fact->routes[0].kind != DEP_ROUTE_INHERITED ||
+      (fact->routes[0].value != SHELL_TEST_TRUE &&
+       fact->routes[0].value != SHELL_TEST_FALSE))
+    /* A widened observation is not a predicate and cannot refine the parent.
+     * In particular UINT32_MAX is an internal unknown-generation marker. */
     return true;
   dep_observation_condition_t condition = {.fd = fd,
                                            .next = walk->clause->conditions,
