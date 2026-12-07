@@ -5055,6 +5055,207 @@ static bool transform_source_owned_boundaries(void) {
   return true;
 }
 
+/* An owned case terminator still cannot be a missing redirect's operand. */
+static bool case_terminator_redirect_operand(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; case x in x) >;; esac)",
+      "echo $(while :; do :; done; case x in x) : >&;& esac)",
+      "echo $(while :; do case x in x) : <<<;;& y) :;; esac; done)",
+      "while :; do :; done; case x in x) >;; esac",
+  };
+  static const char *const valid[] = {
+      "echo $(while :; do :; done; case x in x) >f;; esac)",
+      "echo $(while :; do :; done; case x in x) : >';&';& esac)",
+      "echo $(while :; do case x in x) : <<<'x';;& y) :;; esac; done)",
+      "while :; do :; done; case x in x) >\\;\\;;; esac",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool list_loop_multiline_in(void) {
+  static const char *const valid[] = {
+      "for x\nin a; do :; done",          "select x\nin a; do :; done",
+      "for x # header\nin a; do :; done", "for x\n\nin *; do :; done",
+      "echo $(for x\nin a; do :; done)",  "for x\nin; do :; done",
+  };
+  static const char *const invalid[] = {
+      "for x;\nin a; do :; done",
+      "while :; in a; do :; done",
+      "for x\nin a; in b; do :; done",
+      "for x\nin a; do in a; done",
+  };
+  bool ok =
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  ok &= strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                             SHELL_EPARSE);
+  CHECK(ok);
+  return true;
+}
+
+static bool coproc_initial_reserved_word(void) {
+  static const char *const invalid[] = {
+      "coproc coproc :",
+      "coproc function f { :; }",
+      "echo $(coproc coproc :)",
+      "echo $(coproc function f { :; })",
+  };
+  static const char *const valid[] = {
+      "coproc 'coproc' :",
+      "coproc 'function' f",
+      "coproc { coproc :; }",
+      "coproc time :",
+      "coproc W case x in x) :;; esac",
+      "coproc W [[ x ]]",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool coproc_second_reserved_word(void) {
+  static const char *const invalid[] = {
+      "coproc W ! :",  "coproc W coproc :", "coproc : function",
+      "coproc : then", "coproc : done",     "echo $(coproc W ! :)",
+  };
+  static const char *const valid[] = {
+      "coproc W '!':",       "coproc W !word",
+      "coproc : 'function'", "coproc : 'then'",
+      "coproc W time :",     "coproc a=1 !",
+      "coproc >f !",         "coproc W if :; then :; fi",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool compound_loop_condition_ranges(void) {
+  static const char *const valid[] = {
+      "while (:) do :; done",
+      "while { :; } do :; done",
+      "while if :; then :; fi do :; done",
+      "while case x in x) :;; esac do :; done",
+      "until (:) do (:) done",
+      "while (:) do a=*; done",
+      "while (:) do a[1|2]=v; done",
+      "while { :; } do a=*; done",
+  };
+  bool ok =
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
+    ok &= check_case_lexical_features(
+        valid[i], SHELL_FEAT_LOOPS | SHELL_FEAT_GROUP,
+        SHELL_FEAT_GLOBS | SHELL_FEAT_PIPELINE, 0, 0);
+  CHECK(ok);
+  return true;
+}
+
+static bool short_loop_header_range_retained(void) {
+  static const char *const valid[] = {
+      "for x do (:) done",
+      "for x do { :; } done",
+      "for x do if :; then :; fi done",
+      "select x do (:) done",
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    ok &= check_case_lexical_features(
+        valid[i], SHELL_FEAT_LOOPS | SHELL_FEAT_GROUP, 0, 0, 0);
+    shell_parse_result_t result;
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    CHECK(shell_parse_fast(valid[i], strlen(valid[i]), &limits, &result) ==
+          SHELL_OK);
+    CHECK(result.count && result.cmds[0].start == 0);
+    CHECK(result.group_count && result.groups[0].first_command > 0);
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool coproc_declaration_array_token(void) {
+  static const char *const valid[] = {
+      "coproc W declare a=(x)#foo",
+      "coproc W export a=(x)",
+      "coproc \"W\" declare a=(x)",
+      "coproc : local a=(x)",
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    ok &= check_case_lexical_features(valid[i], SHELL_FEAT_ARRAY,
+                                      SHELL_FEAT_GROUP, 0, 0);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, valid[i], strlen(valid[i]), NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    ok &= token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT;
+  }
+  ok &= check_case_lexical_features("echo $(coproc W declare a=(x)#foo)",
+                                    SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL,
+                                    SHELL_FEAT_GROUP, 0, 0);
+  ok &= check_case_lexical_features("coproc W declare a=(*)",
+                                    SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS,
+                                    SHELL_FEAT_GROUP, 1, 0);
+  CHECK(ok);
+  return true;
+}
+
+static bool unauthorized_compound_assignment_group(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; do :; done; : x=(a))",
+      "echo $(while :; do :; done; > x=(a))",
+      "echo $(while :; do :; done; echo declare a=(x))",
+      "while :; do echo a=(x); done",
+      "coproc W echo a=(x)",
+  };
+  static const char *const valid[] = {
+      "echo $(while :; do :; done; x=1 a=(x))",
+      "while :; do declare a=(x); done",
+      "while :; do echo 'a=(x)'; done",
+      "coproc W declare a=(x)#foo",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+static bool coproc_declaration_pathname_role(void) {
+  static const char *const literal[] = {
+      "coproc W declare a=*",        "coproc W declare a[0]=*",
+      "coproc W export a=*",         "coproc W local a=@(x)",
+      "coproc W readonly a=${v:-*}", "coproc \"W\" typeset a=*",
+  };
+  static const char *const patterns[] = {
+      "coproc W echo a=*",
+      "coproc W \"declare\" a=*",
+      "coproc W declare a=$(echo *)",
+      "coproc * declare a=*",
+      "coproc ${v:-*} declare a=*",
+      "coproc @(a) declare a=*",
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(literal) / sizeof(*literal); ++i)
+    ok &= check_case_lexical_features(
+        literal[i], 0, SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0, 0);
+  for (size_t i = 0; i < sizeof(patterns) / sizeof(*patterns); ++i)
+    ok &= check_case_lexical_features(
+        patterns[i], i == 5 ? SHELL_FEAT_EXTGLOB : SHELL_FEAT_GLOBS, 0, 1, 0);
+  CHECK(ok);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -5067,6 +5268,16 @@ int main(void) {
       {"conditional marker order", conditional_marker_order},
       {"conditional marker scope", conditional_marker_scope},
       {"mixed group delimiter order", mixed_group_delimiter_order},
+      {"case terminator redirect operand", case_terminator_redirect_operand},
+      {"list loop multiline in", list_loop_multiline_in},
+      {"coproc initial reserved word", coproc_initial_reserved_word},
+      {"coproc second reserved word", coproc_second_reserved_word},
+      {"compound loop condition ranges", compound_loop_condition_ranges},
+      {"short loop header range retained", short_loop_header_range_retained},
+      {"coproc declaration array token", coproc_declaration_array_token},
+      {"unauthorized compound assignment group",
+       unauthorized_compound_assignment_group},
+      {"coproc declaration pathname role", coproc_declaration_pathname_role},
       {"pending conditional operand", pending_conditional_operand},
       {"pending loop operand", pending_loop_operand},
       {"pending pipe negation role", pending_pipe_negation_role},

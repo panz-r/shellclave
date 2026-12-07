@@ -2193,6 +2193,7 @@ typedef struct {
   control_frame_t type;
   bool body_started;
   bool case_selector_seen;
+  bool word_list_loop;
   bool misplaced_marker;
   size_t list_start;
 } control_frame_state_t;
@@ -2368,6 +2369,14 @@ static SHELL_NONNULL(1) shell_control_syntax_t
         saw_control = true;
         continue;
       }
+      /* A newline after the loop variable does not terminate a list-loop
+       * header. The strict header validator establishes whether `in` is
+       * eligible; this classifier must not treat it as an orphan keyword. */
+      if (frame->type == CONTROL_FRAME_LOOP && frame->word_list_loop &&
+          !frame->body_started && keyword == SHELL_KEYWORD_IN) {
+        command_start = false;
+        continue;
+      }
       bool loop_marker =
           frame->type == CONTROL_FRAME_LOOP &&
           (keyword == SHELL_KEYWORD_DO || keyword == SHELL_KEYWORD_DONE);
@@ -2469,6 +2478,38 @@ static SHELL_NONNULL(1) shell_control_syntax_t
           shell_source_match_pipeline_negator(input, input_length, after,
                                               &negator_after))
         return SHELL_CONTROL_SYNTAX_PREFIX;
+      /* COPROC accepts a simple command or a shell compound, not another
+       * coprocess or a function definition. After a WORD Bash also permits
+       * a reserved compound introducer for a named coprocess; a reserved
+       * non-compound word there cannot instead be an argument. */
+      if (list_parses_case) {
+        const shell_keyword_t *first =
+            shell_source_keyword(input, input_length, after, NULL);
+        if (first &&
+            !shell_source_compound_command_start(input, input_length, after))
+          return SHELL_CONTROL_SYNTAX_INCOMPLETE;
+        if (!shell_source_compound_command_start(input, input_length, after)) {
+          size_t word_end, equals;
+          if (shell_source_skip_shell_word(input, input_length, after,
+                                           &word_end) &&
+              word_end > after &&
+              !shell_source_assignment_equals(input + after, word_end - after,
+                                              &equals)) {
+            size_t second = shell_source_skip_inline_continuations(
+                input, input_length, word_end);
+            const shell_keyword_t *next =
+                shell_source_keyword(input, input_length, second, NULL);
+            if ((next ||
+                 shell_source_match_pipeline_negator(input, input_length,
+                                                     second, NULL) ||
+                 shell_source_match_plain_word(input, input_length, second, "}",
+                                               1, NULL)) &&
+                !shell_source_compound_command_start(input, input_length,
+                                                     second))
+              return SHELL_CONTROL_SYNTAX_INCOMPLETE;
+          }
+        }
+      }
       /* The diagnostic classifier historically treats a compound coprocess
        * as unsupported immediately. Strict validation uses framed cases and
        * must continue through its body and any following lists. */
@@ -2502,6 +2543,8 @@ static SHELL_NONNULL(1) shell_control_syntax_t
           .type = frame,
           .body_started = false,
           .case_selector_seen = false,
+          .word_list_loop =
+              keyword == SHELL_KEYWORD_FOR || keyword == SHELL_KEYWORD_SELECT,
           .misplaced_marker = false,
           .list_start = token.position + token.length,
       };
@@ -2858,6 +2901,9 @@ static bool full_redirect_operands_have_inline_boundaries(const char *input,
            token.type == SHELL_TOKEN_AND || token.type == SHELL_TOKEN_OR ||
            token.type == SHELL_TOKEN_SEMICOLON ||
            token.type == SHELL_TOKEN_BACKGROUND ||
+           token.type == SHELL_TOKEN_CASE_TERMINATE ||
+           token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+           token.type == SHELL_TOKEN_CASE_TEST_NEXT ||
            token.type == SHELL_TOKEN_GROUP_START ||
            token.type == SHELL_TOKEN_SUBSHELL_START))
         return false;
@@ -3370,16 +3416,9 @@ shell_list_validate_substitutions(const char *input, size_t input_length,
         group_needs_content = false;
       }
       if (group_open && !declarator) {
-        /* A separate group cannot follow a committed simple command.
-         * Leave adjacent assignment-shaped openers to word framing: the
-         * unsupported declaration/coprocess path can still expose those as
-         * raw parentheses instead of an array-assignment token. */
-        bool assignment_shaped =
-            token.start[0] == '(' && prior_word_end &&
-            input[prior_word_end - 1] == '=' &&
-            shell_source_skip_escaped_line_endings(
-                input, input_length, prior_word_end) == token.position;
-        if (!at_command && !assignment_shaped)
+        /* Only the lexer can recognize a compound assignment. A group
+         * opener after a simple command cannot stand in for one. */
+        if (!at_command)
           return SHELL_EPARSE;
         if (group_depth == SHELL_MAX_GROUPS)
           return SHELL_ETRUNC;
@@ -4997,7 +5036,8 @@ typedef struct {
 static SHELL_NONNULL(2) bool pathname_loop_introducer(
     pathname_loop_cursor_t *cursor, const shell_lex_word_view_t *word) {
   if (!cursor || cursor->exhausted ||
-      (word->span.start[0] != 'w' && word->span.start[0] != 'u' &&
+      (cursor->state.lexical_case_phase != LEXICAL_PENDING_COPROC_BODY &&
+       word->span.start[0] != 'w' && word->span.start[0] != 'u' &&
        word->span.start[0] != 'd' && word->span.start[0] != 'c'))
     return false;
   while (!cursor->ready || cursor->token.position < word->span.position) {
@@ -5013,8 +5053,7 @@ static SHELL_NONNULL(2) bool pathname_loop_introducer(
       cursor->token.length != word->span.length)
     return false;
   if (cursor->state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY &&
-      token_is_plain_word(cursor->state.input, cursor->state.length,
-                          &cursor->token, "coproc"))
+      cursor->token.position < cursor->state.lexical_case_data_end)
     return true;
   if (!cursor->state.lexical_command_position || cursor->state.loop_depth <= 0)
     return false;
@@ -5044,7 +5083,8 @@ static SHELL_NONNULL(1) void note_pathname_features(
       words.prefix_open = true;
       words.declaration_operands = false;
       words.redirect_pending = false;
-      continue;
+      /* The WORD preceding a coprocess declaration may itself contain
+       * patterns. Restore the next word's role without hiding this one. */
     }
     if (shell_lex_word_suppresses_pathname(&word) ||
         (here_string && word.role == SHELL_LEX_ROLE_REDIRECT_OPERAND))

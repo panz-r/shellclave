@@ -2204,7 +2204,13 @@ static inline SHELL_NONNULL(1) size_t
   }
   if (shell_source_skip_shell_word(input, length, start, &end) && end > start) {
     size_t body = shell_source_skip_inline_continuations(input, length, end);
-    if (shell_source_compound_command_start(input, length, body))
+    /* Bash permits reserved and declaration-command recognition after
+     * COPROC WORD. Even when that WORD ultimately becomes the simple
+     * command name, the following declaration spelling establishes the
+     * lexer role for its assignment operands. Keep the WORD in diagnostic
+     * source ranges; only its following lexical context is restored. */
+    if (shell_source_compound_command_start(input, length, body) ||
+        shell_source_plain_declaration_command(input, length, body, NULL))
       return body;
   }
   return start;

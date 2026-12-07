@@ -331,8 +331,9 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
       context->token_pathname_suppressed = true;
   }
   context->ready = true;
-  if (context->token.start[0] == 'd' && before_command_position &&
-      context->state.lexical_command_position &&
+  if ((context->token.start[0] == 'd' || context->token.start[0] == 'w' ||
+       context->token.start[0] == 'u') &&
+      before_command_position && context->state.lexical_command_position &&
       context->state.loop_depth > 0) {
     size_t after;
     const shell_keyword_t *keyword =
@@ -340,7 +341,9 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
                              context->token.position, &after);
     context->token_loop_introducer =
         keyword && after == context->token.position + context->token.length &&
-        keyword->kind == SHELL_KEYWORD_DO;
+        (keyword->kind == SHELL_KEYWORD_DO ||
+         keyword->kind == SHELL_KEYWORD_WHILE ||
+         keyword->kind == SHELL_KEYWORD_UNTIL);
   }
   if (shell_token_type_is_separator(context->token.type) ||
       shell_token_type_is_expression_command(context->token.type) ||
@@ -1966,6 +1969,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   uint32_t subcmd_start = 0;
   uint32_t fragment_start = UINT32_MAX;
   uint32_t loop_body_start = UINT32_MAX;
+  uint32_t loop_list_start = UINT32_MAX;
   uint8_t fragment_prefix = 0;
   /* Emitted fragments are not stage boundaries. Keep their grammar context
    * across inline documents; prefix facts come from the forward iterator. */
@@ -2060,9 +2064,13 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       fast_case_boundary(&documents, pos, true);
       continue;
     }
-    if (!in_quotes && c == 'd' && fast_lexical_token_at(&documents, pos) &&
-        documents.token_loop_introducer)
-      loop_body_start = pos;
+    if (!in_quotes && (c == 'd' || c == 'w' || c == 'u') &&
+        fast_lexical_token_at(&documents, pos) &&
+        documents.token_loop_introducer) {
+      loop_list_start = pos;
+      if (c == 'd')
+        loop_body_start = pos;
+    }
     if (!in_quotes && (c == '(' || c == '[') &&
         fast_lexical_token_at(&documents, pos) &&
         (documents.token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
@@ -2282,10 +2290,14 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
          documents.token.type == SHELL_TOKEN_GROUP_END ||
          documents.token.type == SHELL_TOKEN_SUBSHELL_START ||
          documents.token.type == SHELL_TOKEN_SUBSHELL_END);
+    bool loop_list_prefix =
+        loop_list_start != UINT32_MAX && loop_list_start >= subcmd_start &&
+        loop_list_start < pos && documents.before_prefix_open;
     bool command_boundary =
         delimiter_token &&
         (structural_delimiter || documents.before_prefix_open) &&
         (only_whitespace_before_delimiter || documents.token_pending_command ||
+         loop_list_prefix ||
          (execution_pipeline_start && documents.before_prefix_open)) &&
         (!directly_after_closed_group || documents.token_pending_command);
     /* When a compound is itself a later pipeline member, its first inner
@@ -2319,9 +2331,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         /* Preserve unsupported coproc prefixes and unseparated loop headers
          * when the following case acquires its own structural descriptor. */
         if ((documents.token_pending_command ||
-             (loop_body_start != UINT32_MAX && loop_body_start < pos &&
-              loop_body_start >
-                  fast_range_trim_start(cmd, subcmd_start, pos))) &&
+             (loop_list_start != UINT32_MAX && loop_list_start < pos &&
+              loop_list_start >= subcmd_start)) &&
             subcmd_start < pos)
           FLUSH_PENDING_RANGE();
         shell_source_case_header_t header;
@@ -2399,12 +2410,13 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         documents.token_keyword != SHELL_KEYWORD_NONE &&
         documents.token_keyword != SHELL_KEYWORD_ESAC &&
         (documents.before_syntax_end <= subcmd_start ||
-         documents.token_after_compound ||
+         documents.token_after_compound || loop_list_prefix ||
          (execution_pipeline_start && documents.before_prefix_open))) {
       shell_keyword_kind_t keyword = documents.token_keyword;
       /* A conditional or arithmetic command still pending ends at the keyword
        * that follows it directly. */
-      if ((documents.token_after_compound || documents.token_pending_command) &&
+      if ((documents.token_after_compound || documents.token_pending_command ||
+           loop_list_prefix) &&
           subcmd_start < pos)
         FLUSH_PENDING_RANGE();
       uint32_t keyword_end =
@@ -2512,7 +2524,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     }
     if (!in_quotes && arith_depth == 0 && substitution_paren_depth == 0 &&
         brace_open && command_boundary) {
-      if (documents.token_pending_command && subcmd_start < pos)
+      if ((documents.token_pending_command || loop_list_prefix) &&
+          subcmd_start < pos)
         FLUSH_PENDING_RANGE();
       if (brace_group_stack_depth == SHELL_MAX_SUBCOMMANDS) {
         result->status = SHELL_STATUS_ERROR;
@@ -2748,7 +2761,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
           result->count = subcmd_idx;
           return SHELL_EPARSE;
         }
-        if (documents.token_pending_command && subcmd_start < pos)
+        if ((documents.token_pending_command || loop_list_prefix) &&
+            subcmd_start < pos)
           FLUSH_PENDING_RANGE();
         paren_depth++;
         if (pos > 0 && (cmd[pos - 1] == '$' || cmd[pos - 1] == '<' ||
