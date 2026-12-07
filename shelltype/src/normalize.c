@@ -1906,10 +1906,15 @@ static bool span_has_regex_metachar(st_text_span_t token) {
   return false;
 }
 
-/* Character classes have an inner closing bracket that is not the end of
- * the enclosing bracket expression. Recognize the fixed Bash class names
- * with bounded lookahead. */
-static size_t span_glob_character_class_length(st_text_span_t token) {
+/* POSIX bracket subexpressions have an inner closing bracket that is not
+ * the end of the enclosing expression. Recognize fixed Bash class names and
+ * single-byte ASCII collating symbols/equivalence classes with bounded
+ * lookahead; do not infer locale-dependent multi-character elements. */
+static size_t span_glob_bracket_atom_length(st_text_span_t token) {
+  if (token.length >= 5 && (token.data[1] == '.' || token.data[1] == '=') &&
+      (unsigned char)token.data[2] > 0 && (unsigned char)token.data[2] < 128 &&
+      token.data[3] == token.data[1] && token.data[4] == ']')
+    return 5;
   static const char *const classes[] = {
       "[:alnum:]", "[:alpha:]", "[:ascii:]", "[:blank:]", "[:cntrl:]",
       "[:digit:]", "[:graph:]", "[:lower:]", "[:print:]", "[:punct:]",
@@ -1937,9 +1942,12 @@ static bool span_is_glob_pattern(st_text_span_t token) {
     if (escaped)
       c = token.data[++i];
     if (!escaped && c == '[' && states) {
-      size_t length = span_glob_character_class_length(
+      size_t length = span_glob_bracket_atom_length(
           (st_text_span_t){token.data + i, token.length - i});
       if (length) {
+        for (size_t j = 0; j < length; j++)
+          if (memchr(operators, token.data[i + j], sizeof(operators) - 1))
+            pending_operator = true;
         states = BODY;
         i += length - 1;
         continue;

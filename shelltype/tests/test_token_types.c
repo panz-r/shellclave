@@ -3166,7 +3166,8 @@ static int test_classifier_shape_regressions(void) {
   } cases[] = {
 #define ACCEPT(text, type) {text, sizeof(text) - 1, type, false, false}
 #define REJECT(text, type) {text, sizeof(text) - 1, type, true, false}
-#define OPTION(text) {text, sizeof(text) - 1, ST_TYPE_LONGOPT, false, true}
+#define DIRECT(text, type) {text, sizeof(text) - 1, type, false, true}
+#define OPTION(text) DIRECT(text, ST_TYPE_LONGOPT)
       ACCEPT("alice@example.com", ST_TYPE_EMAIL),
       ACCEPT("alice.smith@example.org", ST_TYPE_EMAIL),
       ACCEPT("alice@example.se", ST_TYPE_EMAIL),
@@ -3285,6 +3286,12 @@ static int test_classifier_shape_regressions(void) {
       ACCEPT("[|[:digit:]]", ST_TYPE_GLOB),
       ACCEPT("[[:digit:]]|*", ST_TYPE_LITERAL),
       ACCEPT("[|[:digit:]", ST_TYPE_LITERAL),
+      DIRECT("[[=a=]|]", ST_TYPE_GLOB),
+      ACCEPT("[[.a.]|]", ST_TYPE_GLOB),
+      DIRECT("[|[=a=]", ST_TYPE_LITERAL),
+      REJECT("[|[.a.]", ST_TYPE_GLOB),
+      REJECT("[[.a.]]|*", ST_TYPE_GLOB),
+      DIRECT("[[=a=]]", ST_TYPE_GLOB),
       ACCEPT("[unterminated", ST_TYPE_LITERAL),
       OPTION("--output=file.txt"),
       OPTION("--file=/tmp/x"),
@@ -3293,6 +3300,7 @@ static int test_classifier_shape_regressions(void) {
 #undef ACCEPT
 #undef REJECT
 #undef OPTION
+#undef DIRECT
   };
   size_t failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -3307,7 +3315,8 @@ static int test_classifier_shape_regressions(void) {
       failures++;
     }
     if (cases[i].direct_only) {
-      /* Do not alter the established '=' handling in ordinary argv context. */
+      /* Do not alter the established '=' handling in ordinary argv context.
+       * This applies to long options and glob equivalence classes. */
       ASSERT(st_token_classify_context(cases[i].text, cases[i].length,
                                        ST_ARG_CONTEXT_NONE) == ST_TYPE_LITERAL);
       ASSERT(st_token_classify_context(cases[i].text, cases[i].length,
