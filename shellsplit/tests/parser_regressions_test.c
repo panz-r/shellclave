@@ -2772,6 +2772,106 @@ static bool assignment_logical_list_policy(void) {
   return true;
 }
 
+/* These checks intentionally use the strict lexical parser: a feature bit
+ * does not imply semantic support for dynamic case patterns. */
+static bool check_case_lexical_features(const char *source, uint32_t required,
+                                        uint32_t forbidden, int full_globs,
+                                        int full_background) {
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  CHECK(shell_parse_fast(source, strlen(source), &strict, &fast) == SHELL_OK);
+  uint32_t features = 0;
+  for (uint32_t i = 0; i < fast.count; ++i)
+    features |= fast.cmds[i].features;
+  for (uint32_t i = 0; i < fast.group_count; ++i)
+    features |= fast.groups[i].features;
+  bool ok = (features & required) == required && !(features & forbidden);
+  if (full_globs >= 0 || full_background >= 0) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool globs = false, background = false;
+    for (size_t i = 0; i < count; ++i) {
+      globs |= commands[i].has_globs;
+      background |= commands[i].has_background;
+    }
+    shell_commands_free(commands, count);
+    ok &= full_globs < 0 || globs == (bool)full_globs;
+    ok &= full_background < 0 || background == (bool)full_background;
+  }
+  if (!ok)
+    fprintf(stderr, "wrong case features (%#x): %s\n", features, source);
+  CHECK(ok);
+  return true;
+}
+
+static bool nested_case_terminator_features(void) {
+  static const char *const sources[] = {
+      "echo $(case x in x) :;& y) :;; esac)",
+      "echo $(case x in x) :;;& y) :;; esac)",
+      "echo $(case x in x) :;\\\n& y) :;; esac)",
+      "echo $(case x in x) :;\\\n;\\\n& y) :;; esac)",
+      "echo \"$(case x in x) :;& y) :;; esac)\"",
+      "echo <(case x in x) :;;& y) :;; esac)",
+      "case x in x) :;& y) :;; esac",
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i)
+    ok &= check_case_lexical_features(sources[i], SHELL_FEAT_CASE,
+                                      SHELL_FEAT_BACKGROUND, 0, 0);
+  ok &= check_case_lexical_features("echo $(case x in x) : & ;; esac)",
+                                    SHELL_FEAT_CASE | SHELL_FEAT_BACKGROUND, 0,
+                                    0, 1);
+  return ok;
+}
+
+static bool case_selector_pattern_features(void) {
+  const uint32_t patterns = SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB;
+  bool ok = true;
+  ok &= check_case_lexical_features("case @(a|b) in x) :;; esac",
+                                    SHELL_FEAT_CASE, patterns, -1, -1);
+  ok &= check_case_lexical_features("echo $(case @(a|b) in x) :;; esac)",
+                                    SHELL_FEAT_CASE, patterns, 0, -1);
+  ok &= check_case_lexical_features("case +(a*) in x) :;; esac",
+                                    SHELL_FEAT_CASE, patterns, -1, -1);
+  ok &= check_case_lexical_features(
+      "echo $(case @($(echo *)|b) in x) :;; esac)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS,
+      SHELL_FEAT_EXTGLOB, 1, -1);
+  ok &= check_case_lexical_features("echo $(case x in @(a|b)) :;; esac)",
+                                    SHELL_FEAT_CASE | SHELL_FEAT_EXTGLOB,
+                                    SHELL_FEAT_GLOBS, 1, -1);
+  return ok;
+}
+
+static bool case_parameter_pattern_features(void) {
+  static const struct {
+    const char *source;
+    uint32_t patterns;
+    int full_globs;
+  } cases[] = {
+      {"case x in ${v:-*}) :;; esac", SHELL_FEAT_GLOBS, -1},
+      {"case x in ${v:-[ab]}) :;; esac", SHELL_FEAT_GLOBS, -1},
+      {"case x in ${v:-@(a)}) :;; esac", SHELL_FEAT_EXTGLOB, -1},
+      {"case x in ${v/a/*}) :;; esac", SHELL_FEAT_GLOBS, -1},
+      {"echo $(case x in ${v:-*}) :;; esac)", SHELL_FEAT_GLOBS, 1},
+      {"echo $(case x in ${v:-@(a)}) :;; esac)", SHELL_FEAT_EXTGLOB, 1},
+      {"case x in ${v:-\"*\"}) :;; esac", 0, -1},
+      {"case x in \"${v:-*}\") :;; esac", 0, -1},
+      {"echo $(case x in \"${v:-*}\") :;; esac)", 0, 0},
+      {"case x in ${v#*}) :;; esac", 0, -1},
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i)
+    ok &= check_case_lexical_features(
+        cases[i].source, SHELL_FEAT_CASE | SHELL_FEAT_VARS | cases[i].patterns,
+        (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB) & ~cases[i].patterns,
+        cases[i].full_globs, -1);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -2926,6 +3026,9 @@ int main(void) {
       {"assignment logical list policy", assignment_logical_list_policy},
       {"case body adjacent negation boundary",
        case_body_adjacent_negation_boundary},
+      {"nested case terminator features", nested_case_terminator_features},
+      {"case selector pattern features", case_selector_pattern_features},
+      {"case parameter pattern features", case_parameter_pattern_features},
   };
   unsigned failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

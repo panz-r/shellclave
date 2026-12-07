@@ -515,6 +515,7 @@ typedef enum {
   FAST_FEATURE_WORD,
   FAST_FEATURE_ARRAY_VALUE,
   FAST_FEATURE_CONDITIONAL_WORD,
+  FAST_FEATURE_CASE_SELECTOR,
   FAST_FEATURE_CASE_PATTERNS,
   FAST_FEATURE_COMMAND_BODY,
   /* A range split by a document redirect is not a new command boundary. */
@@ -621,7 +622,9 @@ static SHELL_NONNULL(1,
     size_t end;
     if (!shell_source_skip_shell_word(input, length, start, &end))
       return;
-    unsigned glob = shell_source_word_glob_kinds(input + start, end - start);
+    unsigned glob = shell_source_word_glob_kinds(input + start, end - start) |
+                    shell_source_word_parameter_value_glob_kinds(input + start,
+                                                                 end - start);
     if (glob & SHELL_SOURCE_GLOB_PLAIN)
       *features |= SHELL_FEAT_GLOBS;
     if (glob & SHELL_SOURCE_GLOB_EXTENDED)
@@ -737,8 +740,9 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     body_count = 0;
   fast_array_context_t array_context;
   fast_array_context_init(&array_context, p, len, allow_initial_time);
-  if (context == FAST_FEATURE_CONDITIONAL_WORD ||
-      context == FAST_FEATURE_COMMAND_TAIL) {
+  bool suppress_word_patterns = context == FAST_FEATURE_CONDITIONAL_WORD ||
+                                context == FAST_FEATURE_CASE_SELECTOR;
+  if (suppress_word_patterns || context == FAST_FEATURE_COMMAND_TAIL) {
     array_context.prefix_open = false;
     array_context.command_start =
         context == FAST_FEATURE_COMMAND_TAIL &&
@@ -854,6 +858,16 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         }
       }
     }
+    /* Case-clause terminators own their ampersand. In a nested body the
+     * feature walk sees the raw punctuation, not a separate list operator. */
+    if (!in_single_quotes && !in_double_quotes && c == ';') {
+      size_t after;
+      if (shell_source_match_logical_punctuation(p, len, i, ";;&", &after) ||
+          shell_source_match_logical_punctuation(p, len, i, ";&", &after)) {
+        i = (uint32_t)after;
+        continue;
+      }
+    }
     if (!in_single_quotes && !in_double_quotes && c == '|') {
       size_t after = shell_source_logical_following(p, len, i);
       if (after == len || p[after] != '|')
@@ -898,7 +912,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         /* The value operand of an unquoted expansion is globbed where the
          * expansion stands, unless a `[[ ]]` operand matches it as a pattern.
          */
-        if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
+        if (!in_double_quotes && !suppress_word_patterns &&
             i >= pathname_suppressed_until &&
             (*features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) !=
                 (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) {
@@ -1026,8 +1040,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
           shell_source_word_subscript_with_separators(
               p, array_context.token.position + array_context.token.length, i,
               &word_open, &word_after)) {
-        if (context != FAST_FEATURE_CONDITIONAL_WORD &&
-            i >= pathname_suppressed_until) {
+        if (!suppress_word_patterns && i >= pathname_suppressed_until) {
           unsigned kinds = shell_source_word_glob_kinds(p + i, word_after - i);
           if (kinds & SHELL_SOURCE_GLOB_PLAIN)
             *features |= SHELL_FEAT_GLOBS;
@@ -1078,7 +1091,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       if (shell_source_skip_extglob(p, len, i, &extglob_after)) {
         /* Scalar assignment values suppress pathname expansion, but
          * substitutions within them still have their own command context. */
-        if (i >= pathname_suppressed_until)
+        if (context != FAST_FEATURE_CASE_SELECTOR &&
+            i >= pathname_suppressed_until)
           *features |= SHELL_FEAT_EXTGLOB;
         detect_expansion_features(p + i, extglob_after - i, false, false,
                                   features, false);
@@ -1205,7 +1219,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     case '*':
     case '?':
       // Globs do NOT expand in double quotes
-      if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
+      if (!in_double_quotes && !suppress_word_patterns &&
           i >= pathname_suppressed_until) {
         *features |= SHELL_FEAT_GLOBS;
       }
@@ -1216,7 +1230,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       // only with a closing bracket in the same word, so `echo [` and the `[`
       // test command are not globs. A failed probe has examined its word, so
       // no opener inside that span repeats it.
-      if (!in_double_quotes && context != FAST_FEATURE_CONDITIONAL_WORD &&
+      if (!in_double_quotes && !suppress_word_patterns &&
           !(*features & SHELL_FEAT_GLOBS) && i >= bracket_examined &&
           i >= pathname_suppressed_until) {
         shell_source_glob_probe_t probe =
@@ -1279,7 +1293,7 @@ static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
           fast_feature_context_t context;
         } skipped[] = {
             {words.header, words.patterns, FAST_FEATURE_CASE_PATTERNS},
-            {words.selector, words.selector, FAST_FEATURE_CONDITIONAL_WORD},
+            {words.selector, words.selector, FAST_FEATURE_CASE_SELECTOR},
         };
         for (size_t i = 0; i < sizeof(skipped) / sizeof(*skipped); ++i) {
           if (!skipped[i].span.length)
@@ -2218,7 +2232,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         group->features = SHELL_FEAT_CASE;
         detect_features(cmd, group->case_selector_start,
                         group->case_selector_length, &group->features, false,
-                        FAST_FEATURE_CONDITIONAL_WORD);
+                        FAST_FEATURE_CASE_SELECTOR);
         group->case_first_clause = UINT16_MAX;
         case_group_depth++;
         retained_case = true;
