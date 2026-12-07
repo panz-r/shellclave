@@ -3709,6 +3709,51 @@ TEST(predecoded_file_identity) {
   pass_count++;
 }
 
+/* Only the normalized output needs to fit. Include arbitrary overlap in
+ * both directions and a crossover from right-shifted to left-shifted bytes. */
+TEST(predecoded_compact_file_identity) {
+  static const char *const paths[] = {
+      "././a//./b/./", "a/././././././b/../c", "/./a//b/.",  "././.",
+      "/././",         "./a/.././b//",         "a/././././b"};
+  static const char *const cwds[] = {"", ".", "/", "/workspace"};
+  for (size_t c = 0; c < sizeof(cwds) / sizeof(*cwds); ++c)
+    for (size_t p = 0; p < sizeof(paths) / sizeof(*paths); ++p) {
+      char source[128];
+      snprintf(source, sizeof(source), "cat <%s", paths[p]);
+      shell_dep_graph_t graph;
+      ASSERT(parse_cwd(source, cwds[c], &graph) == SHELL_DEP_OK);
+      int d = find_file_doc(&graph, paths[p]);
+      ASSERT(d >= 0);
+      const shell_dep_doc_t *doc = &graph.nodes[d].doc;
+      char expected[128];
+      shell_dep_file_identity_t ref, got;
+      ASSERT(shell_dep_doc_file_identity_write(&graph, doc, expected,
+                                               sizeof(expected), &ref));
+      size_t bytes = strlen(paths[p]);
+      for (size_t offset = 0; offset < 48; ++offset) {
+        char buffer[128], before[128];
+        memset(buffer, 'x', sizeof(buffer));
+        memcpy(buffer + 24, paths[p], bytes);
+        memcpy(before, buffer, sizeof(buffer));
+        ASSERT(!shell_dep_doc_file_identity_from_decoded(
+            &graph, doc, buffer + 24, bytes, buffer + offset, ref.length,
+            &got));
+        ASSERT(!memcmp(buffer, before, sizeof(buffer)));
+        ASSERT(got.length == 0 && !got.absolute && !got.requires_directory);
+        ASSERT(shell_dep_doc_file_identity_from_decoded(
+            &graph, doc, buffer + 24, bytes, buffer + offset, ref.length + 1,
+            &got));
+        ASSERT(file_identity_equal(&ref, &got));
+        ASSERT(!strcmp(expected, buffer + offset));
+        ASSERT(!memcmp(before, buffer, offset));
+        ASSERT(!memcmp(before + offset + ref.length + 1,
+                       buffer + offset + ref.length + 1,
+                       sizeof(buffer) - offset - ref.length - 1));
+      }
+    }
+  pass_count++;
+}
+
 TEST(static_file_identity_and_effective_group_pipe_routes) {
   shell_dep_graph_t graph = {0};
   ASSERT(parse("cd /tmp/first && printf x >\"out\" && cat ./out && "
@@ -16877,6 +16922,7 @@ int main(int argc, char **argv) {
   RUN(static_file_identity_and_effective_group_pipe_routes);
   RUN(ambiguous_async_stdin_is_not_definite_pipe);
   RUN(predecoded_file_identity);
+  RUN(predecoded_compact_file_identity);
   RUN(exec_prepared_outcome_contract);
   RUN(prefix_binding_index_scaling);
   RUN(canonical_heredoc_delimiter_contract);

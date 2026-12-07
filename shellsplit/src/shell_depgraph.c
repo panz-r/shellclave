@@ -487,6 +487,11 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_file_identity_finish(
   identity->absolute = layout->path_absolute || doc->cwd_absolute;
 }
 
+static SHELL_NONNULL(1, 2, 3, 5, 7) bool dep_identity_compact_decoded(
+    const shell_dep_doc_t *doc, const dep_file_identity_layout_t *layout,
+    const char *path, size_t length, char *destination, size_t capacity,
+    shell_dep_file_identity_t *identity);
+
 bool shell_dep_doc_file_identity_from_decoded(
     const shell_dep_graph_t *graph, const shell_dep_doc_t *doc,
     const char *decoded, size_t length, char *destination, size_t capacity,
@@ -494,8 +499,11 @@ bool shell_dep_doc_file_identity_from_decoded(
   *identity = (shell_dep_file_identity_t){0};
   dep_file_identity_layout_t layout;
   if (!dep_file_identity_plan(graph, doc, (unsigned char)decoded[0], length,
-                              capacity, &layout))
+                              SIZE_MAX, &layout))
     return false;
+  if (layout.combined_len >= capacity)
+    return dep_identity_compact_decoded(doc, &layout, decoded, length,
+                                        destination, capacity, identity);
   /* Copy the payload first: it may already occupy destination, before the
    * recorded CWD prefix is inserted. */
   memmove(destination + layout.prefix_len, decoded, length);
@@ -598,6 +606,92 @@ static bool dep_identity_compact_write(const shell_dep_doc_t *doc,
   dep_identity_compact_pass(layout, path, length, decoded, &sink);
   destination[sink.length] = '\0';
   identity->length = sink.length;
+  identity->absolute = layout->path_absolute || doc->cwd_absolute;
+  identity->requires_directory =
+      measure.last == '/' ||
+      (measure.last == '.' &&
+       (measure.previous == '/' || layout->combined_len == 1));
+  return true;
+}
+
+/* Compact an already decoded path even when source and destination overlap.
+ * For retained components the output/input displacement is nonincreasing:
+ * normalization only removes bytes between them. Copy the positive-shift
+ * prefix backwards and the nonpositive-shift suffix forwards. Emit the CWD
+ * prefix last, after all possibly overlapping source bytes are consumed. */
+static SHELL_NONNULL(1, 2, 3, 5, 7) bool dep_identity_compact_decoded(
+    const shell_dep_doc_t *doc, const dep_file_identity_layout_t *layout,
+    const char *path, size_t length, char *destination, size_t capacity,
+    shell_dep_file_identity_t *identity) {
+  dep_identity_compact_t measure = {0}, prefix = {0};
+  dep_identity_compact_pass(layout, path, length, true, &measure);
+  if (measure.length >= capacity)
+    return false;
+  if (layout->path_absolute) {
+    dep_identity_compact_byte('/', 0, &prefix);
+  } else {
+    for (size_t i = 0; i < layout->cwd_len; ++i)
+      dep_identity_compact_byte((unsigned char)layout->cwd[i], i, &prefix);
+  }
+  size_t split = length, left_end = prefix.length;
+  for (size_t i = 0; i < length;) {
+    while (i < length && path[i] == '/')
+      ++i;
+    size_t begin = i;
+    while (i < length && path[i] != '/')
+      ++i;
+    size_t bytes = i - begin;
+    if (!bytes || (bytes == 1 && path[begin] == '.'))
+      continue;
+    size_t start = left_end + (left_end && !(prefix.root && left_end == 1));
+    if ((uintptr_t)(destination + start) <= (uintptr_t)(path + begin)) {
+      split = begin;
+      break;
+    }
+    left_end = start + bytes;
+  }
+  size_t out = left_end;
+  for (size_t i = split; i > 0 && out > prefix.length;) {
+    while (i && path[i - 1] == '/')
+      --i;
+    size_t end = i;
+    while (i && path[i - 1] != '/')
+      --i;
+    size_t bytes = end - i;
+    if (!bytes || (bytes == 1 && path[i] == '.'))
+      continue;
+    out -= bytes;
+    memmove(destination + out, path + i, bytes);
+    if (out > prefix.length)
+      destination[--out] = '/';
+  }
+  out = left_end;
+  for (size_t i = split; i < length;) {
+    while (i < length && path[i] == '/')
+      ++i;
+    size_t begin = i;
+    while (i < length && path[i] != '/')
+      ++i;
+    size_t bytes = i - begin;
+    if (!bytes || (bytes == 1 && path[begin] == '.'))
+      continue;
+    bool separator = out && !(prefix.root && out == 1);
+    size_t start = out + separator;
+    memmove(destination + start, path + begin, bytes);
+    if (separator)
+      destination[out] = '/';
+    out = start + bytes;
+  }
+  dep_identity_compact_t emit = {.destination = destination};
+  if (layout->path_absolute)
+    dep_identity_compact_byte('/', 0, &emit);
+  else
+    for (size_t i = 0; i < layout->cwd_len; ++i)
+      dep_identity_compact_byte((unsigned char)layout->cwd[i], i, &emit);
+  if (!out)
+    destination[out++] = '.';
+  destination[out] = '\0';
+  identity->length = out;
   identity->absolute = layout->path_absolute || doc->cwd_absolute;
   identity->requires_directory =
       measure.last == '/' ||
