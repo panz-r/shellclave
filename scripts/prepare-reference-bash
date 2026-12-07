@@ -13,6 +13,12 @@ script_parent=${script_path%/*}
 repo_root=$(CDPATH= cd -P -- "$script_parent/.." && printf '%s.' "$PWD")
 repo_root=${repo_root%.}
 manifest="$repo_root/scripts/reference-bash.sha256"
+# Bash's read builtin silently discards NUL bytes unless NUL is the selected
+# delimiter. Reject them before parsing checksum records.
+if IFS= read -r -d '' manifest_prefix < "$manifest"; then
+  echo "prepare-reference-bash: NUL in checksum manifest" >&2
+  exit 1
+fi
 reference_version=$(sed -n 's/^# version=//p' "$manifest")
 release_version=${reference_version%.*}
 cache_root=${1-"$repo_root/build-reference-bash"}
@@ -86,6 +92,7 @@ verify_artifact() {
 downloads="$cache_root/downloads"
 mkdir -p "$downloads"
 archive_record=false
+declare -A seen_artifacts=()
 while read -r checksum filename || [ -n "$checksum$filename" ]; do
   if [[ "$checksum" == \#* ]] || [ -z "$checksum" ]; then
     continue
@@ -93,16 +100,21 @@ while read -r checksum filename || [ -n "$checksum$filename" ]; do
   if [ "$filename" = "bash-$release_version.tar.gz" ]; then
     archive_record=true
   fi
-  artifact="$downloads/$filename"
-  if [ -f "$artifact" ] &&
-     verify_artifact "$artifact" "$checksum"; then
-    continue
-  fi
   case "$filename" in
     bash-*.tar.gz) url="https://ftp.gnu.org/gnu/bash/$filename";;
     bash??-???) url="https://ftp.gnu.org/gnu/bash/bash-$release_version-patches/$filename";;
     *) echo "prepare-reference-bash: invalid manifest filename $filename" >&2; exit 1;;
   esac
+  if [ -n "${seen_artifacts[$filename]+present}" ]; then
+    echo "prepare-reference-bash: duplicate manifest filename $filename" >&2
+    exit 1
+  fi
+  seen_artifacts[$filename]=1
+  artifact="$downloads/$filename"
+  if [ -f "$artifact" ] &&
+     verify_artifact "$artifact" "$checksum"; then
+    continue
+  fi
   curl --fail --location --silent --show-error --retry 3 --max-time 120 \
     "$url" --output "$artifact"
   if ! verify_artifact "$artifact" "$checksum"; then

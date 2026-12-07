@@ -89,6 +89,42 @@ fi
     assert result.returncode != 0, "accepted an archive without a checksum record"
     manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n")
 
+    # Validate artifact names before accepting a checksum-valid cache entry.
+    extra = b"not a reference artifact"
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n"
+                        f"{hashlib.sha256(extra).hexdigest()}  unexpected.txt\n")
+    for warm in (False, True):
+        invalid_cache = root / ("invalid-name-warm" if warm else "invalid-name-cold")
+        (invalid_cache / "downloads").mkdir(parents=True)
+        shutil.copy2(archive, invalid_cache / "downloads" / archive.name)
+        if warm:
+            (invalid_cache / "downloads/unexpected.txt").write_bytes(extra)
+        result = subprocess.run([str(script), str(invalid_cache)], env=env,
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode != 0 and "invalid manifest filename" in result.stderr, (
+            warm, result)
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n")
+
+    # Each artifact name has exactly one checksum record.
+    alternate_digest = hashlib.sha256(b"different source bytes").hexdigest()
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n"
+                        f"{alternate_digest}  {archive.name}\n")
+    duplicate_cache = root / "duplicate-artifact-record"
+    (duplicate_cache / "downloads").mkdir(parents=True)
+    shutil.copy2(archive, duplicate_cache / "downloads" / archive.name)
+    result = subprocess.run([str(script), str(duplicate_cache)], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and "duplicate manifest filename" in result.stderr, result
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n")
+
+    # Bash read otherwise discards NUL bytes while parsing a record.
+    manifest.write_bytes(f"# version=5.3.20\n{digest[:16]}".encode() + b"\0" +
+                         f"{digest[16:]}  {archive.name}\n".encode())
+    result = subprocess.run([str(script), str(root / "nul-in-manifest")], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and "NUL in checksum manifest" in result.stderr, result
+    manifest.write_text(f"# version=5.3.20\n{digest}  {archive.name}\n")
+
     # A relative cache directory beginning with '-' is a pathname, not a
     # mkdir option. It should be accepted and returned as an absolute path.
     result = subprocess.run([str(script), "-reference-cache"], cwd=root,
