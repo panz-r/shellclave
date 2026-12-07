@@ -139,6 +139,8 @@ bool shellsplit_test_round14_contract(void *workspace, unsigned test)
     SHELL_NONNULL(1);
 bool shellsplit_test_round15_contract(void *workspace, unsigned test)
     SHELL_NONNULL(1);
+bool shellsplit_test_round16_contract(void *workspace, unsigned test)
+    SHELL_NONNULL(1);
 bool shellsplit_test_group_absence_versions_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_undo_target_join_contract(void *workspace)

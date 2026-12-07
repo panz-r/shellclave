@@ -746,12 +746,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_domain_views(
   origins[0] = 0;
   shell_fd_partition_t partition;
   /* Without a stored domain, a split exists only when both low cases do. */
-  if (!dep_fd_domain_stored(state, journal, &partition) &&
-      dep_fd_low_modes(state, journal) != 3) {
-    views[(*count)++] = *state;
-    return true;
+  if (!dep_fd_domain_stored(state, journal, &partition)) {
+    if (dep_fd_low_modes(state, journal) != 3) {
+      views[(*count)++] = *state;
+      return true;
+    }
+    partition = dep_fd_domain(state, journal);
   }
-  partition = dep_fd_domain(state, journal);
   unsigned cases[2] = {0, 0};
   for (uint32_t part = 0; part < SHELL_FD_PARTS; part++)
     if (shell_fd_occupancy_feasible(&partition.part[part]))
@@ -1796,6 +1797,10 @@ static SHELL_NONNULL(1, 2) bool dep_fd_add_free_saves(
   bool plain = binding->truncated;
   for (uint32_t i = 0; i < binding->count; i++) {
     dep_fd_route_t route = binding->routes[i];
+    if (route.kind == DEP_ROUTE_DYNAMIC || route.kind == DEP_ROUTE_UNSEEN) {
+      plain = true;
+      continue;
+    }
     if (route.kind != DEP_ROUTE_CLOSED && route.kind != DEP_ROUTE_UNAVAILABLE &&
         route.kind != DEP_ROUTE_ABSENT)
       continue;
@@ -1872,7 +1877,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_prepare_numeric_undo_one(
   dep_fd_ref_t target = dep_fd_numeric(op->fd);
   dep_route_set_t binding =
       dep_fd_fact(state, journal, target, DEP_FD_ACCESS_BINDING);
-  bool may_be_free = false, may_be_live = false;
+  bool may_be_free = binding.truncated, may_be_live = binding.truncated;
   for (uint32_t route = 0; route < binding.count; route++) {
     switch (binding.routes[route].kind) {
     case DEP_ROUTE_CLOSED:
@@ -6102,6 +6107,8 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
         .name = op->fd_name, .value = op->fd, .name_len = op->fd_name_len};
     dep_route_set_t facts =
         dep_fd_raw_fact(state, journal, target, DEP_FD_ACCESS_BINDING);
+    if (facts.truncated)
+      return DEP_STATUS_EITHER;
     uint8_t outcomes = 0;
     for (uint32_t i = 0; i < facts.count; i++) {
       if (facts.routes[i].kind == DEP_ROUTE_UNAVAILABLE ||
@@ -6127,6 +6134,8 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
   dep_route_set_t binding =
       dep_fd_fact(state, journal, source, DEP_FD_ACCESS_BINDING);
   dep_route_set_t facts = dep_required_feasible(&binding);
+  if (facts.truncated)
+    return DEP_STATUS_EITHER;
   uint8_t outcomes = 0;
   for (uint32_t i = 0; i < facts.count; i++) {
     if (facts.routes[i].kind == DEP_ROUTE_UNAVAILABLE ||
@@ -6258,6 +6267,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_save_added(
     const dep_route_journal_t *journal, dep_fd_ref_t fd) {
   dep_route_set_t current =
       dep_fd_raw_fact(state, journal, fd, DEP_FD_ACCESS_SCRATCH);
+  /* An omitted save may be new. A retained subset is not a proof that
+   * this operation respects the enclosing undo contract. */
+  if (current.truncated)
+    return true;
   dep_route_set_t before =
       dep_fd_raw_fact(earlier, journal, fd, DEP_FD_ACCESS_SCRATCH);
   for (uint32_t i = 0; i < current.count; i++) {
@@ -6307,6 +6320,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_join_slot(
     dep_route_journal_t *journal, dep_fd_ref_t fd, dep_fd_access_t access) {
   dep_route_set_t routes = dep_fd_raw_fact(destination, journal, fd, access);
   dep_route_set_t other = dep_fd_raw_fact(source, journal, fd, access);
+  routes.truncated |= other.truncated;
   for (uint32_t i = 0; i < other.count; i++)
     if (!dep_route_set_add(&routes, other.routes[i]))
       return false;
@@ -9532,6 +9546,195 @@ bool shellsplit_test_round15_contract(void *workspace, unsigned test) {
     return dep_test_domain_join_work(workspace);
   case 6:
     return dep_test_incomplete_scratch();
+  default:
+    return false;
+  }
+}
+
+/* An incomplete binding update must not strengthen a stored domain. */
+static SHELL_NONNULL(1) bool dep_test_incomplete_domain_update(
+    void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t state = {0};
+  shell_fd_partition_t domain = dep_fd_domain(&state, j);
+  dep_route_set_t fact = {.ready = true};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, i}))
+      return false;
+  if (dep_route_set_add(&fact,
+                        (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX}) ||
+      !dep_fd_domain_store(&state, j, &domain) ||
+      !dep_route_state_store_access(&state, j, dep_fd_numeric(10),
+                                    DEP_FD_ACCESS_BINDING, fact))
+    return false;
+  dep_fd_occupancy_t occupancy = dep_fd_occupancy(&state, j, 10);
+  return occupancy.may_be_free && occupancy.may_be_occupied;
+}
+
+/* A full route prefix is not an exhaustive redirection-outcome proof. */
+static SHELL_NONNULL(1) bool dep_test_incomplete_redirection_outcomes(
+    void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t state = {0};
+  dep_route_set_t fact = {.ready = true};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&fact, (dep_fd_route_t){DEP_ROUTE_INHERITED, i}))
+      return false;
+  if (dep_route_set_add(&fact,
+                        (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX}) ||
+      !dep_route_state_store_access(&state, j, dep_fd_numeric(10),
+                                    DEP_FD_ACCESS_BINDING, fact))
+    return false;
+  dep_fd_ref_t name = {
+      .name = "fd", .name_len = 2, .value = SHELL_DEP_FD_NAMED};
+  if (dep_route_set_add(&fact,
+                        (dep_fd_route_t){DEP_ROUTE_ABSENT, UINT32_MAX}) ||
+      !dep_route_state_store_access(&state, j, name, DEP_FD_ACCESS_BINDING,
+                                    fact))
+    return false;
+  dep_fd_op_t copy = {.kind = DEP_FD_OP_DUP, .fd = 11, .target_fd = 10};
+  dep_fd_op_t close = {.kind = DEP_FD_OP_CLOSE,
+                       .fd = SHELL_DEP_FD_NAMED,
+                       .fd_name = "fd",
+                       .fd_name_len = 2};
+  return dep_fd_operation_outcomes(&copy, &state, j) == DEP_STATUS_EITHER &&
+         dep_fd_operation_outcomes(&close, &state, j) == DEP_STATUS_EITHER;
+}
+
+/* The single-slot failure join has the same completeness contract as the
+ * generic map join, including the reusable-slot inventory. */
+static SHELL_NONNULL(1) bool dep_test_failure_available_join(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_set_t complete = {.ready = true};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&complete,
+                           (dep_fd_route_t){DEP_ROUTE_ALIAS, 10 + i}))
+      return false;
+  dep_route_set_t incomplete = complete;
+  if (dep_route_set_add(&incomplete, (dep_fd_route_t){DEP_ROUTE_ALIAS, 1000}))
+    return false;
+  dep_fd_ref_t key = dep_fd_numeric(SHELL_DEP_FD_NONE);
+  for (unsigned reverse = 0; reverse < 2; ++reverse) {
+    dep_route_state_t a = {0}, b = {0};
+    if (!dep_route_state_store_access(&a, j, key, DEP_FD_ACCESS_AVAILABLE,
+                                      reverse ? incomplete : complete) ||
+        !dep_route_state_store_access(&b, j, key, DEP_FD_ACCESS_AVAILABLE,
+                                      reverse ? complete : incomplete) ||
+        !dep_fd_join_slot(&a, &b, j, key, DEP_FD_ACCESS_AVAILABLE))
+      return false;
+    dep_route_set_t result =
+        dep_fd_raw_fact(&a, j, key, DEP_FD_ACCESS_AVAILABLE);
+    if (!result.truncated || result.count != complete.count)
+      return false;
+  }
+  return true;
+}
+
+/* Unknown numeric occupancy admits both a saved and a no-save undo. */
+static SHELL_NONNULL(1) bool dep_test_unknown_undo(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  for (unsigned test = 0; test < 3; ++test) {
+    dep_route_state_t state = {0};
+    dep_route_set_t binding = {.ready = true};
+    if (test < 2) {
+      dep_route_set_set(&binding, (dep_fd_route_t){test ? DEP_ROUTE_UNSEEN
+                                                        : DEP_ROUTE_DYNAMIC,
+                                                   UINT32_MAX});
+    } else {
+      for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+        if (!dep_route_set_add(&binding,
+                               (dep_fd_route_t){DEP_ROUTE_INHERITED, i}))
+          return false;
+      if (dep_route_set_add(&binding,
+                            (dep_fd_route_t){DEP_ROUTE_CLOSED, UINT32_MAX}))
+        return false;
+    }
+    if (!dep_route_state_store_access(&state, j, dep_fd_numeric(10),
+                                      DEP_FD_ACCESS_BINDING, binding))
+      return false;
+    dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 10, .pos = 8 + test};
+    if (!dep_prepare_numeric_undo_one(&state, j, &op, &op, 0,
+                                      DEP_ALLOCATION_TARGET_UNDO, false))
+      return false;
+    uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+    if (key == SHELL_DEP_FD_NONE ||
+        !dep_test_has_route(&state, j, key, DEP_FD_ACCESS_SAVED,
+                            DEP_ROUTE_ALIAS, key) ||
+        !dep_test_has_route(&state, j, key, DEP_FD_ACCESS_SAVED,
+                            DEP_ROUTE_ABSENT, UINT32_MAX))
+      return false;
+  }
+  return true;
+}
+
+/* A real multi-version scratch union can overflow even though every
+ * individually stored fact is complete. Omitted saves may be new. */
+static SHELL_NONNULL(1) bool dep_test_incomplete_exec_save_proof(
+    void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_set_t prefix = {.ready = true};
+  for (uint32_t i = 0; i < SHELL_DEP_TIME_MAX_EXTERNAL_FDS; ++i)
+    if (!dep_route_set_add(&prefix, (dep_fd_route_t){DEP_ROUTE_ALIAS, 100 + i}))
+      return false;
+  dep_route_state_t earlier = {0}, additional = {0};
+  if (!dep_route_state_store_access(&earlier, j, dep_fd_numeric(10),
+                                    DEP_FD_ACCESS_SCRATCH, prefix) ||
+      !dep_test_store_word(&additional, j, 10, DEP_FD_ACCESS_SCRATCH,
+                           DEP_ROUTE_ALIAS, 1000))
+    return false;
+  dep_route_state_t current = earlier;
+  if (!dep_route_state_add_root(&current, j, additional.root))
+    return false;
+  dep_route_set_t union_fact =
+      dep_fd_raw_fact(&current, j, dep_fd_numeric(10), DEP_FD_ACCESS_SCRATCH);
+  dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 10};
+  return union_fact.truncated &&
+         dep_fd_exec_contract_holds(&op, &earlier, &earlier, &earlier, j) &&
+         !dep_fd_exec_contract_holds(&op, &current, &earlier, &earlier, j);
+}
+
+/* A stored singleton domain needs just one partition lookup for views. */
+static SHELL_NONNULL(1) bool dep_test_domain_views_work(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &((dep_route_workspace_t *)workspace)->journal;
+  dep_route_state_t state = {0};
+  shell_fd_partition_t expected = dep_fd_domain(&state, j);
+  if (!dep_fd_domain_store(&state, j, &expected))
+    return false;
+  shell_fd_partition_t stored;
+  shellsplit_test_source_scan_reset();
+  if (!dep_fd_domain_stored(&state, j, &stored))
+    return false;
+  size_t work = shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_MAP_STEPS);
+  shellsplit_test_source_scan_reset();
+  dep_route_state_t views[SHELL_FD_PARTS];
+  uint8_t origins[SHELL_FD_PARTS];
+  uint32_t count;
+  if (!dep_fd_domain_views(&state, j, views, origins, &count))
+    return false;
+  return count == 1 && views[0].root == state.root && origins[0] == 0 && work &&
+         shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_MAP_STEPS) == work;
+}
+
+bool shellsplit_test_round16_contract(void *workspace, unsigned test) {
+  switch (test) {
+  case 0:
+    return dep_test_incomplete_domain_update(workspace);
+  case 1:
+    return dep_test_incomplete_redirection_outcomes(workspace);
+  case 2:
+    return dep_test_failure_available_join(workspace);
+  case 3:
+    return dep_test_unknown_undo(workspace);
+  case 4:
+    return dep_test_incomplete_exec_save_proof(workspace);
+  case 5:
+    return dep_test_domain_views_work(workspace);
   default:
     return false;
   }

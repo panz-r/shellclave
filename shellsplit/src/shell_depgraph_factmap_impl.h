@@ -955,8 +955,8 @@ static SHELL_NONNULL(1, 2) bool dep_route_state_store_binding(
           free |= closed || unknown;
           occupied |= !closed;
         }
-        /* An empty binding fact constrains nothing. */
-        if (!value_routes->count)
+        /* An empty or incomplete binding fact cannot prove occupancy. */
+        if (!value_routes->count || value_routes->truncated)
           free = occupied = true;
         /* A numeric descriptor is one place. A private slot is one of its
          * possible places: the update is strong only when that is a single
