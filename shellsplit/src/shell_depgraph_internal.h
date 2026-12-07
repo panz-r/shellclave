@@ -102,6 +102,8 @@ bool shellsplit_test_scratch_presence_join_contract(void *workspace)
 bool shellsplit_test_unobserved_path_join_contract(void *workspace)
     SHELL_NONNULL(1);
 bool shellsplit_test_fd_name_byte_work_contract(void);
+bool shellsplit_test_domain_word_query_contract(void *workspace)
+    SHELL_NONNULL(1);
 bool shellsplit_test_open_cause_index_contract(void *workspace,
                                                shell_dep_graph_t *graph)
     SHELL_NONNULL(1, 2);

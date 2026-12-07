@@ -1863,6 +1863,7 @@ int main(void) {
   CHECK(shellsplit_test_scratch_presence_join_contract(limits.workspace));
   CHECK(shellsplit_test_unobserved_path_join_contract(limits.workspace));
   CHECK(shellsplit_test_fd_name_byte_work_contract());
+  CHECK(shellsplit_test_domain_word_query_contract(limits.workspace));
   CHECK(shellsplit_test_open_cause_index_contract(limits.workspace, graph));
   shellsplit_test_source_scan_reset();
   CHECK(shell_dep_graph_parse(":; :; :", 7, "/", &limits, graph) ==

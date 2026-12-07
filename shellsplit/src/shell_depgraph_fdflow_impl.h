@@ -536,6 +536,23 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_domain_stored(
 static SHELL_NONNULL(1, 2) dep_fd_occupancy_t
     dep_fd_occupancy(const dep_route_state_t *state,
                      const dep_route_journal_t *journal, uint32_t fd) {
+  /* The domain is a tuple of tagged words, not a set of routes. Query
+   * each version before combining the possible occupancy outcomes. A
+   * version without a stored domain contributes its own binding facts. */
+  if (state->alternative_count) {
+    dep_fd_occupancy_t result = {0};
+    dep_route_iterator_t versions = dep_route_iterator(state);
+    uint32_t root;
+    while (dep_route_next(&versions, journal, &root)) {
+      dep_route_state_t one = dep_route_state_single(root);
+      dep_fd_occupancy_t value = dep_fd_occupancy(&one, journal, fd);
+      result.may_be_free |= value.may_be_free;
+      result.may_be_occupied |= value.may_be_occupied;
+      if (result.may_be_free && result.may_be_occupied)
+        break;
+    }
+    return result;
+  }
   dep_route_set_t domain =
       fd < 64
           ? dep_fd_raw_fact(state, journal, dep_fd_numeric(DEP_DOMAIN_UNION),
@@ -7928,6 +7945,42 @@ bool shellsplit_test_unobserved_path_join_contract(void *workspace) {
       return false;
     if (clause.conditions)
       return false;
+  }
+  return true;
+}
+
+/* A multi-version occupancy query must not interpret a union of tagged
+ * domain words as one tuple, or ignore a version without a stored domain. */
+bool shellsplit_test_domain_word_query_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t occupied = {0}, free = {0}, unstored = {0};
+  shell_fd_occupancy_t a = {UINT64_MAX & ~UINT64_C(1), UINT64_MAX};
+  shell_fd_occupancy_t b = {UINT64_MAX, UINT64_MAX & ~UINT64_C(1)};
+  shell_fd_partition_t pa = shell_fd_partition_split(&a);
+  shell_fd_partition_t pb = shell_fd_partition_split(&b);
+  if (!dep_fd_domain_store(&occupied, j, &pa) ||
+      !dep_fd_domain_store(&free, j, &pb) ||
+      !dep_test_store_word(&unstored, j, 0, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_CLOSED, 0))
+    return false;
+  dep_fd_occupancy_t x = dep_fd_occupancy(&occupied, j, 0);
+  dep_fd_occupancy_t y = dep_fd_occupancy(&free, j, 0);
+  if (x.may_be_free || !x.may_be_occupied || !y.may_be_free ||
+      y.may_be_occupied)
+    return false;
+  dep_route_state_t cases[] = {free, unstored};
+  for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned reverse = 0; reverse < 2; ++reverse) {
+      dep_route_state_t joined = reverse ? cases[i] : occupied;
+      if (!dep_route_state_add_root(&joined, j,
+                                    reverse ? occupied.root : cases[i].root))
+        return false;
+      dep_fd_occupancy_t got = dep_fd_occupancy(&joined, j, 0);
+      if (!got.may_be_free || !got.may_be_occupied)
+        return false;
+    }
   }
   return true;
 }
