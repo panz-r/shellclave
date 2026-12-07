@@ -77,6 +77,37 @@ if ! (
   status=1
 fi
 
+# An explicitly configured Git directory can start with a dash. The stamp
+# must be published under that directory, not parsed as an option to dirname.
+if ! (
+  mkdir -p "$work/dash-git"
+  cd "$work/dash-git" || exit 1
+  export GIT_DIR=-git GIT_WORK_TREE=.
+  export SHELLCLAVE_PREPUSH_BUILD_ROOT="$work/dash-git-build"
+  g init -q || exit 1
+  mkdir scripts
+  printf '#!/bin/sh\nprintf "%%s\\n" /bin/bash\n' > scripts/prepare-reference-bash
+  chmod +x scripts/prepare-reference-bash
+  cat > CMakeLists.txt <<'CMAKE'
+cmake_minimum_required(VERSION 3.20)
+project(stamp_fixture NONE)
+include(CTest)
+add_test(NAME baseline COMMAND ${CMAKE_COMMAND} -E true)
+add_custom_target(format-check)
+add_custom_target(clang-analyze)
+add_custom_target(fuzz-smoke)
+CMAKE
+  g add scripts CMakeLists.txt && g commit -qm initial || exit 1
+  "$verify" >"$work/dash-git-verify.log" 2>&1 || { cat "$work/dash-git-verify.log"; exit 1; }
+  [ -f ./-git/shellclave-pre-push-verification ] || exit 1
+  commit=$(g rev-parse HEAD) || exit 1
+  zero=$(g hash-object --stdin </dev/null | tr '0-9a-f' 0) || exit 1
+  printf 'refs/heads/main %s refs/heads/main %s\n' "$commit" "$zero" | "$hook"
+); then
+  echo 'FAIL: stamp publication with a dash-prefixed Git directory' >&2
+  status=1
+fi
+
 g init -q "$work/dep"
 (cd "$work/dep" && echo a > source && g add source && g commit -qm initial)
 g init -q "$work/super"
@@ -218,6 +249,17 @@ rm -f "$work/publication-bin/mv"
 commit=$(g rev-parse HEAD)
 run_hook
 
+# CMake's -B treats a dash-leading relative pathname as an option even when
+# the shell quotes it. A caller-selected build root is a directory.
+rm -f "$stamp"
+if ! SHELLCLAVE_PREPUSH_BUILD_ROOT=-verification-build "$verify"; then
+  echo 'FAIL: verification rejected a dash-leading build root' >&2
+  status=1
+elif [ ! -f ./-verification-build/normal/CMakeCache.txt ] || [ ! -f "$stamp" ]; then
+  echo 'FAIL: verification did not use the requested build root' >&2
+  status=1
+fi
+
 # A signal received during stamp publication must not be handled as success.
 cat > "$work/bin/mv" <<'SH'
 #!/bin/bash
@@ -304,4 +346,40 @@ for option in SHELLCLAVE_ENABLE_COVERAGE SHELLCLAVE_ENABLE_SANITIZERS SHELLCLAVE
     status=1
   fi
 done
+# Restored or backdated source files can be older than objects produced for
+# a different commit. The verification stamp must describe a fresh build.
+if command -v cc >/dev/null 2>&1 && cc --version >/dev/null 2>&1 &&
+   clang --version >/dev/null 2>&1; then
+  g init -q "$work/stale"
+  cd "$work/stale"
+  mkdir scripts
+  cp "$work/super/scripts/prepare-reference-bash" scripts/
+  cat > CMakeLists.txt <<'CMAKE'
+cmake_minimum_required(VERSION 3.20)
+project(stale_fixture C)
+include(CTest)
+add_executable(probe probe.c)
+add_test(NAME probe COMMAND probe)
+add_custom_target(format-check)
+add_custom_target(clang-analyze)
+add_custom_target(fuzz-smoke)
+CMAKE
+  printf 'int main(void) { return 0; }\n' > probe.c
+  g add .
+  g commit -qm passing
+  export SHELLCLAVE_PREPUSH_BUILD_ROOT="$work/stale-build"
+  "$verify" >"$work/stale-good.log" 2>&1 || { cat "$work/stale-good.log"; exit 1; }
+  printf 'int main(void) { return 1; }\n' > probe.c
+  g commit -qam failing
+  touch -t 200001010000 probe.c
+  stamp=$(g rev-parse --git-path shellclave-pre-push-verification)
+  rm -f "$stamp"
+  expect_failure 'verification reused a stale passing executable' \
+    "$verify" >"$work/stale-bad.log" 2>&1
+  if [ -e "$stamp" ] || ! grep -q 'probe.*Failed' "$work/stale-bad.log"; then
+    cat "$work/stale-bad.log" >&2
+    echo 'FAIL: stale source was not rebuilt and rejected' >&2
+    status=1
+  fi
+fi
 exit "$status"

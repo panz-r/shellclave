@@ -11,9 +11,25 @@ readonly fuzz_max_len=8192
 # Preserve pathname newlines; remove only Git's output delimiter.
 repo_root=$(git rev-parse --show-toplevel && printf '.')
 repo_root=${repo_root%$'\n.'}
+# Git's submodule shell helper and stamp tools can misinterpret a relative
+# GIT_DIR beginning with '-'. Resolve explicit Git paths before changing cwd.
+if [ -n "${GIT_DIR:-}" ]; then
+  GIT_DIR=$(git rev-parse --absolute-git-dir && printf '.')
+  GIT_DIR=${GIT_DIR%$'\n.'}
+  export GIT_DIR
+fi
+if [ -n "${GIT_WORK_TREE:-}" ]; then
+  export GIT_WORK_TREE="$repo_root"
+fi
 cd -- "$repo_root"
 
 stamp_path=$(git rev-parse --git-path shellclave-pre-push-verification)
+# GIT_DIR may be a relative directory whose name begins with '-'. Keep the
+# same pathname but prevent option processing by stamp publication tools.
+case "$stamp_path" in
+  /*) ;;
+  *) stamp_path="$PWD/$stamp_path" ;;
+esac
 zero_oid=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')
 updates=()
 signed_version=

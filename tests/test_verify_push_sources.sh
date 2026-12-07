@@ -172,4 +172,23 @@ if check; then
 fi
 chmod 755 executable
 check || { echo "FAIL: restored executable mode was refused" >&2; status=1; }
+# Git can trust the exit code of an external diff driver, even
+# for --quiet. An external driver returning 0 must not make a staged
+# revision appear identical to HEAD. Older Git also must refuse it.
+g init -q "$work/external-diff"
+cd "$work/external-diff"
+printf 'original\n' > source
+g add source
+g commit -qm 'original source'
+g config diff.external true
+g config diff.trustExitCode true
+check || { echo "FAIL: pristine external-diff worktree was refused" >&2; status=1; }
+printf 'staged\n' > source
+g add source
+if check; then
+    echo "FAIL: trusted external diff concealed a staged revision" >&2
+    status=1
+fi
+g restore --source=HEAD --staged --worktree source
+check || { echo "FAIL: restored external-diff source was refused" >&2; status=1; }
 exit "$status"

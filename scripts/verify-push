@@ -8,13 +8,31 @@ readonly fuzz_max_len=8192
 # Preserve pathname newlines; remove only Git's output delimiter.
 repo_root=$(git rev-parse --show-toplevel && printf '.')
 repo_root=${repo_root%$'\n.'}
+# Git's submodule shell helper and stamp tools can misinterpret a relative
+# GIT_DIR beginning with '-'. Resolve explicit Git paths before changing cwd.
+if [ -n "${GIT_DIR:-}" ]; then
+  GIT_DIR=$(git rev-parse --absolute-git-dir && printf '.')
+  GIT_DIR=${GIT_DIR%$'\n.'}
+  export GIT_DIR
+fi
+if [ -n "${GIT_WORK_TREE:-}" ]; then
+  export GIT_WORK_TREE="$repo_root"
+fi
 cd -- "$repo_root"
 
 build_root=${SHELLCLAVE_PREPUSH_BUILD_ROOT:-"$repo_root/.pre-push-build"}
+# CMake interprets a dash-leading relative directory as an option.
+case "$build_root" in -*) build_root="./$build_root";; esac
 normal_build="$build_root/normal"
 asan_build="$build_root/asan"
 fuzz_build="$build_root/fuzz"
 stamp_path=$(git rev-parse --git-path shellclave-pre-push-verification)
+# GIT_DIR may be a relative directory whose name begins with '-'. Keep the
+# same pathname but prevent option processing by stamp publication tools.
+case "$stamp_path" in
+  /*) ;;
+  *) stamp_path="$PWD/$stamp_path" ;;
+esac
 
 stamp_digest() {
   printf '%s\n' "$stamp_version" "$1" "fuzz-runs=$fuzz_runs" \
@@ -52,9 +70,10 @@ require_clean_sources() {
 
   # A submodule revision is part of the committed tree: a staged or unstaged
   # change of it is not ignored here, or the stamp for HEAD would certify
-  # tests run against another dependency.
-  if ! git diff --quiet --ignore-submodules=none ||
-    ! git diff --cached --quiet --ignore-submodules=none; then
+  # tests run against another dependency. Do not let a configured external
+  # diff driver report staged changes as equal.
+  if ! git diff --quiet --no-ext-diff --ignore-submodules=none ||
+    ! git diff --cached --quiet --no-ext-diff --ignore-submodules=none; then
     echo "verify-push: tracked files must be committed before verification" >&2
     return 1
   fi
@@ -143,7 +162,7 @@ cmake -S . -B "$normal_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
   -DSHELLCLAVE_ENABLE_SANITIZERS=OFF -DSHELLCLAVE_ENABLE_TSAN=OFF \
   -DSHELLCLAVE_ENABLE_COVERAGE=OFF -DSHELLCLAVE_BUILD_FUZZERS=OFF \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
-cmake --build "$normal_build" --config Debug
+cmake --build "$normal_build" --config Debug --clean-first
 cmake --build "$normal_build" --config Debug --target format-check clang-analyze
 ctest --test-dir "$normal_build" -C Debug --output-on-failure --no-tests=error
 
@@ -153,7 +172,7 @@ cmake -S . -B "$asan_build" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
   -DSHELLCLAVE_ENABLE_SANITIZERS=ON -DSHELLCLAVE_ENABLE_TSAN=OFF \
   -DSHELLCLAVE_ENABLE_COVERAGE=OFF -DSHELLCLAVE_BUILD_FUZZERS=OFF \
   -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash"
-cmake --build "$asan_build" --config Debug
+cmake --build "$asan_build" --config Debug --clean-first
 # Certification must not inherit options that suppress sanitizer reports or
 # turn detected failures into successful exits. Use the same fatal settings
 # for the sanitizer suite and subsequent instrumented fuzz smoke tests.
@@ -163,16 +182,33 @@ export UBSAN_OPTIONS=halt_on_error=1:exitcode=1
 ctest --test-dir "$asan_build" -C Debug --output-on-failure --no-tests=error
 
 echo "verify-push: configuring fuzz build"
-cmake -S . -B "$fuzz_build" -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-  -DSHELLCLAVE_BUILD_FUZZERS=ON \
-  -DSHELLCLAVE_ENABLE_SANITIZERS=OFF -DSHELLCLAVE_ENABLE_TSAN=OFF \
-  -DSHELLCLAVE_ENABLE_COVERAGE=OFF \
-  -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash" \
-  -DSHELLCLAVE_FUZZ_RUNS="$fuzz_runs" \
-  -DSHELLCLAVE_FUZZ_MAX_LEN="$fuzz_max_len"
+compiler_changed=false
+if [ -f "$fuzz_build/CMakeCache.txt" ]; then
+  fuzz_cc=$(command -v clang)
+  fuzz_cxx=$(command -v clang++)
+  cached_cc=$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' "$fuzz_build/CMakeCache.txt")
+  cached_cxx=$(sed -n 's/^CMAKE_CXX_COMPILER:[^=]*=//p' "$fuzz_build/CMakeCache.txt")
+  if { [ -n "$cached_cc" ] && [ "$cached_cc" != "$fuzz_cc" ]; } ||
+     { [ -n "$cached_cxx" ] && [ "$cached_cxx" != "$fuzz_cxx" ]; }; then
+    compiler_changed=true
+  fi
+fi
+configure_fuzzer() {
+  cmake -S . -B "$fuzz_build" -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DSHELLCLAVE_BUILD_FUZZERS=ON \
+    -DSHELLCLAVE_ENABLE_SANITIZERS=OFF -DSHELLCLAVE_ENABLE_TSAN=OFF \
+    -DSHELLCLAVE_ENABLE_COVERAGE=OFF \
+    -DSHELLCLAVE_BASH_EXECUTABLE="$reference_bash" \
+    -DSHELLCLAVE_FUZZ_RUNS="$fuzz_runs" \
+    -DSHELLCLAVE_FUZZ_MAX_LEN="$fuzz_max_len"
+}
+if [ "$compiler_changed" = true ]; then
+  configure_fuzzer || true
+fi
+configure_fuzzer
 echo "verify-push: unified fuzz smoke (shellsplit, shelltype, and shellgate, $fuzz_runs runs)"
-cmake --build "$fuzz_build" --config Debug --target fuzz-smoke
+cmake --build "$fuzz_build" --config Debug --clean-first --target fuzz-smoke
 
 require_clean_sources
 if [ "$(git rev-parse --verify HEAD^{commit})" != "$verified_commit" ]; then

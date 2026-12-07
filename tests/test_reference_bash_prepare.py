@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -101,6 +102,27 @@ fi
     assert result.returncode == 0, result.stderr
     assert Path(result.stdout.rstrip("\n")).is_file()
 
+    # Invoking the script through a symlinked scripts directory must use
+    # the manifest belonging to the actual script, not the alias's parent.
+    alias = root / "alias"
+    alias.mkdir()
+    (alias / "tools").symlink_to(scripts, target_is_directory=True)
+    cache = root / "symlinked-script-cache"
+    result = subprocess.run([str(alias / "tools/prepare-reference-bash"), str(cache)],
+                            env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert cache in Path(result.stdout.rstrip("\n")).parents
+    assert Path(result.stdout.rstrip("\n")).is_file()
+
+    # dirname's own output delimiter must not strip pathname newlines.
+    newline_alias = alias / "tools trailing\n"
+    newline_alias.symlink_to(scripts, target_is_directory=True)
+    result = subprocess.run([str(newline_alias / script.name), str(cache)],
+                            env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert cache in Path(result.stdout.rstrip("\n")).parents
+    assert Path(result.stdout.rstrip("\n")).is_file()
+
     # mkdir uses filesystem traversal for .. after a symlink. Resolving the
     # cache must select that same directory, not the lexical parent of link.
     physical_parent = root / "physical-cache-parent"
@@ -160,6 +182,30 @@ fi
     assert Path(result.stdout.rstrip("\n")) == executable
     subprocess.run([str(executable), "-p", "-c", "ignored"],
                    capture_output=True, check=True, timeout=15)
+
+    # A cached executable can exit while a descendant retains inherited
+    # descriptors. The probe must not let that descendant retain the cache
+    # lock after prepare-reference-bash returns.
+    child_file = root / "probe-child"
+    executable.write_text(
+        '#!/bin/sh\nsleep 30 </dev/null >/dev/null 2>&1 &\n'
+        'printf "%s" "$!" > "$PROBE_CHILD"\nprintf 5.3.20\n')
+    try:
+        result = subprocess.run([str(script), str(cache)],
+                                env=dict(env, PROBE_CHILD=str(child_file)),
+                                capture_output=True, text=True, timeout=5,
+                                check=True)
+        assert Path(result.stdout.rstrip("\n")) == executable
+        result = subprocess.run(["flock", "-n", str(cache / ".lock"), "true"],
+                                capture_output=True, timeout=5)
+        assert result.returncode == 0, "version-probe child retained cache lock"
+    finally:
+        if child_file.is_file():
+            child_pid = int(child_file.read_text())
+            try:
+                os.kill(child_pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
 
     # Relative paths beginning with '-' are directory names, including the
     # exact spelling '-' (which cd would otherwise interpret as OLDPWD).
