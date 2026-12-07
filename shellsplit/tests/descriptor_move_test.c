@@ -1853,6 +1853,9 @@ int main(void) {
   CHECK(shellsplit_test_process_guard_retirement_contract(limits.workspace));
   CHECK(shellsplit_test_collection_census_work_contract(limits.workspace));
   CHECK(shellsplit_test_resolved_edge_scan_work_contract());
+  CHECK(shellsplit_test_indirect_absent_contract(limits.workspace));
+  CHECK(shellsplit_test_partial_undo_failure_contract(limits.workspace));
+  CHECK(shellsplit_test_read_capture_join_contract(limits.workspace));
   for (uint32_t count = 8; count <= SHELL_DEP_MAX_NODES; count *= 2) {
     shellsplit_test_source_scan_reset();
     CHECK(shellsplit_test_route_state_contract(limits.workspace, count));

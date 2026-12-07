@@ -2495,6 +2495,12 @@ static SHELL_NONNULL(1, 2, 3) bool dep_fd_undo_indirect(
   uint32_t selector = dep_allocation_selector(journal, key);
   dep_route_set_t undo = {0};
   dep_route_set_set(&undo, (dep_fd_route_t){DEP_ROUTE_ALIAS, key});
+  /* Indirection changes the physical representation of a save, not the
+   * alternatives on which no save was made. Keep their failed-open causes. */
+  for (uint32_t i = 0; i < saved.count; ++i)
+    if (saved.routes[i].kind != DEP_ROUTE_ALIAS &&
+        !dep_route_set_add(&undo, saved.routes[i]))
+      return false;
   if (!selector ||
       !dep_route_state_store_access(state, journal, holder,
                                     DEP_FD_ACCESS_SELECTOR,
@@ -2964,14 +2970,18 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
       DEP_ALLOCATION_MOVE_UNDO;
   dep_route_state_t before = *state, stopped_paths = {0};
   bool may_stop = false;
+  bool can_restore = false;
+  bool failed_slot[SHELL_DEP_TIME_MAX_EXTERNAL_FDS] = {false};
   if (restore && undo.count) {
     /* Saves are path-local. A body can close its physical scratch descriptor;
      * Bash then fails dup2 before touching the destination or closing the
      * save, and do_redirections stops the remainder of this undo list. */
     for (uint32_t slot = 0; slot < undo.count; slot++) {
       dep_fd_route_t saved = undo.routes[slot];
-      if (saved.kind != DEP_ROUTE_ALIAS)
+      if (saved.kind != DEP_ROUTE_ALIAS) {
+        can_restore = true;
         continue;
+      }
       dep_route_set_t binding = dep_fd_raw_fact(
           &before, journal, dep_fd_numeric(saved.value), DEP_FD_ACCESS_BINDING);
       bool closed = false, open = false;
@@ -2979,26 +2989,32 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
         closed |= binding.routes[i].kind == DEP_ROUTE_CLOSED;
         open |= binding.routes[i].kind != DEP_ROUTE_CLOSED;
       }
-      if (closed) {
-        dep_route_state_t halted = *state;
-        if (journal->diagnostic_cleanup &&
-            !dep_record_diagnostic(&halted, journal))
-          return DEP_UNDO_EXHAUSTED;
-        if (!dep_fd_discard_undo(&halted, journal, key))
-          return DEP_UNDO_EXHAUSTED;
-        if (!open) {
-          *state = halted;
-          return DEP_UNDO_STOPPED;
-        }
-        stopped_paths = halted;
-        may_stop = true;
+      if (binding.truncated)
+        return DEP_UNDO_EXHAUSTED;
+      may_stop |= closed;
+      failed_slot[slot] = closed && !open;
+      can_restore |= !failed_slot[slot];
+    }
+    if (may_stop) {
+      stopped_paths = before;
+      if ((journal->diagnostic_cleanup &&
+           !dep_record_diagnostic(&stopped_paths, journal)) ||
+          !dep_fd_discard_undo(&stopped_paths, journal, key))
+        return DEP_UNDO_EXHAUSTED;
+      if (!can_restore && !keep) {
+        *state = stopped_paths;
+        return DEP_UNDO_STOPPED;
       }
     }
+  }
+  if (restore && can_restore) {
     for (uint32_t access = DEP_FD_ACCESS_READ; access <= DEP_FD_ACCESS_BINDING;
          access <<= 1) {
       dep_route_set_t restored = {.ready = true};
       for (uint32_t slot = 0; slot < undo.count; slot++) {
         dep_fd_route_t saved = undo.routes[slot];
+        if (failed_slot[slot])
+          continue;
         dep_route_set_t routes;
         if (saved.kind == DEP_ROUTE_ABSENT) {
           if (move_source)
@@ -3832,6 +3848,10 @@ static bool dep_fd_force_fact(dep_fd_union_t *u, dep_fd_ref_t fd,
   if (!equal)
     DEP_TRACE(SHELLSPLIT_TRACE_FORCE, DEP_ACCESS_INDEX(access));
   *out = routes;
+  if (!equal && access == DEP_FD_ACCESS_READ_ARGUMENT)
+    /* Capture and descriptor selection consume a single argument alternative.
+     * Widening distinct captured values would drop a possible input route. */
+    return false;
   if (!equal && access == DEP_FD_ACCESS_SETUP_MODE)
     /* Dispatch is a singleton invariant, not a set of possible modes.
      * Mixing child and current-shell setup loses its correlation with
@@ -7470,6 +7490,128 @@ bool shellsplit_test_collection_census_work_contract(void *workspace) {
   dep_route_mark_flow(j, &empty);
   return shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_COLLECTION_ROOTS) ==
          5;
+}
+
+/* Indirection must retain the no-save alternatives, including their causes. */
+bool shellsplit_test_indirect_absent_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  uint32_t selector = 0;
+  j->next_selector = &selector;
+  dep_route_state_t entry = {0}, left, right, unsaved = {0};
+  dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 3, .pos = 8};
+  if (!dep_test_store_word(&entry, j, 3, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_test_store_word(&entry, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           11) ||
+      !dep_test_store_word(&unsaved, j, 3, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_CLOSED, 25))
+    return false;
+  left = right = entry;
+  if (!dep_prepare_numeric_undo_one(&left, j, &op, &op, 0,
+                                    DEP_ALLOCATION_TARGET_UNDO, false) ||
+      !dep_prepare_numeric_undo_one(&right, j, &op, &op, 0,
+                                    DEP_ALLOCATION_TARGET_UNDO, false) ||
+      !dep_prepare_numeric_undo_one(&unsaved, j, &op, &op, 0,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (key == SHELL_DEP_FD_NONE ||
+      !dep_test_fact_is(&unsaved, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ABSENT,
+                        25) ||
+      !dep_test_store_word(&left, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS,
+                           10) ||
+      !dep_test_store_word(&right, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS,
+                           11) ||
+      !dep_fd_join(&left, &right, j) || !dep_fd_join(&left, &unsaved, j) ||
+      !dep_fd_undo_indirect(&left, j, &entry, key))
+    return false;
+  dep_route_set_t saved =
+      dep_fd_raw_fact(&left, j, dep_fd_numeric(key), DEP_FD_ACCESS_SAVED);
+  return saved.count == 2 &&
+         dep_route_set_contains(&saved,
+                                (dep_fd_route_t){DEP_ROUTE_ALIAS, key}) &&
+         dep_route_set_contains(&saved, (dep_fd_route_t){DEP_ROUTE_ABSENT, 25});
+}
+
+/* A failed restore on the saved path must not stop the no-save path. */
+bool shellsplit_test_partial_undo_failure_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_route_state_t saved = {0}, unsaved = {0};
+  dep_fd_op_t op = {.kind = DEP_FD_OP_DOCUMENT, .fd = 3, .pos = 8};
+  if (!dep_test_store_word(&saved, j, 3, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_INHERITED, UINT32_MAX) ||
+      !dep_test_store_word(&unsaved, j, 3, DEP_FD_ACCESS_BINDING,
+                           DEP_ROUTE_CLOSED, 25) ||
+      !dep_prepare_numeric_undo_one(&saved, j, &op, &op, 0,
+                                    DEP_ALLOCATION_TARGET_UNDO, false) ||
+      !dep_prepare_numeric_undo_one(&unsaved, j, &op, &op, 0,
+                                    DEP_ALLOCATION_TARGET_UNDO, false))
+    return false;
+  uint32_t key = dep_undo_slot(j, &op, DEP_ALLOCATION_TARGET_UNDO, false);
+  if (key == SHELL_DEP_FD_NONE ||
+      !dep_test_store_word(&saved, j, key, DEP_FD_ACCESS_SAVED, DEP_ROUTE_ALIAS,
+                           10))
+    return false;
+  for (uint32_t access = DEP_FD_ACCESS_READ; access <= DEP_FD_ACCESS_BINDING;
+       access <<= 1)
+    if (!dep_test_store_word(&saved, j, 10, (dep_fd_access_t)access,
+                             DEP_ROUTE_CLOSED, UINT32_MAX) ||
+        !dep_test_store_word(&unsaved, j, 10, (dep_fd_access_t)access,
+                             DEP_ROUTE_CLOSED, UINT32_MAX))
+      return false;
+  if (!dep_test_store_word(&saved, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           13) ||
+      !dep_test_store_word(&unsaved, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                           13))
+    return false;
+  for (unsigned reverse = 0; reverse < 2; reverse++) {
+    dep_route_state_t joined = reverse ? unsaved : saved;
+    if (!dep_fd_join(&joined, reverse ? &saved : &unsaved, j) ||
+        dep_fd_unwind_key(&joined, j, key, false, DEP_UNDO_DONE) !=
+            DEP_UNDO_MAYBE_STOPPED ||
+        !dep_test_has_route(&joined, j, 3, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                            13) ||
+        !dep_test_has_route(&joined, j, 3, DEP_FD_ACCESS_WRITE,
+                            DEP_ROUTE_CLOSED, UINT32_MAX))
+      return false;
+  }
+  return true;
+}
+
+bool shellsplit_test_read_capture_join_contract(void *workspace) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(workspace);
+  dep_route_journal_t *j = &w->journal;
+  dep_fd_ref_t name = {
+      .name = "fd", .name_len = 2, .value = SHELL_DEP_FD_NAMED};
+  dep_read_plan_t plan = {.active = true, .entry_dependent = true, .count = 1};
+  plan.words[0] =
+      (dep_read_word_t){.capture = true, .may_fd = true, .parameter = name};
+  dep_route_state_t left = {0}, right = {0};
+  dep_route_set_t value = {0};
+  dep_route_set_set(&value, (dep_fd_route_t){DEP_ROUTE_ALIAS, 10});
+  if (!dep_route_state_store_access(&left, j, name, DEP_FD_ACCESS_BINDING,
+                                    value))
+    return false;
+  value.routes[0].value = 11;
+  if (!dep_route_state_store_access(&right, j, name, DEP_FD_ACCESS_BINDING,
+                                    value) ||
+      dep_read_capture(&plan, &left, j) != SHELL_DEP_OK ||
+      dep_read_capture(&plan, &right, j) != SHELL_DEP_OK ||
+      !dep_test_fact_is(&left, j, 0, DEP_FD_ACCESS_READ_ARGUMENT,
+                        DEP_ROUTE_ALIAS, 10) ||
+      !dep_test_fact_is(&right, j, 0, DEP_FD_ACCESS_READ_ARGUMENT,
+                        DEP_ROUTE_ALIAS, 11))
+    return false;
+  dep_route_state_t joined = left;
+  if (dep_fd_join(&joined, &right, j))
+    return false;
+  joined = right;
+  return !dep_fd_join(&joined, &left, j);
 }
 
 #endif
