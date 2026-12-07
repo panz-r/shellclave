@@ -138,6 +138,10 @@ def main() -> None:
         for name, text in (("trigraph-comment-hides-damage", trigraph_damage),
                            ("ambiguous-trigraph-spliced-token", trigraph_equivalent),
                            ("spliced-comment-hides-damage", spliced_damage),
+                           ("whitespace-spliced-comment", spliced_damage.replace(
+                               chr(92) + "\n", chr(92) + " \n", 1)),
+                           ("tab-spliced-comment", spliced_damage.replace(
+                               chr(92) + "\n", chr(92) + "\t\n", 1)),
                            ("comment-hides-damage", hidden_damage),
                            ("missing-row-separator", missing_separator),
                            ("continued-line-comment", continued_comment),

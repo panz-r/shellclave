@@ -385,6 +385,10 @@ def parse_hand_coded_tables(c: str) -> Tuple[List[List[str]], List[List[str]]]:
         raise ValueError("unsupported trigraph in lattice source")
     # C translation phase 2 removes physical backslash-newline pairs before
     # phase 3 recognizes comments or tokens. Match the live initializers.
+    # GCC and Clang also splice when horizontal whitespace intervenes. This
+    # extension is dialect-dependent, so the checker cannot certify it.
+    if re.search(r"\\[ \t\v\f]+\r?\n", c):
+        raise ValueError("unsupported whitespace before spliced newline in lattice source")
     c = re.sub(r"\\(?:\r\n|\n)", "", c)
     # Ignore comment and quoted-literal contents before locating declarations
     # or closing braces. The generated tables contain only enums and bools.
