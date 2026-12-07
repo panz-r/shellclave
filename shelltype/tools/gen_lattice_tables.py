@@ -393,15 +393,26 @@ def parse_hand_coded_tables(c: str) -> Tuple[List[List[str]], List[List[str]]]:
         lambda match: " " if match.group().startswith("/") else '"<literal>"',
         c, flags=re.DOTALL)
 
+    # This is a positional source checker, not a C preprocessor. Permit the
+    # ordinary include/feature-macro preamble, but do not certify tables
+    # preceded by or containing other directives: macros and conditional
+    # compilation may change which initializer the compiler actually sees.
+    preamble = re.match(
+        r"(?:[ \t\r\n]*(?:#[ \t]*include[ \t]+[^\n]+|"
+        r"#[ \t]*define[ \t]+_GNU_SOURCE)[ \t]*\n)*", c)
+
     def parse(name: str) -> List[List[str]]:
-        tables = re.findall(
+        tables = list(re.finditer(
             rf"\b{name}\s*\[ST_TYPE_COUNT\]\s*\[ST_TYPE_COUNT\]\s*=\s*"
-            r"\{(.*?)\}\s*;", c, re.DOTALL)
+            r"\{(.*?)\}\s*;", c, re.DOTALL))
         if not tables:
             raise ValueError(f"missing table {name}")
         if len(tables) != 1:
             raise ValueError(f"ambiguous declarations of {name}")
-        body = tables[0]
+        if re.search(r"(?m)^[ \t]*(?:#|%:)",
+                     c[preamble.end():tables[0].end()]):
+            raise ValueError(f"unsupported preprocessor directive before or in {name}")
+        body = tables[0].group(1)
         row_pattern = r"\{([^{}]*)\}"
         table_pattern = r"\s*(?:\{[^{}]*\}\s*,\s*)*(?:\{[^{}]*\}\s*)?"
         if not re.fullmatch(table_pattern, body):

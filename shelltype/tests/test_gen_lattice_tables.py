@@ -60,6 +60,25 @@ def main() -> None:
     # An inactive but intact declaration must not hide a changed live table.
     inactive_table = "#if 0\nconst st_token_type_t " + old_table + "\n#endif\n"
     inactive_damage = inactive_table + damage["join"]
+    # Even a single textual declaration may be inactive, or macro-expanded
+    # to different enum values. A source-only positional checker must not
+    # certify a declaration it cannot interpret in the compiler's dialect.
+    join_start, join_end = declaration.span()
+    declaration_start = original.rfind("\n", 0, join_start) + 1
+    macro_damage = (original[:declaration_start]
+                    + "#define ST_TYPE_LITERAL ST_TYPE_ANY\n"
+                    + original[declaration_start:join_end]
+                    + "\n#undef ST_TYPE_LITERAL\n" + original[join_end:])
+    inactive_only = (original[:declaration_start] + "#if 0\n"
+                     + original[declaration_start:join_end]
+                     + "\n#endif\n" + original[join_end:])
+    for name, text in (("macro-changed-table", macro_damage),
+                       ("inactive-only-table", inactive_only)):
+        with tempfile.TemporaryDirectory() as temporary:
+            changed = Path(temporary) / f"{name}.c"
+            changed.write_text(text, encoding="utf-8")
+            result = check(tool, changed)
+            assert result.returncode != 0, (name, result.stdout)
     # C removes a backslash-newline pair before recognizing // comments.
     # The next physical line of the ANY row disappears, leaving a valid but
     # short initializer whose missing tail is zero-filled by the compiler.
