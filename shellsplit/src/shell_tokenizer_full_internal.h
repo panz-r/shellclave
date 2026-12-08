@@ -1,6 +1,7 @@
 #ifndef SHELL_TOKENIZER_FULL_INTERNAL_H
 #define SHELL_TOKENIZER_FULL_INTERNAL_H
 
+#include "shell_source_lexical_internal.h"
 #include "shell_tokenizer_full.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -305,12 +306,7 @@ static inline SHELL_NONNULL(1) bool shell_tokenizer_token_continues_word(
     return false;
   size_t gap = token->position - end;
   const char *text = token->start - gap;
-  for (size_t i = 0; i < gap;) {
-    if (text[i] != '\\' || i + 1 >= gap || text[i + 1] != '\n')
-      return false;
-    i += 2;
-  }
-  return true;
+  return shell_source_skip_escaped_line_endings(text, gap, 0) == gap;
 }
 
 static inline bool

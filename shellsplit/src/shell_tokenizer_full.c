@@ -156,12 +156,8 @@ array_word_t shell_tokenizer_array_assignment_probe(const char *input,
   size_t limit = length;
   if (!leading && !shell_source_skip_shell_word(input, length, start, &limit))
     return ARRAY_WORD_NONE;
-  size_t position = shell_source_logical_following(input, length, start);
+  size_t position = shell_source_prefix_identifier_end(input, length, start);
   bool indexed = false;
-  while (position < length &&
-         (shell_ascii_alnum((unsigned char)input[position]) ||
-          input[position] == '_'))
-    position = shell_source_logical_following(input, length, position);
   if (position < length && input[position] == '[') {
     indexed = true;
     size_t close = 0;
@@ -341,7 +337,7 @@ static bool expansion_header_has_escape(const char *input, size_t start,
         SHELL_SOURCE_PARAMETER_COMPLETE) {
       (void)length_operator;
       end = shell_source_skip_escaped_line_endings(input, after, end);
-      if (memchr(input + next + 1, '\\', end - next - 1))
+      if (shell_source_find_byte(input + next + 1, '\\', end - next - 1))
         return true;
       if (end < after && input[end] == '[') {
         size_t subscript_after;
@@ -387,7 +383,7 @@ static bool word_region_has_escape(const char *input, size_t start, size_t end,
 
 static bool expansion_has_escape(const char *input, size_t start, size_t after,
                                  bool in_double, unsigned depth) {
-  if (!memchr(input + start, '\\', after - start))
+  if (!shell_source_find_byte(input + start, '\\', after - start))
     return false;
   if (expansion_header_has_escape(input, start, after))
     return true;
@@ -405,7 +401,7 @@ static bool expansion_has_escape(const char *input, size_t start, size_t after,
       op >= after - 1 ||
       !shell_source_parameter_word_operator(input, after, op, &operand))
     return false;
-  if (memchr(input + op, '\\', operand - op))
+  if (shell_source_find_byte(input + op, '\\', operand - op))
     return true;
   shell_source_parameter_operand_t kind =
       shell_source_parameter_operand(input, after, op);
@@ -433,7 +429,7 @@ static unsigned word_region_metadata(const char *input, size_t start,
                                      bool array_body) {
   if (start >= end)
     return 0;
-  if (!memchr(input + start, '\\', end - start))
+  if (!shell_source_find_byte(input + start, '\\', end - start))
     requested &= ~WORD_REGION_ESCAPED;
   unsigned flags = 0;
   if (array_body) {
@@ -529,7 +525,7 @@ static unsigned word_region_metadata(const char *input, size_t start,
       if (!shell_source_skip_complete_ansi_c_quote(input, end, pos, &after))
         after = end;
       flags |= WORD_REGION_QUOTED;
-      if (memchr(input + pos, '\\', after - pos))
+      if (shell_source_find_byte(input + pos, '\\', after - pos))
         flags |= WORD_REGION_ESCAPED;
       pos = after;
       continue;
@@ -590,8 +586,8 @@ static bool parameter_operand_has_quote(const char *input, size_t start,
                                         size_t after, bool in_double,
                                         unsigned depth) {
   if (depth >= SHELL_MAX_SUBCOMMANDS ||
-      (!memchr(input + start, '\'', after - start) &&
-       !memchr(input + start, '"', after - start)))
+      (!shell_source_find_byte(input + start, '\'', after - start) &&
+       !shell_source_find_byte(input + start, '"', after - start)))
     return false;
   size_t brace, op, operand;
   if (input[start] != '$' ||
@@ -822,7 +818,8 @@ static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
   if (delimiter_valid) {
     size_t delimiter_start = (size_t)(parsed.word - state->input);
     token->is_escaped =
-        memchr(token->start, '\\', delimiter_start - start_pos) != NULL ||
+        shell_source_find_byte(token->start, '\\',
+                               delimiter_start - start_pos) != NULL ||
         word_region_has_escape(state->input, delimiter_start,
                                delimiter_start + parsed.word_length, false,
                                false, true, 0);
@@ -833,10 +830,12 @@ static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
         WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);
     token->is_quoted |= (metadata & WORD_REGION_QUOTED) != 0;
     token->is_escaped =
-        memchr(token->start, '\\', delimiter_start - start_pos) != NULL ||
+        shell_source_find_byte(token->start, '\\',
+                               delimiter_start - start_pos) != NULL ||
         (metadata & WORD_REGION_ESCAPED) != 0;
   } else {
-    token->is_escaped = memchr(token->start, '\\', token->length) != NULL;
+    token->is_escaped =
+        shell_source_find_byte(token->start, '\\', token->length) != NULL;
   }
   if (delimiter_valid && state->pending_heredoc_count >= SHELL_MAX_SUBCOMMANDS)
     shell_source_structural_fail();
@@ -985,7 +984,8 @@ static SHELL_NONNULL(1, 2) bool full_redirect_token(
       .start = state->input + start,
       .position = start,
       .length = after - start,
-      .is_escaped = memchr(state->input + start, '\\', after - start) != NULL};
+      .is_escaped = shell_source_find_byte(state->input + start, '\\',
+                                           after - start) != NULL};
   state->position = after;
   return shell_token_return_current_group_context(state, token);
 }
@@ -1325,7 +1325,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       token->length = after - state->position;
       token->position = state->position;
       token->is_quoted = true;
-      token->is_escaped = memchr(token->start, '\\', token->length) != NULL;
+      token->is_escaped =
+          shell_source_find_byte(token->start, '\\', token->length) != NULL;
       state->position = after;
       return shell_token_return_current_group_context(state, token);
     }
@@ -1543,7 +1544,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     token->length = operator_length;
     token->position = state->position;
     token->is_quoted = false;
-    token->is_escaped = memchr(token->start, '\\', token->length) != NULL;
+    token->is_escaped =
+        shell_source_find_byte(token->start, '\\', token->length) != NULL;
     state->position += token->length;
     shell_token_set_group_context(token, token_group_depth, token_group_kinds);
     return true;
@@ -1594,7 +1596,8 @@ ordinary_word:
       if (state->quote_char == '"' &&
           shell_source_skip_pid_parameter(state->input, state->length,
                                           state->position, &pid_after)) {
-        word_had_escapes |= memchr(state->input + state->position, '\\',
+        word_had_escapes |=
+            shell_source_find_byte(state->input + state->position, '\\',
                                    pid_after - state->position) != NULL;
         state->position = pid_after;
         continue;
@@ -1638,7 +1641,8 @@ ordinary_word:
             state->quote_char = '\'';
           }
           word_had_quotes = true;
-          word_had_escapes |= memchr(state->input + state->position, '\\',
+          word_had_escapes |=
+              shell_source_find_byte(state->input + state->position, '\\',
                                      after - state->position) != NULL;
           state->position = after;
           continue;
@@ -3050,6 +3054,9 @@ bool shell_tokenizer_compound_prefix_span(const char *input,
 static SHELL_NONNULL(1) bool shell_list_token_has_noncontinuation_escape(
     const shell_token_t *token) {
   for (size_t position = 0; position < token->length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return true; /* Do not reinterpret a refused probe as reserved syntax. */
     if (token->start[position] != '\\') {
       position++;
       continue;

@@ -23,6 +23,9 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_complete_ansi_c_quote(
     return false;
   position = quote + 1;
   while (position < length) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if (input[position] == '\\' && position + 1 < length) {
       size_t continued =
           shell_source_skip_escaped_line_endings(input, length, position);
@@ -404,8 +407,7 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_empty_process_fragment(
       return true;
     }
     if (byte == '#') {
-      while (position < length && word[position] != '\n')
-        position++;
+      position = shell_source_line_end(word, length, position);
     } else
       return false;
   }
@@ -432,6 +434,9 @@ static inline SHELL_NONNULL(1) bool shell_source_word_is_elided(
     position = shell_source_skip_escaped_line_endings(word, length, position);
     if (position == length)
       break;
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     size_t after;
     if (!shell_source_empty_process_fragment(word, length, position, &after))
       return false;
@@ -507,6 +512,9 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_quoted_word(
 
   char quote = '\0';
   for (size_t position = 0; position < word_length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     char c = word[position];
     size_t after;
     if (!quote && (c == '<' || c == '>') &&

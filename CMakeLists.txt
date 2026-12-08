@@ -612,6 +612,7 @@ if(BUILD_TESTING)
     shellsplit/tests/case_abstraction_test.c shellsplit STANDALONE)
   shellclave_add_test(shellsplit_evaluation_test shellsplit/tests/evaluation_test.c shellsplit_test)
   target_compile_definitions(shellsplit_evaluation_test PRIVATE SHELLSPLIT_TEST_SOURCE_SCANS)
+  target_include_directories(shellsplit_evaluation_test PRIVATE shellsplit/tests)
   set_property(TEST shellsplit_evaluation_test APPEND PROPERTY LABELS shellsplit)
   # The Bash differentials launch this suite thousands of times as a probe, so it
   # is its own small executable rather than a member of the large runner.

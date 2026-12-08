@@ -29,6 +29,7 @@ static inline bool is_separator(char c) {
 static SHELL_NONNULL(1) uint32_t
     fast_range_trim_end(const char *cmd, uint32_t start, uint32_t end) {
   while (end > start && shell_source_space((unsigned char)cmd[end - 1])) {
+    SHELL_SOURCE_PREFIX_SCAN(1);
     unsigned char byte = (unsigned char)cmd[end - 1];
     if (byte == '\n') {
       size_t continued =
@@ -40,8 +41,10 @@ static SHELL_NONNULL(1) uint32_t
     }
 
     uint32_t slash = end - 1;
-    while (slash > start && cmd[slash - 1] == '\\')
+    while (slash > start && cmd[slash - 1] == '\\') {
+      SHELL_SOURCE_PREFIX_SCAN(1);
       slash--;
+    }
     if (((end - 1 - slash) & 1u) != 0)
       break;
     end--;
@@ -51,8 +54,10 @@ static SHELL_NONNULL(1) uint32_t
 
 static SHELL_NONNULL(1) uint32_t
     fast_range_trim_start(const char *cmd, uint32_t start, uint32_t end) {
-  while (start < end && shell_source_space((unsigned char)cmd[start]))
+  while (start < end && shell_source_space((unsigned char)cmd[start])) {
+    SHELL_SOURCE_PREFIX_SCAN(1);
     start++;
+  }
   return start;
 }
 
@@ -154,10 +159,6 @@ static bool shell_identifier_start(char c) {
   return shell_ascii_alpha((unsigned char)c) || c == '_';
 }
 
-static bool shell_identifier_continue(char c) {
-  return shell_ascii_alnum((unsigned char)c) || c == '_';
-}
-
 /* Recognize assignment syntax that establishes an array without treating the
  * index as a glob or the compound value as a command group. */
 /* input is immutable storage of length bytes; all outputs are required,
@@ -174,9 +175,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7, 8) bool skip_array_assignment(
   *value_start = 0;
   *value_after = 0;
 
-  size_t cursor = shell_source_logical_following(input, length, position);
-  while (cursor < length && shell_identifier_continue(input[cursor]))
-    cursor = shell_source_logical_following(input, length, cursor);
+  size_t cursor = shell_source_prefix_identifier_end(input, length, position);
   bool indexed = false;
   if (cursor < length && input[cursor] == '[') {
     *subscript_start = cursor;
@@ -346,7 +345,8 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
               context->state.input, context->state.length,
               context->token.position, &end) &&
           end >= context->token.position + context->token.length)) &&
-        memchr(context->token.start, '=', end - context->token.position) &&
+        shell_source_find_byte(context->token.start, '=',
+                               end - context->token.position) &&
         shell_source_assignment_equals(context->token.start,
                                        end - context->token.position, &equals))
       context->token_pathname_suppressed = true;
@@ -1079,6 +1079,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
           }
           if (!shell_source_space((unsigned char)p[first]))
             break;
+          SHELL_SOURCE_WORD_SCAN(1);
           first++;
         }
         if (!has_array && first < content_end &&
@@ -2649,8 +2650,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         !fast_lexical_token_contains(&documents, pos)) {
       if (comment_start == UINT32_MAX)
         comment_start = pos;
-      while (pos < cmd_len && cmd[pos] != '\n')
-        pos++;
+      pos = (uint32_t)shell_source_line_end(cmd, cmd_len, pos);
       continue;
     }
 
@@ -2897,8 +2897,10 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         operator_end = append + 1;
       uint32_t operand = (uint32_t)operator_end;
       while (operand < cmd_len &&
-             shell_source_space((unsigned char)cmd[operand]))
+             shell_source_space((unsigned char)cmd[operand])) {
+        SHELL_SOURCE_WORD_SCAN(1);
         operand++;
+      }
       size_t after = operand;
       if (operand == cmd_len ||
           !shell_source_skip_complete_shell_word(cmd, cmd_len, operand,
