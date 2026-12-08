@@ -94,9 +94,9 @@ static bool token_logically_equals(const shell_token_t &token,
  * tokenizer does not expose: `if` and `fi` as group delimiters, `then`, `elif`
  * and `else` as list separators. Source-derived like the prefix exception
  * above, never from the records under test. */
-static shell_keyword_kind_t tokenizer_if_keyword(const char *input,
-                                                 size_t length,
-                                                 const shell_token_t &token) {
+static shell_keyword_kind_t
+tokenizer_control_keyword(const char *input, size_t length,
+                          const shell_token_t &token) {
   size_t after = 0;
   if (!(token.type == SHELL_TOKEN_COMMAND ||
         token.type == SHELL_TOKEN_ARGUMENT) ||
@@ -112,6 +112,9 @@ static shell_keyword_kind_t tokenizer_if_keyword(const char *input,
   case SHELL_KEYWORD_ELIF:
   case SHELL_KEYWORD_ELSE:
   case SHELL_KEYWORD_FI:
+  case SHELL_KEYWORD_WHILE:
+  case SHELL_KEYWORD_UNTIL:
+  case SHELL_KEYWORD_DO:
     return keyword->kind;
   default:
     return SHELL_KEYWORD_NONE;
@@ -1518,6 +1521,16 @@ static int test_fixed_oracles(void) {
   if (test_tokenizer_state(iterator_attached_heredoc,
                            sizeof(iterator_attached_heredoc) - 1))
     return fixed_oracle_failure(__LINE__);
+  static const char *const loop_list_newlines[] = {
+      "while \n",       "until \n\n",
+      "while :; do \n", "while \n:; do \n:; done",
+      "echo while \n",  "\"while\" \n",
+      "echo do \n"};
+  for (const char *source : loop_list_newlines)
+    if (test_tokenizer_state(source, strlen(source))) {
+      fprintf(stderr, "loop list newline oracle failed: %s\n", source);
+      return fixed_oracle_failure(__LINE__);
+    }
   /* Deferred control-flow classification only checks framing. The allocating
    * tokenizer can still reject a malformed local pipeline in such a body. */
   static const char *const malformed_control_pipelines[] = {
@@ -1567,10 +1580,18 @@ static int test_fixed_oracles(void) {
   static const char *const empty_function_diagnostics[] = {
       "foo() { }\n", "foo() {\n}\n", "foo() ( )\n", "foo() { { }; }\n",
       "foo() {\n:; }\n"};
-  for (const char *source : empty_function_diagnostics)
-    if (test_tokenizer_state(source, strlen(source)) ||
-        !tokenizer_unsupported_semantics_rejected(source, strlen(source)))
+  for (const char *source : empty_function_diagnostics) {
+    bool tokenizer_failed = test_tokenizer_state(source, strlen(source));
+    bool semantics_rejected =
+        tokenizer_unsupported_semantics_rejected(source, strlen(source));
+    if (tokenizer_failed || !semantics_rejected) {
+      fprintf(stderr,
+              "fixed empty-function oracle failed: tokenizer=%d rejected=%d "
+              "source=%s",
+              tokenizer_failed, semantics_rejected, source);
       return fixed_oracle_failure(__LINE__);
+    }
+  }
   static const char *const bang_context_cases[] = {
       "printf '%s' !\n",      "printf '%s' ! !\n", "printf '%s' ! | cat\n",
       "printf '%s' >out !\n", "! printf '%s'\n",   "! ! printf '%s'\n",
@@ -1673,7 +1694,7 @@ static int test_fixed_oracles(void) {
       "echo before; case value in *value*) : ;; esac; echo after | cat",
       "echo before; items=(one); echo after | cat",
       "echo before; eval echo hidden; echo after | cat",
-      "echo before; foo() { }\necho after | cat",
+      "echo before; foo() { :; }\necho after | cat",
       "echo before; foo() {\n:; }\necho after | cat",
       ("echo before; for ((i=0; i<3; i++)); do echo inside; done; echo after | "
        "cat"),
@@ -3283,10 +3304,19 @@ static int test_fixed_oracles(void) {
   for (const timed_route_oracle &item : timed_route_cases) {
     std::unique_ptr<shell_dep_graph_t> graph_storage(new shell_dep_graph_t{});
     shell_dep_graph_t &graph = *graph_storage;
-    if (shell_dep_graph_parse(item.input, strlen(item.input), "/tmp", NULL,
-                              &graph) != SHELL_DEP_OK ||
-        !shell_dep_graph_validate(&graph).valid)
+    shell_dep_error_t parsed = shell_dep_graph_parse(
+        item.input, strlen(item.input), "/tmp", NULL, &graph);
+    shell_dep_graph_validation_t validation = shell_dep_graph_validate(&graph);
+    if (parsed != SHELL_DEP_OK || !validation.valid) {
+      fprintf(stderr, "timing graph oracle: parse=%d input=%s\n", parsed,
+              item.input);
+      if (validation.error_count)
+        fprintf(stderr, "timing graph validation: %s\n",
+                validation.errors[0].msg);
+      if (g_verbose)
+        shell_dep_graph_dump(&graph, stderr);
       return fixed_oracle_failure(__LINE__);
+    }
     const shell_dep_time_t *timing = nullptr;
     uint32_t timer = UINT32_MAX;
     for (uint32_t node = 0; node < graph.node_count; node++)
@@ -5600,13 +5630,18 @@ static int test_depgraph(const char *input, size_t length, const char *cwd) {
       {SHELL_DEP_MAX_NODES, SHELL_DEP_MAX_EDGES, SHELL_DEP_MAX_TOKENS,
        SHELL_DEP_CWD_BUF_SIZE, nullptr, 0},
   };
+  shell_limits_t strict = {SHELL_MAX_SUBCOMMANDS, true, nullptr, 0};
+  shell_parse_result_t fast = {};
+  if (!fuzz_source_limits(length, &strict))
+    return 1;
+  shell_error_t fast_error = shell_parse_fast(input, length, &strict, &fast);
   for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
     shell_dep_graph_t graph = {};
     shell_dep_error_t error =
         shell_dep_graph_parse(input, length, cwd, &limits[i], &graph);
     if (validate_depgraph(input, length, error, &graph, &limits[i]))
       return 1;
-    if (i == 0) {
+    if (fast_error == SHELL_OK || fast_error == SHELL_ETRUNC) {
       /* Retain workspace-backed payloads and assignments before constructing
        * the comparison graph in the same arena. */
       std::vector<std::string> retained_payloads(graph.node_count);
@@ -5638,36 +5673,26 @@ static int test_depgraph(const char *input, size_t length, const char *cwd) {
         }
         graph.scalar_assignments = assignments.data();
       }
-      /* The supplied path consumes the same strict parse as the public path.
-       * Compare real results, not arbitrary source/metadata combinations. */
-      shell_limits_t strict = {SHELL_MAX_SUBCOMMANDS, true, nullptr, 0};
-      shell_parse_result_t fast = {};
-      if (!fuzz_source_limits(length, &strict))
+      shell_parse_result_t unchanged;
+      /* A memcpy snapshot preserves even padding for this immutability
+       * check; independently constructed metadata uses field comparison. */
+      memcpy(&unchanged, &fast, sizeof(unchanged));
+      shell_dep_limits_t effective;
+      if (!fuzz_dep_limits(&limits[i], length, &effective))
         return 1;
-      shell_error_t fast_error =
-          shell_parse_fast(input, length, &strict, &fast);
-      if (fast_error == SHELL_OK || fast_error == SHELL_ETRUNC) {
-        shell_parse_result_t unchanged;
-        /* A memcpy snapshot preserves even padding for this immutability
-         * check; independently constructed metadata uses field comparison. */
-        memcpy(&unchanged, &fast, sizeof(unchanged));
-        shell_dep_limits_t effective;
-        if (!fuzz_dep_limits(&limits[i], length, &effective))
-          return 1;
-        shell_dep_graph_t supplied = {};
-        shell_dep_error_t supplied_error = shell_dep_graph_parse_with_fast(
-            input, length, cwd, &effective, &fast, &supplied);
-        if (supplied_error != error ||
-            validate_depgraph(input, length, supplied_error, &supplied,
-                              &limits[i]) ||
-            supplied.node_count != graph.node_count ||
-            supplied.edge_count != graph.edge_count ||
-            supplied.status != graph.status ||
-            supplied.cwd_buf.len != graph.cwd_buf.len ||
-            memcmp(&fast, &unchanged, sizeof(fast)) != 0 ||
-            !shellsplit_test_graph_equal(&supplied, &graph))
-          return 1;
-      }
+      shell_dep_graph_t supplied = {};
+      shell_dep_error_t supplied_error = shell_dep_graph_parse_with_fast(
+          input, length, cwd, &effective, &fast, &supplied);
+      if (supplied_error != error ||
+          validate_depgraph(input, length, supplied_error, &supplied,
+                            &limits[i]) ||
+          supplied.node_count != graph.node_count ||
+          supplied.edge_count != graph.edge_count ||
+          supplied.status != graph.status ||
+          supplied.cwd_buf.len != graph.cwd_buf.len ||
+          memcmp(&fast, &unchanged, sizeof(fast)) != 0 ||
+          !shellsplit_test_graph_equal(&supplied, &graph))
+        return 1;
     }
   }
   return 0;
@@ -6103,8 +6128,13 @@ static int test_tokenizer_state(const char *input, size_t length) {
     shell_token_t token = {};
     int case_depth_before = state.case_depth;
     const int if_depth_before = state.if_depth;
+    const bool function_body_command =
+        state.lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY;
+    const bool at_command = state.lexical_command_position ||
+                            shell_tokenizer_pending_command(&state);
     const bool group_command_position =
-        state.lexical_command_position && !state.lexical_redirect_operand;
+        (state.lexical_command_position || function_body_command) &&
+        !state.lexical_redirect_operand;
     const bool after_compound = state.lexical_compound_end;
     bool produced = shell_tokenizer_next(&state, &token);
     if (!produced) {
@@ -6157,8 +6187,19 @@ static int test_tokenizer_state(const char *input, size_t length) {
      * context (including a completed compound) rather than the presence of
      * an ordinary token in the flattened record. */
     shell_keyword_kind_t keyword = SHELL_KEYWORD_NONE;
-    if (expect_command || after_compound || group_command_position)
-      keyword = tokenizer_if_keyword(input, length, token);
+    if (expect_command || after_compound || group_command_position ||
+        at_command)
+      keyword = tokenizer_control_keyword(input, length, token);
+    /* A loop introducer remains in the projection, but the list it opens
+     * has no command yet. Only that list's leading newlines are elided. */
+    const bool loop_introducer =
+        (at_command || after_compound) && state.lexical_command_position &&
+        state.loop_depth > 0 &&
+        (keyword == SHELL_KEYWORD_WHILE || keyword == SHELL_KEYWORD_UNTIL ||
+         keyword == SHELL_KEYWORD_DO);
+    if (keyword == SHELL_KEYWORD_WHILE || keyword == SHELL_KEYWORD_UNTIL ||
+        keyword == SHELL_KEYWORD_DO)
+      keyword = SHELL_KEYWORD_NONE;
     /* `then`, `elif`, and `else` are structural only while an `if` is open.
      * The diagnostic allocator retains an unmatched word; `fi` remains a
      * group terminator even without a matching `if`. */
@@ -6207,7 +6248,8 @@ static int test_tokenizer_state(const char *input, size_t length) {
        * fresh empty inner record here. Track its first token directly, not by
        * rescanning all preceding lexical tokens at each opener. */
       if (group_command_position &&
-          (expect_command || modifier_only || case_body_command)) {
+          (expect_command || modifier_only || case_body_command ||
+           function_body_command)) {
         prefix_allowed = true;
         expect_command = true;
         stage_token = iterated.size();
@@ -6230,7 +6272,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
       if (!(expect_command && tokenizer_token_is_newline(token)))
         iterated.push_back(token);
       if (tokenizer_token_starts_command(token))
-        expect_command = false;
+        expect_command = loop_introducer;
       if (tokenizer_token_is_list_operator(token)) {
         expect_command = true;
         prefix_allowed = token.type != SHELL_TOKEN_PIPE &&
@@ -10113,6 +10155,30 @@ static int test_draft_source(const char *source, size_t length) {
     valid = shell_parse_fast(source, draft->prefix_length, &limits, &strict) ==
                 SHELL_OK &&
             shellsplit_test_parse_equal(&strict, &draft->prefix);
+  }
+  /* A complete source is an append-repair witness for every proper byte
+   * prefix. INVALID on a prefix contradicts that witness. Do not require
+   * INCOMPLETE specifically: a prefix may itself be complete, unsupported,
+   * or exceed a resource limit. Bound the number of extra parses per input. */
+  if (valid && status == SHELL_SOURCE_COMPLETE && length > 1) {
+    size_t hash = 0;
+    for (size_t i = 0; i < length; ++i)
+      hash = hash * 33u + static_cast<unsigned char>(source[i]);
+    const size_t cuts[] = {length / 2, length - 1, 1 + hash % (length - 1)};
+    for (size_t cut : cuts) {
+      /* Do not leave the suffix readable: it could hide a lookahead bug. */
+      std::unique_ptr<char[]> received(new char[cut]);
+      memcpy(received.get(), source, cut);
+      shell_source_status_t received_status =
+          shell_parse_draft(received.get(), cut, NULL, draft);
+      if (received_status == SHELL_SOURCE_INVALID ||
+          !draft_records_valid(received.get(), cut, received_status, *draft)) {
+        fprintf(stderr, "complete-source prefix invariant: %zu/%zu status=%d\n",
+                cut, length, received_status);
+        valid = false;
+        break;
+      }
+    }
   }
   free(draft);
   return !valid;
