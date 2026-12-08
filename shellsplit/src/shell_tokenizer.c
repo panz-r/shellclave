@@ -2235,15 +2235,20 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         continue;
       }
     }
-    bool function_paren = c == '(' && pos + 1 < cmd_len &&
-                          cmd[pos + 1] == ')' && pos > subcmd_start &&
-                          pos > 0 &&
-                          !shell_source_space((unsigned char)cmd[pos - 1]) &&
-                          !is_separator(cmd[pos - 1]);
-    bool closes_group = c == ')' && arith_depth == 0 &&
-                        substitution_paren_depth == 0 && group_paren_depth > 0;
-    bool closes_arithmetic = c == ')' && arith_depth > 0;
+    size_t declarator_close =
+        c == '(' ? shell_source_skip_inline_continuations(cmd, cmd_len, pos + 1)
+                 : cmd_len;
+    bool function_paren = c == '(' && !in_quotes && arith_depth == 0 &&
+                          substitution_paren_depth == 0 &&
+                          declarator_close < cmd_len &&
+                          cmd[declarator_close] == ')' &&
+                          fast_lexical_token_at(&documents, pos) &&
+                          documents.before_syntax_end > subcmd_start;
     bool closes_function_paren = c == ')' && pos == function_paren_close;
+    bool closes_group = c == ')' && !closes_function_paren &&
+                        arith_depth == 0 && substitution_paren_depth == 0 &&
+                        group_paren_depth > 0;
+    bool closes_arithmetic = c == ')' && arith_depth > 0;
 
     /* POSIX brace groups use reserved words, not ordinary argv words. The
      * delimiters must be separated from their list by shell whitespace or an
@@ -2810,8 +2815,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
             subcmd_start = pos + 1;
         }
       } else if (function_paren) {
-        function_paren_close = pos + 1;
-      } else if (c == ')' && paren_depth > 0) {
+        function_paren_close = (uint32_t)declarator_close;
+      } else if (c == ')' && !closes_function_paren && paren_depth > 0) {
         paren_depth--;
         if (substitution_paren_depth > 0) {
           substitution_paren_depth--;

@@ -5369,11 +5369,211 @@ static bool processor_source_owned_conditional(void) {
   return true;
 }
 
+/* The iterator must leave comments invisible even while framing case data.
+ * In particular, a comment cannot introduce a pending here-document. */
+static bool audit_case_comment_boundaries(void) {
+  static const char *const sources[] = {
+      "case x in\n# <<EOF\n(a) :;; esac", "case x\n# <<EOF\nin (a) :;; esac",
+      "case x in\n\\\n# <<EOF\n(a) :;; esac",
+      "case x in (a) :;;\n# <<EOF\n(b) :;; esac"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    const char *comment = strchr(source, '#');
+    size_t begin = (size_t)(comment - source);
+    size_t end = (size_t)(strchr(comment, '\n') - source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+    bool body = false, closer = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      CHECK(token.position >= end || token.position + token.length <= begin);
+      CHECK(token.type != SHELL_TOKEN_HEREDOC);
+      body |= token.length == 1 && token.start[0] == ':';
+      closer |= token.length == 4 && !memcmp(token.start, "esac", 4);
+    }
+    CHECK(body && closer && state.case_depth == 0 && !state.heredoc_error);
+    CHECK(strict_tokenizer_status(source, SHELL_OK));
+  }
+  /* A hash within a pattern word is still data. */
+  const char *source = "case x in a#b) :;; esac";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  bool literal = false;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  while (shell_tokenizer_next(&state, &token))
+    literal |= token.length == 3 && !memcmp(token.start, "a#b", 3);
+  CHECK(literal);
+  return true;
+}
+
+static bool audit_parameter_selector_escape_metadata(void) {
+  static const struct {
+    const char *word;
+    bool escaped;
+  } cases[] = {{"${a[0]\\\n}", true},   {"${a[0]\\\n:-x}", true},
+               {"${a[0]\\\n@Q}", true}, {"${!a@\\\n}", true},
+               {"${!a*\\\n}", true},    {"\"${a[0]\\\n}\"", true},
+               {"${a[0]}", false},      {"${a[0\\\n]}", false},
+               {"${!a@}", false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "echo %s", cases[i].word);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+    bool found = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.position >= 5) {
+        CHECK(!found && token.is_escaped == cases[i].escaped);
+        found = true;
+      }
+    }
+    CHECK(found);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, (size_t)n, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool ok = count == 1 && commands[0].token_count == 2 &&
+              commands[0].tokens[1].is_escaped == cases[i].escaped;
+    shell_commands_free(commands, count);
+    CHECK(ok);
+  }
+  return true;
+}
+
+static bool audit_pid_replacement_globs(void) {
+  CHECK(parameter_selector_features("${x/$${foo/bar*}", true));
+  CHECK(parameter_selector_features("${x/$\\\n${foo/bar*}", true));
+  CHECK(parameter_selector_features("${x/$${foo/bar'*'}", false));
+  CHECK(parameter_selector_features("${x/$(echo a/b)*}", false));
+  CHECK(parameter_selector_features("${x/$(echo a/b)/*}", true));
+  return true;
+}
+
+static bool audit_keyword_function_names(void) {
+  static const char *const sources[] = {
+      "function \"f\" ((1<<2))", "function 1 [[ x ]]", "function - [[ x ]]",
+      "function f [[ x ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    shell_token_type_t expected =
+        i ? SHELL_TOKEN_CONDITIONAL_COMMAND : SHELL_TOKEN_ARITHMETIC_COMMAND;
+    CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+    bool found = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      CHECK(token.type != SHELL_TOKEN_HEREDOC);
+      if (token.type == expected) {
+        CHECK(token.position + token.length == strlen(source));
+        found = true;
+      }
+    }
+    CHECK(found && !state.heredoc_error);
+    CHECK(check_case_lexical_features(
+        source, i ? SHELL_FEAT_CONDITIONALS : SHELL_FEAT_ARITH,
+        SHELL_FEAT_HEREDOC | SHELL_FEAT_PIPELINE, 0, 0));
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  CHECK(strict_tokenizer_status("function { :; }", SHELL_EPARSE));
+  return true;
+}
+
+static bool audit_logical_function_declarators(void) {
+  static const char *const sources[] = {"f( ) [[ x ]]", "f ( ) [[ x ]]",
+                                        "f(\\\n) [[ x ]]", "f() [[ x ]]",
+                                        "function f ( ) [[ x ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    CHECK(check_case_lexical_features(sources[i], SHELL_FEAT_CONDITIONALS, 0,
+                                      -1, -1));
+    CHECK(shell_parse_draft(sources[i], strlen(sources[i]), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  CHECK(strict_tokenizer_status("echo f ( )", SHELL_EPARSE));
+  return true;
+}
+
+static bool audit_function_declarator_subshell_end(void) {
+  static const char *const sources[] = {
+      "(f() [[ x ]]; :)", "(function f() [[ x ]]; :)", "(f() ((1)); :)"};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t result;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_fast(source, length, &strict, &result) == SHELL_OK);
+    CHECK(result.group_count == 1 &&
+          result.groups[0].kind == SHELL_GROUP_SUBSHELL);
+    CHECK(result.groups[0].start == 0 && result.groups[0].end == length);
+    CHECK(result.count > 0);
+    for (uint32_t j = 0; j < result.count; ++j)
+      CHECK(result.cmds[j].group_depth == 1);
+    const shell_range_t *last = &result.cmds[result.count - 1];
+    CHECK(last->start == length - 2 && last->len == 1);
+  }
+  return true;
+}
+
+static bool audit_shorthand_function_body_boundary(void) {
+  static const char *const sources[] = {"f() { :; }", "f() ( : )",
+                                        "f() if :; then :; fi"};
+  static const uint8_t kinds[] = {SHELL_GROUP_BRACE, SHELL_GROUP_SUBSHELL,
+                                  SHELL_GROUP_IF};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t result;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_fast(source, length, &strict, &result) == SHELL_OK);
+    CHECK(result.group_count == 1 && result.groups[0].kind == kinds[i]);
+    CHECK(result.groups[0].start == 4 && result.groups[0].end == length);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  CHECK(strict_tokenizer_status("f() echo x", SHELL_EPARSE));
+  return true;
+}
+
+static bool function_body_case_projection(void) {
+  const char *source = "f() { case x in *) :;; esac; }";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  size_t bodies = 0;
+  bool retained_header = false;
+  for (size_t i = 0; i < count; ++i)
+    for (size_t j = 0; j < commands[i].token_count; ++j) {
+      const shell_token_t *token = &commands[i].tokens[j];
+      bodies += token->length == 1 && token->start[0] == ':';
+      retained_header |= token->length == 4 && !memcmp(token->start, "case", 4);
+    }
+  shell_commands_free(commands, count);
+  CHECK(bodies == 1 && !retained_header);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"case projection in a function body", function_body_case_projection},
+      {"audit case comment boundaries", audit_case_comment_boundaries},
+      {"audit parameter selector escapes",
+       audit_parameter_selector_escape_metadata},
+      {"audit PID replacement globs", audit_pid_replacement_globs},
+      {"audit keyword function names", audit_keyword_function_names},
+      {"audit logical function declarators",
+       audit_logical_function_declarators},
+      {"audit function declarator subshell end",
+       audit_function_declarator_subshell_end},
+      {"audit shorthand function body boundary",
+       audit_shorthand_function_body_boundary},
       {"quoted backtick brace dispatch", quoted_backtick_brace_dispatch},
       {"arithmetic for separator count", arithmetic_for_separator_count},
       {"case arm compound scope", case_arm_compound_scope},

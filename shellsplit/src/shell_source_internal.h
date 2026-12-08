@@ -2222,8 +2222,7 @@ static inline SHELL_NONNULL(1) size_t
 static inline SHELL_NONNULL(1) size_t
     shell_source_function_body_start(const char *input, size_t length,
                                      size_t start) {
-  if (start >= length ||
-      !(shell_ascii_alpha((unsigned char)input[start]) || input[start] == '_'))
+  if (start >= length || input[start] == '#')
     return length;
   size_t end;
   if (!shell_source_skip_shell_word(input, length, start, &end) || end == start)
@@ -6532,6 +6531,11 @@ static SHELL_NONNULL(1) inline size_t
     if (byte == '$' || byte == '`') {
       bool recognized = false;
       size_t after = 0;
+      if (byte == '$' &&
+          shell_source_skip_pid_parameter(input, length, position, &after)) {
+        position = after;
+        continue;
+      }
       if (!shell_source_skip_double_quote_expansion(input, length, position,
                                                     &recognized, &after))
         return length;

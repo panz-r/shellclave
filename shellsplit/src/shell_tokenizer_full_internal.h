@@ -129,6 +129,7 @@ typedef enum {
   SHELL_CONTROL_SYNTAX_INCOMPLETE,
   /* A control prefix that permissive range collection can retain. */
   SHELL_CONTROL_SYNTAX_PREFIX,
+  SHELL_CONTROL_SYNTAX_INVALID,
 } shell_control_syntax_t;
 
 /* Lexer-aware control-flow classification of this command list only. Nested

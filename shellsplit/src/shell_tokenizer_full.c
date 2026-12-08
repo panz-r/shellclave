@@ -322,7 +322,23 @@ static bool expansion_header_has_escape(const char *input, size_t start,
         SHELL_SOURCE_PARAMETER_COMPLETE) {
       (void)length_operator;
       end = shell_source_skip_escaped_line_endings(input, after, end);
-      return memchr(input + next + 1, '\\', end - next - 1) != NULL;
+      if (memchr(input + next + 1, '\\', end - next - 1))
+        return true;
+      if (end < after && input[end] == '[') {
+        size_t subscript_after;
+        if (!shell_source_skip_array_subscript(input, after, end,
+                                               &subscript_after))
+          return false;
+        end = shell_source_skip_escaped_line_endings(input, after,
+                                                     subscript_after);
+        if (end != subscript_after)
+          return true;
+      }
+      if (indirect && end < after && (input[end] == '@' || input[end] == '*')) {
+        size_t suffix = shell_source_logical_following(input, after, end);
+        if (suffix < after && input[suffix] == '}' && suffix != end + 1)
+          return true;
+      }
     }
   }
   return false;
@@ -1788,7 +1804,15 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     shell_token_return_current_group_context(state, token);
     if (token->type == SHELL_TOKEN_PIPE_NEGATE)
       token->type = SHELL_TOKEN_ARGUMENT;
-    state->lexical_operand_end = token->position + token->length;
+    if (token->type == SHELL_TOKEN_PIPE ||
+        token->type == SHELL_TOKEN_SEMICOLON ||
+        token->type == SHELL_TOKEN_GROUP_START ||
+        token->type == SHELL_TOKEN_GROUP_END)
+      state->lexical_operand_end = 0;
+    else if (!shell_source_is_escaped_line_ending(state->input, token->position,
+                                                  token->position +
+                                                      token->length))
+      state->lexical_operand_end = token->position + token->length;
     if (state->position >= state->lexical_case_data_end) {
       if (state->lexical_case_phase == LEXICAL_CASE_HEADER) {
         state->lexical_case_phase = LEXICAL_CASE_ARM;
@@ -2027,6 +2051,18 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       return true;
     }
   }
+  /* A shorthand function declarator has the same compound-body boundary as
+   * the keyword spelling. This is lexical framing, not semantic admission. */
+  if (at_command && state->lexical_case_phase == LEXICAL_CASE_NONE &&
+      control_token_starts_function_definition(token, state->input,
+                                               state->length)) {
+    size_t body = shell_source_function_body_start(state->input, state->length,
+                                                   token->position);
+    if (body < state->length) {
+      state->lexical_case_phase = LEXICAL_PENDING_FUNCTION_BODY;
+      state->lexical_case_data_end = body;
+    }
+  }
   bool assignment_open = state->lexical_prefix & LEXICAL_ASSIGNMENT_ALLOWED;
   shell_source_assignment_word_t assignment;
   bool assignment_word =
@@ -2123,17 +2159,6 @@ bool shell_source_token_boundary(const char *input, size_t length,
   return boundary;
 }
 
-/* The Bash `function` spelling needs a name before a compound body. Keep the
- * unsupported-function classifier from accepting `function { ...; }` merely
- * because it saw the keyword: that form is malformed shell syntax, while a
- * real declaration remains lexically representable for the semantic boundary
- * to reject as unsupported. */
-static SHELL_NONNULL(1) bool control_function_name_starts(const char *input,
-                                                          size_t position) {
-  return shell_ascii_alpha((unsigned char)input[position]) ||
-         input[position] == '_';
-}
-
 /* Function syntax is unsupported semantically, but strict syntax admission
  * must still reject a simple command where Bash requires a compound body.
  * This is only a first-token predicate; the existing structural scanners own
@@ -2171,7 +2196,7 @@ static SHELL_NONNULL(1, 3) size_t
   if (keyword_form) {
     name = shell_source_skip_inline_continuations(
         input, length, token->position + token->length);
-    if (name == length || !control_function_name_starts(input, name))
+    if (name == length || input[name] == '#')
       return 0;
   }
   size_t end;
@@ -2222,7 +2247,7 @@ static SHELL_NONNULL(1, 3,
 
 static SHELL_NONNULL(1) shell_control_syntax_t
     control_syntax_scan_impl(const char *input, size_t input_length,
-                             bool list_parses_case) {
+                             bool list_parses_case, bool *parsed_case) {
   shell_tokenizer_state_t state;
   if (!shell_tokenizer_init(&state, input, input_length, NULL))
     return SHELL_CONTROL_SYNTAX_NONE;
@@ -2251,8 +2276,12 @@ static SHELL_NONNULL(1) shell_control_syntax_t
       break;
     /* Strict case framing has already committed the selector and pattern
      * boundaries. Never interpret a pattern word as a loop/control marker. */
-    if (cases.depth > prior_case_depth && !saw_control)
-      return SHELL_CONTROL_SYNTAX_NONE;
+    if (cases.depth > prior_case_depth) {
+      if (!saw_control)
+        return SHELL_CONTROL_SYNTAX_NONE;
+      if (parsed_case)
+        *parsed_case = true;
+    }
     if (function_body) {
       if (token.position < function_body)
         continue;
@@ -2426,7 +2455,7 @@ static SHELL_NONNULL(1) shell_control_syntax_t
             input, input_length, token.position + token.length);
         if (name == input_length)
           return SHELL_CONTROL_SYNTAX_PREFIX;
-        if (!control_function_name_starts(input, name))
+        if (input[name] == '#')
           return SHELL_CONTROL_SYNTAX_NONE;
       }
       size_t header_end = control_function_header_end(input, input_length,
@@ -2435,8 +2464,15 @@ static SHELL_NONNULL(1) shell_control_syntax_t
         return SHELL_CONTROL_SYNTAX_PREFIX;
       size_t body =
           shell_source_skip_list_trivia(input, input_length, header_end);
-      if (!control_starts_compound(input, input_length, body))
+      if (!control_starts_compound(input, input_length, body)) {
+        /* A delimited word cannot grow into a compound introducer. */
+        size_t end;
+        if (body < input_length &&
+            shell_source_skip_shell_word(input, input_length, body, &end) &&
+            end < input_length)
+          return SHELL_CONTROL_SYNTAX_INVALID;
         return SHELL_CONTROL_SYNTAX_PREFIX;
+      }
       if (!list_parses_case)
         return SHELL_CONTROL_SYNTAX_COMPLETE;
       /* A framed introducer proves neither its body's completion nor that
@@ -2587,7 +2623,7 @@ shell_control_syntax_t shell_tokenizer_control_syntax(const char *input,
     return SHELL_CONTROL_SYNTAX_NONE;
   shell_source_scope_t previous = shell_source_scope_begin(input, input_length);
   shell_control_syntax_t result =
-      control_syntax_scan_impl(input, input_length, false);
+      control_syntax_scan_impl(input, input_length, false, NULL);
   shell_source_scope_end(previous);
   return result;
 }
@@ -3742,7 +3778,10 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
    * extend `if` to `ifx`, whereas a closed child has a committed final word. */
   shell_control_syntax_t control =
       draft ? SHELL_CONTROL_SYNTAX_NONE
-            : control_syntax_scan_impl(input, input_length, require_complete);
+            : control_syntax_scan_impl(input, input_length, require_complete,
+                                       parsed_case);
+  if (control == SHELL_CONTROL_SYNTAX_INVALID)
+    return SHELL_EPARSE;
   if (control != SHELL_CONTROL_SYNTAX_NONE)
     return !require_complete || control == SHELL_CONTROL_SYNTAX_COMPLETE
                ? SHELL_OK

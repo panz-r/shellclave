@@ -1303,28 +1303,20 @@ TEST(basic_evaluation_matrix) {
   sg_gate_t *g = sg_gate_new();
   ASSERT(g != NULL);
   sg_result_t result = {0};
-  char diagnostic[32];
-  ASSERT(sg_gate_evaluate(g, "foo() { echo x; }", 17, diagnostic,
-                          sizeof(diagnostic), &result) == SG_ERR_PARSE);
-  ASSERT(result.verdict == SG_VERDICT_REJECT);
-  ASSERT(strcmp(diagnostic, "parse error") == 0);
-
-  static const char *const whitespace_function_declarations[] = {
-      "foo () { echo x; }",          "foo ( ) { echo x; }",
-      "foo\t(\t) ( echo x )",        "foo\\\n() { echo x; }",
-      "function foo () { echo x; }", "function foo ( ) ( echo x )",
+  static const char *const function_declarations[] = {
+      "foo() { echo x; }",           "foo () { echo x; }",
+      "foo ( ) { echo x; }",         "foo\t(\t) ( echo x )",
+      "foo\\\n() { echo x; }",       "function foo () { echo x; }",
+      "function foo ( ) ( echo x )",
   };
-  for (size_t i = 0; i < sizeof(whitespace_function_declarations) /
-                             sizeof(whitespace_function_declarations[0]);
+  for (size_t i = 0;
+       i < sizeof(function_declarations) / sizeof(function_declarations[0]);
        i++) {
     memset(&result, 0, sizeof(result));
-    memset(diagnostic, 0, sizeof(diagnostic));
-    ASSERT(sg_gate_evaluate(g, whitespace_function_declarations[i],
-                            strlen(whitespace_function_declarations[i]),
-                            diagnostic, sizeof(diagnostic),
-                            &result) == SG_ERR_PARSE);
+    ASSERT(eval_with_prefix(g, function_declarations[i], 32, &result) ==
+           SG_ERR_PARSE);
     ASSERT(result.verdict == SG_VERDICT_REJECT && !result.truncated);
-    ASSERT(strcmp(diagnostic, "parse error") == 0);
+    ASSERT(strcmp(result.deny_reason, "parse error") == 0);
   }
 
   ASSERT(eval_with_prefix(g, "{ echo x; }", 4, &result) == SG_ERR_TRUNC);
