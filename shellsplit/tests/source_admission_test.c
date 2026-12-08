@@ -1682,7 +1682,7 @@ static void source_conditional_opener_needs_a_word_boundary(void) {
       "[[<f",
       "[[ <f ]]",
       "[[ x ]]<(y)",
-      "[[ ]]",
+      "[[ ]] ",
   };
   for (size_t c = 0; c < sizeof(invalid) / sizeof(invalid[0]); c++) {
     int status =

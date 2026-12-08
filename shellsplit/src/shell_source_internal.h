@@ -2124,6 +2124,11 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
       return SHELL_SOURCE_CASE_ARM_UNFRAMED;
     if (!shell_source_skip_shell_word(input, length, position, &end))
       return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+    /* A final < or > can still start or continue a pattern word as a
+     * process substitution. Inspect the raw word boundary before skipping
+     * blanks: only an adjacent opener can continue a nonempty pattern. */
+    if (shell_source_pending_process_opener(input, length, end))
+      return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
     if (end == position)
       return SHELL_SOURCE_CASE_ARM_UNFRAMED;
     position = shell_source_skip_inline_continuations(input, length, end);

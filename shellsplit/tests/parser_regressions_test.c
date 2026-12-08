@@ -170,7 +170,7 @@ static bool rejected_conditional_kind(void) {
   static const struct {
     const char *source;
     shell_source_status_t status;
-  } cases[] = {{"[[ x == ]]", SHELL_SOURCE_INVALID},
+  } cases[] = {{"[[ x == ]] ", SHELL_SOURCE_INVALID},
                {"[[ x =~ y ]]", SHELL_SOURCE_UNSUPPORTED}};
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     size_t length = strlen(cases[i].source);
@@ -247,6 +247,109 @@ static bool conditional_pending_process_word(void) {
   CHECK(shell_parse_draft(redirect, sizeof(redirect) - 1, NULL, &draft) ==
         SHELL_SOURCE_INCOMPLETE);
   CHECK(draft.need == SHELL_SOURCE_NEEDS_REDIRECT);
+  return true;
+}
+
+/* An apparent closer in operand position is not committed at received EOF.
+ * Appending a suffix can turn it into data; a closed child cannot do that. */
+static bool conditional_operand_closer_eof(void) {
+  static const char *const prefixes[] = {
+      "[[ ]]",
+      "[[ ! ]]",
+      "[[ -n ]]",
+      "[[ -z ]]",
+      "[[ x == ]]",
+      "[[ x != ]]",
+      "[[ x -nt ]]",
+      "[[ x -eq ]]",
+      "[[ x && ]]",
+      "[[ x || ! ]]",
+      "[[ ( ]]",
+      "[[ x == ]\\\n]",
+      "echo $([[ x == ]]",
+      "if [[ x == ]]",
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    const char *source = prefixes[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_EPARSE);
+    shell_processed_commands_t processed = {0};
+    CHECK(shell_process_commands(source, length, NULL, &processed) ==
+          SHELL_PROCESS_EPARSE);
+    CHECK(!processed.commands && !processed.command_count);
+    char completed[96];
+    const char *suffix = i == 10   ? "x ) ]]"
+                         : i == 12 ? "x ]])"
+                         : i == 13 ? "x ]]; then :; fi"
+                                   : "x ]]";
+    int n = snprintf(completed, sizeof(completed), "%s%s", source, suffix);
+    CHECK(n > 0 && (size_t)n < sizeof(completed));
+    CHECK(shell_parse_draft(completed, (size_t)n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(shell_parse_fast(completed, (size_t)n, &strict, &fast) == SHELL_OK);
+  }
+  static const char *const committed[] = {
+      "[[ ]] ",        "[[ ! ]];",           "[[ -n ]]\n",
+      "[[ x == ]] ",   "echo $([[ x == ]])", "echo $([[ -n ]])",
+      "echo $([[ ]])", "[[ x && ]] ",        "[[ ( ]] )",
+  };
+  for (size_t i = 0; i < sizeof(committed) / sizeof(*committed); ++i) {
+    size_t length = strlen(committed[i]);
+    CHECK(shell_parse_draft(committed[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(shell_parse_fast(committed[i], length, &strict, &fast) ==
+          SHELL_EPARSE);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(committed[i], length, &commands, &count) ==
+          SHELL_TOKENIZE_EPARSE);
+    CHECK(!commands && !count);
+  }
+  return true;
+}
+
+/* A process substitution can be a whole pattern word or continue it. Raw
+ * angle brackets at received EOF have not yet committed to redirection. */
+static bool case_pending_process_pattern(void) {
+  static const char *const prefixes[] = {
+      "case x in <",      "case x in x<",        "case x in x>",
+      "case x in a|<",    "case x in (>",        "case x in a|x<\\",
+      "case x in x>\\\n", "echo $(case x in x<",
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    const char *source = prefixes[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_EPARSE);
+    char completed[96];
+    int n =
+        snprintf(completed, sizeof(completed), "%s%s(:)) :;; esac%s", source,
+                 source[length - 1] == '\\' ? "\n" : "", i == 7 ? ")" : "");
+    CHECK(n > 0 && (size_t)n < sizeof(completed));
+    /* Dynamic patterns are unsupported for semantic draft projection but
+     * their complete syntax is recognized. */
+    CHECK(shell_parse_fast(completed, (size_t)n, &strict, &fast) == SHELL_OK);
+  }
+  static const char *const committed[] = {
+      "case x in < ",   "case x in x< ",        "case x in x <",
+      "case x in a|<)", "echo $(case x in x<)",
+  };
+  for (size_t i = 0; i < sizeof(committed) / sizeof(*committed); ++i) {
+    size_t length = strlen(committed[i]);
+    CHECK(shell_parse_draft(committed[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(shell_parse_fast(committed[i], length, &strict, &fast) ==
+          SHELL_EPARSE);
+  }
   return true;
 }
 
@@ -3174,8 +3277,8 @@ static bool group_here_string_chain(void) {
 }
 
 static bool rejected_conditional_children(void) {
-  static const char *const sources[] = {"[[ $(echo ok) == ]]",
-                                        "[[ $(echo ok) && $(echo x) == ]]"};
+  static const char *const sources[] = {"[[ $(echo ok) == ]] ",
+                                        "[[ $(echo ok) && $(echo x) == ]] "};
   for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
     size_t length = strlen(sources[i]);
     CHECK(shell_parse_draft(sources[i], length, NULL, &draft) ==
@@ -5846,7 +5949,7 @@ static bool diagnostic_control_committed_errors(void) {
   static const char *const invalid[] = {
       "while :; do :; done; )",       "while :; do :; done; : ;;",
       "while :; do :; done; : ;&",    "while :; do :; done; : ;;&",
-      "while :; do [[ x == ]]; done", "while :; do :; done; [[ x == ]]",
+      "while :; do [[ x == ]]; done", "while :; do :; done; [[ x == ]] ",
       "while :; do :; done; ;",       "while :; do :; done; & :",
       "case x in x) : && ;; esac",    "case x in x|) : ;; esac",
       "case x in x) : ;; esac; | :",  "case x in x) : ;; esac; & :",
@@ -7449,6 +7552,8 @@ int main(void) {
       {"rejected conditional kind", rejected_conditional_kind},
       {"conditional closer process word", conditional_closer_process_word},
       {"conditional pending process word", conditional_pending_process_word},
+      {"conditional operand closer EOF", conditional_operand_closer_eof},
+      {"case pending process pattern", case_pending_process_pattern},
       {"unfinished duplication operand span",
        unfinished_duplication_operand_span},
       {"heredoc capacity preserves links", heredoc_capacity_preserves_links},
