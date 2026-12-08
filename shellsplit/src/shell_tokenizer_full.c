@@ -3078,7 +3078,8 @@ bool shell_token_is_literal(const shell_token_t *token) {
  * grammar rule for redirect operands: only horizontal whitespace and escaped
  * physical line endings can separate an operator from its shell word. */
 static bool full_redirect_operands_have_inline_boundaries(const char *input,
-                                                          size_t input_length) {
+                                                          size_t input_length,
+                                                          bool open_child) {
   shell_tokenizer_state_t tokenizer;
   if (!shell_tokenizer_init(&tokenizer, input, input_length, NULL))
     return false;
@@ -3125,6 +3126,10 @@ static bool full_redirect_operands_have_inline_boundaries(const char *input,
    * shared syntax boundary must not let its following bytes impersonate a
    * separate shell word. This is observable for `<<-#comment`: the optional
    * dash is part of the operator, so the raw hash still starts a comment. */
+  if (open_child)
+    return !operand_pending ||
+           shell_source_skip_inline_continuations(input, input_length,
+                                                  operator_end) == input_length;
   return !operand_pending && !tokenizer.heredoc_error;
 }
 
@@ -3148,6 +3153,11 @@ static shell_error_t shell_tokenizer_list_syntax_status_impl(
     const char *input, size_t input_length,
     shell_list_end_context_t end_context, size_t recursion_depth,
     bool require_complete, bool *parsed_case, shell_loop_spans_t *loops);
+
+static shell_error_t shell_list_validate_substitutions(
+    const char *input, size_t input_length, size_t recursion_depth,
+    bool require_complete, bool validate_received_structure,
+    shell_list_end_context_t end_context, shell_loop_spans_t *loops);
 
 static shell_error_t shell_list_validate_substitution_content(
     const char *input, size_t input_length, size_t start, size_t after,
@@ -3237,6 +3247,23 @@ static SHELL_NONNULL(1) shell_error_t
       return SHELL_ETRUNC;
     if (child == SHELL_SOURCE_INVALID)
       return SHELL_EPARSE;
+    if (child == SHELL_SOURCE_UNSUPPORTED) {
+      /* The draft may stop before a malformed control header or body.
+       * Validate received structural roles, without requiring the open
+       * child to finish its last command or compound. */
+      const char *body = input + scan.unfinished.body_start;
+      size_t length = scan.unfinished.body_length;
+      shell_source_scope_t previous = shell_source_scope_begin(body, length);
+      shell_error_t error = shell_list_validate_substitutions(
+          body, length, recursion_depth + 1, false, true,
+          SHELL_LIST_END_RECEIVED_CHILD, NULL);
+      if (error == SHELL_OK &&
+          !full_redirect_operands_have_inline_boundaries(body, length, true))
+        error = SHELL_EPARSE;
+      shell_source_scope_end(previous);
+      if (error != SHELL_OK)
+        return error;
+    }
   }
   return !require_complete || scan_status == SHELL_SOURCE_SCAN_DONE
              ? SHELL_OK
@@ -3666,7 +3693,7 @@ static shell_error_t shell_list_validate_substitutions(
     const shell_tokenizer_case_word_span_t spans[] = {words.patterns,
                                                       words.selector};
     for (size_t i = 0; i < sizeof(spans) / sizeof(*spans); ++i) {
-      if (validate_received_structure || !spans[i].length)
+      if (!validate_expansions || !spans[i].length)
         continue;
       shell_error_t error = shell_list_validate_substitution_span(
           input + spans[i].start, spans[i].length, recursion_depth,
@@ -3714,6 +3741,20 @@ static shell_error_t shell_list_validate_substitutions(
       bool separator = shell_token_type_is_separator(token.type);
       bool for_header = for_phase != LIST_FOR_NONE;
       list_for_phase_t previous_for_phase = for_phase;
+      if (end_context == SHELL_LIST_END_RECEIVED_CHILD && !for_header &&
+          !prior_redirect && !continues && control_token_is_word(&token) &&
+          (prior_prefix &
+           (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS))) {
+        size_t open, after;
+        bool leading = (prior_prefix & LEXICAL_ASSIGNMENT_ALLOWED) != 0;
+        bool blocked = (prior_prefix & LEXICAL_SUBSCRIPT_BLOCKED) != 0;
+        if (array_assignment_in_role(input, input_length, token.position,
+                                     leading, blocked,
+                                     &open) == ARRAY_WORD_COMPOUND &&
+            !shell_source_find_balanced_parentheses(input, input_length, open,
+                                                    &after))
+          break;
+      }
       if (for_header && for_phase == LIST_FOR_NAME && arithmetic_for &&
           token.type == SHELL_TOKEN_ARITHMETIC_COMMAND &&
           !tokenizer.in_arithmetic && !list_arithmetic_for_separators(&token))
@@ -4069,10 +4110,9 @@ static shell_error_t shell_list_validate_substitutions(
           !shell_source_skip_array_subscript(input, input_length, open, &after))
         return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
     }
-    /* The initial diagnostic walk validated word expansions and documents.
-     * This second walk only checks structural grammar, without recursively
-     * validating the same child bodies again. */
-    if (validate_received_structure)
+    /* A second walk of the same top-level source need not repeat expansion
+     * validation. An open-child fallback must inspect the remaining source. */
+    if (!validate_expansions)
       continue;
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       /* The compound token includes grammar and comments. Only its operands
@@ -4140,6 +4180,19 @@ static shell_error_t shell_list_validate_substitutions(
     };
     if (!heredoc_token_operator_position(&token, &operator_position))
       return SHELL_EPARSE;
+    if (end_context == SHELL_LIST_END_RECEIVED_CHILD &&
+        tokenizer.heredoc_error) {
+      shell_lex_redirect_t redirect;
+      if (shell_source_redirect_at(input, operator_position, input_length,
+                                   &redirect)) {
+        size_t delimiter = redirect.operator_end;
+        shell_source_pending_heredoc_t pending;
+        if (shell_source_probe_heredoc_delimiter(input, input_length,
+                                                 &delimiter, &pending) ==
+            SHELL_HEREDOC_WORD_INCOMPLETE)
+          break;
+      }
+    }
     bool framed = shell_source_visit_heredoc_sequence(
         input, input_length, operator_position,
         shell_tokenizer_contextual_prefix(&tokenizer),
@@ -4151,7 +4204,8 @@ static shell_error_t shell_list_validate_substitutions(
     /* Only diagnostic iteration may retain an unfinished document at EOF. */
     heredoc_sequence_after = after;
   }
-  if (cases.invalid || pending_connector ||
+  if (cases.invalid ||
+      (pending_connector && end_context != SHELL_LIST_END_RECEIVED_CHILD) ||
       (require_complete &&
        (for_phase != LIST_FOR_NONE || if_count || group_depth ||
         (prefix_only && end_context == SHELL_LIST_END_PARENTHESIZED))))
@@ -4251,8 +4305,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       return error;
   }
 
-  if (!draft &&
-      !full_redirect_operands_have_inline_boundaries(input, input_length))
+  if (!draft && !full_redirect_operands_have_inline_boundaries(
+                    input, input_length, false))
     return SHELL_EPARSE;
   /* The diagnostic tokenizer still retains ranges for unsupported control
    * compounds. In strict mode the list grammar reads case clauses itself. */
