@@ -232,6 +232,7 @@ typedef struct {
    * command. */
   bool token_after_compound;
   bool token_loop_introducer;
+  bool token_noncommand_paren;
   bool token_pending_command;
   bool token_array_assignment;
   bool token_pathname_suppressed;
@@ -301,10 +302,22 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
   bool prior_redirect = context->state.lexical_redirect_operand;
   if (!shell_tokenizer_next_unstructured(&context->state, &context->token))
     return false;
+  /* The raw stream retains function-declaration punctuation. An empty
+   * parenthesized declarator following a word is not a command group. */
+  context->token_noncommand_paren =
+      !before_command_position &&
+      context->token.type == SHELL_TOKEN_GROUP_START &&
+      context->token.start[0] == '(' &&
+      shell_source_function_declarator_after(
+          context->state.input, context->state.length, context->token.position);
   bool continued_word = prior_end != 0 && shell_tokenizer_token_continues_word(
                                               &context->token, prior_end);
+  bool continuation = shell_source_is_escaped_line_ending(
+      context->state.input, context->token.position,
+      context->token.position + context->token.length);
   shell_source_assignment_word_t scalar;
   context->token_pathname_suppressed =
+      !continuation &&
       ((prior_prefix &
         (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS)) ||
        context->declaration_operands) &&
@@ -316,15 +329,23 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
           &scalar);
   /* A declaration operand has ordinary word boundaries, but a complete
    * indexed assignment spelling still suppresses pathname expansion. */
-  if (!context->token_pathname_suppressed && !continued_word &&
+  if (!continuation && !context->token_pathname_suppressed && !continued_word &&
       !(prior_redirect && prior_end == 0) &&
       ((prior_prefix & LEXICAL_DECLARATION_OPERANDS) ||
        context->declaration_operands) &&
       !shell_token_type_is_syntax(context->token.type) &&
       context->token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT) {
     size_t end, equals;
-    if (shell_tokenizer_word_end(context->state.input, context->state.length,
-                                 &context->token, &end) &&
+    /* One-shot source treats a final lone backslash as a literal byte.
+     * Keep the token-aware extent first, recovering that complete-source
+     * spelling when the received-word scanner reports it incomplete. */
+    if ((shell_tokenizer_word_end(context->state.input, context->state.length,
+                                  &context->token, &end) ||
+         (context->state.input[context->state.length - 1] == '\\' &&
+          shell_source_skip_complete_shell_word(
+              context->state.input, context->state.length,
+              context->token.position, &end) &&
+          end >= context->token.position + context->token.length)) &&
         memchr(context->token.start, '=', end - context->token.position) &&
         shell_source_assignment_equals(context->token.start,
                                        end - context->token.position, &equals))
@@ -366,9 +387,7 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
   context->before_prefix = context->prefix;
   context->before_prefix_open = context->prefix_open;
   context->before_syntax_end = context->syntax_end;
-  if (shell_source_is_escaped_line_ending(
-          context->state.input, context->token.position,
-          context->token.position + context->token.length))
+  if (continuation)
     return true;
   context->compound_end =
       shell_token_type_is_expression_command(context->token.type);
@@ -1237,7 +1256,9 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     bool arithmetic_paren =
         i > 1 && p[i - 1] == '(' && (p[i - 2] == '$' || p[i - 2] == '(');
     if (!in_double_quotes && c == '(' && !arithmetic_paren &&
-        !(i > 0 && (p[i - 1] == '$' || p[i - 1] == '<' || p[i - 1] == '>')))
+        !(i > 0 && (p[i - 1] == '$' || p[i - 1] == '<' || p[i - 1] == '>')) &&
+        !(fast_lexical_token_at(&array_context, i) &&
+          array_context.token_noncommand_paren))
       *features |= SHELL_FEAT_GROUP;
     /* A brace opens a group only at a command position, which the lexer
      * decides: in `echo {a,b}` it is word text. Group depth in the result

@@ -5654,11 +5654,746 @@ static bool function_body_case_projection(void) {
   return true;
 }
 
+static bool audit_function_body_word_roles(void) {
+  static const struct {
+    const char *source;
+    bool glob;
+    shell_command_kind_t kind;
+  } cases[] = {
+      {"function f { a[0]=*; }", false, SHELL_COMMAND_SIMPLE},
+      {"function f { declare a=*; }", false, SHELL_COMMAND_SIMPLE},
+      {"function f ( a=* )", false, SHELL_COMMAND_SIMPLE},
+      {"function f { echo a=*; }", true, SHELL_COMMAND_SIMPLE},
+      {"function f [[ x ]]", false, SHELL_COMMAND_CONDITIONAL},
+      {"function f ((1))", false, SHELL_COMMAND_ARITHMETIC},
+      {"f() { a=*; }", false, SHELL_COMMAND_SIMPLE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    const char *source = cases[i].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool ok = count == 2 && commands[0].kind == SHELL_COMMAND_SIMPLE &&
+              !commands[0].has_globs && commands[1].kind == cases[i].kind &&
+              commands[1].has_globs == cases[i].glob &&
+              commands[0].end_pos <= commands[1].start_pos;
+    shell_commands_free(commands, count);
+    CHECK(ok);
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  return true;
+}
+
+static bool audit_middle_group_record_flags(void) {
+  static const struct {
+    const char *source;
+    uint8_t kind;
+    size_t records;
+  } cases[] = {
+      {"{ :; :; :; }; :", SHELL_GROUP_BRACE, 4},
+      {"( :; :; : ); :", SHELL_GROUP_SUBSHELL, 4},
+      {"if :; :; then :; :; fi; :", SHELL_GROUP_IF, 5},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(cases[i].source, strlen(cases[i].source),
+                                  &commands, &count) == SHELL_TOKENIZE_OK);
+    bool ok = count == cases[i].records;
+    for (size_t j = 0; j < count; j++) {
+      bool enclosed = j + 1 < count;
+      ok &= commands[j].has_groups == enclosed &&
+            commands[j].group_depth == (size_t)enclosed &&
+            commands[j].group_kinds == (enclosed ? cases[i].kind : 0) &&
+            commands[j].ends_group == (j + 2 == count);
+    }
+    shell_commands_free(commands, count);
+    CHECK(ok);
+  }
+  return true;
+}
+
+static bool audit_unsupported_parameter_lexical_recovery(void) {
+  static const char *const words[] = {
+      "${x:-$'\\x24(foo)'}",
+      "pre${x:-$'\\x24(foo)'}",
+      "${x/$'a\\'b'/c*}",
+  };
+  for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "echo %s; echo after", words[i]);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    size_t word_end = 5 + strlen(words[i]);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+    CHECK(shell_tokenizer_next(&state, &token) && token.length == 4);
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 5 && token.position + token.length == word_end &&
+          token.is_quoted && token.is_escaped && state.brace_depth == 0);
+    CHECK(shell_tokenizer_next(&state, &token) &&
+          token.type == SHELL_TOKEN_SEMICOLON && token.position == word_end);
+    CHECK(shell_tokenizer_next(&state, &token) &&
+          token.position == word_end + 2 && token.length == 4);
+    CHECK(shell_tokenizer_next(&state, &token) &&
+          token.position == word_end + 7 && token.length == 5);
+    CHECK(!shell_tokenizer_next(&state, &token) && state.brace_depth == 0);
+    CHECK(shell_parse_draft(source, (size_t)n, NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+    CHECK(strict_tokenizer_status(source, SHELL_EPARSE));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, (size_t)n, &commands, &count) ==
+          SHELL_TOKENIZE_EPARSE);
+    CHECK(!commands && count == 0);
+  }
+  return true;
+}
+
+static bool audit_function_declarator_group_feature(void) {
+  static const char *const sources[] = {
+      "f() [[ x ]]", "function f() [[ x ]]", "f ( ) [[ x ]]", "f(\\\n) [[ x ]]",
+      "f() ((1))",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+    CHECK(check_case_lexical_features(
+        sources[i], i == 4 ? SHELL_FEAT_ARITH : SHELL_FEAT_CONDITIONALS,
+        SHELL_FEAT_GROUP, -1, -1));
+    CHECK(shell_parse_draft(sources[i], strlen(sources[i]), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t result;
+  const char *source = "f() { :; }";
+  CHECK(shell_parse_fast(source, strlen(source), &strict, &result) == SHELL_OK);
+  CHECK(result.count == 2 && result.group_count == 1);
+  CHECK(!(result.cmds[0].features & SHELL_FEAT_GROUP));
+  CHECK(result.cmds[1].features & SHELL_FEAT_GROUP);
+  CHECK(check_case_lexical_features("echo $( ( : ) )", SHELL_FEAT_GROUP, 0, -1,
+                                    -1));
+  return true;
+}
+
+static bool audit_coproc_compound_body_boundary(void) {
+  static const struct {
+    const char *source;
+    shell_command_kind_t kind;
+    bool glob;
+    size_t depth;
+  } cases[] = {
+      {"coproc X { a[0]=*; }", SHELL_COMMAND_SIMPLE, false, 1},
+      {"coproc { a=*; }", SHELL_COMMAND_SIMPLE, false, 1},
+      {"coproc X ( a=* )", SHELL_COMMAND_SIMPLE, false, 1},
+      {"coproc X { echo a=*; }", SHELL_COMMAND_SIMPLE, true, 1},
+      {"coproc X [[ x ]]", SHELL_COMMAND_CONDITIONAL, false, 0},
+      {"coproc X ((1))", SHELL_COMMAND_ARITHMETIC, false, 0},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    const char *source = cases[i].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool ok = count == 2 && commands[0].kind == SHELL_COMMAND_SIMPLE &&
+              commands[0].group_depth == 0 && !commands[0].has_groups &&
+              !commands[0].has_globs && !commands[0].ends_group &&
+              commands[1].kind == cases[i].kind &&
+              commands[1].group_depth == cases[i].depth &&
+              commands[1].has_globs == cases[i].glob &&
+              commands[0].end_pos <= commands[1].start_pos;
+    shell_commands_free(commands, count);
+    CHECK(ok);
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  const char *source = "coproc echo a=*";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = count == 1 && commands[0].has_globs;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
+static bool audit_redirect_operand_work(void) {
+  enum { N = 1000 };
+  char source[6 + 3 * N + 1];
+  memcpy(source, "echo >", 6);
+  memset(source + 6, ' ', N);
+  for (size_t i = 0; i < N; ++i)
+    memcpy(source + 6 + N + 2 * i, " x", 2);
+  size_t length = sizeof(source) - 1;
+  source[length] = 0;
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(128 * length);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status =
+      shell_tokenize_commands(source, length, &commands, &count);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  bool ok = status == SHELL_TOKENIZE_OK && !exhausted && count == 1 &&
+            commands[0].token_count == N + 2 && commands[0].end_pos == length;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
+static bool audit_allocating_declarator_group_context(void) {
+  static const struct {
+    const char *source;
+    size_t depth;
+    size_t body_depth;
+    uint8_t body_kinds;
+    size_t count;
+  } cases[] = {
+      {"f() { :; }", 0, 1, SHELL_GROUP_BRACE, 2},
+      {"f ( ) { :; }", 0, 1, SHELL_GROUP_BRACE, 2},
+      {"f(\\\n) { :; }", 0, 1, SHELL_GROUP_BRACE, 2},
+      {"f() # c\n{ :; }", 0, 1, SHELL_GROUP_BRACE, 2},
+      {"function f( ) [[ x ]]", 0, 0, SHELL_GROUP_NONE, 2},
+      {"f()\n[[ x ]]", 0, 0, SHELL_GROUP_NONE, 2},
+      {"(f() { :; }; :)", 1, 2, SHELL_GROUP_BRACE | SHELL_GROUP_SUBSHELL, 3},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool ok = count == cases[i].count &&
+              commands[0].group_depth == cases[i].depth &&
+              commands[0].group_kinds ==
+                  (cases[i].depth ? SHELL_GROUP_SUBSHELL : SHELL_GROUP_NONE) &&
+              commands[0].has_groups == (cases[i].depth != 0) &&
+              !commands[0].ends_group &&
+              commands[1].group_depth == cases[i].body_depth &&
+              commands[1].group_kinds == cases[i].body_kinds &&
+              commands[0].end_pos <= commands[1].start_pos;
+    shell_commands_free(commands, count);
+    CHECK(ok);
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  return true;
+}
+
+static bool audit_pending_body_continuation_work(void) {
+  static const char *heads[] = {"f() ", "function f ", "coproc X "};
+  enum { N = 1000 };
+  for (size_t h = 0; h < sizeof(heads) / sizeof(*heads); ++h) {
+    char source[64 + 2 * N];
+    size_t length = strlen(heads[h]);
+    memcpy(source, heads[h], length);
+    for (size_t i = 0; i < N; ++i) {
+      memcpy(source + length, "\\\n", 2);
+      length += 2;
+    }
+    memcpy(source + length, "{ :; }", 7);
+    length += 6;
+    CHECK(shell_source_operation_begin_owned(source, length));
+    shell_source_work_limit(128 * length);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    bool initialized = shell_tokenizer_init(&state, source, length, NULL);
+    size_t continuations = 0;
+    bool body = false;
+    if (initialized) {
+      while (shell_tokenizer_next(&state, &token)) {
+        if (shell_source_is_escaped_line_ending(source, token.position,
+                                                token.position + token.length))
+          continuations++;
+        if (token.type == SHELL_TOKEN_GROUP_START && token.start[0] == '{')
+          body =
+              token.group_depth == 1 && token.group_kinds == SHELL_GROUP_BRACE;
+      }
+    }
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(initialized && !exhausted && !state.heredoc_error && body &&
+          continuations == N && state.position == length &&
+          state.brace_group_depth == 0 && state.paren_depth == 0);
+  }
+  return true;
+}
+
+static bool audit_case_document_continuation_work(void) {
+  enum { N = 1000 };
+  static const char head[] = "case x in (x) cat <<EOF;; ";
+  static const char tail[] = "\nhello\nEOF\nesac";
+  char source[sizeof(head) - 1 + 2 * N + sizeof(tail)];
+  size_t length = sizeof(source) - 1;
+  memcpy(source, head, sizeof(head) - 1);
+  for (size_t i = 0; i < N; ++i)
+    memcpy(source + sizeof(head) - 1 + 2 * i, "\\\n", 2);
+  memcpy(source + sizeof(head) - 1 + 2 * N, tail, sizeof(tail));
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(128 * length);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  bool initialized = shell_tokenizer_init(&state, source, length, NULL);
+  size_t continuations = 0, heredocs = 0;
+  bool closer = false;
+  if (initialized) {
+    while (shell_tokenizer_next(&state, &token)) {
+      if (shell_source_is_escaped_line_ending(source, token.position,
+                                              token.position + token.length))
+        continuations++;
+      if (token.type == SHELL_TOKEN_HEREDOC)
+        heredocs++;
+      if (token.length == 4 && !memcmp(token.start, "esac", 4))
+        closer =
+            token.group_depth == 1 && token.group_kinds == SHELL_GROUP_CASE;
+    }
+  }
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(initialized && !exhausted && !state.heredoc_error && closer &&
+        continuations == N && heredocs == 1 && state.case_depth == 0 &&
+        state.pending_heredoc_count == 0 && state.position == length);
+
+  /* The collecting cursor independently frames case arms before requesting
+   * each raw token. It must observe the same linear work bound. */
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(128 * length);
+  initialized = shell_tokenizer_init(&state, source, length, NULL);
+  shell_tokenizer_case_cursor_t cursor = {.enabled = true};
+  continuations = heredocs = 0;
+  if (initialized) {
+    while (
+        shell_tokenizer_next_case_structured(&state, &cursor, &token, NULL)) {
+      if (shell_source_is_escaped_line_ending(source, token.position,
+                                              token.position + token.length))
+        continuations++;
+      if (token.type == SHELL_TOKEN_HEREDOC)
+        heredocs++;
+    }
+  }
+  exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(initialized && !exhausted && !state.heredoc_error && !cursor.failed &&
+        continuations == N && heredocs == 1 && cursor.depth == 0 &&
+        state.pending_heredoc_count == 0 && state.position == length);
+
+  /* A next arm may precede the document's declaration LF instead. */
+  static const char another_arm[] =
+      "case x in (x) cat <<EOF;; \\\n(y) :;;\nhello\nEOF\nesac";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(another_arm, sizeof(another_arm) - 1, &commands,
+                                &count) == SHELL_TOKENIZE_OK);
+  bool ok = count == 2 && commands[1].ends_group;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
+static bool audit_continuation_word_frontier(void) {
+  static const char *sources[] = {"echo $1\\\n\\\n#literal",
+                                  "echo $1 \\\n\\\n#comment",
+                                  "case x in $1\\\n\\\n#literal) :;; esac"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+    size_t continuations = 0;
+    bool hash = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (shell_source_is_escaped_line_ending(source, token.position,
+                                              token.position + token.length)) {
+        continuations++;
+        if (i != 1)
+          CHECK(state.lexical_operand_end == token.position + token.length);
+        else
+          CHECK(state.lexical_operand_end < token.position);
+      }
+      if (token.start[0] == '#')
+        hash = true;
+    }
+    CHECK(!state.heredoc_error && continuations == 2 && hash == (i != 1));
+  }
+  return true;
+}
+
+static bool audit_public_declarator_group_context(void) {
+  static const struct {
+    const char *source;
+    size_t depth;
+    size_t open;
+  } cases[] = {{"f() { :; }", 0, 1},
+               {"f( ) { :; }", 0, 1},
+               {"function f(\\\n) [[ x ]]", 0, 10},
+               {"(f() { :; }; :)", 1, 2}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+    size_t declarators = 0;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.position >= cases[i].open && declarators < 2 &&
+          (token.type == SHELL_TOKEN_GROUP_START ||
+           token.type == SHELL_TOKEN_GROUP_END) &&
+          (token.start[0] == '(' || token.start[0] == ')')) {
+        CHECK(token.group_depth == cases[i].depth &&
+              token.group_kinds == (cases[i].depth ? SHELL_GROUP_SUBSHELL : 0));
+        CHECK(state.paren_depth == (int)cases[i].depth);
+        declarators++;
+      }
+    }
+    CHECK(declarators == 2 && !state.heredoc_error && state.paren_depth == 0 &&
+          state.brace_group_depth == 0 && state.group_kinds == 0);
+    CHECK(shell_parse_draft(source, strlen(source), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  return true;
+}
+
+static bool audit_declaration_final_backslash(void) {
+  static const struct {
+    const char *source;
+    bool glob;
+  } cases[] = {
+      {"declare a[0]=*\\", false},   {"typeset a[i]+=*\\", false},
+      {"export a[i]=[ab]\\", false}, {"declare >out a[i]=*\\", false},
+      {"echo a[i]=*\\", true},       {"declare a[i]\\", true},
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK &&
+          fast.count == 1);
+    CHECK(((fast.cmds[0].features & SHELL_FEAT_GLOBS) != 0) == cases[i].glob);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool ok = count == 1 && commands[0].has_globs == cases[i].glob;
+    shell_commands_free(commands, count);
+    CHECK(ok);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+  }
+  return true;
+}
+
+static bool audit_case_list_document_work(void) {
+  enum { N = 1000 };
+  char source[64 + 2 * N];
+  static const char head[] = "case x in x) cat <<Q;; ";
+  static const char tail[] = "\nbody\nQ\nesac";
+  size_t length = sizeof(head) - 1;
+  memcpy(source, head, length);
+  for (size_t i = 0; i < N; i++) {
+    memcpy(source + length, "\\\n", 2);
+    length += 2;
+  }
+  memcpy(source + length, tail, sizeof(tail));
+  length += sizeof(tail) - 1;
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(512 * length);
+  shell_source_status_t status =
+      shell_parse_draft(source, length, NULL, &draft);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(status == SHELL_SOURCE_COMPLETE && !exhausted &&
+        draft.prefix_length == length && draft.heredoc_count == 1);
+  return true;
+}
+
+static bool audit_nested_case_document_blanks(void) {
+  enum { N = 1000 };
+  char source[64 + N];
+  static const char head[] = "$(case x in x) cat <<Q;;";
+  static const char tail[] = "\nbody\nQ\nesac)";
+  size_t length = sizeof(head) - 1;
+  memcpy(source, head, length);
+  memset(source + length, ' ', N);
+  length += N;
+  memcpy(source + length, tail, sizeof(tail));
+  length += sizeof(tail) - 1;
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(128 * length);
+  size_t after = 0;
+  bool framed =
+      shell_source_find_balanced_parentheses(source, length, 1, &after);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(framed && !exhausted && after == length);
+  return true;
+}
+
+static bool audit_declaration_continuation_work(void) {
+  enum { N = 2000 };
+  char source[64 + 2 * N];
+  static const char head[] = "declare ";
+  static const char tail[] = "a[0]=*";
+  size_t length = sizeof(head) - 1;
+  memcpy(source, head, length);
+  for (size_t i = 0; i < N; i++) {
+    memcpy(source + length, "\\\n", 2);
+    length += 2;
+  }
+  memcpy(source + length, tail, sizeof(tail));
+  length += sizeof(tail) - 1;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(128 * length);
+  int status = shell_parse_fast(source, length, &strict, &fast);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(status == SHELL_OK && !exhausted && fast.count == 1 &&
+        !(fast.cmds[0].features & SHELL_FEAT_GLOBS));
+  return true;
+}
+
+static bool audit_shell_word_work_accounting(void) {
+  char source[1000];
+  memset(source, 'a', sizeof(source));
+  CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+  shell_source_work_limit(64);
+  size_t after = 0;
+  bool framed = shell_source_skip_shell_word(source, sizeof(source), 0, &after);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(!framed && exhausted && after == 0);
+  return true;
+}
+
+static size_t audit_reserved_word_continuation_source(char *source, size_t n) {
+  static const char head[] = "if ";
+  static const char tail[] = ":; then :; fi";
+  memcpy(source, head, sizeof(head) - 1);
+  size_t length = sizeof(head) - 1;
+  for (size_t i = 0; i < n; ++i) {
+    memcpy(source + length, "\\\n", 2);
+    length += 2;
+  }
+  memcpy(source + length, tail, sizeof(tail));
+  return length + sizeof(tail) - 1;
+}
+
+static bool audit_structured_keyword_continuation_work(void) {
+  enum { N = 2000 };
+  char source[64 + 2 * N];
+  size_t length = audit_reserved_word_continuation_source(source, N);
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(128 * length);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  shell_tokenizer_case_cursor_t cursor = {.enabled = true};
+  bool initialized = shell_tokenizer_init(&state, source, length, NULL);
+  size_t continuations = 0;
+  bool closer = false;
+  if (initialized) {
+    while (
+        shell_tokenizer_next_case_structured(&state, &cursor, &token, NULL)) {
+      if (shell_source_is_escaped_line_ending(source, token.position,
+                                              token.position + token.length))
+        continuations++;
+      if (token.length == 2 && !memcmp(token.start, "fi", 2))
+        closer = true;
+    }
+  }
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(initialized && !exhausted && !state.heredoc_error && !cursor.failed &&
+        continuations == N && closer && state.position == length);
+  return true;
+}
+
+static bool audit_list_keyword_continuation_work(void) {
+  enum { N = 2000 };
+  char source[64 + 2 * N];
+  size_t length = audit_reserved_word_continuation_source(source, N);
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(128 * length);
+  shell_source_status_t status =
+      shell_parse_draft(source, length, NULL, &draft);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(status == SHELL_SOURCE_COMPLETE && !exhausted &&
+        draft.prefix_length == length);
+  return true;
+}
+
+static bool audit_conditional_extglob_metadata(void) {
+  static const struct {
+    const char *source;
+    bool pattern;
+    shell_source_status_t draft_status;
+  } cases[] = {
+      {"[[ x == @(a|b) ]]", true, SHELL_SOURCE_UNSUPPORTED},
+      {"[[ x != !(x) ]]", true, SHELL_SOURCE_UNSUPPORTED},
+      {"[[ x == @(a|*) ]]", true, SHELL_SOURCE_UNSUPPORTED},
+      {"[[ x == a* ]]", true, SHELL_SOURCE_COMPLETE},
+      {"[[ x == \"@(a|b)\" ]]", false, SHELL_SOURCE_COMPLETE},
+      {"[[ x =~ a* ]]", false, SHELL_SOURCE_UNSUPPORTED},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    size_t length = strlen(cases[i].source);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(cases[i].source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool ok = count == 1 && commands[0].has_conditionals &&
+              commands[0].has_globs == cases[i].pattern;
+    shell_commands_free(commands, count);
+    CHECK(ok);
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(cases[i].source, length, &strict, &fast) ==
+              SHELL_OK &&
+          fast.count == 1 &&
+          !!(fast.cmds[0].features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) ==
+              cases[i].pattern);
+    CHECK(shell_parse_draft(cases[i].source, length, NULL, &draft) ==
+          cases[i].draft_status);
+  }
+  return true;
+}
+
+static bool audit_logical_continuation_work_accounting(void) {
+  char source[2000];
+  for (size_t i = 0; i < sizeof(source); i += 2)
+    memcpy(source + i, "\\\n", 2);
+  CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+  shell_source_work_limit(64);
+  size_t after =
+      shell_source_skip_escaped_line_endings(source, sizeof(source), 0);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(exhausted && after == sizeof(source));
+  CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+  shell_source_work_limit(2 * sizeof(source));
+  after = shell_source_skip_escaped_line_endings(source, sizeof(source), 0);
+  exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(!exhausted && after == sizeof(source));
+  return true;
+}
+
+static bool audit_raw_next_budget(const char *source, size_t length,
+                                  size_t budget, bool expect_exhausted,
+                                  bool expect_token, shell_token_type_t type) {
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, length, NULL));
+  CHECK(shell_tokenizer_next(&state, &token) && token.length == 4 &&
+        !memcmp(token.start, "echo", 4));
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(budget);
+  bool found = shell_tokenizer_next(&state, &token);
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  CHECK(exhausted == expect_exhausted &&
+        state.heredoc_error == expect_exhausted && found == expect_token &&
+        token.type == type);
+  return true;
+}
+
+static bool audit_io_number_work_accounting(void) {
+  char source[1007];
+  memcpy(source, "echo ", 5);
+  memset(source + 5, '0', 1000);
+  memcpy(source + 1005, ">f", 2);
+  CHECK(audit_raw_next_budget(source, sizeof(source), 64, true, false,
+                              SHELL_TOKEN_END));
+  CHECK(audit_raw_next_budget(source, sizeof(source), 32 * sizeof(source),
+                              false, true, SHELL_TOKEN_REDIRECT_ERR));
+  for (unsigned i = 0; i < 2; ++i) {
+    memset(source + 5, i ? '9' : '0', 1000);
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(64);
+    size_t after = 0;
+    uint32_t descriptor = 42;
+    shell_source_io_number_t kind = shell_source_parse_io_number(
+        source, 5, sizeof(source), &after, &descriptor);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted && after == 1005 && descriptor == 0 &&
+          kind == (i ? SHELL_SOURCE_IO_NUMBER_OVERFLOW
+                     : SHELL_SOURCE_IO_NUMBER_VALID));
+  }
+  return true;
+}
+
+static bool audit_raw_variable_work_accounting(void) {
+  char source[1005];
+  memcpy(source, "echo $", 6);
+  memset(source + 6, 'a', sizeof(source) - 6);
+  CHECK(audit_raw_next_budget(source, sizeof(source), 64, true, false,
+                              SHELL_TOKEN_END));
+  CHECK(audit_raw_next_budget(source, sizeof(source), 32 * sizeof(source),
+                              false, true, SHELL_TOKEN_VARIABLE));
+  return true;
+}
+
+static bool audit_raw_whitespace_work_accounting(void) {
+  char source[1005];
+  memcpy(source, "echo ", 5);
+  memset(source + 5, ' ', sizeof(source) - 5);
+  CHECK(audit_raw_next_budget(source, sizeof(source), 64, true, false,
+                              SHELL_TOKEN_END));
+  CHECK(audit_raw_next_budget(source, sizeof(source), 32 * sizeof(source),
+                              false, false, SHELL_TOKEN_END));
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"audit function body word roles", audit_function_body_word_roles},
+      {"audit middle group record flags", audit_middle_group_record_flags},
+      {"audit unsupported parameter lexical recovery",
+       audit_unsupported_parameter_lexical_recovery},
+      {"audit function declarator group feature",
+       audit_function_declarator_group_feature},
+      {"audit coproc compound body boundary",
+       audit_coproc_compound_body_boundary},
+      {"audit redirect operand work", audit_redirect_operand_work},
+      {"audit allocating declarator group context",
+       audit_allocating_declarator_group_context},
+      {"audit pending body continuation work",
+       audit_pending_body_continuation_work},
+      {"audit case document continuation work",
+       audit_case_document_continuation_work},
+      {"audit continuation word frontier", audit_continuation_word_frontier},
+      {"audit public declarator group context",
+       audit_public_declarator_group_context},
+      {"audit declaration final backslash", audit_declaration_final_backslash},
+      {"audit case list document work", audit_case_list_document_work},
+      {"audit nested case document blanks", audit_nested_case_document_blanks},
+      {"audit declaration continuation work",
+       audit_declaration_continuation_work},
+      {"audit shell word work accounting", audit_shell_word_work_accounting},
+      {"audit structured keyword continuation work",
+       audit_structured_keyword_continuation_work},
+      {"audit list keyword continuation work",
+       audit_list_keyword_continuation_work},
+      {"audit conditional extglob metadata",
+       audit_conditional_extglob_metadata},
+      {"audit logical continuation work accounting",
+       audit_logical_continuation_work_accounting},
+      {"audit io number work accounting", audit_io_number_work_accounting},
+      {"audit raw variable work accounting",
+       audit_raw_variable_work_accounting},
+      {"audit raw whitespace work accounting",
+       audit_raw_whitespace_work_accounting},
       {"case projection in a function body", function_body_case_projection},
       {"audit case comment boundaries", audit_case_comment_boundaries},
       {"audit parameter selector escapes",

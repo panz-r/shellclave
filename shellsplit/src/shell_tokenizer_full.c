@@ -14,6 +14,7 @@
 #include "shell_token_traits_internal.h"
 #include "shell_tokenizer_full_internal.h"
 #include "shell_word_view_internal.h"
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,8 +67,20 @@ bool shell_tokenizer_init(shell_tokenizer_state_t *state, const char *input,
   return valid;
 }
 
+/* Public lexical iteration accepts size_t-sized inputs without the bounded
+ * strict parser's group stack. Never let a source-controlled signed depth
+ * wrap before reporting resource exhaustion. */
+static SHELL_NONNULL(1) bool lexical_depth_push(int *depth) {
+  if (*depth == INT_MAX) {
+    shell_source_structural_fail();
+    return false;
+  }
+  ++*depth;
+  return true;
+}
+
 /* The iterator has established that this word occupies a reserved position. */
-static SHELL_NONNULL(1, 2) void check_keyword(shell_tokenizer_state_t *state,
+static SHELL_NONNULL(1, 2) bool check_keyword(shell_tokenizer_state_t *state,
                                               const shell_keyword_t *keyword) {
   int *depth;
   switch (keyword->depth) {
@@ -81,10 +94,13 @@ static SHELL_NONNULL(1, 2) void check_keyword(shell_tokenizer_state_t *state,
     depth = &state->case_depth;
     break;
   default:
-    return;
+    return true;
   }
-  if (keyword->delta > 0 || *depth > 0)
+  if (keyword->delta > 0)
+    return lexical_depth_push(depth);
+  if (*depth > 0)
     *depth += keyword->delta;
+  return true;
 }
 
 static bool is_shell_operator(char c) {
@@ -264,6 +280,9 @@ shell_token_return_current_group_context(const shell_tokenizer_state_t *state,
 static void skip_whitespace(shell_tokenizer_state_t *state) {
   while (state->position < state->length &&
          shell_source_blank((unsigned char)state->input[state->position])) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return;
     state->position++;
   }
 }
@@ -591,8 +610,8 @@ static bool parameter_operand_has_quote(const char *input, size_t start,
           WORD_REGION_QUOTED) != 0;
 }
 
-static bool parse_variable(shell_tokenizer_state_t *state,
-                           shell_token_t *token) {
+static bool parse_variable(shell_tokenizer_state_t *state, shell_token_t *token,
+                           bool public_diagnostics) {
   if (state->position >= state->length)
     return false;
 
@@ -610,8 +629,14 @@ static bool parse_variable(shell_tokenizer_state_t *state,
 
   if (state->position < state->length && state->input[state->position] == '{') {
     size_t after = 0;
-    if (!shell_source_skip_parameter_expansion(state->input, state->length,
-                                               start, &after))
+    /* The public lexical iterator may recover a closed frame that semantic
+     * admission rejects. Only an unframed prefix owns the remaining source. */
+    shell_source_parameter_frame_t frame =
+        shell_source_frame_parameter_expansion(state->input, state->length,
+                                               start, &after);
+    if (frame == SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE ||
+        (!public_diagnostics &&
+         frame == SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED))
       return false;
     state->position = after;
     token->type =
@@ -657,6 +682,9 @@ static bool parse_variable(shell_tokenizer_state_t *state,
     if (!shell_ascii_alnum((unsigned char)c) && c != '_') {
       break;
     }
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      break;
     state->position++;
   }
 
@@ -1019,7 +1047,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       return shell_token_return_current_group_context(state, token);
     }
     skip_whitespace(state);
-    if (state->position >= state->length)
+    if (shell_source_work_exhausted() || state->position >= state->length)
       return false;
     /* `skip_whitespace()` also consumes horizontal space before a physical
      * line ending. Loop back so that ending is emitted as a list separator
@@ -1028,9 +1056,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
      * silently crossing a raw newline. */
     if (!state->in_quotes && state->input[state->position] == '\n')
       continue;
-    if (!state->in_quotes &&
-        shell_source_comment_starts(state->input[state->position],
-                                    token_starts_word(state))) {
+    if (!state->in_quotes && state->input[state->position] == '#' &&
+        token_starts_word(state)) {
       while (state->position < state->length &&
              state->input[state->position] != '\n') {
         SHELL_SOURCE_WORD_SCAN(1);
@@ -1172,7 +1199,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     size_t dollar_next = shell_source_logical_following(
         state->input, state->length, state->position);
     if (dollar_next < state->length && state->input[dollar_next] == '{') {
-      if (parse_variable(state, token)) {
+      if (parse_variable(state, token, public_diagnostics)) {
         return shell_token_return_current_group_context(state, token);
       }
       state->position = start_pos;
@@ -1209,7 +1236,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 
     // Only parse variable if not in arithmetic
     if (!state->in_arithmetic) {
-      if (parse_variable(state, token)) {
+      if (parse_variable(state, token, public_diagnostics)) {
         return shell_token_return_current_group_context(state, token);
       }
       state->position = start_pos;
@@ -1469,7 +1496,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       break;
     case '(':
       token->type = SHELL_TOKEN_GROUP_START;
-      state->paren_depth++;
+      if (!lexical_depth_push(&state->paren_depth))
+        return false;
       state->in_subshell = true;
       state->group_kinds |= SHELL_GROUP_SUBSHELL;
       token_group_depth = shell_tokenizer_group_depth(state);
@@ -1477,7 +1505,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       break;
     case '{':
       token->type = SHELL_TOKEN_GROUP_START;
-      state->brace_group_depth++;
+      if (!lexical_depth_push(&state->brace_group_depth))
+        return false;
       state->group_kinds |= SHELL_GROUP_BRACE;
       token_group_depth = shell_tokenizer_group_depth(state);
       token_group_kinds = state->group_kinds;
@@ -1615,7 +1644,13 @@ ordinary_word:
           continue;
         }
         if (shell_source_skip_variable_expansion(state->input, state->length,
-                                                 state->position, &after)) {
+                                                 state->position, &after) ||
+            (public_diagnostics &&
+             shell_source_logical_next_is(state->input, state->length,
+                                          state->position, '{', NULL) &&
+             shell_source_frame_parameter_expansion(state->input, state->length,
+                                                    state->position, &after) ==
+                 SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED)) {
           word_had_escapes |= expansion_has_escape(
               state->input, state->position, after, false, 0);
           word_had_quotes |= parameter_operand_has_quote(
@@ -1692,13 +1727,36 @@ static bool full_redirection_consumes_next(const shell_token_t *token) {
          shell_source_redirection_consumes_word(token->start, token->length);
 }
 
+/* The raw iterator emits a separate token for each boundary continuation.
+ * Look through only the blanks that the next raw step actually consumes. */
+static size_t next_raw_position(const shell_tokenizer_state_t *state) {
+  size_t position = state->position;
+  while (position < state->length &&
+         shell_source_blank((unsigned char)state->input[position])) {
+    SHELL_SOURCE_PREFIX_SCAN(1);
+    position++;
+  }
+  return position;
+}
+
 bool shell_tokenizer_pending_command(const shell_tokenizer_state_t *state) {
   return (state->lexical_case_phase == LEXICAL_PENDING_COMMAND ||
           state->lexical_case_phase == LEXICAL_PENDING_COPROC_BODY ||
           state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY) &&
-         shell_source_skip_inline_continuations(state->input, state->length,
-                                                state->position) ==
-             state->lexical_case_data_end;
+         next_raw_position(state) == state->lexical_case_data_end;
+}
+
+/* A deferred document may begin after a run of continuation tokens. Avoid
+ * repeatedly inspecting the entire unconsumed run to find the declaration LF.
+ */
+static bool case_arm_defers_document(const shell_tokenizer_state_t *state) {
+  if (!state->pending_heredoc_count)
+    return false;
+  size_t start = next_raw_position(state);
+  return start < state->length &&
+         (state->input[start] == '\n' || state->input[start] == '#' ||
+          (state->input[start] == '\\' && start + 1 < state->length &&
+           state->input[start + 1] == '\n'));
 }
 
 /* The public iterator retains each raw token, but uses the same case-word
@@ -1707,11 +1765,10 @@ bool shell_tokenizer_pending_command(const shell_tokenizer_state_t *state) {
  * at LF, not exposed as case pattern source. */
 static bool lexical_case_data(shell_tokenizer_state_t *state) {
   if (state->lexical_case_phase == LEXICAL_CASE_ARM) {
+    if (case_arm_defers_document(state))
+      return false;
     size_t start = shell_source_skip_inline_continuations(
         state->input, state->length, state->position);
-    if (state->pending_heredoc_count && start < state->length &&
-        (state->input[start] == '\n' || state->input[start] == '#'))
-      return false;
     shell_source_case_arm_t arm;
     shell_source_case_arm_boundary_t boundary = shell_source_case_arm_boundary(
         state->input, state->length, start, &arm);
@@ -1795,6 +1852,17 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     state->lexical_case_data_end = 0;
   }
   SHELL_SOURCE_WORD_SCAN(1);
+  if (frame_cases && !pending &&
+      state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY &&
+      (token->type == SHELL_TOKEN_GROUP_START ||
+       token->type == SHELL_TOKEN_GROUP_END) &&
+      (token->start[0] == '(' || token->start[0] == ')')) {
+    /* Declaration punctuation is retained, but is not an enclosing group. */
+    state->paren_depth = paren_depth;
+    state->group_kinds = group_kinds;
+    state->in_subshell = in_subshell;
+    shell_token_return_current_group_context(state, token);
+  }
   if (case_data) {
     /* Preserve the diagnostic punctuation tokens, but a pattern's optional
      * '(' and required ')' do not open/close a subshell. */
@@ -1811,7 +1879,9 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       state->lexical_operand_end = 0;
     else if (!shell_source_is_escaped_line_ending(state->input, token->position,
                                                   token->position +
-                                                      token->length))
+                                                      token->length) ||
+             (state->lexical_operand_end != 0 &&
+              state->lexical_operand_end == token->position))
       state->lexical_operand_end = token->position + token->length;
     if (state->position >= state->lexical_case_data_end) {
       if (state->lexical_case_phase == LEXICAL_CASE_HEADER) {
@@ -1827,8 +1897,12 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     return true;
   }
   if (shell_source_is_escaped_line_ending(state->input, token->position,
-                                          token->position + token->length))
+                                          token->position + token->length)) {
+    if (state->lexical_operand_end != 0 &&
+        state->lexical_operand_end == token->position)
+      state->lexical_operand_end = token->position + token->length;
     return true;
+  }
   bool after_compound = state->lexical_compound_end;
   state->lexical_compound_end = false;
   if (frame_cases && state->case_depth > 0 &&
@@ -1944,10 +2018,11 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     const shell_keyword_t *keyword = shell_source_keyword(
         state->input, state->length, token->position, &after);
     if (keyword && after == token->position + token->length) {
-      if (at_command || keyword->delta < 0)
-        check_keyword(state, keyword);
+      if ((at_command || keyword->delta < 0) && !check_keyword(state, keyword))
+        return false;
       if (frame_cases && at_command && keyword->kind == SHELL_KEYWORD_IF) {
-        state->if_group_depth++;
+        if (!lexical_depth_push(&state->if_group_depth))
+          return false;
         state->group_kinds |= SHELL_GROUP_IF;
         shell_token_return_current_group_context(state, token);
       } else if (frame_cases && keyword->kind == SHELL_KEYWORD_FI &&
@@ -2238,6 +2313,12 @@ static SHELL_NONNULL(1, 3,
                                                  const shell_token_t *token,
                                                  const char *word) {
   if (token->type != SHELL_TOKEN_COMMAND && token->type != SHELL_TOKEN_ARGUMENT)
+    return false;
+  /* Boundary continuations are diagnostic tokens, never reserved words.
+   * Matching through one would rescan the entire remaining continuation run
+   * on every structured iterator step. */
+  if (shell_source_is_escaped_line_ending(input, token->position,
+                                          token->position + token->length))
     return false;
   size_t after = token->position;
   return shell_source_match_plain_word(input, input_length, token->position,
@@ -2669,25 +2750,6 @@ static bool full_has_redirect_prefix_group(const char *input,
     if (prefix_count == sizeof(prefix) / sizeof(prefix[0]))
       return false;
     prefix[prefix_count++] = token;
-  }
-  return false;
-}
-
-static bool full_tokens_need_redirect_operand(
-    const char *input, size_t input_length, const shell_token_t *tokens,
-    size_t count, const shell_token_t *next, bool *here_string) {
-  *here_string = false;
-  /* The lexer can emit several adjacent tokens for one operand, notably a
-   * process substitution followed by literal text. None starts a new command.
-   */
-  for (size_t i = count; i > 0; i--) {
-    if (!shell_token_type_is_redirection(tokens[i - 1].type))
-      continue;
-    size_t redirect_end =
-        full_redirect_end(input, input_length, &tokens[i - 1]);
-    bool operand = redirect_end != 0 && next->position < redirect_end;
-    *here_string = operand && tokens[i - 1].type == SHELL_TOKEN_HERESTRING;
-    return operand;
   }
   return false;
 }
@@ -3979,14 +4041,11 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         group_count ? &groups[group_count - 1] : NULL;
     if (frame && frame->case_phase == LIST_CASE_ARM &&
         tokenizer.position < input_length) {
-      size_t start = shell_source_skip_inline_continuations(input, input_length,
-                                                            tokenizer.position);
-      /* The ordinary tokenizer must consume pending here-input at its next
-       * newline before the case grammar looks for another pattern. */
-      bool awaits_heredoc = tokenizer.pending_heredoc_count &&
-                            start < input_length &&
-                            (input[start] == '\n' || input[start] == '#');
-      if (!awaits_heredoc) {
+      /* The raw iterator consumes boundary continuations one at a time.
+       * Do not repeatedly scan their suffix while waiting for a document. */
+      if (!case_arm_defers_document(&tokenizer)) {
+        size_t start = shell_source_skip_inline_continuations(
+            input, input_length, tokenizer.position);
         shell_source_case_arm_t arm;
         shell_source_case_arm_boundary_t boundary =
             shell_source_case_arm_boundary(input, input_length, start, &arm);
@@ -4032,6 +4091,12 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
               shell_source_skip_escaped_line_endings(
                   input, input_length, state.group_redirect_word_end))))
       break;
+    /* The iterator retains standalone continuations for diagnostics, but
+     * none of the list grammar's word/keyword/assignment probes applies to
+     * them. Skip them before looking through their entire logical suffix. */
+    if (shell_source_is_escaped_line_ending(input, token.position,
+                                            token.position + token.length))
+      continue;
     bool literal_token = shell_token_is_literal(&token);
 
     if (!literal_token && token.type == SHELL_TOKEN_GROUP_START &&
@@ -4274,12 +4339,6 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       }
     }
 
-    /* The iterator retains source spans, so a bare escaped line ending can
-     * appear as an argument token. It is grammar rather than a command word
-     * in every list state. */
-    if (shell_source_is_escaped_line_ending(input, token.position,
-                                            token.position + token.length))
-      continue;
     /* Removed continuations cannot replace the pending operator's diagnostic
      * location when EOF arrives before its operand. */
     last_position = token.position;
@@ -5121,6 +5180,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool full_commands_start_record(
       .end_pos = start,
       .group_depth = shell_tokenizer_group_depth(state),
       .group_kinds = state->group_kinds,
+      .has_groups = shell_tokenizer_group_depth(state) != 0,
       .pipeline_negation_count = negation_count,
       .pipeline_negated = (negation_count & UINT32_C(1)) != 0,
       .pipeline_time_mode = time_mode,
@@ -5441,7 +5501,8 @@ static SHELL_NONNULL(1, 3, 4, 5) bool full_if_keyword_syntax(
     /* The list is a group like a brace group: its words lie one level deeper
      * and the opener already reports the new context. */
     token->type = SHELL_TOKEN_GROUP_START;
-    state->if_group_depth++;
+    if (!lexical_depth_push(&state->if_group_depth))
+      return false;
     state->group_kinds |= SHELL_GROUP_IF;
     shell_token_set_group_context(token, shell_tokenizer_group_depth(state),
                                   state->group_kinds);
@@ -5505,11 +5566,9 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
   bool closing = false;
   cursor->case_terminator = false;
   if (cursor->arm_pending) {
-    size_t start =
-        shell_source_skip_inline_continuations(input, length, state->position);
-    bool awaits_document = state->pending_heredoc_count && start < length &&
-                           (input[start] == '\n' || input[start] == '#');
-    if (!awaits_document) {
+    if (!case_arm_defers_document(state)) {
+      size_t start = shell_source_skip_inline_continuations(input, length,
+                                                            state->position);
       shell_source_case_arm_t arm;
       shell_source_case_arm_boundary_t boundary =
           shell_source_case_arm_boundary(input, length, start, &arm);
@@ -5607,6 +5666,32 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
   return true;
 }
 
+/* The raw iterator exposes declarator parentheses as diagnostic group tokens.
+ * An empty parenthesis pair after a word, outside command position, is
+ * declaration punctuation in a validated list. Track its exact closer so
+ * it cannot affect the collector's group or pipeline context. This also
+ * works when the body follows a newline or a comment. */
+static bool full_function_declarator_punctuation(const char *input,
+                                                 size_t length,
+                                                 const shell_token_t *token,
+                                                 bool at_command,
+                                                 size_t *closer) {
+  if (token->type == SHELL_TOKEN_GROUP_END && token->start[0] == ')' &&
+      token->position == *closer) {
+    *closer = 0;
+    return true;
+  }
+  if (token->type != SHELL_TOKEN_GROUP_START || token->start[0] != '(' ||
+      at_command)
+    return false;
+  size_t end = shell_source_skip_inline_continuations(
+      input, length, token->position + token->length);
+  if (end == length || input[end] != ')')
+    return false;
+  *closer = end;
+  return true;
+}
+
 shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     shell_command_t **commands, size_t *command_count, bool structure_case,
@@ -5637,9 +5722,16 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
                                          .selectors = selectors};
   full_if_keyword_context_t if_context = {0};
   shell_token_t token;
+  size_t declarator_closer = 0;
 
   for (;;) {
+    bool at_command = temp_state.lexical_command_position ||
+                      shell_tokenizer_pending_command(&temp_state);
     bool after_compound = temp_state.lexical_compound_end;
+    bool compound_body =
+        (temp_state.lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY ||
+         temp_state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY) &&
+        shell_tokenizer_pending_command(&temp_state);
     int case_depth_before =
         structure_case ? (int)cases.depth : temp_state.case_depth;
     int if_depth_before = temp_state.if_depth;
@@ -5657,6 +5749,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     if (shell_source_is_escaped_line_ending(input, token.position,
                                             token.position + token.length))
       continue;
+    if (full_function_declarator_punctuation(input, input_length, &token,
+                                             at_command, &declarator_closer))
+      continue;
     /* The supported-list boundary has already declined empty negation at LF.
      * Here a newline only continues a validated binary list operator. */
     if (expect_command && shell_list_token_is_newline(&token)) {
@@ -5664,6 +5759,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         continue;
     }
     visible = true;
+    if (compound_body && (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
+                          token.type == SHELL_TOKEN_CONDITIONAL_COMMAND))
+      expect_command = true;
     if ((expect_command || after_compound) &&
         full_if_keyword_syntax(input, input_length, &token, &temp_state,
                                &if_context)) {
@@ -5837,11 +5935,22 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   bool group_tail_active = false;
   bool detached_tail_active = false;
   size_t detached_redirect_end = 0;
+  /* Source advances monotonically. Frame each retained redirect once,
+   * including all fragments of its operand, rather than searching backward
+   * and reframing the same operand for every subsequent token. */
+  size_t record_redirect_end = 0;
   heredoc_body_features_t heredoc_notes = {.count = 0};
   size_t heredoc_notes_after = 0, heredoc_notes_used = 0;
 
+  declarator_closer = 0;
   for (;;) {
+    bool at_command = state.lexical_command_position ||
+                      shell_tokenizer_pending_command(&state);
     bool after_compound = state.lexical_compound_end;
+    bool compound_body =
+        (state.lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY ||
+         state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY) &&
+        shell_tokenizer_pending_command(&state);
     int case_depth_before =
         structure_case ? (int)cases.depth : state.case_depth;
     int if_depth_before = state.if_depth;
@@ -5865,6 +5974,14 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     if (shell_source_is_escaped_line_ending(input, token.position,
                                             token.position + token.length))
       continue;
+    if (full_function_declarator_punctuation(input, input_length, &token,
+                                             at_command, &declarator_closer)) {
+      current_cmd->end_pos = token.position + token.length;
+      continue;
+    }
+    if (compound_body && (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
+                          token.type == SHELL_TOKEN_CONDITIONAL_COMMAND))
+      expect_command = true;
     const expansion_features_t *heredoc_body = NULL;
     if (token.type == SHELL_TOKEN_HEREDOC) {
       /* The first declaration of a line frames every body of that line. */
@@ -5971,8 +6088,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
                                              token.position + token.length)
                 .redirect_end;
       bool group_starts_command =
-          token.type == SHELL_TOKEN_GROUP_START && expect_command &&
-          current_cmd->token_count != 0 &&
+          token.type == SHELL_TOKEN_GROUP_START &&
+          (expect_command || compound_body) && current_cmd->token_count != 0 &&
           current_cmd->token_count != pipeline_modifier_token_count;
       if (group_starts_command) {
         current_cmd->end_pos = token.position;
@@ -5989,6 +6106,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         current_cmd = &(*commands)[current_command];
         tokens = current_cmd->tokens;
         token_capacity = 16;
+        record_redirect_end = 0;
         expect_command = true;
       }
       current_cmd->has_groups = true;
@@ -6028,6 +6146,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         if (pipeline_modifier_token_count != 0 &&
             current_cmd->token_count == pipeline_modifier_token_count) {
           current_cmd->token_count = 0;
+          record_redirect_end = 0;
           current_cmd->start_pos = token.position + token.length;
         }
         /* Negation belongs to the compound pipeline result, not to the first
@@ -6106,10 +6225,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         continue;
       }
     }
-    bool here_string;
-    bool redirect_operand = full_tokens_need_redirect_operand(
-        input, input_length, current_cmd->tokens, current_cmd->token_count,
-        &token, &here_string);
+    bool redirect_operand = token.position < record_redirect_end;
     shell_pipeline_prefix_step_t prefix_step = SHELL_PIPE_PREFIX_NOT_ACCEPTED;
     if (pipeline_start)
       prefix_step = shell_pipeline_prefix_step(
@@ -6138,6 +6254,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       current_cmd = &(*commands)[current_command];
       tokens = current_cmd->tokens;
       token_capacity = 16;
+      record_redirect_end = 0;
     }
     if (prefix_step == SHELL_PIPE_PREFIX_ACCEPTED_TIME) {
       token.type = SHELL_TOKEN_PIPE_TIME;
@@ -6218,6 +6335,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         current_cmd = &(*commands)[current_command];
         tokens = current_cmd->tokens;
         token_capacity = 16;
+        record_redirect_end = 0;
       }
       expect_command = false;
       pipeline_start = false;
@@ -6270,6 +6388,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       current_cmd->has_groups = true;
     }
     current_cmd->tokens[current_cmd->token_count++] = token;
+    if (shell_token_type_is_redirection(token.type))
+      record_redirect_end = full_redirect_end(input, input_length, &token);
     /* Compound tails may append redirects after the closing delimiter. A
      * heredoc's declaration newline can be consumed without a separator token,
      * so a later record must not be required to finalize this record's span.
@@ -6329,7 +6449,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       current_cmd->ends_group = true;
       shell_conditional_t condition =
           shell_conditional_parse(token.start, token.length, 0);
-      current_cmd->has_globs |= (condition.features & SHELL_FEAT_GLOBS) != 0;
+      current_cmd->has_globs |=
+          (condition.features & (SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB)) != 0;
       shell_token_regions_t regions =
           shell_conditional_regions(token.start, &condition);
       for (unsigned operand = 0; operand < regions.count; ++operand) {

@@ -183,8 +183,9 @@ typedef struct {
   /* Forward lexical grammar context, maintained by next(). Braces in an
    * ordinary command word or redirect operand are not reserved delimiters.
    * These fields are iterator state, not metadata for caller validation. */
-  /* Previous word-fragment end, including redirect operands. Operators reset
-   * it, letting adjacent descriptor syntax reuse forward lexical context. */
+  /* Previous logical word-fragment end, including adjacent consumed line
+   * continuations and redirect operands. Operators reset it, letting adjacent
+   * descriptor syntax reuse forward lexical context. */
   size_t lexical_operand_end;
   /* Private reserved-word/assignment roles and bounded token history. */
   uint8_t lexical_prefix;
