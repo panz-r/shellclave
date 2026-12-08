@@ -267,11 +267,14 @@ typedef struct {
   shell_source_ansi_facts_t *facts;
   size_t source_position;
   shell_source_ansi_mode_t mode;
+  bool reject_locale_dependent;
 } shell_source_ansi_sink_t;
 
 static inline SHELL_NONNULL(2) bool shell_source_ansi_value_byte(
     unsigned char byte, void *context) {
   shell_source_ansi_sink_t *sink = (shell_source_ansi_sink_t *)context;
+  if (sink->reject_locale_dependent && sink->facts->locale_dependent)
+    return false;
   if (!byte && !sink->facts->has_nul) {
     sink->facts->has_nul = true;
     sink->facts->value_end = sink->source_position;
@@ -294,12 +297,14 @@ static inline SHELL_NONNULL(2) bool shell_source_ansi_value_byte(
  * Non-ASCII Unicode escapes need Bash's execution locale; the internal byte
  * decoder retains UTF-8 for lexical delimiter recognition only. In WORD mode,
  * escapes in the discarded tail do not contribute locale requirements. */
-static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_impl(
+static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_policy(
     const char *text, size_t length, size_t *position,
     shell_source_byte_visitor_t visitor, void *context,
-    shell_source_ansi_mode_t mode, shell_source_ansi_facts_t *facts) {
+    shell_source_ansi_mode_t mode, bool reject_locale_dependent,
+    shell_source_ansi_facts_t *facts) {
   shell_source_ansi_facts_t local = {.value_end = length};
-  shell_source_ansi_sink_t sink = {visitor, context, &local, 0, mode};
+  shell_source_ansi_sink_t sink = {visitor, context, &local,
+                                   0,       mode,    reject_locale_dependent};
   bool complete = false;
   size_t quote = 0;
   if (*position >= length || text[*position] != '$')
@@ -328,11 +333,25 @@ static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_impl(
                        ? &local.locale_dependent
                        : NULL))
       break;
+    /* A locale-dependent codepoint may emit no bytes at all. Do not let
+     * a subsequent visitor stop disguise that earlier unsupported escape. */
+    if (reject_locale_dependent && local.locale_dependent)
+      break;
   }
 done:
   if (facts)
     *facts = local;
   return complete;
+}
+
+/* Lexical consumers still need the complete source extent and facts even
+ * when a codepoint's effective bytes are locale-dependent. */
+static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote_impl(
+    const char *text, size_t length, size_t *position,
+    shell_source_byte_visitor_t visitor, void *context,
+    shell_source_ansi_mode_t mode, shell_source_ansi_facts_t *facts) {
+  return shell_source_decode_ansi_c_quote_policy(
+      text, length, position, visitor, context, mode, false, facts);
 }
 
 static inline SHELL_NONNULL(3) bool shell_source_decode_ansi_c_quote(

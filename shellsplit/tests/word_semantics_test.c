@@ -5905,6 +5905,52 @@ static void semantics_test_static_prefix_admission(void) {
   CHECK(length == 1 && capture.length == 1 && capture.bytes[0] == 'a');
 }
 
+/* The byte visitor may stop before an unsupported escape, but must never
+ * accept or deliver locale-dependent synthetic bytes as a successful prefix. */
+static void semantics_test_ansi_visitor_boundary(void) {
+  static const struct {
+    const char *word;
+    size_t stop_after;
+    size_t prefix;
+  } invalid[] = {
+      {"$'\\u00e9'", 1, 0},
+      {"$'a\\u00e9'", 2, 1},
+      {"$'\\Uffffffffa'", 1, 0},
+      {"$'a\\U0001f600'", 2, 1},
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+    semantics_source_capture_t capture = {.stop_after = invalid[i].stop_after};
+    size_t length = SIZE_MAX;
+    CHECK(shell_visit_decoded_word(invalid[i].word, strlen(invalid[i].word),
+                                   semantics_capture_decoded_byte, &capture,
+                                   &length) == SHELL_PROCESS_EPARSE);
+    CHECK(length == 0 && capture.length == invalid[i].prefix);
+  }
+  const char before[] = "$'a\\u00e9'";
+  semantics_source_capture_t capture = {.stop_after = 1};
+  size_t length = SIZE_MAX;
+  CHECK(shell_visit_decoded_word(before, sizeof(before) - 1,
+                                 semantics_capture_decoded_byte, &capture,
+                                 &length) == SHELL_PROCESS_OK);
+  CHECK(length == 1 && capture.length == 1 && capture.bytes[0] == 'a');
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  /* Compare real scanner work, not timing. The suffix is not needed once
+   * the first byte has been delivered. */
+  char word[4096];
+  memset(word, 'a', sizeof(word));
+  word[0] = '$';
+  word[1] = '\'';
+  word[sizeof(word) - 1] = '\'';
+  capture = (semantics_source_capture_t){.stop_after = 1};
+  shellsplit_test_source_scan_reset();
+  CHECK(shell_visit_decoded_word(word, sizeof(word),
+                                 semantics_capture_decoded_byte, &capture,
+                                 &length) == SHELL_PROCESS_OK);
+  CHECK(length == 1 && capture.length == 1 && capture.bytes[0] == 'a');
+  CHECK(shellsplit_test_source_scan_work() <= sizeof(word) + 32);
+#endif
+}
+
 /* Construction has source-sized scratch, whereas external validation uses
  * bounded private storage. Long nested heredoc delimiters must not be
  * mistaken for absent expansion or malformed case selectors. */
@@ -6638,6 +6684,7 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_graph_word_roles();
   semantics_test_graph_work_limit_validation();
   semantics_test_static_prefix_admission();
+  semantics_test_ansi_visitor_boundary();
   semantics_test_graph_nested_document_validation();
   semantics_test_nested_background_metadata();
   semantics_test_nested_group_metadata();

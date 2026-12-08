@@ -36,7 +36,7 @@ decoded_word_emit(decoded_word_sink_t *sink, unsigned char value) {
 static inline bool ansi_decode_emit(unsigned char byte, void *context) {
   decoded_word_sink_t *sink = context;
   sink->error = decoded_word_emit(sink, byte);
-  return sink->error == SHELL_PROCESS_OK;
+  return sink->error == SHELL_PROCESS_OK && !sink->stopped;
 }
 
 /* Byte decoders retain binary payloads; semantic word consumers use Bash's
@@ -47,8 +47,8 @@ static inline SHELL_NONNULL(1, 3, 4) shell_process_status_t
                       shell_source_ansi_mode_t mode) {
   sink->error = SHELL_PROCESS_OK;
   shell_source_ansi_facts_t facts;
-  if (shell_source_decode_ansi_c_quote_impl(
-          text, length, position, ansi_decode_emit, sink, mode, &facts) &&
+  if (shell_source_decode_ansi_c_quote_policy(
+          text, length, position, ansi_decode_emit, sink, mode, true, &facts) &&
       !facts.locale_dependent)
     return SHELL_PROCESS_OK;
   return sink->error == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE : sink->error;
