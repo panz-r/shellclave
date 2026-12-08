@@ -3617,6 +3617,23 @@ static int run_conditional(int argc, char **argv) {
     CHECK(!conditional_draft->prefix.count &&
           !conditional_draft->prefix_length);
   }
+  /* Received EOF does not commit a closer spelling in operand position,
+   * but complete-source graph admission must still refuse it. */
+  static const char *const pending_closer[] = {
+      "[[ ]]",      "[[ ! ]]",    "[[ -n ]]",
+      "[[ x == ]]", "[[ x && ]]", "echo $([[ x == ]]",
+  };
+  for (size_t i = 0; i < sizeof(pending_closer) / sizeof(pending_closer[0]);
+       ++i) {
+    conditional_current = pending_closer[i];
+    CHECK(shell_parse_draft(conditional_current, strlen(conditional_current),
+                            NULL,
+                            conditional_draft) == SHELL_SOURCE_INCOMPLETE);
+    CHECK(shell_dep_graph_parse(conditional_current,
+                                strlen(conditional_current), ".", &limits,
+                                graph) == SHELL_DEP_EPARSE);
+    CHECK(!graph->node_count && !graph->edge_count && !graph->cwd_buf.len);
+  }
   static const char *const repairable[] = {
       "[[ x == ",
       "[[ x == \"",

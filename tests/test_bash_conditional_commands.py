@@ -407,7 +407,7 @@ class ConditionalCommands(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.bash_result(source).returncode, 0)
                 self.assertEqual(self.probe_result(source), 2)
-        for source in ('[[ x == ]]', '[[ x != ]]', '[[ x = ]]',
+        for source in ('[[ x == ]] ', '[[ x != ]] ', '[[ x = ]] ',
                        '[[ x\n== "x" ]]', '[[ x ==\n"x" ]]',
                        '[[ x == # note\n"x" ]]', '[[ -n == "x" ]]',
                        '[[ x == "$(|)" ]]', '[[ $(|) == "x" ]]'):
@@ -777,7 +777,7 @@ class ConditionalCommands(unittest.TestCase):
     def test_grammar_outcomes(self):
         # Public source outcomes: COMPLETE=0, INCOMPLETE=1, INVALID=2,
         # TRUNCATED=3, UNSUPPORTED=4.
-        for source in ("[[ ]]", "[[ -n ]]", "[[ -z ]]", "[[ ! ]]",
+        for source in ("[[ ]] ", "[[ -n ]] ", "[[ -z ]] ", "[[ ! ]] ",
                        "[[ -n\nx ]]", "[[ x y ]]", "[[ '-n' x ]]",
                        "[[ -n x ]]word", "[[;",
                        "[[ -n $(|) ]]", "[[ # ignored\n-n $(|) ]]",
@@ -785,6 +785,16 @@ class ConditionalCommands(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertNotEqual(self.bash_result(source, syntax=True).returncode, 0)
                 self.assertEqual(self.probe_result(source, "--status"), 2)
+        for prefix in ("[[ ]]", "[[ -n ]]", "[[ -z ]]", "[[ ! ]]",
+                       "[[ x == ]]", "[[ x != ]]", "[[ x = ]]"):
+            with self.subTest(prefix=prefix):
+                self.assertNotEqual(
+                    self.bash_result(prefix, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(prefix, "--status"), 1)
+                completed = prefix + "x ]]"
+                self.assertEqual(
+                    self.bash_result(completed, syntax=True).returncode, 0)
+                self.assertEqual(self.probe_result(completed, "--status"), 0)
         # A final `<` or `>` can still become a process substitution: Bash
         # rejects the received prefix but accepts its completion, so the draft
         # is incomplete, not invalid.
@@ -933,7 +943,8 @@ class ConditionalCommands(unittest.TestCase):
                                  0 if truth == 2 else 1)
         source = "[[ -\\\nf ]]"
         self.assertNotEqual(self.bash_result(source, syntax=True).returncode, 0)
-        self.assertEqual(self.probe_result(source, "--status"), 2)
+        self.assertEqual(self.probe_result(source, "--status"), 1)
+        self.assertEqual(self.probe_result(source + " ", "--status"), 2)
         self.assertEqual(self.probe_result("[[ -\\\nf path ]]", "--status"), 0)
 
     def test_expansion_and_setup(self):

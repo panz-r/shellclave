@@ -107,9 +107,14 @@ static SHELL_NONNULL(1, 4, 5) conditional_token_t
  * punctuation can instead be an unfinished redirect on a closed command. */
 static SHELL_NONNULL(1, 4) bool operand_closer(const char *s, size_t n,
                                                size_t p, size_t *after) {
-  return token_at(s, n, p, "]]", after) == CONDITIONAL_TOKEN_COMPLETE &&
-         !shell_source_pending_process_opener(
-             s, n, shell_source_skip_escaped_line_endings(s, n, *after));
+  if (token_at(s, n, p, "]]", after) != CONDITIONAL_TOKEN_COMPLETE)
+    return false;
+  size_t next = shell_source_skip_escaped_line_endings(s, n, *after);
+  /* At received EOF an operand-position `]]` may still acquire a word
+   * suffix. A complete-source caller (including a closed child) rejects
+   * the resulting unfinished expression; only a committed boundary proves
+   * the missing operand irreparable. */
+  return next < n && !shell_source_pending_process_opener(s, n, next);
 }
 
 #define COMPARISON_SPELLING(kind, name, ordinal, spelling) , spelling
