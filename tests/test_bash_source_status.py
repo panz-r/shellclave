@@ -1505,6 +1505,22 @@ class SourceStatusContract(unittest.TestCase):
                 if not quoted:
                     self.assertNotEqual(result.returncode, 0)
 
+    def test_heredoc_operator_cannot_supply_redirect_operand(self):
+        for delimiter in (b"E", b"'E'", b'"E"', b"\\E"):
+            for prefix, suffix in ((b": > ", b""),
+                                   (b"{ :; } > ", b""),
+                                   (b'echo "$( : > ', b')"'),
+                                   (b"echo <(: > ", b")")):
+                document = b"<<" + delimiter + b"\na\nE\n"
+                invalid = prefix + document + suffix
+                valid = prefix + b"out " + document + suffix
+                with self.subTest(source=invalid):
+                    self.assertNotEqual(self.syntax(invalid), 0)
+                    self.assertEqual(self.classify(invalid), 2)
+                with self.subTest(source=valid):
+                    self.assertEqual(self.syntax(valid), 0)
+                    self.assertEqual(self.classify(valid), 0)
+
     def test_implicit_child_heredoc_eof(self):
         # These fixed programs use builtins only. Bash -n defers parsing some
         # backtick children, so confirm actual success and warning emission.

@@ -2862,6 +2862,10 @@ static SHELL_NONNULL(1) bool shell_list_token_has_noncontinuation_escape(
 }
 
 bool shell_token_is_literal(const shell_token_t *token) {
+  /* A heredoc token owns both its structural operator and its delimiter
+   * word. Quoting or escaping the delimiter never quotes the operator. */
+  if (token->type == SHELL_TOKEN_HEREDOC)
+    return false;
   return token->is_quoted ||
          (token->is_escaped &&
           shell_list_token_has_noncontinuation_escape(token));

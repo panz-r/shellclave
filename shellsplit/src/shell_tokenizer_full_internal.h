@@ -73,7 +73,8 @@ bool shell_tokenizer_next_unstructured(shell_tokenizer_state_t *state,
 
 /* Classify a parser-produced token from its own lexical provenance. Skipped
  * comments cannot quote an emitted LF, and escaped physical continuations do
- * not quote structural operators. */
+ * not quote structural operators. A heredoc remains structural even when
+ * its delimiter carries quote or escape metadata. */
 bool shell_token_is_literal(const shell_token_t *token) SHELL_NONNULL(1);
 
 /* Borrow the expression of a lexer-produced complete ARITHMETIC token or a

@@ -614,6 +614,71 @@ static bool heredoc_does_not_mask_missing_redirect(void) {
   return true;
 }
 
+/* Delimiter quote metadata does not turn a heredoc operator into a word. */
+static bool heredoc_operator_is_structural(void) {
+  static const char *const invalid[] = {
+      ": > <<E\na\nE\n",
+      ": > <<'E'\na\nE\n",
+      ": > <<\"E\"\na\nE\n",
+      ": > <<\\E\na\nE\n",
+      ": > <<-'E'\n\ta\n\tE\n",
+      ": > 3<<'E'\na\nE\n",
+      "{ :; } > <<'E'\na\nE\n",
+      "echo \"$(: > <<'E'\na\nE\n)\"",
+      "echo \"$(&> <<'E'\na\nE\n)\"",
+      "echo <(: > <<'E'\na\nE\n)",
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+    const char *source = invalid[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(draft.prefix_length == 0);
+    const char *operator = strstr(source, "<<");
+    if (operator > source && operator[-1] == '3')
+      --operator;
+    CHECK(draft.invalid_at == (size_t)(operator - source));
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_EPARSE);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_EPARSE);
+    CHECK(commands == NULL && count == 0);
+  }
+  static const char *const valid[] = {
+      ": >out <<'E'\na\nE\n",         ": >out <<\\E\na\nE\n",
+      "{ :; } >out <<'E'\na\nE\n",    "echo \"$(: >out <<'E'\na\nE\n)\"",
+      "echo <(: >out <<'E'\na\nE\n)", ": > '<<E'",
+  };
+  for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    const char *source = valid[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(draft.prefix_length == length);
+    for (size_t h = 0; h < draft.header_count; ++h)
+      CHECK(draft.headers[h].complete);
+    if (i < sizeof(valid) / sizeof(valid[0]) - 1) {
+      CHECK(draft.heredoc_count == 1);
+      CHECK(draft.heredocs[0].content.flags &
+            SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL);
+    } else {
+      CHECK(draft.heredoc_count == 0);
+    }
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_OK);
+  }
+  return true;
+}
+
 static bool env_name_rejects_embedded_nul(void) {
   static const char bad[] = {'X', '=', 'a', '\0', 'b'};
   static const char good[] = "X=a";
@@ -5519,6 +5584,7 @@ int main(void) {
       {"compound redirect sequence order", compound_redirect_sequence_order},
       {"heredoc does not mask missing redirect",
        heredoc_does_not_mask_missing_redirect},
+      {"heredoc operator is structural", heredoc_operator_is_structural},
       {"env name rejects embedded NUL", env_name_rejects_embedded_nul},
       {"incomplete heredoc retains strip tabs",
        incomplete_heredoc_retains_strip_tabs},
