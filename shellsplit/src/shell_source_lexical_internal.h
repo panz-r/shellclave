@@ -20,6 +20,15 @@ static inline bool shell_source_space(unsigned char byte) {
   return shell_source_blank(byte) || byte == '\n';
 }
 
+/* Search a lexical span and charge the inspected prefix, including a failed
+ * search. Preserve memchr's result; callers own exhaustion handling. */
+static inline const void *shell_source_find_byte(const char *input, int byte,
+                                                 size_t length) {
+  const char *found = (const char *)memchr(input, byte, length);
+  SHELL_SOURCE_WORD_SCAN(found ? (size_t)(found - input) + 1 : length);
+  return found;
+}
+
 typedef enum {
   SHELL_SOURCE_IO_NUMBER_NONE,
   SHELL_SOURCE_IO_NUMBER_VALID,
@@ -152,6 +161,7 @@ static inline size_t shell_source_skip_list_trivia(const char *input,
 static inline SHELL_NONNULL(1) size_t
     shell_source_skip_blank_continuations(const char *input, size_t length,
                                           size_t position) {
+  size_t start = position;
   while (position < length) {
     char byte = input[position];
     if (byte == ' ' || byte == '\t' || byte == '\n') {
@@ -163,6 +173,8 @@ static inline SHELL_NONNULL(1) size_t
       break;
     }
   }
+  if (position != start)
+    SHELL_SOURCE_PREFIX_SCAN(position - start);
   return position;
 }
 
@@ -187,8 +199,7 @@ static inline SHELL_NONNULL(1) shell_source_empty_kind_t
     if (!shell_source_comment_starts(input[position], true))
       return SHELL_SOURCE_NONEMPTY;
     comment = true;
-    while (position < length && input[position] != '\n')
-      position++;
+    position = shell_source_line_end(input, length, position);
   }
   return comment ? SHELL_SOURCE_COMMENT : SHELL_SOURCE_BLANK;
 }
@@ -288,6 +299,8 @@ static inline size_t shell_source_skip_escaped_line_endings_backward(
     size_t run = 0;
     while (run < position - 1 && input[position - 2 - run] == '\\')
       run++;
+    /* Charge the inspected run even if its parity prevents stripping. */
+    SHELL_SOURCE_PREFIX_SCAN(run + 1);
     if (!(run & 1u))
       break;
     position -= 2;

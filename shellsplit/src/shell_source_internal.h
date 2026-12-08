@@ -774,6 +774,9 @@ shell_source_probe_heredoc_delimiter(const char *input, size_t length,
   size_t start = cursor;
   char quote = '\0';
   while (cursor < length) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_HEREDOC_WORD_INCOMPLETE;
     char c = input[cursor];
     if (quote == '"' && c == '`') {
       size_t after;
@@ -1086,10 +1089,14 @@ static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
     shell_source_heredoc_delimiter_t *delimiter) {
   /* A dollar fragment needs lexical grouping and Bash command printing. The
    * common flat spelling retains its allocation-free streaming fast path. */
-  for (size_t i = 0; i < pending->word_length; i++)
+  for (size_t i = 0; i < pending->word_length; i++) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if (shell_source_heredoc_fragment_open(pending->word, pending->word_length,
                                            i))
       return shell_source_prepare_literal_heredoc(pending, delimiter);
+  }
   shell_source_heredoc_decode_t measure = {NULL, 0};
   bool has_ansi =
       shell_source_decode_heredoc(pending, &measure, &delimiter->quoted);
@@ -1335,11 +1342,13 @@ static inline size_t shell_source_prefix_identifier_end(const char *input,
   if (start >= length ||
       !(shell_ascii_alpha((unsigned char)input[start]) || input[start] == '_'))
     return start;
-  size_t position = shell_source_logical_following(input, length, start);
-  while (position < length &&
-         (shell_ascii_alnum((unsigned char)input[position]) ||
-          input[position] == '_'))
+  size_t position = start;
+  do {
+    SHELL_SOURCE_WORD_SCAN(1);
     position = shell_source_logical_following(input, length, position);
+  } while (position < length &&
+           (shell_ascii_alnum((unsigned char)input[position]) ||
+            input[position] == '_'));
   return position;
 }
 
@@ -3369,16 +3378,10 @@ static inline SHELL_NONNULL(
   cursor = shell_source_logical_following(input, length, cursor);
   if (cursor < length && (input[cursor] == '#' || input[cursor] == '!'))
     cursor = shell_source_logical_following(input, length, cursor);
-  if (cursor >= length || !(shell_ascii_alpha((unsigned char)input[cursor]) ||
-                            input[cursor] == '_'))
+  size_t name_end = shell_source_prefix_identifier_end(input, length, cursor);
+  if (name_end == cursor)
     return false;
-  while (cursor < length) {
-    cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
-    if (cursor >= length || !(shell_ascii_alnum((unsigned char)input[cursor]) ||
-                              input[cursor] == '_'))
-      break;
-    cursor++;
-  }
+  cursor = name_end;
   if (cursor >= length || input[cursor] != '[')
     return false;
 
@@ -3863,6 +3866,9 @@ static inline SHELL_NONNULL(
   if (input[position] != '"')
     return false;
   for (size_t cursor = position + 1; cursor < length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     char c = input[cursor];
     if (c == '\\' && cursor + 1 < length) {
       size_t continued =
@@ -3941,6 +3947,9 @@ static inline SHELL_NONNULL(5) bool shell_source_skip_complete_quoted_text(
   if (quote != '\'')
     return false;
   for (size_t cursor = position + 1; cursor < length; cursor++) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     if (input[cursor] == '\'') {
       *after = cursor + 1;
       return true;
@@ -3968,6 +3977,9 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_variable_expansion(
     return shell_source_skip_parameter_expansion(input, length, position,
                                                  after);
 
+  SHELL_SOURCE_WORD_SCAN(1);
+  if (shell_source_work_exhausted())
+    return false;
   char character = input[next];
   if (shell_ascii_digit((unsigned char)character) || character == '#' ||
       character == '?' || character == '$' || character == '!' ||
@@ -3989,6 +4001,9 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_variable_expansion(
     if (!(shell_ascii_alnum((unsigned char)input[position]) ||
           input[position] == '_'))
       break;
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     position++;
   }
   *after = position;
@@ -4375,16 +4390,8 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_extglob(const char *input,
  * operator; its logical adjacency need not be physical adjacency. */
 static inline size_t shell_source_extglob_previous(const char *input,
                                                    size_t position) {
-  while (position >= 2 && input[position - 1] == '\n' &&
-         input[position - 2] == '\\') {
-    size_t first = position - 2;
-    while (first && input[first - 1] == '\\')
-      --first;
-    if (((position - 1 - first) & 1u) == 0)
-      break;
-    position -= 2;
-  }
-  return position;
+  return shell_source_skip_escaped_line_endings_backward(input, position,
+                                                         position);
 }
 
 /* Whether an extglob opener (`@(`, `*(`, ...) starts at position but its
@@ -4407,11 +4414,13 @@ static inline bool shell_source_extglob_unfinished(const char *input,
     size_t first = shell_source_extglob_previous(input, position);
     size_t dollars = 0;
     while (first && input[first - 1] == '$') {
+      SHELL_SOURCE_PREFIX_SCAN(1);
       ++dollars;
       first = shell_source_extglob_previous(input, first - 1);
     }
     size_t escapes = 0;
     while (dollars && first && input[first - 1] == '\\') {
+      SHELL_SOURCE_PREFIX_SCAN(1);
       ++escapes;
       first = shell_source_extglob_previous(input, first - 1);
     }
@@ -5645,11 +5654,7 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_assignment_equals(
       !(shell_ascii_alpha((unsigned char)input[position]) ||
         input[position] == '_'))
     return false;
-  position = shell_source_logical_following(input, length, position);
-  while (position < length &&
-         (shell_ascii_alnum((unsigned char)input[position]) ||
-          input[position] == '_'))
-    position = shell_source_logical_following(input, length, position);
+  position = shell_source_prefix_identifier_end(input, length, position);
   if (position < length && input[position] == '[') {
     /* An '=' inside a bracket pattern or a non-assignment suffix is
      * insufficient to justify allocating persistent subscript facts. */
@@ -6100,22 +6105,15 @@ shell_source_parse_named_fd_redirect(const char *input, size_t start,
  * continuations and the suffix escape, retaining the exact operand prefix. */
 static inline SHELL_NONNULL(1, 3) bool shell_source_fd_move_prefix(
     const char *input, size_t length, size_t *prefix_length) {
-  while (length >= 2 && input[length - 1] == '\n') {
-    size_t slash = length - 2;
-    if (input[slash] != '\\')
-      break;
-    size_t escapes = 0;
-    for (size_t i = slash + 1; i != 0 && input[i - 1] == '\\'; i--)
-      escapes++;
-    if ((escapes & 1u) == 0)
-      break;
-    length = slash;
-  }
+  length =
+      shell_source_skip_escaped_line_endings_backward(input, length, length);
   if (length < 2 || input[length - 1] != '-')
     return false;
   size_t prefix = length - 1, escapes = 0;
   for (size_t i = prefix; i != 0 && input[i - 1] == '\\'; i--)
     escapes++;
+  if (escapes)
+    SHELL_SOURCE_PREFIX_SCAN(escapes);
   if (escapes & 1u)
     prefix--;
   if (prefix == 0)
@@ -6144,8 +6142,10 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
    * boundary. Do not treat those bytes as concatenation. */
   start = shell_source_skip_escaped_line_endings(input, end, start);
   while (end >= 2 && end - 2 >= start && input[end - 2] == '\\' &&
-         input[end - 1] == '\n')
+         input[end - 1] == '\n') {
+    SHELL_SOURCE_PREFIX_SCAN(2);
     end -= 2;
+  }
   if (start >= end)
     return false;
   if (input[start] == '"') {
@@ -6158,8 +6158,10 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
      * the physical source. Preserve internal spelling in the name span. */
     start = shell_source_skip_escaped_line_endings(input, end, start);
     while (end >= 2 && end - 2 >= start && input[end - 2] == '\\' &&
-           input[end - 1] == '\n')
+           input[end - 1] == '\n') {
+      SHELL_SOURCE_PREFIX_SCAN(2);
       end -= 2;
+    }
   }
   if (start >= end || input[start++] != '$')
     return false;
@@ -6184,6 +6186,9 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
       position = next;
       continue;
     }
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     unsigned char c = (unsigned char)input[position];
     if (first ? !(shell_ascii_alpha(c) || c == '_')
               : !(shell_ascii_alnum(c) || c == '_'))
@@ -6203,6 +6208,7 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
 static inline size_t
 shell_source_skip_inline_continuations_backward(const char *input,
                                                 size_t position) {
+  size_t start = position;
   while (position) {
     size_t ending = position;
     if (input[ending - 1] == '\n') {
@@ -6214,6 +6220,8 @@ shell_source_skip_inline_continuations_backward(const char *input,
       break;
     position = ending - 1;
   }
+  if (position != start)
+    SHELL_SOURCE_PREFIX_SCAN(start - position);
   return position;
 }
 
@@ -6637,7 +6645,10 @@ static SHELL_NONNULL(
                                                                         *input,
                                                                     size_t
                                                                         length) {
-  return memchr(input, '$', length)
+  const char *dollar = memchr(input, '$', length);
+  /* The negative prefilter is itself a source traversal. */
+  SHELL_SOURCE_WORD_SCAN(dollar ? (size_t)(dollar - input) + 1 : length);
+  return dollar && !shell_source_work_exhausted()
              ? shell_source_word_parameter_glob_impl(input, length, 0)
              : 0;
 }

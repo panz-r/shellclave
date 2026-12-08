@@ -31,12 +31,12 @@ static inline bool control_token_starts_function_definition(
 
   size_t word_end;
   if (!shell_source_skip_shell_word(input, input_length, token->position,
-                                    &word_end))
+                                    &word_end) ||
+      !shell_source_function_declarator_after(input, input_length, word_end))
     return false;
   size_t equals;
   return !shell_source_assignment_equals(input + token->position,
-                                         word_end - token->position, &equals) &&
-         shell_source_function_declarator_after(input, input_length, word_end);
+                                         word_end - token->position, &equals);
 }
 
 /* Source spans include every lexical fragment of a redirect operand. */
@@ -56,6 +56,9 @@ static inline bool heredoc_token_operator_position(const shell_token_t *token,
       token->type != SHELL_TOKEN_HEREDOC)
     return false;
   for (size_t i = 0; i < token->length; i++) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     size_t after = 0;
     if (token->start[i] == '<' &&
         shell_source_match_logical_punctuation(token->start, token->length, i,

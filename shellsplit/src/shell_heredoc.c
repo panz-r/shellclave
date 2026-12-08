@@ -855,7 +855,13 @@ static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
   while (parser->status == SHELL_HEREDOC_WORD_COMPLETE) {
     literal_gap(parser);
     while (parser->position < parser->length &&
-           parser->input[parser->position] == '\n') {
+           parser->input[parser->position] == '\n' &&
+           parser->status == SHELL_HEREDOC_WORD_COMPLETE) {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted()) {
+        parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
+        break;
+      }
       parser->position++;
       literal_bodies(parser);
       literal_gap(parser);
@@ -949,6 +955,11 @@ static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
     while (parser->position < parser->length &&
            parser->input[parser->position] == '\n' &&
            parser->status == SHELL_HEREDOC_WORD_COMPLETE) {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted()) {
+        parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
+        break;
+      }
       parser->position++;
       literal_bodies(parser);
       literal_gap(parser);

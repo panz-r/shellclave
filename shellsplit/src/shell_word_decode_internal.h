@@ -109,6 +109,9 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
                       shell_source_ansi_mode_t mode) {
   char quote = 0;
   for (size_t i = 0; i < length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_PROCESS_EOUTPUT_LIMIT;
     char c = text[i];
     size_t after;
     if (!quote && (c == '<' || c == '>') &&
@@ -150,6 +153,9 @@ static inline SHELL_NONNULL(1, 3) shell_process_status_t
       return SHELL_PROCESS_EOUTPUT_LIMIT;
     if (dynamic) {
       for (; i < dynamic_after; i++) {
+        SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return SHELL_PROCESS_EOUTPUT_LIMIT;
         shell_process_status_t status =
             decoded_word_emit(sink, (unsigned char)text[i]);
         if (status != SHELL_PROCESS_OK)

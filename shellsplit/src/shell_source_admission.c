@@ -144,8 +144,10 @@ static SHELL_NONNULL(1) shell_source_status_t
     if (token.type == SHELL_TOKEN_HEREDOC) {
       if (lexer.heredoc_error) {
         size_t op = token.position, after_operator;
-        while (op < length && source[op] != '<')
+        while (op < length && source[op] != '<') {
+          SHELL_SOURCE_WORD_SCAN(1);
           op++;
+        }
         shell_source_match_logical_punctuation(source, length, op, "<<",
                                                &after_operator);
         shell_source_pending_heredoc_t partial;

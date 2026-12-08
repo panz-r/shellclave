@@ -934,8 +934,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       for (uint32_t id = old_docs; id < collector->heredoc_count; id++) {
         shell_source_heredoc_t *doc = &collector->heredocs[id];
         size_t position = start;
-        while (position < redirect_end && source[position] != '<')
+        while (position < redirect_end && source[position] != '<') {
+          SHELL_SOURCE_WORD_SCAN(1);
           position++;
+        }
         size_t operator_after = 0;
         shell_source_match_logical_punctuation(source, length, position, "<<",
                                                &operator_after);
@@ -975,8 +977,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     }
     if (token.type == SHELL_TOKEN_HEREDOC) {
       size_t op = start, after_operator;
-      while (op < length && source[op] != '<')
+      while (op < length && source[op] != '<') {
+        SHELL_SOURCE_WORD_SCAN(1);
         op++;
+      }
       shell_source_match_logical_punctuation(source, length, op, "<<",
                                              &after_operator);
       shell_source_pending_heredoc_t partial;
