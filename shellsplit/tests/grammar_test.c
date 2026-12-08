@@ -9951,7 +9951,7 @@ static int run_tokenizer(int argc, char **argv) {
       STAGES("Pipeline: with arithmetic", "echo $((x+1)) | cat", 2,
              UINT64_C(0x1), 0, 0, UINT64_C(0x1)),
       STAGES("Pipeline: nested arithmetic then command substitution",
-             "echo $((1 + $((2 * 3)))) | echo $(done)", 2, 0, 0, UINT64_C(0x2),
+             "echo $((1 + $((2 * 3)))) | echo $(date)", 2, 0, 0, UINT64_C(0x2),
              UINT64_C(0x1)),
       STAGES("Pipeline: real-world (passwd)",
              "cat /etc/passwd | cut -d: -f1 | sort | uniq | head -10", 5, 0, 0,
@@ -10221,20 +10221,15 @@ static int run_tokenizer(int argc, char **argv) {
       shell_commands_free(cmds, count);
   }
 
-  // Test 219: Double `do` keyword - complex case requires full grammar
-  // parsing. For the fast tokenizer, we only detect at command start, nested
-  // is flagged
+  // A second reserved `do` is a committed loop grammar error.
   {
     const char *input = "while true; do do cmd; done";
     shell_command_t *cmds = NULL;
     size_t count = 0;
-    int result = (shell_tokenize_commands(input, strlen(input), &cmds,
-                                          &count) == SHELL_TOKENIZE_OK);
-    // This is a complex case - fast tokenizer may not catch nested "do do"
-    test("Non-strict tokenizer accepts unsupported compound grammar",
-         result == 1);
-    if (cmds)
-      shell_commands_free(cmds, count);
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(input, strlen(input), &cmds, &count);
+    test("Diagnostic tokenizer rejects duplicate loop body markers",
+         status == SHELL_TOKENIZE_EPARSE && !cmds && count == 0);
   }
 
   // Regression: an unmatched glob bracket must not create a token beyond the
@@ -13668,7 +13663,7 @@ static void parser_test_unsupported_syntax_after_compound_keyword(void) {
       {"if [[ 1 ]] then while true; do :; done; fi", false},
       {"if (( 1 )) then for i in a; do :; done; fi", false},
       {"if { :; } then f() { :; }; fi", false},
-      {"if { :; } then case x in x) :;; esac; fi", false},
+      {"if { :; } then case x in x) :;; esac; fi", true},
       {"if { :; } then :; elif { :; } then declare -a y; fi", false},
       {"if { :; } then :; else [[ 1 ]] fi", true},
       {"if { :; } then :; elif { :; } then :; else coproc c; fi", false},
@@ -18444,26 +18439,20 @@ TEST(public_iterator_malformed_parenthesis_context) {
   shell_token_t token;
   CHECK(shell_tokenizer_init(&state, source, sizeof(source) - 1, NULL));
   int if_peak = 0;
+  bool retained_then = false;
   while (shell_tokenizer_next(&state, &token)) {
     if (state.if_depth > if_peak)
       if_peak = state.if_depth;
+    retained_then |= token.position == 19 && token.length == 4 &&
+                     memcmp(token.start, "then", 4) == 0;
   }
-  CHECK(if_peak == 0);
+  CHECK(if_peak == 0 && retained_then);
 
   shell_command_t *commands = NULL;
   size_t count = 0;
   CHECK(shell_tokenize_commands(source, sizeof(source) - 1, &commands,
-                                &count) == SHELL_TOKENIZE_OK);
-  bool retained_then = false;
-  for (size_t i = 0; i < count; i++) {
-    for (size_t j = 0; j < commands[i].token_count; j++) {
-      const shell_token_t *current = &commands[i].tokens[j];
-      retained_then |= current->position == 19 && current->length == 4 &&
-                       memcmp(current->start, "then", 4) == 0;
-    }
-  }
-  shell_commands_free(commands, count);
-  CHECK(retained_then);
+                                &count) == SHELL_TOKENIZE_EPARSE);
+  CHECK(!commands && count == 0);
   return true;
 }
 

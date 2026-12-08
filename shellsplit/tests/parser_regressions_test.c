@@ -2771,6 +2771,90 @@ static bool nested_if_group_features(void) {
   return true;
 }
 
+/* An outer diagnostic parse may retain an unfinished source span, but a
+ * complete substitution's closing delimiter commits the enclosed grammar. */
+static bool closed_child_requires_complete_grammar(void) {
+  static const char *const invalid[] = {
+      "echo \"$(if :; then :)\"",   "echo $(if :;)",
+      "echo `if :; then :`",        "echo <(if :; then :)",
+      "echo ${v:-$(if :; then :)}", "cat <<E\n$(if :; then :)\nE\n",
+      "echo \"$( [[ x == x )\"",
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t length = strlen(invalid[i]);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(invalid[i], length, &commands, &count) ==
+          SHELL_TOKENIZE_EPARSE);
+    CHECK(commands == NULL && count == 0);
+    CHECK(shell_parse_fast(invalid[i], length, &strict, &fast) == SHELL_EPARSE);
+    shell_command_info_t *flat = NULL;
+    CHECK(shell_process_command(invalid[i], length, NULL, &flat, &count) ==
+          SHELL_PROCESS_EPARSE);
+    CHECK(flat == NULL && count == 0);
+  }
+  static const char *const valid[] = {
+      "echo \"$(if :; then :; fi)\"",
+      "echo `if :; then :; fi`",
+      "echo <(if :; then :; fi)",
+      "echo ${v:-$(if :; then :; fi)}",
+      "cat <<E\n$(if :; then :; fi)\nE\n",
+      "echo $(printf x; echo y",
+      "echo `printf x; echo y",
+  };
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(valid[i], strlen(valid[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK);
+    CHECK(count == 1);
+    shell_commands_free(commands, count);
+  }
+  return true;
+}
+
+/* An open substitution can accept more source, but it cannot repair a
+ * separator or a redirection that has already proved its body invalid. */
+static bool open_child_rejects_received_errors(void) {
+  static const char *const invalid[] = {
+      "echo $(;",     "echo $(a | |",        "echo $(a; ;",     "echo $(if ;",
+      "echo $(a > ;", "echo $(if :; then ;", "echo $(echo $(;", "echo `;",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t length = strlen(invalid[i]);
+    CHECK(shell_parse_draft(invalid[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(invalid[i], length, &commands, &count) ==
+          SHELL_TOKENIZE_EPARSE);
+    CHECK(commands == NULL && count == 0);
+    shell_command_info_t *flat = NULL;
+    CHECK(shell_process_command(invalid[i], length, NULL, &flat, &count) ==
+          SHELL_PROCESS_EPARSE);
+    CHECK(flat == NULL && count == 0);
+  }
+  static const char *const recoverable[] = {
+      "echo $(a |",          "echo $(if :",
+      "echo $(if :; then :", "echo $(case x in x) :;",
+      "echo $(echo $(a |",   "echo `echo a",
+  };
+  for (size_t i = 0; i < sizeof(recoverable) / sizeof(*recoverable); ++i) {
+    size_t length = strlen(recoverable[i]);
+    CHECK(shell_parse_draft(recoverable[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(recoverable[i], length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    shell_commands_free(commands, count);
+  }
+  return true;
+}
+
 /* A document queued before a compound guard starts at the newline after
  * that guard's enclosing list, not at a subscript operator in its body. */
 static bool heredoc_compound_guard(const char *guard) {
@@ -4565,6 +4649,110 @@ static bool function_declaration_continues_validation(void) {
   return true;
 }
 
+/* The keyword spelling accepts a shell WORD, not merely an identifier.
+ * Conversely, an assignment word cannot introduce a shorthand declaration. */
+static bool function_name_lexical_role(void) {
+  static const char *const invalid[] = {
+      "function 123 :",
+      "function \"f\" :",
+      "function $x :",
+      "function ! :",
+      "function >x",
+      "function # comment",
+      "function /f :",
+      "echo $(function 123 :)",
+      "case x in x) function 123 :;; esac",
+      "f=1() ((1))",
+      "x[1]=a() [[ a ]]",
+      "x+=a() [[ a ]]",
+  };
+  static const char *const valid[] = {
+      "function 123 { :; }",
+      "function \"f\" { :; }",
+      "function $x ( : )",
+      "function ! [[ a ]]",
+      "function /f ((1))",
+      "function f=1 { :; }",
+      "function x[1]=a [[ a ]]",
+      "f\\=1() ((1))",
+      "echo $(function 123 { :; })",
+      "function 123() { :; }",
+      "case x in x) function 123 { :; };; esac",
+      "echo function 123 :",
+      "echo 'function' >x",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+/* Empty declarator parentheses are permitted only after an eligible function
+ * name, not after a reserved word introducing an executable list. */
+static bool reserved_word_empty_group_validation(void) {
+  static const char *const invalid[] = {
+      "while :; do ( ); done",
+      "while :; do if ( ) then :; fi; done",
+      "while :; do if :; then :; else ( ); fi; done",
+      "echo $(while :; do ( ); done)",
+  };
+  static const char *const valid[] = {
+      "while :; do ( : ); done",
+      "while :; do if ( : ) then :; fi; done",
+      "while :; do if :; then :; else ( : ); fi; done",
+      "f() [[ x ]]; while :; do :; done",
+      "echo $(while :; do ( : ); done)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
+/* The modeled case grammar does not itself validate the full grammar of
+ * unsupported control commands. A case must not terminate that validation. */
+static bool case_control_continues_validation(void) {
+  static const char *const invalid[] = {
+      "case x in x) while done; esac",
+      "case x in x) while :; done;; esac",
+      "case x in x) while do :; done;; esac",
+      "case x in x) while :; do done;; esac",
+      "case x in x) while :; do :; do :; done;; esac",
+      "case x in x) coproc;; esac",
+      "case x in x) coproc coproc :;; esac",
+      "case x in x) function f;; esac",
+      "case x in x) function f :;; esac",
+      "case x in x) :;; esac; while done",
+      "case x in x) :;; esac; coproc",
+      "case x in x) :;; esac; function f",
+      "echo $(case x in x) while :; do done;; esac)",
+      "echo $(case x in x) coproc;; esac)",
+      "echo $(case x in x) function f;; esac)",
+  };
+  static const char *const valid[] = {
+      "case x in x) while :; do :; done;; esac",
+      "case x in x) until :; do :; done;; esac",
+      "case x in x) for i; do :; done;; esac",
+      "case x in x) while :; do echo do; done;; esac",
+      "case x in x) coproc :;; esac",
+      "case x in x) function f { :; };; esac",
+      "case x in x) function f ( : );; esac",
+      "case x in x) :;; esac; while :; do :; done",
+      "case x in x) :;; esac; coproc :",
+      "case x in x) :;; esac; function f { :; }",
+      "case x in while|coproc|function|do|done) :;; esac",
+      "echo $(case x in x) while :; do :; done;; esac)",
+      "echo $(case x in x) coproc :;; esac)",
+  };
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  CHECK(ok);
+  return true;
+}
+
 static bool loop_case_arm_scope_validation(void) {
   static const char *const invalid[] = {
       "case x in x) while :; do :;; y) :; done;; esac",
@@ -5654,6 +5842,189 @@ static bool function_body_case_projection(void) {
   return true;
 }
 
+static bool diagnostic_control_committed_errors(void) {
+  static const char *const invalid[] = {
+      "while :; do :; done; )",       "while :; do :; done; : ;;",
+      "while :; do :; done; : ;&",    "while :; do :; done; : ;;&",
+      "while :; do [[ x == ]]; done", "while :; do :; done; [[ x == ]]",
+      "while :; do :; done; ;",       "while :; do :; done; & :",
+      "case x in x) : && ;; esac",    "case x in x|) : ;; esac",
+      "case x in x) : ;; esac; | :",  "case x in x) : ;; esac; & :",
+  };
+  static const char *const retained[] = {
+      "while :; do :; done",
+      "while :; do :",
+      "while :; do [[ x == y ]]; done",
+      "while :; do case x in a|b) : ;; esac; done",
+      "while :; do :; done; : & :",
+      "while :; do :; done;\n:",
+      "while :; do :; done; echo ')' ';;'",
+      "case x in a|b) :;; esac",
+      "case x in a|b) :;;",
+      "case x in a|b) :",
+      "case x in a|b",
+      "case x in x) :;; esac; echo $(",
+      "coproc W { :; }",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        invalid[i], strlen(invalid[i]), &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    if (status != SHELL_TOKENIZE_EPARSE || !cleared)
+      fprintf(stderr, "invalid diagnostic source accepted: %s (%d)\n",
+              invalid[i], (int)status);
+    CHECK(status == SHELL_TOKENIZE_EPARSE && cleared);
+  }
+  for (size_t i = 0; i < sizeof(retained) / sizeof(*retained); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        retained[i], strlen(retained[i]), &commands, &count);
+    shell_commands_free(commands, count);
+    if (status != SHELL_TOKENIZE_OK)
+      fprintf(stderr, "diagnostic source refused: %s (%d)\n", retained[i],
+              (int)status);
+    CHECK(status == SHELL_TOKENIZE_OK);
+  }
+  return true;
+}
+
+static bool open_child_projection_limit(void) {
+  char source[STRUCTURAL_TEST_SIZE];
+  size_t n = 0;
+  append_spelling(source, &n, "echo $(", 1);
+  append_spelling(source, &n, ":; ", SHELL_SOURCE_MAX_HEADERS + 1);
+  append_spelling(source, &n, ";", 1);
+  CHECK(shell_parse_draft(source, n, NULL, &draft) == SHELL_SOURCE_TRUNCATED);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status =
+      shell_tokenize_commands(source, n, &commands, &count);
+  bool cleared = !commands && !count;
+  shell_commands_free(commands, count);
+  CHECK(status == SHELL_TOKENIZE_EOVERFLOW && cleared);
+  /* Exhaustion does not poison subsequent independent, recoverable input. */
+  static const char recoverable[] = "echo $(:; :";
+  commands = NULL;
+  count = 0;
+  status = shell_tokenize_commands(recoverable, sizeof(recoverable) - 1,
+                                   &commands, &count);
+  shell_commands_free(commands, count);
+  CHECK(status == SHELL_TOKENIZE_OK);
+  return true;
+}
+
+static bool diagnostic_control_suffix_validation(void) {
+  static const char *const invalid[] = {
+      "while :; do :; done; }",
+      "while :; do :; done; if :; fi",
+      "while :; do :; done; if :; then :; else ; fi",
+      "while :; do :; done; ( )",
+      "while :; do :; done; { }",
+      "while :; do :; done; case x in x|) :;; esac",
+      "while :; do :; done; case x of x) :;; esac",
+      "while :; do :; done; case x in x) : && ;; esac",
+      "while :; do :; done; for ; do :; done",
+      "while :; do :; done; while :; do :; done x",
+      "while :; do :; done; time | :",
+      "while :; do :; done; ! | :",
+      "while :; do ( :; done )",
+      "while :; do if :; then :; done; fi",
+      "while :; do :; done; if :; then :; else :; else :; fi",
+      "while :; do :; done; ( :; }",
+      "while :; do :; done; case x in x) if :; then :;; esac",
+      "while :; do :; done; case x in x) while :; do :;; esac",
+      "while :; do :; done; for ((1;2)); do :; done",
+  };
+  static const char *const retained[] = {
+      "while :; do :; done; for x i",
+      "while :; do :; done; for x in a; d",
+      "while :; do :; done; for (",
+      "while :; do :; done; select x i",
+      "while :; do :; done; case x in a|",
+      "while :; do :; done; case x in x) :",
+      "while :; do :; done; echo $(",
+      "while :; do :; done; if :; then :",
+      "while :; do :; done; ( :",
+      "while :; do :; done; for ((1;2;3)); do :; done",
+      "while :; do ( : ); done",
+      "while :; do :; done; case x in x|y) :;; esac",
+      "while :; do :; done; if :; then :; else :; fi",
+      "while :; do :; done; for x in a; do :; done",
+      "while :; do :; done; time : | :",
+      "while :; do :; done; f() { :; }",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        invalid[i], strlen(invalid[i]), &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    if (status != SHELL_TOKENIZE_EPARSE || !cleared)
+      fprintf(stderr, "invalid control suffix accepted: %s (%d)\n", invalid[i],
+              (int)status);
+    CHECK(status == SHELL_TOKENIZE_EPARSE && cleared);
+  }
+  for (size_t i = 0; i < sizeof(retained) / sizeof(*retained); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        retained[i], strlen(retained[i]), &commands, &count);
+    shell_commands_free(commands, count);
+    if (status != SHELL_TOKENIZE_OK)
+      fprintf(stderr, "recoverable control source rejected: %s (%d)\n",
+              retained[i], (int)status);
+    CHECK(status == SHELL_TOKENIZE_OK);
+  }
+  return true;
+}
+
+static bool open_child_status_only_documents(void) {
+  static const struct {
+    const char *source;
+    shell_source_status_t draft_status;
+    shell_tokenize_status_t token_status;
+  } examples[] = {
+      {"echo $(cat >x", SHELL_SOURCE_INCOMPLETE, SHELL_TOKENIZE_OK},
+      {"echo $(cat 2>&1 <x", SHELL_SOURCE_INCOMPLETE, SHELL_TOKENIZE_OK},
+      {"echo $(cat <<E\na\nE\n:", SHELL_SOURCE_INCOMPLETE, SHELL_TOKENIZE_OK},
+      {"echo $(cat <<E\na", SHELL_SOURCE_INCOMPLETE, SHELL_TOKENIZE_OK},
+      {"echo $(cat <<'E'\na\nE\n:; ;", SHELL_SOURCE_INVALID,
+       SHELL_TOKENIZE_EPARSE},
+      {"echo $(cat >x; ;", SHELL_SOURCE_INVALID, SHELL_TOKENIZE_EPARSE},
+  };
+  for (size_t i = 0; i < sizeof(examples) / sizeof(*examples); ++i) {
+    size_t length = strlen(examples[i].source);
+    CHECK(shell_parse_draft(examples[i].source, length, NULL, &draft) ==
+          examples[i].draft_status);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(examples[i].source, length, &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    CHECK(status == examples[i].token_status);
+    CHECK(status == SHELL_TOKENIZE_OK || cleared);
+  }
+  char source[16 + 3 * (SHELL_SOURCE_MAX_REDIRECTS + 1)];
+  size_t n = 0;
+  append_spelling(source, &n, "echo $(cat", 1);
+  append_spelling(source, &n, " >x", SHELL_SOURCE_MAX_REDIRECTS + 1);
+  CHECK(shell_parse_draft(source, n, NULL, &draft) == SHELL_SOURCE_TRUNCATED);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status =
+      shell_tokenize_commands(source, n, &commands, &count);
+  bool cleared = !commands && !count;
+  shell_commands_free(commands, count);
+  CHECK(status == SHELL_TOKENIZE_EOVERFLOW && cleared);
+  return true;
+}
+
 static bool audit_function_body_word_roles(void) {
   static const struct {
     const char *source;
@@ -6357,6 +6728,12 @@ int main(void) {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"diagnostic control committed errors",
+       diagnostic_control_committed_errors},
+      {"open child projection limit", open_child_projection_limit},
+      {"diagnostic control suffix validation",
+       diagnostic_control_suffix_validation},
+      {"open child status only documents", open_child_status_only_documents},
       {"audit function body word roles", audit_function_body_word_roles},
       {"audit middle group record flags", audit_middle_group_record_flags},
       {"audit unsupported parameter lexical recovery",
@@ -6370,6 +6747,7 @@ int main(void) {
        audit_allocating_declarator_group_context},
       {"audit pending body continuation work",
        audit_pending_body_continuation_work},
+      {"function name lexical role", function_name_lexical_role},
       {"audit case document continuation work",
        audit_case_document_continuation_work},
       {"audit continuation word frontier", audit_continuation_word_frontier},
@@ -6468,6 +6846,9 @@ int main(void) {
        unsupported_control_operator_chain},
       {"function declaration continues strict validation",
        function_declaration_continues_validation},
+      {"reserved words do not declare functions",
+       reserved_word_empty_group_validation},
+      {"case control validation continues", case_control_continues_validation},
       {"loop markers cannot cross case arms", loop_case_arm_scope_validation},
       {"orphan list separators", orphan_list_separator_validation},
       {"required if lists", required_if_list_validation},
@@ -6507,6 +6888,10 @@ int main(void) {
       {"group here-string chain", group_here_string_chain},
       {"indirect parameter transforms", indirect_parameter_transforms},
       {"nested if group features", nested_if_group_features},
+      {"closed child requires complete grammar",
+       closed_child_requires_complete_grammar},
+      {"open child rejects received errors",
+       open_child_rejects_received_errors},
       {"heredoc brace guard", heredoc_brace_guard},
       {"heredoc if guard", heredoc_if_guard},
       {"heredoc case guard", heredoc_case_guard},

@@ -33,7 +33,10 @@ static inline bool control_token_starts_function_definition(
   if (!shell_source_skip_shell_word(input, input_length, token->position,
                                     &word_end))
     return false;
-  return shell_source_function_declarator_after(input, input_length, word_end);
+  size_t equals;
+  return !shell_source_assignment_equals(input + token->position,
+                                         word_end - token->position, &equals) &&
+         shell_source_function_declarator_after(input, input_length, word_end);
 }
 
 /* Source spans include every lexical fragment of a redirect operand. */

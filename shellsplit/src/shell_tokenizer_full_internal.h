@@ -255,7 +255,7 @@ typedef struct {
  * words is an optional, caller-zeroed destination for skipped arm and selector
  * spans. A step can report both when an arm begins with a nested case. */
 typedef struct {
-  bool enabled, saw_case, failed, closed_case, case_terminator;
+  bool enabled, saw_case, failed, invalid, closed_case, case_terminator;
   size_t depth;
   bool arm_pending;
   shell_tokenized_compound_events_t *selectors;

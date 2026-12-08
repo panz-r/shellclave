@@ -249,7 +249,10 @@ typedef enum {
  * with shell_commands_free(); token text points into input, which must remain
  * valid until the result is freed. Impossible top-level list-operator chains
  * (for example, a trailing pipe or a pipe followed by another operator) are
- * rejected. Every returned command has at least one token, all contained in
+ * rejected. Diagnostic tolerance of unfinished input does not extend to an
+ * already closed substitution: its enclosed grammar must be complete. A
+ * definitively invalid grammar in a received open child is also rejected.
+ * Every returned command has at least one token, all contained in
  * its [start_pos, end_pos) source span. Complete case headers, patterns and
  * compound-owned case redirects are structural. Other compound-tail redirects
  * stay in the final body record. Delimiters and empty structural slots do not
@@ -259,7 +262,8 @@ typedef enum {
  * with NULL and 0. Blank source returns SHELL_TOKENIZE_BLANK.
  * On failure, writable outputs are NULL and 0.
  * Bounded syntax-analysis exhaustion returns SHELL_TOKENIZE_EOVERFLOW,
- * including limits reached inside executable substitutions or heredocs.
+ * including limits reached inside executable substitutions or heredocs,
+ * or while analyzing the received prefix of an unfinished child.
  */
 shell_tokenize_status_t
 shell_tokenize_commands(const char *input, size_t input_length,

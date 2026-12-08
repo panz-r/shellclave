@@ -13,7 +13,10 @@
 
 typedef struct {
   const char *source;
-  shell_source_result_t *result;
+  shell_source_header_t *headers;
+  shell_source_redirect_t *redirects; /* NULL for status-only collection. */
+  shell_source_heredoc_t *heredocs;
+  uint32_t header_count, redirect_count, heredoc_count;
   uint32_t header;
   uint32_t last_redirect[SHELL_SOURCE_MAX_HEADERS];
   shell_redirect_word_t redirect_word;
@@ -54,13 +57,12 @@ static SHELL_NONNULL(1) void invalid(source_collector_t *collector, size_t at) {
 static SHELL_NONNULL(1) uint32_t
     header_new(source_collector_t *collector, size_t start, size_t depth,
                bool compound) {
-  shell_source_result_t *out = collector->result;
-  if (out->header_count == SHELL_SOURCE_MAX_HEADERS) {
+  if (collector->header_count == SHELL_SOURCE_MAX_HEADERS) {
     collector->failure = SHELL_SOURCE_TRUNCATED;
     return UINT32_MAX;
   }
-  uint32_t id = out->header_count++;
-  out->headers[id] = (shell_source_header_t){
+  uint32_t id = collector->header_count++;
+  collector->headers[id] = (shell_source_header_t){
       .source = {(uint32_t)start, 0},
       .first_redirect = UINT32_MAX,
       .group_depth = (uint16_t)depth,
@@ -75,30 +77,35 @@ static SHELL_NONNULL(1, 2, 3) shell_process_status_t
     redirect_append(void *context, const shell_group_io_op_t *op,
                     const shell_redirect_word_t *word) {
   source_collector_t *collector = context;
-  shell_source_result_t *out = collector->result;
   collector->redirect_word = *word;
   if (word->remaining_operations >
-          SHELL_SOURCE_MAX_REDIRECTS - out->redirect_count ||
+          SHELL_SOURCE_MAX_REDIRECTS - collector->redirect_count ||
       (op->kind == SHELL_GROUP_IO_HEREDOC &&
-       out->heredoc_count == SHELL_SOURCE_MAX_HEREDOCS)) {
+       collector->heredoc_count == SHELL_SOURCE_MAX_HEREDOCS)) {
     collector->failure = SHELL_SOURCE_TRUNCATED;
     return SHELL_PROCESS_EOUTPUT_LIMIT;
   }
-  uint32_t id = out->redirect_count++;
-  out->redirects[id] = (shell_source_redirect_t){.io = *op,
-                                                 .header = collector->header,
-                                                 .next = UINT32_MAX,
-                                                 .heredoc = UINT32_MAX};
-  shell_source_header_t *header = &out->headers[collector->header];
-  if (header->redirect_count++)
-    out->redirects[collector->last_redirect[collector->header]].next = id;
-  else
-    header->first_redirect = id;
-  collector->last_redirect[collector->header] = id;
+  uint32_t id = collector->redirect_count++;
+  shell_source_header_t *header = &collector->headers[collector->header];
+  if (collector->redirects) {
+    collector->redirects[id] =
+        (shell_source_redirect_t){.io = *op,
+                                  .header = collector->header,
+                                  .next = UINT32_MAX,
+                                  .heredoc = UINT32_MAX};
+    if (header->redirect_count)
+      collector->redirects[collector->last_redirect[collector->header]].next =
+          id;
+    else
+      header->first_redirect = id;
+    collector->last_redirect[collector->header] = id;
+  }
+  header->redirect_count++;
   if (op->kind == SHELL_GROUP_IO_HEREDOC) {
-    uint32_t doc = out->heredoc_count++;
-    out->redirects[id].heredoc = doc;
-    out->heredocs[doc] = (shell_source_heredoc_t){
+    uint32_t doc = collector->heredoc_count++;
+    if (collector->redirects)
+      collector->redirects[id].heredoc = doc;
+    collector->heredocs[doc] = (shell_source_heredoc_t){
         .header = collector->header,
         .redirect = id,
         .declaration = {op->source_start, op->source_end - op->source_start},
@@ -207,7 +214,7 @@ static SHELL_NONNULL(1) void header_finish(source_collector_t *collector,
                                            uint32_t id, size_t end) {
   if (id == UINT32_MAX)
     return;
-  shell_source_header_t *header = &collector->result->headers[id];
+  shell_source_header_t *header = &collector->headers[id];
   header->source.length = (uint32_t)end - header->source.start;
 }
 
@@ -220,9 +227,8 @@ static SHELL_NONNULL(1) void header_finish(source_collector_t *collector,
 static SHELL_NONNULL(1) void header_retain_received_extents(
     source_collector_t *collector, uint32_t first_header,
     uint32_t first_heredoc) {
-  shell_source_result_t *out = collector->result;
-  for (uint32_t id = first_header; id < out->header_count; id++) {
-    shell_source_header_t *header = &out->headers[id];
+  for (uint32_t id = first_header; id < collector->header_count; id++) {
+    shell_source_header_t *header = &collector->headers[id];
     uint32_t end = header->source.start + header->source.length;
     uint32_t selector_end =
         header->case_selector.start + header->case_selector.length;
@@ -250,16 +256,16 @@ static SHELL_NONNULL(1) void header_retain_received_extents(
         end = operand_end;
     }
     for (uint32_t redirect = header->first_redirect; redirect != UINT32_MAX;
-         redirect = out->redirects[redirect].next) {
-      const shell_source_redirect_t *record = &out->redirects[redirect];
+         redirect = collector->redirects[redirect].next) {
+      const shell_source_redirect_t *record = &collector->redirects[redirect];
       if (record->io.source_end > end)
         end = record->io.source_end;
     }
     header->source.length = end - header->source.start;
   }
-  for (uint32_t id = first_heredoc; id < out->heredoc_count; id++) {
-    const shell_source_heredoc_t *record = &out->heredocs[id];
-    shell_source_header_t *header = &out->headers[record->header];
+  for (uint32_t id = first_heredoc; id < collector->heredoc_count; id++) {
+    const shell_source_heredoc_t *record = &collector->heredocs[id];
+    shell_source_header_t *header = &collector->headers[record->header];
     uint32_t end = header->source.start + header->source.length;
     uint32_t declaration_end =
         record->declaration.start + record->declaration.length;
@@ -279,13 +285,12 @@ static SHELL_NONNULL(1, 2, 3) bool collect_heredoc_bodies(
     source_collector_t *collector, source_body_t *body,
     const uint32_t *documents, size_t document_count, size_t length,
     size_t body_start) {
-  shell_source_result_t *out = collector->result;
   size_t base = body->base;
   const char *source = collector->source + base;
   for (size_t h = 0; h < document_count; h++)
-    out->heredocs[documents[h]].header_complete = true;
+    collector->heredocs[documents[h]].header_complete = true;
   for (size_t h = 0; h < document_count; h++) {
-    shell_source_heredoc_t *doc = &out->heredocs[documents[h]];
+    shell_source_heredoc_t *doc = &collector->heredocs[documents[h]];
     shell_source_pending_heredoc_t pending = {
         .word = collector->source + doc->delimiter_word.start,
         .word_length = doc->delimiter_word.length,
@@ -315,7 +320,7 @@ static SHELL_NONNULL(1, 2, 3) bool collect_heredoc_bodies(
     if (!(doc->content.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) &&
         !collect_expansions(collector, body, base + body_start,
                             frame.confirmed_end - body_start,
-                            out->headers[doc->header].group_depth,
+                            collector->headers[doc->header].group_depth,
                             SOURCE_EXPANSION_HEREDOC, false))
       return false;
     body_start = frame.after;
@@ -334,7 +339,6 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   }
   size_t base = body->base;
   const char *source = collector->source + base;
-  shell_source_result_t *out = collector->result;
   shell_tokenizer_state_t lexer;
   shell_tokenizer_init_prechecked(&lexer, source, length);
   uint32_t current = UINT32_MAX, groups[SHELL_MAX_GROUPS];
@@ -358,8 +362,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
 #define PLACE_IN_LIST(id)                                                      \
   do {                                                                         \
     if ((id) != UINT32_MAX && group_count && group_role[group_count - 1]) {    \
-      out->headers[(id)].role = group_role[group_count - 1];                   \
-      out->headers[(id)].arm = group_arm[group_count - 1];                     \
+      collector->headers[(id)].role = group_role[group_count - 1];             \
+      collector->headers[(id)].arm = group_arm[group_count - 1];               \
       group_has_stage[group_count - 1] = true;                                 \
     }                                                                          \
   } while (0)
@@ -428,12 +432,12 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
      * untouched until an operator actually arrives. Closed child grammar
      * separately commits this local EOF and rejects an unfinished redirector.
      */
-    if (current != UINT32_MAX && out->headers[current].compound) {
+    if (current != UINT32_MAX && collector->headers[current].compound) {
       size_t at;
       shell_source_fd_prefix_t prefix =
           shell_source_pending_fd_prefix(source, start, length, &at);
       if (prefix != SHELL_SOURCE_FD_PREFIX_NONE) {
-        out->headers[current].complete = false;
+        collector->headers[current].complete = false;
         need(body,
              prefix == SHELL_SOURCE_FD_PREFIX_ESCAPE
                  ? SHELL_SOURCE_NEEDS_ESCAPE
@@ -476,7 +480,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
          * closer. Let the list grammar classify it instead of overriding its
          * conservative recovery with an unmatched-parenthesis diagnostic. */
         if (current != UINT32_MAX) {
-          const shell_source_header_t *header = &out->headers[current];
+          const shell_source_header_t *header = &collector->headers[current];
           for (uint32_t w = 0;
                w <= header->assignment_count && w < header->word_count; w++) {
             size_t ignored;
@@ -565,8 +569,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         (token.type == SHELL_TOKEN_COMMAND ||
          token.type == SHELL_TOKEN_ARGUMENT) &&
                 (current == UINT32_MAX ||
-                 (out->headers[current].compound &&
-                  out->headers[current].redirect_count == 0))
+                 (collector->headers[current].compound &&
+                  collector->headers[current].redirect_count == 0))
             ? shell_source_keyword(source, length, start, &keyword_end)
             : NULL;
     if (structure && current == UINT32_MAX &&
@@ -688,7 +692,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       if (header.selector_end != header.selector_start) {
         size_t selector = base + header.selector_start;
         size_t size = header.selector_end - header.selector_start;
-        out->headers[id].case_selector =
+        collector->headers[id].case_selector =
             (shell_source_span_t){(uint32_t)selector, (uint32_t)size};
         if (!collect_expansions(
                 collector, body, selector, size, depth + group_count - 1,
@@ -708,8 +712,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       continue;
     }
     bool keyword_escape;
-    if (current != UINT32_MAX && out->headers[current].compound &&
-        out->headers[current].redirect_count == 0 && group_count &&
+    if (current != UINT32_MAX && collector->headers[current].compound &&
+        collector->headers[current].redirect_count == 0 && group_count &&
         (group_kind[group_count - 1] == SHELL_GROUP_IF ||
          group_kind[group_count - 1] == SHELL_GROUP_CASE) &&
         (token.type == SHELL_TOKEN_COMMAND ||
@@ -719,14 +723,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                           &keyword_escape)) {
       /* The unfinished keyword belongs to the enclosing list, not to the
        * completed compound's argv or trailing redirection list. */
-      if (!out->headers[current].source.length)
+      if (!collector->headers[current].source.length)
         header_finish(collector, current, base + start);
       current = UINT32_MAX;
       need(body,
            keyword_escape ? SHELL_SOURCE_NEEDS_ESCAPE
                           : SHELL_SOURCE_NEEDS_GROUP,
            keyword_escape ? base + length - 1
-                          : out->headers[groups[0]].source.start);
+                          : collector->headers[groups[0]].source.start);
       break;
     }
     bool inside_if =
@@ -746,7 +750,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                     structure->kind == SHELL_KEYWORD_ELSE)))) {
       /* A closed arithmetic or conditional command before the keyword ends
        * here, as it would at a separator; a group closed its own extent. */
-      if (current != UINT32_MAX && out->headers[current].source.length == 0)
+      if (current != UINT32_MAX &&
+          collector->headers[current].source.length == 0)
         header_finish(collector, current, base + start);
       current = UINT32_MAX;
       if (structure->kind == SHELL_KEYWORD_IF) {
@@ -813,7 +818,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       shell_conditional_t condition =
           shell_conditional_parse(source, length, start);
-      shell_source_header_t *header = &out->headers[current];
+      shell_source_header_t *header = &collector->headers[current];
       header->kind = SHELL_COMMAND_CONDITIONAL;
       header->compound = true;
       if (condition.frame == SHELL_CONDITIONAL_LIMIT) {
@@ -877,12 +882,12 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       size_t expression_length = regions.regions[0].length;
       size_t content = (size_t)(expression - source);
       size_t after = start + token.length;
-      out->headers[current].kind = SHELL_COMMAND_ARITHMETIC;
-      out->headers[current].compound = true;
-      out->headers[current].arithmetic_expression = (shell_source_span_t){
+      collector->headers[current].kind = SHELL_COMMAND_ARITHMETIC;
+      collector->headers[current].compound = true;
+      collector->headers[current].arithmetic_expression = (shell_source_span_t){
           (uint32_t)(base + content), (uint32_t)expression_length};
       if (lexer.in_arithmetic) {
-        out->headers[current].complete = false;
+        collector->headers[current].complete = false;
         need(body, SHELL_SOURCE_NEEDS_ARITHMETIC, base + start);
       }
       if (!collect_expansions(collector, body, base + content,
@@ -908,14 +913,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     if (!process_word && redirect_end == start &&
         token.type != SHELL_TOKEN_HEREDOC &&
         shell_token_type_is_redirection(token.type)) {
-      out->headers[current].complete = false;
+      collector->headers[current].complete = false;
       pending_redirect_operand =
           shell_source_skip_inline_continuations(source, length, end);
       covered = end;
       continue;
     }
     if (redirect_end != start) {
-      uint32_t old_docs = out->heredoc_count;
+      uint32_t old_docs = collector->heredoc_count;
       bool found;
       shell_process_status_t status = shell_process_visit_redirects(
           collector->source, (uint32_t)(base + start),
@@ -926,8 +931,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
       }
-      for (uint32_t id = old_docs; id < out->heredoc_count; id++) {
-        shell_source_heredoc_t *doc = &out->heredocs[id];
+      for (uint32_t id = old_docs; id < collector->heredoc_count; id++) {
+        shell_source_heredoc_t *doc = &collector->heredocs[id];
         size_t position = start;
         while (position < redirect_end && source[position] != '<')
           position++;
@@ -946,10 +951,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           doc->content.flags |= SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL;
         documents[document_count++] = id;
       }
-      if (old_docs == out->heredoc_count) {
+      if (old_docs == collector->heredoc_count) {
         shell_redirect_word_t word = collector->redirect_word;
         if (!word.complete) {
-          out->headers[current].complete = false;
+          collector->headers[current].complete = false;
           /* An empty operand is grammar, not an open expansion. Keep walking
            * so a separator/comment cannot hide behind a fabricated unfinished
            * substitution; EOF alone can still acquire its redirect word. */
@@ -988,11 +993,12 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
       }
-      if (out->heredoc_count == SHELL_SOURCE_MAX_HEREDOCS) {
+      if (collector->heredoc_count == SHELL_SOURCE_MAX_HEREDOCS) {
         collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
       }
-      out->heredocs[out->heredoc_count++] = (shell_source_heredoc_t){
+      collector
+          ->heredocs[collector->heredoc_count++] = (shell_source_heredoc_t){
           .header = current,
           .redirect = UINT32_MAX,
           .declaration = {(uint32_t)(base + start), (uint32_t)(length - start)},
@@ -1003,7 +1009,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                    ? SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS
                                    : 0}};
       need(body, SHELL_SOURCE_NEEDS_HEREDOC_HEADER, base + start);
-      out->headers[current].complete = false;
+      collector->headers[current].complete = false;
       break;
     }
     size_t word_end = start;
@@ -1011,7 +1017,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         shell_tokenizer_word_end(source, length, &token, &word_end);
     if (word_complete && word_end == start) {
       /* Missing redirect operand: grammar owns need. */
-      out->headers[current].complete = false;
+      collector->headers[current].complete = false;
       continue;
     }
     /* An ordinary word after a compound is not its argv, even when a missing
@@ -1019,7 +1025,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
      * consumed above; list grammar diagnoses the malformed tail. An unfinished
      * process-substitution operand of a pending redirect still belongs to the
      * compound, even though its typed operation has not been framed yet. */
-    if (out->headers[current].compound &&
+    if (collector->headers[current].compound &&
         (word_complete || start != pending_redirect_operand)) {
       header_finish(collector, current, base + start);
       current = header_new(collector, base + start, depth + group_count, false);
@@ -1028,7 +1034,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       PLACE_IN_LIST(current);
       collector->header = current;
     }
-    shell_source_header_t *header = &out->headers[current];
+    shell_source_header_t *header = &collector->headers[current];
     if (!word_complete) {
       header->complete = false;
       /* Retain the received spelling before inspecting children: a malformed
@@ -1083,7 +1089,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   for (size_t h = 0; h < document_count; h++) {
     body->grammar.heredoc_eof = true;
     need(body, SHELL_SOURCE_NEEDS_HEREDOC_HEADER,
-         out->heredocs[documents[h]].declaration.start);
+         collector->heredocs[documents[h]].declaration.start);
   }
   FLUSH_EMPTY_TIME();
   header_finish(collector, current, base + length);
@@ -1093,7 +1099,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   while (group_count) {
     uint32_t group = groups[--group_count];
     header_finish(collector, group, base + length);
-    out->headers[group].complete = false;
+    collector->headers[group].complete = false;
   }
   return true;
 }
@@ -1109,8 +1115,8 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
   const char *source = collector->source + body->base;
   shell_source_scope_t previous = shell_source_scope_begin(source, length);
   shell_source_status_t status;
-  uint32_t first_header = collector->result->header_count;
-  uint32_t first_heredoc = collector->result->heredoc_count;
+  uint32_t first_header = collector->header_count;
+  uint32_t first_heredoc = collector->heredoc_count;
   if (collect_body(collector, body, length, depth)) {
     status =
         shell_source_draft_grammar(source, length, end_context, &body->grammar);
@@ -1120,7 +1126,7 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
   /* Collection can finish before list grammar discovers a malformed token.
    * Preserve coherent diagnostic ownership on that late-failure path too; a
    * complete parse already has final extents and must not be rewritten. */
-  if (status != SHELL_SOURCE_COMPLETE)
+  if (status != SHELL_SOURCE_COMPLETE && collector->redirects)
     header_retain_received_extents(collector, first_header, first_heredoc);
   if (end_context != SHELL_SOURCE_END_RECEIVED &&
       end_context != SHELL_SOURCE_END_OPEN_CHILD &&
@@ -1131,6 +1137,28 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
                                        : SHELL_SOURCE_INVALID;
   shell_source_scope_end(previous);
   return status;
+}
+
+/* Only the tolerant allocating parser uses this additional projection. The
+ * draft collector itself already visits open children, so it must not start
+ * another projection while collecting one. */
+shell_source_status_t shell_source_received_child_status(const char *source,
+                                                         size_t length,
+                                                         size_t depth) {
+  if (length > UINT32_MAX)
+    return SHELL_SOURCE_TRUNCATED;
+  /* A status-only walk still needs header and pending-document state, but
+   * never publishes redirect records or a fast-prefix result. Do not put
+   * those large fixed-capacity arrays on the caller's stack. Both fast and
+   * allocating syntax validation can use this path without allocating. */
+  shell_source_header_t headers[SHELL_SOURCE_MAX_HEADERS];
+  shell_source_heredoc_t heredocs[SHELL_SOURCE_MAX_HEREDOCS];
+  source_collector_t collector = {.source = source,
+                                  .headers = headers,
+                                  .heredocs = heredocs,
+                                  .failure = SHELL_SOURCE_UNSUPPORTED};
+  source_body_t root = {0};
+  return collect(&collector, &root, length, depth, SHELL_SOURCE_END_OPEN_CHILD);
 }
 
 shell_source_status_t shell_parse_draft(const char *source, size_t length,
@@ -1147,10 +1175,16 @@ shell_source_status_t shell_parse_draft(const char *source, size_t length,
   shell_source_status_t status = shell_source_bytes_status(source, length);
   if (status != SHELL_SOURCE_COMPLETE)
     goto done;
-  source_collector_t collector = {
-      .source = source, .result = out, .failure = SHELL_SOURCE_UNSUPPORTED};
+  source_collector_t collector = {.source = source,
+                                  .headers = out->headers,
+                                  .redirects = out->redirects,
+                                  .heredocs = out->heredocs,
+                                  .failure = SHELL_SOURCE_UNSUPPORTED};
   source_body_t root = {0};
   status = collect(&collector, &root, length, 0, SHELL_SOURCE_END_RECEIVED);
+  out->header_count = collector.header_count;
+  out->redirect_count = collector.redirect_count;
+  out->heredoc_count = collector.heredoc_count;
   out->prefix_length = root.grammar.prefix_length;
   out->incomplete_at = root.grammar.incomplete_at;
   out->need = root.grammar.need;
