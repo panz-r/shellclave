@@ -16,6 +16,9 @@ typedef struct {
    * failure path, so correct syntax pays nothing for it. */
   uint32_t invalid_at;
   bool invalid_located;
+  /* The allocating diagnostic tokenizer deliberately retains unmatched if
+   * markers inside unfinished case bodies for lexical inspection. */
+  bool case_reserved_recovery;
 } shell_source_draft_state_t;
 
 typedef enum {
@@ -55,5 +58,13 @@ shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
 shell_source_status_t shell_source_draft_grammar(
     const char *source, size_t length, shell_source_draft_end_t end_context,
     shell_source_draft_state_t *result) SHELL_NONNULL(1, 4);
+
+/* Classify the received body of an open substitution using the same lexical
+ * collection and grammar as a draft. The caller has admitted the source bytes
+ * and established the enclosing source operation. */
+shell_source_status_t shell_source_received_child_status(const char *source,
+                                                         size_t length,
+                                                         size_t depth)
+    SHELL_NONNULL(1);
 
 #endif

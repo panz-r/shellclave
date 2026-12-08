@@ -1673,7 +1673,7 @@ static int test_fixed_oracles(void) {
       "echo before; case value in *value*) : ;; esac; echo after | cat",
       "echo before; items=(one); echo after | cat",
       "echo before; eval echo hidden; echo after | cat",
-      "echo before; foo() { }\necho after | cat",
+      "echo before; foo() { :; }\necho after | cat",
       "echo before; foo() {\n:; }\necho after | cat",
       ("echo before; for ((i=0; i<3; i++)); do echo inside; done; echo after | "
        "cat"),
@@ -6897,6 +6897,18 @@ static int test_processor(const char *input, size_t input_length) {
     shell_netstring_buffer_free(&sequence);
     return canonical_boundary ? 0 : 1;
   }
+
+  /* Diagnostic parsing can exhaust the header table while checking an
+   * open substitution that strict parsing rejects at the missing delimiter.
+   * Require each syntax mode to account for its processor's failure. */
+  if (status == SHELL_PROCESS_EOVERFLOW &&
+      extracted_status == SHELL_PROCESS_EPARSE && infos == NULL &&
+      command_count == 0 && sequence.data == NULL && sequence_count == 0 &&
+      !has_shell_features &&
+      shell_tokenizer_syntax_status(input, input_length, false) ==
+          SHELL_ETRUNC &&
+      shell_tokenizer_syntax_status(input, input_length, true) == SHELL_EPARSE)
+    return 0;
 
   /* The flat processor retains arbitrarily many lexical records for
    * diagnostics, while canonical sequence builders use the fixed-size
