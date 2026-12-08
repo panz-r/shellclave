@@ -22400,7 +22400,8 @@ static bool dep_validation_truncated_stdin_code(const shell_dep_cmd_t *cmd) {
 
 /* A complete descriptor-only exec invocation retains the open directions
  * as setup relations, including command/builtin wrappers and exec options. */
-static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd) {
+static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd,
+                                           bool require_persistent) {
   if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
@@ -22411,7 +22412,8 @@ static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd) {
   bool dynamic = false, persistent = false;
   const dep_token_t *word = dep_effective_static_builtin(
       &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL);
-  return word && dep_token_static_equals(word, "exec") &&
+  return word && (!require_persistent || persistent) &&
+         dep_token_static_equals(word, "exec") &&
          dep_analyze_exec(&argv, effective, persistent).kind ==
              DEP_EXEC_DESCRIPTORS;
 }
@@ -24376,11 +24378,15 @@ static SHELL_NONNULL(1, 2) bool dep_validation_expansion_acyclic(
  * the possibly different execution nodes reached by descriptor routing. */
 static bool dep_validation_pipe_pair_valid(const shell_dep_graph_t *g,
                                            const dep_validation_index_t *index,
-                                           uint32_t from, uint32_t to) {
+                                           uint32_t owner, uint32_t from,
+                                           uint32_t to, bool input) {
   if (from == UINT32_MAX && to == UINT32_MAX)
     return true;
   if (from >= g->node_count || to >= g->node_count || from == to ||
       !dep_is_execution_node(g, from) || !dep_is_execution_node(g, to))
+    return false;
+  /* Descriptor duplication cannot change the direction of a local pipe. */
+  if (owner == (input ? from : to))
     return false;
   const shell_dep_node_t *a = &g->nodes[from], *b = &g->nodes[to];
   if (dep_execution_ordinal(a) != dep_execution_ordinal(b) ||
@@ -24422,6 +24428,12 @@ static bool dep_validation_pipe_pair_valid(const shell_dep_graph_t *g,
                                                  : index->command_group[from];
   uint32_t b_scope = b->type == SHELL_NODE_GROUP ? b->group.parent + 1
                                                  : index->command_group[to];
+  /* A list neighbor in the same scope is outside this pipeline. It cannot
+   * inherit one of its private pipe ends merely by following the pipeline. */
+  if (!truncated && index->command_group[owner] == a_scope &&
+      (index->list_predecessor_node[owner] == to + 1 ||
+       index->list_predecessor_node[from] == owner + 1))
+    return false;
   return a_scope == b_scope || (truncated && (!a_scope || !b_scope));
 }
 
@@ -24662,6 +24674,17 @@ static SHELL_NONNULL(1, 2) bool dep_validation_word_producer_span(
                                         cmd->token_lens[i]))
       return true;
   return false;
+}
+
+/* Index persistent numeric-to-named copies by their command and source fd.
+ * The graph edge itself is the record, so lookup needs no auxiliary keys. */
+static SHELL_NONNULL(1, 3) int dep_validation_named_copy_compare(
+    const void *context, uint32_t index, const void *key) {
+  const shell_dep_graph_t *graph = context;
+  const shell_dep_edge_t *a = &graph->edges[index], *b = key;
+  if (a->from != b->from)
+    return a->from < b->from ? -1 : 1;
+  return a->source_fd < b->source_fd ? -1 : a->source_fd != b->source_fd;
 }
 
 /* Document operands and case selectors retain their own expansion source.
@@ -24989,6 +25012,14 @@ static SHELL_NONNULL(1) bool dep_cwd_pool_unique(
   return true;
 }
 
+static uint32_t dep_validation_list_root(uint32_t *parent, uint32_t node) {
+  while (parent[node] != node) {
+    parent[node] = parent[parent[node]];
+    node = parent[node];
+  }
+  return node;
+}
+
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -25066,6 +25097,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
 
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
+  bool descriptor_exec[SHELL_DEP_MAX_NODES] = {false};
+  if (!(g->status & SHELL_DEP_STATUS_TRUNCATED))
+    for (uint32_t i = 0; i < g->node_count; ++i)
+      if (g->nodes[i].type == SHELL_NODE_CMD)
+        descriptor_exec[i] =
+            dep_validation_descriptor_exec(&g->nodes[i].cmd, true);
   if (index.pipe_neighbor_conflict)
     dep_validation_error(&r, "conflicting syntactic pipe neighbors");
   uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
@@ -25646,10 +25683,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                              i, n->cmd.pipeline_time_id);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
-          (!dep_validation_pipe_pair_valid(g, &index, n->cmd.pipe_stdin_source,
-                                           n->cmd.pipe_stdin_target) ||
-           !dep_validation_pipe_pair_valid(g, &index, n->cmd.pipe_stdout_source,
-                                           n->cmd.pipe_stdout_target))) {
+          (!dep_validation_pipe_pair_valid(g, &index, i,
+                                           n->cmd.pipe_stdin_source,
+                                           n->cmd.pipe_stdin_target, true) ||
+           !dep_validation_pipe_pair_valid(g, &index, i,
+                                           n->cmd.pipe_stdout_source,
+                                           n->cmd.pipe_stdout_target, false))) {
         dep_validation_error(&r, "CMD node %u: invalid effective pipe owner",
                              i);
       }
@@ -25782,7 +25821,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              * one direction by direct byte flow, so do not infer their
              * access mode from the absence of an FD_OPEN edge. */
             if (owner->type == SHELL_NODE_CMD &&
-                dep_validation_descriptor_exec(&owner->cmd) &&
+                dep_validation_descriptor_exec(&owner->cmd, false) &&
                 ((index.doc_input_access[i] && !index.doc_input_setup[i]) ||
                  ((index.doc_append_output[i] ||
                    index.doc_nonappend_output[i]) &&
@@ -26299,8 +26338,12 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
    * Compare only validated descriptor spellings. Repeated FD_OPEN/FD_CLOSE
    * operations are intentionally not included. */
   shell_avl_node_t flow_routes[SHELL_DEP_MAX_EDGES];
+  shell_avl_node_t named_copies[SHELL_DEP_MAX_EDGES] = {{0}};
   uint32_t flow_root = 0;
-  bool document_open_witness[SHELL_DEP_MAX_NODES] = {0};
+  uint32_t named_copy_root = 0;
+  uint32_t document_open_witness[SHELL_DEP_MAX_NODES] = {0};
+  uint32_t document_open_fd[SHELL_DEP_MAX_NODES] = {0};
+  bool document_open_ambiguous[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0;
        i < g->edge_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
        i++) {
@@ -26317,6 +26360,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       dep_validation_edge_error(&r, i, "invalid edge type %u or direction %u",
                                 e->type, e->dir);
       continue;
+    }
+
+    if (e->type == SHELL_EDGE_FD_OPEN && e->from == e->to &&
+        e->source_fd <= SHELL_DEP_FD_MAX &&
+        e->target_fd == SHELL_DEP_FD_NAMED) {
+      uint32_t match = 0;
+      named_copy_root = shell_avl_insert(
+          named_copies, named_copy_root, i + 1, SHELL_DEP_MAX_EDGES,
+          dep_validation_named_copy_compare, g, e, &match);
     }
 
     if ((e->source_fd != SHELL_DEP_FD_NONE &&
@@ -26398,18 +26450,27 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     bool ok = true;
     switch (e->type) {
     case SHELL_EDGE_PIPE:
-      ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
-            ft == SHELL_NODE_TIME) &&
-           (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP ||
-            (tt == SHELL_NODE_ENDPOINT &&
-             g->nodes[e->to].endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE &&
-             e->target_fd == 0)) &&
-           e->source_fd != SHELL_DEP_FD_NONE &&
-           e->target_fd != SHELL_DEP_FD_NONE &&
-           dep_execution_ordinal(&g->nodes[e->from]) ==
-               dep_execution_ordinal(&g->nodes[e->to]) &&
-           !dep_expression_command(g, e->to) &&
-           (!dep_expression_command(g, e->from) || e->source_fd == 2);
+      ok =
+          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+           ft == SHELL_NODE_TIME) &&
+          (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP ||
+           (tt == SHELL_NODE_ENDPOINT &&
+            g->nodes[e->to].endpoint.reserved == DEP_ENDPOINT_TERMINAL_PIPE &&
+            e->target_fd == 0)) &&
+          e->source_fd != SHELL_DEP_FD_NONE &&
+          e->target_fd != SHELL_DEP_FD_NONE &&
+          dep_execution_ordinal(&g->nodes[e->from]) ==
+              dep_execution_ordinal(&g->nodes[e->to]) &&
+          !dep_expression_command(g, e->to) && !descriptor_exec[e->to] &&
+          ((!dep_expression_command(g, e->from) && !descriptor_exec[e->from]) ||
+           e->source_fd == 2);
+      if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD &&
+          !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          !g->nodes[e->from].cmd.has_redirections &&
+          !g->nodes[e->to].cmd.has_redirections &&
+          (index.list_predecessor_node[e->to] == e->from + 1 ||
+           index.list_predecessor_node[e->from] == e->to + 1))
+        ok = false;
       /* When both final descriptors identify a definite syntactic pipe,
        * a byte-flow edge at those descriptors must refer to the same pipe.
        * Group routes and other descriptors need not name those endpoints. */
@@ -26421,23 +26482,39 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             consumer->pipe_stdin_source != UINT32_MAX)
           ok = producer->pipe_stdout_source == consumer->pipe_stdin_source &&
                producer->pipe_stdout_target == consumer->pipe_stdin_target;
+        /* One retained local pair and its actual fd-1 to fd-0 flow prove
+         * the unredirected peer's binding in a complete graph. */
+        if (!(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+          if (producer->pipe_stdout_source == e->from &&
+              producer->pipe_stdout_target == e->to &&
+              !consumer->has_redirections &&
+              consumer->pipe_stdin_source == UINT32_MAX)
+            ok = false;
+          if (consumer->pipe_stdin_source == e->from &&
+              consumer->pipe_stdin_target == e->to &&
+              !producer->has_redirections &&
+              producer->pipe_stdout_source == UINT32_MAX)
+            ok = false;
+        }
       }
       break;
     case SHELL_EDGE_SUBST:
-      ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
-            ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_TIME ||
-            (ft == SHELL_NODE_DOC &&
-             g->nodes[e->from].doc.kind == SHELL_DOC_FILE &&
-             !dep_expansion_failed_document(g, e->from) &&
-             !(g->nodes[e->from].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT) &&
-             (e->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
-                          SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0)) &&
-           (((ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_DOC) &&
-             e->source_fd == SHELL_DEP_FD_NONE) ||
-            ((ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
-              ft == SHELL_NODE_TIME) &&
-             e->source_fd != SHELL_DEP_FD_NONE)) &&
-           (!dep_expression_command(g, e->from) || e->source_fd == 2);
+      ok =
+          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+           ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_TIME ||
+           (ft == SHELL_NODE_DOC &&
+            g->nodes[e->from].doc.kind == SHELL_DOC_FILE &&
+            !dep_expansion_failed_document(g, e->from) &&
+            !(g->nodes[e->from].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT) &&
+            (e->flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                         SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0)) &&
+          (((ft == SHELL_NODE_ENDPOINT || ft == SHELL_NODE_DOC) &&
+            e->source_fd == SHELL_DEP_FD_NONE) ||
+           ((ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+             ft == SHELL_NODE_TIME) &&
+            e->source_fd != SHELL_DEP_FD_NONE)) &&
+          ((!dep_expression_command(g, e->from) && !descriptor_exec[e->from]) ||
+           e->source_fd == 2);
       if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME) != 0) {
         /* Resolution removes name uncertainty, not the filename-selection
          * dependency. A failed open also retains expansions reached first. */
@@ -26494,7 +26571,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              (tt == SHELL_NODE_GROUP
                   ? dep_group_word_consumer_valid(&g->nodes[e->to].group, true)
                   : dep_command_word_consumer_valid(g, &index, e->to, true))) &&
-            (!dep_expression_command(g, e->to) ||
+            ((!dep_expression_command(g, e->to) && !descriptor_exec[e->to]) ||
              e->target_fd == SHELL_DEP_FD_NONE);
         /* A local pipe installs stdin before explicit redirects. Without
          * those redirects it cannot also receive process-substitution bytes. */
@@ -26503,6 +26580,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ok = cmd->has_redirections || cmd->pipe_stdin_target != e->to;
         }
       }
+      /* A direct process-input route crosses an expansion scope, not an
+       * immediate ordinary list connector between its execution endpoints. */
+      if (ok && !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          e->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+          e->target_fd != SHELL_DEP_FD_NONE &&
+          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) &&
+          (index.list_predecessor_node[e->to] == e->from + 1 ||
+           index.list_predecessor_node[e->from] == e->to + 1))
+        ok = false;
       if (ok && e->target_fd == SHELL_DEP_FD_NONE &&
           (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
            ft == SHELL_NODE_TIME))
@@ -26575,7 +26661,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              g->nodes[e->from].doc.kind != SHELL_DOC_ENVVAR) ||
             ft == SHELL_NODE_FD) &&
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
-           !dep_expression_command(g, e->to) &&
+           !dep_expression_command(g, e->to) && !descriptor_exec[e->to] &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd != SHELL_DEP_FD_NONE &&
            !dep_expansion_failed_document(g, e->from);
@@ -26586,16 +26672,18 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     case SHELL_EDGE_APPEND:
       /* Only a file takes written bytes: a heredoc or here-string is an input
        * resource, and a file whose name failed to expand was never opened. */
-      ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
-            ft == SHELL_NODE_TIME) &&
-           (tt == SHELL_NODE_ENDPOINT ||
-            (tt == SHELL_NODE_DOC &&
-             g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
-             !dep_expansion_failed_document(g, e->to)) ||
-            (tt == SHELL_NODE_FD && e->type == SHELL_EDGE_WRITE)) &&
-           e->source_fd != SHELL_DEP_FD_NONE &&
-           e->target_fd == SHELL_DEP_FD_NONE &&
-           (!dep_expression_command(g, e->from) || e->source_fd == 2);
+      ok =
+          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+           ft == SHELL_NODE_TIME) &&
+          (tt == SHELL_NODE_ENDPOINT ||
+           (tt == SHELL_NODE_DOC &&
+            g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
+            !dep_expansion_failed_document(g, e->to)) ||
+           (tt == SHELL_NODE_FD && e->type == SHELL_EDGE_WRITE)) &&
+          e->source_fd != SHELL_DEP_FD_NONE &&
+          e->target_fd == SHELL_DEP_FD_NONE &&
+          ((!dep_expression_command(g, e->from) && !descriptor_exec[e->from]) ||
+           e->source_fd == 2);
       /* A nested process producer cannot also own the process word supplied
        * by its collector. Numeric pipe routing has different semantics. */
       if (ok && tt == SHELL_NODE_ENDPOINT &&
@@ -26667,6 +26755,15 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            ft == SHELL_NODE_GROUP) &&
           tt == SHELL_NODE_CMD && e->from != e->to)
         ok = g->nodes[e->to].cmd.has_redirections;
+      /* Cross-owner direct process setup requires nested execution. A list
+       * connector is positive evidence that these are separate stages. */
+      if (ok && !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) &&
+          (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
+          e->from != e->to &&
+          (index.list_predecessor_node[e->to] == e->from + 1 ||
+           index.list_predecessor_node[e->from] == e->to + 1))
+        ok = false;
       break;
     case SHELL_EDGE_FD_CLOSE:
       ok = (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) && ft == tt &&
@@ -26918,7 +27015,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
          e->type == SHELL_EDGE_APPEND)) {
       uint32_t document = dep_edge_document_index(g, e);
       if (document != UINT32_MAX && !index.doc_setup[document] &&
-          !document_open_witness[document]) {
+          !document_open_ambiguous[document]) {
         const shell_dep_doc_t *doc = &g->nodes[document].doc;
         uint32_t owner = document == e->from ? e->to : e->from;
         const shell_dep_node_t *node = &g->nodes[owner];
@@ -26929,8 +27026,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              (node->type == SHELL_NODE_CMD && node->cmd.has_redirections &&
               (doc->kind != SHELL_DOC_FILE ||
                dep_file_cwd_matches_command(&node->cmd, doc)))) &&
-            dep_validation_setup_operand(g, &index, owner, doc))
-          document_open_witness[document] = true;
+            dep_validation_setup_operand(g, &index, owner, doc)) {
+          if (document_open_witness[document] &&
+              document_open_witness[document] != owner + 1)
+            document_open_ambiguous[document] = true;
+          document_open_witness[document] = owner + 1;
+          document_open_fd[document] =
+              document == e->from ? e->target_fd : e->source_fd;
+        }
       }
     }
 
@@ -27034,6 +27137,86 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       else if (index.doc_descriptor_use[i] && !index.doc_setup[i] &&
                !document_open_witness[i])
         dep_validation_error(&r, "DOC node %u: no opening owner", i);
+    }
+    /* List connectors identify separate stages of the same lexical scope.
+     * Index their components once, so a nonpersistent open cannot escape to
+     * any such stage, not just its immediate successor. */
+    uint32_t list_root[SHELL_DEP_MAX_NODES];
+    uint8_t list_rank[SHELL_DEP_MAX_NODES] = {0};
+    for (uint32_t i = 0; i < g->node_count; ++i)
+      list_root[i] = i;
+    if (r.valid)
+      for (uint32_t i = 0; i < g->node_count; ++i) {
+        if (!index.list_predecessor_node[i])
+          continue;
+        uint32_t a = dep_validation_list_root(list_root, i);
+        uint32_t b = dep_validation_list_root(
+            list_root, index.list_predecessor_node[i] - 1);
+        if (a == b)
+          continue;
+        if (list_rank[a] < list_rank[b])
+          list_root[a] = b;
+        else {
+          list_root[b] = a;
+          if (list_rank[a] == list_rank[b])
+            ++list_rank[a];
+        }
+      }
+    for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
+      const shell_dep_edge_t *edge = &g->edges[i];
+      if ((edge->type == SHELL_EDGE_FD_OPEN ||
+           (edge->type == SHELL_EDGE_SUBST &&
+            edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+            edge->target_fd != SHELL_DEP_FD_NONE)) &&
+          edge->from != edge->to && dep_is_execution_node(g, edge->from) &&
+          dep_is_execution_node(g, edge->to) &&
+          dep_validation_list_root(list_root, edge->from) ==
+              dep_validation_list_root(list_root, edge->to)) {
+        dep_validation_edge_error(&r, i,
+                                  "process route crosses retained list scope");
+        break;
+      }
+      if (edge->type != SHELL_EDGE_READ && edge->type != SHELL_EDGE_WRITE &&
+          edge->type != SHELL_EDGE_APPEND)
+        continue;
+      uint32_t document = dep_edge_document_index(g, edge);
+      if (document == UINT32_MAX)
+        continue;
+      shell_dep_doc_kind_t kind = g->nodes[document].doc.kind;
+      if (kind != SHELL_DOC_FILE && kind != SHELL_DOC_HERESTRING &&
+          kind != SHELL_DOC_HEREDOC)
+        continue;
+      /* Named allocations may persist even on ordinary commands. Elided
+       * setup may also admit multiple opening witnesses if a substitution
+       * inherits a route and has redirections of its own. */
+      if (index.doc_setup[document] || document_open_ambiguous[document])
+        continue;
+      uint32_t opener = document_open_witness[document];
+      if (!opener)
+        continue;
+      shell_dep_edge_t named_key = {
+          .from = opener - 1,
+          .source_fd = document_open_fd[document],
+      };
+      uint32_t named_match = 0;
+      (void)shell_avl_insert(named_copies, named_copy_root,
+                             SHELL_DEP_MAX_EDGES + 1, SHELL_DEP_MAX_EDGES,
+                             dep_validation_named_copy_compare, g, &named_key,
+                             &named_match);
+      if (named_match)
+        continue;
+      uint32_t user = document == edge->from ? edge->to : edge->from;
+      const shell_dep_node_t *node = &g->nodes[opener - 1];
+      dep_token_t target;
+      if (node->type != SHELL_NODE_CMD ||
+          g->nodes[user].type != SHELL_NODE_CMD || user == opener - 1 ||
+          dep_validation_list_root(list_root, user) !=
+              dep_validation_list_root(list_root, opener - 1) ||
+          !dep_validation_effective_token(&node->cmd, &target) ||
+          dep_token_static_equals(&target, "exec"))
+        continue;
+      dep_validation_edge_error(&r, i,
+                                "document route escapes nonpersistent open");
     }
     if (r.valid && implicit_input && !possible_background)
       dep_validation_error(&r, "implicit async input without background stage");

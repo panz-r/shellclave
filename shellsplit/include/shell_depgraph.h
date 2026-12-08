@@ -1899,7 +1899,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * and lifetimes remain caller preconditions for graph consumers.
  * This public validator checks graph topology. Exact membership of every
  * later pipeline stage is source grammar, not recoverable from PIPE edges
- * after descriptor routing. Construction derives that membership from the
+ * after descriptor routing. A retained local pipe pair cannot be the
+ * definite binding of a same-scope command separated by an immediate list
+ * connector. Construction derives membership from the
  * parser-produced ranges; an unchanged parse and its matching immutable
  * source are caller preconditions, not independently revalidated input.
  */
