@@ -5321,6 +5321,54 @@ static bool coproc_declaration_pathname_role(void) {
   return true;
 }
 
+/* Conditional framing must run before rebasing token views to owned storage:
+ * the active subscript index still belongs to the exact-length source.  The
+ * published expression and operand must instead borrow the retained copy. */
+static bool processor_source_owned_conditional(void) {
+  static const char *const operands[] = {
+      "\"$(a[[[[[[[[[0]]]]]]]]] x; echo x)\"",
+      "\"$(a[0] x; echo x)\"",
+  };
+  for (size_t i = 0; i < sizeof(operands) / sizeof(*operands); ++i) {
+    for (unsigned structured = 0; structured < 2; ++structured) {
+      char text[128];
+      int n = snprintf(text, sizeof(text), ":; [[ %s ]]", operands[i]);
+      CHECK(n > 0 && (size_t)n < sizeof(text));
+      size_t length = (size_t)n;
+      char *source = malloc(length);
+      CHECK(source != NULL);
+      memcpy(source, text, length);
+      shell_command_info_t *infos = NULL;
+      size_t count = 0;
+      shell_processed_commands_t processed = {0};
+      shell_process_status_t status;
+      if (structured) {
+        status = shell_process_commands(source, length, NULL, &processed);
+        infos = processed.commands;
+        count = processed.command_count;
+      } else {
+        status = shell_process_command(source, length, NULL, &infos, &count);
+      }
+      free(source);
+      CHECK(status == SHELL_PROCESS_OK && count == 2);
+      const shell_command_info_t *info = &infos[1];
+      CHECK(info->kind == SHELL_COMMAND_CONDITIONAL &&
+            info->conditional_operand_count == 1 &&
+            info->conditional_expression == info->original_command + 2 &&
+            info->conditional_expression_length == strlen(operands[i]) + 2 &&
+            info->conditional_operands[0] == info->original_command + 3 &&
+            info->conditional_operand_lengths[0] == strlen(operands[i]) &&
+            memcmp(info->conditional_operands[0], operands[i],
+                   info->conditional_operand_lengths[0]) == 0);
+      if (structured)
+        shell_processed_commands_free(&processed);
+      else
+        shell_command_infos_free(infos, count);
+    }
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -5418,6 +5466,8 @@ int main(void) {
       {"nested pipeline time document", nested_pipeline_time_document},
       {"arithmetic command comparison validation",
        arithmetic_command_comparison_validation},
+      {"processor source-owned conditional",
+       processor_source_owned_conditional},
       {"transform source-owned boundaries", transform_source_owned_boundaries},
       {"ASCII island diagnostic", ascii_island_diagnostic},
       {"rejected conditional children", rejected_conditional_children},

@@ -1338,10 +1338,8 @@ static SHELL_NONNULL(4) void rebase_tokens(shell_token_t *tokens, size_t count,
 
 static SHELL_NONNULL(1, 2) void own_token_text(const shell_command_t *basic_cmd,
                                                shell_command_info_t *info) {
-  rebase_tokens(info->shell_tokens, info->shell_token_count,
-                basic_cmd->start_pos, info->original_command);
-  rebase_tokens(info->command_tokens, info->command_token_count,
-                basic_cmd->start_pos, info->original_command);
+  /* Lexical analysis still owns the original source's boundary index.
+   * Derive metadata on that source before rebasing the published views. */
   if (info->kind == SHELL_COMMAND_CONDITIONAL) {
     for (size_t i = 0; i < info->shell_token_count; ++i) {
       const shell_token_t *token = &info->shell_tokens[i];
@@ -1349,14 +1347,16 @@ static SHELL_NONNULL(1, 2) void own_token_text(const shell_command_t *basic_cmd,
         continue;
       shell_conditional_t condition =
           shell_conditional_parse(token->start, token->length, 0);
-      info->conditional_expression = token->start + condition.content;
+      const char *owned =
+          info->original_command + (token->position - basic_cmd->start_pos);
+      info->conditional_expression = owned + condition.content;
       info->conditional_expression_length = condition.end - condition.content;
       info->conditional_operand_count = condition.operand_count;
       info->conditional_predicate = condition.predicate;
       info->conditional_negated = condition.negated;
       for (unsigned operand = 0; operand < condition.operand_count; ++operand) {
         info->conditional_operands[operand] =
-            token->start + condition.operands[operand];
+            owned + condition.operands[operand];
         info->conditional_operand_lengths[operand] =
             condition.operand_lengths[operand];
       }
@@ -1367,11 +1367,18 @@ static SHELL_NONNULL(1, 2) void own_token_text(const shell_command_t *basic_cmd,
       const shell_token_t *token = &info->shell_tokens[i];
       if (token->type != SHELL_TOKEN_ARITHMETIC_COMMAND)
         continue;
-      shell_tokenizer_arithmetic_content(token, true,
-                                         &info->arithmetic_expression,
+      const char *content;
+      shell_tokenizer_arithmetic_content(token, true, &content,
                                          &info->arithmetic_expression_length);
+      info->arithmetic_expression = info->original_command +
+                                    (token->position - basic_cmd->start_pos) +
+                                    (content - token->start);
     }
   }
+  rebase_tokens(info->shell_tokens, info->shell_token_count,
+                basic_cmd->start_pos, info->original_command);
+  rebase_tokens(info->command_tokens, info->command_token_count,
+                basic_cmd->start_pos, info->original_command);
 }
 
 /* Byte limits describe the flat records returned to the caller.  Structural
