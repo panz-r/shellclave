@@ -27007,6 +27007,55 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     }
 
+    if (ok && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+      /* An argv-less stage can retain explicit redirection/pipe setup and
+       * diagnostics, but has no default body streams. */
+      if (e->type == SHELL_EDGE_READ && ft == SHELL_NODE_FD &&
+          tt == SHELL_NODE_CMD && !g->nodes[e->to].cmd.has_redirections &&
+          g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
+          !g->nodes[e->to].cmd.token_count)
+        ok = false;
+      if (e->type == SHELL_EDGE_WRITE && ft == SHELL_NODE_CMD &&
+          tt == SHELL_NODE_FD && !g->nodes[e->from].cmd.has_redirections &&
+          g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE &&
+          !g->nodes[e->from].cmd.token_count && e->source_fd != 2)
+        ok = false;
+      /* An ordinary byte route on a redirect-free cd establishes that its
+       * stage was reached, not merely that a pre-body diagnostic occurred. */
+      if (ok && (e->type == SHELL_EDGE_READ ||
+                 (e->type == SHELL_EDGE_WRITE && e->source_fd == 1))) {
+        uint32_t owner = e->type == SHELL_EDGE_READ ? e->to : e->from;
+        const shell_dep_node_t *node = &g->nodes[owner];
+        dep_token_t token;
+        if (node->type == SHELL_NODE_CMD && !node->cmd.has_redirections &&
+            !index.cwd_transitions[owner] &&
+            node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_EXEC &&
+            dep_validation_effective_token(&node->cmd, &token) &&
+            dep_token_static_equals(&token, "cd"))
+          ok = false;
+      }
+      /* Ordinary root-level commands publish standard descriptors plus
+       * explicitly selected auxiliary descriptors. A bare read is special:
+       * its -u operand can select an inherited nonstandard descriptor. */
+      if (e->type == SHELL_EDGE_READ || e->type == SHELL_EDGE_WRITE ||
+          e->type == SHELL_EDGE_APPEND || e->type == SHELL_EDGE_PIPE ||
+          (e->type == SHELL_EDGE_SUBST && e->target_fd != SHELL_DEP_FD_NONE)) {
+        for (unsigned side = 0; ok && side < 2; ++side) {
+          uint32_t owner = side ? e->to : e->from;
+          uint32_t fd = side ? e->target_fd : e->source_fd;
+          const shell_dep_node_t *node = &g->nodes[owner];
+          if (node->type != SHELL_NODE_CMD || fd <= 2 ||
+              fd == SHELL_DEP_FD_NONE || node->cmd.has_redirections ||
+              node->cmd.group_depth || node->cmd.kind != SHELL_COMMAND_SIMPLE)
+            continue;
+          dep_token_t target;
+          if (dep_validation_effective_token(&node->cmd, &target) &&
+              !dep_token_static_equals(&target, "read"))
+            ok = false;
+        }
+      }
+    }
+
     /* When an ordinary document has no separate setup edge, construction
      * retains at least one effective route at its original opening owner.
      * Other inherited routes need not agree with that owner's CWD or span. */
@@ -27117,6 +27166,192 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
 
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
     bool possible_background = false, implicit_input = false;
+    /* In a flat, entirely static, redirect-free graph there is no way to
+     * close or duplicate a descriptor, create a substitution pipe, or change
+     * the initial standard-descriptor occupancy. Use this deliberately narrow
+     * proof rather than assuming every routed PIPE is syntactic. */
+    bool plain_streams = true, argument_docs = false, complex_streams = false;
+    for (uint32_t i = 0; i < g->node_count && plain_streams; ++i) {
+      const shell_dep_node_t *node = &g->nodes[i];
+      if (node->type == SHELL_NODE_GROUP || node->type == SHELL_NODE_ENDPOINT ||
+          (node->type == SHELL_NODE_DOC &&
+           !(node->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
+           !(node->doc.kind == SHELL_DOC_FILE &&
+             index.argument_owner_count[i]))) {
+        plain_streams = false;
+      } else if (node->type == SHELL_NODE_DOC) {
+        argument_docs |= index.argument_owner_count[i] != 0;
+      } else if (node->type == SHELL_NODE_CMD) {
+        const shell_dep_cmd_t *cmd = &node->cmd;
+        complex_streams |= cmd->backgrounded ||
+                           index.pipe_predecessor_node[i] ||
+                           index.pipe_successor_node[i];
+        plain_streams = cmd->token_count && cmd->kind == SHELL_COMMAND_SIMPLE &&
+                        !cmd->has_redirections && !cmd->group_depth &&
+                        !index.command_assignment[i];
+        for (uint32_t w = 0; w < cmd->token_count && plain_streams; ++w) {
+          dep_static_word_t decoded;
+          dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
+          plain_streams =
+              word.start && word.len && dep_static_word(&word, &decoded);
+        }
+      }
+    }
+    /* Argument-only FILE observations do not install a descriptor. Admit
+     * them for simple foreground lists, not for pipeline/async proofs. */
+    if (plain_streams && !(argument_docs && complex_streams)) {
+      bool skipped[SHELL_DEP_MAX_NODES] = {false};
+      uint32_t command_count = 0, known_cwd = UINT32_MAX;
+      bool cwd_changes = false;
+      for (uint32_t i = 0; i < g->node_count; ++i) {
+        if (g->nodes[i].type != SHELL_NODE_CMD)
+          continue;
+        ++command_count;
+        cwd_changes |= index.cwd_transitions[i] != 0;
+      }
+      for (uint32_t i = 0; i < g->edge_count; ++i) {
+        const shell_dep_edge_t *edge = &g->edges[i];
+        if ((edge->type != SHELL_EDGE_AND && edge->type != SHELL_EDGE_OR) ||
+            g->nodes[edge->from].type != SHELL_NODE_CMD ||
+            index.list_predecessors[edge->from] ||
+            index.pipe_predecessor_node[edge->from] ||
+            index.pipe_successor_node[edge->from])
+          continue;
+        /* Only the first, unpiped foreground stage is known to have run.
+         * A later connector may carry a skipped predecessor's status. */
+        const shell_dep_cmd_t *cmd = &g->nodes[edge->from].cmd;
+        dep_token_t target;
+        if (cmd->backgrounded ||
+            cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+            !dep_validation_effective_token(cmd, &target))
+          continue;
+        uint8_t status = dep_static_command_status(&target);
+        if (cmd->pipeline_negated)
+          status = dep_status_negate(status);
+        skipped[edge->to] |=
+            (edge->type == SHELL_EDGE_AND && status == DEP_STATUS_MAY_FAIL) ||
+            (edge->type == SHELL_EDGE_OR && status == DEP_STATUS_MAY_SUCCEED);
+      }
+      bool body_flow[SHELL_DEP_MAX_NODES] = {false};
+      bool stdout_pipe[SHELL_DEP_MAX_NODES] = {false};
+      bool piped_stderr[SHELL_DEP_MAX_NODES] = {false};
+      bool external_stderr[SHELL_DEP_MAX_NODES] = {false};
+      for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
+        const shell_dep_edge_t *edge = &g->edges[i];
+        const shell_dep_node_t *from = &g->nodes[edge->from];
+        const shell_dep_node_t *to = &g->nodes[edge->to];
+        if ((edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_FD &&
+             edge->target_fd != from->fd.number) ||
+            (edge->type == SHELL_EDGE_WRITE && to->type == SHELL_NODE_FD &&
+             from->type == SHELL_NODE_CMD && edge->source_fd != to->fd.number))
+          dep_validation_edge_error(
+              &r, i, "plain command changes inherited descriptor identity");
+        if (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC &&
+            (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
+            edge->target_fd != 0)
+          dep_validation_edge_error(&r, i,
+                                    "plain asynchronous input is not fd 0");
+        if ((edge->type == SHELL_EDGE_READ && skipped[edge->to]) ||
+            (edge->type == SHELL_EDGE_WRITE && skipped[edge->from]) ||
+            (edge->type == SHELL_EDGE_PIPE &&
+             (skipped[edge->from] || skipped[edge->to])))
+          dep_validation_edge_error(&r, i,
+                                    "byte route on provably skipped stage");
+        if (edge->type == SHELL_EDGE_CWD && skipped[edge->from])
+          dep_validation_edge_error(&r, i,
+                                    "CWD transition on provably skipped stage");
+        if ((edge->type == SHELL_EDGE_READ || edge->type == SHELL_EDGE_PIPE) &&
+            to->type == SHELL_NODE_CMD)
+          body_flow[edge->to] = true;
+        if ((edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_PIPE) &&
+            from->type == SHELL_NODE_CMD)
+          body_flow[edge->from] = true;
+        if (edge->type == SHELL_EDGE_PIPE && from->type == SHELL_NODE_CMD &&
+            to->type == SHELL_NODE_CMD) {
+          stdout_pipe[edge->from] |=
+              edge->source_fd == 1 && edge->target_fd == 0;
+          if ((edge->source_fd != 1 && edge->source_fd != 2) ||
+              edge->target_fd != 0)
+            dep_validation_edge_error(&r, i,
+                                      "impossible plain pipeline descriptor");
+          else if (from->cmd.pipe_stdout_source != edge->from ||
+                   from->cmd.pipe_stdout_target != edge->to ||
+                   to->cmd.pipe_stdin_source != edge->from ||
+                   to->cmd.pipe_stdin_target != edge->to)
+            dep_validation_edge_error(&r, i,
+                                      "plain pipeline lacks local bindings");
+          piped_stderr[edge->from] |= edge->source_fd == 2;
+        } else if (edge->type == SHELL_EDGE_WRITE &&
+                   from->type == SHELL_NODE_CMD && to->type == SHELL_NODE_FD &&
+                   edge->source_fd == 2) {
+          external_stderr[edge->from] = true;
+        }
+      }
+      bool cwd_known_seen = false, cwd_unknown_seen = false;
+      for (uint32_t i = 0; i < g->node_count && r.valid; ++i) {
+        /* A background pipeline can retain entry-descriptor routes as
+         * alternatives to its private pipeline routes. */
+        if (piped_stderr[i] && external_stderr[i] &&
+            !g->nodes[i].cmd.backgrounded)
+          dep_validation_error(
+              &r, "CMD node %u: contradictory plain stderr routes", i);
+        const shell_dep_node_t *node = &g->nodes[i];
+        if (node->type == SHELL_NODE_TIME) {
+          const shell_dep_time_t *time = &node->time;
+          uint32_t target = index.time_target[i];
+          if (target < g->node_count &&
+              ((skipped[target] &&
+                time->report_route != SHELL_TIME_REPORT_UNAVAILABLE) ||
+               (body_flow[target] &&
+                time->report_route == SHELL_TIME_REPORT_UNAVAILABLE)))
+            dep_validation_error(
+                &r, "TIME node %u: report contradicts stage reachability", i);
+          if ((time->report_route_flags & (SHELL_TIME_REPORT_ROUTE_CLOSED |
+                                           SHELL_TIME_REPORT_ROUTE_GRAPH)) ||
+              (time->report_external_fd_count &&
+               (time->report_external_fd_count != 1 ||
+                time->report_external_fds[0] != 2)) ||
+              (command_count == 1 && (time->report_route_flags &
+                                      SHELL_TIME_REPORT_ROUTE_UNAVAILABLE)))
+            dep_validation_error(
+                &r, "TIME node %u: impossible plain report route", i);
+        }
+        if (node->type == SHELL_NODE_CMD && body_flow[i]) {
+          const shell_dep_cmd_t *cmd = &node->cmd;
+          uint32_t peer = cmd->pipe_stdout_target;
+          dep_token_t a, b;
+          if (!stdout_pipe[i] && cmd->pipe_stdout_source == i &&
+              peer < g->node_count && body_flow[peer] &&
+              g->nodes[peer].type == SHELL_NODE_CMD &&
+              g->nodes[peer].cmd.pipe_stdin_source == i &&
+              g->nodes[peer].cmd.pipe_stdin_target == peer &&
+              cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC &&
+              g->nodes[peer].cmd.effective_command_wrapper !=
+                  SHELL_DEP_COMMAND_EXEC &&
+              dep_validation_effective_token(cmd, &a) &&
+              dep_validation_effective_token(&g->nodes[peer].cmd, &b) &&
+              !shell_source_word_is_builtin(a.start, a.len) &&
+              !shell_source_word_is_builtin(b.start, b.len))
+            dep_validation_error(
+                &r, "CMD node %u: reached plain pipe lacks stdout flow", i);
+          if (!cwd_changes) {
+            cwd_known_seen |= cmd->cwd_known;
+            cwd_unknown_seen |= !cmd->cwd_known;
+            if (cwd_known_seen && cwd_unknown_seen)
+              dep_validation_error(
+                  &r, "CMD node %u: CWD certainty changed without transition",
+                  i);
+          }
+        }
+        if (!cwd_changes && node->type == SHELL_NODE_CMD &&
+            node->cmd.cwd_known) {
+          if (known_cwd != UINT32_MAX && known_cwd != node->cmd.cwd_offset)
+            dep_validation_error(
+                &r, "CMD node %u: CWD changed without transition", i);
+          known_cwd = node->cmd.cwd_offset;
+        }
+      }
+    }
 
     for (uint32_t i = 0;
          i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
