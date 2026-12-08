@@ -61,11 +61,20 @@ static const struct {
  * Cursor and output storage are established by the arithmetic boundary. */
 static SHELL_NONNULL(1) void skip_space(arithmetic_parser_t *p) {
   for (;;) {
+    if (shell_source_work_exhausted()) {
+      p->valid = false;
+      return;
+    }
     p->position = shell_source_skip_escaped_line_endings(p->source, p->length,
                                                          p->position);
+    if (shell_source_work_exhausted()) {
+      p->valid = false;
+      return;
+    }
     if (p->position == p->length ||
         !shell_source_space((unsigned char)p->source[p->position]))
       return;
+    SHELL_SOURCE_WORD_SCAN(1);
     p->position++;
   }
 }
@@ -77,6 +86,11 @@ static SHELL_NONNULL(1, 2) bool match(arithmetic_parser_t *p,
     SHELL_SOURCE_WORD_SCAN(1);
     p->position = shell_source_skip_escaped_line_endings(p->source, p->length,
                                                          p->position);
+    if (shell_source_work_exhausted()) {
+      p->position = saved;
+      p->valid = false;
+      return false;
+    }
     if (p->position == p->length || p->source[p->position] != text[i]) {
       p->position = saved;
       return false;
@@ -215,7 +229,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
 static SHELL_NONNULL(1) arithmetic_value_t
     primary(arithmetic_parser_t *p, size_t depth) {
   skip_space(p);
-  if (depth > SHELL_MAX_SUBCOMMANDS || p->position == p->length) {
+  if (!p->valid || depth > SHELL_MAX_SUBCOMMANDS || p->position == p->length) {
     p->valid = false;
     return (arithmetic_value_t){0};
   }
@@ -224,13 +238,21 @@ static SHELL_NONNULL(1) arithmetic_value_t
   if (p->scalar_names &&
       (shell_ascii_alpha((unsigned char)p->source[p->position]) ||
        p->source[p->position] == '_')) {
-    size_t first = p->position++;
-    while (p->position < p->length &&
-           (shell_ascii_alnum((unsigned char)p->source[p->position]) ||
-            p->source[p->position] == '_'))
+    size_t first = p->position;
+    do {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted()) {
+        p->valid = false;
+        return (arithmetic_value_t){0};
+      }
       ++p->position;
+    } while (p->position < p->length &&
+             (shell_ascii_alnum((unsigned char)p->source[p->position]) ||
+              p->source[p->position] == '_'));
     size_t after = p->position;
     skip_space(p);
+    if (!p->valid)
+      return (arithmetic_value_t){0};
     /* Bash recognizes adjacent signs after a scalar token as postfix
      * mutation, even when more expression bytes follow (count++1). */
     if (match(p, "++") || match(p, "--")) {
@@ -238,6 +260,8 @@ static SHELL_NONNULL(1) arithmetic_value_t
       p->valid = false;
       return (arithmetic_value_t){0};
     }
+    if (!p->valid)
+      return (arithmetic_value_t){0};
     p->position = after;
     p->references |= p->evaluating;
     if (p->visitor && p->evaluating)
@@ -279,6 +303,8 @@ static SHELL_NONNULL(1) arithmetic_value_t
   size_t start = p->position;
   for (;;) {
     skip_space(p);
+    if (!p->valid)
+      return (arithmetic_value_t){0};
     if (p->scalar_names && p->position < p->length &&
         (p->source[p->position] == '+' || p->source[p->position] == '-')) {
       size_t saved = p->position;
@@ -302,6 +328,11 @@ static SHELL_NONNULL(1) arithmetic_value_t
   /* Visit unary source backwards once; physical continuations contain no
    * operator bytes. This preserves exact operator order without a stack. */
   for (size_t i = end; value.known && i > start;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted()) {
+      p->valid = false;
+      return (arithmetic_value_t){0};
+    }
     char c = p->source[--i];
     if (c == '-') {
       if (value.value == INT64_MIN)
@@ -410,7 +441,10 @@ shell_arithmetic_analyze_scalar(const char *source, size_t length,
                                 void *context) {
   /* Expanded values contain no shell lexical operations. In particular, a
    * protected dollar or backslash cannot acquire source semantics here. */
-  if (memchr(source, '$', length) || memchr(source, '\\', length))
+  if (shell_source_find_byte(source, '$', length) ||
+      shell_source_work_exhausted() ||
+      shell_source_find_byte(source, '\\', length) ||
+      shell_source_work_exhausted())
     return (shell_arithmetic_scalar_result_t){0};
   arithmetic_parser_t p = {.source = source,
                            .length = length,

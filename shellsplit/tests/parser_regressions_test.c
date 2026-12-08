@@ -1,6 +1,7 @@
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
+#include "../src/shell_arithmetic_internal.h"
 #include "../src/shell_conditional_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_source_admission_internal.h"
@@ -7214,7 +7215,6 @@ static bool spaced_function_declarator(void) {
   return valid_ok && invalid_ok;
 }
 
-
 static bool audit_quote_frame_work(const char *opener) {
   char source[1004];
   size_t prefix = strlen(opener);
@@ -7638,6 +7638,28 @@ static bool audit_empty_process_elision_work(void) {
   return true;
 }
 
+static bool audit_conditional_trivia_work(void) {
+  char source[1006];
+  memcpy(source, "[[", 2);
+  memset(source + 2, ' ', 1000);
+  memcpy(source + 1002, "x ]]", 4);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    shell_conditional_t condition =
+        shell_conditional_parse(source, sizeof(source), 0);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(condition.frame == SHELL_CONDITIONAL_COMPLETE &&
+            condition.after == sizeof(source));
+    else
+      CHECK(condition.frame == SHELL_CONDITIONAL_LIMIT);
+  }
+  return true;
+}
+
 static bool audit_word_decoder_work(void) {
   char source[1001];
   memset(source, '\'', 1000);
@@ -7760,6 +7782,67 @@ static bool audit_literal_heredoc_newline_work(void) {
   return true;
 }
 
+static bool audit_arithmetic_blank_work(void) {
+  char source[1001];
+  memset(source, ' ', sizeof(source) - 1);
+  source[sizeof(source) - 1] = '1';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 128);
+    shell_arithmetic_result_t result =
+        shell_arithmetic_analyze(source, sizeof(source));
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && result.supported == !!enough);
+    if (enough)
+      CHECK(result.known && result.value == 1);
+  }
+  return true;
+}
+
+static void audit_arithmetic_name(const char *name, size_t length,
+                                  void *context) {
+  (void)name;
+  *(size_t *)context = length;
+}
+
+static bool audit_arithmetic_identifier_work(void) {
+  char source[1000];
+  memset(source, 'a', sizeof(source));
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 128);
+    size_t name_length = 0;
+    shell_arithmetic_scalar_result_t result = shell_arithmetic_analyze_scalar(
+        source, sizeof(source), audit_arithmetic_name, &name_length);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && result.result.supported == !!enough);
+    CHECK(name_length == (enough ? sizeof(source) : 0));
+    if (enough)
+      CHECK(result.references && !result.result.known);
+  }
+  return true;
+}
+
+static bool audit_arithmetic_unary_replay_work(void) {
+  char source[1001];
+  memset(source, '~', sizeof(source) - 1);
+  source[sizeof(source) - 1] = '0';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 4500);
+    shell_arithmetic_result_t result =
+        shell_arithmetic_analyze(source, sizeof(source));
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && result.supported == !!enough);
+    if (enough)
+      CHECK(result.known && result.value == 0);
+  }
+  return true;
+}
+
 static bool audit_loop_record_layout(void) {
   const char source[] = "while read file; do wc -l \"$file\"; done";
   shell_command_t *commands = NULL;
@@ -7824,6 +7907,85 @@ static bool audit_expansion_metadata_search_work(void) {
             !token.is_quoted);
     else
       CHECK(state.heredoc_error);
+  }
+  return true;
+}
+
+static bool audit_conditional_frame_line_work(void) {
+  char source[1006];
+  memcpy(source, "[[ ", 3);
+  memset(source + 3, 'a', 1000);
+  memcpy(source + 1003, " ]]", 3);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 1500);
+    size_t after = 0;
+    bool ok =
+        shell_source_conditional_frame_after(source, sizeof(source), 0, &after);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && ok == !!enough);
+    CHECK(after == (enough ? sizeof(source) : 0));
+  }
+  const char multiline[] = "[[\nx ]]";
+  size_t after = 0;
+  CHECK(!shell_source_conditional_frame_after(multiline, sizeof(multiline) - 1,
+                                              0, &after));
+  return true;
+}
+
+static bool audit_conditional_parameter_name_work(void) {
+  char source[1001];
+  source[0] = '$';
+  memset(source + 1, 'a', 1000);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 2500);
+    size_t name_length = 0;
+    bool ok = shell_conditional_visit_parameters(
+        source, sizeof(source), audit_arithmetic_name, &name_length);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && ok == !!enough);
+    CHECK(name_length == (enough ? 1000u : 0u));
+  }
+  return true;
+}
+
+static bool audit_conditional_arithmetic_projection_work(void) {
+  char source[1001];
+  memset(source, '\'', 1000);
+  source[1000] = '1';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 3000);
+    shell_arithmetic_scalar_result_t result =
+        shell_conditional_arithmetic_operand(source, sizeof(source), NULL, 0,
+                                             false, NULL, NULL);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && result.result.supported == !!enough);
+    if (enough)
+      CHECK(result.result.known && result.result.value == 1);
+  }
+  return true;
+}
+
+static bool audit_scalar_arithmetic_prescreen_work(void) {
+  char source[1001];
+  memset(source, 'a', 1000);
+  for (unsigned slash = 0; slash < 2; ++slash) {
+    source[1000] = slash ? '\\' : '$';
+    for (unsigned enough = 0; enough < 2; ++enough) {
+      CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+      shell_source_work_limit(enough ? 32000 : 64);
+      size_t name_length = 0;
+      shell_arithmetic_scalar_result_t result = shell_arithmetic_analyze_scalar(
+          source, sizeof(source), audit_arithmetic_name, &name_length);
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(exhausted == !enough && !result.result.supported && !name_length);
+    }
   }
   return true;
 }
@@ -7948,6 +8110,27 @@ static bool audit_combined_redirect_gap_work(void) {
                                SHELL_FEAT_COMBINED_REDIRECT);
 }
 
+static bool audit_conditional_rhs_quote_work(void) {
+  char source[1011];
+  memcpy(source, "[[ x == ", 8);
+  memset(source + 8, '\'', 1000);
+  memcpy(source + 1008, " ]]", 3);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 1750);
+    shell_conditional_t result =
+        shell_conditional_parse(source, sizeof(source), 0);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    CHECK(result.frame ==
+          (enough ? SHELL_CONDITIONAL_COMPLETE : SHELL_CONDITIONAL_LIMIT));
+    if (enough)
+      CHECK(result.after == sizeof(source));
+  }
+  return true;
+}
+
 static bool audit_source_document_operator_work(void) {
   char complete[1008], partial[1005];
   memset(complete, '0', 1000);
@@ -7992,10 +8175,21 @@ int main(void) {
        audit_parameter_glob_prefilter_work},
       {"audit literal heredoc newline work",
        audit_literal_heredoc_newline_work},
+      {"audit arithmetic blank work", audit_arithmetic_blank_work},
+      {"audit arithmetic identifier work", audit_arithmetic_identifier_work},
+      {"audit arithmetic unary replay work",
+       audit_arithmetic_unary_replay_work},
       {"audit loop record layout (carryover)", audit_loop_record_layout},
       {"audit case in loop word roles", audit_case_in_loop_word_roles},
       {"audit expansion metadata search work",
        audit_expansion_metadata_search_work},
+      {"audit conditional frame line work", audit_conditional_frame_line_work},
+      {"audit conditional parameter name work",
+       audit_conditional_parameter_name_work},
+      {"audit conditional arithmetic projection work",
+       audit_conditional_arithmetic_projection_work},
+      {"audit scalar arithmetic prescreen work",
+       audit_scalar_arithmetic_prescreen_work},
       {"audit fast range trim work", audit_fast_range_trim_work},
       {"audit fast comment work", audit_fast_comment_work},
       {"audit unfinished extglob range", audit_unfinished_extglob_range},
@@ -8004,6 +8198,7 @@ int main(void) {
       {"audit arithmetic feature blank work",
        audit_arithmetic_feature_blank_work},
       {"audit combined redirect gap work", audit_combined_redirect_gap_work},
+      {"audit conditional rhs quote work", audit_conditional_rhs_quote_work},
       {"audit source document operator work",
        audit_source_document_operator_work},
       {"audit single quote frame work", audit_single_quote_frame_work},
@@ -8029,6 +8224,7 @@ int main(void) {
       {"audit heredoc operator probe work", audit_heredoc_operator_probe_work},
       {"audit quote projection work", audit_quote_projection_work},
       {"audit empty process elision work", audit_empty_process_elision_work},
+      {"audit conditional trivia work", audit_conditional_trivia_work},
       {"audit word decoder work", audit_word_decoder_work},
       {"closed array element grammar", closed_array_element_grammar},
       {"diagnostic function name required", diagnostic_function_name_required},

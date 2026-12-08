@@ -15,15 +15,29 @@ static SHELL_NONNULL(1, 3) void condition_parameter(const char *name,
                                                     size_t length,
                                                     void *context) {
   condition_parameter_visitor_t *state = context;
+  if (state->exhausted || shell_source_work_exhausted()) {
+    state->exhausted = true;
+    return;
+  }
   size_t bytes = 0;
   for (size_t p = 0; p < length;) {
     p = shell_source_skip_escaped_line_endings(name, length, p);
     if (p < length) {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted()) {
+        state->exhausted = true;
+        return;
+      }
       ++bytes;
       ++p;
     }
   }
+  if (shell_source_work_exhausted()) {
+    state->exhausted = true;
+    return;
+  }
   if (bytes != length) {
+    size_t mark = shell_source_scratch_mark();
     char *decoded = shell_source_scratch_take(bytes);
     if (!decoded) {
       state->exhausted = true;
@@ -32,8 +46,17 @@ static SHELL_NONNULL(1, 3) void condition_parameter(const char *name,
     size_t written = 0;
     for (size_t p = 0; p < length;) {
       p = shell_source_skip_escaped_line_endings(name, length, p);
-      if (p < length)
+      if (p < length) {
+        SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          break;
         decoded[written++] = name[p++];
+      }
+    }
+    if (shell_source_work_exhausted()) {
+      shell_source_scratch_release(mark);
+      state->exhausted = true;
+      return;
     }
     name = decoded;
   }
@@ -53,7 +76,8 @@ bool shell_conditional_visit_parameters(const char *word, size_t length,
     status = shell_source_next_word_expansion(word, length, &scan, &start,
                                               &after, &kind);
   } while (status == SHELL_SOURCE_SCAN_FOUND && !state.exhausted);
-  return status == SHELL_SOURCE_SCAN_DONE && !state.exhausted;
+  return status == SHELL_SOURCE_SCAN_DONE && !state.exhausted &&
+         !shell_source_work_exhausted();
 }
 
 /* Project active literal arithmetic expansions before interpreting the final
@@ -67,6 +91,9 @@ static SHELL_NONNULL(1, 3, 4) bool arithmetic_word(const char *word,
                                                    bool *unknown) {
   char quote = 0;
   for (size_t i = 0; i < length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     size_t open, after;
     if (!quote && word[i] == '$' &&
         shell_source_logical_next_is(word, length, i, '\'', NULL)) {
@@ -80,8 +107,12 @@ static SHELL_NONNULL(1, 3, 4) bool arithmetic_word(const char *word,
       if (!shell_source_skip_arithmetic_expansion(word, length, i, &after))
         return false;
       size_t close = after - 2;
-      while (close > open + 1 && word[close] != ')')
+      while (close > open + 1 && word[close] != ')') {
+        SHELL_SOURCE_WORD_SCAN(1);
+        if (shell_source_work_exhausted())
+          return false;
         --close;
+      }
       shell_arithmetic_result_t value =
           shell_arithmetic_analyze(word + open + 1, close - open - 1);
       if (!value.supported)
@@ -169,7 +200,9 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
   /* Known expansion pieces can compose a mutation token. Preserve that
    * rejection instead of weakening it to an opaque runtime interpretation. */
   if (dynamic && !result.result.supported && !result.mutation &&
-      !memchr(decoded, '$', bytes) && !memchr(decoded, '\\', bytes))
+      !shell_source_find_byte(decoded, '$', bytes) &&
+      !shell_source_find_byte(decoded, '\\', bytes) &&
+      !shell_source_work_exhausted())
     result = (shell_arithmetic_scalar_result_t){.result = {.supported = true},
                                                 .unresolved = true};
   else if (dynamic && visitor && result.references)
@@ -177,5 +210,6 @@ shell_arithmetic_scalar_result_t shell_conditional_arithmetic_operand(
   /* Only published reference names borrow the decoded operand storage. */
   if (!visitor || !result.references)
     shell_source_scratch_release(mark);
-  return result;
+  return shell_source_work_exhausted() ? (shell_arithmetic_scalar_result_t){0}
+                                       : result;
 }

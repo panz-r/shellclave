@@ -40,9 +40,12 @@ static SHELL_NONNULL(1) size_t
     trivia(const char *s, size_t n, size_t p, bool lines) {
   for (;;) {
     p = shell_source_skip_escaped_line_endings(s, n, p);
-    if (p == n)
-      return p;
+    if (p == n || shell_source_work_exhausted())
+      return n;
     if (shell_source_blank((unsigned char)s[p]) || (lines && s[p] == '\n')) {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (shell_source_work_exhausted())
+        return n;
       ++p;
       continue;
     }
@@ -573,6 +576,10 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
   condition_parser_t parser = {
       .source = s, .length = n, .position = p, .result = &r};
   r.root = condition_or(&parser, false);
+  if (shell_source_work_exhausted()) {
+    r.frame = SHELL_CONDITIONAL_LIMIT;
+    return r;
+  }
   if (r.root == UINT16_MAX) {
     if (parser.unsupported && r.frame != SHELL_CONDITIONAL_LIMIT)
       r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
@@ -580,6 +587,10 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
   }
   p = trivia(s, n, parser.position, true);
   conditional_token_t closer = token_at(s, n, p, "]]", &after);
+  if (shell_source_work_exhausted()) {
+    r.frame = SHELL_CONDITIONAL_LIMIT;
+    return r;
+  }
   if (closer != CONDITIONAL_TOKEN_COMPLETE) {
     r.frame =
         parser.unsupported ? SHELL_CONDITIONAL_UNSUPPORTED
@@ -605,7 +616,8 @@ bool shell_source_conditional_frame_after(const char *input, size_t length,
   /* The declaration walker owns physical line boundaries and pending bodies.
    * Do not leap across a newline here: a multiline conditional can interact
    * with the deferred document queue before its closing token arrives. */
-  if (memchr(input + start, '\n', condition.after - start))
+  if (shell_source_find_byte(input + start, '\n', condition.after - start) ||
+      shell_source_work_exhausted())
     return false;
   *after = condition.after;
   return true;
