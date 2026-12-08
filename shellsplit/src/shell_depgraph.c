@@ -3165,6 +3165,7 @@ static SHELL_NONNULL(1, 2) void dep_init_file_document(shell_dep_node_t *node,
                                                        const char *path,
                                                        uint32_t path_len) {
   node->type = SHELL_NODE_DOC;
+  node->execution_ordinal = 0;
   node->doc = (shell_dep_doc_t){.kind = SHELL_DOC_FILE,
                                 .path = path,
                                 .path_len = path_len,
@@ -3353,6 +3354,7 @@ static bool add_doc_envvar(shell_dep_graph_t *g, uint32_t max_nodes,
   }
   shell_dep_node_t *en = &g->nodes[g->node_count++];
   en->type = SHELL_NODE_DOC;
+  en->execution_ordinal = 0;
   en->doc = (shell_dep_doc_t){
       .kind = SHELL_DOC_ENVVAR,
       .name = name,
@@ -3393,6 +3395,7 @@ static bool add_document_read(shell_dep_graph_t *g, uint32_t max_nodes,
     *document_index = document_idx;
   shell_dep_node_t *document = &g->nodes[document_idx];
   document->type = SHELL_NODE_DOC;
+  document->execution_ordinal = 0;
   document->doc = (shell_dep_doc_t){.kind = kind,
                                     .name = name,
                                     .name_len = name_len,
@@ -3853,7 +3856,6 @@ typedef struct dep_import_join {
   uint32_t capture_outermost[SHELL_DEP_MAX_EDGES];
 } dep_import_join_t;
 
-#define DEP_EXECUTION_EVENT_CAPACITY (SHELL_MAX_GROUPS + SHELL_MAX_SUBCOMMANDS)
 #define DEP_OBSERVATION_ROOT_EVENT DEP_EXECUTION_EVENT_CAPACITY
 #define DEP_SCALAR_IMPORT_EVENT (DEP_OBSERVATION_ROOT_EVENT + 2)
 #define DEP_VARIABLE_STATE_EVENT (DEP_OBSERVATION_ROOT_EVENT + 3)
@@ -5096,11 +5098,6 @@ struct dep_snapshot_source {
   bool prepared;
 };
 
-typedef struct {
-  uint32_t owner;
-  uint32_t start;
-} dep_ordered_owner_t;
-
 /* A bounded product of execution outcome and lexical CWD. Distinct outcomes
  * must not lose their directory correlation before an AND-OR join. */
 typedef struct {
@@ -5235,12 +5232,38 @@ struct dep_snapshot_frame {
   bool cwd_initialized;
 };
 
+enum {
+  DEP_LOOP_WORD_CACHE_CAPACITY =
+      DEP_SCRIPT_UNROLL_LIMIT * (SHELL_DEP_MAX_TOKENS - 1)
+};
+_Static_assert(DEP_LOOP_WORD_CACHE_CAPACITY <= UINT16_MAX,
+               "loop word cache must fit AVL links");
+
+typedef struct {
+  size_t binding_start;
+  size_t prefix, suffix;
+} dep_loop_word_key_t;
+
+typedef struct {
+  dep_loop_word_key_t key;
+  const shell_dep_word_value_t *value;
+} dep_loop_cached_word_t;
+
+typedef struct {
+  shell_avl_node_t index[DEP_LOOP_WORD_CACHE_CAPACITY];
+  dep_loop_cached_word_t words[DEP_LOOP_WORD_CACHE_CAPACITY];
+  uint32_t count, root;
+} dep_loop_word_cache_t;
+
 /* The effective-route pass needs the final descriptor view for every graph
  * owner while it materializes routes, but it must neither reserve this bound
  * on every caller stack nor allocate it implicitly. Callers provide one
  * reusable workspace for the duration of a parse. Isolated descriptor scopes
  * remain lazy overlays because most commands have none. */
 struct dep_route_workspace {
+  /* Loop replay uses this index to share composed values. Only the values
+   * themselves survive construction in the retained source arena. */
+  dep_loop_word_cache_t loop_words;
   /* Retain lexical facts across application resolver callbacks without
    * occupying the allocation-free parser's independent TLS backing. */
   shell_source_index_t source_index;
@@ -10969,33 +10992,46 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_finish(
     const dep_parse_context_t *context, dep_fd_stream_t *stream, uint32_t event,
     const dep_fd_flow_t *executed, dep_route_journal_t *journal);
 
-static SHELL_NONNULL(1) int32_t
-    dep_snapshot_event_group(const dep_parse_context_t *context,
-                             uint32_t event) {
+static SHELL_NONNULL(1, 2) int32_t
+    dep_event_group(const shell_parse_result_t *fast,
+                    const shell_execution_map_t *execution, uint32_t event) {
   if (event >= SHELL_MAX_GROUPS)
-    return dep_range_group(&context->execution->pipeline,
-                           event - SHELL_MAX_GROUPS);
-  uint16_t parent = context->fast->groups[event].parent;
+    return dep_range_group(&execution->pipeline, event - SHELL_MAX_GROUPS);
+  uint16_t parent = fast->groups[event].parent;
   return parent == UINT16_MAX ? -1 : (int32_t)parent;
 }
 
+static SHELL_NONNULL(1) int32_t
+    dep_snapshot_event_group(const dep_parse_context_t *context,
+                             uint32_t event) {
+  return dep_event_group(context->fast, context->execution, event);
+}
+
 /* Identify an event's immediate list and arm within an if or case group. */
-static bool dep_event_section(const dep_parse_context_t *context,
-                              uint32_t event, uint8_t *role, uint8_t *arm) {
-  int32_t scope = dep_snapshot_event_group(context, event);
+static SHELL_NONNULL(1, 4, 5) bool dep_lexical_event_section(
+    const shell_parse_result_t *fast, uint32_t event, int32_t scope,
+    uint8_t *role, uint8_t *arm) {
   if (scope < 0)
     return false;
-  uint8_t kind = context->fast->groups[scope].kind;
+  uint8_t kind = fast->groups[scope].kind;
   if (kind != SHELL_GROUP_IF && kind != SHELL_GROUP_CASE)
     return false;
   if (event < SHELL_MAX_GROUPS) {
-    *role = context->fast->groups[event].role;
-    *arm = context->fast->groups[event].arm;
+    *role = fast->groups[event].role;
+    *arm = fast->groups[event].arm;
   } else {
-    *role = context->fast->cmds[event - SHELL_MAX_GROUPS].role;
-    *arm = context->fast->cmds[event - SHELL_MAX_GROUPS].arm;
+    *role = fast->cmds[event - SHELL_MAX_GROUPS].role;
+    *arm = fast->cmds[event - SHELL_MAX_GROUPS].arm;
   }
   return true;
+}
+
+static SHELL_NONNULL(1, 3, 4) bool dep_event_section(
+    const dep_parse_context_t *context, uint32_t event, uint8_t *role,
+    uint8_t *arm) {
+  return dep_lexical_event_section(context->fast, event,
+                                   dep_snapshot_event_group(context, event),
+                                   role, arm);
 }
 
 /* A compound is an execution stage in its parent's list independently of its
@@ -11003,18 +11039,17 @@ static bool dep_event_section(const dep_parse_context_t *context,
  * replay instead of recovering connectors from the last retained CMD.
  * owners/previous each provide DEP_EXECUTION_EVENT_CAPACITY elements; the
  * validated parse bounds the stream to that many groups plus ranges. */
-static SHELL_NONNULL(1, 2, 3, 4) void dep_execution_events(
-    const dep_parse_context_t *context, dep_ordered_owner_t *owners,
-    uint32_t *previous, uint32_t *count) {
+static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_execution_events(
+    const shell_parse_result_t *fast, const shell_execution_map_t *execution,
+    dep_ordered_owner_t *owners, uint32_t *previous, uint32_t *count) {
   *count = 0;
-  for (uint32_t group = 0; group < context->fast->group_count; group++)
+  for (uint32_t group = 0; group < fast->group_count; group++)
     owners[(*count)++] =
-        (dep_ordered_owner_t){group, context->fast->groups[group].start};
-  for (uint32_t range = 0; range < context->fast->count; range++)
-    if (context->execution->owner[range] == range &&
-        context->execution->stage[range]) {
-      owners[(*count)++] = (dep_ordered_owner_t){
-          SHELL_MAX_GROUPS + range, context->fast->cmds[range].start};
+        (dep_ordered_owner_t){group, fast->groups[group].start};
+  for (uint32_t range = 0; range < fast->count; range++)
+    if (execution->owner[range] == range && execution->stage[range]) {
+      owners[(*count)++] = (dep_ordered_owner_t){SHELL_MAX_GROUPS + range,
+                                                 execution->start[range]};
     }
   qsort(owners, *count, sizeof(*owners), dep_ordered_owner_compare);
   /* An `else` list and an `elif` condition follow the previous condition, not
@@ -11031,20 +11066,22 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_execution_events(
       end++;
     for (uint32_t i = begin; i < end; i++) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
-      uint32_t scope =
-          (uint32_t)(dep_snapshot_event_group(context, owners[i].owner) + 1);
+      int32_t group = dep_event_group(fast, execution, owners[i].owner);
+      uint32_t scope = (uint32_t)(group + 1);
       uint8_t role, arm;
       previous[i] = last[scope];
-      if (dep_event_section(context, owners[i].owner, &role, &arm) &&
+      if (dep_lexical_event_section(fast, owners[i].owner, group, &role,
+                                    &arm) &&
           (role != section[scope][0] || arm != section[scope][1]) &&
           role != SHELL_RANGE_ROLE_THEN)
         previous[i] = role == SHELL_RANGE_ROLE_CASE ? UINT32_MAX : cond[scope];
     }
     for (uint32_t i = begin; i < end; i++) {
-      uint32_t scope =
-          (uint32_t)(dep_snapshot_event_group(context, owners[i].owner) + 1);
+      int32_t group = dep_event_group(fast, execution, owners[i].owner);
+      uint32_t scope = (uint32_t)(group + 1);
       uint8_t role, arm;
-      if (dep_event_section(context, owners[i].owner, &role, &arm)) {
+      if (dep_lexical_event_section(fast, owners[i].owner, group, &role,
+                                    &arm)) {
         section[scope][0] = role;
         section[scope][1] = arm;
         if (role == SHELL_RANGE_ROLE_CONDITION)
@@ -11398,8 +11435,8 @@ static SHELL_NONNULL(1) void dep_construction_control_initialize(
   if (frame->control_initialized)
     return;
   dep_control_stream_initialize(&frame->control);
-  dep_execution_events(context, frame->owners, frame->previous_same_scope,
-                       &frame->owner_count);
+  dep_execution_events(context->fast, context->execution, frame->owners,
+                       frame->previous_same_scope, &frame->owner_count);
   for (uint32_t i = 0; i < frame->owner_count; i++)
     frame->event_index[frame->owners[i].owner] = i;
   frame->control_initialized = true;
@@ -13055,7 +13092,176 @@ dep_time_report_context_snapshot(const dep_route_workspace_t *workspace,
 
 #include "shell_depgraph_fdflow_impl.h"
 
+typedef struct dep_for_flow {
+  dep_fd_flow_t fd;
+  dep_cwd_flow_t cwd;
+} dep_for_flow_t;
+
+/* fd and cwd share the same outcome mask. from and to index that mask. */
+static inline SHELL_NONNULL(1, 2,
+                            5) bool dep_for_add(dep_for_flow_t *destination,
+                                                const dep_for_flow_t *source,
+                                                unsigned from, unsigned to,
+                                                dep_route_journal_t *journal) {
+  if (!dep_fd_add(&destination->fd, to, source->fd.state[from], journal))
+    return false;
+  dep_cwd_add(&destination->cwd, to, source->cwd.state[from]);
+  return true;
+}
+
+shell_dep_error_t shell_dep_for_walk(const char *source,
+                                     const shell_dep_for_plan_t *plan,
+                                     dep_for_flow_t *flow,
+                                     dep_route_journal_t *journal,
+                                     const dep_domain_collection_t *parent_pins,
+                                     dep_for_body_fn body, void *context) {
+  dep_for_flow_t active = *flow, finished = {0};
+  const dep_domain_collection_t entry_pin = {.flow = &flow->fd,
+                                             .parent = parent_pins};
+  const dep_domain_collection_t finished_pin = {.flow = &finished.fd,
+                                                .parent = &entry_pin};
+  dep_named_mutations_t assignment = {
+      .count = 1,
+      .effects = {{.kind = DEP_NAMED_EFFECT_TOKEN,
+                   .token = {plan->name, (uint32_t)plan->name_length}}}};
+  dep_prepare_observed_effect(&assignment.effects[0],
+                              &journal->read_observations);
+  for (size_t i = 0; i < plan->binding_count; ++i) {
+    for (unsigned outcome = 2; outcome < 5; ++outcome)
+      if ((active.fd.mask & (1u << outcome)) &&
+          !dep_for_add(&finished, &active, outcome, outcome, journal))
+        return SHELL_DEP_ETRUNC;
+    active.fd.mask &= DEP_STATUS_EITHER;
+    active.cwd.mask &= DEP_STATUS_EITHER;
+    if (!active.fd.mask)
+      break;
+
+    assignment.operation = source + plan->bindings[i].source_start;
+    for (unsigned outcome = 0; outcome < 2; ++outcome)
+      if ((active.fd.mask & (1u << outcome)) &&
+          !dep_fd_mutation_bindings(&active.fd.state[outcome], journal,
+                                    &assignment))
+        return SHELL_DEP_ETRUNC;
+    if (shell_source_work_exhausted())
+      return SHELL_DEP_ETRUNC;
+    shell_dep_error_t status = body(plan, i, &active, &finished_pin, context);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  for (unsigned outcome = 0; outcome < 5; ++outcome) {
+    /* A reached empty loop succeeds and retains its incoming shell state. */
+    unsigned target = !plan->binding_count && outcome < 2 ? 0 : outcome;
+    if ((active.fd.mask & (1u << outcome)) &&
+        !dep_for_add(&finished, &active, outcome, target, journal))
+      return SHELL_DEP_ETRUNC;
+  }
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
+  *flow = finished;
+  return SHELL_DEP_OK;
+}
+
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+typedef struct {
+  dep_route_journal_t *journal;
+  dep_fd_ref_t name;
+  size_t visits;
+} dep_for_test_t;
+
+static shell_dep_error_t dep_for_test_body(const shell_dep_for_plan_t *plan,
+                                           size_t iteration,
+                                           dep_for_flow_t *flow,
+                                           const dep_domain_collection_t *pins,
+                                           void *context) {
+  dep_for_test_t *test = context;
+  dep_route_journal_t *journal = test->journal;
+  dep_route_state_t state = flow->fd.state[1];
+  dep_route_set_t binding =
+      dep_fd_raw_fact(&state, journal, test->name, DEP_FD_ACCESS_BINDING);
+  if (iteration != test->visits++ || iteration >= 2 ||
+      flow->fd.mask != DEP_STATUS_MAY_FAIL ||
+      flow->cwd.mask != DEP_STATUS_MAY_FAIL ||
+      flow->cwd.state[1].offset != 10 + iteration ||
+      dep_presence_root(state.root, journal, test->name) != SHELL_TEST_TRUE ||
+      binding.count != 1 || binding.routes[0].kind != DEP_ROUTE_DYNAMIC ||
+      !dep_test_fact_is(&state, journal, 12, DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC,
+                        20))
+    return SHELL_DEP_EPARSE;
+
+  if (iteration == 0) {
+    /* A returning failure changes CWD and opens another descriptor before
+     * the second iteration. A sibling exits before either of those changes. */
+    flow->fd.state[2] = state;
+    flow->cwd.state[2] = flow->cwd.state[1];
+    flow->fd.mask |= DEP_STATUS_TERMINAL_SUCCESS;
+    flow->cwd.mask = flow->fd.mask;
+    flow->cwd.state[1].offset = 11;
+    dep_route_set_t alias = {0};
+    dep_route_set_set(&alias, (dep_fd_route_t){DEP_ROUTE_ALIAS, 13});
+    if (!dep_test_store_word(&state, journal, 13, DEP_FD_ACCESS_WRITE,
+                             DEP_ROUTE_DOC, 21) ||
+        !dep_route_state_store_access(&state, journal, test->name,
+                                      DEP_FD_ACCESS_BINDING, alias))
+      return SHELL_DEP_ETRUNC;
+    flow->fd.state[1] = state;
+  } else {
+    /* The completed sibling remains a collection root while this body runs. */
+    if (!(pins->flow->mask & DEP_STATUS_TERMINAL_SUCCESS) ||
+        plan->bindings[0].source_start >= plan->bindings[1].source_start ||
+        !dep_test_fact_is(&state, journal, 13, DEP_FD_ACCESS_WRITE,
+                          DEP_ROUTE_DOC, 21))
+      return SHELL_DEP_EPARSE;
+    flow->fd.state[0] = state;
+    flow->cwd.state[0] = flow->cwd.state[1];
+    flow->fd.mask = flow->cwd.mask = DEP_STATUS_MAY_SUCCEED;
+  }
+  return SHELL_DEP_OK;
+}
+
+bool shellsplit_test_for_flow_contract(void *workspace, const char *source,
+                                       const shell_dep_for_plan_t *plan) {
+  dep_route_workspace_t *w = workspace;
+  dep_test_fresh_workspace(w);
+  dep_for_test_t test = {.journal = &w->journal,
+                         .name = {.name = plan->name,
+                                  .name_len = (uint32_t)plan->name_length,
+                                  .value = SHELL_DEP_FD_NAMED}};
+  dep_for_flow_t flow = {0};
+  flow.fd.mask = flow.cwd.mask = DEP_STATUS_MAY_FAIL;
+  flow.cwd.state[1] = (dep_cwd_state_t){.offset = 10, .known = true};
+  dep_route_state_t *entry = &flow.fd.state[1];
+  dep_route_set_t alias = {0};
+  dep_route_set_set(&alias, (dep_fd_route_t){DEP_ROUTE_ALIAS, 12});
+  if (!dep_read_observe(&w->journal.read_observations, test.name,
+                        DEP_READ_OBSERVE_PRESENCE |
+                            DEP_READ_OBSERVE_IDENTITY) ||
+      !dep_route_state_store_access(entry, &w->journal, test.name,
+                                    DEP_FD_ACCESS_BINDING, alias) ||
+      !dep_test_store_word(entry, &w->journal, 12, DEP_FD_ACCESS_WRITE,
+                           DEP_ROUTE_DOC, 20) ||
+      shell_dep_for_walk(source, plan, &flow, &w->journal, NULL,
+                         dep_for_test_body, &test) != SHELL_DEP_OK)
+    return false;
+  if (!plan->binding_count) {
+    dep_route_set_t unchanged = dep_fd_raw_fact(
+        &flow.fd.state[0], &w->journal, test.name, DEP_FD_ACCESS_BINDING);
+    return test.visits == 0 && flow.fd.mask == DEP_STATUS_MAY_SUCCEED &&
+           flow.cwd.mask == flow.fd.mask && flow.cwd.state[0].offset == 10 &&
+           unchanged.count == 1 &&
+           unchanged.routes[0].kind == DEP_ROUTE_ALIAS &&
+           unchanged.routes[0].value == 12;
+  }
+  return test.visits == 2 &&
+         flow.fd.mask ==
+             (DEP_STATUS_MAY_SUCCEED | DEP_STATUS_TERMINAL_SUCCESS) &&
+         flow.cwd.mask == flow.fd.mask && flow.cwd.state[0].offset == 11 &&
+         flow.cwd.state[2].offset == 10 &&
+         dep_test_fact_is(&flow.fd.state[0], &w->journal, 13,
+                          DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 21) &&
+         !dep_test_fact_is(&flow.fd.state[2], &w->journal, 13,
+                           DEP_FD_ACCESS_WRITE, DEP_ROUTE_DOC, 21);
+}
+
 /* Evaluating read must invalidate old readiness, not repeatedly overwrite
  * every dead cell. Exercise both initial and per-word frontier resets. */
 bool shellsplit_test_read_frontier_reuse_contract(void *workspace) {
@@ -15571,6 +15777,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
           }
           terminal = graph->node_count++;
           graph->nodes[terminal].type = SHELL_NODE_ENDPOINT;
+          graph->nodes[terminal].execution_ordinal = 0;
           graph->nodes[terminal].endpoint.reserved = DEP_ENDPOINT_TERMINAL_PIPE;
           dep_add_resolved_edge_refs(
               graph, max_edges, sources[out].owner, terminal, SHELL_EDGE_PIPE,
@@ -16248,6 +16455,7 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_connect_substitution(
     uint32_t endpoint = out->node_count++;
     out_streams->may_have_prunable_endpoints = true;
     out->nodes[endpoint].type = SHELL_NODE_ENDPOINT;
+    out->nodes[endpoint].execution_ordinal = 0;
     out->nodes[endpoint].endpoint.reserved = DEP_ENDPOINT_PROCESS_PIPE;
     if (route_edge)
       *route_edge = out->edge_count;
@@ -16282,6 +16490,7 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_connect_substitution(
   uint32_t collector = out->node_count++;
   out_streams->may_have_prunable_endpoints = true;
   out->nodes[collector].type = SHELL_NODE_ENDPOINT;
+  out->nodes[collector].execution_ordinal = 0;
   out->nodes[collector].endpoint.reserved = 0;
   if (kind == DEP_SUBST_PROCESS_OUTPUT) {
     if (route_edge)
@@ -16398,6 +16607,7 @@ static SHELL_NONNULL(1, 5, 6, 7, 10, 11) bool dep_install_process_pipe(
   uint32_t pipe = out->node_count++;
   out_streams->may_have_prunable_endpoints = true;
   out->nodes[pipe].type = SHELL_NODE_ENDPOINT;
+  out->nodes[pipe].execution_ordinal = 0;
   out->nodes[pipe].endpoint.reserved = DEP_ENDPOINT_PROCESS_PIPE;
   for (uint32_t i = 0; i < endpoints.count; i++) {
     if (child_writes)
@@ -16451,6 +16661,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
     error = SHELL_DEP_ETRUNC;
   out->node_count = 0;
   out->edge_count = 0;
+  out->scalar_assignments = NULL;
+  out->scalar_assignment_count = 0;
   out->cwd_buf.len = 0;
   out->status = error == SHELL_DEP_ETRUNC ? SHELL_DEP_STATUS_TRUNCATED
                                           : SHELL_DEP_STATUS_ERROR;
@@ -18232,6 +18444,557 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) bool dep_add_pipeline_time_nodes(
   return true;
 }
 
+static SHELL_NONNULL(1, 4) shell_dep_error_t
+    dep_loop_prepare_body(const char *source, size_t start, size_t body_length,
+                          shell_dep_for_plan_t *plan) {
+  const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                 .strict_mode = true};
+  const char *body = source + start;
+  shell_source_scope_t body_scope = shell_source_scope_begin(body, body_length);
+  shell_error_t parsed =
+      shell_parse_fast(body, body_length, &strict, &plan->body);
+  if (parsed != SHELL_OK) {
+    shell_source_scope_end(body_scope);
+    return parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
+  }
+  for (uint32_t i = 0; i < plan->body.count; ++i)
+    if (plan->body.cmds[i].features & SHELL_FEAT_LOOPS) {
+      shell_source_scope_end(body_scope);
+      return SHELL_DEP_EPARSE;
+    }
+
+  shell_execution_map_t execution;
+  shell_execution_map_build(body, body_length, &plan->body, &execution);
+  shell_source_scope_end(body_scope);
+  uint32_t events;
+  dep_execution_events(&plan->body, &execution, plan->events, plan->previous,
+                       &events);
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  for (uint32_t i = 0; i < events; ++i) {
+    uint32_t owner = plan->events[i].owner;
+    plan->connector[i] =
+        owner < SHELL_MAX_GROUPS
+            ? execution.pipeline.group_connector[owner]
+            : execution.pipeline.range_connector[owner - SHELL_MAX_GROUPS];
+  }
+  plan->body_start = start;
+  plan->body_length = body_length;
+  plan->event_count = events;
+  return SHELL_DEP_OK;
+}
+
+typedef struct {
+  const char *name;
+  size_t name_length;
+  const shell_dep_for_binding_t *values;
+} dep_for_list_t;
+
+/* A conservative one-field subset for a bare parameter with default IFS.
+ * Every allowed byte is inert in both field splitting and pathname expansion.
+ */
+static SHELL_NONNULL(1) bool dep_for_plain_field(const char *text, size_t len) {
+  if (!shell_source_work_charge(len) || len == 0)
+    return false;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char byte = (unsigned char)text[i];
+    if (!shell_ascii_alnum(byte) && byte != '_' && byte != '-' && byte != '.' &&
+        byte != '/')
+      return false;
+  }
+  return true;
+}
+
+/* Allocate the canonical framing and leave its payload span writable. */
+static SHELL_NONNULL(2, 3) shell_dep_error_t
+    dep_for_word_record(size_t payload, shell_dep_word_value_t *word,
+                        char **bytes) {
+  size_t length;
+  if (payload > SIZE_MAX / 4 ||
+      shell_netstring_encoded_length(payload, &length) != SHELL_NETSTRING_OK ||
+      !shell_source_work_charge(length) || !shell_source_work_charge(payload))
+    return SHELL_DEP_ETRUNC;
+  char *record = shell_source_scratch_take(length);
+  if (!record)
+    return SHELL_DEP_EWORKSPACE;
+  size_t framing;
+  (void)shell_netstring_write_prefix(record, length, payload, &framing);
+  record[length - 1] = ',';
+  *bytes = record + framing;
+  *word = (shell_dep_word_value_t){.netargv = record,
+                                   .length = length,
+                                   .count = 1,
+                                   .first = *bytes,
+                                   .first_length = payload,
+                                   .resolved = true,
+                                   .dynamic = true};
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) void dep_for_measure_display(
+    shell_dep_word_value_t *word) {
+  for (size_t i = 0; i < word->first_length; ++i)
+    word->display_length +=
+        shell_expand_display_byte_plain((unsigned char)word->first[i]) ? 1 : 4;
+}
+
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_for_decode_list(const char *source, const shell_loop_span_t *span,
+                        dep_for_list_t *list) {
+  size_t count = span->literal_word_count;
+
+  size_t mark = shell_source_scratch_mark();
+  shell_dep_for_binding_t *bindings = shell_source_scratch_take_array(
+      count, sizeof(*bindings), _Alignof(shell_dep_for_binding_t));
+  size_t name_bytes = span->name_end - span->name_start;
+  char *name = shell_source_scratch_take(name_bytes);
+  shell_dep_error_t error = SHELL_DEP_EPARSE;
+  if (!bindings || !name)
+    goto failed;
+  size_t name_length;
+  if (shell_process_write_word_value(source + span->name_start, name_bytes,
+                                     name, name_bytes,
+                                     &name_length) != SHELL_PROCESS_OK)
+    goto failed;
+  size_t cursor = span->words_start;
+  for (size_t i = 0; i < count; ++i) {
+    size_t start, end, payload, written;
+    if (!shell_tokenizer_for_list_word(source, span->words_end, cursor, &start,
+                                       &end) ||
+        shell_process_measure_word_value(source + start, end - start,
+                                         &payload) != SHELL_PROCESS_OK)
+      goto failed;
+    shell_dep_for_binding_t *binding = &bindings[i];
+    char *value;
+    shell_dep_error_t allocated =
+        dep_for_word_record(payload, &binding->word, &value);
+    if (allocated != SHELL_DEP_OK) {
+      error = allocated;
+      goto failed;
+    }
+    if (shell_process_write_word_value(source + start, end - start, value,
+                                       payload, &written) != SHELL_PROCESS_OK ||
+        written != payload)
+      goto failed;
+    binding->source_start = start;
+    binding->source_end = end;
+    dep_for_measure_display(&binding->word);
+    cursor = end;
+  }
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted() ||
+      shell_source_scratch_exhausted())
+    goto failed;
+  *list = (dep_for_list_t){name, name_length, bindings};
+  return SHELL_DEP_OK;
+
+failed:
+  shell_source_scratch_release(mark);
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  return shell_source_scratch_exhausted() ? SHELL_DEP_EWORKSPACE : error;
+}
+
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_for_check_list(const char *source, const shell_loop_span_t *span) {
+  if (!span->literal ||
+      shell_source_prefix_identifier_end(source, span->name_end,
+                                         span->name_start) != span->name_end)
+    return SHELL_DEP_EPARSE;
+  return span->literal_word_count > DEP_FOR_ITERATION_LIMIT
+             ? SHELL_DEP_EUNMODELED
+             : SHELL_DEP_OK;
+}
+
+/* Bound the number of replayed stages and charge one source traversal per
+ * visit, in addition to the work charged by the graph and word builders. */
+static SHELL_NONNULL(2, 3) shell_dep_error_t
+    dep_loop_charge_body(size_t repeats, const shell_dep_for_plan_t *plan,
+                         size_t *remaining) {
+  if (plan->event_count && repeats > *remaining / plan->event_count)
+    return SHELL_DEP_EUNMODELED;
+  *remaining -= repeats * plan->event_count;
+  size_t work_per_visit = plan->body_length + 1;
+  if (repeats > SIZE_MAX / work_per_visit) {
+    shell_source_work_fail();
+    return SHELL_DEP_ETRUNC;
+  }
+  return shell_source_work_charge(repeats * work_per_visit) ? SHELL_DEP_OK
+                                                            : SHELL_DEP_ETRUNC;
+}
+
+shell_dep_error_t shell_dep_for_prepare(const char *source,
+                                        const shell_loop_span_t *span,
+                                        shell_dep_for_plan_t *plan) {
+  plan->binding_count = 0;
+  plan->event_count = 0;
+  plan->bindings = NULL;
+  shell_dep_error_t status = dep_for_check_list(source, span);
+  if (status != SHELL_DEP_OK)
+    return status;
+  status = dep_loop_prepare_body(source, span->body_start,
+                                 span->body_end - span->body_start, plan);
+  size_t remaining = DEP_SCRIPT_UNROLL_LIMIT;
+  if (status == SHELL_DEP_OK)
+    status = dep_loop_charge_body(span->literal_word_count, plan, &remaining);
+  dep_for_list_t list;
+  if (status == SHELL_DEP_OK)
+    status = dep_for_decode_list(source, span, &list);
+  if (status != SHELL_DEP_OK) {
+    plan->event_count = 0;
+    return status;
+  }
+  plan->name = list.name;
+  plan->name_length = list.name_length;
+  plan->bindings = list.values;
+  plan->binding_count = span->literal_word_count;
+  return SHELL_DEP_OK;
+}
+
+shell_dep_for_event_t shell_dep_for_event_at(const shell_dep_for_plan_t *plan,
+                                             size_t iteration, uint32_t event) {
+  uint32_t base = (uint32_t)(iteration * plan->event_count);
+  uint32_t previous = plan->previous[event];
+  return (shell_dep_for_event_t){
+      .id = base + event,
+      .previous = previous == UINT32_MAX ? UINT32_MAX : base + previous,
+      .owner = plan->events[event].owner,
+      .connector = plan->connector[event],
+      .source_start = plan->body_start + plan->events[event].start};
+}
+
+typedef struct shell_analysis_argument {
+  const char *word;
+  const shell_dep_word_value_t *value;
+} shell_analysis_argument_t;
+
+const shell_dep_word_value_t *
+shell_analysis_argument_lookup(const shell_analysis_argument_view_t *view,
+                               const char *word) {
+  size_t first = 0, end = view->count;
+  while (first < end) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+    size_t i = first + (end - first) / 2;
+    const shell_analysis_argument_t *entry = &view->entries[i];
+    if (entry->word == word)
+      return entry->value;
+    if (entry->word < word)
+      first = i + 1;
+    else
+      end = i;
+  }
+  return NULL;
+}
+
+/* The table contains only dynamic words admitted by the stable-body check,
+ * in source order. A miss in this resolver denotes a static word. */
+static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
+    *dep_for_resolve_argument(const shell_dep_expand_request_t *request,
+                              void *context) {
+  const shell_dep_for_arguments_t *arguments = context;
+  static const shell_dep_word_value_t absent = {0};
+  if (!request->eligible || request->purpose != SHELL_EXPAND_WORD_ARGUMENT)
+    return &absent;
+  const shell_dep_word_value_t *value =
+      shell_analysis_argument_lookup(&arguments->view, request->word);
+  return value ? value : &absent;
+}
+
+/* The surrounding double quotes and the one active parameter have already
+ * been framed. Project only a literal gap inside those quotes. */
+static SHELL_NONNULL(1) size_t
+    dep_for_quoted_gap(const char *word, size_t start, size_t end, char *out) {
+  char quote = '"';
+  size_t used = 0;
+  while (start < end) {
+    unsigned char byte;
+    bool protected_byte;
+    if (shell_word_literal_step(word, end, &start, &quote, &byte,
+                                &protected_byte)) {
+      if (out)
+        out[used] = (char)byte;
+      used++;
+    }
+  }
+  return used;
+}
+
+typedef struct {
+  const char *name;
+  size_t name_length;
+  const shell_dep_for_binding_t *value;
+} dep_loop_variable_t;
+
+static SHELL_NONNULL(1) bool dep_for_name_supported(const char *name,
+                                                    size_t length) {
+  return !shell_builtin_name_index(name, length) &&
+         !shell_source_word_static_equals(name, length, "IFS") &&
+         !shell_source_word_static_equals(name, length, "PATH") &&
+         !shell_source_word_static_equals(name, length, "BASH_ENV") &&
+         !shell_source_word_static_equals(name, length, "ENV");
+}
+
+typedef struct {
+  dep_loop_word_key_t key;
+  const char *word;
+  size_t prefix_end, suffix_start, suffix_end;
+} dep_loop_word_lookup_t;
+
+/* Compare an incoming source gap with the cached, decoded affix. Only the
+ * incoming spelling is decoded, so a lookup never scans the bound value. */
+static SHELL_NONNULL(1, 4) int dep_for_compare_quoted_gap(const char *word,
+                                                          size_t start,
+                                                          size_t end,
+                                                          const char *decoded) {
+  if (!shell_source_work_charge(end - start))
+    return 0;
+  char quote = '"';
+  while (start < end) {
+    unsigned char byte;
+    bool protected_byte;
+    if (shell_word_literal_step(word, end, &start, &quote, &byte,
+                                &protected_byte)) {
+      unsigned char existing = (unsigned char)*decoded++;
+      if (existing != byte)
+        return (int)existing - (int)byte;
+    }
+  }
+  return 0;
+}
+
+static SHELL_NONNULL(1, 3) int dep_loop_word_compare(const void *context,
+                                                     uint32_t index,
+                                                     const void *pending) {
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+  const dep_loop_word_cache_t *cache = context;
+  const dep_loop_cached_word_t *cached = &cache->words[index];
+  const dep_loop_word_key_t *left = &cached->key;
+  const dep_loop_word_lookup_t *lookup = pending;
+  const dep_loop_word_key_t *right = &lookup->key;
+  if (left->binding_start != right->binding_start)
+    return left->binding_start < right->binding_start ? -1 : 1;
+  if (left->prefix != right->prefix)
+    return left->prefix < right->prefix ? -1 : 1;
+  if (left->suffix != right->suffix)
+    return left->suffix < right->suffix ? -1 : 1;
+  const shell_dep_word_value_t *value = cached->value;
+  int order = dep_for_compare_quoted_gap(lookup->word, 1, lookup->prefix_end,
+                                         value->first);
+  if (order)
+    return order;
+  return dep_for_compare_quoted_gap(
+      lookup->word, lookup->suffix_start, lookup->suffix_end,
+      value->first + value->first_length - left->suffix);
+}
+
+/* A cache belongs to one lowering operation on immutable source. The key is
+ * the binding's source position and the decoded bytes on either side of it.
+ * The caller finishes a new entry before replay proceeds or aborts lowering
+ * on failure. Standalone iteration preparation can pass NULL for the cache. */
+static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
+    dep_for_argument_value(const dep_token_t *word,
+                           const dep_loop_variable_t *variables,
+                           size_t variable_count, bool default_ifs,
+                           dep_loop_word_cache_t *cache,
+                           const shell_dep_word_value_t **value) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t parameter, extra;
+  const char *name;
+  size_t name_length;
+  if (!shell_source_next_word_fragment(word->start, word->len, &scan,
+                                       &parameter) ||
+      parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+      !shell_source_word_parameter_name(word->start + parameter.start,
+                                        parameter.after - parameter.start,
+                                        &name, &name_length) ||
+      shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
+    return SHELL_DEP_EPARSE;
+
+  const shell_dep_for_binding_t *binding = NULL;
+  for (size_t i = 0; i < variable_count; ++i) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+    if (variables[i].name_length != name_length)
+      continue;
+    if (!shell_source_work_charge(name_length))
+      return SHELL_DEP_ETRUNC;
+    if (memcmp(name, variables[i].name, name_length) == 0) {
+      binding = variables[i].value;
+      break;
+    }
+  }
+  if (!binding)
+    return SHELL_DEP_EPARSE;
+
+  bool quoted = parameter.quote == '"';
+  size_t prefix = 0, suffix = 0, end;
+  if (quoted) {
+    if (word->start[0] != '"' ||
+        !shell_source_skip_complete_quoted_text(word->start, word->len, 0, '"',
+                                                &end) ||
+        end != word->len)
+      return SHELL_DEP_EPARSE;
+    if (!shell_source_work_charge(word->len))
+      return SHELL_DEP_ETRUNC;
+    prefix = dep_for_quoted_gap(word->start, 1, parameter.start, NULL);
+    suffix = dep_for_quoted_gap(word->start, parameter.after, end - 1, NULL);
+  } else if (parameter.start || parameter.after != word->len || !default_ifs ||
+             !dep_for_plain_field(binding->word.first,
+                                  binding->word.first_length)) {
+    return SHELL_DEP_EPARSE;
+  }
+  /* The same binding can supply many arguments and iterations. */
+  if (!quoted || (!prefix && !suffix)) {
+    *value = &binding->word;
+    return SHELL_DEP_OK;
+  }
+  dep_loop_cached_word_t *cached = NULL;
+  if (cache) {
+    dep_loop_word_lookup_t lookup = {
+        .key = {binding->source_start, prefix, suffix},
+        .word = word->start,
+        .prefix_end = parameter.start,
+        .suffix_start = parameter.after,
+        .suffix_end = end - 1};
+    uint32_t candidate = cache->count + 1, match = 0;
+    cache->root = shell_avl_insert(
+        cache->index, cache->root, candidate, DEP_LOOP_WORD_CACHE_CAPACITY,
+        dep_loop_word_compare, cache, &lookup, &match);
+    if (!match || shell_source_work_exhausted())
+      return SHELL_DEP_ETRUNC;
+    cached = &cache->words[match - 1];
+    if (match != candidate) {
+      *value = cached->value;
+      return SHELL_DEP_OK;
+    }
+    cached->key = lookup.key;
+    cache->count++;
+  }
+  if (binding->word.first_length > SIZE_MAX - prefix - suffix)
+    return SHELL_DEP_ETRUNC;
+  shell_dep_word_value_t *entry = shell_source_scratch_take_array(
+      1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
+  if (!entry)
+    return SHELL_DEP_EWORKSPACE;
+  size_t payload = prefix + binding->word.first_length + suffix;
+  char *bytes;
+  shell_dep_error_t error = dep_for_word_record(payload, entry, &bytes);
+  if (error != SHELL_DEP_OK)
+    return error;
+  (void)dep_for_quoted_gap(word->start, 1, parameter.start, bytes);
+  memcpy(bytes + prefix, binding->word.first, binding->word.first_length);
+  (void)dep_for_quoted_gap(word->start, parameter.after, end - 1,
+                           bytes + prefix + binding->word.first_length);
+  dep_for_measure_display(entry);
+  if (cached)
+    cached->value = entry;
+  *value = entry;
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
+  if (shell_source_word_static_equals(word->start, word->len, ":"))
+    return true;
+  if (!dep_for_plain_field(word->start, word->len))
+    return false;
+  return !shell_source_word_is_builtin(word->start, word->len) ||
+         shell_source_word_static_equals(word->start, word->len, "echo") ||
+         shell_source_word_static_equals(word->start, word->len, "true") ||
+         shell_source_word_static_equals(word->start, word->len, "false");
+}
+
+static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
+    dep_loop_body_arguments(const char *source,
+                            const shell_dep_for_plan_t *plan,
+                            const dep_loop_variable_t *variables,
+                            size_t variable_count, bool default_ifs,
+                            bool terminal_break, dep_loop_word_cache_t *cache,
+                            shell_dep_for_arguments_t *arguments) {
+  *arguments = (shell_dep_for_arguments_t){0};
+  if (plan->body.group_count)
+    return SHELL_DEP_EPARSE;
+  const char *body = source + plan->body_start;
+  size_t mark = shell_source_scratch_mark();
+  /* Keep the token inventory local. Only actual argument expansions
+   * need entries in the arena retained across replayed segments. */
+  dep_token_t dynamic[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
+  size_t count = 0;
+  shell_dep_error_t error = SHELL_DEP_EPARSE;
+  for (uint32_t i = 0; i < plan->body.count; ++i) {
+    const shell_range_t *range = &plan->body.cmds[i];
+    dep_token_list_t tokens;
+    if (range->kind != SHELL_COMMAND_SIMPLE || range->modifiers ||
+        range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (range->type != SHELL_TYPE_SIMPLE &&
+         range->type != SHELL_TYPE_SEMICOLON &&
+         range->type != SHELL_TYPE_PIPELINE) ||
+        (range->features &
+         ~(SHELL_FEAT_VARS | SHELL_FEAT_PIPELINE | SHELL_FEAT_ANSI_C_QUOTE)) ||
+        scan_tokens(body, range->start, range->len, range->kind, &tokens) ||
+        tokens.malformed || !tokens.count)
+      goto failed;
+    if (terminal_break && i + 1 == plan->body.count) {
+      if (range->type == SHELL_TYPE_PIPELINE || tokens.count != 1 ||
+          !dep_token_static_equals(&tokens.tokens[0], "break")) {
+        error = SHELL_DEP_EUNMODELED;
+        goto failed;
+      }
+    } else if (!dep_for_stable_command(&tokens.tokens[0])) {
+      goto failed;
+    }
+    for (uint32_t word = 1; word < tokens.count; ++word) {
+      const dep_token_t *arg = &tokens.tokens[word];
+      if (classify_redirect(arg) != DEP_REDIRECT_NONE)
+        goto failed;
+      if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len))
+        dynamic[count++] = *arg;
+    }
+  }
+  shell_analysis_argument_t *entries = NULL;
+  if (count) {
+    entries = shell_source_scratch_take_array(
+        count, sizeof(*entries), _Alignof(shell_analysis_argument_t));
+    if (!entries) {
+      error = SHELL_DEP_EWORKSPACE;
+      goto failed;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      shell_dep_error_t resolved =
+          dep_for_argument_value(&dynamic[i], variables, variable_count,
+                                 default_ifs, cache, &entries[i].value);
+      if (resolved != SHELL_DEP_OK) {
+        error = resolved;
+        goto failed;
+      }
+      entries[i].word = dynamic[i].start;
+    }
+  }
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted() ||
+      shell_source_scratch_exhausted())
+    goto failed;
+  *arguments = (shell_dep_for_arguments_t){
+      .view = {entries, count},
+      .resolver = {dep_for_resolve_argument, arguments}};
+  return SHELL_DEP_OK;
+
+failed:
+  shell_source_scratch_release(mark);
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  return shell_source_scratch_exhausted() ? SHELL_DEP_EWORKSPACE : error;
+}
+
+shell_dep_error_t shell_dep_for_prepare_arguments(
+    const char *source, const shell_dep_for_plan_t *plan, size_t iteration,
+    bool default_ifs, shell_dep_for_arguments_t *arguments) {
+  if (!dep_for_name_supported(plan->name, plan->name_length)) {
+    *arguments = (shell_dep_for_arguments_t){0};
+    return SHELL_DEP_EPARSE;
+  }
+  dep_loop_variable_t variable = {plan->name, plan->name_length,
+                                  &plan->bindings[iteration]};
+  return dep_loop_body_arguments(source, plan, &variable, 1, default_ifs, false,
+                                 NULL, arguments);
+}
+
 static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     bool initial_cwd_known, bool initial_cwd_absolute,
@@ -18518,6 +19281,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                       &process_routes.observed_low[node_index]);
     shell_dep_node_t *node = &out->nodes[node_index];
     node->type = SHELL_NODE_GROUP;
+    node->execution_ordinal = 0;
+    node->group = (shell_dep_group_t){0};
     node->group.start = cmd + group->start;
     node->group.length = group->end - group->start;
     node->group.kind = group->kind;
@@ -19326,6 +20091,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         &observable, range->start, execution.end[si],
         &process_routes.observed_low[cmd_node_idx]);
     node->type = SHELL_NODE_CMD;
+    node->execution_ordinal = 0;
     node->cmd.kind = range->kind;
     node->cmd.arithmetic_expression = NULL;
     node->cmd.arithmetic_expression_length = 0;
@@ -20565,50 +21331,474 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
   return status;
 }
 
+/* Each loop encloses its body's items in this source-ordered table. There
+ * are at most two command segments per loop plus one entry per loop. */
+typedef struct {
+  size_t start, length;
+  size_t after;
+  size_t variable;
+  size_t bindings;
+  const shell_dep_for_binding_t *values;
+  bool terminal_break;
+} dep_loop_item_t;
+
+typedef struct {
+  const char *source;
+  const shell_loop_span_t *spans;
+  size_t span_count, next_span;
+  dep_loop_item_t items[3 * SHELL_MAX_GROUPS];
+  size_t item_count, remaining;
+  dep_loop_variable_t variables[SHELL_MAX_GROUPS];
+  size_t variable_count;
+  size_t assignment_count;
+} dep_loop_script_t;
+
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_loop_compile_segment(dep_loop_script_t *script, size_t start,
+                             size_t end, size_t repeats, bool terminal_break) {
+  start = shell_source_skip_list_trivia(script->source, end, start);
+  if (start == end)
+    return terminal_break ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
+  shell_dep_for_plan_t plan;
+  shell_dep_error_t status =
+      dep_loop_prepare_body(script->source, start, end - start, &plan);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (!plan.event_count)
+    return SHELL_DEP_EPARSE;
+  status = dep_loop_charge_body(repeats, &plan, &script->remaining);
+  if (status != SHELL_DEP_OK)
+    return status;
+  script->items[script->item_count++] = (dep_loop_item_t){
+      .start = start, .length = end - start, .terminal_break = terminal_break};
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_loop_compile(dep_loop_script_t *script, size_t repeats);
+
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_loop_compile_body(dep_loop_script_t *script,
+                          const shell_loop_span_t *span, size_t repeats,
+                          bool terminal_break) {
+  const char *source = script->source;
+  size_t cursor = span->body_start;
+  while (script->next_span < script->span_count) {
+    const shell_loop_span_t *child = &script->spans[script->next_span];
+    if (child->start >= span->body_end)
+      break;
+    if (child->start < cursor || child->end > span->body_end)
+      return SHELL_DEP_EPARSE;
+    shell_dep_error_t status =
+        dep_loop_compile_segment(script, cursor, child->start, repeats, false);
+    if (status != SHELL_DEP_OK)
+      return status;
+    status = dep_loop_compile(script, repeats);
+    if (status != SHELL_DEP_OK)
+      return status;
+    cursor = shell_source_skip_inline_continuations(source, span->body_end,
+                                                    child->end);
+    if (cursor < span->body_end && source[cursor] == ';')
+      cursor++;
+  }
+  return dep_loop_compile_segment(script, cursor, span->body_end, repeats,
+                                  terminal_break);
+}
+
+/* A literal status builtin evaluates once. If it enters the body, a bare
+ * terminal break must leave the loop before another guard can execute. */
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_compile_guarded_loop(dep_loop_script_t *script,
+                             const shell_loop_span_t *span, size_t repeats) {
+  const char *source = script->source;
+  if (!span->body_start)
+    return SHELL_DEP_EPARSE;
+  size_t guard =
+      shell_source_skip_list_trivia(source, span->guard_end, span->guard_start);
+  size_t after;
+  bool success = shell_source_match_plain_word(source, span->guard_end, guard,
+                                               "true", 4, &after);
+  if (!success && !shell_source_match_plain_word(source, span->guard_end, guard,
+                                                 "false", 5, &after))
+    return SHELL_DEP_EUNMODELED;
+  after =
+      shell_source_skip_inline_continuations(source, span->guard_end, after);
+  if (after < span->guard_end && source[after] == ';')
+    after++;
+  if (shell_source_skip_list_trivia(source, span->guard_end, after) !=
+      span->guard_end)
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_error_t status =
+      dep_loop_compile_segment(script, guard, span->guard_end, repeats, false);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (success == (span->kind == SHELL_LOOP_WHILE))
+    return dep_loop_compile_body(script, span, repeats, true);
+
+  /* The complete source was validated before lowering. No nested loop in
+   * this unreachable body contributes assignments or command stages. */
+  while (script->next_span < script->span_count &&
+         script->spans[script->next_span].start < span->body_end)
+    script->next_span++;
+  return SHELL_DEP_OK;
+}
+
+/* Source framing already collected valid loop spans in opening order. Split
+ * only at complete child loops. A connector or redirect that couples a loop
+ * to a neighboring segment fails ordinary segment admission. */
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_loop_compile(dep_loop_script_t *script, size_t repeats) {
+  const shell_loop_span_t *span = &script->spans[script->next_span++];
+  if (span->kind != SHELL_LOOP_FOR_LIST)
+    return dep_compile_guarded_loop(script, span, repeats);
+  const char *source = script->source;
+  shell_dep_error_t status = dep_for_check_list(source, span);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (!span->literal_word_count)
+    return SHELL_DEP_EPARSE;
+  if (span->literal_word_count > DEP_SCRIPT_UNROLL_LIMIT / repeats)
+    return SHELL_DEP_EUNMODELED;
+  repeats *= span->literal_word_count;
+  /* Each admitted lexical loop contributes at most the replay limit. */
+  script->assignment_count += repeats;
+
+  dep_for_list_t list;
+  status = dep_for_decode_list(source, span, &list);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (!dep_for_name_supported(list.name, list.name_length))
+    return SHELL_DEP_EPARSE;
+  size_t variable = 0;
+  for (; variable < script->variable_count; ++variable) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+    const dep_loop_variable_t *candidate = &script->variables[variable];
+    if (candidate->name_length != list.name_length)
+      continue;
+    if (!shell_source_work_charge(list.name_length))
+      return SHELL_DEP_ETRUNC;
+    if (memcmp(candidate->name, list.name, list.name_length) == 0)
+      break;
+  }
+  if (variable == script->variable_count) {
+    script->variables[variable] = (dep_loop_variable_t){
+        .name = list.name, .name_length = list.name_length};
+    script->variable_count++;
+  }
+
+  dep_loop_item_t *item = &script->items[script->item_count++];
+  status = dep_loop_compile_body(script, span, repeats, false);
+  if (status == SHELL_DEP_OK)
+    *item = (dep_loop_item_t){.after = script->item_count,
+                              .variable = variable,
+                              .bindings = span->literal_word_count,
+                              .values = list.values};
+  return status;
+}
+
+typedef struct {
+  dep_loop_script_t *script;
+  const char *initial_cwd;
+  const shell_dep_limits_t *limits;
+  shell_dep_graph_t *out;
+  dep_subgraph_streams_t *streams;
+  shell_analysis_ir_t *ir;
+  shell_dep_scalar_assignment_t *assignments;
+  uint32_t assignment_count;
+  uint32_t max_nodes, max_edges, cwd_capacity;
+  uint32_t previous_tail, ordinal;
+} dep_loop_replay_t;
+
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_loop_append_segment(dep_loop_replay_t *replay,
+                            const dep_loop_item_t *item) {
+  dep_loop_script_t *script = replay->script;
+  const char *source = script->source;
+  const char *body_source = source + item->start;
+  shell_dep_for_plan_t plan;
+  shell_dep_error_t status =
+      dep_loop_prepare_body(source, item->start, item->length, &plan);
+  if (status != SHELL_DEP_OK)
+    return status;
+  dep_route_workspace_t *workspace = replay->limits->workspace;
+  shell_dep_for_arguments_t arguments;
+  status = dep_loop_body_arguments(
+      source, &plan, script->variables, script->variable_count, true,
+      item->terminal_break, &workspace->loop_words, &arguments);
+  if (status != SHELL_DEP_OK)
+    return status;
+  const shell_analysis_segment_t segment = {.source = body_source,
+                                            .length = item->length,
+                                            .arguments = arguments.view};
+
+  /* Slot zero holds a root segment; nested graph construction uses positive
+   * slots. The admitted commands preserve CWD and inherited descriptors. */
+  dep_recursive_parse_t *body = &workspace->recursive[0];
+  const char *cwd = replay->initial_cwd;
+  shell_source_scope_t previous =
+      shell_source_scope_begin(segment.source, segment.length);
+  status = shell_dep_graph_parse_impl(segment.source, segment.length, cwd, true,
+                                      cwd && cwd[0] == '/', replay->limits, 0,
+                                      &plan.body, &body->graph, &body->streams,
+                                      NULL, true, &arguments.resolver);
+  shell_source_scope_end(previous);
+  if (status != SHELL_DEP_OK)
+    return status;
+
+  uint32_t ordinal = replay->ordinal + 1;
+  uint32_t members = 0;
+  uint32_t first = UINT32_MAX, last = UINT32_MAX;
+  const char *first_source = body_source + plan.events[0].start;
+  const char *last_source =
+      body_source + plan.events[plan.event_count - 1].start;
+  for (uint32_t n = 0; n < body->graph.node_count; ++n) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
+    shell_dep_node_t *node = &body->graph.nodes[n];
+    node->execution_ordinal = ordinal;
+    if (node->type == SHELL_NODE_CMD) {
+      if (node->cmd.backgrounded)
+        return SHELL_DEP_EUNMODELED;
+      if (node->cmd.token_count && node->cmd.tokens[0] == first_source)
+        first = n;
+      if (node->cmd.token_count && node->cmd.tokens[0] == last_source)
+        last = n;
+      members++;
+    } else if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE)
+      return SHELL_DEP_EPARSE;
+  }
+  if (members != plan.event_count || first == UINT32_MAX || last == UINT32_MAX)
+    return SHELL_DEP_EPARSE;
+
+  shell_dep_graph_t *out = replay->out;
+  dep_subgraph_streams_t *streams = replay->streams;
+  uint32_t offset = out->node_count;
+  uint32_t bridge = replay->ordinal != 0;
+  if (body->graph.node_count > replay->max_nodes - offset ||
+      body->graph.edge_count > replay->max_edges - out->edge_count ||
+      bridge > replay->max_edges - out->edge_count - body->graph.edge_count ||
+      body->streams.external_use_count >
+          DEP_EXTERNAL_USE_CAPACITY - streams->external_use_count ||
+      !dep_append_subgraph(out, &body->graph, offset, replay->cwd_capacity,
+                           streams, &body->streams))
+    return SHELL_DEP_ETRUNC;
+  if (bridge)
+    dep_init_edge(&out->edges[out->edge_count++], replay->previous_tail,
+                  offset + first, SHELL_EDGE_SEQ, SHELL_DIR_FORWARD,
+                  SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE);
+  replay->previous_tail = offset + last;
+  replay->ordinal = ordinal;
+  streams->status = body->streams.status;
+  if (replay->ir)
+    replay->ir->segments[ordinal - 1] = segment;
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_loop_replay_items(dep_loop_replay_t *replay, size_t start, size_t end) {
+  dep_loop_script_t *script = replay->script;
+  for (size_t i = start; i < end;) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
+    const dep_loop_item_t *item = &script->items[i];
+    if (!item->bindings) {
+      shell_dep_error_t status = dep_loop_append_segment(replay, item);
+      if (status != SHELL_DEP_OK)
+        return status;
+      ++i;
+      continue;
+    }
+    for (size_t j = 0; j < item->bindings; ++j) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
+      if (replay->assignment_count >= script->assignment_count)
+        return SHELL_DEP_ETRUNC;
+      /* A nested assignment updates the same shell variable. Its final value
+       * remains in the table when control returns to the enclosing list. */
+      dep_loop_variable_t *variable = &script->variables[item->variable];
+      const shell_dep_for_binding_t *value = &item->values[j];
+      variable->value = value;
+      replay->assignments[replay->assignment_count++] =
+          (shell_dep_scalar_assignment_t){
+              .name = variable->name,
+              .value = value->word.first,
+              .name_len = (uint32_t)variable->name_length,
+              .value_len = (uint32_t)value->word.first_length,
+              .variable_index = (uint32_t)item->variable,
+              .before_ordinal = replay->ordinal + 1};
+      shell_dep_error_t status =
+          dep_loop_replay_items(replay, i + 1, item->after);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+    i = item->after;
+  }
+  return SHELL_DEP_OK;
+}
+
+/* A list of loops starts with the executor's IFS, CWD and descriptors.
+ * Private loop items apply assignments. Publish the ordered scalar effects
+ * alongside command segments and their dependencies. */
+static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t dep_standalone_loop_graph(
+    const char *cmd, size_t length, size_t opening, const char *initial_cwd,
+    const shell_dep_limits_t *limits, shell_dep_graph_t *out,
+    dep_subgraph_streams_t *streams, shell_analysis_ir_t *ir) {
+  out->node_count = out->edge_count = out->status = 0;
+  out->cwd_buf.len = 0;
+  shell_loop_span_t spans[SHELL_MAX_GROUPS];
+  size_t count;
+  shell_error_t parsed =
+      shell_tokenizer_loop_spans(cmd, length, spans, SHELL_MAX_GROUPS, &count);
+  if (parsed != SHELL_OK)
+    return dep_stop_graph_construction(
+        out, parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE);
+  if (!count || spans[0].start != opening)
+    return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+  if (!limits->workspace)
+    return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+
+  dep_loop_script_t script = {.source = cmd,
+                              .spans = spans,
+                              .span_count = count,
+                              .remaining = DEP_SCRIPT_UNROLL_LIMIT};
+  size_t next = opening;
+  while (script.next_span < count) {
+    const shell_loop_span_t *span = &spans[script.next_span];
+    if (span->start != next)
+      return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+    shell_dep_error_t status = dep_loop_compile(&script, 1);
+    if (status != SHELL_DEP_OK)
+      return dep_stop_graph_construction(out, status);
+    next = shell_source_skip_inline_continuations(cmd, length, span->end);
+    if (next < length && cmd[next] == ';')
+      next++;
+    next = shell_source_skip_list_trivia(cmd, length, next);
+  }
+  if (next != length || script.remaining == DEP_SCRIPT_UNROLL_LIMIT)
+    return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+  shell_dep_scalar_assignment_t *assignments = NULL;
+  if (script.assignment_count) {
+    assignments = shell_source_scratch_take_array(
+        script.assignment_count, sizeof(*assignments),
+        _Alignof(shell_dep_scalar_assignment_t));
+    if (!assignments)
+      return dep_stop_graph_construction(out, shell_source_work_exhausted()
+                                                  ? SHELL_DEP_ETRUNC
+                                                  : SHELL_DEP_EWORKSPACE);
+  }
+  dep_route_workspace_t *workspace = limits->workspace;
+  workspace->loop_words.count = workspace->loop_words.root = 0;
+  dep_loop_replay_t replay = {
+      .script = &script,
+      .initial_cwd = initial_cwd,
+      .limits = limits,
+      .out = out,
+      .streams = streams,
+      .ir = ir,
+      .assignments = assignments,
+      .max_nodes = limits->max_nodes < SHELL_DEP_MAX_NODES
+                       ? limits->max_nodes
+                       : SHELL_DEP_MAX_NODES,
+      .max_edges = limits->max_edges < SHELL_DEP_MAX_EDGES
+                       ? limits->max_edges
+                       : SHELL_DEP_MAX_EDGES,
+      .cwd_capacity =
+          limits->cwd_buf_size && limits->cwd_buf_size < SHELL_DEP_CWD_BUF_SIZE
+              ? limits->cwd_buf_size
+              : SHELL_DEP_CWD_BUF_SIZE};
+  shell_dep_error_t status =
+      dep_loop_replay_items(&replay, 0, script.item_count);
+  if (status != SHELL_DEP_OK)
+    return dep_stop_graph_construction(out, status);
+  out->scalar_assignments = assignments;
+  out->scalar_assignment_count = replay.assignment_count;
+  if (ir)
+    ir->count = replay.ordinal;
+  return SHELL_DEP_OK;
+}
+
+size_t shell_analysis_loop_start(const char *source, size_t length) {
+  if (length > UINT32_MAX)
+    return length;
+  size_t start = shell_source_skip_list_trivia(source, length, 0);
+  return shell_source_match_plain_word(source, length, start, "for", 3, NULL) ||
+                 shell_source_match_plain_word(source, length, start, "while",
+                                               5, NULL) ||
+                 shell_source_match_plain_word(source, length, start, "until",
+                                               5, NULL)
+             ? start
+             : length;
+}
+
+static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
+    shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
+    uint8_t *unresolved_paths, shell_analysis_ir_t *ir) {
+  out->scalar_assignments = NULL;
+  out->scalar_assignment_count = 0;
+  if (ir)
+    *ir = (shell_analysis_ir_t){0};
+  shell_dep_limits_t prepared = dep_prepare_limits(limits);
+  limits = &prepared;
+  shell_source_operation_begin(cmd, cmd_len);
+  if (fast && fast->status == SHELL_STATUS_OK)
+    shell_source_operation_prechecked();
+  shell_source_workspace_scope_t previous =
+      dep_source_workspace(cmd, cmd_len, limits);
+  dep_subgraph_streams_t streams = {0};
+  /* A complete source may exhaust the lexical range table before lowering.
+   * Recover only for a leading loop, whose span collector validates the
+   * complete source independently of that table. */
+  bool range_limit =
+      fast && fast->status == SHELL_STATUS_TRUNCATED && fast->count;
+  bool try_loop = !fast || fast->status == SHELL_STATUS_OK || range_limit;
+  size_t opening = try_loop ? shell_analysis_loop_start(cmd, cmd_len) : cmd_len;
+  bool loop = opening != cmd_len;
+  shell_dep_error_t status;
+  if (loop) {
+    status = dep_standalone_loop_graph(cmd, cmd_len, opening, initial_cwd,
+                                       limits, out, &streams, ir);
+    if (range_limit && status == SHELL_DEP_OK && ir) {
+      ir->source_features = shell_tokenizer_body_features(cmd, cmd_len);
+      if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+        status = dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+    }
+  } else {
+    status = shell_dep_graph_parse_impl(
+        cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
+        limits, 0, fast, out, &streams, NULL, true, resolver);
+  }
+  if (shell_source_scratch_exhausted())
+    status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  status = dep_finish_public_graph(out, status, &streams, limits);
+  if (loop && status != SHELL_DEP_OK) {
+    if (status == SHELL_DEP_ETRUNC && out->node_count)
+      status = dep_stop_graph_construction(out, status);
+    if (ir)
+      *ir = (shell_analysis_ir_t){0};
+  }
+  if (unresolved_paths) {
+    memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
+    if (status == SHELL_DEP_OK || status == SHELL_DEP_ETRUNC)
+      memcpy(unresolved_paths, streams.unresolved_paths, out->node_count);
+  }
+  shell_source_workspace_end(previous);
+  shell_source_operation_end();
+  return status;
+}
+
 shell_dep_error_t shell_dep_graph_parse(const char *cmd, size_t cmd_len,
                                         const char *initial_cwd,
                                         const shell_dep_limits_t *limits,
                                         shell_dep_graph_t *out) {
-  shell_dep_limits_t prepared = dep_prepare_limits(limits);
-  limits = &prepared;
-  shell_source_operation_begin(cmd, cmd_len);
-  shell_source_workspace_scope_t previous =
-      dep_source_workspace(cmd, cmd_len, limits);
-  dep_subgraph_streams_t streams = {0};
-  shell_dep_error_t status = shell_dep_graph_parse_impl(
-      cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
-      limits, 0, NULL, out, &streams, NULL, true, NULL);
-  if (shell_source_scratch_exhausted())
-    status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
-  status = dep_finish_public_graph(out, status, &streams, limits);
-  shell_source_workspace_end(previous);
-  shell_source_operation_end();
-  return status;
+  return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
+                              NULL, NULL, NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_fast(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
     shell_dep_graph_t *out) {
-  if (!fast)
-    return shell_dep_graph_parse(cmd, cmd_len, initial_cwd, limits, out);
-  shell_dep_limits_t prepared = dep_prepare_limits(limits);
-  limits = &prepared;
-  shell_source_operation_begin(cmd, cmd_len);
-  if (fast->status == SHELL_STATUS_OK)
-    shell_source_operation_prechecked();
-  shell_source_workspace_scope_t previous =
-      dep_source_workspace(cmd, cmd_len, limits);
-  dep_subgraph_streams_t streams = {0};
-  shell_dep_error_t status = shell_dep_graph_parse_impl(
-      cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
-      limits, 0, fast, out, &streams, NULL, true, NULL);
-  if (shell_source_scratch_exhausted())
-    status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
-  status = dep_finish_public_graph(out, status, &streams, limits);
-  shell_source_workspace_end(previous);
-  shell_source_operation_end();
-  return status;
+  return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, fast, out,
+                              NULL, NULL, NULL);
 }
 
 /* --- GRAPH UTILITIES --- */
@@ -20627,6 +21817,8 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
      * construction. The caller's previous status is not relevant. */
     out->node_count = 0;
     out->edge_count = 0;
+    out->scalar_assignments = NULL;
+    out->scalar_assignment_count = 0;
     out->cwd_buf.len = 0;
     out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EINPUT;
@@ -20646,23 +21838,11 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
   graph_limits.workspace = graph_workspace;
   graph_limits.workspace_size = graph_workspace_size;
   shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
-  shell_source_operation_begin(cmd, cmd_len);
-  shell_source_workspace_scope_t previous =
-      dep_source_workspace(cmd, cmd_len, &graph_limits);
-  dep_subgraph_streams_t streams = {0};
-  shell_dep_error_t status = shell_dep_graph_parse_impl(
-      cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
-      &graph_limits, 0, NULL, out, &streams, NULL, true, &resolver);
-  if (shell_source_scratch_exhausted())
-    status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  shell_dep_error_t status =
+      dep_graph_parse_root(cmd, cmd_len, initial_cwd, &graph_limits, NULL, out,
+                           &resolver, unresolved_paths, NULL);
   if (cache.error != SHELL_DEP_OK)
     status = dep_stop_graph_construction(out, cache.error);
-  status = dep_finish_public_graph(out, status, &streams, &graph_limits);
-  shell_source_workspace_end(previous);
-  shell_source_operation_end();
-  if (unresolved_paths &&
-      (status == SHELL_DEP_OK || status == SHELL_DEP_ETRUNC))
-    memcpy(unresolved_paths, streams.unresolved_paths, out->node_count);
   return status;
 }
 
@@ -20670,28 +21850,9 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
     shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
-    uint8_t *unresolved_paths) {
-  shell_dep_limits_t prepared = dep_prepare_limits(limits);
-  limits = &prepared;
-  shell_source_operation_begin(cmd, cmd_len);
-  if (fast->status == SHELL_STATUS_OK)
-    shell_source_operation_prechecked();
-  shell_source_workspace_scope_t previous =
-      dep_source_workspace(cmd, cmd_len, limits);
-  dep_subgraph_streams_t streams = {0};
-  shell_dep_error_t status = shell_dep_graph_parse_impl(
-      cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
-      limits, 0, fast, out, &streams, NULL, true, resolver);
-  if (shell_source_scratch_exhausted())
-    status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
-  status = dep_finish_public_graph(out, status, &streams, limits);
-  memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES * sizeof(*unresolved_paths));
-  if (status == SHELL_DEP_OK || status == SHELL_DEP_ETRUNC)
-    memcpy(unresolved_paths, streams.unresolved_paths,
-           out->node_count * sizeof(*unresolved_paths));
-  shell_source_workspace_end(previous);
-  shell_source_operation_end();
-  return status;
+    uint8_t *unresolved_paths, shell_analysis_ir_t *ir) {
+  return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, fast, out,
+                              resolver, unresolved_paths, ir);
 }
 
 static SHELL_NONNULL(1, 2) void dep_dump_escaped_span(FILE *fp,
@@ -20717,6 +21878,17 @@ static SHELL_NONNULL(1, 2) void dep_dump_escaped_span(FILE *fp,
 void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
   fprintf(fp, "Graph: %u nodes, %u edges, status=0x%x\n", g->node_count,
           g->edge_count, g->status);
+
+  if (g->scalar_assignment_count)
+    fputs("Scalar assignments:\n", fp);
+  for (uint32_t i = 0; i < g->scalar_assignment_count; ++i) {
+    const shell_dep_scalar_assignment_t *assignment = &g->scalar_assignments[i];
+    fprintf(fp, "  before ordinal %u: ", assignment->before_ordinal);
+    dep_dump_escaped_span(fp, assignment->name, assignment->name_len);
+    fputs("=\"", fp);
+    dep_dump_escaped_span(fp, assignment->value, assignment->value_len);
+    fputs("\"\n", fp);
+  }
 
   fprintf(fp, "Nodes:\n");
   for (uint32_t i = 0; i < g->node_count; i++) {
@@ -22355,10 +23527,19 @@ static SHELL_NONNULL(1) const
   return cmd->token_count && cmd->token_lens[0] ? cmd->tokens[0] : NULL;
 }
 
+static SHELL_NONNULL(1) uint32_t
+    dep_execution_ordinal(const shell_dep_node_t *node) {
+  return node->execution_ordinal;
+}
+
 /* Compare validated execution endpoints. An argv-less stage may have no
  * retained source occurrence and therefore supplies no ordering evidence. */
 static SHELL_NONNULL(1, 2) bool dep_execution_source_order_valid(
     const shell_dep_node_t *from, const shell_dep_node_t *to) {
+  uint32_t from_ordinal = dep_execution_ordinal(from);
+  uint32_t to_ordinal = dep_execution_ordinal(to);
+  if (from_ordinal != to_ordinal)
+    return false;
   const char *a = dep_execution_occurrence(from);
   const char *b = dep_execution_occurrence(to);
   if (!a || !b)
@@ -22389,9 +23570,14 @@ static SHELL_NONNULL(1, 3) int dep_time_occurrence_compare(const void *context,
 static SHELL_NONNULL(1, 3) int dep_execution_occurrence_compare(
     const void *context, uint32_t node, const void *key) {
   const shell_dep_graph_t *graph = context;
-  uintptr_t a = (uintptr_t)dep_execution_occurrence(&graph->nodes[node]);
-  uintptr_t b = (uintptr_t)key;
-  return a < b ? -1 : a != b;
+  const shell_dep_node_t *left = &graph->nodes[node], *right = key;
+  uintptr_t a = (uintptr_t)dep_execution_occurrence(left);
+  uintptr_t b = (uintptr_t)dep_execution_occurrence(right);
+  if (a != b)
+    return a < b ? -1 : 1;
+  uint32_t i = dep_execution_ordinal(left);
+  uint32_t j = dep_execution_ordinal(right);
+  return i < j ? -1 : i != j;
 }
 
 /* Assignment and explicit redirection documents represent individual
@@ -22404,7 +23590,8 @@ static SHELL_NONNULL(1,
                                                             uint32_t node,
                                                             const void *key) {
   const shell_dep_graph_t *graph = context;
-  const shell_dep_doc_t *a = &graph->nodes[node].doc, *b = key;
+  const shell_dep_node_t *left = &graph->nodes[node], *right = key;
+  const shell_dep_doc_t *a = &left->doc, *b = &right->doc;
   if (a->kind != b->kind)
     return a->kind < b->kind ? -1 : 1;
   bool name_span = a->kind == SHELL_DOC_ENVVAR || a->kind == SHELL_DOC_HEREDOC;
@@ -22415,8 +23602,12 @@ static SHELL_NONNULL(1,
   uintptr_t other = (uintptr_t)(name_span    ? b->name
                                 : value_span ? b->value
                                              : b->path);
+  if (start != other)
+    return start < other ? -1 : 1;
+  uint32_t i = dep_execution_ordinal(left);
+  uint32_t j = dep_execution_ordinal(right);
   /* Changing the claimed length cannot create another source occurrence. */
-  return start < other ? -1 : start != other;
+  return i < j ? -1 : i != j;
 }
 
 /* Order edges by every field that distinguishes one route from another: the
@@ -22588,7 +23779,8 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       index->list_predecessors[edge->to]++;
       if (dep_is_execution_node(graph, edge->from))
         index->list_predecessor_node[edge->to] = edge->from + 1;
-      if (dep_is_execution_node(graph, edge->to)) {
+      if (dep_is_execution_node(graph, edge->to) &&
+          dep_execution_ordinal(from) == dep_execution_ordinal(to)) {
         const char *start = dep_execution_occurrence(to);
         const char **bound = &index->list_successor_start[edge->from];
         if (start && (!*bound || (uintptr_t)start < (uintptr_t)*bound))
@@ -23177,7 +24369,8 @@ static bool dep_validation_pipe_pair_valid(const shell_dep_graph_t *g,
       !dep_is_execution_node(g, from) || !dep_is_execution_node(g, to))
     return false;
   const shell_dep_node_t *a = &g->nodes[from], *b = &g->nodes[to];
-  if (!dep_execution_source_order_valid(a, b))
+  if (dep_execution_ordinal(a) != dep_execution_ordinal(b) ||
+      !dep_execution_source_order_valid(a, b))
     return false;
   /* The retained pair also establishes stage order when either stage has
    * no argv or expression occurrence. A direct timing target cannot follow
@@ -23308,7 +24501,13 @@ static SHELL_NONNULL(1, 2) const shell_dep_node_t *dep_validation_predecessor(
       pipe = 0;
   }
   uint32_t node = pipe ? pipe : list;
-  return node ? &g->nodes[node - 1] : NULL;
+  if (!node)
+    return NULL;
+  const shell_dep_node_t *predecessor = &g->nodes[node - 1];
+  return dep_execution_ordinal(predecessor) ==
+                 dep_execution_ordinal(&g->nodes[owner])
+             ? predecessor
+             : NULL;
 }
 
 static SHELL_NONNULL(1, 2) bool dep_validation_group_contains(
@@ -23462,6 +24661,30 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     return r;
   }
 
+  if (g->scalar_assignment_count > SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT ||
+      (g->scalar_assignments != NULL) != (g->scalar_assignment_count != 0)) {
+    dep_validation_error(&r, "invalid scalar assignment table");
+    return r;
+  }
+  if (g->scalar_assignment_count &&
+      ((g->status & (SHELL_DEP_STATUS_ERROR | SHELL_DEP_STATUS_TRUNCATED)) ||
+       !g->node_count))
+    dep_validation_error(&r, "scalar assignments require a complete graph");
+  uint32_t previous_assignment = 0;
+  for (uint32_t i = 0; i < g->scalar_assignment_count; ++i) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
+    const shell_dep_scalar_assignment_t *assignment = &g->scalar_assignments[i];
+    if (!assignment->name || !assignment->name_len || !assignment->value ||
+        assignment->variable_index >= SHELL_MAX_GROUPS ||
+        !assignment->before_ordinal ||
+        assignment->before_ordinal < previous_assignment ||
+        assignment->before_ordinal > DEP_SCRIPT_UNROLL_LIMIT + 1) {
+      dep_validation_error(&r, "invalid scalar assignment at index %u", i);
+      break;
+    }
+    previous_assignment = assignment->before_ordinal;
+  }
+
   /* Work exhaustion, unlike ordinary capacity truncation, publishes no
    * qualified prefix. Its status bit is defined only with TRUNCATED. */
   if ((g->status & SHELL_DEP_STATUS_WORK_LIMIT) &&
@@ -23508,16 +24731,24 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_avl_node_t time_occurrences[SHELL_DEP_MAX_NODES];
   uint32_t time_root = 0;
 
+  uint32_t previous_command_ordinal = 0;
   for (uint32_t i = 0;
        i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
        i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
     const shell_dep_node_t *n = &g->nodes[i];
+    if (n->execution_ordinal > DEP_SCRIPT_UNROLL_LIMIT)
+      dep_validation_error(&r, "node %u: execution ordinal exceeds limit", i);
     if (n->type > SHELL_NODE_FILE_COMPARISON) {
       dep_validation_error(&r, "node %u: invalid node type %u", i, n->type);
       continue;
     }
     if (n->type == SHELL_NODE_CMD) {
+      if (g->scalar_assignment_count &&
+          (!n->execution_ordinal ||
+           n->execution_ordinal < previous_command_ordinal))
+        dep_validation_error(&r, "CMD node %u: unordered execution ordinal", i);
+      previous_command_ordinal = n->execution_ordinal;
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_operand_count &&
           index.conditional_observations[i] > 1)
@@ -23809,7 +25040,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         uint32_t match = 0;
         command_root = shell_avl_insert(
             command_occurrences, command_root, i + 1, SHELL_DEP_MAX_NODES,
-            dep_execution_occurrence_compare, g, occurrence, &match);
+            dep_execution_occurrence_compare, g, n, &match);
         if (match != i + 1)
           dep_validation_error(&r, "CMD node %u: duplicate source occurrence",
                                i);
@@ -24321,7 +25552,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         uint32_t match = 0;
         document_root = shell_avl_insert(
             document_occurrences, document_root, i + 1, SHELL_DEP_MAX_NODES,
-            dep_document_occurrence_compare, g, doc, &match);
+            dep_document_occurrence_compare, g, n, &match);
         if (match != i + 1)
           dep_validation_error(&r, "DOC node %u: duplicate source occurrence",
                                i);
@@ -24401,7 +25632,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       uint32_t match = 0;
       command_root = shell_avl_insert(
           command_occurrences, command_root, i + 1, SHELL_DEP_MAX_NODES,
-          dep_execution_occurrence_compare, g, n->group.start, &match);
+          dep_execution_occurrence_compare, g, n, &match);
       if (match != i + 1)
         dep_validation_error(&r, "GROUP node %u: duplicate source occurrence",
                              i);
@@ -24819,6 +26050,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              e->target_fd == 0)) &&
            e->source_fd != SHELL_DEP_FD_NONE &&
            e->target_fd != SHELL_DEP_FD_NONE &&
+           dep_execution_ordinal(&g->nodes[e->from]) ==
+               dep_execution_ordinal(&g->nodes[e->to]) &&
            !dep_expression_command(g, e->to) &&
            (!dep_expression_command(g, e->from) || e->source_fd == 2);
       /* When both final descriptors identify a definite syntactic pipe,
@@ -24917,8 +26150,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            index.list_predecessors[e->to] == 1 &&
-           dep_execution_source_order_valid(&g->nodes[e->from],
-                                            &g->nodes[e->to]) &&
+           ((dep_execution_ordinal(&g->nodes[e->from]) ==
+                 dep_execution_ordinal(&g->nodes[e->to]) &&
+             dep_execution_source_order_valid(&g->nodes[e->from],
+                                              &g->nodes[e->to])) ||
+            (e->type == SHELL_EDGE_SEQ &&
+             dep_execution_ordinal(&g->nodes[e->from]) != 0 &&
+             dep_execution_ordinal(&g->nodes[e->to]) ==
+                 dep_execution_ordinal(&g->nodes[e->from]) + 1)) &&
            /* A list connector separates syntactic pipelines. */
            (!dep_execution_time_id(&g->nodes[e->from]) ||
             dep_execution_time_id(&g->nodes[e->from]) !=

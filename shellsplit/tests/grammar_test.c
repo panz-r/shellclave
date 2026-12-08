@@ -4773,7 +4773,7 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
        diagnostic_valid);
   static const char *const cases[] = {
       "for ((i = 0; i < 2; i++)); do echo \"$i\"; done",
-      "for value in one two; do echo \"$value\"; done",
+      "for value in \"$items\"; do echo \"$value\"; done",
       "while read line; do echo \"$line\"; done",
       "until test -f file; do sleep 1; done",
       "case value in *value*) echo yes;; esac",
@@ -4790,7 +4790,7 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
       "echo prefix; do echo invalid; done",
       "whi\\\nle true; d\\\no :; do\\\nne",
       "unti\\\nl false; d\\\no :; do\\\nne",
-      "f\\\nor item in one; d\\\no :; do\\\nne",
+      "f\\\nor item in \"$items\"; d\\\no :; do\\\nne",
       "sele\\\nct item in one; d\\\no :; do\\\nne",
       "ca\\\nse item i\\\nn *item*) :;; esa\\\nc",
       "cop\\\nroc :",
@@ -15887,7 +15887,7 @@ static void boundary_recovery_resolution(shell_dep_limits_t *limits,
     shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
     CHECK(shell_dep_graph_parse_with_fast_resolver(
               source, strlen(source), "/", &graph_limits, &fast, other,
-              &resolver, unresolved) == SHELL_DEP_OK);
+              &resolver, unresolved, NULL) == SHELL_DEP_OK);
     CHECK(cache.error == SHELL_DEP_OK && fixture.calls == cases[i].calls &&
           shellsplit_test_graph_equal(graph, other));
   }
@@ -15975,7 +15975,7 @@ static void boundary_diagnostic_resolution(shell_dep_limits_t *limits,
     shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
     CHECK(shell_dep_graph_parse_with_fast_resolver(
               source, strlen(source), "/", &graph_limits, &fast, other,
-              &resolver, unresolved) == SHELL_DEP_OK);
+              &resolver, unresolved, NULL) == SHELL_DEP_OK);
     CHECK(fixture.paths == 1 && fixture.later == !cases[i].stopped);
     CHECK(shellsplit_test_graph_equal(graph, other));
   }
@@ -17055,7 +17055,7 @@ static void boundary_file_diagnostics(shell_dep_limits_t *limits,
     uint8_t unresolved[SHELL_DEP_MAX_NODES];
     CHECK(shell_dep_graph_parse_with_fast_resolver(
               source, strlen(source), "/", &resolved, &fast, other, &resolver,
-              unresolved) == SHELL_DEP_OK);
+              unresolved, NULL) == SHELL_DEP_OK);
     CHECK(fixture.calls == 1 && shellsplit_test_graph_equal(graph, other));
     for (unsigned nodes = 0; nodes <= 10; nodes++)
       for (unsigned edges = 0; edges <= 14; edges++) {
@@ -18084,7 +18084,7 @@ TEST(malformed_syntax_is_rejected_atomically) {
       "printf ${VALUE.suffix}",
       "printf ${?suffix}",
       "printf ${10suffix}",
-      "while true; do :; done",
+      "while true; do :;",
   };
   for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
     const char *input = cases[i];
@@ -18099,9 +18099,7 @@ TEST(malformed_syntax_is_rejected_atomically) {
     shell_parse_result_t fast = {0};
     shell_error_t fast_status =
         shell_parse_fast(input, strlen(input), &strict, &fast);
-    CHECK(strcmp(input, "while true; do :; done") == 0
-              ? fast_status == SHELL_OK
-              : fast_status == SHELL_EPARSE);
+    CHECK(fast_status == SHELL_EPARSE);
     CHECK(shell_process_commands(input, strlen(input), NULL, &processed) ==
           SHELL_PROCESS_EPARSE);
     CHECK(processed.commands == NULL && processed.command_count == 0);
@@ -18126,6 +18124,7 @@ TEST(malformed_syntax_is_rejected_atomically) {
  * must never flatten definition, control, or array semantics into executable
  * argv records. This test runs against both Shellsplit library variants. */
 TEST(unsupported_semantics_are_rejected_atomically) {
+  static const char infinite_loop[] = "while true; do :; done";
   static const char *const cases[] = {
       "worker () { :; }",
       "worker ( ) { :; }",
@@ -18134,6 +18133,7 @@ TEST(unsupported_semantics_are_rejected_atomically) {
       "function worker () { :; }",
       "function worker ( ) ( : )",
       "select item in one; do :; done",
+      infinite_loop,
       "coproc worker { :; }",
       "items=(one two)",
       "declare -a items",
@@ -18227,7 +18227,7 @@ TEST(unsupported_semantics_are_rejected_atomically) {
           SHELL_ABSTRACT_EPARSE);
     CHECK(abstract == NULL);
     CHECK(shell_dep_graph_parse(input, length, ".", NULL, &graph) ==
-          SHELL_DEP_EPARSE);
+          (input == infinite_loop ? SHELL_DEP_EUNMODELED : SHELL_DEP_EPARSE));
     CHECK(graph.node_count == 0 && graph.edge_count == 0 &&
           graph.cwd_buf.len == 0 &&
           (graph.status & SHELL_DEP_STATUS_ERROR) != 0);

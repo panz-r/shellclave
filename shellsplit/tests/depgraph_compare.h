@@ -55,8 +55,12 @@ static inline SHELL_NONNULL(1, 2) const
     } else
       SHELLSPLIT_COMPARE_FIELD(name);
   }
-  if (a->kind != SHELL_DOC_FILE ||
+  if (a->kind == SHELL_DOC_FILE &&
       (a->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+    SHELLSPLIT_COMPARE_FIELD(value_len);
+    if (a->value_len && memcmp(a->value, b->value, a->value_len))
+      return "resolved pathname bytes";
+  } else if (a->kind != SHELL_DOC_FILE) {
     SHELLSPLIT_COMPARE_FIELD(value);
     SHELLSPLIT_COMPARE_FIELD(value_len);
   }
@@ -67,6 +71,7 @@ static inline SHELL_NONNULL(1, 2) const
     char *shellsplit_test_node_difference(const shell_dep_node_t *a,
                                           const shell_dep_node_t *b) {
   SHELLSPLIT_COMPARE_FIELD(type);
+  SHELLSPLIT_COMPARE_FIELD(execution_ordinal);
   switch (a->type) {
   case SHELL_NODE_CMD:
     SHELLSPLIT_COMPARE_FIELD(cmd.kind);
@@ -198,9 +203,21 @@ static inline SHELL_NONNULL(1, 2) bool shellsplit_test_groups_equal(
 static inline SHELL_NONNULL(1, 2) bool shellsplit_test_graph_equal(
     const shell_dep_graph_t *a, const shell_dep_graph_t *b) {
   if (a->node_count != b->node_count || a->edge_count != b->edge_count ||
-      a->status != b->status || a->cwd_buf.len != b->cwd_buf.len) {
+      a->status != b->status || a->cwd_buf.len != b->cwd_buf.len ||
+      a->scalar_assignment_count != b->scalar_assignment_count) {
     fprintf(stderr, "graph counts, status or CWD length differ\n");
     return false;
+  }
+  for (uint32_t i = 0; i < a->scalar_assignment_count; ++i) {
+    const shell_dep_scalar_assignment_t *x = &a->scalar_assignments[i];
+    const shell_dep_scalar_assignment_t *y = &b->scalar_assignments[i];
+    if (x->variable_index != y->variable_index ||
+        x->before_ordinal != y->before_ordinal || x->name_len != y->name_len ||
+        x->value_len != y->value_len || memcmp(x->name, y->name, x->name_len) ||
+        memcmp(x->value, y->value, x->value_len)) {
+      fprintf(stderr, "graph scalar assignment %u differs\n", i);
+      return false;
+    }
   }
   for (uint32_t i = 0; i < a->node_count; i++) {
     const char *field =

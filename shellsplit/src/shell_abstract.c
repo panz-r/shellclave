@@ -3,6 +3,7 @@
 #include "alloc.h"
 #include "shell_ascii.h"
 #include "shell_conditional_internal.h"
+#include "shell_depgraph_internal.h"
 #include "shell_netstring.h"
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
@@ -2439,6 +2440,30 @@ static SHELL_NONNULL(1) const
   }
 }
 
+/* Expanded arguments are data. Classify their value without giving any byte
+ * special meaning as a shell quote, glob, tilde or expansion operator. */
+static SHELL_NONNULL(1) const
+    char *stage_argument_type(const shell_lex_word_view_t *word,
+                              const shell_analysis_argument_view_t *arguments) {
+  const shell_dep_word_value_t *value =
+      arguments ? shell_analysis_argument_lookup(arguments, word->span.start)
+                : NULL;
+  if (!value)
+    return token_abbreviation(word);
+  abstract_path_shape_t shape = {.length = value->first_length};
+  if (shape.length && value->first[0] == '/')
+    return "AP";
+  if (shape.length > 1 && value->first[0] == '-')
+    return "OPT";
+  if (!shell_source_work_charge(shape.length))
+    return "STR";
+  size_t prefix =
+      shape.length < sizeof(shape.prefix) ? shape.length : sizeof(shape.prefix);
+  memcpy(shape.prefix, value->first, prefix);
+  shape.has_slash = memchr(value->first, '/', shape.length) != NULL;
+  return is_relative_path(&shape, NULL, 0) ? "RP" : "STR";
+}
+
 /* Expression stages have no executable. Their anomaly signatures extend the
  * empty argv[0] sentinel with the arithmetic or conditional type symbol. */
 static SHELL_NONNULL(1) size_t
@@ -2450,8 +2475,9 @@ static SHELL_NONNULL(1) size_t
  * source scanners can exhaust their operation budget, even after collection
  * has completed. Never publish results derived from a failed scan. */
 static shell_process_status_t
-measure_stage_signature(const shell_command_t *stage, size_t *raw_length,
-                        size_t *inner_length) {
+measure_stage_signature(const shell_command_t *stage,
+                        const shell_analysis_argument_view_t *arguments,
+                        size_t *raw_length, size_t *inner_length) {
   shell_processed_word_iterator_t iterator;
   shell_processed_argv_iterator_init(&iterator, stage);
   shell_token_t word;
@@ -2473,8 +2499,9 @@ measure_stage_signature(const shell_command_t *stage, size_t *raw_length,
     shell_lex_word_view_t argument;
     while (shell_processed_word_view_next(&iterator, &argument)) {
       size_t framed = 0;
-      if (shell_netstring_encoded_length(strlen(token_abbreviation(&argument)),
-                                         &framed) != SHELL_NETSTRING_OK ||
+      if (shell_netstring_encoded_length(
+              strlen(stage_argument_type(&argument, arguments)), &framed) !=
+              SHELL_NETSTRING_OK ||
           *inner_length > SIZE_MAX - framed)
         return SHELL_PROCESS_EOVERFLOW;
       *inner_length += framed;
@@ -2490,8 +2517,9 @@ measure_stage_signature(const shell_command_t *stage, size_t *raw_length,
  * This keeps the two signatures aligned and avoids a second decode of argv[0].
  */
 static shell_process_status_t
-write_stage_signature(const shell_command_t *stage, char *destination,
-                      size_t capacity, size_t raw_length) {
+write_stage_signature(const shell_command_t *stage,
+                      const shell_analysis_argument_view_t *arguments,
+                      char *destination, size_t capacity, size_t raw_length) {
   shell_processed_word_iterator_t iterator;
   shell_processed_argv_iterator_init(&iterator, stage);
   shell_token_t word;
@@ -2529,7 +2557,7 @@ write_stage_signature(const shell_command_t *stage, char *destination,
     written = record;
     shell_lex_word_view_t argument;
     while (shell_processed_word_view_next(&iterator, &argument)) {
-      const char *abbreviation = token_abbreviation(&argument);
+      const char *abbreviation = stage_argument_type(&argument, arguments);
       size_t framed = 0;
       if (shell_netstring_write(destination + written, capacity - written,
                                 abbreviation, strlen(abbreviation),
@@ -2549,17 +2577,20 @@ write_stage_signature(const shell_command_t *stage, char *destination,
 static shell_process_status_t
 build_typed_stages(const shell_anomaly_stages_t *stages,
                    const shell_process_limits_t *limits,
+                   const shell_analysis_argument_view_t *const *arguments,
                    shell_netstring_buffer_t *command,
                    shell_netstring_buffer_t *type, size_t *subcommand_count) {
   *subcommand_count = 0;
-  size_t raw_lengths[SHELL_MAX_SUBCOMMANDS];
-  size_t inner_lengths[SHELL_MAX_SUBCOMMANDS];
+  size_t raw_lengths[DEP_EXECUTION_EVENT_CAPACITY];
+  size_t inner_lengths[DEP_EXECUTION_EVENT_CAPACITY];
+  size_t stage_count = stages->count;
   size_t raw_total = 0, typed_total = 0;
   shell_process_status_t status = SHELL_PROCESS_OK;
   char *raw = NULL, *typed = NULL;
-  for (size_t c = 0; c < stages->count; ++c) {
-    status = measure_stage_signature(&stages->commands[c], &raw_lengths[c],
-                                     &inner_lengths[c]);
+  for (size_t c = 0; c < stage_count; ++c) {
+    status = measure_stage_signature(&stages->commands[c],
+                                     arguments ? arguments[c] : NULL,
+                                     &raw_lengths[c], &inner_lengths[c]);
     if (status != SHELL_PROCESS_OK)
       goto fail;
     size_t framed = 0;
@@ -2603,13 +2634,14 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
     goto fail;
   }
   size_t raw_offset = 0, typed_offset = 0;
-  for (size_t c = 0; c < stages->count; ++c) {
+  for (size_t c = 0; c < stage_count; ++c) {
     size_t prefix = 0;
     (void)shell_netstring_write_prefix(typed + typed_offset,
                                        typed_total - typed_offset,
                                        inner_lengths[c], &prefix);
     char *payload = typed + typed_offset + prefix;
-    status = write_stage_signature(&stages->commands[c], payload,
+    status = write_stage_signature(&stages->commands[c],
+                                   arguments ? arguments[c] : NULL, payload,
                                    inner_lengths[c], raw_lengths[c]);
     if (status != SHELL_PROCESS_OK)
       goto fail;
@@ -2632,7 +2664,7 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
     command->data = (unsigned char *)raw;
     command->length = raw_total;
   }
-  *subcommand_count = stages->count;
+  *subcommand_count = stage_count;
   return SHELL_PROCESS_OK;
 
 fail:
@@ -2643,51 +2675,111 @@ fail:
              : status;
 }
 
-shell_process_status_t
-shell_build_type_netseq_buffer(const char *command, size_t command_length,
-                               const shell_process_limits_t *limits,
-                               shell_netstring_buffer_t *sequence,
-                               size_t *subcommand_count) {
-  *subcommand_count = 0;
-  if (!shell_source_operation_begin_owned(command, command_length))
-    return SHELL_PROCESS_ENOMEM;
-  shell_anomaly_stages_t stages = {0};
-  shell_process_status_t status =
-      shell_anomaly_stages_parse(command, command_length, limits, &stages);
-  if (status == SHELL_PROCESS_OK)
-    status =
-        build_typed_stages(&stages, limits, NULL, sequence, subcommand_count);
-  shell_anomaly_stages_free(&stages);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
-    shell_netstring_buffer_free(sequence);
-    *subcommand_count = 0;
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-  }
-  shell_source_operation_end();
-  return status;
-}
-
 shell_process_status_t shell_build_anomaly_netseqs_from_stages(
     const shell_anomaly_stages_t *stages, const shell_process_limits_t *limits,
     shell_netstring_buffer_t *command, shell_netstring_buffer_t *type,
     size_t *subcommand_count) {
-  return build_typed_stages(stages, limits, command, type, subcommand_count);
+  return build_typed_stages(stages, limits, NULL, command, type,
+                            subcommand_count);
 }
 
-shell_process_status_t shell_build_anomaly_netseqs_buffer(
-    const char *command_line, size_t command_length,
+shell_process_status_t shell_build_anomaly_netseqs_from_ir(
+    const shell_analysis_ir_t *ir, const shell_limits_t *source_limits,
     const shell_process_limits_t *limits, shell_netstring_buffer_t *command,
     shell_netstring_buffer_t *type, size_t *subcommand_count) {
   *subcommand_count = 0;
+  shell_anomaly_stages_t segments[DEP_SCRIPT_UNROLL_LIMIT] = {{0}};
+  shell_command_t commands[DEP_SCRIPT_UNROLL_LIMIT];
+  const shell_analysis_argument_view_t *arguments[DEP_SCRIPT_UNROLL_LIMIT];
+  shell_anomaly_stages_t all = {.commands = commands};
+  shell_process_status_t status = SHELL_PROCESS_OK;
+  size_t collected = 0;
+  while (collected < ir->count) {
+    const shell_analysis_segment_t *segment = &ir->segments[collected];
+    shell_anomaly_stages_t *stages = &segments[collected++];
+    status = shell_anomaly_stages_collect_prevalidated(
+        segment->source, segment->length, NULL, source_limits, stages);
+    if (status != SHELL_PROCESS_OK)
+      break;
+    if (stages->count > DEP_SCRIPT_UNROLL_LIMIT - all.count) {
+      status = SHELL_PROCESS_EOUTPUT_LIMIT;
+      break;
+    }
+    for (size_t i = 0; i < stages->count; ++i) {
+      commands[all.count] = stages->commands[i];
+      arguments[all.count++] = &segment->arguments;
+    }
+  }
+  if (status == SHELL_PROCESS_OK) {
+    status = type ? build_typed_stages(&all, limits, arguments, command, type,
+                                       subcommand_count)
+                  : shell_build_command_netseq_from_stages(
+                        &all, limits, command, subcommand_count);
+  }
+  for (size_t i = 0; i < collected; ++i)
+    shell_anomaly_stages_free(&segments[i]);
+  return status;
+}
+
+/* Use the same admission and lowering as Shellgate. Keep graph scratch
+ * alive through rendering because the IR borrows its resolved words. */
+static SHELL_NONNULL(1, 6) shell_process_status_t
+    build_loop_anomaly_sequences(const char *source, size_t length,
+                                 const shell_process_limits_t *limits,
+                                 shell_netstring_buffer_t *command,
+                                 shell_netstring_buffer_t *type,
+                                 size_t *subcommand_count) {
+  shell_dep_limits_t graph_limits = SHELL_DEP_LIMITS_DEFAULT;
+  size_t graph_size, source_size;
+  if (!shell_dep_workspace_size(&graph_limits, &graph_size) ||
+      !shell_source_workspace_size(length, &source_size) ||
+      source_size > SIZE_MAX - graph_size)
+    return SHELL_PROCESS_EOVERFLOW;
+  graph_limits.workspace_size = graph_size + source_size;
+  graph_limits.workspace = malloc(graph_limits.workspace_size);
+  if (!graph_limits.workspace)
+    return SHELL_PROCESS_ENOMEM;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  shell_dep_error_t error = shell_dep_graph_parse_with_fast_resolver(
+      source, length, NULL, &graph_limits, NULL, &graph, NULL, NULL, &ir);
+  shell_process_status_t status;
+  if (error == SHELL_DEP_OK)
+    status = shell_build_anomaly_netseqs_from_ir(&ir, NULL, limits, command,
+                                                 type, subcommand_count);
+  else if (error == SHELL_DEP_ETRUNC || error == SHELL_DEP_EWORKSPACE)
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  else
+    status = SHELL_PROCESS_EPARSE;
+  free(graph_limits.workspace);
+  return status;
+}
+
+static SHELL_NONNULL(1, 6) shell_process_status_t
+    build_anomaly_sequences(const char *command_line, size_t command_length,
+                            const shell_process_limits_t *limits,
+                            shell_netstring_buffer_t *command,
+                            shell_netstring_buffer_t *type,
+                            size_t *subcommand_count) {
+  *subcommand_count = 0;
   if (!shell_source_operation_begin_owned(command_line, command_length))
     return SHELL_PROCESS_ENOMEM;
-  shell_anomaly_stages_t stages = {0};
-  shell_process_status_t status =
-      shell_anomaly_stages_parse(command_line, command_length, limits, &stages);
-  if (status == SHELL_PROCESS_OK)
-    status = shell_build_anomaly_netseqs_from_stages(&stages, limits, command,
-                                                     type, subcommand_count);
-  shell_anomaly_stages_free(&stages);
+  shell_process_status_t status;
+  if (shell_analysis_loop_start(command_line, command_length) <
+      command_length) {
+    status = build_loop_anomaly_sequences(command_line, command_length, limits,
+                                          command, type, subcommand_count);
+  } else {
+    shell_anomaly_stages_t stages = {0};
+    status = shell_anomaly_stages_parse(command_line, command_length, limits,
+                                        &stages);
+    if (status == SHELL_PROCESS_OK)
+      status = type ? build_typed_stages(&stages, limits, NULL, command, type,
+                                         subcommand_count)
+                    : shell_build_command_netseq_from_stages(
+                          &stages, limits, command, subcommand_count);
+    shell_anomaly_stages_free(&stages);
+  }
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     shell_netstring_buffer_free(command);
     shell_netstring_buffer_free(type);
@@ -2696,4 +2788,29 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
   }
   shell_source_operation_end();
   return status;
+}
+
+shell_process_status_t shell_build_command_netseq_buffer(
+    const char *command_line, size_t command_length,
+    const shell_process_limits_t *limits, shell_netstring_buffer_t *sequence,
+    size_t *subcommand_count) {
+  return build_anomaly_sequences(command_line, command_length, limits, sequence,
+                                 NULL, subcommand_count);
+}
+
+shell_process_status_t
+shell_build_type_netseq_buffer(const char *command_line, size_t command_length,
+                               const shell_process_limits_t *limits,
+                               shell_netstring_buffer_t *sequence,
+                               size_t *subcommand_count) {
+  return build_anomaly_sequences(command_line, command_length, limits, NULL,
+                                 sequence, subcommand_count);
+}
+
+shell_process_status_t shell_build_anomaly_netseqs_buffer(
+    const char *command_line, size_t command_length,
+    const shell_process_limits_t *limits, shell_netstring_buffer_t *command,
+    shell_netstring_buffer_t *type, size_t *subcommand_count) {
+  return build_anomaly_sequences(command_line, command_length, limits, command,
+                                 type, subcommand_count);
 }

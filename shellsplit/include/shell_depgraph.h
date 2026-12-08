@@ -176,10 +176,10 @@ typedef enum {
   /* An ENVVAR document records `name+=value`, not `name=value`. Its value
    * span is the appended source fragment, not the resulting variable value. */
   SHELL_DEP_DOC_FLAG_ENVVAR_APPEND = 1 << 4,
-  /* Internal expansion-aware construction retains original FILE path spelling
-   * and borrows a decoded, nonempty NUL-free pathname in value/value_len. It
-   * is data, never source to quote-remove. Ordinary public source-only parsers
-   * do not set this flag. */
+  /* The FILE node retains the original path spelling and borrows a decoded,
+   * nonempty NUL-free pathname in value/value_len. Use these bytes directly
+   * as a pathname. Resolution can come from an expansion resolver or a
+   * literal for-loop binding. */
   SHELL_DEP_DOC_FLAG_RESOLVED_PATH = 1 << 5,
   /* A reached redirect or file-command-substitution FILE operand was
    * statically empty after quote removal, or its resolved expansion yielded
@@ -322,19 +322,20 @@ typedef enum {
  * clamped to the maximum. A value of 1 is rejected because even the
  * NUL-terminated root path cannot fit; 0 selects the default. `workspace` is
  * caller-owned storage for parsing, predicate analysis and descriptor routes.
- * Logical ENV_READ names can borrow its source-analysis tail. Keep that storage
- * valid and unchanged while those names are used, or copy the names before
- * reusing it. Graphs without workspace-backed ENV_READ names retain no
- * workspace storage. Graph construction never retains names in temporary
- * thread-local scratch. Insufficient caller arena capacity returns EWORKSPACE.
+ * Logical ENV_READ names, pathnames resolved from literal loop bindings, and
+ * the scalar assignment table and its spans can borrow its source-analysis
+ * tail. Keep that storage valid and unchanged while using the borrowed data,
+ * or copy it before reusing the workspace. Insufficient caller arena capacity
+ * returns EWORKSPACE.
  * The workspace need not be initialized or cleared before parsing. Bytes beyond
  * shell_dep_workspace_size()'s fixed prefix serve as source scratch for
  * delimiter normalization, non-evicting subscript boundaries, compiled
  * conditional programs (even simple literal expressions), pattern evaluation
  * and compiled builtin-test programs.
- * shell_source_workspace_size(command_length, &bytes) gives a sufficient
- * extra capacity. Without this tail, source analysis can return EWORKSPACE
- * even for inputs without heredocs; retry with sufficient source scratch.
+ * shell_source_workspace_size(command_length, &bytes) gives the extra
+ * capacity for ordinary source analysis. A bounded literal loop can require
+ * additional scratch for assignments and per-iteration expansion results.
+ * Insufficient source scratch can cause EWORKSPACE even without heredocs.
  * The fixed prefix includes the operation's lexical index, independent of
  * parsing performed by application expansion callbacks, and temporary state
  * for reconstructing inherited descriptor routes at compound-group expansion
@@ -819,6 +820,10 @@ typedef struct {
 
 typedef struct {
   shell_dep_node_type_t type;
+  /* One-based occurrence of a source node in a bounded execution expansion.
+   * Zero means the source node executes at most once in this graph. Repeated
+   * occurrences borrow the same source spans but remain distinct nodes. */
+  uint32_t execution_ordinal;
   union {
     shell_dep_cmd_t cmd;
     shell_dep_doc_t doc;
@@ -856,6 +861,21 @@ typedef struct {
   uint32_t target_fd_name_len;
 } shell_dep_edge_t;
 
+/* Scalar assignment the shell would perform in a bounded loop.
+ * The decoded name and value are byte spans in the graph workspace. An
+ * empty value has length zero. All assignments to a name share one index.
+ * Under the modeled shell options, an assignment preserves the variable's
+ * export attribute. Later child processes receive the updated value if the
+ * variable was exported on entry. */
+typedef struct {
+  const char *name;
+  const char *value;
+  uint32_t name_len;
+  uint32_t value_len;
+  uint32_t variable_index; /* Less than SHELL_MAX_GROUPS */
+  uint32_t before_ordinal;
+} shell_dep_scalar_assignment_t;
+
 typedef struct {
   shell_dep_node_t nodes[SHELL_DEP_MAX_NODES];
   uint32_t node_count;
@@ -863,6 +883,12 @@ typedef struct {
   uint32_t edge_count;
   uint32_t status;
   shell_dep_cwd_buf_t cwd_buf; /* Fixed 16KB buffer for unique CWD strings */
+  /* Assignments in execution order. Before each command, apply the
+   * entries with before_ordinal <= the node's execution_ordinal, keeping
+   * the last value per name. The complete array gives the assignments
+   * through script exit. NULL when there are no assignments. */
+  const shell_dep_scalar_assignment_t *scalar_assignments;
+  uint32_t scalar_assignment_count;
 } shell_dep_graph_t;
 
 /**
@@ -887,7 +913,8 @@ typedef struct {
  * Pointers in the output graph (tokens, paths, names, values) reference the
  * original `cmd` string, except where a field's own contract says otherwise.
  * The caller must ensure `cmd` remains valid and unmodified for the lifetime
- * of the graph.
+ * of the graph. The scalar assignment table and its decoded spans borrow
+ * caller workspace, which must stay alive and unmodified while in use.
  *
  * Subshell parsing is internally limited to 16 levels (defense-in-depth).
  * Returns SHELL_DEP_EPARSE when that limit is exceeded.
@@ -1411,6 +1438,21 @@ typedef struct {
  * preconditions is invalid API use and is not checked at runtime.
  * Parsing errors that are detected before route resolution do not require
  * workspace.
+ * The graph entry points also admit scripts consisting of sequential and
+ * nested loops. A `for NAME in` loop requires a nonempty literal list.
+ * A `while` or `until` loop requires a literal `true` or `false` guard.
+ * A guard that enters the body requires a final unconditional `break`
+ * without arguments. Reached bodies may contain supported loops and simple
+ * commands that preserve the parent shell state.
+ * Analysis starts with Bash's default IFS and inherited standard descriptors.
+ * SEQ edges join the lowered command segments, including executed guards
+ * and breaks. A script requiring more than 16 iterations per loop or more
+ * than 64 lowered command stages across all depths returns
+ * SHELL_DEP_EUNMODELED.
+ * The work and graph limits still apply and can return SHELL_DEP_ETRUNC.
+ * A loop graph is published only on success. Resolved path arguments may
+ * borrow bytes from the workspace. Keep the workspace alive and do not reuse
+ * it while reading those bytes.
  *
  * Cost. Descriptor analysis is one forward interpretation over the execution
  * events, on one persistent state: hash-consed Patricia maps keyed by 32-bit
@@ -1419,7 +1461,9 @@ typedef struct {
  * live keys; a merge costs O(d log K) for the d keys that differ, with path
  * versions bounded per state; a child expansion starts from its parent's
  * checkpoint state in O(1) and pays only for what it uses; publication visits
- * each owner's own uses. The analysis is O(n log n) in the source size n.
+ * each owner's own uses. A literal loop repeats analysis of its body up to the
+ * fixed iteration and event limits under one source work budget. The
+ * analysis is O(n log n) in the source size n.
  * The scaling families in shellsplit/tests/depgraph_flow_test.c enforce this
  * per construct.
  */
@@ -1434,8 +1478,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * source bytes or edited metadata is invalid API use; no correspondence
  * check or second fast parse is performed. Successful supplied results also
  * establish byte admission, which graph construction does not repeat. Error
- * and truncated results retain their ordinary handling; truncation alone
- * does not establish byte admission. Graph construction still checks
+ * and truncated results retain their ordinary handling. When the lexical
+ * range table fills, graph construction can validate and lower a complete
+ * bounded loop without relying on the retained prefix for byte admission.
+ * Graph construction still checks
  * supported semantics and its resource limits. Borrowed source must outlive
  * the graph, and fast and out must be distinct. NULL fast requests ordinary
  * shell_dep_graph_parse() behavior. Other source/workspace contracts above

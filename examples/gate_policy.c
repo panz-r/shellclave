@@ -74,16 +74,21 @@ static sg_gate_t *example_gate(void) {
 }
 
 int main(void) {
-  static const char *const commands[] = {"git status --short",
-                                         "git reset --hard",
-                                         "git log --oneline",
-                                         "while true; do :; done",
-                                         "echo \"$(whoami)\"",
-                                         "echo \"$VALUE\"",
-                                         "echo ok >\"$OUT\"",
-                                         "git status --short >report.txt",
-                                         "echo \"$(whoami)\" >\"$OUT\"",
-                                         "echo ok < <(whoami)"};
+  static const struct {
+    const char *source;
+    sg_error_t expected_error;
+  } commands[] = {{"git status --short", SG_OK},
+                  {"git reset --hard", SG_OK},
+                  {"git log --oneline", SG_OK},
+                  {"for item in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do "
+                   "echo \"$item\"; done",
+                   SG_ERR_UNMODELED},
+                  {"echo \"$(whoami)\"", SG_OK},
+                  {"echo \"$VALUE\"", SG_OK},
+                  {"echo ok >\"$OUT\"", SG_OK},
+                  {"git status --short >report.txt", SG_OK},
+                  {"echo \"$(whoami)\" >\"$OUT\"", SG_OK},
+                  {"echo ok < <(whoami)", SG_OK}};
   sg_gate_t *gate = example_gate();
   if (!gate) {
     fputs("policy setup failed\n", stderr);
@@ -91,7 +96,8 @@ int main(void) {
   }
   int status = EXIT_SUCCESS;
   for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
-    size_t length = strlen(commands[i]);
+    const char *source = commands[i].source;
+    size_t length = strlen(source);
     size_t size = sg_gate_evaluate_size_hint(length);
     char *buffer = size == SIZE_MAX ? NULL : malloc(size);
     if (!buffer) {
@@ -101,10 +107,11 @@ int main(void) {
     }
     sg_result_t result = {.verdict = SG_VERDICT_UNDETERMINED};
     sg_error_t error =
-        sg_gate_evaluate(gate, commands[i], length, buffer, size, &result);
-    report_analysis(stdout, commands[i], error, &result);
-    if (error != SG_OK && error != SG_BLANK) {
-      fprintf(stderr, "evaluation error %d\n", error);
+        sg_gate_evaluate(gate, source, length, buffer, size, &result);
+    report_analysis(stdout, source, error, &result);
+    if (error != commands[i].expected_error) {
+      fprintf(stderr, "evaluation error %d; expected %d\n", error,
+              commands[i].expected_error);
       if (error == SG_ERR_MEMORY || error == SG_ERR_TRUNC)
         fputs("check capacity limits before retrying with a larger buffer\n",
               stderr);

@@ -6810,6 +6810,7 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
 typedef enum {
   SHELL_SOURCE_WORD_GENERIC,
   SHELL_SOURCE_WORD_ARGUMENT,
+  SHELL_SOURCE_WORD_FOR_LIST,
   SHELL_SOURCE_WORD_CONDITIONAL,
   SHELL_SOURCE_WORD_CASE,
   SHELL_SOURCE_WORD_HERESTRING,
@@ -6822,7 +6823,7 @@ typedef struct {
   bool leading_tilde; /* An unquoted, uncancelled leading tilde prefix. */
 } shell_source_word_expansion_t;
 
-/* Argument words, FILE redirect operands and conditional operands undergo
+/* Arguments, for-list words, FILE redirects and conditional operands use
  * Bash's assignment-shaped tilde expansion. Qualify the scalar or indexed
  * assignment spelling once, then track unquoted = and : in the word walk.
  * Conditional and here-string operands suppress pathname and brace expansion.
@@ -6853,6 +6854,7 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
   bool leading_prefix = false;
   size_t equals;
   bool assignment = (context == SHELL_SOURCE_WORD_ARGUMENT ||
+                     context == SHELL_SOURCE_WORD_FOR_LIST ||
                      context == SHELL_SOURCE_WORD_CONDITIONAL ||
                      context == SHELL_SOURCE_WORD_CASE ||
                      context == SHELL_SOURCE_WORD_DECLARATION) &&
@@ -6985,7 +6987,8 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
       }
       if ((c == '<' || c == '>') && shell_source_process_substitution_open(
                                         input, length, position, NULL)) {
-        if (context == SHELL_SOURCE_WORD_CASE)
+        if (context == SHELL_SOURCE_WORD_CASE ||
+            context == SHELL_SOURCE_WORD_FOR_LIST)
           return (shell_source_word_expansion_t){.dynamic = true};
         size_t after;
         if (tilde_only) {

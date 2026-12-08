@@ -10,9 +10,12 @@
  * substitution goes, and the growth of the analysis with nesting and chaining.
  */
 #include "../src/shell_depgraph_internal.h"
+#include "../src/shell_processor_internal.h"
+#include "../src/shell_source_runtime_internal.h"
 #include "depgraph_test_workspace.h"
 #include "graph_fixture.h"
 #include "shell_depgraph.h"
+#include "shell_sequence.h"
 #include "test_source_scans.h"
 #include "variant_table.h"
 #include <stdio.h>
@@ -22,13 +25,14 @@
 /* --- flow --- */
 static int flow_failures;
 
-#define CHECK(condition)                                                       \
+#define FLOW_CHECK(condition)                                                  \
   do {                                                                         \
     if (!(condition)) {                                                        \
       fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);     \
       flow_failures++;                                                         \
     }                                                                          \
   } while (0)
+#define CHECK(condition) FLOW_CHECK(condition)
 
 #define EV(kind, outcome) ((uint16_t)((kind) * 32 + (outcome)))
 #define MAX_EVENTS 4
@@ -1263,6 +1267,61 @@ static void scaling_check_import_edge_index(void) {
   shellsplit_graph_fixture_destroy(&fixture);
 }
 
+static void scaling_check_loops(void) {
+  static const struct {
+    const char *prefix, *unit, *body, *closer, *suffix;
+    unsigned first, last;
+  } families[] = {
+      {"", "for x in one; do ", "echo \"$x z\"; ", "done; ", "", 4, 32},
+      {"while false; do case x in\n", "a|b) :;;\n", "", "", "esac; done", 64,
+       512},
+  };
+  shellsplit_graph_fixture_t fixture;
+  if (!shellsplit_graph_fixture_init(&fixture, SHELLSPLIT_FIXTURE_SOURCE, 8192,
+                                     1, false, 0)) {
+    CHECK(false);
+    return;
+  }
+  for (size_t f = 0; f < sizeof(families) / sizeof(*families); ++f) {
+    size_t previous = 0;
+    for (unsigned count = families[f].first; count <= families[f].last;
+         count *= 2) {
+      char source[8192];
+      char *cursor = source;
+      const char *parts[] = {families[f].prefix, families[f].unit,
+                             families[f].body, families[f].closer,
+                             families[f].suffix};
+      unsigned repeats[] = {1, count, 1, count, 1};
+      for (size_t p = 0; p < sizeof(parts) / sizeof(*parts); ++p) {
+        size_t bytes = strlen(parts[p]);
+        for (unsigned i = 0; i < repeats[p]; ++i) {
+          memcpy(cursor, parts[p], bytes);
+          cursor += bytes;
+        }
+      }
+      size_t length = (size_t)(cursor - source);
+      shellsplit_test_source_scan_reset();
+      shell_dep_graph_t *graph = fixture.graph[0];
+      shell_dep_error_t status =
+          shell_dep_graph_parse(source, length, "/", &fixture.limits, graph);
+      size_t work = shellsplit_test_source_scan_work() + scaling_total_work();
+      if (getenv("FD_SCALING_REPORT") || status != SHELL_DEP_OK)
+        fprintf(stderr, "loop family %zu n=%u status=%d work=%zu\n", f, count,
+                status, work);
+      CHECK(status == SHELL_DEP_OK && shell_dep_graph_validate(graph).valid);
+      unsigned commands = 0;
+      for (uint32_t i = 0; i < graph->node_count; ++i)
+        commands += graph->nodes[i].type == SHELL_NODE_CMD;
+      CHECK(commands == 1);
+      CHECK(work > 0);
+      if (previous)
+        CHECK(work * 10 <= previous * 30);
+      previous = work;
+    }
+  }
+  shellsplit_graph_fixture_destroy(&fixture);
+}
+
 /* The join of versions is a union of persistent maps: nested conditionals
  * that each write a descriptor of their own join the version holding every
  * write inside with the entry version at every level. A join that walked the
@@ -1321,14 +1380,911 @@ static int run_scaling(int argc, char **argv) {
   scaling_check_nested_join();
   scaling_check_cwd_index();
   scaling_check_import_edge_index();
+  scaling_check_loops();
 #endif
   puts("fd scaling tests passed");
   return EXIT_SUCCESS;
 }
 #undef CHECK
 
+#define CHECK(condition) FLOW_CHECK(condition)
+
+static void check_for_plan_values(void) {
+  static const char source[] =
+      "for f in /tmp/divrr_baseline.log /tmp/divrr_fixed.log; do "
+      "echo \"== $f\"; sed -n '/^failures:$/,$p' $f | grep -E \"^    [a-z]\" | "
+      "sort -u; done";
+  static const char *const values[] = {"/tmp/divrr_baseline.log",
+                                       "/tmp/divrr_fixed.log"};
+  shell_loop_span_t span;
+  size_t count;
+  shell_source_operation_begin(source, sizeof(source) - 1);
+  shell_dep_for_plan_t plan;
+  shell_error_t parsed =
+      shell_tokenizer_loop_spans(source, sizeof(source) - 1, &span, 1, &count);
+  CHECK(parsed == SHELL_OK && count == 1);
+  if (parsed == SHELL_OK && count == 1) {
+    shell_dep_error_t prepared = shell_dep_for_prepare(source, &span, &plan);
+    CHECK(prepared == SHELL_DEP_OK);
+    if (prepared == SHELL_DEP_OK) {
+      CHECK(plan.name_length == 1 && plan.name[0] == 'f');
+      CHECK(plan.binding_count == 2 && plan.body.count == 4);
+      if (plan.binding_count == 2) {
+        for (size_t i = 0; i < 2; ++i) {
+          const shell_dep_for_binding_t *value = &plan.bindings[i];
+          size_t length = strlen(values[i]);
+          CHECK(value->word.first_length == length &&
+                memcmp(value->word.first, values[i], length) == 0);
+          CHECK(value->source_end - value->source_start == length &&
+                memcmp(source + value->source_start, values[i], length) == 0);
+        }
+      }
+      CHECK(source + plan.body_start + plan.body.cmds[0].start ==
+            strstr(source, "echo"));
+      CHECK(plan.body.cmds[2].type == SHELL_TYPE_PIPELINE);
+      CHECK(plan.body.cmds[3].type == SHELL_TYPE_PIPELINE);
+      CHECK(plan.event_count == 4);
+      if (plan.binding_count == 2 && plan.event_count == 4) {
+        static const char *const commands[] = {"echo", "sed", "grep", "sort"};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+        size_t body_scans = shellsplit_test_source_scan_work();
+#endif
+        for (uint32_t iteration = 0; iteration < 2; ++iteration)
+          for (uint32_t i = 0; i < 4; ++i) {
+            shell_dep_for_event_t event =
+                shell_dep_for_event_at(&plan, iteration, i);
+            CHECK(event.id == iteration * 4 + i);
+            CHECK(event.previous == (i ? event.id - 1 : UINT32_MAX));
+            CHECK(source + event.source_start == strstr(source, commands[i]));
+            CHECK(event.owner == SHELL_MAX_GROUPS + i);
+            CHECK((event.connector == SHELL_TYPE_PIPELINE) == (i >= 2));
+          }
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+        CHECK(shellsplit_test_source_scan_work() == body_scans);
+#endif
+      }
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+      shell_dep_limits_t limits;
+      bool workspace = shellsplit_test_dep_limits(NULL, &limits);
+      CHECK(workspace);
+      if (workspace)
+        CHECK(
+            shellsplit_test_for_flow_contract(limits.workspace, source, &plan));
+#endif
+    }
+
+    size_t mark = shell_source_scratch_mark();
+    shell_source_work_limit(2 * (span.body_end - span.body_start + 1) - 1);
+    CHECK(shell_dep_for_prepare(source, &span, &plan) == SHELL_DEP_ETRUNC);
+    CHECK(shell_source_work_exhausted());
+    CHECK(plan.binding_count == 0 && plan.bindings == NULL &&
+          plan.event_count == 0);
+    CHECK(shell_source_scratch_mark() == mark);
+  }
+  shell_source_operation_end();
+}
+
+static void check_for_plan_admission(void) {
+  static const struct {
+    const char *source;
+    shell_dep_error_t error;
+    size_t value_count;
+  } cases[] = {
+      {"for f in; do :; done", SHELL_DEP_OK, 0},
+      {"for fo\\\no in '' a\\ b $'a\\0b'c; do :; done", SHELL_DEP_OK, 3},
+      {"for f in \"$mode\"; do :; done", SHELL_DEP_EPARSE, 0},
+      {"for 'f' in a; do :; done", SHELL_DEP_EPARSE, 0},
+      {"for \232 in a; do :; done", SHELL_DEP_EPARSE, 0},
+      {"for f in a; do for g in b; do :; done; done", SHELL_DEP_EPARSE, 0},
+      {"for f in a; do cat <<EOF; done\ndata\nEOF\n", SHELL_DEP_EPARSE, 0},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_source_operation_begin(source, length);
+    shell_loop_span_t spans[2];
+    size_t count;
+    shell_dep_for_plan_t plan;
+    shell_error_t parsed =
+        shell_tokenizer_loop_spans(source, length, spans, 2, &count);
+    CHECK(parsed == SHELL_OK && count > 0);
+    if (parsed == SHELL_OK && count > 0) {
+      shell_dep_error_t prepared = shell_dep_for_prepare(source, spans, &plan);
+      CHECK(prepared == cases[i].error);
+      CHECK(plan.binding_count == cases[i].value_count);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+      if (prepared == SHELL_DEP_OK && plan.binding_count == 0) {
+        shell_dep_limits_t limits;
+        bool workspace = shellsplit_test_dep_limits(NULL, &limits);
+        CHECK(workspace);
+        if (workspace)
+          CHECK(shellsplit_test_for_flow_contract(limits.workspace, source,
+                                                  &plan));
+      }
+#endif
+      if (prepared == SHELL_DEP_OK && plan.binding_count == 3) {
+        CHECK(plan.name_length == 3 && memcmp(plan.name, "foo", 3) == 0);
+        CHECK(plan.bindings[0].word.first_length == 0);
+        CHECK(plan.bindings[1].word.first_length == 3 &&
+              memcmp(plan.bindings[1].word.first, "a b", 3) == 0);
+        CHECK(plan.bindings[2].word.first_length == 2 &&
+              memcmp(plan.bindings[2].word.first, "ac", 2) == 0);
+      }
+    }
+    shell_source_operation_end();
+  }
+}
+
+static void check_for_event_order(void) {
+  static const char source[] =
+      "for f in a b; do if test x; then echo a; else echo b; fi >out; done";
+  shell_loop_span_t span;
+  size_t count;
+  shell_source_operation_begin(source, sizeof(source) - 1);
+  shell_error_t parsed =
+      shell_tokenizer_loop_spans(source, sizeof(source) - 1, &span, 1, &count);
+  CHECK(parsed == SHELL_OK && count == 1);
+  if (parsed == SHELL_OK && count == 1) {
+    shell_dep_for_plan_t plan;
+    shell_dep_error_t prepared = shell_dep_for_prepare(source, &span, &plan);
+    CHECK(prepared == SHELL_DEP_OK);
+    if (prepared == SHELL_DEP_OK) {
+      /* The redirect is owned by the compound, and the else list follows
+       * the condition within this iteration. */
+      CHECK(plan.binding_count == 2 && plan.event_count == 4);
+      if (plan.binding_count == 2 && plan.event_count == 4) {
+        shell_dep_for_event_t group = shell_dep_for_event_at(&plan, 1, 0);
+        shell_dep_for_event_t condition = shell_dep_for_event_at(&plan, 1, 1);
+        shell_dep_for_event_t then = shell_dep_for_event_at(&plan, 1, 2);
+        shell_dep_for_event_t otherwise = shell_dep_for_event_at(&plan, 1, 3);
+        CHECK(group.owner == 0 && group.previous == UINT32_MAX);
+        CHECK(source + group.source_start == strstr(source, "if test"));
+        CHECK(condition.previous == UINT32_MAX);
+        CHECK(then.previous == condition.id &&
+              otherwise.previous == condition.id);
+      }
+    }
+  }
+  shell_source_operation_end();
+}
+
+static void check_for_event_capacity(void) {
+  static const char prefix[] = "for f in";
+  static const struct {
+    size_t words, events;
+    shell_dep_error_t expected;
+  } cases[] = {
+      {16, 1, SHELL_DEP_OK},         {17, 1, SHELL_DEP_EUNMODELED},
+      {16, 4, SHELL_DEP_OK},         {13, 5, SHELL_DEP_EUNMODELED},
+      {11, 6, SHELL_DEP_EUNMODELED},
+  };
+  char source[256];
+  unsigned char scratch[DEP_EXECUTION_EVENT_CAPACITY *
+                        (sizeof(shell_dep_for_binding_t) + 8)];
+  for (size_t test = 0; test < sizeof(cases) / sizeof(*cases); ++test) {
+    const size_t words = cases[test].words;
+    const size_t events = cases[test].events;
+    size_t length = sizeof(prefix) - 1;
+    memcpy(source, prefix, length);
+    for (size_t i = 0; i < words; ++i) {
+      source[length++] = ' ';
+      source[length++] = 'x';
+    }
+    memcpy(source + length, "; do", 4);
+    length += 4;
+    for (size_t i = 0; i < events; ++i) {
+      memcpy(source + length, " echo;", 6);
+      length += 6;
+    }
+    memcpy(source + length, " done", 5);
+    length += 5;
+
+    shell_source_operation_begin(source, length);
+    shell_source_workspace_scope_t workspace =
+        shell_source_workspace_begin(source, length, scratch, sizeof(scratch));
+    shell_loop_span_t span;
+    size_t count;
+    shell_error_t parsed =
+        shell_tokenizer_loop_spans(source, length, &span, 1, &count);
+    CHECK(parsed == SHELL_OK && count == 1);
+    if (parsed == SHELL_OK && count == 1) {
+      shell_dep_for_plan_t plan;
+      shell_dep_error_t prepared = shell_dep_for_prepare(source, &span, &plan);
+      CHECK(prepared == cases[test].expected);
+      CHECK(!shell_source_work_exhausted());
+      if (prepared == SHELL_DEP_OK) {
+        CHECK(plan.binding_count == words && plan.event_count == events);
+        shell_dep_for_event_t last = shell_dep_for_event_at(
+            &plan, plan.binding_count - 1, plan.event_count - 1);
+        CHECK(last.id == words * events - 1);
+        CHECK(last.previous == (events == 1 ? UINT32_MAX : last.id - 1));
+      } else {
+        CHECK(plan.binding_count == 0 && plan.event_count == 0);
+      }
+    }
+    shell_source_workspace_end(workspace);
+    shell_source_operation_end();
+
+    shell_parse_result_t fast;
+    const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                   .strict_mode = true};
+    parsed = shell_parse_fast(source, length, &strict, &fast);
+    CHECK(parsed == SHELL_OK && fast.count > 0 &&
+          (fast.cmds[0].features & SHELL_FEAT_LOOPS));
+    if (parsed != SHELL_OK)
+      continue;
+
+    shell_dep_limits_t limits;
+    if (!shellsplit_test_dep_limits(NULL, &limits)) {
+      CHECK(false);
+      continue;
+    }
+    shell_dep_graph_t graph;
+    uint8_t unresolved[SHELL_DEP_MAX_NODES];
+    shell_analysis_ir_t ir;
+    shell_dep_error_t status = shell_dep_graph_parse_with_fast_resolver(
+        source, length, "/tmp", &limits, &fast, &graph, NULL, unresolved, &ir);
+    CHECK(status == cases[test].expected);
+    if (status == SHELL_DEP_OK) {
+      size_t commands = 0;
+      for (uint32_t i = 0; i < graph.node_count; ++i) {
+        CHECK(graph.nodes[i].type != SHELL_NODE_GROUP);
+        commands += graph.nodes[i].type == SHELL_NODE_CMD;
+      }
+      CHECK(commands == words * events && ir.count == words);
+      CHECK(shell_dep_graph_validate(&graph).valid);
+    } else {
+      CHECK(graph.node_count == 0 && graph.edge_count == 0 &&
+            graph.cwd_buf.len == 0 && graph.status == SHELL_DEP_STATUS_ERROR);
+      CHECK(ir.count == 0 && ir.segments[0].source == NULL);
+    }
+  }
+}
+
+static void check_for_iteration_arguments(void) {
+  static const char source[] =
+      "for f in /tmp/divrr_baseline.log /tmp/divrr_fixed.log; do "
+      "echo \"== $f\"; sed -n '/^failures:$/,$p' $f | grep -E \"^    [a-z]\" | "
+      "sort -u; done";
+  static const char *const paths[] = {"/tmp/divrr_baseline.log",
+                                      "/tmp/divrr_fixed.log"};
+  unsigned char scratch[16384];
+  shell_source_operation_begin(source, sizeof(source) - 1);
+  shell_source_workspace_scope_t workspace = shell_source_workspace_begin(
+      source, sizeof(source) - 1, scratch, sizeof(scratch));
+  shell_loop_span_t span;
+  shell_dep_for_plan_t plan;
+  size_t count;
+  shell_error_t parsed =
+      shell_tokenizer_loop_spans(source, sizeof(source) - 1, &span, 1, &count);
+  CHECK(parsed == SHELL_OK && count == 1);
+  shell_dep_limits_t limits;
+  bool storage = shellsplit_test_dep_limits(NULL, &limits);
+  CHECK(storage);
+  if (parsed == SHELL_OK && count == 1 && storage) {
+    shell_dep_error_t prepared = shell_dep_for_prepare(source, &span, &plan);
+    CHECK(prepared == SHELL_DEP_OK);
+    if (prepared == SHELL_DEP_OK) {
+      shell_dep_for_arguments_t arguments;
+      CHECK(shell_dep_for_prepare_arguments(source, &plan, 0, false,
+                                            &arguments) == SHELL_DEP_EPARSE);
+      CHECK(arguments.resolver.expand == NULL);
+      for (size_t i = 0; i < plan.binding_count && i < 2; ++i) {
+        size_t mark = shell_source_scratch_mark();
+        shell_dep_error_t status =
+            shell_dep_for_prepare_arguments(source, &plan, i, true, &arguments);
+        CHECK(status == SHELL_DEP_OK && arguments.view.count == 2);
+        if (status == SHELL_DEP_OK) {
+          shell_dep_graph_t graph;
+          uint8_t unresolved[SHELL_DEP_MAX_NODES];
+          status = shell_dep_graph_parse_with_fast_resolver(
+              source + plan.body_start, plan.body_length, "/tmp", &limits,
+              &plan.body, &graph, &arguments.resolver, unresolved, NULL);
+          CHECK(status == SHELL_DEP_OK);
+          if (status == SHELL_DEP_OK) {
+            CHECK(shell_dep_graph_validate(&graph).valid);
+            unsigned paths_seen = 0, labels_seen = 0;
+            size_t len = strlen(paths[i]);
+            for (uint32_t j = 0; j < graph.node_count; ++j) {
+              const shell_dep_node_t *node = &graph.nodes[j];
+              if (node->type != SHELL_NODE_DOC ||
+                  !(node->doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
+                continue;
+              if (node->doc.value_len == len &&
+                  memcmp(node->doc.value, paths[i], len) == 0)
+                paths_seen++;
+              if (node->doc.value_len == len + 3 &&
+                  memcmp(node->doc.value, "== ", 3) == 0 &&
+                  memcmp(node->doc.value + 3, paths[i], len) == 0)
+                labels_seen++;
+            }
+            CHECK(paths_seen == 1 && labels_seen == 1);
+          }
+        }
+        shell_source_scratch_release(mark);
+      }
+      size_t mark = shell_source_scratch_mark();
+      shell_source_work_limit(0);
+      CHECK(shell_dep_for_prepare_arguments(source, &plan, 0, true,
+                                            &arguments) == SHELL_DEP_ETRUNC);
+      CHECK(arguments.resolver.expand == NULL && arguments.view.count == 0);
+      CHECK(shell_source_scratch_mark() == mark);
+    }
+  }
+  shell_source_workspace_end(workspace);
+  shell_source_operation_end();
+}
+
+static void check_unlowered_document_ordinals(void) {
+  static const char source[] = "X=1 cat <<<seed; [[ -e probe ]]; [[ a -nt b ]]";
+  shell_dep_graph_t graph;
+  for (uint32_t i = 0; i < SHELL_DEP_MAX_NODES; ++i)
+    graph.nodes[i].execution_ordinal = UINT32_MAX;
+  shell_dep_error_t status =
+      shell_dep_graph_parse(source, sizeof(source) - 1, "/tmp", NULL, &graph);
+  CHECK(status == SHELL_DEP_OK);
+  if (status != SHELL_DEP_OK)
+    return;
+  unsigned documents = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type == SHELL_NODE_DOC) {
+      CHECK(node->execution_ordinal == 0);
+      documents++;
+    }
+  }
+  CHECK(documents == 5);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+}
+
+static void check_standalone_for_graph(void) {
+  static const char source[] =
+      "# logs\nfor f in /tmp/divrr_baseline.log /tmp/divrr_fixed.log; do "
+      "echo \"== $f\"; sed -n '/^failures:$/,$p' $f | grep -E \"^    [a-z]\" | "
+      "sort -u; done; # finished\n";
+  static const char *const paths[] = {"/tmp/divrr_baseline.log",
+                                      "/tmp/divrr_fixed.log"};
+  shell_dep_graph_t graph;
+  shell_dep_error_t status =
+      shell_dep_graph_parse(source, sizeof(source) - 1, "/tmp", NULL, &graph);
+  CHECK(status == SHELL_DEP_OK);
+  if (status == SHELL_DEP_OK) {
+    shell_dep_graph_validation_t validation = shell_dep_graph_validate(&graph);
+    if (!validation.valid)
+      for (uint32_t i = 0; i < validation.error_count; ++i)
+        fprintf(stderr, "%s\n", validation.errors[i].msg);
+    CHECK(validation.valid);
+    unsigned commands[2] = {0}, files[2] = {0}, pipes[2] = {0};
+    unsigned bridges = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const shell_dep_node_t *node = &graph.nodes[i];
+      CHECK(node->type != SHELL_NODE_GROUP);
+      if (node->type == SHELL_NODE_CMD) {
+        uint32_t ordinal = node->execution_ordinal;
+        CHECK(ordinal == 1 || ordinal == 2);
+        if (ordinal == 1 || ordinal == 2)
+          commands[ordinal - 1]++;
+      }
+    }
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      const shell_dep_edge_t *edge = &graph.edges[i];
+      const shell_dep_node_t *from = &graph.nodes[edge->from],
+                             *to = &graph.nodes[edge->to];
+      if (from->type != SHELL_NODE_CMD || !from->execution_ordinal ||
+          from->execution_ordinal > 2)
+        continue;
+      uint32_t iteration = from->execution_ordinal - 1;
+      if (edge->type == SHELL_EDGE_PIPE) {
+        CHECK(to->type == SHELL_NODE_CMD &&
+              to->execution_ordinal == from->execution_ordinal);
+        pipes[iteration]++;
+      }
+      if (edge->type == SHELL_EDGE_SEQ && to->type == SHELL_NODE_CMD &&
+          from->execution_ordinal == 1 && to->execution_ordinal == 2)
+        bridges++;
+      if (edge->type == SHELL_EDGE_ARG && to->type == SHELL_NODE_DOC &&
+          to->doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH &&
+          to->doc.value_len == strlen(paths[iteration]) &&
+          memcmp(to->doc.value, paths[iteration], to->doc.value_len) == 0) {
+        CHECK(to->execution_ordinal == from->execution_ordinal);
+        files[iteration]++;
+      }
+      CHECK(edge->type != SHELL_EDGE_GROUP);
+    }
+    CHECK(commands[0] == 4 && commands[1] == 4);
+    CHECK(files[0] == 1 && files[1] == 1);
+    CHECK(pipes[0] == 2 && pipes[1] == 2);
+    CHECK(bridges == 1);
+  }
+  shell_parse_result_t fast;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_error_t parsed =
+      shell_parse_fast(source, sizeof(source) - 1, &strict, &fast);
+  CHECK(parsed == SHELL_OK);
+  if (parsed == SHELL_OK) {
+    status = shell_dep_graph_parse_with_fast(source, sizeof(source) - 1, "/tmp",
+                                             NULL, &fast, &graph);
+    CHECK(status == SHELL_DEP_OK);
+    if (status == SHELL_DEP_OK)
+      CHECK(shell_dep_graph_validate(&graph).valid);
+  }
+  shell_dep_limits_t resolved_limits;
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  CHECK(shellsplit_test_dep_limits(NULL, &resolved_limits));
+  status = shell_dep_graph_parse_resolved(source, sizeof(source) - 1, "/tmp",
+                                          &resolved_limits, &graph, NULL, NULL,
+                                          unresolved);
+  CHECK(status == SHELL_DEP_OK);
+  if (status == SHELL_DEP_OK)
+    CHECK(shell_dep_graph_validate(&graph).valid);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_nodes = 6;
+  CHECK(shell_dep_graph_parse(source, sizeof(source) - 1, "/tmp", &limits,
+                              &graph) == SHELL_DEP_ETRUNC);
+  CHECK(graph.node_count == 0 && graph.edge_count == 0);
+
+  static const char *const unsupported[] = {
+      "for f in a; do cd /tmp; done",
+      "for f in a; do :; done >output",
+      "for f in a; do :; done; echo after",
+      "false; for f in a; do :; done",
+      "for f in; do :; done",
+      "for f in a; do read f; done",
+  };
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
+    CHECK(shell_dep_graph_parse(unsupported[i], strlen(unsupported[i]), "/tmp",
+                                NULL, &graph) == SHELL_DEP_EPARSE);
+    CHECK(graph.node_count == 0 && graph.edge_count == 0);
+  }
+
+  static const char repeated_path[] =
+      "for f in a b; do cat /tmp/repeated; done";
+  status = shell_dep_graph_parse(repeated_path, sizeof(repeated_path) - 1,
+                                 "/tmp", NULL, &graph);
+  CHECK(status == SHELL_DEP_OK);
+  if (status == SHELL_DEP_OK) {
+    shell_dep_graph_validation_t validation = shell_dep_graph_validate(&graph);
+    if (!validation.valid)
+      for (uint32_t i = 0; i < validation.error_count; ++i)
+        fprintf(stderr, "%s\n", validation.errors[i].msg);
+    CHECK(validation.valid);
+  }
+}
+
+static void check_for_anomaly_stages(void) {
+  static const char source[] =
+      "for f in /tmp/input label; do for opt in -n '*'; do "
+      "cat \"$f\" \"$opt\" | sort -u; done; done";
+  static const char raw_expected[] =
+      "3:cat,4:sort,3:cat,4:sort,3:cat,4:sort,3:cat,4:sort,";
+  static const char typed_expected[] =
+      "17:3:cat,2:AP,3:OPT,,13:4:sort,3:OPT,,"
+      "17:3:cat,2:AP,3:STR,,13:4:sort,3:OPT,,"
+      "18:3:cat,3:STR,3:OPT,,13:4:sort,3:OPT,,"
+      "18:3:cat,3:STR,3:STR,,13:4:sort,3:OPT,,";
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  shell_dep_limits_t limits;
+  if (!shellsplit_test_dep_limits(NULL, &limits) ||
+      shell_parse_fast(source, sizeof(source) - 1, &strict, &fast) !=
+          SHELL_OK) {
+    CHECK(false);
+    return;
+  }
+  shell_dep_graph_t graph;
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  shell_analysis_ir_t ir;
+  shell_dep_error_t parsed = shell_dep_graph_parse_with_fast_resolver(
+      source, sizeof(source) - 1, "/tmp", &limits, &fast, &graph, NULL,
+      unresolved, &ir);
+  CHECK(parsed == SHELL_DEP_OK);
+  if (parsed != SHELL_DEP_OK)
+    return;
+  shell_netstring_buffer_t raw = {0}, typed = {0};
+  size_t count = 0;
+  shell_source_operation_begin(source, sizeof(source) - 1);
+  shell_process_status_t status = shell_build_anomaly_netseqs_from_ir(
+      &ir, NULL, NULL, &raw, &typed, &count);
+  CHECK(status == SHELL_PROCESS_OK && count == 8);
+  if (status == SHELL_PROCESS_OK) {
+    CHECK(raw.length == sizeof(raw_expected) - 1 &&
+          memcmp(raw.data, raw_expected, raw.length) == 0);
+    CHECK(typed.length == sizeof(typed_expected) - 1 &&
+          memcmp(typed.data, typed_expected, typed.length) == 0);
+  }
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
+  shell_source_operation_end();
+
+  CHECK(shell_build_anomaly_netseqs_buffer(source, sizeof(source) - 1, NULL,
+                                           &raw, &typed,
+                                           &count) == SHELL_PROCESS_OK);
+  CHECK(count == 8 && raw.length == sizeof(raw_expected) - 1 &&
+        typed.length == sizeof(typed_expected) - 1 &&
+        !memcmp(raw.data, raw_expected, raw.length) &&
+        !memcmp(typed.data, typed_expected, typed.length));
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
+  CHECK(shell_build_command_netseq_buffer(source, sizeof(source) - 1, NULL,
+                                          &raw, &count) == SHELL_PROCESS_OK);
+  CHECK(count == 8 && raw.length == sizeof(raw_expected) - 1 &&
+        !memcmp(raw.data, raw_expected, raw.length));
+  shell_netstring_buffer_free(&raw);
+  CHECK(shell_build_type_netseq_buffer(source, sizeof(source) - 1, NULL, &typed,
+                                       &count) == SHELL_PROCESS_OK);
+  CHECK(count == 8 && typed.length == sizeof(typed_expected) - 1 &&
+        !memcmp(typed.data, typed_expected, typed.length));
+  shell_netstring_buffer_free(&typed);
+  const shell_process_limits_t small = {.max_string_bytes = 4,
+                                        .max_total_bytes = 4};
+  CHECK(shell_build_anomaly_netseqs_buffer(source, sizeof(source) - 1, &small,
+                                           &raw, &typed, &count) ==
+        SHELL_PROCESS_EOUTPUT_LIMIT);
+  CHECK(!count && !raw.data && !typed.data);
+}
+
+static void check_loop_recovery_and_workspace(void) {
+  static const char outer[] =
+      "for i in a b c d; do for j in a b c d e f g h i j k l m n o p; do ";
+  static const char inner[] = "for k in x; do ";
+  static const char tail[] = " done;";
+  char source[1024];
+  char *cursor = source;
+  memcpy(cursor, outer, sizeof(outer) - 1);
+  cursor += sizeof(outer) - 1;
+  for (size_t i = 0; i < 30; ++i) {
+    memcpy(cursor, inner, sizeof(inner) - 1);
+    cursor += sizeof(inner) - 1;
+  }
+  char *body = cursor;
+  memcpy(cursor, "echo ok;", 8);
+  cursor += 8;
+  for (size_t i = 0; i < 32; ++i) {
+    memcpy(cursor, tail, sizeof(tail) - 1);
+    cursor += sizeof(tail) - 1;
+  }
+  size_t length = (size_t)(cursor - source);
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t fast;
+  CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_ETRUNC &&
+        fast.count == SHELL_MAX_SUBCOMMANDS);
+  shell_dep_limits_t limits;
+  bool storage = shellsplit_test_dep_limits(NULL, &limits);
+  CHECK(storage);
+  if (storage) {
+    shell_dep_graph_t graph;
+    shell_dep_error_t status = shell_dep_graph_parse_with_fast(
+        source, length, "/tmp", &limits, &fast, &graph);
+    CHECK(status == SHELL_DEP_OK);
+    if (status == SHELL_DEP_OK) {
+      CHECK(shell_dep_graph_validate(&graph).valid);
+      uint32_t stages = 0;
+      for (uint32_t i = 0; i < graph.node_count; ++i)
+        if (graph.nodes[i].type == SHELL_NODE_CMD)
+          CHECK(graph.nodes[i].execution_ordinal == ++stages);
+      CHECK(stages == 64);
+    }
+
+    memcpy(body, "echo $n;", 8);
+    CHECK(shell_parse_fast(source, length, &strict, &fast) == SHELL_ETRUNC &&
+          fast.count == SHELL_MAX_SUBCOMMANDS);
+    CHECK(shell_dep_graph_parse(source, length, "/tmp", &limits, &graph) ==
+          SHELL_DEP_EPARSE);
+    CHECK(shell_dep_graph_parse_with_fast(source, length, "/tmp", &limits,
+                                          &fast, &graph) == SHELL_DEP_EPARSE);
+    CHECK(!graph.node_count && !graph.edge_count &&
+          graph.status == SHELL_DEP_STATUS_ERROR);
+  }
+
+#define DENSE_LOOP_BODY                                                        \
+  "for value in 0123456789abcdef0123456789abcdef; do "                         \
+  "for i in a b c d; do for j in a b c d e f g h i j k l m n o p; "            \
+  "do echo"
+#define FOUR_ARGS " \"$value\" \"$value\" \"$value\" \"$value\""
+#define FOUR_AFFIXED_ARGS " \"$value z\" \"z $value\" \"$value z\" \"z $value\""
+  static const char *const dense[] = {
+      DENSE_LOOP_BODY FOUR_ARGS FOUR_ARGS FOUR_ARGS FOUR_ARGS
+      "; done; done; done",
+      DENSE_LOOP_BODY FOUR_AFFIXED_ARGS FOUR_AFFIXED_ARGS
+          FOUR_AFFIXED_ARGS FOUR_AFFIXED_ARGS "; done; done; done"};
+#undef DENSE_LOOP_BODY
+#undef FOUR_ARGS
+#undef FOUR_AFFIXED_ARGS
+  for (size_t i = 0; i < sizeof(dense) / sizeof(*dense); ++i) {
+    shell_netstring_buffer_t raw = {0}, typed = {0};
+    size_t count = 0;
+    CHECK(shell_build_anomaly_netseqs_buffer(dense[i], strlen(dense[i]), NULL,
+                                             &raw, &typed,
+                                             &count) == SHELL_PROCESS_OK);
+    CHECK(count == 64 && raw.length == 64 * 7 && typed.length > raw.length);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
+  }
+}
+
+static void check_nested_for_graph(void) {
+#define SIXTEEN_STAGE_LOOP                                                     \
+  "for i in a b c d e f g h i j k l m n o p; do echo \"$i\"; done\n"
+  static const char sequential[] = SIXTEEN_STAGE_LOOP SIXTEEN_STAGE_LOOP
+      SIXTEEN_STAGE_LOOP SIXTEEN_STAGE_LOOP;
+  static const char sequential_over[] = SIXTEEN_STAGE_LOOP SIXTEEN_STAGE_LOOP
+      SIXTEEN_STAGE_LOOP SIXTEEN_STAGE_LOOP "for i in a; do echo \"$i\"; done";
+#undef SIXTEEN_STAGE_LOOP
+  static const char at_limit[] =
+      "for i in a b c d; do for j in a b c d e f g h; do echo \"$i\"; done; "
+      "for k in a b c d e f g h; do echo \"$k\"; done; done";
+  static const char over_limit[] =
+      "for i in a b c d; do for j in a b c d e f g h; do echo \"$i\"; done; "
+      "for k in a b c d e f g h; do echo \"$k\"; done; echo after; done";
+  static const char graph_source[] =
+      "for i in /tmp/a /tmp/b; do for j in x; do for k in -u; do "
+      "cat \"$i\" | sort \"$k\"; done; done; done";
+  static const struct {
+    const char *source;
+    shell_dep_error_t status;
+    size_t commands, pipes;
+  } cases[] = {
+      {sequential, SHELL_DEP_OK, 64, 0},
+      {sequential_over, SHELL_DEP_EUNMODELED, 0, 0},
+      {at_limit, SHELL_DEP_OK, 64, 0},
+      {over_limit, SHELL_DEP_EUNMODELED, 0, 0},
+      {graph_source, SHELL_DEP_OK, 4, 2},
+      {"for i in a; do for j in x; do echo \"$j\"; done >output; done",
+       SHELL_DEP_EPARSE, 0, 0},
+      {"for i in a; do for j in x; do echo \"$j\"; done && echo after; done",
+       SHELL_DEP_EPARSE, 0, 0},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    graph.node_count = graph.edge_count = UINT32_MAX;
+    shell_dep_error_t status =
+        shell_dep_graph_parse(source, strlen(source), "/tmp", NULL, &graph);
+    CHECK(status == cases[i].status);
+    if (status != SHELL_DEP_OK) {
+      CHECK(!graph.node_count && !graph.edge_count);
+      continue;
+    }
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    size_t commands = 0, pipes = 0, sequence = 0, paths = 0;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      const shell_dep_node_t *node = &graph.nodes[j];
+      CHECK(node->type != SHELL_NODE_GROUP);
+      commands += node->type == SHELL_NODE_CMD;
+      if (node->type == SHELL_NODE_DOC &&
+          (node->doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+        const char *expected = paths == 0 ? "/tmp/a" : "/tmp/b";
+        CHECK(node->doc.value_len == strlen(expected) &&
+              memcmp(node->doc.value, expected, node->doc.value_len) == 0);
+        paths++;
+      }
+    }
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      pipes += graph.edges[j].type == SHELL_EDGE_PIPE;
+      sequence += graph.edges[j].type == SHELL_EDGE_SEQ;
+      CHECK(graph.edges[j].type != SHELL_EDGE_GROUP);
+    }
+    CHECK(commands == cases[i].commands && pipes == cases[i].pipes);
+    CHECK(sequence + pipes + 1 == commands);
+    CHECK(paths == cases[i].pipes);
+  }
+}
+
+static void check_guarded_loop_graph(void) {
+#define MIXED_LOOP_AT_LIMIT                                                    \
+  "for f in a b c d e f g h i j k l m n o p; do "                              \
+  "while true; do echo \"$f\"; echo \"$f\"; break; done; done"
+  static const struct {
+    const char *source;
+    shell_dep_error_t status;
+    size_t commands;
+  } cases[] = {
+      {"while false; do echo skipped; done", SHELL_DEP_OK, 1},
+      {"until true; do echo skipped; done", SHELL_DEP_OK, 1},
+      {"while true; do echo reached; break; done", SHELL_DEP_OK, 3},
+      {"while true; do break; done", SHELL_DEP_OK, 2},
+      {"until false\ndo echo reached\nbreak\ndone", SHELL_DEP_OK, 3},
+      {"while true; do for f in a b; do echo \"$f\"; done; break; done",
+       SHELL_DEP_OK, 4},
+      {"while false; do while true; do echo skipped; done; done; "
+       "until true; do echo skipped; done",
+       SHELL_DEP_OK, 2},
+      {MIXED_LOOP_AT_LIMIT, SHELL_DEP_OK, 64},
+      {MIXED_LOOP_AT_LIMIT "; until true; do echo skipped; done",
+       SHELL_DEP_EUNMODELED, 0},
+      {"while true; do echo forever; done", SHELL_DEP_EUNMODELED, 0},
+      {"while test -e path; do break; done", SHELL_DEP_EUNMODELED, 0},
+      {"until false; do echo x | break; done", SHELL_DEP_EUNMODELED, 0},
+      {"while true; do break 2; done", SHELL_DEP_EUNMODELED, 0},
+  };
+#undef MIXED_LOOP_AT_LIMIT
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    graph.node_count = graph.edge_count = UINT32_MAX;
+    shell_dep_error_t status =
+        shell_dep_graph_parse(source, strlen(source), "/tmp", NULL, &graph);
+    if (status != cases[i].status)
+      fprintf(stderr, "%s: %s\n", source, shell_dep_error_string(status));
+    CHECK(status == cases[i].status);
+    if (status != SHELL_DEP_OK) {
+      CHECK(!graph.node_count && !graph.edge_count);
+      continue;
+    }
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    size_t commands = 0, sequence = 0;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      CHECK(graph.nodes[j].type != SHELL_NODE_GROUP);
+      commands += graph.nodes[j].type == SHELL_NODE_CMD;
+    }
+    for (uint32_t j = 0; j < graph.edge_count; ++j)
+      sequence += graph.edges[j].type == SHELL_EDGE_SEQ;
+    CHECK(commands == cases[i].commands && sequence + 1 == commands);
+  }
+  static const char *const unsupported[] = {
+      "while true; do break & done",
+      "while true; do false && break; done",
+      "while true; do break; done >output",
+      "while true; do break; done | cat",
+      "while false; do echo no && ; done",
+  };
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
+    const char *source = unsupported[i];
+    CHECK(shell_dep_graph_parse(source, strlen(source), "/tmp", NULL, &graph) !=
+          SHELL_DEP_OK);
+    CHECK(!graph.node_count && !graph.edge_count);
+  }
+
+  static const char *const invalid[] = {
+      "while false; do ( ); done",
+      "while false; do time (); done",
+      "while false; do time -p (); done",
+      "while false; do time -- (); done",
+      "until true; do (\n); done",
+      "while false; do if true; then ( ); fi; done",
+  };
+  const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                 .strict_mode = true};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    const char *source = invalid[i];
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(source, strlen(source), &strict, &fast) ==
+          SHELL_EPARSE);
+    CHECK(shell_dep_graph_parse(source, strlen(source), "/tmp", NULL, &graph) ==
+          SHELL_DEP_EPARSE);
+    CHECK(!graph.node_count && !graph.edge_count && !graph.scalar_assignments);
+  }
+  static const char function[] = "while false; do helper() { :; }; done";
+  shell_parse_result_t fast;
+  CHECK(shell_parse_fast(function, sizeof(function) - 1, &strict, &fast) ==
+        SHELL_OK);
+}
+
+static void check_loop_scalar_assignments(void) {
+  static const char source[] =
+      "while false; do for SAMPLE in skipped; do :; done; done; "
+      "for SAMPLE in one two; do /usr/bin/printenv SAMPLE; "
+      "for SAMPLE in inner; do /usr/bin/printenv SAMPLE; done; "
+      "/usr/bin/printenv SAMPLE; done; "
+      "for OTHER in ''; do /usr/bin/printenv SAMPLE; done";
+  static const struct {
+    const char *name, *value;
+    uint32_t ordinal, variable;
+  } expected[] = {{"SAMPLE", "one", 2, 0},
+                  {"SAMPLE", "inner", 3, 0},
+                  {"SAMPLE", "two", 5, 0},
+                  {"SAMPLE", "inner", 6, 0},
+                  {"OTHER", "", 8, 1}};
+  shell_dep_graph_t graph;
+  shell_dep_error_t status =
+      shell_dep_graph_parse(source, sizeof(source) - 1, "/tmp", NULL, &graph);
+  CHECK(status == SHELL_DEP_OK);
+  if (status != SHELL_DEP_OK)
+    return;
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(graph.scalar_assignment_count == sizeof(expected) / sizeof(*expected));
+  if (graph.scalar_assignment_count == sizeof(expected) / sizeof(*expected)) {
+    for (uint32_t i = 0; i < graph.scalar_assignment_count; ++i) {
+      const shell_dep_scalar_assignment_t *assignment =
+          &graph.scalar_assignments[i];
+      CHECK(assignment->before_ordinal == expected[i].ordinal);
+      CHECK(assignment->variable_index == expected[i].variable);
+      CHECK(assignment->name_len == strlen(expected[i].name) &&
+            !memcmp(assignment->name, expected[i].name, assignment->name_len));
+      CHECK(
+          assignment->value_len == strlen(expected[i].value) &&
+          !memcmp(assignment->value, expected[i].value, assignment->value_len));
+    }
+  }
+  CHECK(shell_dep_graph_parse(":", 1, "/tmp", NULL, &graph) == SHELL_DEP_OK);
+  CHECK(!graph.scalar_assignment_count && !graph.scalar_assignments);
+}
+
+static void check_for_argument_boundaries(void) {
+  static const struct {
+    const char *source;
+    bool default_ifs;
+    shell_dep_error_t expected;
+  } cases[] = {
+      {"for f in 'a b'; do echo \"prefix ${f} suffix\"; done", false,
+       SHELL_DEP_OK},
+      {"for f in ''; do echo \"$f\"; done", false, SHELL_DEP_OK},
+      {"for f in 'a b'; do echo $f; done", true, SHELL_DEP_EPARSE},
+      {"for f in '*'; do echo $f; done", true, SHELL_DEP_EPARSE},
+      {"for f in a; do echo \"${f:-other}\"; done", true, SHELL_DEP_EPARSE},
+      {"for f in a; do echo \"$f$g\"; done", true, SHELL_DEP_EPARSE},
+      {"for f in a; do f=b; echo \"$f\"; done", true, SHELL_DEP_EPARSE},
+      {"for f in a; do read f; echo \"$f\"; done", true, SHELL_DEP_EPARSE},
+      {"for f in a; do echo \"$f\" >out; done", true, SHELL_DEP_EPARSE},
+      {"for _ in a; do echo \"$_\"; done", true, SHELL_DEP_EPARSE},
+  };
+  unsigned char scratch[8192];
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_source_operation_begin(source, length);
+    shell_source_workspace_scope_t workspace =
+        shell_source_workspace_begin(source, length, scratch, sizeof(scratch));
+    shell_loop_span_t span;
+    size_t count;
+    shell_error_t parsed =
+        shell_tokenizer_loop_spans(source, length, &span, 1, &count);
+    CHECK(parsed == SHELL_OK && count == 1);
+    if (parsed == SHELL_OK && count == 1) {
+      shell_dep_for_plan_t plan;
+      shell_dep_error_t prepared = shell_dep_for_prepare(source, &span, &plan);
+      CHECK(prepared == SHELL_DEP_OK);
+      if (prepared == SHELL_DEP_OK) {
+        shell_dep_for_arguments_t arguments;
+        shell_dep_error_t status = shell_dep_for_prepare_arguments(
+            source, &plan, 0, cases[i].default_ifs, &arguments);
+        CHECK(status == cases[i].expected);
+        if (status == SHELL_DEP_OK) {
+          CHECK(arguments.view.count == 1 && arguments.resolver.expand != NULL);
+          if (plan.bindings[0].word.first_length == 0 &&
+              arguments.resolver.expand) {
+            const char *word = strstr(source, "\"$f\"");
+            shell_dep_expand_request_t request = {
+                .word = word,
+                .word_length = 4,
+                .purpose = SHELL_EXPAND_WORD_ARGUMENT,
+                .eligible = true};
+            const shell_dep_word_value_t *value =
+                arguments.resolver.expand(&request, arguments.resolver.context);
+            CHECK(value && value->resolved && value->count == 1 &&
+                  value->first_length == 0 && value->length == 3 &&
+                  memcmp(value->netargv, "0:,", 3) == 0);
+          }
+        } else {
+          CHECK(arguments.view.count == 0 && arguments.resolver.expand == NULL);
+        }
+      }
+    }
+    shell_source_workspace_end(workspace);
+    shell_source_operation_end();
+  }
+}
+
+#undef CHECK
+
 int main(int argc, char **argv) {
   int status = 0;
+  check_for_plan_values();
+  check_for_plan_admission();
+  check_for_event_order();
+  check_for_event_capacity();
+  check_for_iteration_arguments();
+  check_for_argument_boundaries();
+  check_unlowered_document_ordinals();
+  check_standalone_for_graph();
+  check_nested_for_graph();
+  check_guarded_loop_graph();
+  check_loop_scalar_assignments();
+  check_for_anomaly_stages();
+  check_loop_recovery_and_workspace();
   status |= run_flow(argc, argv);
   status |= run_scaling(argc, argv);
   return status != 0;

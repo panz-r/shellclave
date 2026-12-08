@@ -50,6 +50,7 @@ static SHELL_NONNULL(1, 5, 9) void dep_add_file_test(
   }
   uint32_t document = graph->node_count++;
   graph->nodes[document].type = SHELL_NODE_DOC;
+  graph->nodes[document].execution_ordinal = 0;
   graph->nodes[document].doc =
       (shell_dep_doc_t){.kind = SHELL_DOC_FILE,
                         .path = source->start,
@@ -129,6 +130,7 @@ static SHELL_NONNULL(1, 5, 7) void dep_add_file_comparison(
   for (unsigned i = 0; i < 2; ++i) {
     uint32_t document = graph->node_count++;
     graph->nodes[document].type = SHELL_NODE_DOC;
+    graph->nodes[document].execution_ordinal = 0;
     graph->nodes[document].doc = (shell_dep_doc_t){
         .kind = SHELL_DOC_FILE,
         .path = operands[i].source.start,

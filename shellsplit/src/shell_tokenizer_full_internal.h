@@ -171,6 +171,49 @@ shell_error_t shell_tokenizer_syntax_status(const char *input,
                                             size_t input_length,
                                             bool require_complete);
 
+typedef enum {
+  SHELL_LOOP_FOR_LIST,
+  SHELL_LOOP_WHILE,
+  SHELL_LOOP_UNTIL,
+} shell_loop_kind_t;
+
+typedef struct {
+  size_t start, end; /* opening keyword through done, excluding redirects */
+  size_t name_start, name_end;
+  size_t words_start, words_end; /* after in, before the list separator */
+  size_t body_start, body_end;   /* after do, before done */
+  size_t literal_word_count;     /* meaningful only for a literal list */
+  bool literal;
+  shell_loop_kind_t kind;
+  size_t guard_start, guard_end; /* after while/until, before do */
+} shell_loop_span_t;
+
+/* Collect explicit for-list and while/until spans in source order during
+ * strict syntax validation. Offsets refer to input. This walk includes
+ * nested compounds in the same list. Substitutions have separate lists and
+ * are validated without contributing records here. A literal list has one
+ * value per source word after quote removal. An empty list has no values.
+ * Lists that require expansion still have spans but are marked nonliteral.
+ * These spans do not establish that the name is assignable or that the
+ * body can be evaluated. A heredoc may have data beyond the body span.
+ *
+ * spans provides capacity records (NULL if capacity is zero), and count
+ * points to separate writable storage. Failure, including SHELL_ETRUNC on
+ * insufficient capacity, sets count to zero and qualifies no records. */
+shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
+                                         shell_loop_span_t *spans,
+                                         size_t capacity, size_t *count)
+    SHELL_NONNULL(1, 5);
+
+/* Find the next word in a qualified explicit for-list span. cursor starts
+ * at words_start or the preceding word's end. At the end of the list,
+ * including a trailing comment, start and end both equal words_end. Framing
+ * failure returns false; callers propagate source-work exhaustion separately.
+ */
+bool shell_tokenizer_for_list_word(const char *input, size_t words_end,
+                                   size_t cursor, size_t *start, size_t *end)
+    SHELL_NONNULL(1, 4, 5);
+
 /* Identify a leading pipeline-modifier span that belongs to a directly timed
  * or negated compound command. The returned half-open span excludes the `{`,
  * `(`, or `if` opener. This internal bridge lets C++ differential tests use

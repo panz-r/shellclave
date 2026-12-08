@@ -339,7 +339,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   shell_tokenizer_init_prechecked(&lexer, source, length);
   uint32_t current = UINT32_MAX, groups[SHELL_MAX_GROUPS];
   /* Per open group: which reserved-word compound owns its current list. */
-  shell_group_kind_t group_kind[SHELL_MAX_GROUPS];
+  enum { SOURCE_GROUP_LOOP = SHELL_GROUP_CASE << 1 };
+  uint8_t group_kind[SHELL_MAX_GROUPS];
   bool case_pending[SHELL_MAX_GROUPS];
   uint16_t case_arms[SHELL_MAX_GROUPS];
   bool group_has_stage[SHELL_MAX_GROUPS] = {false};
@@ -575,6 +576,82 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         (structure->kind == SHELL_KEYWORD_IF ||
          structure->kind == SHELL_KEYWORD_CASE))
       structure = NULL;
+    bool inside_loop = group_count && group_kind[top] == SOURCE_GROUP_LOOP;
+    if (structure && current == UINT32_MAX && keyword_end != length &&
+        (structure->kind == SHELL_KEYWORD_FOR ||
+         structure->kind == SHELL_KEYWORD_WHILE ||
+         structure->kind == SHELL_KEYWORD_UNTIL)) {
+      if (group_count == SHELL_MAX_GROUPS) {
+        collector->failure = SHELL_SOURCE_TRUNCATED;
+        return false;
+      }
+      bool for_list = structure->kind == SHELL_KEYWORD_FOR;
+      uint32_t id =
+          header_new(collector, base + start, depth + group_count, true);
+      if (id == UINT32_MAX)
+        return false;
+      PLACE_IN_LIST(id);
+      empty_time = false;
+      group_kind[group_count] = SOURCE_GROUP_LOOP;
+      group_role[group_count] =
+          for_list ? SHELL_RANGE_ROLE_NONE : SHELL_RANGE_ROLE_CONDITION;
+      group_arm[group_count] = 0;
+      header_finish(collector, id, base + length);
+      groups[group_count++] = id;
+      covered = keyword_end;
+      allow_prefix = true;
+      continuation = false;
+      if (!for_list)
+        continue;
+
+      shell_loop_span_t header;
+      size_t document_start;
+      shell_source_status_t status =
+          shell_source_draft_for_header(&lexer, &header, &document_start);
+      if (document_start && document_count) {
+        if (!collect_heredoc_bodies(collector, body, documents, document_count,
+                                    length, document_start))
+          return false;
+        document_count = 0;
+      }
+      collector->header = id;
+      for (size_t cursor = header.words_start; cursor < header.words_end;) {
+        size_t word, word_end;
+        if (!shell_tokenizer_for_list_word(source, header.words_end, cursor,
+                                           &word, &word_end) ||
+            word == word_end)
+          break;
+        if (!collect_expansions(collector, body, base + word, word_end - word,
+                                depth + group_count - 1, SOURCE_EXPANSION_WORD,
+                                status == SHELL_SOURCE_INCOMPLETE &&
+                                    word_end == length))
+          return false;
+        cursor = word_end;
+      }
+      if (status != SHELL_SOURCE_COMPLETE)
+        break; /* List grammar classifies the received header. */
+      covered = header.body_start;
+      continue;
+    }
+    if (structure && inside_loop &&
+        (structure->kind == SHELL_KEYWORD_DO ||
+         structure->kind == SHELL_KEYWORD_DONE)) {
+      bool closing = structure->kind == SHELL_KEYWORD_DONE;
+      FLUSH_EMPTY_TIME();
+      header_finish(collector, current, base + start);
+      current = UINT32_MAX;
+      if (closing) {
+        current = groups[--group_count];
+        header_finish(collector, current, base + keyword_end);
+      } else {
+        group_role[top] = SHELL_RANGE_ROLE_NONE;
+      }
+      covered = keyword_end;
+      shell_tokenizer_case_boundary(&lexer, covered, !closing);
+      allow_prefix = true;
+      continuation = false;
+      continue;
+    }
     if (structure && inside_case && structure->kind == SHELL_KEYWORD_ESAC) {
       FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);

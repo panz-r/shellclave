@@ -65,7 +65,8 @@ shell_process_status_t shell_build_netargv_sequence_buffer(
  * construction proves support. Byte limits apply to the final encoded sequence,
  * not unreturned arguments or other borrowed source text. A nonzero
  * max_group_io_ops is one cumulative budget across the immediate list and all
- * collected nested execution bodies. Loops, `select`, `coproc`,
+ * collected nested execution bodies. Bounded loops use the lowered stages
+ * described in shell_depgraph.h. Other loops, `select`, `coproc`,
  * function declarations, array semantics, dynamic or mutating arithmetic, and
  * wider Bash `[[ … ]]` predicates, `$"…"`, and `;&` / `;;&` forms are rejected
  * with SHELL_PROCESS_EPARSE. The result is binary-safe. `sequence` must be
@@ -86,7 +87,8 @@ shell_process_status_t shell_build_command_netseq_buffer(
  * anomaly-only and is never a policy-evaluable netargv. An arithmetic stage
  * extends this signature with AR after the empty argv[0]; a conditional
  * stage uses CT.
- * Loops, `select`, `coproc`, function declarations, array semantics,
+ * Bounded loops use lowered stages with resolved argument types.
+ * Other loops, `select`, `coproc`, function declarations, array semantics,
  * wider Bash `[[ … ]]` predicates, dynamic/mutating arithmetic commands,
  * `$"…"`, and `;&` /
  * `;;&` forms are rejected with SHELL_PROCESS_EPARSE. `sequence` must be empty
@@ -104,7 +106,8 @@ shell_build_type_netseq_buffer(const char *command_line, size_t command_length,
  * child-before-parent, source-order analysis order. An argv-less redirect-only
  * or structural empty Bash `time` stage contributes the anomaly-only empty
  * argv[0] sentinel and context-free supported-source boundary described above.
- * Each output independently observes `limits`. Loops, `select`,
+ * Each output independently observes `limits`. Bounded loops use lowered
+ * stages with resolved argument types. Other loops, `select`,
  * `coproc`, function declarations, array semantics, and wider Bash
  * `[[ … ]]` predicates, dynamic/mutating arithmetic commands, `$"…"`, and `;&`
  * / `;;&` forms are rejected with SHELL_PROCESS_EPARSE. All outputs are

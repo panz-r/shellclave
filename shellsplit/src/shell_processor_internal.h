@@ -105,6 +105,18 @@ shell_process_status_t shell_build_anomaly_netseqs_from_stages(
     const shell_anomaly_stages_t *stages, const shell_process_limits_t *limits,
     shell_netstring_buffer_t *command, shell_netstring_buffer_t *type,
     size_t *subcommand_count) SHELL_NONNULL(1, 3, 4, 5);
+
+struct shell_analysis_ir;
+/* Collect and render the shell analysis IR of a complete graph.
+ * Its segments borrow unchanged source and retained graph scratch.
+ * source_limits optionally supplies distinct lexical scratch. limits applies
+ * to each encoded sequence. At least one output is required. Each supplied
+ * output follows the paired renderer contract. */
+shell_process_status_t shell_build_anomaly_netseqs_from_ir(
+    const struct shell_analysis_ir *ir, const shell_limits_t *source_limits,
+    const shell_process_limits_t *limits, shell_netstring_buffer_t *command,
+    shell_netstring_buffer_t *type, size_t *subcommand_count)
+    SHELL_NONNULL(1, 6);
 void shell_anomaly_stages_free(shell_anomaly_stages_t *stages);
 
 /* Validate that complete source is representable by Shellsplit's semantic

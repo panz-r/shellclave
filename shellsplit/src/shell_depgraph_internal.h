@@ -5,20 +5,172 @@
 #include "shell_tokenizer.h"
 
 #include "shell_expand_internal.h"
+#include "shell_tokenizer_full_internal.h"
+
+typedef struct {
+  shell_dep_word_value_t word;
+  size_t source_start, source_end;
+} shell_dep_for_binding_t;
+
+#define DEP_EXECUTION_EVENT_CAPACITY (SHELL_MAX_GROUPS + SHELL_MAX_SUBCOMMANDS)
+#define DEP_FOR_ITERATION_LIMIT 16
+#define DEP_SCRIPT_UNROLL_LIMIT 64
+
+typedef struct {
+  uint32_t owner, start;
+} dep_ordered_owner_t;
+
+typedef struct {
+  const char *name;
+  size_t name_length;
+  const shell_dep_for_binding_t *bindings;
+  size_t binding_count;
+  size_t body_start, body_length;
+  shell_parse_result_t body;
+  /* Body execution order is shared by all iterations. A lexical owner is
+   * a group index or SHELL_MAX_GROUPS plus the owning command range index. */
+  dep_ordered_owner_t events[DEP_EXECUTION_EVENT_CAPACITY];
+  uint32_t previous[DEP_EXECUTION_EVENT_CAPACITY];
+  uint16_t connector[DEP_EXECUTION_EVENT_CAPACITY];
+  uint32_t event_count;
+} shell_dep_for_plan_t;
+
+typedef struct {
+  uint32_t id, previous;
+  uint32_t owner;
+  uint16_t connector;
+  size_t source_start;
+} shell_dep_for_event_t;
+
+/* Address one occurrence without expanding the body table. Iteration and
+ * event are valid indices in a successful plan. IDs belong to this loop.
+ * previous identifies the same-scope predecessor in this iteration, or
+ * UINT32_MAX when there is none. The source position still indexes the
+ * original script. Compound entries and simple commands keep their distinct
+ * lexical owners. */
+shell_dep_for_event_t shell_dep_for_event_at(const shell_dep_for_plan_t *plan,
+                                             size_t iteration, uint32_t event)
+    SHELL_NONNULL(1);
+
+struct shell_analysis_argument;
+typedef struct {
+  const struct shell_analysis_argument *entries;
+  size_t count;
+} shell_analysis_argument_view_t;
+
+typedef struct {
+  shell_analysis_argument_view_t view;
+  shell_dep_word_resolver_t resolver;
+} shell_dep_for_arguments_t;
+
+/* Use a word's original source pointer to find its resolved value in this
+ * segment. NULL denotes a word with no value supplied by lowering. */
+const shell_dep_word_value_t *
+shell_analysis_argument_lookup(const shell_analysis_argument_view_t *view,
+                               const char *word) SHELL_NONNULL(1, 2);
+
+typedef struct {
+  const char *source;
+  size_t length;
+  shell_analysis_argument_view_t arguments;
+} shell_analysis_segment_t;
+
+/* Shell analysis IR (SAIR): ordered command segments and their resolved
+ * arguments after source lowering, for subsequent static analysis. The
+ * bounded-loop lowering currently supplies these segments to graph
+ * construction and retains them for policy and anomaly analysis. */
+typedef struct shell_analysis_ir {
+  size_t count;
+  /* Whole-source features when the bounded fast range table was full. */
+  uint32_t source_features;
+  /* A nonzero graph node execution_ordinal indexes this array, one-based. */
+  shell_analysis_segment_t segments[DEP_SCRIPT_UNROLL_LIMIT];
+} shell_analysis_ir_t;
+
+/* Find a possible leading loop after list trivia. Returns length for other
+ * source, including empty input. This dispatch check does not admit syntax. */
+size_t shell_analysis_loop_start(const char *source, size_t length)
+    SHELL_NONNULL(1);
+
+/* Prepare an occurrence-local argument resolver for a literal loop body
+ * consisting of simple external commands or supported nonmutating builtins.
+ * The caller establishes the iteration's ordinary scalar binding and any
+ * default-IFS proof under the standard executor lookup contract. The prepared
+ * body and source are unchanged. Normal graph admission still applies.
+ * Values and entries borrow source-operation scratch, which outlives the graph.
+ * Keep the result at its original address while the resolver is in use.
+ * Requests refer to words in this body. Failure publishes no resolver. */
+shell_dep_error_t shell_dep_for_prepare_arguments(
+    const char *source, const shell_dep_for_plan_t *plan, size_t iteration,
+    bool default_ifs, shell_dep_for_arguments_t *arguments)
+    SHELL_NONNULL(1, 2, 5);
+
+/* Prepare the assignments for a qualified explicit for-list span. Source and
+ * span are the unchanged inputs and result of the strict span collector.
+ * The caller owns an active source operation with scratch, and keeps source
+ * and the returned scratch allocations alive until analysis completes. Body
+ * offsets index the original body slice at source + body_start. A replay
+ * visits the same body in binding order; the binding index distinguishes
+ * visits to one source command. The caller applies each assignment to its
+ * incoming shell state, including its variable attributes, before interpreting
+ * that body.
+ *
+ * This step accepts literal lists and ordinary identifier spellings. A body
+ * must be independently frameable (in particular, its heredoc data must be
+ * inside the body). Nested loops are outside this subset. Preparation orders
+ * the body once. It rejects iterations beyond DEP_FOR_ITERATION_LIMIT or
+ * expanded body events beyond DEP_SCRIPT_UNROLL_LIMIT with
+ * SHELL_DEP_EUNMODELED. Replay also draws from
+ * the enclosing work budget. Failure leaves no usable plan. */
+shell_dep_error_t shell_dep_for_prepare(const char *source,
+                                        const shell_loop_span_t *span,
+                                        shell_dep_for_plan_t *plan)
+    SHELL_NONNULL(1, 2, 3);
+
+struct dep_for_flow;
+struct dep_route_journal;
+struct dep_domain_collection;
+typedef shell_dep_error_t (*dep_for_body_fn)(
+    const shell_dep_for_plan_t *plan, size_t iteration,
+    struct dep_for_flow *flow, const struct dep_domain_collection *pins,
+    void *context);
+
+/* Replay a prepared body for an ordinary assignable scalar. The scheduler
+ * establishes the target's attributes on every reaching path and handles
+ * compound setup and restoration. flow supplies the entry landing state and
+ * receives the joined exit state. It has matching outcome masks for
+ * descriptors and CWD. The body replaces both projections, keeps their masks
+ * in agreement, and links pins as parents at collection points.
+ * parent_pins may be NULL. The body receives context unchanged, including
+ * NULL if it accepts it. On failure the flow remains intact and the caller
+ * discards body output. Source offsets fit the graph's 32-bit representation.
+ */
+shell_dep_error_t
+shell_dep_for_walk(const char *source, const shell_dep_for_plan_t *plan,
+                   struct dep_for_flow *flow, struct dep_route_journal *journal,
+                   const struct dep_domain_collection *parent_pins,
+                   dep_for_body_fn body, void *context)
+    SHELL_NONNULL(1, 2, 3, 4, 6);
 
 /* The public supplied-fast parse contract also applies to this resolver path.
- * unresolved_paths is distinct writable storage for SHELL_DEP_MAX_NODES bytes,
- * outside the graph, workspace, resolver value entries and borrowed payloads.
- * It receives one boolean per retained graph node: an active
- * pathname expansion owned by that CMD/GROUP remained unresolved.
- * Nested pathname expansions retain their semantic owner even when a resolved
- * containing word or failed open removes the final byte-flow edge. Child joins
- * and compaction preserve these facts; unused entries are zero. */
+ * NULL fast requests direct parsing. NULL resolver leaves non-lowered words
+ * unresolved. Optional unresolved_paths is writable for SHELL_DEP_MAX_NODES
+ * bytes, outside the graph, workspace, resolver value entries and borrowed
+ * payloads. It receives one boolean per retained graph node: an active pathname
+ * expansion owned by that CMD/GROUP remained unresolved. Nested pathname
+ * expansions retain their semantic owner even when a resolved containing word
+ * or failed open removes the final byte-flow edge. Child joins and compaction
+ * preserve these facts; unused entries are zero. Optional ir receives the
+ * lowered segments on successful graph construction and is empty when no
+ * lowering applies or construction fails. Its storage is distinct from the
+ * other arguments. Its segments borrow the source and retained graph workspace.
+ * Lowered words use their resolved values and bypass the application resolver.
+ */
 shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
     shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
-    uint8_t *unresolved_paths) SHELL_NONNULL(1, 5, 6, 8);
+    uint8_t *unresolved_paths, shell_analysis_ir_t *ir) SHELL_NONNULL(1, 6);
 
 /* Identity rendering from an already decoded static FILE word. The caller
  * supplies its complete, nonempty, NUL-free payload and an unchanged document
@@ -32,6 +184,12 @@ bool shell_dep_doc_file_identity_from_decoded(
     shell_dep_file_identity_t *identity) SHELL_NONNULL(1, 2, 3, 5, 7);
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Exercise flow replay with a prepared zero- or two-binding plan. Workspace
+ * is exclusively borrowed as for the other route contracts below. */
+bool shellsplit_test_for_flow_contract(void *workspace, const char *source,
+                                       const shell_dep_for_plan_t *plan)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Exercise the private append-only AVL contract at full capacity. Existing
  * keys remain discoverable; absent insertions leave every link and height
  * byte, as well as the root, unchanged. Test builds only. */

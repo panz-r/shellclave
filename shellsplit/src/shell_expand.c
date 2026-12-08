@@ -92,7 +92,7 @@ static SHELL_NONNULL(1) bool shell_expand_validate(
     size_t width = measure_display && value->count != 0;
     for (size_t i = 0; measure_display && i < view.payload_length; i++) {
       unsigned char byte = view.payload[i];
-      size_t n = byte >= 0x20 && byte <= 0x7e && byte != '\\' ? 1 : 4;
+      size_t n = shell_expand_display_byte_plain(byte) ? 1 : 4;
       if (width > SIZE_MAX - n)
         return false;
       width += n;

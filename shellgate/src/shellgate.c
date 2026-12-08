@@ -7,6 +7,7 @@
 #include "shellgate.h"
 #include "sg_anomaly.h"
 #include "sg_anomaly_internal.h"
+#include "sg_eval_buffer_internal.h"
 #include "sg_io.h"
 #include "shell_depgraph.h"
 #include "shell_depgraph_internal.h"
@@ -1497,7 +1498,7 @@ static SHELL_NONNULL(3) void write_expansion_display(const char *encoded,
       display[used++] = ' ';
     for (size_t i = 0; i < view.payload_length; i++) {
       unsigned char byte = view.payload[i];
-      if (byte >= 0x20 && byte <= 0x7e && byte != '\\') {
+      if (shell_expand_display_byte_plain(byte)) {
         display[used++] = (char)byte;
       } else {
         static const char hex[] = "0123456789abcdef";
@@ -1532,22 +1533,27 @@ typedef struct {
   const shell_dep_word_value_t *value;
 } sg_command_word_view_t;
 
-static SHELL_NONNULL(1, 2) sg_command_word_view_t
-    sg_command_word_view(const shell_dep_cmd_t *cmd,
-                         const shell_expand_cache_t *cache, uint32_t token) {
+static SHELL_NONNULL(1, 2, 3) sg_command_word_view_t
+    sg_command_word_view(const shell_dep_node_t *node,
+                         const shell_expand_cache_t *cache,
+                         const shell_analysis_ir_t *ir, uint32_t token) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  const char *word = cmd->tokens[token];
   return (sg_command_word_view_t){
-      cmd->tokens[token], cmd->token_lens[token],
-      shell_expand_lookup(cache, cmd->tokens[token])};
+      word, cmd->token_lens[token],
+      node->execution_ordinal
+          ? shell_analysis_argument_lookup(
+                &ir->segments[node->execution_ordinal - 1].arguments, word)
+          : shell_expand_lookup(cache, word)};
 }
 
-/* graph/cache are unchanged constructed/prevalidated views. flags references
- * SHELL_DEP_MAX_NODES writable entries, distinct from both inputs. Collect
- * uncertainty before output rendering or early policy stops can omit commands.
- * Only retained graph metadata is examined; cached word lookups are O(1). */
-static SHELL_NONNULL(1, 2, 3) uint32_t
+/* Use the unchanged graph and its expansion views. flags references
+ * SHELL_DEP_MAX_NODES distinct writable entries. Collect uncertainty before
+ * output rendering or early policy stops can omit commands. */
+static SHELL_NONNULL(1, 2, 3, 4) uint32_t
     sg_expansion_flags_prepare(const shell_dep_graph_t *graph,
                                const shell_expand_cache_t *cache,
-                               uint32_t *flags) {
+                               const shell_analysis_ir_t *ir, uint32_t *flags) {
   memset(flags, 0, SHELL_DEP_MAX_NODES * sizeof(*flags));
   uint32_t aggregate = 0;
   for (uint32_t ni = 0; ni < graph->node_count; ni++) {
@@ -1578,7 +1584,7 @@ static SHELL_NONNULL(1, 2, 3) uint32_t
     for (uint32_t token = 0; token < node->cmd.token_count; token++) {
       SG_EXPANSION_WORK();
       const shell_dep_word_value_t *value =
-          sg_command_word_view(&node->cmd, cache, token).value;
+          sg_command_word_view(node, cache, ir, token).value;
       if (value && value->dynamic && !value->resolved)
         flags[ni] |= SG_EXPANSION_UNRESOLVED_ARGV;
     }
@@ -1619,13 +1625,14 @@ static SHELL_NONNULL(1, 2, 3) uint32_t
   return aggregate;
 }
 
-/* cmd/cache are unchanged parsed/prevalidated views. bw is initialized over
+/* node/cache are unchanged parsed/prevalidated views. bw is initialized over
  * the writable result prefix; all outputs are distinct writable storage. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) const
-    char *build_cmd_string(const shell_dep_cmd_t *cmd, buf_writer_t *bw,
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) const
+    char *build_cmd_string(const shell_dep_node_t *node, buf_writer_t *bw,
                            const shell_expand_cache_t *cache,
-                           const char **netargv, size_t *netargv_length,
-                           sg_error_t *build_error) {
+                           const shell_analysis_ir_t *ir, const char **netargv,
+                           size_t *netargv_length, sg_error_t *build_error) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
   command_word_t words[SHELL_DEP_MAX_TOKENS];
   size_t display_total = 0;
   size_t net_total = 0;
@@ -1641,7 +1648,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) const
   for (uint32_t i = 0; i < cmd->token_count; i++) {
     command_word_t *word = &words[i];
     memset(word, 0, sizeof(*word));
-    sg_command_word_view_t selected = sg_command_word_view(cmd, cache, i);
+    sg_command_word_view_t selected = sg_command_word_view(node, cache, ir, i);
     word->text = selected.source;
     word->text_length = selected.length;
 
@@ -1681,6 +1688,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) const
       net_total == SIZE_MAX || display_total + 1 > SIZE_MAX - net_total - 1 ||
       display_total + 1 + net_total + 1 > bw->size - bw->used) {
     bw_mark_overflow(bw);
+    return NULL;
+  }
+  /* Shared loop bindings are stored once. Charge each rendered occurrence. */
+  if (node->execution_ordinal && (!shell_source_work_charge(display_total) ||
+                                  !shell_source_work_charge(net_total))) {
+    *build_error = SG_ERR_TRUNC;
     return NULL;
   }
 
@@ -1734,8 +1747,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) const
 
 /* --- INTERNAL: CHECK FEATURES FROM FAST PARSER AGAINST REJECT MASK --- */
 
-static const char *check_features(const shell_parse_result_t *fast,
-                                  uint32_t reject_mask, uint32_t *bad_idx) {
+static const char *rejected_feature_name(uint32_t bits) {
   static const struct {
     uint32_t bit;
     const char *name;
@@ -1762,25 +1774,25 @@ static const char *check_features(const shell_parse_result_t *fast,
       {SHELL_FEAT_COMBINED_REDIRECT, "combined redirect"},
   };
 
+  for (size_t k = 0; bits && k < sizeof(feats) / sizeof(feats[0]); k++)
+    if (bits & feats[k].bit)
+      return feats[k].name;
+  return NULL;
+}
+
+static const char *check_features(const shell_parse_result_t *fast,
+                                  uint32_t reject_mask) {
   for (uint32_t si = 0; si < fast->count; si++) {
-    uint32_t fbits = fast->cmds[si].features;
-    for (int k = 0; k < (int)(sizeof(feats) / sizeof(feats[0])); k++) {
-      if ((fbits & feats[k].bit) && (reject_mask & feats[k].bit)) {
-        if (bad_idx)
-          *bad_idx = si;
-        return feats[k].name;
-      }
-    }
+    const char *name =
+        rejected_feature_name(fast->cmds[si].features & reject_mask);
+    if (name)
+      return name;
   }
   for (uint32_t gi = 0; gi < fast->group_count; gi++) {
-    uint32_t bits = fast->groups[gi].features & reject_mask;
-    for (size_t k = 0; bits && k < sizeof(feats) / sizeof(feats[0]); k++) {
-      if (bits & feats[k].bit) {
-        if (bad_idx)
-          *bad_idx = fast->groups[gi].first_command;
-        return feats[k].name;
-      }
-    }
+    const char *name =
+        rejected_feature_name(fast->groups[gi].features & reject_mask);
+    if (name)
+      return name;
   }
   return NULL;
 }
@@ -1799,10 +1811,9 @@ typedef struct {
   size_t graph, source, reusable, total;
 } sg_eval_workspace_layout_t;
 
-/* The fixed graph state ends at reusable; source analysis follows it and may
- * retain ENV names. After construction the reusable prefix holds the graph
- * index and anomaly source scratch. Both lifetimes therefore fit without
- * inspecting or relocating borrowed graph names. */
+/* The fixed graph state ends at reusable. The following source arena may
+ * retain names and analysis IR values. After construction the reusable prefix
+ * holds the graph index and anomaly source scratch. */
 static SHELL_NONNULL(2) bool sg_eval_workspace_plan(
     size_t command_length, sg_eval_workspace_layout_t *layout) {
   if (!shell_dep_workspace_size(NULL, &layout->graph) ||
@@ -1866,6 +1877,7 @@ bool sg_test_eval_workspace_layout(size_t length, sg_test_eval_layout_t *out) {
                                  layout.total, sizeof(sg_graph_index_t)};
   return true;
 }
+
 #endif
 
 static SHELL_NONNULL(1, 2) void sg_graph_index_build(
@@ -2222,6 +2234,28 @@ static SHELL_NONNULL(1, 2, 3, 4) void sg_edge_context_counts(
         envs[e->to]++;
     }
   }
+  if (!graph->scalar_assignment_count)
+    return;
+
+  bool assigned[SHELL_MAX_GROUPS] = {false};
+  uint32_t next = 0, inherited = 0;
+  for (uint32_t ni = 0; ni < graph->node_count; ni++) {
+    SG_EDGE_WORK();
+    const shell_dep_node_t *node = &graph->nodes[ni];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    while (next < graph->scalar_assignment_count &&
+           graph->scalar_assignments[next].before_ordinal <=
+               node->execution_ordinal) {
+      SG_EDGE_WORK();
+      uint32_t variable = graph->scalar_assignments[next++].variable_index;
+      if (!assigned[variable]) {
+        assigned[variable] = true;
+        inherited++;
+      }
+    }
+    envs[ni] += inherited;
+  }
 }
 
 /* --- EVALUATION --- */
@@ -2278,6 +2312,19 @@ static void sg_init_rejected_subcommand(sg_result_t *out,
       .verdict = SG_VERDICT_REJECT,
       .reject_reason = reject_reason,
   };
+}
+
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    sg_reject_feature(sg_result_t *out, buf_writer_t *bw, const char *feature) {
+  out->verdict = SG_VERDICT_REJECT;
+  out->deny_reason = bw_printf(bw, "%s not allowed", feature);
+  sg_init_rejected_subcommand(out, out->deny_reason);
+  if (bw->overflow) {
+    out->truncated = true;
+    out->verdict = SG_VERDICT_UNDETERMINED;
+    return SG_ERR_TRUNC;
+  }
+  return SG_OK;
 }
 
 /* Once evaluation has initialized a result, an operational failure must never
@@ -2464,19 +2511,9 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   }
 
   /* Step 2: Feature rejection */
-  uint32_t bad_idx = 0;
-  const char *feat = check_features(&fast, gate->reject_mask, &bad_idx);
-  if (feat) {
-    out->verdict = SG_VERDICT_REJECT;
-    out->deny_reason = bw_printf(&bw, "%s not allowed", feat);
-    sg_init_rejected_subcommand(out, out->deny_reason);
-    if (bw.overflow) {
-      out->truncated = true;
-      out->verdict = SG_VERDICT_UNDETERMINED;
-      return SG_ERR_TRUNC;
-    }
-    return SG_OK;
-  }
+  const char *feat = check_features(&fast, gate->reject_mask);
+  if (feat)
+    return sg_reject_feature(out, &bw, feat);
 
   /* Step 3: Consume the unchanged fast parse of this exact source span. The
    * internal graph entry point borrows cmd for its offset-based token views;
@@ -2520,9 +2557,10 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   dep_limits.workspace_size = workspace_layout.graph + workspace_layout.source;
   shell_dep_graph_t graph;
   memset(&graph, 0, sizeof(graph));
+  shell_analysis_ir_t ir;
   shell_dep_error_t derr = shell_dep_graph_parse_with_fast_resolver(
       cmd, cmd_len, gate->cwd, &dep_limits, &fast, &graph, &resolver,
-      expansion_cache.unresolved_paths);
+      expansion_cache.unresolved_paths, &ir);
   bool depgraph_truncated = derr == SHELL_DEP_ETRUNC;
   if (expansion_cache.error != SHELL_DEP_OK) {
     sg_error_t expansion_error = expansion_cache.error == SHELL_DEP_ETRUNC
@@ -2562,6 +2600,14 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
                                         : SG_ERR_PARSE;
   }
 
+  bool has_ir = ir.count != 0;
+  if (parse_truncated && has_ir) {
+    parse_truncated = false;
+    feat = rejected_feature_name(ir.source_features & gate->reject_mask);
+    if (feat)
+      return sg_reject_feature(out, &bw, feat);
+  }
+
   /* This is graph-level information, not a property of whichever command
    * results fit in the caller's display buffer. Preserve it before any later
    * diagnostic rendering can return SG_ERR_TRUNC. The requirements are the
@@ -2590,7 +2636,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   memset(cmd_read_count, 0, sizeof(cmd_read_count));
   memset(cmd_env_count, 0, sizeof(cmd_env_count));
   out->unresolved_expansion_flags = sg_expansion_flags_prepare(
-      &graph, &expansion_cache, node_expansion_flags);
+      &graph, &expansion_cache, &ir, node_expansion_flags);
   sg_edge_context_counts(&graph, cmd_write_count, cmd_read_count,
                          cmd_env_count);
 
@@ -2640,7 +2686,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
    * cached as a complete anomaly sequence. */
   bool anomaly_ready = !parse_truncated && !depgraph_truncated &&
                        gate->anomaly_enabled && gate->anomaly_model;
-  if (anomaly_ready && gate->anomaly_model_type) {
+  if (anomaly_ready && !has_ir && gate->anomaly_model_type) {
     const char *cached = type_cache_lookup(
         &gate->anomaly_type_cache, cmd, cmd_len, &type_count, &type_seq_length);
     if (cached) {
@@ -2672,15 +2718,19 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     shell_source_workspace_scope_t previous_source =
         shell_source_workspace_begin(cmd, cmd_len, stage_limits.workspace,
                                      stage_limits.workspace_size);
-    shell_process_status_t command_status =
-        shell_anomaly_stages_collect_prevalidated(cmd, cmd_len, NULL,
-                                                  &stage_limits, &stages);
-    if (command_status == SHELL_PROCESS_OK) {
-      command_status =
-          type_seq ? shell_build_command_netseq_from_stages(&stages, NULL, &raw,
-                                                            &anomaly_count)
-                   : shell_build_anomaly_netseqs_from_stages(
-                         &stages, NULL, &raw, &typed, &anomaly_count);
+    shell_process_status_t command_status;
+    if (has_ir) {
+      command_status = shell_build_anomaly_netseqs_from_ir(
+          &ir, &stage_limits, NULL, &raw, &typed, &anomaly_count);
+    } else {
+      command_status = shell_anomaly_stages_collect_prevalidated(
+          cmd, cmd_len, NULL, &stage_limits, &stages);
+      if (command_status == SHELL_PROCESS_OK)
+        command_status = type_seq
+                             ? shell_build_command_netseq_from_stages(
+                                   &stages, NULL, &raw, &anomaly_count)
+                             : shell_build_anomaly_netseqs_from_stages(
+                                   &stages, NULL, &raw, &typed, &anomaly_count);
     }
     shell_anomaly_stages_free(&stages);
     shell_source_workspace_end(previous_source);
@@ -2690,9 +2740,9 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
       if (command_status == SHELL_PROCESS_OK) {
         type_seq = (const char *)typed.data;
         type_seq_length = typed.length;
-        if (type_cache_insert(&gate->anomaly_type_cache, cmd, cmd_len,
-                              (char *)typed.data, type_count,
-                              type_seq_length)) {
+        if (!has_ir && type_cache_insert(&gate->anomaly_type_cache, cmd,
+                                         cmd_len, (char *)typed.data,
+                                         type_count, type_seq_length)) {
           typed = (shell_netstring_buffer_t){0};
         } else {
           owned_type_seq = (char *)typed.data;
@@ -2780,7 +2830,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     const char *policy_netargv = NULL;
     sg_error_t build_error = SG_OK;
     sr->display_command =
-        build_cmd_string(&node->cmd, &bw, &expansion_cache, &policy_netargv,
+        build_cmd_string(node, &bw, &expansion_cache, &ir, &policy_netargv,
                          &sr->netargv_length, &build_error);
     /* Rendering can return a partial command entry; uncertainty was already
      * collected for the retained graph independently of output capacity. */
@@ -3069,13 +3119,12 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
 /* --- HELPERS --- */
 
 size_t sg_gate_evaluate_size_hint(size_t cmd_len) {
-  size_t workspace_size = 0;
-  if (!sg_eval_workspace_size(cmd_len, &workspace_size))
+  size_t output_size = sg_eval_result_size_hint(cmd_len);
+  size_t workspace_size;
+  if (output_size == SIZE_MAX ||
+      !sg_eval_workspace_size(cmd_len, &workspace_size))
     return SIZE_MAX;
   size_t alignment = shell_dep_workspace_alignment();
-  if (alignment == 0 || cmd_len > (SIZE_MAX - 512) / 4)
-    return SIZE_MAX;
-  size_t output_size = cmd_len * 4 + 512;
   if (workspace_size > SIZE_MAX - output_size)
     return SIZE_MAX;
   size_t total = output_size + workspace_size;

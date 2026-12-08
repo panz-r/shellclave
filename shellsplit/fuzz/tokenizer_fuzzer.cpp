@@ -319,17 +319,43 @@ tokenizer_unsupported_semantics_rejected(const char *input, size_t length,
   const shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   shell_dep_error_t graph_status =
       fuzz_dep_graph_parse(input, length, ".", &limits, &graph);
-  /* Graph inspection can admit structured case and defer read interpretation.
-   * Its result still has to satisfy the graph boundary invariants. */
+  const bool loop_source = shell_analysis_loop_start(input, length) < length;
+  /* The graph and anomaly APIs lower bounded loops. The context-free
+   * inspection and argv APIs still reject loop structure. */
   bool graph_contract =
       semantic_scan_complete &&
-      (graph_unsupported
+      (graph_unsupported && !loop_source
            ? graph_status == SHELL_DEP_EPARSE && graph.node_count == 0 &&
                  graph.edge_count == 0 && graph.status == SHELL_DEP_STATUS_ERROR
-           : graph_status != SHELL_DEP_EWORKSPACE &&
+           : (loop_source || graph_status != SHELL_DEP_EWORKSPACE) &&
                  shellsplit_test_depgraph_invariants(
                      input, length, graph_status, &graph, &limits));
-  if (definitely_unsupported && !graph_unsupported) {
+  if (loop_source && graph_contract) {
+    size_t commands = 0;
+    for (uint32_t n = 0; n < graph.node_count; ++n) {
+      const auto &node = graph.nodes[n];
+      if (node.type == SHELL_NODE_CMD) {
+        graph_contract &= node.execution_ordinal != 0;
+        commands++;
+      }
+    }
+    shell_netstring_buffer_t raw = {}, typed = {};
+    size_t stages = 0;
+    shell_process_status_t status = shell_build_anomaly_netseqs_buffer(
+        input, length, nullptr, &raw, &typed, &stages);
+    if (status == SHELL_PROCESS_OK) {
+      graph_contract &= graph_status == SHELL_DEP_OK && commands != 0 &&
+                        stages == commands && raw.length && typed.length;
+    } else {
+      graph_contract &=
+          (status == SHELL_PROCESS_EOUTPUT_LIMIT ||
+           (status == SHELL_PROCESS_EPARSE && graph_status != SHELL_DEP_OK)) &&
+          !stages && !raw.data && !typed.data;
+    }
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
+  }
+  if (definitely_unsupported && !graph_unsupported && !loop_source) {
     /* Structural syntax is shared, but the canonical stream and graph also
      * admit case selector and pattern semantics. */
     bool supported = shell_process_commands(input, length, nullptr,
@@ -5581,16 +5607,36 @@ static int test_depgraph(const char *input, size_t length, const char *cwd) {
     if (validate_depgraph(input, length, error, &graph, &limits[i]))
       return 1;
     if (i == 0) {
-      /* ENV_READ names may borrow the reusable graph workspace. Materialize
-       * those names before constructing the comparison graph in that arena. */
-      std::vector<std::string> retained_names(graph.node_count);
+      /* Retain workspace-backed payloads and assignments before constructing
+       * the comparison graph in the same arena. */
+      std::vector<std::string> retained_payloads(graph.node_count);
       for (uint32_t node = 0; node < graph.node_count; ++node) {
         shell_dep_node_t &item = graph.nodes[node];
         if (item.type == SHELL_NODE_DOC && item.doc.kind == SHELL_DOC_ENVVAR &&
             item.doc.value == nullptr) {
-          retained_names[node].assign(item.doc.name, item.doc.name_len);
-          item.doc.name = retained_names[node].data();
+          retained_payloads[node].assign(item.doc.name, item.doc.name_len);
+          item.doc.name = retained_payloads[node].data();
+        } else if (item.type == SHELL_NODE_DOC &&
+                   (item.doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+          retained_payloads[node].assign(item.doc.value, item.doc.value_len);
+          item.doc.value = retained_payloads[node].data();
         }
+      }
+      std::vector<shell_dep_scalar_assignment_t> assignments;
+      std::vector<std::string> assignment_bytes(2 *
+                                                graph.scalar_assignment_count);
+      if (graph.scalar_assignment_count) {
+        assignments.assign(graph.scalar_assignments,
+                           graph.scalar_assignments +
+                               graph.scalar_assignment_count);
+        for (size_t j = 0; j < assignments.size(); ++j) {
+          auto &item = assignments[j];
+          assignment_bytes[2 * j].assign(item.name, item.name_len);
+          assignment_bytes[2 * j + 1].assign(item.value, item.value_len);
+          item.name = assignment_bytes[2 * j].data();
+          item.value = assignment_bytes[2 * j + 1].data();
+        }
+        graph.scalar_assignments = assignments.data();
       }
       /* The supplied path consumes the same strict parse as the public path.
        * Compare real results, not arbitrary source/metadata combinations. */
@@ -7189,6 +7235,14 @@ static int test_generated_brace_case(const uint8_t *data, size_t size,
   shell_dep_error_t dep_error = shell_dep_graph_parse(
       item.command.data(), item.command.size(), cwd, NULL, &graph);
 
+  if (item.group_limit) {
+    shell_commands_free(commands, command_count);
+    shell_processed_commands_free(&processed);
+    return fast_error != SHELL_ETRUNC || strict_error != SHELL_ETRUNC ||
+           full_error != SHELL_TOKENIZE_EOVERFLOW ||
+           process_error != SHELL_PROCESS_EOUTPUT_LIMIT ||
+           dep_error != SHELL_DEP_ETRUNC;
+  }
   if (!item.valid) {
     bool failed = fast_error != SHELL_EPARSE ||
                   (!item.tokenizer_tolerates_malformed &&
@@ -9515,7 +9569,7 @@ static void run_fixed_oracles() {
         {"printf '%s' 日本", SHELL_SOURCE_COMPLETE},
         {"printf '%s' $'日本'", SHELL_SOURCE_COMPLETE},
         {"if true; then :; fi", SHELL_SOURCE_COMPLETE},
-        {"while true; do :; done", SHELL_SOURCE_UNSUPPORTED},
+        {"while true; do :; done", SHELL_SOURCE_COMPLETE},
         {"foo.bar() { :; }", SHELL_SOURCE_UNSUPPORTED},
         {"echo $[1 + (2)]", SHELL_SOURCE_UNSUPPORTED},
         {"cat <<", SHELL_SOURCE_INCOMPLETE},
@@ -9873,7 +9927,7 @@ static void run_fixed_oracles() {
        selector < SHELL_BRACE_FUZZ_COMPOSED_SUBSTITUTION_CASE_COUNT; selector++)
     if (test_composed_substitution_case(&selector, 1, "/tmp"))
       abort();
-  static const uint8_t local_document_selectors[] = {58, 59, 60};
+  static const uint8_t local_document_selectors[] = {14, 15, 58, 59, 60};
   /* Regression for a trailing heredoc redirect on a nested group followed by
    * a pipeline. Byte three used to make the shared generator mistake CRLF for
    * a shell newline and declare the resulting unterminated heredoc valid. */
@@ -10603,8 +10657,10 @@ static int test_draft_closed_children(uint8_t selector, uint8_t value) {
   valid &= shell_parse_draft(keyword_repaired.data(), keyword_repaired.size(),
                              NULL, completed) == SHELL_SOURCE_COMPLETE;
   std::string keyword_closed = "echo before; echo $(" + keyword + ")";
-  valid &= shell_parse_draft(keyword_closed.data(), keyword_closed.size(), NULL,
-                             received) == SHELL_SOURCE_UNSUPPORTED;
+  valid &=
+      shell_parse_draft(keyword_closed.data(), keyword_closed.size(), NULL,
+                        received) ==
+      (selector % 4 == 0 ? SHELL_SOURCE_INVALID : SHELL_SOURCE_UNSUPPORTED);
   valid &= !received->prefix_length && !received->prefix.count;
   std::string reprinted =
       "echo $(cat << -EOF\n" + token + "\nEOF\nprintf EXPOSED\n-EOF\n)";

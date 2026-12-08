@@ -575,20 +575,56 @@ typedef struct {
   fast_feature_context_t context;
 } fast_case_feature_span_t;
 
+typedef struct {
+  shell_tokenizer_state_t state;
+  shell_tokenizer_case_cursor_t cases;
+  shell_tokenizer_case_words_t words;
+  bool exhausted;
+} fast_case_feature_cursor_t;
+
 static SHELL_NONNULL(1, 4) void detect_features(const char *cmd, uint32_t start,
                                                 uint32_t len,
                                                 uint32_t *features,
                                                 bool allow_initial_time,
                                                 fast_feature_context_t context);
-static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
+static SHELL_NONNULL(1, 4) bool detect_control_features(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
-    bool allow_initial_time, fast_case_feature_span_t *case_spans,
-    size_t *case_span_count);
+    bool allow_initial_time);
 static SHELL_NONNULL(1, 4) void detect_features_impl(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
-    const fast_case_feature_span_t *case_spans, size_t case_span_count,
-    uint8_t tail_prefix);
+    fast_case_feature_cursor_t *cases, uint8_t tail_prefix);
+
+/* A structured lexer step can skip the outer arm header and then read a
+ * nested case selector. Yield the two spans in source order. The control
+ * pass has already framed this range, so no complete-source table is needed. */
+static SHELL_NONNULL(1) fast_case_feature_span_t
+    fast_case_feature_next(fast_case_feature_cursor_t *cursor) {
+  while (!cursor->words.header.length && !cursor->words.selector.length) {
+    shell_token_t token;
+    if (cursor->exhausted ||
+        !shell_tokenizer_next_case_structured(&cursor->state, &cursor->cases,
+                                              &token, &cursor->words)) {
+      cursor->exhausted = true;
+      return (fast_case_feature_span_t){0};
+    }
+  }
+  if (cursor->words.header.length) {
+    shell_tokenizer_case_word_span_t header = cursor->words.header;
+    shell_tokenizer_case_word_span_t patterns = cursor->words.patterns;
+    cursor->words.header.length = 0;
+    return (fast_case_feature_span_t){
+        (uint32_t)header.start, (uint32_t)header.length,
+        (uint32_t)patterns.start, (uint32_t)patterns.length,
+        FAST_FEATURE_CASE_PATTERNS};
+  }
+  shell_tokenizer_case_word_span_t selector = cursor->words.selector;
+  cursor->words.selector.length = 0;
+  return (fast_case_feature_span_t){
+      (uint32_t)selector.start, (uint32_t)selector.length,
+      (uint32_t)selector.start, (uint32_t)selector.length,
+      FAST_FEATURE_CASE_SELECTOR};
+}
 
 /* A recognized command-substitution body begins after its opener. Check only
  * that prefix, not quoted source elsewhere in the containing command. */
@@ -731,16 +767,18 @@ static SHELL_NONNULL(1, 4) void detect_features_with_prefix(
     detect_case_pattern_features(cmd + start, len, features);
   } else if (context == FAST_FEATURE_ARRAY_VALUE) {
     detect_array_value_features(cmd + start, len, features);
-  } else if (context == FAST_FEATURE_COMMAND_BODY) {
-    fast_case_feature_span_t spans[SHELL_MAX_GROUPS + SHELL_MAX_CASE_CLAUSES];
-    size_t span_count = 0;
-    detect_control_features(cmd, start, len, features, allow_initial_time,
-                            spans, &span_count);
+  } else if (context == FAST_FEATURE_COMMAND_BODY &&
+             detect_control_features(cmd, start, len, features,
+                                     allow_initial_time)) {
+    fast_case_feature_cursor_t cases = {.cases = {.enabled = true}};
+    shell_tokenizer_init_prechecked(&cases.state, cmd + start, len);
+    if (!allow_initial_time)
+      cases.state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
     detect_features_impl(cmd, start, len, features, allow_initial_time, context,
-                         spans, span_count, tail_prefix);
+                         &cases, tail_prefix);
   } else {
     detect_features_impl(cmd, start, len, features, allow_initial_time, context,
-                         NULL, 0, tail_prefix);
+                         NULL, tail_prefix);
   }
   shell_source_scope_end(previous);
   nesting--;
@@ -791,11 +829,9 @@ uint32_t shell_tokenizer_body_features(const char *input, size_t length) {
 static SHELL_NONNULL(1, 4) void detect_features_impl(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
-    const fast_case_feature_span_t *case_spans, size_t case_span_count,
-    uint8_t tail_prefix) {
+    fast_case_feature_cursor_t *cases, uint8_t tail_prefix) {
   const char *p = cmd + start;
   uint32_t i = 0;
-  size_t next_case_span = 0;
   size_t bracket_examined = 0;
   size_t pathname_suppressed_until = 0;
   bool in_single_quotes = false;
@@ -825,23 +861,21 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         (tail_prefix & LEXICAL_DECLARATION_OPERANDS) != 0;
   }
 
+  fast_case_feature_span_t span =
+      cases ? fast_case_feature_next(cases) : (fast_case_feature_span_t){0};
   while (i < len) {
     shell_source_scope_frontier(p, i);
-    while (next_case_span < case_span_count &&
-           i >= case_spans[next_case_span].start +
-                    case_spans[next_case_span].length)
-      next_case_span++;
-    if (next_case_span < case_span_count &&
-        i == case_spans[next_case_span].start) {
-      const fast_case_feature_span_t *span = &case_spans[next_case_span++];
-      detect_features(p, span->content_start, span->content_length, features,
-                      false, span->context);
-      i = span->start + span->length;
-      if (span->context == FAST_FEATURE_CASE_PATTERNS) {
+    while (span.length && i >= span.start + span.length)
+      span = fast_case_feature_next(cases);
+    if (span.length && i == span.start) {
+      detect_features(p, span.content_start, span.content_length, features,
+                      false, span.context);
+      i = span.start + span.length;
+      if (span.context == FAST_FEATURE_CASE_PATTERNS) {
         /* The raw ')' token closes a group in the unstructured iterator,
          * but a case arm header opens a fresh command list. Preserve the
          * lexer state of earlier tokens before crossing that boundary. */
-        while (array_context.state.position < span->start &&
+        while (array_context.state.position < span.start &&
                fast_array_context_next(&array_context))
           ;
         fast_case_boundary(&array_context, i, true);
@@ -1324,12 +1358,10 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
  * selector and patterns out of the command-body walk. Executable substitutions
  * have their own feature walk. The raw iterator also describes unfinished
  * constructs in diagnostic ranges. */
-static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
+static SHELL_NONNULL(1, 4) bool detect_control_features(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
-    bool allow_initial_time, fast_case_feature_span_t *case_spans,
-    size_t *case_span_count) {
+    bool allow_initial_time) {
   const char *input = cmd + start;
-  const size_t span_capacity = SHELL_MAX_GROUPS + SHELL_MAX_CASE_CLAUSES;
   for (unsigned pass = 0; pass < 2; ++pass) {
     bool structured = pass == 0;
     shell_tokenizer_state_t state;
@@ -1337,15 +1369,12 @@ static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
     if (!allow_initial_time)
       state.lexical_prefix &= (uint8_t)~LEXICAL_TIME_MASK;
     shell_tokenizer_case_cursor_t cases = {.enabled = structured};
-    size_t span_count = 0;
-    bool span_overflow = false;
     uint32_t found = 0;
     shell_token_t token;
     for (;;) {
-      shell_tokenizer_case_words_t words = {0};
       bool have_token =
           structured ? shell_tokenizer_next_case_structured(&state, &cases,
-                                                            &token, &words)
+                                                            &token, NULL)
                      : shell_tokenizer_next_unstructured(&state, &token);
       if (!have_token)
         break;
@@ -1357,37 +1386,15 @@ static SHELL_NONNULL(1, 4, 6, 7) void detect_control_features(
         found |= SHELL_FEAT_CONDITIONALS;
       if (!structured && state.case_depth)
         found |= SHELL_FEAT_CASE;
-      if (structured) {
-        /* One step can skip an outer arm header and then read a nested case
-         * selector. The forward feature walk needs the earlier span first. */
-        const struct {
-          shell_tokenizer_case_word_span_t span, content;
-          fast_feature_context_t context;
-        } skipped[] = {
-            {words.header, words.patterns, FAST_FEATURE_CASE_PATTERNS},
-            {words.selector, words.selector, FAST_FEATURE_CASE_SELECTOR},
-        };
-        for (size_t i = 0; i < sizeof(skipped) / sizeof(*skipped); ++i) {
-          if (!skipped[i].span.length)
-            continue;
-          found |= SHELL_FEAT_CASE | SHELL_FEAT_GROUP;
-          if (span_count == span_capacity) {
-            span_overflow = true;
-            continue;
-          }
-          case_spans[span_count++] = (fast_case_feature_span_t){
-              (uint32_t)skipped[i].span.start, (uint32_t)skipped[i].span.length,
-              (uint32_t)skipped[i].content.start,
-              (uint32_t)skipped[i].content.length, skipped[i].context};
-        }
-      }
     }
-    if (structured && (cases.failed || cases.depth || span_overflow))
+    if (structured && (cases.failed || cases.depth))
       continue;
+    if (cases.saw_case)
+      found |= SHELL_FEAT_CASE | SHELL_FEAT_GROUP;
     *features |= found;
-    *case_span_count = span_count;
-    return;
+    return cases.saw_case;
   }
+  return false;
 }
 
 /* Deferred bodies and declaration operators have the same source order.

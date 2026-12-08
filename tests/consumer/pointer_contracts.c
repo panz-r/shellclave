@@ -452,12 +452,14 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
 #elif TEST_BAD == 156
   write_expansion_display(NULL, 0, NULL);
 #elif TEST_BAD == 157
-  shell_dep_cmd_t command = {0};
+  shell_dep_node_t command = {0};
   buf_writer_t writer = {0};
   const char *netargv;
   size_t length;
   sg_error_t error;
-  (void)build_cmd_string(&command, &writer, NULL, &netargv, &length, &error);
+  shell_analysis_ir_t ir = {0};
+  (void)build_cmd_string(&command, &writer, NULL, &ir, &netargv, &length,
+                         &error);
 #elif TEST_BAD == 158
   (void)dep_bytes_look_like_path(NULL, 0);
 #elif TEST_BAD == 159
@@ -479,21 +481,22 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
                                    &exec, NULL);
 #elif TEST_BAD == 163
   shell_expand_cache_t cache = {0};
+  shell_analysis_ir_t ir = {0};
   uint32_t flags[SHELL_DEP_MAX_NODES];
-  (void)sg_expansion_flags_prepare(NULL, &cache, flags);
+  (void)sg_expansion_flags_prepare(NULL, &cache, &ir, flags);
 #elif TEST_BAD == 164
   shell_dep_graph_t graph = {0};
+  shell_analysis_ir_t ir = {0};
   uint32_t flags[SHELL_DEP_MAX_NODES];
-  (void)sg_expansion_flags_prepare(&graph, NULL, flags);
+  (void)sg_expansion_flags_prepare(&graph, NULL, &ir, flags);
 #elif TEST_BAD == 165
   shell_dep_graph_t graph = {0};
   shell_expand_cache_t cache = {0};
-  (void)sg_expansion_flags_prepare(&graph, &cache, NULL);
+  shell_analysis_ir_t ir = {0};
+  (void)sg_expansion_flags_prepare(&graph, &cache, &ir, NULL);
 #elif TEST_BAD == 166
-  shell_parse_result_t parsed = {0};
-  shell_dep_graph_t graph = {0};
-  (void)shell_dep_graph_parse_with_fast_resolver("echo", 4, NULL, NULL, &parsed,
-                                                 &graph, NULL, NULL);
+  (void)shell_dep_graph_parse_with_fast_resolver("echo", 4, NULL, NULL, NULL,
+                                                 NULL, NULL, NULL, NULL);
 #elif TEST_BAD == 167
   (void)sg_gate_new_with_policies_owned(NULL, policy);
 #elif TEST_BAD == 168
@@ -683,6 +686,9 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   (void)shell_source_visit_heredoc_sequence("<<EOF\nx\nEOF\n", 12, 0, true,
                                             NULL, NULL, &after, &complete);
   (void)shell_process_commands("echo", 4, NULL, &processed);
+  shell_dep_graph_t direct_graph = {0};
+  (void)shell_dep_graph_parse_with_fast_resolver(
+      "echo", 4, NULL, NULL, NULL, &direct_graph, NULL, NULL, NULL);
   (void)st_netargv_visit_view((st_netargv_view_t){NULL, 0}, visit_token, NULL,
                               NULL);
   (void)sg_gate_set_expand_word_netargv(gate, NULL, NULL);

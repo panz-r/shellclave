@@ -40,7 +40,6 @@ extern "C" {
   ((1u << 3) | /* ARITH        */                                              \
    (1u << 4) | /* HEREDOC      */                                              \
    (1u << 5) | /* HERESTRING   */                                              \
-   (1u << 7) | /* LOOPS        */                                              \
    (1u << 8) | /* CONDITIONALS */                                              \
    (1u << 9))  /* CASE         */
 
@@ -56,8 +55,6 @@ SG_STATIC_ASSERT((SG_REJECT_MASK_DEFAULT & SHELL_FEAT_HEREDOC) != 0,
                  "HEREDOC bit mismatch");
 SG_STATIC_ASSERT((SG_REJECT_MASK_DEFAULT & SHELL_FEAT_HERESTRING) != 0,
                  "HERESTRING bit mismatch");
-SG_STATIC_ASSERT((SG_REJECT_MASK_DEFAULT & SHELL_FEAT_LOOPS) != 0,
-                 "LOOPS bit mismatch");
 SG_STATIC_ASSERT((SG_REJECT_MASK_DEFAULT & SHELL_FEAT_CONDITIONALS) != 0,
                  "CONDITIONALS bit mismatch");
 SG_STATIC_ASSERT((SG_REJECT_MASK_DEFAULT & SHELL_FEAT_CASE) != 0,
@@ -66,8 +63,8 @@ SG_STATIC_ASSERT((SG_REJECT_MASK_DEFAULT & SHELL_FEAT_IF) == 0,
                  "IF is modeled and allowed by default");
 SG_STATIC_ASSERT(SG_REJECT_MASK_DEFAULT ==
                      (SHELL_FEAT_ARITH | SHELL_FEAT_HEREDOC |
-                      SHELL_FEAT_HERESTRING | SHELL_FEAT_LOOPS |
-                      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_CASE),
+                      SHELL_FEAT_HERESTRING | SHELL_FEAT_CONDITIONALS |
+                      SHELL_FEAT_CASE),
                  "the default mask holds exactly these features");
 #undef SG_STATIC_ASSERT
 
@@ -89,9 +86,8 @@ typedef enum {
   SG_ERR_TRUNC = -4,
   SG_ERR_IO = -5,
   SG_ERR_EXPAND = -6,
-  /* Shellsplit has no dependency model capturing every requirement for a
-   * safe run of the source (SHELL_DEP_EUNMODELED), although its syntax may be
-   * valid: it must not be executed. The verdict is SG_VERDICT_REJECT. */
+  /* The dependency graph cannot describe every requirement for running the
+   * source safely (SHELL_DEP_EUNMODELED). The verdict is SG_VERDICT_REJECT. */
   SG_ERR_UNMODELED = -7,
 } sg_error_t;
 
@@ -217,6 +213,9 @@ typedef struct {
    * are not explicit redirect effects and do not contribute to these counts. */
   uint32_t write_count;
   uint32_t read_count;
+  /* Includes each distinct scalar name assigned by a bounded loop before
+   * this command. External commands inherit those values for variables
+   * exported on entry to the script. */
   uint32_t env_count;
   /* What Shellsplit states must hold for this command to run as analyzed,
    * passed on unchanged: the union of the edge flags
@@ -897,13 +896,14 @@ sg_error_t sg_gate_evaluate(sg_gate_t *gate, const char *cmd, size_t cmd_len,
 
 /*
  * Return a recommended initial evaluation-buffer size for a command of
- * `cmd_len` bytes. The estimate includes both command/result storage and the
- * aligned bounded workspace: persistent expansion metadata plus depgraph,
+ * `cmd_len` bytes. The estimate includes storage for lowered loop results and
+ * the aligned bounded workspace: persistent expansion metadata plus depgraph,
  * retained source storage for ENV-read names, source-sized path decoding and
  * identity comparison scratch, and source scratch for anomaly analysis.
  * Retained names stay valid while subsequent analysis reuses graph storage.
  * Expansion callbacks can require additional workspace for resolved path bytes
- * as well as result-prefix space.
+ * as well as result-prefix space. Large loop bindings reused across many
+ * commands can also require additional result-prefix space.
  */
 size_t sg_gate_evaluate_size_hint(size_t cmd_len);
 

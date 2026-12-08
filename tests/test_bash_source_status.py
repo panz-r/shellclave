@@ -67,7 +67,7 @@ class Probe:
             self.pending += chunk
 
     def ask(self, mode, source):
-        """The (status, output) of a request; mode is b"p" or b"a"."""
+        """The (status, output) of a request."""
         self.process.stdin.write(b"%s %d\n" % (mode, len(source)) + source)
         self.process.stdin.flush()
         fields = self.read().split(b" ")
@@ -79,7 +79,7 @@ class Probe:
             length = int(fields[1])
         except ValueError as error:
             raise RuntimeError("invalid probe reply length") from error
-        if status == 1 and (mode != b"a" or length != 0):
+        if status == 1 and (mode not in (b"a", b"g") or length != 0):
             raise RuntimeError("invalid failed probe reply")
         return status, self.read(length)
 
@@ -352,6 +352,62 @@ class SourceStatusContract(unittest.TestCase):
                 self.assertEqual(reference.stdout, b"")
                 self.assertIn(b"real", reference.stderr)
                 self.assertEqual(self.classify(source), 0)
+
+    def test_bounded_loop_argv_matches_reference_bash(self):
+        # Record the actual argv reaching the body without changing the status
+        # of echo. LC_ALL=C makes Bash's length count bytes, as netstrings do.
+        capture_echo = b"""echo() {
+          local arg record='4:echo,'
+          for arg; do record+="${#arg}:$arg,"; done
+          printf '%s:%s,' "${#record}" "$record"
+        }
+        """
+        fixtures = (
+            b'''for i in '' $'a\\tb' '*'; do echo "$i" "pre${i}post"; done''',
+            b'for i in a b; do for i in c; do echo "$i"; done; echo "$i"; done',
+            b'while false; do echo skipped; done; '
+            b'until false; do echo reached; break; done',
+        )
+        for source in fixtures:
+            with self.subTest(source=source):
+                self.assertEqual(self.syntax(source), 0)
+                self.assertEqual(self.classify(source), 0)
+                bash = subprocess.run(
+                    [self.bash, "--noprofile", "--norc", "-p"],
+                    input=capture_echo + source, capture_output=True,
+                    env=reference_environment(), timeout=10, check=True)
+                status, argv = self.ask(b"g", source)
+                self.assertEqual(status, 0)
+                echoes = bytearray()
+                offset = 0
+                while offset < len(argv):
+                    colon = argv.index(b":", offset)
+                    end = colon + 1 + int(argv[offset:colon])
+                    self.assertEqual(argv[end:end + 1], b",")
+                    if argv.startswith(b"4:echo,", colon + 1):
+                        echoes.extend(argv[offset:end + 1])
+                    offset = end + 1
+                self.assertEqual(echoes, bash.stdout)
+
+    def test_loop_draft_boundaries_match_reference_bash(self):
+        for source, status in (
+            (b"for i in do done; do echo done; done", 0),
+            (b"for \x9a; do :; done", 0),
+            (b"if :; then for f\x9a in a; do :; done; fi", 0),
+            (b"for f'oo' in a; do :; done", 0),
+            (b"while false; do >done; :; done", 0),
+            (b"while false; do case x in (x|y) :;; esac; done >report", 0),
+            (b"echo $(for i in a; do :; done)", 0),
+            (b"while false; do cat <<EOF; for i in a\n"
+             b"payload\nEOF\ndo :; done; done", 0),
+            (b"for i in a; d", 1),
+            (b"until false; do :;", 1),
+            (b"for i in a; do done", 2),
+            (b"while false; do :; done extra", 2),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.syntax(source), 0 if status == 0 else 2)
+                self.assertEqual(self.classify(source), status)
 
     def test_if_construct_matches_reference_bash(self):
         # COMPLETE (0) sources must be accepted by Bash; INCOMPLETE (1) and
@@ -691,7 +747,7 @@ class SourceStatusContract(unittest.TestCase):
 
     def test_mixed_unknown_is_not_a_validity_claim(self):
         cases = ["printf '%s' $((日本))\ncat <<\n".encode(),
-                 b"while true; do :; done\ncat <<\n"]
+                 b"select item in one; do :; done\ncat <<\n"]
         for source in cases:
             with self.subTest(source=source):
                 self.assertNotEqual(self.syntax(source), 0)

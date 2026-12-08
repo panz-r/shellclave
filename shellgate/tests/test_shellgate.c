@@ -3933,8 +3933,8 @@ TEST(buffer_contract_matrix) {
   ASSERT(!result.truncated);
 
   /* Nested substitutions can make the rendered stage list grow faster than
-   * the source itself. The public hint is intentionally advisory, and a
-   * truncation must remain safe to retry without learning a partial record. */
+   * the source itself. A deliberately short result prefix must be safe to
+   * retry without learning a partial record. */
   char nested_command[1024] = "echo nested";
   for (size_t depth = 0; depth < 16; depth++) {
     char wrapped[sizeof(nested_command)];
@@ -3951,17 +3951,12 @@ TEST(buffer_contract_matrix) {
   char *nested_buffer = malloc(nested_hint);
   ASSERT(nested_buffer != NULL);
   sg_result_t nested_result;
-  ASSERT(sg_gate_evaluate(nested_gate, nested_command, strlen(nested_command),
-                          nested_buffer, nested_hint,
-                          &nested_result) == SG_ERR_TRUNC);
+  ASSERT(eval_with_prefix(nested_gate, nested_command, 128, &nested_result) ==
+         SG_ERR_TRUNC);
   ASSERT(nested_result.truncated && !nested_result.subcommand_truncated);
   ASSERT_EQ_UINT(test_anomaly_vocabulary(nested_gate), 0);
-  char *nested_grown = realloc(nested_buffer, nested_hint * 2);
-  ASSERT(nested_grown != NULL);
-  nested_buffer = nested_grown;
   ASSERT(sg_gate_evaluate(nested_gate, nested_command, strlen(nested_command),
-                          nested_buffer, nested_hint * 2,
-                          &nested_result) == SG_OK);
+                          nested_buffer, nested_hint, &nested_result) == SG_OK);
   ASSERT(test_anomaly_vocabulary(nested_gate) > 0);
   free(nested_buffer);
   sg_gate_free(nested_gate);
@@ -4361,6 +4356,406 @@ TEST(expansion_callback_matrix) {
                                                expand_invalid_canonical, NULL));
   ASSERT(eval_cmd(canonical, "echo $BAD", &result) == SG_ERR_EXPAND);
   sg_gate_free(canonical);
+}
+
+TEST(literal_for_policy) {
+  static const char source[] =
+      "for f in /tmp/divrr_baseline.log /tmp/divrr_fixed.log; do "
+      "echo \"== $f\"; sed -n '/^failures:$/,$p' $f | "
+      "grep -E \"^    [a-z]\" | sort -u; done";
+  sg_gate_t *gate = sg_gate_new();
+  ASSERT(gate != NULL);
+  sg_result_t result;
+  unsigned mask = SG_REJECT_MASK_DEFAULT;
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, mask | SHELL_FEAT_LOOPS));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "loop not allowed");
+
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, mask | SHELL_FEAT_PIPELINE));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "pipeline not allowed");
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, mask | SHELL_FEAT_VARS));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "variable expansion not allowed");
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, mask));
+
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "echo *", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(
+      gate, false, "sed -n * /tmp/divrr_baseline.log", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false,
+                                       "sed -n * /tmp/divrr_fixed.log", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "grep -E *", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "sort -u", false));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 8);
+
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, true,
+                                       "sed -n * /tmp/divrr_fixed.log", false));
+  ASSERT_SG_OK(
+      sg_gate_set_expand_word_netargv(gate, expand_invalid_canonical, NULL));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 8);
+  ASSERT(result.unresolved_expansion_flags == 0);
+  ASSERT(result.subcommands[1].verdict != SG_VERDICT_DENY);
+  ASSERT(result.subcommands[5].verdict == SG_VERDICT_DENY);
+  ASSERT_STR(result.subcommands[0].display_command,
+             "echo == /tmp/divrr_baseline.log");
+  ASSERT_STR(result.subcommands[1].netargv,
+             "3:sed,2:-n,16:/^failures:$/,$p,23:/tmp/divrr_baseline.log,");
+  ASSERT_STR(result.subcommands[4].display_command,
+             "echo == /tmp/divrr_fixed.log");
+  ASSERT_STR(result.subcommands[5].netargv,
+             "3:sed,2:-n,16:/^failures:$/,$p,20:/tmp/divrr_fixed.log,");
+
+  ASSERT_SG_OK(
+      eval_cmd(gate, "for f in '' $'a\\tb'; do echo \"$f\"; done", &result));
+  ASSERT(result.subcommand_count == 2);
+  ASSERT_STR(result.subcommands[0].netargv, "4:echo,0:,");
+  ASSERT_STR(result.subcommands[1].netargv, "4:echo,3:a\tb,");
+  ASSERT_STR(result.subcommands[1].display_command, "echo a\\x09b");
+  ASSERT(eval_cmd(gate, "for f in $other; do echo \"$f\"; done", &result) ==
+         SG_ERR_PARSE);
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+
+  static const char sixteen[] =
+      "for f in a b c d e f g h i j k l m n o p; do echo \"$f\"; done";
+  static const char seventeen[] =
+      "for f in a b c d e f g h i j k l m n o p q; do echo \"$f\"; done";
+  ASSERT_SG_OK(eval_cmd(gate, sixteen, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 16);
+  ASSERT_STR(result.subcommands[15].netargv, "4:echo,1:p,");
+  static const char sixty_four[] =
+      "for f in a b c d e f g h i j k l m n o p; "
+      "do echo \"$f\"; echo \"$f\"; echo \"$f\"; echo \"$f\"; done";
+  ASSERT_SG_OK(eval_cmd(gate, sixty_four, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 64);
+  ASSERT_STR(result.subcommands[63].netargv, "4:echo,1:p,");
+
+  /* The 65-stage loop is under the iteration limit. */
+  static const char long_body[] =
+      "for f in a b c d e f g h i j k l m; do : | : | : | : | :; done";
+  ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 100.0, NULL));
+  const char *const oversized[] = {seventeen, long_body};
+  for (size_t i = 0; i < sizeof(oversized) / sizeof(*oversized); i++) {
+    ASSERT(eval_cmd(gate, oversized[i], &result) == SG_ERR_UNMODELED);
+    ASSERT(result.verdict == SG_VERDICT_REJECT && !result.truncated &&
+           !result.subcommand_truncated && !result.work_limit_exceeded);
+    /* A rejection diagnostic has no command to evaluate or score. */
+    ASSERT(result.subcommand_count == 1 && !result.subcommands[0].netargv);
+    ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  }
+
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY && result.subcommand_count == 8);
+  ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  sg_gate_free(gate);
+}
+
+TEST(literal_for_anomaly) {
+  static const char source[] =
+      "for f in /tmp/input label -n '*'; do cat \"$f\" | sort -u; done";
+  sg_gate_t *gate = sg_gate_new();
+  ASSERT(gate != NULL);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "cat *", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "sort -u", false));
+  ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 100.0, NULL));
+  sg_result_t result;
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 8);
+  ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  sg_gate_free(gate);
+}
+
+TEST(nested_literal_for_policy_and_anomaly) {
+  static const char at_limit[] =
+      "for i in a b c d; do for j in a b c d e f g h i j k l m n o p; "
+      "do echo \"$i\" \"$j\"; done; done";
+  static const char over_limit[] =
+      "for i in a b c d e f g h i j k l m n o p; "
+      "do for j in a b c d e f g h i j k l m n o p; "
+      "do echo \"$i\" \"$j\"; done; done";
+  static const char carried[] =
+      "for i in a b; do echo \"$i\"; "
+      "for j in x; do for i in c d; do echo \"$i\" \"$j\"; done; done; "
+      "for k in y; do echo \"$i\" \"$j\" \"$k\"; done; done";
+  sg_gate_t *gate = sg_gate_new();
+  ASSERT(gate != NULL);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "echo *", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "echo * *", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "echo * * *", false));
+  ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 100.0, NULL));
+  sg_result_t result;
+  ASSERT_SG_OK(eval_cmd(gate, at_limit, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 64);
+  ASSERT_STR(result.subcommands[0].netargv, "4:echo,1:a,1:a,");
+  ASSERT_STR(result.subcommands[16].netargv, "4:echo,1:b,1:a,");
+  ASSERT_STR(result.subcommands[63].netargv, "4:echo,1:d,1:p,");
+  ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+
+  ASSERT(eval_cmd(gate, over_limit, &result) == SG_ERR_UNMODELED);
+  ASSERT(result.verdict == SG_VERDICT_REJECT && !result.truncated &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  ASSERT_SG_OK(eval_cmd(gate, carried, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 8);
+  ASSERT_STR(result.subcommands[0].netargv, "4:echo,1:a,");
+  ASSERT_STR(result.subcommands[1].netargv, "4:echo,1:c,1:x,");
+  ASSERT_STR(result.subcommands[3].netargv, "4:echo,1:d,1:x,1:y,");
+  ASSERT_STR(result.subcommands[4].netargv, "4:echo,1:b,");
+  ASSERT_STR(result.subcommands[7].netargv, "4:echo,1:d,1:x,1:y,");
+  ASSERT(result.subcommands[0].env_count == 1);
+  ASSERT(result.subcommands[1].env_count == 2);
+  ASSERT(result.subcommands[3].env_count == 3);
+  ASSERT(result.subcommands[4].env_count == 3);
+  ASSERT(result.subcommands[7].env_count == 3);
+  ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  sg_gate_free(gate);
+}
+
+TEST(loop_range_and_size_limits) {
+  static const char outer[] =
+      "for i in a b c d; do for j in a b c d e f g h i j k l m n o p; do ";
+  static const char compact[] =
+      "for i in a b c d; do for j in a b c d e f g h i j k l m n o p; "
+      "do echo ok; done; done";
+  static const char expanded[] =
+      "for i in a b c d; do for j in a b c d e f g h i j k l m n o p; "
+      "do echo \"$i\" \"$i\" \"$i\"; done; done";
+#define FOUR_AFFIXED_ARGS " \"$i z\" \"z $i\" \"$i z\" \"z $i\""
+  static const char affixed[] =
+      "for i in a b c d; do for j in a b c d e f g h i j k l m n o p; "
+      "do echo" FOUR_AFFIXED_ARGS FOUR_AFFIXED_ARGS
+          FOUR_AFFIXED_ARGS FOUR_AFFIXED_ARGS "; done; done";
+#undef FOUR_AFFIXED_ARGS
+  sg_gate_t *gate = sg_gate_new();
+  ASSERT(gate != NULL);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "echo ok", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "echo * * *", false));
+  ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 100.0, NULL));
+  sg_result_t result;
+  size_t hint = sg_gate_evaluate_size_hint(sizeof(compact) - 1);
+  ASSERT(hint <= sizeof(eval_buf));
+  ASSERT_SG_OK(sg_gate_evaluate(gate, compact, sizeof(compact) - 1, eval_buf,
+                                hint, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 64 &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+
+  hint = sg_gate_evaluate_size_hint(sizeof(expanded) - 1);
+  ASSERT(hint <= sizeof(eval_buf));
+  ASSERT_SG_OK(sg_gate_evaluate(gate, expanded, sizeof(expanded) - 1, eval_buf,
+                                hint, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 64 &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+  ASSERT_STR(result.subcommands[0].netargv, "4:echo,1:a,1:a,1:a,");
+  ASSERT_STR(result.subcommands[63].netargv, "4:echo,1:d,1:d,1:d,");
+
+  hint = sg_gate_evaluate_size_hint(sizeof(affixed) - 1);
+  ASSERT(hint <= sizeof(eval_buf));
+  ASSERT_SG_OK(sg_gate_evaluate(gate, affixed, sizeof(affixed) - 1, eval_buf,
+                                hint, &result));
+  ASSERT(result.subcommand_count == 64 &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+#define SAME_FOUR_NETARGS(letter)                                              \
+  "3:" letter " z,3:z " letter ",3:" letter " z,3:z " letter ","
+#define SAME_SIXTEEN_NETARGS(letter)                                           \
+  "4:echo," SAME_FOUR_NETARGS(letter) SAME_FOUR_NETARGS(letter)                \
+      SAME_FOUR_NETARGS(letter) SAME_FOUR_NETARGS(letter)
+  ASSERT_STR(result.subcommands[0].netargv, SAME_SIXTEEN_NETARGS("a"));
+  ASSERT_STR(result.subcommands[15].netargv, SAME_SIXTEEN_NETARGS("a"));
+  ASSERT_STR(result.subcommands[16].netargv, SAME_SIXTEEN_NETARGS("b"));
+  ASSERT_STR(result.subcommands[63].netargv, SAME_SIXTEEN_NETARGS("d"));
+#undef SAME_SIXTEEN_NETARGS
+#undef SAME_FOUR_NETARGS
+
+  char nested[2048];
+  char *cursor = nested;
+  memcpy(cursor, outer, sizeof(outer) - 1);
+  cursor += sizeof(outer) - 1;
+  for (size_t i = 0; i < 30; ++i) {
+    memcpy(cursor, "for k in x; do ", 15);
+    cursor += 15;
+  }
+  char *body = cursor;
+  memcpy(cursor, "echo ok;", 8);
+  cursor += 8;
+  for (size_t i = 0; i < 32; ++i) {
+    memcpy(cursor, " done;", 6);
+    cursor += 6;
+  }
+  *cursor = '\0';
+  ASSERT_SG_OK(eval_cmd(gate, nested, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 64 &&
+         !result.truncated &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+
+  memcpy(body, "echo $n;", 8);
+  ASSERT(eval_cmd(gate, nested, &result) == SG_ERR_PARSE);
+  ASSERT(result.verdict == SG_VERDICT_REJECT && !result.truncated &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  memcpy(body, "echo ok;", 8);
+
+  /* The feature mask still covers syntax beyond the retained lexical ranges.
+   * Reduce the outer iteration count so the skipped loop's guard fits. */
+  memset(nested + sizeof("for i in a") - 1, ' ', sizeof(" b c d") - 1);
+  strcpy(cursor, " while false; do echo \"$(echo hidden)\"; done");
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_SUBSHELL));
+  ASSERT_SG_OK(eval_cmd(gate, nested, &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  ASSERT_STR(result.deny_reason, "command substitution not allowed");
+  sg_gate_free(gate);
+}
+
+TEST(loop_composed_argument_workspace) {
+  enum { binding_length = 4096, stages = 64, repetitions = 4 };
+  static const char head[] = "for a in '";
+  static const char body[] = "'; do ";
+  static const char arguments[] =
+      " \"$a z\" \"${a} z\" \"$a \\\nz\" \"$a q\" \"z $a\" \"q $a\"";
+  static const char *const prefixes[] = {"", "", "", "", "z ", "q "};
+  static const char *const suffixes[] = {" z", " z", " z", " q", "", ""};
+  char source[sizeof(head) + binding_length + sizeof(body) +
+              stages * (6 + repetitions * (sizeof(arguments) - 1)) +
+              sizeof("done")];
+  char *cursor = source;
+  memcpy(cursor, head, sizeof(head) - 1);
+  cursor += sizeof(head) - 1;
+  const char *binding = cursor;
+  memset(cursor, 'x', binding_length);
+  cursor += binding_length;
+  memcpy(cursor, body, sizeof(body) - 1);
+  cursor += sizeof(body) - 1;
+  for (size_t stage = 0; stage < stages; ++stage) {
+    memcpy(cursor, "echo", 4);
+    cursor += 4;
+    for (size_t repeat = 0; repeat < repetitions; ++repeat) {
+      memcpy(cursor, arguments, sizeof(arguments) - 1);
+      cursor += sizeof(arguments) - 1;
+    }
+    memcpy(cursor, "; ", 2);
+    cursor += 2;
+  }
+  memcpy(cursor, "done", 4);
+  size_t length = (size_t)(cursor - source) + 4;
+
+  sg_gate_t *gate = sg_gate_new();
+  ASSERT(gate != NULL);
+  sg_result_t result;
+  size_t hint = sg_gate_evaluate_size_hint(length);
+  ASSERT(hint != SIZE_MAX);
+  char *buffer = malloc(hint);
+  ASSERT(buffer != NULL);
+  ASSERT_SG_OK(sg_gate_evaluate(gate, source, length, buffer, hint, &result));
+  ASSERT(result.subcommand_count == stages);
+  for (size_t stage = 0; stage < stages; ++stage) {
+    const sg_subcommand_result_t *command = &result.subcommands[stage];
+    shell_netstring_iter_t iter;
+    ASSERT(shell_netstring_iter_init(&iter, command->netargv,
+                                     command->netargv_length) ==
+           SHELL_NETSTRING_OK);
+    shell_netstring_view_t field;
+    ASSERT(shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK);
+    ASSERT(field.payload_length == 4 && !memcmp(field.payload, "echo", 4));
+    for (size_t repeat = 0; repeat < repetitions; ++repeat) {
+      for (size_t arg = 0; arg < sizeof(prefixes) / sizeof(*prefixes); ++arg) {
+        ASSERT(shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK);
+        size_t prefix = strlen(prefixes[arg]);
+        size_t suffix = strlen(suffixes[arg]);
+        ASSERT(field.payload_length == prefix + binding_length + suffix);
+        ASSERT(!memcmp(field.payload, prefixes[arg], prefix));
+        ASSERT(!memcmp(field.payload + prefix, binding, binding_length));
+        ASSERT(!memcmp(field.payload + prefix + binding_length, suffixes[arg],
+                       suffix));
+      }
+    }
+    ASSERT(shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_DONE);
+  }
+  free(buffer);
+  sg_gate_free(gate);
+
+  shell_netstring_buffer_t raw = {0}, typed = {0};
+  size_t count = 0;
+  ASSERT(shell_build_anomaly_netseqs_buffer(source, length, NULL, &raw, &typed,
+                                            &count) == SHELL_PROCESS_OK);
+  ASSERT(count == stages && raw.length == stages * 7 && typed.length > 0);
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
+}
+
+TEST(loop_recovery_case_features) {
+  static const char head[] = "while false; do case x in\n";
+  static const char arm[] = "a|b) :;;\n";
+  static const char tail[] =
+      "x|y) case \"$(echo x)\" in x|y) :;; esac;;\nesac; done";
+  enum { arms = SHELL_MAX_GROUPS + SHELL_MAX_CASE_CLAUSES };
+  char source[sizeof(head) + arms * (sizeof(arm) - 1) + sizeof(tail)];
+  memcpy(source, head, sizeof(head) - 1);
+  char *cursor = source + sizeof(head) - 1;
+  for (size_t i = 0; i < arms; ++i) {
+    memcpy(cursor, arm, sizeof(arm) - 1);
+    cursor += sizeof(arm) - 1;
+  }
+  memcpy(cursor, tail, sizeof(tail));
+  sg_gate_t *gate = sg_gate_new();
+  ASSERT(gate != NULL);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "false", false));
+  sg_result_t result;
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_PIPELINE));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 1);
+  ASSERT_STR(result.subcommands[0].netargv, "5:false,");
+
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_SUBSHELL));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "command substitution not allowed");
+
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, SHELL_FEAT_PIPELINE));
+  memcpy(cursor, "x) :|:;; esac; done", sizeof("x) :|:;; esac; done"));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_REJECT);
+  ASSERT_STR(result.deny_reason, "pipeline not allowed");
+  sg_gate_free(gate);
+}
+
+TEST(guarded_loop_policy_and_anomaly) {
+  static const char source[] = "while false; do echo skipped; done; "
+                               "until false; do echo reached; break; done";
+  sg_gate_t *gate = sg_gate_new();
+  ASSERT(gate != NULL);
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "false", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "echo reached", false));
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, false, "break", false));
+  ASSERT_SG_OK(sg_gate_enable_anomaly(gate, 100.0, NULL));
+  sg_result_t result;
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW && result.subcommand_count == 4);
+  ASSERT_STR(result.subcommands[0].netargv, "5:false,");
+  ASSERT_STR(result.subcommands[1].netargv, "5:false,");
+  ASSERT_STR(result.subcommands[2].netargv, "4:echo,7:reached,");
+  ASSERT_STR(result.subcommands[3].netargv, "5:break,");
+  ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_APPLIED);
+
+  ASSERT_ST_OK(test_policy_replace_cpl(gate, true, "break", false));
+  ASSERT_SG_OK(eval_cmd(gate, source, &result));
+  ASSERT(result.verdict == SG_VERDICT_DENY &&
+         result.subcommands[3].verdict == SG_VERDICT_DENY);
+  ASSERT(eval_cmd(gate, "until false; do echo reached; done", &result) ==
+         SG_ERR_UNMODELED);
+  ASSERT(result.verdict == SG_VERDICT_REJECT &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  ASSERT(eval_cmd(gate, "while false; do ( ); done", &result) == SG_ERR_PARSE);
+  ASSERT(result.verdict == SG_VERDICT_REJECT && result.subcommand_count == 1 &&
+         result.subcommands[0].verdict == SG_VERDICT_REJECT &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  ASSERT_STR(result.deny_reason, "parse error");
+  ASSERT(eval_cmd(gate, "while false; do time -p (); done", &result) ==
+         SG_ERR_PARSE);
+  ASSERT(result.verdict == SG_VERDICT_REJECT &&
+         result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
+  sg_gate_free(gate);
 }
 
 TEST(case_dispatch_policy) {
@@ -7370,6 +7765,13 @@ int main(int argc, char **argv) {
 
   printf("\nExpansion callbacks:\n");
   RUN(expansion_callback_matrix);
+  RUN(literal_for_policy);
+  RUN(literal_for_anomaly);
+  RUN(nested_literal_for_policy_and_anomaly);
+  RUN(loop_range_and_size_limits);
+  RUN(loop_composed_argument_workspace);
+  RUN(loop_recovery_case_features);
+  RUN(guarded_loop_policy_and_anomaly);
   RUN(case_dispatch_policy);
   RUN(binary_expansion_callback_contract);
   RUN(expansion_error_diagnostic_boundaries);

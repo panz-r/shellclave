@@ -128,6 +128,7 @@ constexpr int kSeedCmdsN = sizeof(kSeedCmds) / sizeof(kSeedCmds[0]);
 sg_gate_t *g_anomaly_pool[kPoolSize];
 sg_gate_t *g_policy_pool[kPoolSize];
 sg_gate_t *g_expansion_gate;
+sg_gate_t *g_loop_gate;
 eval_buffer_set g_eval_buffers;
 
 void invariant_failure(const char *message) {
@@ -1390,12 +1391,14 @@ void run_semantic_reference_oracles() {
     const char *source;
     uint32_t write_count;
   } moves[] = {
+      /* Include the auxiliary copy as well as the standard-output route.
+       * The group case below exposes two auxiliary copies to its body. */
       {"exec 4>out 10>base || exit; exec 11>&- 12>&-; "
        "printf payload 10>&4- >&12",
-       1},
+       2},
       {"exec 4>out 10>base || exit; exec 11>&- 12>&- 13>&- 14>&-; "
        "{ printf payload >&14; } 10>&4- 14>&12-",
-       1},
+       3},
       {"exec 3>out 4>base || exit; exec 10>&- 11>&- 12>&-; "
        ": 4>&- 10>&3-; printf payload >&3",
        1},
@@ -1453,7 +1456,7 @@ void run_semantic_reference_oracles() {
       {"exec 4>&-; exec 3>out || exit; { :; } 4>&3- || printf payload >&3", 0},
       {"exec 3>base 20>out || exit; exec 10>&- 11>&- 21>&- 22>&-; "
        "{ printf payload >&10; } 3>&20-",
-       1},
+       2},
       {"exec 3>out 4>base || exit; exec 10>&- 11>&- 12>&-; "
        "exec {fd}>&3; : 3>&${fd}- {fd}>&4; echo \"$(printf payload >&10)\"",
        1},
@@ -1503,8 +1506,11 @@ void run_semantic_reference_oracles() {
       if (std::strcmp(command.netargv, "6:printf,7:payload,"))
         continue;
       found = true;
-      if (command.write_count != fixture.write_count)
+      if (command.write_count != fixture.write_count) {
+        std::fprintf(stderr, "%s\nexpected %u writes, received %u\n",
+                     fixture.source, fixture.write_count, command.write_count);
         invariant_failure("move outcome consumer routes mismatch");
+      }
     }
     if (!found)
       invariant_failure("move outcome consumer missing");
@@ -2486,9 +2492,18 @@ void run_generated_brace_case(const uint8_t *data, size_t size) {
   sg_error_t error =
       sg_gate_evaluate(gate, item.command.data(), item.command.size(),
                        buffer.data(), buffer.size(), &result);
+  if (item.group_limit) {
+    if (error != SG_ERR_TRUNC || !result.truncated || result.subcommand_count)
+      invariant_failure("generated brace nesting limit mismatch");
+    sg_gate_free(gate);
+    return;
+  }
   if (!item.valid || !item.strict_valid) {
-    if (error != SG_ERR_PARSE)
+    if (error != SG_ERR_PARSE) {
+      fprintf(stderr, "generated brace source (%d): %s\n", error,
+              item.command.c_str());
       invariant_failure("strict generated brace input was accepted");
+    }
     sg_gate_free(gate);
     return;
   }
@@ -3042,6 +3057,8 @@ sg_gate_t *create_policy_gate(int idx) {
 void cleanup() {
   sg_gate_free(g_expansion_gate);
   g_expansion_gate = nullptr;
+  sg_gate_free(g_loop_gate);
+  g_loop_gate = nullptr;
   for (int i = 0; i < kPoolSize; i++) {
     sg_gate_free(g_anomaly_pool[i]);
     sg_gate_free(g_policy_pool[i]);
@@ -3051,6 +3068,78 @@ void cleanup() {
 }
 
 } // namespace
+
+static constexpr char kSixteenLoopWords[] = "x x x x x x x x x x x x x x x x";
+
+/* Known complete sources give the mutation path a positive oracle even when
+ * the arbitrary source bytes do not form a supported loop. */
+static void run_loop_oracle(uint8_t selector) {
+  static const struct {
+    std::string source;
+    sg_error_t status;
+    uint32_t count;
+    const char *argv[3];
+  } cases[] = {
+      {"for i in a b; do echo \"p${i}z\"; done",
+       SG_OK,
+       2,
+       {"4:echo,3:paz,", "4:echo,3:pbz,"}},
+      {"while false; do echo forbidden; done", SG_OK, 1, {"5:false,"}},
+      {"until false; do echo reached; break; done",
+       SG_OK,
+       3,
+       {"5:false,", "4:echo,7:reached,", "5:break,"}},
+      {"for i in a; do for i in b; do echo \"$i\"; done; echo \"$i\"; done",
+       SG_OK,
+       2,
+       {"4:echo,1:b,"}},
+      {std::string("for i in ") + kSixteenLoopWords +
+           " z; do echo \"$i\"; done",
+       SG_ERR_UNMODELED,
+       0,
+       {}},
+      {std::string("for k in a b c d; do for i in ") + kSixteenLoopWords +
+           "; do echo \"$i\"; done; done",
+       SG_OK,
+       64,
+       {"4:echo,1:x,"}},
+      {std::string("for k in a b c d; do for i in ") + kSixteenLoopWords +
+           "; do echo \"$i\"; done; done; for i in y; do echo \"$i\"; done",
+       SG_ERR_UNMODELED,
+       0,
+       {}},
+      {"while true; do echo unbounded; done", SG_ERR_UNMODELED, 0, {}},
+  };
+  const auto &item = cases[selector % (sizeof(cases) / sizeof(*cases))];
+  auto &buffer = eval_buffer_for(g_eval_buffers.result, item.source.size());
+  sg_result_t result = {};
+  sg_error_t error =
+      sg_gate_evaluate(g_loop_gate, item.source.data(), item.source.size(),
+                       buffer.data(), buffer.size(), &result);
+  if (error != item.status || result.truncated)
+    invariant_failure("loop admission or stage budget mismatch");
+  validate_result(&result, error, buffer.data(), buffer.size());
+  if (error != SG_OK) {
+    if (result.verdict != SG_VERDICT_REJECT ||
+        result.anomaly_update != SG_ANOMALY_UPDATE_NOT_ATTEMPTED)
+      invariant_failure("rejected loop reached policy or anomaly learning");
+    for (uint32_t i = 0; i < result.subcommand_count; ++i)
+      if (result.subcommands[i].netargv)
+        invariant_failure("rejected loop published command stages");
+    return;
+  }
+  if (result.verdict != SG_VERDICT_ALLOW ||
+      result.subcommand_count != item.count ||
+      result.unresolved_expansion_flags)
+    invariant_failure("lowered loop policy or stage count mismatch");
+  for (uint32_t i = 0; i < item.count; ++i) {
+    const auto &command = result.subcommands[i];
+    const char *expected = i < 3 && item.argv[i] ? item.argv[i] : item.argv[0];
+    if (!command.netargv || command.netargv_length != strlen(expected) ||
+        memcmp(command.netargv, expected, command.netargv_length))
+      invariant_failure("lowered loop argv mismatch");
+  }
+}
 
 static void run_fixed_oracles();
 
@@ -3107,6 +3196,14 @@ extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv) {
   (void)argc;
   (void)argv;
 
+  g_loop_gate = sg_gate_new();
+  if (!g_loop_gate ||
+      sg_gate_enable_anomaly(g_loop_gate, 100.0, nullptr) != SG_OK)
+    invariant_failure("loop oracle setup failed");
+  for (const char *rule : {"echo *", "false", "break"})
+    if (test_policy_replace_cpl(g_loop_gate, false, rule, false) != ST_OK)
+      invariant_failure("loop oracle policy setup failed");
+
   for (int i = 0; i < kPoolSize; i++)
     g_anomaly_pool[i] = create_pool_gate(i);
   for (int i = 0; i < kPoolSize; i++)
@@ -3141,6 +3238,8 @@ static void run_fixed_oracles() {
   run_evaluation_buffer_contract_oracle();
   run_policy_list_oracles();
   run_semantic_reference_oracles();
+  for (uint8_t selector = 0; selector < 8; ++selector)
+    run_loop_oracle(selector);
   run_brace_group_oracles();
   for (uint8_t selector = 0;
        selector < SHELL_BRACE_FUZZ_SUBSTITUTION_CASE_COUNT; selector++)
@@ -3174,6 +3273,8 @@ static void run_fixed_oracles() {
     const uint8_t invalid_case[] = {7, 0, 0, 0, selector};
     run_generated_brace_case(invalid_case, sizeof(invalid_case));
   }
+  for (uint8_t selector : {uint8_t(14), uint8_t(15)})
+    run_generated_brace_case(&selector, 1);
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -3182,7 +3283,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
   /* The fixed oracle pass exhausts every generated case. Select one matrix
    * for each fuzzed payload so the random-input path remains economical. */
-  switch (data[0] % 4) {
+  switch (data[0] % 5) {
   case 0:
     run_generated_brace_case(data, size);
     break;
@@ -3192,8 +3293,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   case 2:
     run_composed_substitution_case(data, size);
     break;
-  default:
+  case 3:
     run_generated_expansion_case(data, size);
+    break;
+  default:
+    run_loop_oracle(data[size - 1]);
     break;
   }
 

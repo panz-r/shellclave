@@ -4702,10 +4702,102 @@ static bool list_loop_header_validation(void) {
       "for ((i=1<<2;i<3;i++)); do :; done",
       "cat <<E; for x in a\n)\nE\ndo :; done",
   };
+  static const char *const runtime_invalid_names[] = {
+      "for \232; do :; done",
+      "if :; then for f\232 in a; do :; done; fi",
+      "for f'oo' in a; do :; done",
+  };
   bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
                                  SHELL_EPARSE);
   ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  size_t name_cases =
+      sizeof(runtime_invalid_names) / sizeof(*runtime_invalid_names);
+  ok &= strict_lexical_cases(runtime_invalid_names, name_cases, SHELL_OK);
+  for (size_t i = 0; i < name_cases; ++i) {
+    const char *source = runtime_invalid_names[i];
+    size_t length = strlen(source);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_OK);
+    CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_OK);
+  }
   CHECK(ok);
+  return true;
+}
+
+static bool for_list_spans(void) {
+  static const char source[] =
+      "echo 'for q in r; do :; done'; "
+      "for f in /tmp/divrr_baseline.log /tmp/divrr_fixed.log; do "
+      "echo \"== $f\"; sed -n '/^failures:$/,$p' $f | grep -E \"^    [a-z]\" | "
+      "sort -u; done >report";
+  static const char tail[] =
+      "echo \"== $f\"; sed -n '/^failures:$/,$p' $f | grep -E \"^    [a-z]\" | "
+      "sort -u; ";
+  shell_loop_span_t spans[2];
+  size_t count;
+  CHECK(shell_tokenizer_loop_spans(source, sizeof(source) - 1, spans, 2,
+                                   &count) == SHELL_OK);
+  CHECK(count == 1);
+  CHECK(spans[0].literal && spans[0].literal_word_count == 2);
+  CHECK(source + spans[0].start == strstr(source, "for f"));
+  CHECK(source + spans[0].name_start == strstr(source, "f in"));
+  CHECK(spans[0].name_end == spans[0].name_start + 1);
+  CHECK(source + spans[0].words_start == strstr(source, " /tmp"));
+  CHECK(source + spans[0].words_end == strstr(source, "; do echo"));
+  CHECK(spans[0].body_end - spans[0].body_start == sizeof(tail));
+  CHECK(source[spans[0].body_start] == ' ');
+  CHECK(memcmp(source + spans[0].body_start + 1, tail, sizeof(tail) - 1) == 0);
+  CHECK(source + spans[0].body_end == strstr(source, "done >report"));
+  CHECK(source + spans[0].end == strstr(source, " >report"));
+
+  static const char nested[] =
+      "for o in a; do case x in x) for i in; do :; done;; esac; done";
+  CHECK(shell_tokenizer_loop_spans(nested, sizeof(nested) - 1, spans, 2,
+                                   &count) == SHELL_OK);
+  CHECK(count == 2 && spans[0].start == 0);
+  CHECK(spans[1].start > spans[0].body_start &&
+        spans[1].end < spans[0].body_end);
+  CHECK(spans[1].words_start == spans[1].words_end);
+  CHECK(spans[1].literal && spans[1].literal_word_count == 0);
+  CHECK(shell_tokenizer_loop_spans(nested, sizeof(nested) - 1, spans, 1,
+                                   &count) == SHELL_ETRUNC);
+  CHECK(count == 0);
+
+  static const char other[] =
+      "echo $(for x in a; do :; done); for x; do :; done; "
+      "for ((i=0;i<2;++i)); do :; done; select x in y; do :; done";
+  CHECK(shell_tokenizer_loop_spans(other, sizeof(other) - 1, NULL, 0, &count) ==
+        SHELL_OK);
+  CHECK(count == 0);
+
+  static const char literal[] =
+      "for fo\\\no\nin do done '' \"*\" \\? a#b x\\ y # comment\n"
+      "do :; done";
+  CHECK(shell_tokenizer_loop_spans(literal, sizeof(literal) - 1, spans, 2,
+                                   &count) == SHELL_OK);
+  CHECK(count == 1 && spans[0].literal && spans[0].literal_word_count == 7);
+  CHECK(literal + spans[0].name_start == strstr(literal, "fo\\\no"));
+  CHECK(literal + spans[0].name_end == strstr(literal, "\nin"));
+
+  static const char *const expanded[] = {
+      "for x in pre\"$v\"; do :; done",  "for x in x=~; do :; done",
+      "for x in a*; do :; done",         "for x in {a,b}; do :; done",
+      "for x in $(echo hi); do :; done", "for x in <(:); do :; done",
+  };
+  for (size_t i = 0; i < sizeof(expanded) / sizeof(*expanded); ++i) {
+    CHECK(shell_tokenizer_loop_spans(expanded[i], strlen(expanded[i]), spans, 2,
+                                     &count) == SHELL_OK);
+    CHECK(count == 1 && !spans[0].literal);
+  }
+
+  static const char unfinished[] = "for x in a; do :";
+  CHECK(shell_tokenizer_loop_spans(unfinished, sizeof(unfinished) - 1, spans, 2,
+                                   &count) == SHELL_EPARSE);
+  CHECK(count == 0);
   return true;
 }
 
@@ -5096,26 +5188,31 @@ static bool transform_source_owned_boundaries(void) {
     memcpy(source, cases[i].source, length);
     shell_command_t *commands = NULL;
     size_t count = 0;
-    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
-              SHELL_TOKENIZE_OK &&
-          count == 1);
+    bool tokenized = shell_tokenize_commands(source, length, &commands,
+                                             &count) == SHELL_TOKENIZE_OK &&
+                     count == 1;
     shell_transformed_command_t *transformed = NULL;
-    CHECK(shell_transform_command(commands, NULL, &transformed) ==
-              SHELL_TRANSFORM_OK &&
-          transformed != NULL);
-    CHECK(strcmp(transformed->display_text, cases[i].display) == 0);
+    bool matches = tokenized &&
+                   shell_transform_command(commands, NULL, &transformed) ==
+                       SHELL_TRANSFORM_OK &&
+                   transformed != NULL &&
+                   strcmp(transformed->display_text, cases[i].display) == 0;
     shell_transformed_command_free(transformed);
     shell_commands_free(commands, count);
     if (cases[i].complete_supported) {
       shell_transformed_command_t **all = NULL;
       count = 0;
-      CHECK(shell_transform_command_line(source, length, NULL, &all, &count) ==
-                SHELL_TRANSFORM_OK &&
-            count == 1);
-      CHECK(strcmp(all[0]->display_text, cases[i].display) == 0);
+      matches = matches &&
+                shell_transform_command_line(source, length, NULL, &all,
+                                             &count) == SHELL_TRANSFORM_OK &&
+                count == 1 &&
+                strcmp(all[0]->display_text, cases[i].display) == 0;
       shell_transformed_command_list_free(all, count);
     }
     free(source);
+    if (!matches)
+      fprintf(stderr, "transform owned-source fixture %zu\n", i);
+    CHECK(matches);
   }
   return true;
 }
@@ -5642,6 +5739,7 @@ int main(void) {
       {"required structural group content", required_structural_group_content},
       {"compound tail word validation", compound_tail_word_validation},
       {"list-loop header grammar", list_loop_header_validation},
+      {"explicit for-list spans", for_list_spans},
       {"declaration array document boundary",
        declaration_array_document_boundary},
       {"declaration array adjacent hash", declaration_array_adjacent_hash},

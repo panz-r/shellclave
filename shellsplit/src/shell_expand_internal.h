@@ -56,6 +56,10 @@ typedef struct {
   bool dynamic;
 } shell_dep_word_value_t;
 
+static inline bool shell_expand_display_byte_plain(unsigned char byte) {
+  return byte >= 0x20 && byte <= 0x7e && byte != '\\';
+}
+
 typedef const shell_dep_word_value_t *(*shell_dep_expand_fn)(
     const shell_dep_expand_request_t *request, void *context)SHELL_NONNULL(1);
 

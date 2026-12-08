@@ -212,10 +212,8 @@ int main(void) {
        "argv policy DENY\n"},
       {"git log --oneline", SG_VERDICT_UNDETERMINED, 1, 0, false, false,
        "argv policy UNDETERMINED\n"},
-      {"while true; do :; done", SG_VERDICT_REJECT, 1, 0, false, false,
-       "argv policy REJECT\n"},
-      {"while false; do :; done", SG_VERDICT_REJECT, 1, 0, false, false,
-       "argv policy REJECT\n"},
+      {"for item in first second; do echo \"$item\"; done", SG_VERDICT_ALLOW, 2,
+       0, false, false, "argv policy ALLOW\n"},
       {"case x in x) :;; esac", SG_VERDICT_REJECT, 1, 0, false, false,
        "argv policy REJECT\n"},
       {"echo \"$(whoami)\"", SG_VERDICT_ALLOW, 2, SG_EXPANSION_UNRESOLVED_ARGV,
@@ -336,6 +334,12 @@ int main(void) {
                            &result);
   CHECK(error == SG_OK && result.verdict == SG_VERDICT_ALLOW);
   CHECK(report_is(ordinary, error, &result, "argv policy ALLOW\n"));
+
+  const char unsupported[] = "while true; do :; done";
+  error = sg_gate_evaluate(gate, unsupported, sizeof(unsupported) - 1, buffer,
+                           size, &result);
+  CHECK(error == SG_ERR_UNMODELED && result.verdict == SG_VERDICT_REJECT);
+  CHECK(report_is(unsupported, error, &result, "evaluation failed (-7)\n"));
 
   const char malformed[] = "echo 'unfinished";
   error = sg_gate_evaluate(gate, malformed, sizeof(malformed) - 1, buffer, 1,

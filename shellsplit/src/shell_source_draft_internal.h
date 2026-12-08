@@ -2,6 +2,7 @@
 #define SHELL_SOURCE_DRAFT_INTERNAL_H
 
 #include "shell_source.h"
+#include "shell_tokenizer_full_internal.h"
 
 typedef struct {
   uint32_t prefix_length, incomplete_at;
@@ -23,6 +24,16 @@ typedef enum {
   SHELL_SOURCE_END_PARENTHESIZED,
   SHELL_SOURCE_END_BACKTICK,
 } shell_source_draft_end_t;
+
+/* Continue a draft iterator immediately after a reserved `for`. Follow the
+ * ordinary word-list grammar and stop after `do`; arithmetic headers remain
+ * unclassified. Report the explicit list's received word span for collection.
+ * Optional document_start records the first heredoc body skipped by the
+ * iterator. All writable objects are distinct. */
+shell_source_status_t
+shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
+                              shell_loop_span_t *header, size_t *document_start)
+    SHELL_NONNULL(1, 2);
 
 /* Diagnostic projection of the existing list grammar. Framing collection has
  * already identified this body's unfinished words/documents in result, with

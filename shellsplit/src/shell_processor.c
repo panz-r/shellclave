@@ -2845,26 +2845,3 @@ fail_commands:
              ? SHELL_PROCESS_EOUTPUT_LIMIT
              : status;
 }
-
-shell_process_status_t shell_build_command_netseq_buffer(
-    const char *command_line, size_t command_length,
-    const shell_process_limits_t *limits, shell_netstring_buffer_t *sequence,
-    size_t *subcommand_count) {
-  *subcommand_count = 0;
-  if (!shell_source_operation_begin_owned(command_line, command_length))
-    return SHELL_PROCESS_ENOMEM;
-  shell_anomaly_stages_t stages = {0};
-  shell_process_status_t status =
-      shell_anomaly_stages_parse(command_line, command_length, limits, &stages);
-  if (status == SHELL_PROCESS_OK)
-    status = shell_build_command_netseq_from_stages(&stages, limits, sequence,
-                                                    subcommand_count);
-  shell_anomaly_stages_free(&stages);
-  if (shell_source_work_exhausted()) {
-    shell_netstring_buffer_free(sequence);
-    *subcommand_count = 0;
-    status = SHELL_PROCESS_EOUTPUT_LIMIT;
-  }
-  shell_source_operation_end();
-  return status;
-}

@@ -179,10 +179,10 @@ pre-push verification use that same reference.
 
 | Area | Current analysis support |
 |---|---|
-| Composition | Lists, `&&`, `\|\|`, pipelines including `\|&`, `!`, `time`, background execution, `if`/`elif`/`else` constructs, ordered `case` dispatch (literal patterns or one run of active `*` characters with optional literal text on either side), literal-only `(( expression ))` commands, compound `[[ … ]]` conditions with string, presence and filesystem predicates, and compound `test`/`[` expressions |
+| Composition | Lists, `&&`, `\|\|`, pipelines including `\|&`, `!`, `time`, background execution, bounded `for` loops over literal word lists, statically terminating `while`/`until` loops with literal `true` or `false` conditions, `if`/`elif`/`else` constructs, ordered `case` dispatch (literal patterns or one run of active `*` characters with optional literal text on either side), literal-only `(( expression ))` commands, compound `[[ … ]]` conditions with string, presence and filesystem predicates, and compound `test`/`[` expressions |
 | Groups and I/O | Brace and subshell groups, redirects, descriptor copies, moves and closes, named file descriptors, heredocs and here-strings |
 | Expansions | Quoting, parameters, substitutions, globs/extglob, arithmetic restricted to numeric literals and operators with bounded nesting |
-| Unsupported constructs | Loops, `select`, `coproc`, functions, arrays, wider `[[ … ]]` predicates, dynamic or mutating arithmetic, and unsupported builtin forms |
+| Unsupported constructs | All other loop forms, `select`, `coproc`, functions, arrays, wider `[[ … ]]` predicates, dynamic or mutating arithmetic, and unsupported builtin forms |
 | Runtime uncertainty | Represents multiple possible outcomes and reports unresolved arguments, paths, conditional strings, and case selectors |
 
 Shellgate's default rejection mask additionally rejects arithmetic, conditional
@@ -256,8 +256,10 @@ argument of any type. Shelltype interprets CPL patterns; Bash interprets the
 submitted shell source. See [CPL syntax](docs/canonical-formats.md#netpattern-and-cpl)
 for the full policy notation.
 
-The Git rules demonstrate exact matches; the `echo` and `whoami` rules let the
-remaining cases demonstrate unresolved values and substitution inspection.
+The Git policies match complete argument sequences. A `for` loop with 17
+literal values exceeds the 16-iteration analysis limit. Matching `echo` and
+`whoami` policies do not suppress reports of unresolved values or required
+substitution inspection.
 
 Build and run [the example](examples/gate_policy.c):
 
@@ -273,7 +275,7 @@ Example output:
 git status --short: argv policy ALLOW
 git reset --hard: argv policy DENY
 git log --oneline: argv policy UNDETERMINED
-while true; do :; done: argv policy REJECT
+for item in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do echo "$item"; done: evaluation failed (-7)
 echo "$(whoami)": argv policy ALLOW; substitution inspection required; unresolved argv; dynamic substitution I/O present
 echo "$VALUE": argv policy ALLOW; unresolved argv
 echo ok >"$OUT": argv policy ALLOW; unresolved pathname

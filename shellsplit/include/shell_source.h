@@ -58,6 +58,8 @@ typedef enum {
  * Container headers have kind GROUP, span their trailing redirects and hold
  * commands one level deeper. For a case header, case_selector retains the
  * received selector word, including incomplete spelling, apart from argv.
+ * Word-list `for`, `while` and `until` use container headers. The `for`
+ * header's list words belong to the loop syntax and do not become argv.
  * A timed pipeline without a command is an argv-less stage: its header has no
  * words and spans the modifier text.
  * words includes assignment prefixes; assignment_count identifies that initial

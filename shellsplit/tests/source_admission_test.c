@@ -2974,7 +2974,7 @@ static void source_if_classification(void) {
       {"echo before; fi ", SHELL_SOURCE_INVALID},
       {"{ if a; then b; }; fi ", SHELL_SOURCE_INVALID},
       {"if a; then b; fi; fi ", SHELL_SOURCE_INVALID},
-      {"if a; then while b; do c; done; fi ", SHELL_SOURCE_UNSUPPORTED},
+      {"if a; then while b; do c; done; fi ", SHELL_SOURCE_COMPLETE},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
     shell_source_status_t status = shell_parse_draft(
@@ -2983,6 +2983,48 @@ static void source_if_classification(void) {
       fprintf(stderr, "if classification: %s -> %d, want %d\n", cases[i].source,
               status, cases[i].status);
     CHECK(status == cases[i].status);
+  }
+}
+
+static void source_loop_drafts(void) {
+  static const struct {
+    const char *source;
+    shell_source_status_t draft_status;
+    unsigned stages;
+  } cases[] = {
+      {"for va\\\nl in a b; do echo \"$val\"; done", SHELL_SOURCE_COMPLETE, 2},
+      {"while false; do case x in x|y) :;; esac; done", SHELL_SOURCE_COMPLETE,
+       1},
+      {"until false; do echo reached; break; done", SHELL_SOURCE_COMPLETE, 3},
+      {"for i in a b; do for j in c; do echo \"$i$j\"; done; done",
+       SHELL_SOURCE_COMPLETE, 0},
+      {"for i in a; d", SHELL_SOURCE_INCOMPLETE, 0},
+      {"echo before; for i in a; do echo reached;", SHELL_SOURCE_INCOMPLETE, 0},
+      {"while false; do :;", SHELL_SOURCE_INCOMPLETE, 0},
+      {"while ; do :; done", SHELL_SOURCE_INVALID, 0},
+      {"for i in a; do done", SHELL_SOURCE_INVALID, 0},
+      {"for i in a; do :; done extra", SHELL_SOURCE_INVALID, 0},
+      {"for ((i=0;i<2;++i)); do :; done", SHELL_SOURCE_UNSUPPORTED, 0},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    status_check(source, length, cases[i].draft_status);
+    if (cases[i].stages) {
+      CHECK(status_draft.prefix_length == length &&
+            status_draft.headers[0].kind == SHELL_COMMAND_GROUP &&
+            status_draft.headers[0].word_count == 0 &&
+            status_draft.headers[0].source.length == length);
+      CHECK(shell_dep_graph_parse_with_fast(source, length, "/workspace",
+                                            &limits, &status_draft.prefix,
+                                            &source_graph) == SHELL_DEP_OK);
+      CHECK(source_graph_command_nodes() == cases[i].stages);
+    } else if (cases[i].draft_status == SHELL_SOURCE_INCOMPLETE) {
+      CHECK(status_draft.need == SHELL_SOURCE_NEEDS_GROUP);
+      CHECK(status_draft.prefix_length ==
+            (i == 5 ? strlen("echo before;") : 0));
+      CHECK(!status_draft.headers[i == 5].complete);
+    }
   }
 }
 
@@ -3000,7 +3042,9 @@ static void source_keyword_recovery(void) {
     /* These reserved spellings have modeled grammar after commitment. */
     bool family = !strcmp(words[w], "if") || !strcmp(words[w], "then") ||
                   !strcmp(words[w], "else") || !strcmp(words[w], "elif") ||
-                  !strcmp(words[w], "fi") || !strcmp(words[w], "case");
+                  !strcmp(words[w], "fi") || !strcmp(words[w], "case") ||
+                  !strcmp(words[w], "for") || !strcmp(words[w], "while") ||
+                  !strcmp(words[w], "until");
     /* Even a reserved spelling such as `fi` remains a pending tail at raw EOF:
      * an appended suffix can still make it an ordinary word. */
     for (size_t c = 0; c < sizeof(contexts) / sizeof(contexts[0]); c++) {
@@ -6885,7 +6929,7 @@ static void source_supplied_fast_reuse(void) {
     shellsplit_test_source_scan_reset();
     CHECK(shell_dep_graph_parse_with_fast_resolver(
               source, length, "/workspace", &limits, &fast, &source_graph, NULL,
-              unresolved) == SHELL_DEP_OK);
+              unresolved, NULL) == SHELL_DEP_OK);
     CHECK(shellsplit_test_metadata_work(
               SHELLSPLIT_TEST_WORK_BYTE_VALIDATION_PASSES) == 0);
     CHECK(shellsplit_test_metadata_work(
@@ -6914,8 +6958,8 @@ static void source_supplied_fast_reuse(void) {
     shellsplit_test_source_scan_reset();
     CHECK(shell_dep_graph_parse_with_fast_resolver(
               source, source_draft.prefix_length, "/workspace", &limits,
-              &source_draft.prefix, &source_graph, NULL,
-              unresolved) == SHELL_DEP_OK);
+              &source_draft.prefix, &source_graph, NULL, unresolved,
+              NULL) == SHELL_DEP_OK);
     CHECK(shellsplit_test_metadata_work(
               SHELLSPLIT_TEST_WORK_BYTE_VALIDATION_PASSES) == 0);
     CHECK(shellsplit_test_metadata_work(
@@ -7174,6 +7218,7 @@ static int run_source(int argc, char **argv) {
   source_tentative_delimiters();
   source_recovery();
   source_keyword_recovery();
+  source_loop_drafts();
   source_if_classification();
   source_backtick_escape_domains();
   source_capacity_and_work();

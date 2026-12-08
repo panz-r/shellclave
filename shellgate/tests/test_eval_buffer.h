@@ -1,23 +1,19 @@
 #ifndef SHELLGATE_TEST_EVAL_BUFFER_H
 #define SHELLGATE_TEST_EVAL_BUFFER_H
 
+#include "../src/sg_eval_buffer_internal.h"
 #include "shell_depgraph.h"
 #include "shellgate.h"
 #include <stdint.h>
 
-/* Test-only mirror of the size hint's result allowance and aligned private
- * tail placement. Derive the current complete workspace from Shellgate's
- * hint, not Shellsplit's smaller workspace. Keep this allowance in sync with
- * sg_gate_evaluate_size_hint; no production sizing or public API is added. */
+/* Recover the evaluator's private reservation from its public size hint
+ * and the shared result sizing rule. */
 static inline size_t sg_test_eval_workspace_size(size_t command_length) {
-  size_t alignment = shell_dep_workspace_alignment();
   size_t hint = sg_gate_evaluate_size_hint(command_length);
-  if (hint == SIZE_MAX || command_length > (SIZE_MAX - 512) / 4)
+  if (hint == SIZE_MAX)
     return 0;
-  size_t allowance = command_length * 4 + 512;
-  if (hint < allowance + alignment - 1)
-    return 0;
-  return hint - allowance - (alignment - 1);
+  return hint - sg_eval_result_size_hint(command_length) -
+         (shell_dep_workspace_alignment() - 1);
 }
 
 /* storage has workspace_size + prefix_size + alignment - 1 writable bytes,

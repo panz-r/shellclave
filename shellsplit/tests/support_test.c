@@ -284,9 +284,16 @@ static void source_compare_documents(void) {
   a.value = NULL;
   CHECK(difference(&a, &b) == NULL);
   a.flags = b.flags = SHELL_DEP_DOC_FLAG_RESOLVED_PATH;
-  CHECK(difference(&a, &b) != NULL);
-  a.value = b.value;
+  char path_copy[] = "input.txt";
+  a.value = path;
+  b.value = path_copy;
+  a.value_len = b.value_len = sizeof(path) - 1;
   CHECK(difference(&a, &b) == NULL);
+  path_copy[0] = 'o';
+  CHECK(difference(&a, &b) != NULL);
+  path_copy[0] = 'i';
+  b.value_len--;
+  CHECK(difference(&a, &b) != NULL);
 }
 
 static void source_compare_heredocs(void) {
@@ -432,6 +439,7 @@ static void depgraph_compare_test_nodes(void) {
   memset(&a, 0x55, sizeof(a));
   memset(&b, 0xaa, sizeof(b));
   a.type = b.type = SHELL_NODE_CMD;
+  a.execution_ordinal = b.execution_ordinal = 0;
   a.cmd.token_count = b.cmd.token_count = 1;
   a.cmd.tokens[0] = b.cmd.tokens[0] = "echo";
   a.cmd.token_lens[0] = b.cmd.token_lens[0] = 4;
@@ -494,6 +502,10 @@ static void depgraph_compare_test_nodes(void) {
   CHECK(shellsplit_test_node_difference(&a, &b) != NULL);
   b.cmd.token_lens[0] = a.cmd.token_lens[0];
 
+  b.execution_ordinal = 1;
+  CHECK(shellsplit_test_node_difference(&a, &b) != NULL);
+  b.execution_ordinal = 0;
+
   /* Compare the public index even when no effective command is known. */
   a.cmd.effective_command_known = b.cmd.effective_command_known = false;
   a.cmd.effective_command_token = 0;
@@ -509,6 +521,7 @@ static void depgraph_compare_test_nodes(void) {
     memset(&a, 0x55, sizeof(a));
     memset(&b, 0xaa, sizeof(b));
     a.type = b.type = kinds[i];
+    a.execution_ordinal = b.execution_ordinal = 0;
     switch (kinds[i]) {
     case SHELL_NODE_DOC:
       a.doc = (shell_dep_doc_t){.kind = SHELL_DOC_FILE};

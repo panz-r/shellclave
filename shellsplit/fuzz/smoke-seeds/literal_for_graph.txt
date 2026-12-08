@@ -1,0 +1,1 @@
+for f in /tmp/divrr_baseline.log /tmp/divrr_fixed.log; do echo "== $f"; sed -n '/^failures:$/,$p' $f | grep -E "^    [a-z]" | sort -u; done

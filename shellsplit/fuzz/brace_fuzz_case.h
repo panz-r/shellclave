@@ -34,6 +34,7 @@ struct shell_brace_fuzz_case_t {
   std::string command;
   bool valid;
   bool strict_valid;
+  bool group_limit = false;
   /* The lexical tokenizer deliberately retains some incomplete expansions so
    * callers can report source locations; the processor and semantic graph
    * must still reject them. */
@@ -229,6 +230,7 @@ static inline shell_brace_fuzz_case_t shell_brace_fuzz_case(const uint8_t *data,
         depth == SHELL_MAX_GROUPS ? depth : 0u, 0, 0, 0);
     item.deepest_command_count = depth == SHELL_MAX_GROUPS ? 1u : 0u;
     item.group_command_count = item.deepest_command_count;
+    item.group_limit = depth > SHELL_MAX_GROUPS;
     return item;
   }
   if (form % 8 == 7) {
