@@ -9507,6 +9507,40 @@ TEST(exit_operand_and_status_transfer) {
   pass_count++;
 }
 
+TEST(timing_report_document_liveness) {
+  static const struct {
+    const char *source;
+    shell_dep_edge_type_t type;
+  } cases[] = {
+      {"exec 2>out && time : 2>&-", SHELL_EDGE_WRITE},
+      {"time exec 2>out", SHELL_EDGE_WRITE},
+      {"exec 2>out; time : 2>&-", SHELL_EDGE_WRITE},
+      {"exec 2>>out && time : 2>&-", SHELL_EDGE_APPEND},
+      {"exec {fd}>out; exec 2>&$fd; exec {fd}>&-; time : 2>&-",
+       SHELL_EDGE_WRITE},
+  };
+  shell_dep_graph_t graph = {0};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    int timer = find_time(&graph);
+    int file = find_file_doc(&graph, "out");
+    ASSERT(timer >= 0 && file >= 0);
+    ASSERT(has_edge_fds(&graph, cases[i].type, (uint32_t)timer, (uint32_t)file,
+                        2, SHELL_DEP_FD_NONE));
+    ASSERT(!(graph.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    graph.nodes[file].doc.flags |= SHELL_DEP_DOC_FLAG_TRANSIENT;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* A setup-only document must still be transient without the report. */
+  ASSERT(parse("exec 2>out && : 2>&-", &graph) == SHELL_DEP_OK);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0 &&
+         (graph.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT) &&
+         shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(bash_pipeline_time_report_routes) {
   shell_dep_graph_t graph = {0};
   /* Name enumeration is not indirect dereferencing and cannot contribute an
@@ -16850,6 +16884,7 @@ int main(int argc, char **argv) {
 
   printf("\nOperators:\n");
   RUN(bash_pipeline_time_report_routes);
+  RUN(timing_report_document_liveness);
   RUN(bash_pipeline_time_document_stages);
   RUN(descriptor_contract);
   RUN(exit_operand_and_status_transfer);

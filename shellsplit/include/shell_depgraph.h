@@ -1739,7 +1739,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * Process-substitution setup, including a
  * direct producer-to-execution binding, requires redirection metadata on its
  * CMD owner. Numeric FILE, HEREDOC, and HERESTRING setup without effective
- * command-byte use is marked TRANSIENT in a nontruncated graph.
+ * byte use (including timing reports) is marked TRANSIENT in a nontruncated
+ * graph.
  * FD_OPEN is a forward setup binding: execution→DOC for output, DOC→execution
  * for input, execution→ENDPOINT for process-substitution output, or
  * execution/ENDPOINT→execution for descriptor routing. An internal retained

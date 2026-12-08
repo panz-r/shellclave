@@ -15645,11 +15645,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
    * before charging storage for executable uses, not at root publication. */
   dep_collect_external_routes(graph, streams, workspace, external_eligible);
 
-  dep_mark_transient_documents(
-      graph, original_edges, original_edge_count,
-      &context->snapshot->fd_stream.scope[0], &workspace->journal,
-      workspace->named_setup_documents, workspace->live_named_documents,
-      workspace->entry_route_state.root);
   streams->status = context->snapshot->fd_stream.scope[0].mask;
   if (imports && imports->observe_return &&
       !dep_observation_export(workspace, &context->snapshot->fd_stream.scope[0],
@@ -15662,6 +15657,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                    range_node, group_node, max_nodes, max_edges,
                                    workspace, streams))
     return SHELL_DEP_EPARSE;
+  /* Timing-report writes are effective document byte uses too. Classify
+   * documents only after those routes have been materialized. */
+  dep_mark_transient_documents(
+      graph, original_edges, original_edge_count,
+      &context->snapshot->fd_stream.scope[0], &workspace->journal,
+      workspace->named_setup_documents, workspace->live_named_documents,
+      workspace->entry_route_state.root);
   if (streams->may_have_prunable_endpoints &&
       !dep_prune_unfed_endpoints(graph, streams))
     return SHELL_DEP_EPARSE;
@@ -22646,9 +22648,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     } else if ((edge->type == SHELL_EDGE_WRITE ||
                 edge->type == SHELL_EDGE_APPEND) &&
                to->type == SHELL_NODE_DOC) {
-      /* A timer's report route is added after transience is decided. */
-      if (from->type != SHELL_NODE_TIME)
-        index->doc_effective[edge->to] = true;
+      index->doc_effective[edge->to] = true;
       if (edge->type == SHELL_EDGE_APPEND)
         index->doc_append_output[edge->to] = true;
       else
@@ -24283,7 +24283,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            (index.doc_input_setup_count[i] != 0 ||
             index.doc_combined_output_mask[i] != 3)))
         shape_valid = false;
-      /* A numeric setup without effective command-byte use is transient for
+      /* A numeric setup without effective byte use is transient for
        * all three redirection document kinds. Named setup can survive as a
        * persistent descriptor; a truncated graph may have lost byte routes. */
       if (!(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
