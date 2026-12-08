@@ -41,6 +41,7 @@
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
 #include "shell_semantics_internal.h"
+#include "shell_sort_internal.h"
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
 #include "shell_test_internal.h"
@@ -11089,7 +11090,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_execution_events(
       owners[(*count)++] = (dep_ordered_owner_t){SHELL_MAX_GROUPS + range,
                                                  execution->start[range]};
     }
-  qsort(owners, *count, sizeof(*owners), dep_ordered_owner_compare);
+  shell_sort_inplace(owners, *count, sizeof(*owners),
+                     dep_ordered_owner_compare);
   /* An `else` list and an `elif` condition follow the previous condition, not
    * the `then` list before them. cond[scope] is the last event of the most
    * recent condition list of an `if` scope; section[scope] the list of its
@@ -12864,51 +12866,91 @@ static bool dep_add_resolved_edge_refs(shell_dep_graph_t *graph,
   return true;
 }
 
-/* Distinct descriptor-state alternatives can project to the same effective
- * resource (for example the two opens of a combined output redirect). Only
- * compare edges emitted for earlier alternatives of this owner/descriptor or
- * timing report. Targets within one pipe alternative are already unique.
- * Setup transitions remain separate, even when their endpoints coincide. */
-static SHELL_NONNULL(1) bool dep_add_unique_resolved_edge_refs(
-    shell_dep_graph_t *graph, uint32_t max_edges, uint32_t first_edge,
-    uint32_t prior_end, uint32_t from, uint32_t to, shell_dep_edge_type_t type,
-    dep_fd_ref_t source_fd, dep_fd_ref_t target_fd, uint8_t flags) {
-  for (uint32_t i = first_edge; i < prior_end; i++) {
+/* Resolved and imported routes can share public endpoints even when their
+ * private open identities differ. Index newly published edges by public route
+ * identity, retaining first occurrence order and allowing a duplicate even
+ * when the output edge capacity is already full. */
+static SHELL_NONNULL(1, 3) int dep_edge_identity_compare(const void *context,
+                                                         uint32_t edge,
+                                                         const void *key);
+
+typedef struct {
+  shell_avl_node_t links[SHELL_DEP_MAX_EDGES];
+  uint32_t root, first;
+  bool imported;
+  const shell_dep_graph_t *graph;
+} dep_route_edge_index_t;
+
+static SHELL_NONNULL(1, 3) int dep_route_edge_compare(const void *context,
+                                                      uint32_t edge,
+                                                      const void *key) {
+  const dep_route_edge_index_t *index = context;
+  if (index->imported)
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX);
+  else
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN);
-    const shell_dep_edge_t *edge = &graph->edges[i];
-    if (edge->from != from || edge->to != to || edge->type != type ||
-        edge->flags != flags)
-      continue;
-    dep_fd_ref_t prior_source = {.value = edge->source_fd,
-                                 .name = edge->source_fd_name,
-                                 .name_len = edge->source_fd_name_len};
-    dep_fd_ref_t prior_target = {.value = edge->target_fd,
-                                 .name = edge->target_fd_name,
-                                 .name_len = edge->target_fd_name_len};
-    if (dep_fd_ref_equal(source_fd, prior_source) &&
-        dep_fd_ref_equal(target_fd, prior_target))
-      return true;
+  return dep_edge_identity_compare(index->graph, index->first + edge, key);
+}
+
+static SHELL_NONNULL(1, 2) bool dep_route_edge_add(
+    shell_dep_graph_t *graph, dep_route_edge_index_t *index, uint32_t max_edges,
+    uint32_t from, uint32_t to, shell_dep_edge_type_t type,
+    dep_fd_ref_t source_fd, dep_fd_ref_t target_fd, uint8_t flags) {
+  shell_dep_edge_t edge;
+  dep_init_edge(&edge, from, to, type, SHELL_DIR_FORWARD, source_fd.value,
+                target_fd.value);
+  edge.flags = flags;
+  if (source_fd.name)
+    dep_set_named_fd(&edge, true, source_fd.name, source_fd.name_len);
+  if (target_fd.name)
+    dep_set_named_fd(&edge, false, target_fd.name, target_fd.name_len);
+  uint32_t candidate = graph->edge_count - index->first + 1, match = 0;
+  uint32_t limit = graph->edge_count < max_edges ? SHELL_DEP_MAX_EDGES : 0;
+  if (index->imported)
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX);
+  index->root = shell_avl_insert(index->links, index->root, candidate, limit,
+                                 dep_route_edge_compare, index, &edge, &match);
+  if (!match) {
+    graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    return false;
   }
-  return dep_add_resolved_edge_refs(graph, max_edges, from, to, type, source_fd,
-                                    target_fd, flags);
+  if (match == candidate)
+    graph->edges[graph->edge_count++] = edge;
+  return true;
 }
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 bool shellsplit_test_resolved_edge_scan_work_contract(void) {
-  shell_dep_graph_t graph = {.node_count = 5};
+  shell_dep_graph_t graph = {.node_count = 65};
   graph.nodes[0].type = SHELL_NODE_CMD;
+  dep_route_edge_index_t index;
+  index.root = 0;
+  index.first = 0;
+  index.graph = &graph;
+  index.imported = false;
   shellsplit_test_source_scan_reset();
   for (uint32_t i = 1; i < graph.node_count; ++i) {
     graph.nodes[i].type = SHELL_NODE_DOC;
-    if (!dep_add_unique_resolved_edge_refs(
-            &graph, SHELL_DEP_MAX_EDGES, 0, graph.edge_count, 0, i,
-            SHELL_EDGE_WRITE, dep_fd_numeric(1),
-            dep_fd_numeric(SHELL_DEP_FD_NONE), 0))
+    if (!dep_route_edge_add(&graph, &index, 64, 0, i, SHELL_EDGE_WRITE,
+                            dep_fd_numeric(1),
+                            dep_fd_numeric(SHELL_DEP_FD_NONE), 0))
       return false;
   }
-  return graph.edge_count == 4 &&
-         shellsplit_test_metadata_work(
-             SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN) == 6;
+  /* A duplicate at capacity succeeds without setting TRUNCATED. */
+  if (!dep_route_edge_add(&graph, &index, 64, 0, 1, SHELL_EDGE_WRITE,
+                          dep_fd_numeric(1), dep_fd_numeric(SHELL_DEP_FD_NONE),
+                          0) ||
+      graph.status || graph.edge_count != 64 ||
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN) >
+          384)
+    return false;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].to != i + 1)
+      return false;
+  return !dep_route_edge_add(&graph, &index, 64, 0, 1, SHELL_EDGE_APPEND,
+                             dep_fd_numeric(1),
+                             dep_fd_numeric(SHELL_DEP_FD_NONE), 0) &&
+         (graph.status & SHELL_DEP_STATUS_TRUNCATED);
 }
 #endif
 
@@ -14922,8 +14964,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
   uint32_t time_boundary_count = dep_collect_time_boundaries(
       graph, cmd, cmd_len, fast, pipeline, node_range, range_node, node_group,
       group_node, group_exec, time_boundaries, SHELL_DEP_MAX_NODES);
-  qsort(time_boundaries, time_boundary_count, sizeof(time_boundaries[0]),
-        dep_time_boundary_compare);
+  shell_sort_inplace(time_boundaries, time_boundary_count,
+                     sizeof(time_boundaries[0]), dep_time_boundary_compare);
   /* Each directly timed target owns exactly one boundary. Keep an owner
    * lookup beside the completion stream instead of rescanning that stream
    * for every group, conditional stage, and descriptor-only exec. */
@@ -15034,8 +15076,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
           dep_owner_source_start(graph, fast, node_range, node_group, owner);
       owner_count++;
     }
-  qsort(owner_order, owner_count, sizeof(*owner_order),
-        dep_ordered_owner_compare);
+  shell_sort_inplace(owner_order, owner_count, sizeof(*owner_order),
+                     dep_ordered_owner_compare);
   const dep_ordered_owner_t *control_events = context->snapshot->owners;
   const uint32_t *control_previous = context->snapshot->previous_same_scope;
   uint32_t control_count = context->snapshot->owner_count;
@@ -15626,7 +15668,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
             &owner_state, &workspace->journal, fd, direction);
         if (alternatives.truncated)
           graph->status |= SHELL_DEP_STATUS_TRUNCATED;
-        uint32_t first_edge = graph->edge_count;
+        dep_route_edge_index_t route_index;
+        route_index.root = 0;
+        route_index.first = graph->edge_count;
+        route_index.graph = graph;
+        route_index.imported = false;
         for (uint32_t alternative = 0; alternative < alternatives.count;
              alternative++) {
           dep_fd_route_t route = alternatives.routes[alternative];
@@ -15680,10 +15726,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
               (original->type == SHELL_EDGE_READ ||
                (original->type == SHELL_EDGE_FD_OPEN &&
                 original->target_fd == SHELL_DEP_FD_NAMED))) {
-            dep_add_unique_resolved_edge_refs(
-                graph, max_edges, first_edge, graph->edge_count, original->from,
-                owner, SHELL_EDGE_READ, dep_fd_numeric(SHELL_DEP_FD_NONE), fd,
-                resolved_flags);
+            dep_route_edge_add(graph, &route_index, max_edges, original->from,
+                               owner, SHELL_EDGE_READ,
+                               dep_fd_numeric(SHELL_DEP_FD_NONE), fd,
+                               resolved_flags);
           } else if (route.kind == DEP_ROUTE_DOC) {
             shell_dep_edge_type_t type = original->type;
             if (type == SHELL_EDGE_FD_OPEN) {
@@ -15694,25 +15740,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                              : SHELL_EDGE_WRITE)
                       : SHELL_EDGE_READ;
             }
-            dep_add_unique_resolved_edge_refs(
-                graph, max_edges, first_edge, graph->edge_count, owner,
-                original->to, type, fd, dep_fd_numeric(SHELL_DEP_FD_NONE),
-                resolved_flags);
+            dep_route_edge_add(
+                graph, &route_index, max_edges, owner, original->to, type, fd,
+                dep_fd_numeric(SHELL_DEP_FD_NONE), resolved_flags);
           } else if (original->type == SHELL_EDGE_SUBST ||
                      (original->type == SHELL_EDGE_FD_OPEN &&
                       original->target_fd == SHELL_DEP_FD_NAMED)) {
-            dep_add_unique_resolved_edge_refs(
-                graph, max_edges, first_edge, graph->edge_count, original->from,
-                owner, SHELL_EDGE_SUBST, dep_fd_numeric(original->source_fd),
-                fd, resolved_flags);
+            dep_route_edge_add(graph, &route_index, max_edges, original->from,
+                               owner, SHELL_EDGE_SUBST,
+                               dep_fd_numeric(original->source_fd), fd,
+                               resolved_flags);
           } else {
             shell_dep_edge_type_t type = original->type == SHELL_EDGE_FD_OPEN
                                              ? SHELL_EDGE_WRITE
                                              : original->type;
-            dep_add_unique_resolved_edge_refs(
-                graph, max_edges, first_edge, graph->edge_count, owner,
-                original->to, type, fd, dep_fd_numeric(SHELL_DEP_FD_NONE),
-                resolved_flags);
+            dep_route_edge_add(
+                graph, &route_index, max_edges, owner, original->to, type, fd,
+                dep_fd_numeric(SHELL_DEP_FD_NONE), resolved_flags);
           }
         }
       }
@@ -16257,54 +16301,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_fd_import_edge_count(
          foreign <= SHELL_DEP_MAX_EDGES - out_streams->fd_import_use_count;
 }
 
-/* Imported routes can share public endpoints even when their private open
- * identities differ. Index the published edges of this join by public route
- * identity, retaining first occurrence order and allowing a duplicate even
- * when the output edge capacity is already full. */
-static SHELL_NONNULL(1, 3) int dep_edge_identity_compare(const void *context,
-                                                         uint32_t edge,
-                                                         const void *key);
-
-typedef struct {
-  shell_avl_node_t links[SHELL_DEP_MAX_EDGES];
-  uint32_t root, first;
-  const shell_dep_graph_t *graph;
-} dep_import_edge_index_t;
-
-static SHELL_NONNULL(1, 3) int dep_import_edge_compare(const void *context,
-                                                       uint32_t edge,
-                                                       const void *key) {
-  const dep_import_edge_index_t *index = context;
-  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX);
-  return dep_edge_identity_compare(index->graph, index->first + edge, key);
-}
-
-static SHELL_NONNULL(1, 2) bool dep_import_edge_add(
-    shell_dep_graph_t *graph, dep_import_edge_index_t *index,
-    uint32_t max_edges, uint32_t from, uint32_t to, shell_dep_edge_type_t type,
-    dep_fd_ref_t source_fd, dep_fd_ref_t target_fd, uint8_t flags) {
-  shell_dep_edge_t edge;
-  dep_init_edge(&edge, from, to, type, SHELL_DIR_FORWARD, source_fd.value,
-                target_fd.value);
-  edge.flags = flags;
-  if (source_fd.name)
-    dep_set_named_fd(&edge, true, source_fd.name, source_fd.name_len);
-  if (target_fd.name)
-    dep_set_named_fd(&edge, false, target_fd.name, target_fd.name_len);
-  uint32_t candidate = graph->edge_count - index->first + 1, match = 0;
-  uint32_t limit = graph->edge_count < max_edges ? SHELL_DEP_MAX_EDGES : 0;
-  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_EDGE_INDEX);
-  index->root = shell_avl_insert(index->links, index->root, candidate, limit,
-                                 dep_import_edge_compare, index, &edge, &match);
-  if (!match) {
-    graph->status |= SHELL_DEP_STATUS_TRUNCATED;
-    return false;
-  }
-  if (match == candidate)
-    graph->edges[graph->edge_count++] = edge;
-  return true;
-}
-
 /* Resolve child uses against the original parent resources after appending
  * the child nodes. The child graph does not clone inherited resource nodes. */
 static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
@@ -16315,7 +16311,11 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
    * routes. Separate opens of a combined redirect can converge here. All
    * child owners are fresh, so only this join's newly emitted edges can
    * duplicate another imported route. */
-  dep_import_edge_index_t index = {.first = out->edge_count, .graph = out};
+  dep_route_edge_index_t index;
+  index.root = 0;
+  index.first = out->edge_count;
+  index.graph = out;
+  index.imported = true;
   for (uint32_t i = 0; i < subgraph_streams->fd_import_use_count; i++) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_IMPORT_USES);
     const dep_fd_import_use_t *use = &subgraph_streams->fd_import_uses[i];
@@ -16374,14 +16374,14 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
       if ((type != SHELL_EDGE_READ && type != SHELL_EDGE_SUBST) ||
           original->from >= out->node_count)
         return false;
-      if (!dep_import_edge_add(out, &index, max_edges, original->from, child,
-                               type, dep_fd_numeric(original->source_fd),
-                               (dep_fd_ref_t){.name = use->fd_name,
-                                              .value = use->fd,
-                                              .name_len = use->fd_name_len},
-                               type == SHELL_EDGE_SUBST
-                                   ? original->flags
-                                   : SHELL_DEP_EDGE_FLAG_NONE))
+      if (!dep_route_edge_add(out, &index, max_edges, original->from, child,
+                              type, dep_fd_numeric(original->source_fd),
+                              (dep_fd_ref_t){.name = use->fd_name,
+                                             .value = use->fd,
+                                             .name_len = use->fd_name_len},
+                              type == SHELL_EDGE_SUBST
+                                  ? original->flags
+                                  : SHELL_DEP_EDGE_FLAG_NONE))
         return false;
     } else {
       shell_dep_edge_type_t type = original->type;
@@ -16392,12 +16392,12 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
       if ((type != SHELL_EDGE_WRITE && type != SHELL_EDGE_APPEND) ||
           original->to >= out->node_count)
         return false;
-      if (!dep_import_edge_add(
-              out, &index, max_edges, child, original->to, type,
-              (dep_fd_ref_t){.name = use->fd_name,
-                             .value = use->fd,
-                             .name_len = use->fd_name_len},
-              dep_fd_numeric(original->target_fd), SHELL_DEP_EDGE_FLAG_NONE))
+      if (!dep_route_edge_add(out, &index, max_edges, child, original->to, type,
+                              (dep_fd_ref_t){.name = use->fd_name,
+                                             .value = use->fd,
+                                             .name_len = use->fd_name_len},
+                              dep_fd_numeric(original->target_fd),
+                              SHELL_DEP_EDGE_FLAG_NONE))
         return false;
     }
   }
@@ -18222,8 +18222,7 @@ static SHELL_NONNULL(1) bool dep_time_record_external_fd(shell_dep_time_t *time,
 static SHELL_NONNULL(1, 4, 5) bool dep_materialize_one_time_report_route(
     shell_dep_graph_t *graph, uint32_t timer, uint32_t max_edges,
     dep_route_workspace_t *workspace, dep_subgraph_streams_t *streams,
-    dep_fd_route_t route, uint32_t first_edge) {
-  uint32_t prior_end = graph->edge_count;
+    dep_fd_route_t route, dep_route_edge_index_t *route_index) {
   shell_dep_time_t *time = &graph->nodes[timer].time;
   if (dep_route_foreign(route, streams->depth)) {
     if (!dep_record_fd_import_use(streams, timer,
@@ -18267,10 +18266,10 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_one_time_report_route(
     for (uint32_t i = 0; i < count; i++) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_TIME_PIPE_TARGETS);
       const dep_stream_use_t *target = &workspace->time_pipe_targets[start + i];
-      if (!dep_add_unique_resolved_edge_refs(
-              graph, max_edges, first_edge, prior_end, timer, target->owner,
-              SHELL_EDGE_PIPE, dep_fd_numeric(time->report_fd),
-              dep_stream_fd(target), SHELL_DEP_EDGE_FLAG_NONE))
+      if (!dep_route_edge_add(graph, route_index, max_edges, timer,
+                              target->owner, SHELL_EDGE_PIPE,
+                              dep_fd_numeric(time->report_fd),
+                              dep_stream_fd(target), SHELL_DEP_EDGE_FLAG_NONE))
         return false;
       time->report_route_flags |= SHELL_TIME_REPORT_ROUTE_GRAPH;
     }
@@ -18289,10 +18288,10 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_one_time_report_route(
                : SHELL_EDGE_WRITE;
   if ((type != SHELL_EDGE_WRITE && type != SHELL_EDGE_APPEND) ||
       original->to >= graph->node_count ||
-      !dep_add_unique_resolved_edge_refs(
-          graph, max_edges, first_edge, prior_end, timer, original->to, type,
-          dep_fd_numeric(time->report_fd), dep_fd_numeric(SHELL_DEP_FD_NONE),
-          SHELL_DEP_EDGE_FLAG_NONE))
+      !dep_route_edge_add(graph, route_index, max_edges, timer, original->to,
+                          type, dep_fd_numeric(time->report_fd),
+                          dep_fd_numeric(SHELL_DEP_FD_NONE),
+                          SHELL_DEP_EDGE_FLAG_NONE))
     return false;
   time->report_route_flags |= SHELL_TIME_REPORT_ROUTE_GRAPH;
   return true;
@@ -18353,14 +18352,18 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_time_report_route(
 
   bool complete = !snapshot.truncated;
   uint32_t retained_graph_routes = 0;
-  uint32_t first_edge = graph->edge_count;
+  dep_route_edge_index_t route_index;
+  route_index.root = 0;
+  route_index.first = graph->edge_count;
+  route_index.graph = graph;
+  route_index.imported = false;
   for (uint32_t i = 0; i < snapshot.count; i++) {
     dep_fd_route_t route = snapshot.routes[i];
     uint32_t before_edges = graph->edge_count;
     uint32_t before_imports = streams->fd_import_use_count;
     uint32_t before_captures = streams->capture_use_count;
     if (!dep_materialize_one_time_report_route(
-            graph, timer, max_edges, workspace, streams, route, first_edge)) {
+            graph, timer, max_edges, workspace, streams, route, &route_index)) {
       complete = false;
     }
     retained_graph_routes += graph->edge_count - before_edges;
@@ -19196,10 +19199,12 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     out->status = SHELL_DEP_STATUS_TRUNCATED;
     return SHELL_DEP_ETRUNC;
   }
-  qsort(observable.positions, observable.position_count,
-        sizeof(observable.positions[0]), dep_numeric_value_compare);
-  qsort(observable.low, observable.low_count, sizeof(observable.low[0]),
-        dep_low_observation_sort_compare);
+  shell_sort_inplace(observable.positions, observable.position_count,
+                     sizeof(observable.positions[0]),
+                     dep_numeric_value_compare);
+  shell_sort_inplace(observable.low, observable.low_count,
+                     sizeof(observable.low[0]),
+                     dep_low_observation_sort_compare);
   out->status = fast_result.status;
 
   if (fast_result.count == 0 && fast_result.group_count == 0) {
@@ -19396,8 +19401,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           observable.fds[retained++] = observable.fds[i];
       observable.count = retained;
     }
-    qsort(observable.fds, observable.count, sizeof(observable.fds[0]),
-          dep_numeric_value_compare);
+    shell_sort_inplace(observable.fds, observable.count,
+                       sizeof(observable.fds[0]), dep_numeric_value_compare);
     route_workspace->journal.observable_fd_count = observable.count;
     route_workspace->journal.scratch_observable = observable.scratch_observable;
     route_workspace->journal.named_closes = observable.named_closes;
@@ -19729,8 +19734,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       out->status |= SHELL_DEP_STATUS_TRUNCATED;
   }
 
-  qsort(group_events, group_event_count, sizeof(group_events[0]),
-        dep_group_event_compare);
+  shell_sort_inplace(group_events, group_event_count, sizeof(group_events[0]),
+                     dep_group_event_compare);
   uint32_t group_event_head[SHELL_MAX_GROUPS];
   uint32_t group_event_next[SHELL_DEP_MAX_EDGES];
   uint32_t group_file_head[SHELL_MAX_GROUPS];
@@ -21171,8 +21176,9 @@ static SHELL_NONNULL(1, 2, 3) void dep_publish_external_routes(
     shell_dep_graph_t *graph, dep_subgraph_streams_t *streams,
     const shell_dep_limits_t *limits, const uint32_t *timers,
     uint32_t timer_count) {
-  qsort(streams->external_uses, streams->external_use_count,
-        sizeof(streams->external_uses[0]), dep_external_use_compare);
+  shell_sort_inplace(streams->external_uses, streams->external_use_count,
+                     sizeof(streams->external_uses[0]),
+                     dep_external_use_compare);
   uint32_t max_nodes = limits->max_nodes < SHELL_DEP_MAX_NODES
                            ? limits->max_nodes
                            : SHELL_DEP_MAX_NODES;

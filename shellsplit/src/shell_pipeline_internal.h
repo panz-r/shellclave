@@ -1,6 +1,7 @@
 #ifndef SHELL_PIPELINE_INTERNAL_H
 #define SHELL_PIPELINE_INTERNAL_H
 
+#include "shell_sort_internal.h"
 #include "shell_source_internal.h"
 #include "shell_tokenizer.h"
 #include "shell_tokenizer_full_internal.h"
@@ -604,8 +605,8 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_execution_map_build(
       intervals[interval_count++] =
           (shell_pipeline_tail_interval_t){start, end, (uint16_t)group};
   }
-  qsort(intervals, interval_count, sizeof(*intervals),
-        shell_pipeline_tail_interval_compare);
+  shell_sort_inplace(intervals, interval_count, sizeof(*intervals),
+                     shell_pipeline_tail_interval_compare);
   uint32_t range = 0;
   for (uint32_t interval = 0; interval < interval_count; interval++) {
     while (range < parsed->count &&

@@ -17106,6 +17106,39 @@ TEST(bash_stdin_code_inherited_posix_mode) {
   pass_count++;
 }
 
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+/* Twelve possible persistent stdout opens, all reaching one later command. */
+TEST(resolved_route_publication_work_bound) {
+  shell_dep_graph_t graph;
+  char source[1024];
+  size_t used = 0;
+  for (unsigned i = 0; i < 11; ++i)
+    used += (size_t)snprintf(source + used, sizeof(source) - used,
+                             "%s x; then exec >f%u; ", i ? "elif" : "if", i);
+  snprintf(source + used, sizeof(source) - used, "else exec >f11; fi; cat");
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(!(graph.status & SHELL_DEP_STATUS_TRUNCATED));
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_RESOLVED_EDGE_SCAN) <= 40);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned routes = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if (edge->type == SHELL_EDGE_WRITE && edge->source_fd == 1 &&
+        graph.nodes[edge->to].type == SHELL_NODE_DOC &&
+        graph.nodes[edge->from].type == SHELL_NODE_CMD) {
+      const shell_dep_cmd_t *cmd = &graph.nodes[edge->from].cmd;
+      if (cmd->token_count && cmd->token_lens[0] == 3 &&
+          memcmp(cmd->tokens[0], "cat", 3) == 0)
+        ++routes;
+    }
+  }
+  ASSERT(routes == 12);
+  pass_count++;
+}
+#endif
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -17113,6 +17146,9 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  RUN(resolved_route_publication_work_bound);
+#endif
   RUN(bash_stdin_code_inherited_posix_mode);
   RUN(supplied_fast_parser_contract);
   RUN(graph_pipeline_negation_parity);

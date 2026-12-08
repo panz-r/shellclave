@@ -622,6 +622,14 @@ if(BUILD_TESTING)
   endforeach()
   set_property(TEST shellsplit_grammar_test APPEND PROPERTY LABELS shellsplit)
   shellclave_add_test(shellsplit_depgraph_test shellsplit/tests/test_depgraph.c shellsplit_test)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+      AND NOT SHELLCLAVE_ENABLE_SANITIZERS AND NOT SHELLCLAVE_ENABLE_TSAN
+      AND NOT SHELLCLAVE_BUILD_FUZZERS)
+    shellclave_add_standalone_test(shellsplit_depgraph_no_heap_test
+      shellsplit/tests/depgraph_no_heap_test.c shellsplit)
+    set_tests_properties(shellsplit_depgraph_no_heap_test PROPERTIES
+      LABELS shellsplit SKIP_RETURN_CODE 77)
+  endif()
   shellclave_add_test(shellsplit_source_admission_test shellsplit/tests/source_admission_test.c shellsplit_test)
   target_compile_definitions(shellsplit_source_admission_test PRIVATE SHELLSPLIT_TEST_SOURCE_SCANS SHELLSPLIT_TEST_ALLOCATOR)
   target_include_directories(shellsplit_source_admission_test PRIVATE shellsplit/tests)
