@@ -172,6 +172,77 @@ static void semantics_test_owned_conditional_workspace(void) {
   }
 }
 
+/* An unsuccessful lookup must not return an adjacent cache entry or the
+ * one-past-end pointer, even for the inline backing. */
+static void semantics_test_array_boundary_exact_key(void) {
+  const char source[] = "[x] [y]";
+  for (unsigned foreign = 0; foreign < 2; ++foreign) {
+    shell_source_operation_begin(source, sizeof(source) - 1);
+    shell_source_array_boundary_t *first = shell_source_array_boundary(source);
+    CHECK(first && first->key == (uintptr_t)source);
+    const char *missing = source + (foreign ? sizeof(source) - 2 : 1);
+    CHECK(shell_source_array_boundary(missing) == NULL);
+    CHECK(shell_source_scratch_exhausted());
+    shell_source_operation_end();
+  }
+}
+
+/* Conditional operands borrow the retained command, not the original input.
+ * Exercise both inline and spilled bracket indexes, with a preceding command
+ * to verify rebasing from a nonzero command offset. */
+static void semantics_test_owned_conditional_subscripts(void) {
+  static const char *const cases[] = {
+      "[[ $(a[x]) == x ]]",
+      "[[ $(a[[[[[[[[[x]]]]]]]]]) == x ]]",
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    for (unsigned flat = 0; flat < 2; ++flat) {
+      size_t length = strlen(cases[i]);
+      const char prefix[] = "echo before; ";
+      size_t prefix_length = sizeof(prefix) - 1;
+      char *source = malloc(prefix_length + length);
+      CHECK(source != NULL);
+      memcpy(source, prefix, prefix_length);
+      memcpy(source + prefix_length, cases[i], length);
+      shell_processed_commands_t processed = {0};
+      shell_command_info_t *commands = NULL;
+      size_t count = 0;
+      if (flat) {
+        CHECK(shell_process_command(source, prefix_length + length, NULL,
+                                    &commands, &count) == SHELL_PROCESS_OK);
+      } else {
+        CHECK(shell_process_commands(source, prefix_length + length, NULL,
+                                     &processed) == SHELL_PROCESS_OK);
+        commands = processed.commands;
+        count = processed.command_count;
+      }
+      free(source);
+      CHECK(count == 2);
+      const shell_command_info_t *condition = &commands[1];
+      CHECK(condition->kind == SHELL_COMMAND_CONDITIONAL);
+      CHECK(strcmp(condition->original_command, cases[i]) == 0);
+      CHECK(condition->conditional_expression ==
+            condition->original_command + 2);
+      CHECK(condition->conditional_expression_length == length - 4);
+      CHECK(condition->conditional_operand_count == 2);
+      const char *op = strstr(cases[i], " == ");
+      CHECK(op != NULL);
+      CHECK(condition->conditional_operands[0] ==
+            condition->original_command + 3);
+      CHECK(condition->conditional_operand_lengths[0] ==
+            (size_t)(op - cases[i] - 3));
+      CHECK(memcmp(condition->conditional_operands[0], cases[i] + 3,
+                   condition->conditional_operand_lengths[0]) == 0);
+      CHECK(condition->conditional_operand_lengths[1] == 1 &&
+            condition->conditional_operands[1][0] == 'x');
+      if (flat)
+        shell_command_infos_free(commands, count);
+      else
+        shell_processed_commands_free(&processed);
+    }
+  }
+}
+
 static void semantics_test_logical_comment_boundaries(void) {
   const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
                                  .strict_mode = true};
@@ -6702,6 +6773,8 @@ static int run_semantics(int argc, char **argv) {
   semantics_test_transform_nested_display();
   semantics_test_source_scratch_array_reservations();
   semantics_test_owned_conditional_workspace();
+  semantics_test_owned_conditional_subscripts();
+  semantics_test_array_boundary_exact_key();
   semantics_test_logical_comment_boundaries();
   semantics_test_builtin_option_semantics();
   semantics_test_assignment_prefix_is_not_argv();

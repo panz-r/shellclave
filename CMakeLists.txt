@@ -592,6 +592,20 @@ if(BUILD_TESTING)
   shellclave_add_production_test(shellsplit_word_semantics_production_test
     shellsplit/tests/word_semantics_test.c shellsplit)
   set_property(TEST shellsplit_word_semantics_test APPEND PROPERTY LABELS shellsplit)
+  if(NOT BUILD_SHARED_LIBS
+      AND NOT SHELLCLAVE_ENABLE_SANITIZERS AND NOT SHELLCLAVE_ENABLE_TSAN
+      AND NOT SHELLCLAVE_BUILD_FUZZERS)
+    include(CheckLinkerFlag)
+    check_linker_flag(C "LINKER:--wrap=shell_measure_processed_word,--wrap=shell_write_processed_word"
+      SHELLCLAVE_LINKER_WRAP_NETARGV)
+    if(SHELLCLAVE_LINKER_WRAP_NETARGV)
+      shellclave_add_standalone_test(shellsplit_netargv_failure_test
+        shellsplit/tests/netargv_failure_test.c shellsplit)
+      target_link_options(shellsplit_netargv_failure_test PRIVATE
+        "LINKER:--wrap=shell_measure_processed_word,--wrap=shell_write_processed_word")
+      set_tests_properties(shellsplit_netargv_failure_test PROPERTIES LABELS shellsplit)
+    endif()
+  endif()
   shellclave_add_production_test(shellsplit_parser_regressions_test
     shellsplit/tests/parser_regressions_test.c shellsplit STANDALONE)
   shellclave_add_production_test(shellsplit_case_abstraction_test

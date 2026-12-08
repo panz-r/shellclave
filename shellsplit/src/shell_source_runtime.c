@@ -408,6 +408,11 @@ shell_source_array_boundary(const char *opening) {
     else
       high = mid;
   }
+  if (low == index->count || entries[low].key != key) {
+    /* A foreign view must never use (or overwrite) another bracket's facts. */
+    source_operation.scratch_exhausted = true;
+    return NULL;
+  }
   return &entries[low];
 }
 

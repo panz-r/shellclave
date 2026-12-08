@@ -2185,7 +2185,9 @@ shell_process_commands(const char *command_line, size_t command_length,
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status =
       process_commands(command_line, command_length, limits, result);
-  if (shell_source_work_exhausted()) {
+  if (shell_source_work_exhausted() ||
+      (status == SHELL_PROCESS_OK && (shell_source_scratch_exhausted() ||
+                                      shell_source_structural_exhausted()))) {
     shell_processed_commands_free(result);
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   }
@@ -2293,7 +2295,9 @@ shell_process_command(const char *command_line, size_t command_length,
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = process_command(
       command_line, command_length, limits, command_infos, command_count);
-  if (shell_source_work_exhausted()) {
+  if (shell_source_work_exhausted() ||
+      (status == SHELL_PROCESS_OK && (shell_source_scratch_exhausted() ||
+                                      shell_source_structural_exhausted()))) {
     shell_command_infos_free(*command_infos, *command_count);
     *command_infos = NULL;
     *command_count = 0;
@@ -2311,17 +2315,6 @@ void shell_command_infos_free(shell_command_info_t *infos, size_t count) {
     clear_command_info(&infos[i]);
   }
   free(infos);
-}
-
-/* The immutable token has passed measurement; destination has that measured
- * capacity. Writing cannot fail or require allocation under these guarantees.
- */
-static SHELL_NONNULL(1, 2) char *render_word_into(const shell_token_t *token,
-                                                  char *destination) {
-  size_t written = 0;
-  (void)shell_write_processed_word(token->start, token->length, destination,
-                                   SIZE_MAX, &written);
-  return destination + written;
 }
 
 /* The command info owns a copy of the lexical words, independent of the
@@ -2456,22 +2449,38 @@ measure_basic_netargv(const shell_command_t *command, size_t *total) {
   return SHELL_PROCESS_OK;
 }
 
-static SHELL_NONNULL(1, 2) char *write_basic_netargv(
-    const shell_command_t *command, char *position) {
+static SHELL_NONNULL(1, 2) shell_process_status_t
+    write_basic_netargv(const shell_command_t *command, char *position,
+                        size_t remaining) {
   shell_processed_word_iterator_t iterator;
   shell_processed_argv_iterator_init(&iterator, command);
   shell_token_t word;
   while (shell_processed_word_iterator_next(&iterator, &word)) {
-    size_t length = 0;
-    (void)shell_measure_processed_word(word.start, word.length, &length);
-    size_t prefix_length = 0;
-    (void)shell_netstring_write_prefix(position, SIZE_MAX, length,
-                                       &prefix_length);
-    position += prefix_length;
-    position = render_word_into(&word, position);
-    *position++ = ',';
+    size_t length = 0, record = 0, prefix = 0, written = 0;
+    shell_process_status_t status =
+        shell_measure_processed_word(word.start, word.length, &length);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    if (shell_netstring_encoded_length(length, &record) != SHELL_NETSTRING_OK ||
+        record > remaining ||
+        shell_netstring_write_prefix(position, record, length, &prefix) !=
+            SHELL_NETSTRING_OK)
+      return SHELL_PROCESS_EOUTPUT_LIMIT;
+    status = shell_write_processed_word(word.start, word.length,
+                                        position + prefix, length, &written);
+    if (status != SHELL_PROCESS_OK)
+      return status;
+    if (written != length)
+      return SHELL_PROCESS_EPARSE;
+    position[record - 1] = ',';
+    position += record;
+    remaining -= record;
   }
-  return position;
+  return remaining || shell_source_work_exhausted() ||
+                 shell_source_scratch_exhausted() ||
+                 shell_source_structural_exhausted()
+             ? SHELL_PROCESS_EOUTPUT_LIMIT
+             : SHELL_PROCESS_OK;
 }
 
 shell_process_status_t
@@ -2650,18 +2659,33 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
     goto fail_sequence;
   }
   char *position = encoded;
+  size_t remaining_bytes = total;
   for (size_t i = 0; i < count; i++) {
     if (commands[i].kind != SHELL_COMMAND_SIMPLE ||
         shell_processed_command_is_omitted(&commands[i]))
       continue;
-    size_t length = 0;
-    (void)measure_basic_netargv(&commands[i], &length);
-    size_t prefix_length = 0;
-    (void)shell_netstring_write_prefix(position, SIZE_MAX, length,
-                                       &prefix_length);
-    position += prefix_length;
-    position = write_basic_netargv(&commands[i], position);
-    *position++ = ',';
+    size_t length = 0, record = 0, prefix = 0;
+    status = measure_basic_netargv(&commands[i], &length);
+    if (status != SHELL_PROCESS_OK)
+      goto fail_emission;
+    if (shell_netstring_encoded_length(length, &record) != SHELL_NETSTRING_OK ||
+        record > remaining_bytes ||
+        shell_netstring_write_prefix(position, record, length, &prefix) !=
+            SHELL_NETSTRING_OK) {
+      status = SHELL_PROCESS_EOUTPUT_LIMIT;
+      goto fail_emission;
+    }
+    status = write_basic_netargv(&commands[i], position + prefix, length);
+    if (status != SHELL_PROCESS_OK)
+      goto fail_emission;
+    position[record - 1] = ',';
+    position += record;
+    remaining_bytes -= record;
+  }
+  if (remaining_bytes || shell_source_work_exhausted() ||
+      shell_source_scratch_exhausted() || shell_source_structural_exhausted()) {
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    goto fail_emission;
   }
   *position = '\0';
   shell_commands_free(commands, count);
@@ -2671,6 +2695,8 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
   *subcommand_count = rendered_count;
   return SHELL_PROCESS_OK;
 
+fail_emission:
+  free(encoded);
 fail_sequence:
   shell_commands_free(commands, count);
   *has_shell_features = false;
@@ -2695,7 +2721,9 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
   shell_process_status_t status = shell_build_netargv_sequence_body(
       command_line, command_length, limits, netargv_sequence, netargv_length,
       subcommand_count, has_shell_features);
-  if (shell_source_work_exhausted()) {
+  if (shell_source_work_exhausted() ||
+      (status == SHELL_PROCESS_OK && (shell_source_scratch_exhausted() ||
+                                      shell_source_structural_exhausted()))) {
     free(*netargv_sequence);
     *netargv_sequence = NULL;
     if (netargv_length)
