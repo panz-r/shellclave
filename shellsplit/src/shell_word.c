@@ -118,7 +118,8 @@ bool shell_word_visit_static_value(const char *text, size_t length,
                                    shell_decoded_word_visitor_t visitor,
                                    void *context, size_t *decoded_length) {
   *decoded_length = 0;
-  if (memchr(text, '\0', length) ||
+  if (shell_source_find_byte(text, '\0', length) ||
+      shell_source_work_exhausted() ||
       shell_source_complete_word_is_dynamic(text, length))
     return false;
   return shell_process_visit_word_value(text, length, visitor, context,
