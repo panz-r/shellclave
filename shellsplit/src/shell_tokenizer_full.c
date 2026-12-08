@@ -2288,6 +2288,109 @@ static SHELL_NONNULL(1, 3) size_t
   return keyword_form ? end : 0;
 }
 
+/* An eligible shorthand name followed by a received opening parenthesis
+ * may acquire its empty declarator. Do not apply this recovery to a closed
+ * executable child, assignment word, or argument position. */
+static SHELL_NONNULL(1, 3) bool control_pending_function_declarator(
+    const char *input, size_t length, const shell_token_t *token) {
+  size_t end, equals;
+  if (!control_token_is_word(token) ||
+      !shell_source_skip_shell_word(input, length, token->position, &end) ||
+      shell_source_assignment_equals(input + token->position,
+                                     end - token->position, &equals))
+    return false;
+  size_t open = shell_source_skip_inline_continuations(input, length, end);
+  if (open == length || input[open] != '(')
+    return false;
+  size_t close =
+      shell_source_skip_inline_continuations(input, length, open + 1);
+  return close == length || (close + 1 == length && input[close] == '\\');
+}
+
+/* A final received word can still grow into a compound introducer. Compare
+ * logical bytes so a split physical line has the same recovery behavior. */
+static SHELL_NONNULL(1) bool control_pending_compound(const char *input,
+                                                      size_t length,
+                                                      size_t start) {
+  static const char *const words[] = {"{",     "[[",  "if",     "while",
+                                      "until", "for", "select", "case"};
+  for (size_t i = 0; i < sizeof(words) / sizeof(*words); ++i) {
+    size_t cursor = start, matched = 0;
+    for (; words[i][matched]; ++matched) {
+      cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+      if (cursor == length || (cursor + 1 == length && input[cursor] == '\\'))
+        return true;
+      if (input[cursor] != words[i][matched])
+        break;
+      ++cursor;
+    }
+  }
+  return start == length;
+}
+
+/* A punctuation prefix can still gain a logical byte, including across a
+ * final escaped physical line ending or an unfinished continuation. */
+static SHELL_NONNULL(1) bool control_pending_punctuation(const char *input,
+                                                         size_t length,
+                                                         size_t at) {
+  size_t next = shell_source_logical_following(input, length, at);
+  return next == length || (next + 1 == length && input[next] == '\\');
+}
+
+/* A reserved function introducer cannot be followed by list punctuation in
+ * place of its name. An open word, including a process substitution, can
+ * still be completed by further input. */
+static SHELL_NONNULL(1, 3) bool control_missing_function_name_invalid(
+    const char *input, size_t length, const shell_token_t *token) {
+  size_t name = shell_source_skip_inline_continuations(
+      input, length, token->position + token->length);
+  if (name == length)
+    return false;
+  if (input[name] == '#')
+    return true;
+  if ((input[name] == '<' || input[name] == '>') &&
+      (control_pending_punctuation(input, length, name) ||
+       shell_source_process_substitution_open(input, length, name, NULL)))
+    return false;
+  return shell_source_word_separator(input[name]);
+}
+
+/* A coprocess needs a command on its own list, and its optional name does
+ * not make a reserved non-compound word a legal command. At received EOF a
+ * final reserved word may still acquire a suffix and become ordinary data. */
+static SHELL_NONNULL(1, 3) bool control_coproc_received_invalid(
+    const char *input, size_t length, const shell_token_t *token) {
+  size_t first = shell_source_skip_inline_continuations(
+      input, length, token->position + token->length);
+  if (first == length)
+    return false;
+  if (input[first] == '\n' || input[first] == '#' || input[first] == ';' ||
+      input[first] == ')' || input[first] == '|' ||
+      (input[first] == '&' &&
+       !shell_source_logical_next_is(input, length, first, '>', NULL) &&
+       !control_pending_punctuation(input, length, first)))
+    return true;
+  size_t at = first;
+  for (unsigned word = 0; word < 2; ++word) {
+    if (shell_source_compound_command_start(input, length, at))
+      return false;
+    size_t end;
+    const shell_keyword_t *keyword =
+        shell_source_keyword(input, length, at, &end);
+    if (keyword ||
+        shell_source_match_pipeline_negator(input, length, at, &end) ||
+        shell_source_match_plain_word(input, length, at, "}", 1, &end))
+      return end < length;
+    size_t equals;
+    if (word || !shell_source_skip_shell_word(input, length, at, &end) ||
+        end == at ||
+        shell_source_assignment_equals(input + at, end - at, &equals))
+      break;
+    at = shell_source_skip_inline_continuations(input, length, end);
+  }
+  return false;
+}
+
 typedef enum {
   CONTROL_FRAME_LOOP,
   CONTROL_FRAME_CASE,
@@ -2526,6 +2629,10 @@ static SHELL_NONNULL(1) shell_control_syntax_t
     if (!command_start)
       continue;
 
+    if (!list_parses_case && keyword == SHELL_KEYWORD_NONE &&
+        control_pending_function_declarator(input, input_length, &token))
+      return SHELL_CONTROL_SYNTAX_PREFIX;
+
     if (keyword == SHELL_KEYWORD_FUNCTION ||
         (keyword == SHELL_KEYWORD_NONE &&
          control_token_starts_function_definition(&token, input,
@@ -2580,7 +2687,9 @@ static SHELL_NONNULL(1) shell_control_syntax_t
           input, input_length, token.position + token.length);
       size_t negator_after = after;
       if (after >= input_length || input[after] == '\n' ||
-          input[after] == '#' || input[after] == ';' || input[after] == '&' ||
+          input[after] == '#' || input[after] == ';' ||
+          (input[after] == '&' && !shell_source_logical_next_is(
+                                      input, input_length, after, '>', NULL)) ||
           input[after] == '|' || input[after] == ')' ||
           shell_source_match_plain_word(input, input_length, after, "}", 1,
                                         NULL) ||
@@ -3204,9 +3313,9 @@ static SHELL_NONNULL(1) shell_error_t
       shell_source_array_elements(body, length);
   shell_source_array_element_t element;
   while (shell_source_next_array_element(body, length, &elements, &element)) {
-    /* Bare list operators and unframed words may be retained for diagnostics,
-     * but neither is a complete array element. */
-    if (require_complete && !element.word)
+    /* This token owns a closed compound assignment. Appending outer source
+     * cannot repair a non-word element inside its closing parenthesis. */
+    if (!element.word)
       return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
     error = shell_list_validate_substitution_span(body + element.start,
                                                   element.end - element.start,
@@ -3242,6 +3351,34 @@ typedef enum {
 
 static bool list_for_word(shell_token_type_t type) {
   return !shell_token_type_is_syntax(type) || type == SHELL_TOKEN_PIPE_NEGATE;
+}
+
+/* Only a logical prefix of a legal next keyword can be repaired by
+ * appending bytes. Quoting, extra letters and unrelated final words cannot
+ * turn into reserved `in` or `do` tokens. */
+static bool list_for_pending_keyword(const char *input, size_t length,
+                                     size_t start, list_for_phase_t phase) {
+  const char *const words[] = {"do", "in"};
+  size_t count =
+      phase == LIST_FOR_AFTER_NAME || phase == LIST_FOR_NAME_NEWLINE ? 2 : 1;
+  for (size_t i = 0; i < count; ++i) {
+    size_t cursor = start, matched = 0;
+    while (words[i][matched]) {
+      cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+      if (cursor == length || (cursor + 1 == length && input[cursor] == '\\'))
+        return true;
+      if (input[cursor] != words[i][matched])
+        break;
+      ++cursor;
+      ++matched;
+    }
+    if (!words[i][matched]) {
+      cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
+      if (cursor == length || (cursor + 1 == length && input[cursor] == '\\'))
+        return true;
+    }
+  }
+  return false;
 }
 
 /* Bash's arithmetic-for grammar splits the received expression at two
@@ -3397,14 +3534,8 @@ shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
     if (!list_for_header_step(&phase, false, &token,
                               keyword ? keyword->kind : SHELL_KEYWORD_NONE,
                               continues)) {
-      size_t after;
-      if (end == length && ((prior != LIST_FOR_BODY &&
-                             shell_source_match_logical_punctuation(
-                                 input, length, token.position, "i", &after) &&
-                             after == end) ||
-                            (shell_source_match_logical_punctuation(
-                                 input, length, token.position, "d", &after) &&
-                             after == end)))
+      if (list_for_word(token.type) &&
+          list_for_pending_keyword(input, length, token.position, prior))
         return SHELL_SOURCE_INCOMPLETE;
       return SHELL_SOURCE_INVALID;
     }
@@ -3482,9 +3613,19 @@ static shell_error_t shell_list_validate_substitutions(
   if (!shell_tokenizer_init(&tokenizer, input, input_length, NULL))
     return SHELL_EPARSE;
   bool validate_structure = require_complete || validate_received_structure;
+  /* An open child's draft may have stopped before its nested expansions.
+   * Only a second walk of the same top-level source can omit these checks. */
+  bool validate_expansions = !validate_received_structure ||
+                             end_context == SHELL_LIST_END_RECEIVED_CHILD;
   shell_tokenizer_case_cursor_t cases = {.enabled = validate_structure};
   size_t heredoc_sequence_after = 0;
   loop_lexical_scope_t loop_scopes[SHELL_MAX_SUBCOMMANDS];
+  /* Received while/until lists need phase information as well as lexical
+   * depth: a matching done does not prove that do or a body occurred. */
+  struct {
+    size_t list_start;
+    bool check_markers, body_started;
+  } loop_lists[SHELL_MAX_SUBCOMMANDS];
   size_t loop_count = 0;
   bool operator_boundary = true, pending_connector = false;
   bool pending_pipe = false;
@@ -3580,12 +3721,21 @@ static shell_error_t shell_list_validate_substitutions(
       if (for_header && !list_for_header_step(&for_phase, arithmetic_for,
                                               &token, word, continues)) {
         if (validate_received_structure &&
-            token.position + token.length == input_length &&
-            (list_for_word(token.type) ||
+            ((list_for_word(token.type) &&
+              list_for_pending_keyword(input, input_length, token.position,
+                                       previous_for_phase)) ||
              (arithmetic_for && previous_for_phase == LIST_FOR_NAME &&
-              group_open && token.start[0] == '(')))
+              group_open && token.start[0] == '(' &&
+              token.position + token.length == input_length)))
           break;
         return SHELL_EPARSE;
+      }
+      if (validate_received_structure && for_header &&
+          for_phase == LIST_FOR_NONE && word == SHELL_KEYWORD_DO &&
+          loop_count) {
+        loop_lists[loop_count - 1].check_markers = true;
+        loop_lists[loop_count - 1].body_started = true;
+        loop_lists[loop_count - 1].list_start = token.position + token.length;
       }
       if (loops && arithmetic_for && loop_count) {
         if (previous_for_phase == LIST_FOR_NAME &&
@@ -3637,9 +3787,48 @@ static shell_error_t shell_list_validate_substitutions(
            reserved == SHELL_KEYWORD_FUNCTION)) {
         size_t header_end = control_function_header_end(
             input, input_length, &token, reserved == SHELL_KEYWORD_FUNCTION);
+        if (validate_received_structure) {
+          if (!header_end && reserved == SHELL_KEYWORD_NONE &&
+              control_pending_function_declarator(input, input_length, &token))
+            header_end = input_length;
+          if (!header_end && reserved == SHELL_KEYWORD_FUNCTION &&
+              control_missing_function_name_invalid(input, input_length,
+                                                    &token))
+            return SHELL_EPARSE;
+          if (header_end) {
+            size_t body =
+                shell_source_skip_list_trivia(input, input_length, header_end);
+            if (!control_starts_compound(input, input_length, body) &&
+                !control_pending_compound(input, input_length, body))
+              return SHELL_EPARSE;
+          }
+        }
         if (header_end) {
           function_header_end = header_end;
           declarator = true;
+        }
+      }
+      if (validate_received_structure && !declarator && !for_header) {
+        if (at_command && reserved == SHELL_KEYWORD_COPROC &&
+            control_coproc_received_invalid(input, input_length, &token))
+          return SHELL_EPARSE;
+        size_t word_end = token.position + token.length;
+        if (word_end < input_length &&
+            ((!loop_count && loop_marker) || reserved == SHELL_KEYWORD_IN ||
+             (reserved == SHELL_KEYWORD_ESAC && !cases.closed_case)))
+          return SHELL_EPARSE;
+        if (loop_marker && loop_count && word_end < input_length &&
+            loop_lists[loop_count - 1].check_markers) {
+          size_t current = loop_count - 1;
+          if (!control_required_list_nonempty(
+                  input, loop_lists[current].list_start, token.position) ||
+              (reserved == SHELL_KEYWORD_DO) ==
+                  loop_lists[current].body_started)
+            return SHELL_EPARSE;
+          if (reserved == SHELL_KEYWORD_DO) {
+            loop_lists[current].body_started = true;
+            loop_lists[current].list_start = word_end;
+          }
         }
       }
       /* A grammar marker cannot satisfy a pending executable operand.
@@ -3821,7 +4010,12 @@ static shell_error_t shell_list_validate_substitutions(
                 .guard_start = token.position + token.length};
           }
         }
-        loop_scopes[loop_count++] = scope;
+        loop_scopes[loop_count] = scope;
+        loop_lists[loop_count].list_start = token.position + token.length;
+        loop_lists[loop_count].body_started = false;
+        loop_lists[loop_count].check_markers =
+            guard_kind != SHELL_LOOP_FOR_LIST;
+        ++loop_count;
       } else if (tokenizer.loop_depth < prior_loop_depth) {
         if (!loop_count ||
             !loop_scope_equal(loop_scopes[loop_count - 1], scope))
@@ -4022,6 +4216,26 @@ static SHELL_NONNULL(1) bool special_parameter_extglob_tail(const char *input,
                                    &after);
 }
 
+/* Unmatched if markers are intentionally retained in unfinished case bodies
+ * by the diagnostic API. A closed owning case has no such recovery contract.
+ * Use the structured cursor rather than searching for a raw `esac` spelling
+ * (which could be quoted, an argument, or close a nested case). */
+static SHELL_NONNULL(1) bool diagnostic_recovery_case_closed(
+    const char *input, size_t length, size_t invalid_at) {
+  shell_tokenizer_state_t state;
+  shell_tokenizer_init_prechecked(&state, input, length);
+  shell_tokenizer_case_cursor_t cases = {.enabled = true};
+  size_t owner = 0;
+  shell_token_t token;
+  while (shell_tokenizer_next_case_structured(&state, &cases, &token, NULL)) {
+    if (!owner && token.position >= invalid_at)
+      owner = cases.depth;
+    else if (owner && cases.depth < owner)
+      return true;
+  }
+  return false;
+}
+
 static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     const char *input, size_t input_length,
     shell_list_end_context_t end_context, size_t recursion_depth,
@@ -4063,7 +4277,11 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         (error == SHELL_OK && diagnostic.need != SHELL_SOURCE_NEEDS_NONE))
       return shell_list_validate_substitutions(
           input, input_length, recursion_depth, false, true, end_context, NULL);
-    return diagnostic.case_reserved_recovery ? SHELL_OK : error;
+    return diagnostic.case_reserved_recovery &&
+                   !diagnostic_recovery_case_closed(input, input_length,
+                                                    diagnostic.invalid_at)
+               ? SHELL_OK
+               : error;
   }
   if (!draft && (full_has_bare_redirect_group_operand(input, input_length) ||
                  full_has_redirect_prefix_group(input, input_length)))
@@ -4294,8 +4512,14 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
            keyword->kind == SHELL_KEYWORD_DONE)) {
         bool closing = keyword->kind == SHELL_KEYWORD_DONE;
         if (frame->loop_body != closing ||
-            (state.needs_stage && !state.may_end))
+            (state.needs_stage && !state.may_end)) {
+          if (can_append && end == input_length) {
+            draft->need = SHELL_SOURCE_NEEDS_GROUP;
+            draft->incomplete_at = (uint32_t)frame->opening_position;
+            return SHELL_OK;
+          }
           return list_invalid_at(draft, token.position);
+        }
         if (closing) {
           state = shell_list_state_after_compound(&frame->parent);
           group_count--;
@@ -4941,6 +5165,13 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         state = shell_list_state_initial();
         continue;
       }
+    }
+
+    if (draft && can_append && state.needs_stage && at_command &&
+        !shell_source_keyword(input, input_length, token.position, NULL) &&
+        control_pending_function_declarator(input, input_length, &token)) {
+      draft->failure = SHELL_SOURCE_UNSUPPORTED;
+      return list_invalid_at(draft, token.position);
     }
 
     if (draft && !literal_token && state.needs_stage &&

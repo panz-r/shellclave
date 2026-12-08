@@ -1128,6 +1128,19 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
    * complete parse already has final extents and must not be rewritten. */
   if (status != SHELL_SOURCE_COMPLETE && collector->redirects)
     header_retain_received_extents(collector, first_header, first_heredoc);
+  if (status == SHELL_SOURCE_INCOMPLETE &&
+      body->grammar.need == SHELL_SOURCE_NEEDS_GROUP) {
+    /* A received final keyword can look like a closer during collection
+     * even though grammar still requires a list before it. */
+    size_t opening = body->base + body->grammar.incomplete_at;
+    for (uint32_t h = first_header; h < collector->header_count; ++h) {
+      shell_source_header_t *header = &collector->headers[h];
+      if (header->compound && header->source.start == opening) {
+        header->complete = false;
+        break;
+      }
+    }
+  }
   if (end_context != SHELL_SOURCE_END_RECEIVED &&
       end_context != SHELL_SOURCE_END_OPEN_CHILD &&
       status == SHELL_SOURCE_INCOMPLETE)
