@@ -2,12 +2,14 @@
 #define _GNU_SOURCE
 #endif
 #include "../src/shell_arithmetic_internal.h"
+#include "../src/shell_builtin_word_internal.h"
 #include "../src/shell_conditional_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_source_admission_internal.h"
 #include "../src/shell_source_internal.h"
 #include "../src/shell_token_context_internal.h"
 #include "../src/shell_tokenizer_full_internal.h"
+#include "../src/shell_word_internal.h"
 #include "shell_abstract.h"
 #include "shell_sequence.h"
 #include "shell_source.h"
@@ -8163,6 +8165,72 @@ static bool audit_source_document_operator_work(void) {
   return true;
 }
 
+static bool audit_builtin_scalar_parameter_work(void) {
+  char source[1001];
+  source[0] = '$';
+  memset(source + 1, 'a', 1000);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    bool scalar = shell_builtin_parameter_is_scalar(source, sizeof(source));
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && scalar == !!enough);
+  }
+  CHECK(!shell_builtin_parameter_is_scalar("$@", 2));
+  return true;
+}
+
+static bool audit_builtin_literal(unsigned char byte, void *context) {
+  (void)byte;
+  ++*(size_t *)context;
+  return true;
+}
+
+static void audit_builtin_dynamic(const char *word, size_t length, bool quoted,
+                                  void *context) {
+  (void)word;
+  (void)length;
+  (void)quoted;
+  ++*(size_t *)context;
+}
+
+static bool audit_builtin_word_projection_work(void) {
+  char source[1001];
+  memset(source, '\'', 1000);
+  source[1000] = 'x';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    size_t count = 0;
+    bool ok = shell_builtin_visit_single_word(source, sizeof(source),
+                                              audit_builtin_literal,
+                                              audit_builtin_dynamic, &count);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && ok == !!enough && count == (enough ? 1 : 0));
+  }
+  return true;
+}
+
+static bool audit_static_value_nul_search_work(void) {
+  char source[1000];
+  memset(source, 'a', sizeof(source));
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 5500);
+    size_t length = 0;
+    bool ok = shell_word_visit_static_value(source, sizeof(source), NULL, NULL,
+                                            &length);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && ok == !!enough);
+    if (enough)
+      CHECK(length == sizeof(source));
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -8201,6 +8269,12 @@ int main(void) {
       {"audit conditional rhs quote work", audit_conditional_rhs_quote_work},
       {"audit source document operator work",
        audit_source_document_operator_work},
+      {"audit builtin scalar parameter work",
+       audit_builtin_scalar_parameter_work},
+      {"audit builtin word projection work",
+       audit_builtin_word_projection_work},
+      {"audit static value nul search work",
+       audit_static_value_nul_search_work},
       {"audit single quote frame work", audit_single_quote_frame_work},
       {"audit double quote frame work", audit_double_quote_frame_work},
       {"audit ANSI-C quote frame work", audit_ansi_quote_frame_work},

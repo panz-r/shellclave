@@ -44,6 +44,9 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar(
   if (!positional && !(shell_ascii_alpha(first) || first == '_'))
     return false;
   for (position = next; position < end;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     unsigned char byte = (unsigned char)word[position];
     if (positional ? !shell_ascii_digit(byte)
                    : !(shell_ascii_alnum(byte) || byte == '_'))
@@ -62,6 +65,9 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
   shell_source_brace_scan_t braces = {0};
   shell_source_glob_scan_t glob = {0};
   for (size_t position = 0; position < length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     unsigned char byte = (unsigned char)word[position];
     size_t empty_after;
     if (!quote && (byte == '<' || byte == '>') &&
