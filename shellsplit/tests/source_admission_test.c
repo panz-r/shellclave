@@ -7045,7 +7045,7 @@ static void cwd(void) {
       {"cd --invalid >&- || cat input.c", {"/workspace", "/workspace"}},
       {"cd .hidden && cat input.c", {"/workspace", NULL}},
       {"cd ... && cat input.c", {"/workspace", NULL}},
-      {"cd ../src && cat input.c", {"/workspace", "/src"}},
+      {"cd ../src && cat input.c", {"/workspace", NULL}},
       {"OLDPWD=/tmp; cd - >&- || pwd", {"/workspace", "/workspace", NULL}},
       {"CDPATH=/; cd tmp >&- || pwd", {"/workspace", "/workspace", NULL}},
       {"cd -Pe /tmp || pwd", {"/workspace", NULL}},

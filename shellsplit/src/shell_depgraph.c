@@ -2904,6 +2904,38 @@ static SHELL_NONNULL(1) bool cwd_operand_uses_cdpath(const char *destination) {
   return destination[dots] != '/' && destination[dots] != '\0';
 }
 
+/* Bash can retry the original pathname after logical canonicalization or
+ * chdir fails. When a source component is cancelled by a parent component,
+ * that retry can traverse a symlink and reach a different directory. A leading
+ * relative parent followed by a name may also traverse the physical parent
+ * of the incoming CWD rather than its logical parent. */
+static SHELL_NONNULL(1) bool cwd_operand_may_fallback(const char *destination) {
+  bool component = false;
+  bool relative_parent = false;
+  for (const char *p = destination; *p;) {
+    const char *start = p;
+    while (*p && *p != '/') {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+      ++p;
+    }
+    size_t length = (size_t)(p - start);
+    if (length == 2 && start[0] == '.' && start[1] == '.') {
+      if (component)
+        return true;
+      relative_parent |= destination[0] != '/';
+    } else if (length != 0 && !(length == 1 && start[0] == '.')) {
+      if (relative_parent)
+        return true;
+      component = true;
+    }
+    if (*p) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+      ++p;
+    }
+  }
+  return false;
+}
+
 /* A group is a pipeline member in its own right. Detect a directly preceding
  * reserved `!` instead of inheriting a nested command's modifier: in
  * `{ ! false | cat; echo; }`, only the inner pipeline is negated. */
@@ -20041,7 +20073,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         if (!arg_buf) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
-        } else if (cwd_operand_uses_cdpath(arg_buf)) {
+        } else if (cwd_operand_uses_cdpath(arg_buf) ||
+                   cwd_operand_may_fallback(arg_buf)) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
         } else if (arg_buf[0] == '/' || cd_next_cwd_known) {

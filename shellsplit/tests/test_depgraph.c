@@ -1238,18 +1238,18 @@ TEST(cwd_matrix) {
     const char *initial_cwd;
     const char *expected_cwd;
   } cases[] = {
-      {"cd ../foo && ls", "/home/user", "/home/foo"},
+      {"cd ../foo && ls", "/home/user", NULL},
       {"cd /tmp && ls", "/home/user", "/tmp"},
       {"cd && ls", "/home/user", NULL},
       {"cd .. && pwd", "/home/user/docs", "/home/user"},
       {"cd ./foo && ls", "/home/user", "/home/user/foo"},
-      {"cd ../../foo && ls", "/home/user", "/foo"},
+      {"cd ../../foo && ls", "/home/user", NULL},
       {"cd /../../foo && pwd", "/home/user", "/foo"},
-      {"cd /tmp//nested/../final && ls", "/home/user", "/tmp/final"},
+      {"cd /tmp//nested/../final && ls", "/home/user", NULL},
       {"cd .. && pwd", ".", ".."},
-      {"cd ../../foo && pwd", ".", "../../foo"},
-      {"cd ./a/../.. && pwd", ".", ".."},
-      {"cd ./a/.. && pwd", ".", "."},
+      {"cd ../../foo && pwd", ".", NULL},
+      {"cd ./a/../.. && pwd", ".", NULL},
+      {"cd ./a/.. && pwd", ".", NULL},
       {"ls", ".", "."},
   };
 
@@ -12638,11 +12638,36 @@ TEST(validation_rejects_non_cd_cwd_edge) {
   pass_count++;
 }
 
+TEST(cwd_logical_physical_fallback) {
+  shell_dep_graph_t graph;
+  static const char *const sources[] = {
+      "cd ./link/../target && cat >out", "cd /base/link/../target && cat >out",
+      "cd './link/../target' && cat >out", "cd ./child/.. && cat >out"};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    if (i == sizeof(sources) / sizeof(sources[0]) - 1)
+      limits.cwd_buf_size = sizeof("/base");
+    ASSERT(shell_dep_graph_parse(sources[i], strlen(sources[i]), "/base",
+                                 &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int cat = find_cmd_tokens(&graph, "cat", NULL);
+    int file = find_file_doc(&graph, "out");
+    ASSERT(cat >= 0 && !graph.nodes[cat].cmd.cwd_known);
+    ASSERT(file >= 0 && !graph.nodes[file].doc.cwd_known);
+    char identity[32] = "unchanged";
+    shell_dep_file_identity_t facts;
+    ASSERT(!shell_dep_doc_file_identity_write(
+        &graph, &graph.nodes[file].doc, identity, sizeof(identity), &facts));
+    ASSERT(strcmp(identity, "unchanged") == 0 && facts.length == 0);
+    ASSERT(graph.cwd_buf.len == sizeof("/base"));
+  }
+  pass_count++;
+}
+
 TEST(normalized_cwd_capacity) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {
-      "cd . && cat ./x", "cd /base/. && cat ./x", "cd /base// && cat ./x",
-      "cd ./child/.. && cat ./x"};
+      "cd . && cat ./x", "cd /base/. && cat ./x", "cd /base// && cat ./x"};
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.cwd_buf_size = sizeof("/base");
   for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
@@ -17038,6 +17063,30 @@ TEST(document_prefix_preserves_conditional_looking_argv) {
   pass_count++;
 }
 
+TEST(cwd_leading_parent_physical_fallback) {
+  static const char *const sources[] = {
+      "cd ../target && cat >out",
+      "cd ./../target && cat >out",
+      "cd '../../target' && cat >out",
+      "cd /base/link && cd ../target && cat >out",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse_cwd(sources[i], "/base/link", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int cat = find_cmd_tokens(&graph, "cat", NULL);
+    int file = find_file_doc(&graph, "out");
+    ASSERT(cat >= 0 && !graph.nodes[cat].cmd.cwd_known);
+    ASSERT(file >= 0 && !graph.nodes[file].doc.cwd_known);
+    char identity[32] = "unchanged";
+    shell_dep_file_identity_t facts;
+    ASSERT(!shell_dep_doc_file_identity_write(
+        &graph, &graph.nodes[file].doc, identity, sizeof(identity), &facts));
+    ASSERT(strcmp(identity, "unchanged") == 0 && facts.length == 0);
+  }
+  pass_count++;
+}
+
 TEST(bash_stdin_code_inherited_posix_mode) {
   static const char *const sources[] = {
       "ENV=/dev/stdin bash -ic :",
@@ -17098,6 +17147,7 @@ int main(int argc, char **argv) {
 
   printf("\nCWD Tracking:\n");
   RUN(cwd_matrix);
+  RUN(cwd_leading_parent_physical_fallback);
   RUN(cwd_decoded_operand_matrix);
   RUN(cd_graph_visible_effects);
   RUN(file_identity_requires_directory);
@@ -17350,6 +17400,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_required_implicit_read);
   RUN(recursive_cwd_pool_dedup);
   RUN(validation_rejects_non_cd_cwd_edge);
+  RUN(cwd_logical_physical_fallback);
   RUN(normalized_cwd_capacity);
   RUN(cwd_root_separator_capacity);
   RUN(cwd_combined_spelling_capacity);

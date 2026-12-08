@@ -584,6 +584,11 @@ typedef struct {
    * Thus cd /path && command can be known, while cd /path; command joins both
    * outcomes. Argumentless cd can also report after CDPATH lookup of a relative
    * HOME; its failure does not prove entry CWD or PWD/OLDPWD unchanged.
+   * Logical cd can retry a noncanonical path after the logical destination
+   * fails. A parent component cancelling a component of the operand can
+   * therefore select a different physical directory and remains unknown. A
+   * relative leading parent followed by a name can likewise resolve through
+   * the physical parent of the incoming CWD.
    * Dynamic HOME/CDPATH/physical resolution remains unknown. The
    * offset is not an authoritative path unless cwd_known is true. */
   bool cwd_known;
