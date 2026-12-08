@@ -461,46 +461,49 @@ typedef enum {
  * These aliases may make Bash parse inherited stdin, depending on filesystem
  * and descriptor state. Relative startup filenames such as "stdin" and
  * "./0" can also become descriptor aliases in the future Bash CWD. An explicit
- * interactive non-login --rcfile or --init-file naming such an alias likewise
- * leaves stdin-code consumption UNKNOWN when the rcfile is enabled, even when
- * -c or a separate script supplies the main source. A preceding BASH_ENV
- * assignment that can name such a source also makes noninteractive stdin-code
- * consumption UNKNOWN. In interactive POSIX mode an explicit ENV assignment
- * has the analogous effect, including Bash invoked with an exec -a alias that
- * may name sh. A known sh invocation instead excludes BASH_ENV and the
- * Bash-specific rcfile. A known su invocation in login mode likewise excludes
- * noninteractive BASH_ENV. These names follow Bash's invocation basename
- * rules, including a login hyphen introduced by exec -l. Privileged mode
- * suppresses these environment startup
- * variables; exec -c clears the inherited environment before starting the
- * replacement.
- * A retained earlier `export`, `declare -x`, or `typeset -x` (including
- * bundled/quote-removed declaration flags such as `-gx`) can establish those
- * variables for a later Bash command as well. The command's own last scalar
- * prefix assignment supersedes a retained earlier export for that variable.
- * An inherited export attribute is also possible when source writes these
- * variables; this does not classify an untouched ambient startup filename.
- * The export attribute can survive a later scalar assignment,
- * `declare`/`typeset` assignment without `-x` or `+x`, `printf`, `getopts`,
- * or `read`; a later write can invalidate a previously safe startup-file
- * value. A command-local prefix shadows ordinary read and declaration writes;
- * a declaration that promotes a prefix may instead export its retained value.
- * Quoted and escaped builtin export
- * operands are also recognized after quote removal. Since Bash re-expands a
- * stored BASH_ENV/ENV filename at startup, even a literal, quote-removed value
+ * non-login --rcfile or --init-file naming such an alias likewise leaves
+ * stdin-code consumption UNKNOWN when startup can read the rcfile. This
+ * includes interactive non-POSIX invocations and the noninteractive -c
+ * remote-shell startup path (whose executor/environment facts are unknown).
+ * A preceding BASH_ENV assignment that can name such a source also makes
+ * noninteractive stdin-code consumption UNKNOWN. In interactive POSIX mode an
+ * explicit ENV assignment has the analogous effect. Inherited POSIXLY_CORRECT
+ * can select this mode even without --posix or a sh invocation alias, so a
+ * source-selected ENV startup alias is conservatively UNKNOWN for an
+ * interactive Bash command. A known sh invocation instead excludes BASH_ENV and
+ * the Bash-specific rcfile. A known su invocation in login mode likewise
+ * excludes noninteractive BASH_ENV. These names follow Bash's invocation
+ * basename rules, including a login hyphen introduced by exec -l. Privileged
+ * mode suppresses these environment startup variables; exec -c clears the
+ * inherited environment before starting the replacement. A retained earlier
+ * `export`, `declare -x`, or `typeset -x` (including bundled/quote-removed
+ * declaration flags such as `-gx`) can establish those variables for a later
+ * Bash command as well. The command's own last scalar prefix assignment
+ * supersedes a retained earlier export for that variable. An inherited export
+ * attribute is also possible when source writes these variables; this does not
+ * classify an untouched ambient startup filename. The export attribute can
+ * survive a later scalar assignment, `declare`/`typeset` assignment without
+ * `-x` or `+x`, `printf`, `getopts`, or `read`; a later write can invalidate a
+ * previously safe startup-file value. A command-local prefix shadows ordinary
+ * read and declaration writes; a declaration that promotes a prefix may instead
+ * export its retained value. Quoted and escaped builtin export operands are
+ * also recognized after quote removal. Since Bash re-expands a stored
+ * BASH_ENV/ENV filename at startup, even a literal, quote-removed value
  * containing parameter/command substitution syntax, a leading tilde, or
  * an escaped newline may
  * acquire an fd-zero spelling. Such values are likewise UNKNOWN. Since
  * reachability and runtime environment effects are not proven, such a
  * possibility makes the later command UNKNOWN rather than a definite NONE.
- * Other commands are NONE. This fact does not follow external wrappers
- * such as `env` or `sudo`. */
+ * Unforced --pretty-print is UNKNOWN: it can be disabled by automatic
+ * interactivity, and startup files can execute before pretty-print mode
+ * takes effect. Other commands are NONE. This fact does not follow external
+ * wrappers such as `env` or `sudo`. */
 typedef enum {
   SHELL_DEP_STDIN_CODE_NONE = 0,
   /* Reads commands from standard input and executes them. */
   SHELL_DEP_STDIN_CODE_EXECUTES,
   /* Reads standard input as code without executing it (`-n`, `-D`,
-   * `--dump-strings`, `--dump-po-strings`, `--pretty-print`). */
+   * `--dump-strings`, `--dump-po-strings`). */
   SHELL_DEP_STDIN_CODE_PARSES,
   SHELL_DEP_STDIN_CODE_UNKNOWN,
 } shell_dep_stdin_code_t;

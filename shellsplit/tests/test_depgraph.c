@@ -1915,7 +1915,7 @@ TEST(bash_stdin_code_alias_dot_components) {
       /* Do not remove `..` across potential symlinks or a terminal slash. */
       {"bash /dev/stdin/.", SHELL_DEP_STDIN_CODE_NONE},
       {"bash /dev/../stdin", SHELL_DEP_STDIN_CODE_NONE},
-      {"bash --rcfile /dev/./stdin -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/./stdin -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
     shell_dep_graph_t graph;
@@ -2277,7 +2277,7 @@ TEST(bash_stdin_code_cwd_descriptor_aliases) {
       {"bash stdin", "/tmp", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -c : stdin", "/dev", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -c : ./stdin", "/dev", SHELL_DEP_STDIN_CODE_NONE},
-      {"bash --rcfile stdin -c :", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile stdin -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"cd /dev; bash ordinary.sh", "/", SHELL_DEP_STDIN_CODE_NONE},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
@@ -2452,7 +2452,7 @@ TEST(bash_stdin_code_startup_regressions) {
        SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --rcfile ./shm/../stdin -i -c :", "/dev",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
-      {"bash --rcfile fd/0 -c :", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile fd/0 -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash -c : fd/0", "/dev", SHELL_DEP_STDIN_CODE_NONE},
       {"BASH_ENV=fd/0 bash -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"BASH_ENV=.//stdin bash -c :", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
@@ -2957,7 +2957,7 @@ TEST(bash_stdin_code_static_sh_startup_modes) {
       {"ENV=/dev/stdin exec -a sh bash -i -c :", "/",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin exec -l -a -sh bash -i -c :", "/",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin exec -l -a sh bash -i -c :", "/",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"BASH_ENV=/dev/stdin exec -a sh -a bash bash -c :", "/",
@@ -2979,7 +2979,7 @@ TEST(bash_stdin_code_dynamic_exec_alias_operand) {
       {"exec -a \"$name\" -l bash --rcfile /dev/stdin -i -c :", "/",
        SHELL_DEP_STDIN_CODE_NONE},
       {"ENV=/dev/stdin exec -a \"$name\" -a bash bash -i -c :", "/",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin exec -a \"$name\" -a sh bash -i -c :", "/",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"BASH_ENV=/dev/stdin exec -a \"$name\" bash -c :", "/",
@@ -3112,7 +3112,7 @@ TEST(bash_stdin_code_dynamic_rcfile_operand) {
        SHELL_DEP_STDIN_CODE_NONE},
       {"bash --rcfile \"$file\" --rcfile /dev/null -i -c :", "/",
        SHELL_DEP_STDIN_CODE_NONE},
-      {"bash --init-file \"$file\" -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --init-file \"$file\" -c :", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --rcfile \"$file\" -li -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
       {"bash --rcfile \"$file\" --help", "/", SHELL_DEP_STDIN_CODE_NONE},
       {"bash --rcfile \"$file\" -i -c :", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
@@ -3272,13 +3272,13 @@ TEST(bash_stdin_code_login_alias_basename) {
       {"BASH_ENV=/dev/stdin exec -l -a /bin/-sh bash --noprofile -c :",
        "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
       {"ENV=/dev/stdin exec -a /bin/-sh bash -i -c :", "/dev/fd",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin exec -l -a -sh bash -i -c :", "/dev/fd",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin exec -l -a /bin/sh bash -i -c :", "/dev/fd",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin exec -l -a /bin/-sh -a bash bash -i -c :", "/dev/fd",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
   };
   check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
   pass_count++;
@@ -3421,6 +3421,59 @@ TEST(stdin_code_kornshell_names) {
   pass_count++;
 }
 
+/* Startup rcfiles can be selected by noninteractive remote-shell startup.
+ * Do not assume -i is the only way to read an explicitly supplied rcfile. */
+TEST(bash_stdin_code_remote_rcfile) {
+  static const startup_filename_case_t cases[] = {
+      {"SSH_CLIENT=x SHLVL=0 bash --rcfile /dev/stdin -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"SSH2_CLIENT=x SHLVL=0 bash --init-file /dev/fd/0 -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --posix --rcfile /dev/stdin -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile /dev/stdin -p -c :", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --norc --rcfile /dev/stdin -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/stdin --rcfile /dev/null -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"exec -a sh bash --rcfile /dev/stdin -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  shell_dep_graph_t graph;
+  ASSERT(parse(cases[0].input, &graph) == SHELL_DEP_OK);
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_CMD)
+      graph.nodes[i].cmd.stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+/* Bash can run startup code before pretty-print mode takes effect, and a
+ * terminal can disable pretty-print mode without a source-level -i. */
+TEST(bash_stdin_code_pretty_print_execution) {
+  static const startup_filename_case_t cases[] = {
+      {"BASH_ENV=/dev/stdin bash --pretty-print", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/stdin; bash --pretty-print", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --pretty-print -s", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --pretty-print +i", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --pretty-print -i", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"BASH_ENV=/dev/stdin bash --pretty-print -n", "/",
+       SHELL_DEP_STDIN_CODE_PARSES},
+      {"BASH_ENV=/dev/stdin bash --pretty-print -D", "/",
+       SHELL_DEP_STDIN_CODE_PARSES},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  shell_dep_graph_t graph;
+  ASSERT(parse(cases[0].input, &graph) == SHELL_DEP_OK);
+  for (uint32_t i = 0; i < graph.node_count; i++)
+    if (graph.nodes[i].type == SHELL_NODE_CMD)
+      graph.nodes[i].cmd.stdin_code = SHELL_DEP_STDIN_CODE_PARSES;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(bash_stdin_code_invocation_grammar) {
   static const struct {
     const char *invocation;
@@ -3481,11 +3534,11 @@ TEST(bash_stdin_code_invocation_grammar) {
       /* A dynamic operand may be no argument or several. */
       {"bash --rcfile $x /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --init-file $x /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
-      /* Pretty-printing does not execute, except in an interactive shell. */
-      {"bash --pretty-print", SHELL_DEP_STDIN_CODE_PARSES},
+      /* Without forced interactivity, pretty-print mode is not definite. */
+      {"bash --pretty-print", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --pretty-print -i", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash --pretty-print -i -n", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash --pretty-print -i +i", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash --pretty-print -i +i", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --dump-strings -i", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash -D +n", SHELL_DEP_STDIN_CODE_PARSES},
       /* Without a name, -o and -O list the options, then read stdin. */
@@ -3493,7 +3546,7 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"bash +O", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash -n -o", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash --dump-strings", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash --pretty-print", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash --pretty-print", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash -c 'echo hello'", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -ic 'echo C'", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -sc 'echo C'", SHELL_DEP_STDIN_CODE_NONE},
@@ -3512,10 +3565,10 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"bash --init-file /dev/fd/0 -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --rcfile /dev/stdin -i /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --rcfile /dev/stdin -i -n -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
-      /* An rcfile is not read as startup shell code without -i. */
-      {"bash --rcfile /dev/stdin -c :", SHELL_DEP_STDIN_CODE_NONE},
+      /* A noninteractive -c can use an rcfile via remote-shell startup. */
+      {"bash --rcfile /dev/stdin -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --norc --rcfile /dev/stdin -i -c :", SHELL_DEP_STDIN_CODE_NONE},
-      {"bash --rcfile /dev/stdin -i +i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile /dev/stdin -i +i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --rcfile /dev/stdin --rcfile /dev/null -i -c :",
        SHELL_DEP_STDIN_CODE_NONE},
       {"bash --rcfile /dev/stdin -i -s", SHELL_DEP_STDIN_CODE_EXECUTES},
@@ -3536,9 +3589,9 @@ TEST(bash_stdin_code_invocation_grammar) {
        SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=$startup bash --posix -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin bash --posix -c :", SHELL_DEP_STDIN_CODE_NONE},
-      {"ENV=/dev/stdin bash -i -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"ENV=/dev/stdin bash -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin bash --posix -i +o posix -c :",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"ENV=/dev/stdin ENV=/dev/null bash --posix -i -c :",
        SHELL_DEP_STDIN_CODE_NONE},
       {"bash -n /dev/stdin", SHELL_DEP_STDIN_CODE_UNKNOWN},
@@ -16874,7 +16927,7 @@ TEST(validation_rejects_retained_alias_mode_conflict) {
       {"bash /dev/stdin a", 2, SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash -n /dev/fd/0 a", 3, SHELL_DEP_STDIN_CODE_PARSES},
       {"bash -- \"$script\" a", 3, SHELL_DEP_STDIN_CODE_EXECUTES},
-      {"bash --pretty-print -- /dev/stdin a", 4, SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash --dump-strings -- /dev/stdin a", 4, SHELL_DEP_STDIN_CODE_PARSES},
   };
   for (unsigned k = 0; k < sizeof(cases) / sizeof(*cases); ++k) {
     shell_dep_cmd_t *cmd =
@@ -16985,6 +17038,25 @@ TEST(document_prefix_preserves_conditional_looking_argv) {
   pass_count++;
 }
 
+TEST(bash_stdin_code_inherited_posix_mode) {
+  static const char *const sources[] = {
+      "ENV=/dev/stdin bash -ic :",
+      "export ENV=/dev/stdin; bash -ic :",
+      "ENV=/dev/stdin bash +o posix -ic :",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int cmd = find_cmd_tokens(&graph, "bash", NULL);
+    ASSERT(cmd >= 0);
+    ASSERT(graph.nodes[cmd].cmd.stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    graph.nodes[cmd].cmd.stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -16992,6 +17064,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(bash_stdin_code_inherited_posix_mode);
   RUN(supplied_fast_parser_contract);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
@@ -17050,6 +17123,8 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_startup_value_reexpansion);
   RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
+  RUN(bash_stdin_code_remote_rcfile);
+  RUN(bash_stdin_code_pretty_print_execution);
   RUN(bash_stdin_code_exec_invocation_name);
   RUN(bash_stdin_code_explicit_script_path_search);
   RUN(bash_stdin_code_path_writes);

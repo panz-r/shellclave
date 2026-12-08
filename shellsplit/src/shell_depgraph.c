@@ -1752,8 +1752,9 @@ static SHELL_NONNULL(1) bool dep_word_is_single_argument(
  * make Bash exit before reading. The noexec option is set by -n and -o noexec
  * and cleared by +n and +o noexec, in argument order; -D and +D alike dump
  * strings without executing, which +n does not undo. Pretty-printing does not
- * execute either, except in an interactive shell (-i, until +i), where Bash
- * turns it off. */
+ * execute the main input, except in an interactive shell, where Bash turns
+ * it off. The executor may supply a terminal even without -i; startup files
+ * may also execute before pretty-print mode takes effect. */
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
     dep_bash_stdin_code(const dep_token_list_t *tokens, uint32_t command,
                         dep_bash_startup_env_t inherited, bool incomplete,
@@ -1928,9 +1929,9 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
                         : SHELL_DEP_STDIN_CODE_NONE;
   }
   shell_dep_stdin_code_t mode =
-      noexec || dump_strings || (pretty_print && !interactive)
-          ? SHELL_DEP_STDIN_CODE_PARSES
-          : SHELL_DEP_STDIN_CODE_EXECUTES;
+      noexec || dump_strings         ? SHELL_DEP_STDIN_CODE_PARSES
+      : pretty_print && !interactive ? SHELL_DEP_STDIN_CODE_UNKNOWN
+                                     : SHELL_DEP_STDIN_CODE_EXECUTES;
   if (positive_mode && options_ended && !command_string)
     *positive_mode = mode;
   bool operand = false;
@@ -1955,13 +1956,18 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
     break;
   }
   if (command_string || operand)
-    return (startup_stdin_possible && interactive && !posix_mode && !norc &&
-            !login && !exec.definitely_sh) ||
+    /* The remote-shell startup path also reads the selected rcfile for
+     * noninteractive -c invocations (e.g. SSH_CLIENT with SHLVL=0, or a
+     * network-connected stdin). Neither POSIX nor privileged mode excludes
+     * that path. The parser cannot prove absence of those executor facts. */
+    return (startup_stdin_possible && !norc && !login && !exec.definitely_sh &&
+            (interactive ? !posix_mode : command_string)) ||
                    (env.bash_env && !interactive && !posix_mode &&
                     !privileged && !exec.definitely_sh &&
                     !(login && exec.definitely_su)) ||
-                   (env.posix_env && interactive && !privileged &&
-                    (posix_mode || exec.may_sh))
+                   /* POSIXLY_CORRECT or an inherited SHELLOPTS can enable
+                    * POSIX mode independently of the retained argv. */
+                   (env.posix_env && interactive && !privileged)
                ? SHELL_DEP_STDIN_CODE_UNKNOWN
                : SHELL_DEP_STDIN_CODE_NONE;
   if (incomplete && !options_ended)
