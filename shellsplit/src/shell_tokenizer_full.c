@@ -1819,6 +1819,24 @@ static void lexical_case_open(shell_tokenizer_state_t *state) {
   state->lexical_prefix = 0;
 }
 
+/* A same-line body probe deliberately stops at an ordinary LF. Retain the
+ * declaration punctuation's own extent when the compound body follows later,
+ * without looking across that LF or changing pending-document ownership. */
+static void lexical_pending_function_declarator(shell_tokenizer_state_t *state,
+                                                size_t name) {
+  size_t end;
+  if (!shell_source_skip_shell_word(state->input, state->length, name, &end) ||
+      end == name ||
+      !shell_source_function_declarator_after(state->input, state->length, end))
+    return;
+  size_t open =
+      shell_source_skip_inline_continuations(state->input, state->length, end);
+  size_t close = shell_source_skip_inline_continuations(
+      state->input, state->length, open + 1);
+  state->lexical_case_phase = LEXICAL_PENDING_FUNCTION_DECLARATOR;
+  state->lexical_case_data_end = close + 1;
+}
+
 /* The raw scanner preserves diagnostic lexical tokens. This small forward
  * state machine preserves reserved-word, assignment and declaration roles,
  * so literal braces never trigger a scan of preceding source. Prefix words
@@ -1857,7 +1875,8 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   }
   SHELL_SOURCE_WORD_SCAN(1);
   if (frame_cases && !pending &&
-      state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY &&
+      (state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY ||
+       state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_DECLARATOR) &&
       (token->type == SHELL_TOKEN_GROUP_START ||
        token->type == SHELL_TOKEN_GROUP_END) &&
       (token->start[0] == '(' || token->start[0] == ')')) {
@@ -1866,6 +1885,11 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     state->group_kinds = group_kinds;
     state->in_subshell = in_subshell;
     shell_token_return_current_group_context(state, token);
+  }
+  if (state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_DECLARATOR &&
+      state->position >= state->lexical_case_data_end) {
+    state->lexical_case_phase = LEXICAL_CASE_NONE;
+    state->lexical_case_data_end = 0;
   }
   if (case_data) {
     /* Preserve the diagnostic punctuation tokens, but a pattern's optional
@@ -2050,6 +2074,8 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
                                           ? LEXICAL_PENDING_COPROC_BODY
                                           : LEXICAL_PENDING_FUNCTION_BODY;
           state->lexical_case_data_end = body;
+        } else if (frame_cases && keyword->kind == SHELL_KEYWORD_FUNCTION) {
+          lexical_pending_function_declarator(state, start);
         }
       }
       if (at_command && (keyword->kind == SHELL_KEYWORD_FOR ||
@@ -2130,18 +2156,6 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       return true;
     }
   }
-  /* A shorthand function declarator has the same compound-body boundary as
-   * the keyword spelling. This is lexical framing, not semantic admission. */
-  if (at_command && state->lexical_case_phase == LEXICAL_CASE_NONE &&
-      control_token_starts_function_definition(token, state->input,
-                                               state->length)) {
-    size_t body = shell_source_function_body_start(state->input, state->length,
-                                                   token->position);
-    if (body < state->length) {
-      state->lexical_case_phase = LEXICAL_PENDING_FUNCTION_BODY;
-      state->lexical_case_data_end = body;
-    }
-  }
   bool assignment_open = state->lexical_prefix & LEXICAL_ASSIGNMENT_ALLOWED;
   shell_source_assignment_word_t assignment;
   bool assignment_word =
@@ -2149,6 +2163,20 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       (token->type == SHELL_TOKEN_ARRAY_ASSIGNMENT ||
        shell_source_parse_scalar_assignment_word(
            token->start, state->length - token->position, &assignment));
+  /* A shorthand declarator requires a word in the function-name role. */
+  if (at_command && !assignment_word &&
+      state->lexical_case_phase == LEXICAL_CASE_NONE &&
+      control_token_starts_function_definition(token, state->input,
+                                               state->length)) {
+    size_t body = shell_source_function_body_start(state->input, state->length,
+                                                   token->position);
+    if (body < state->length) {
+      state->lexical_case_phase = LEXICAL_PENDING_FUNCTION_BODY;
+      state->lexical_case_data_end = body;
+    } else if (frame_cases) {
+      lexical_pending_function_declarator(state, token->position);
+    }
+  }
   bool declaration = assignment_open && !assignment_word &&
                      shell_source_plain_declaration_command(
                          state->input, state->length, token->position, NULL);
@@ -2281,11 +2309,11 @@ static SHELL_NONNULL(1, 3) size_t
   size_t end;
   if (!shell_source_skip_shell_word(input, length, name, &end) || end == name)
     return 0;
-  size_t equals;
-  if (!keyword_form &&
-      shell_source_assignment_equals(input + name, end - name, &equals))
-    return 0;
   if (shell_source_function_declarator_after(input, length, end)) {
+    size_t equals;
+    if (!keyword_form &&
+        shell_source_assignment_equals(input + name, end - name, &equals))
+      return 0;
     size_t open = shell_source_skip_inline_continuations(input, length, end);
     return shell_source_skip_inline_continuations(input, length, open + 1) + 1;
   }
@@ -2297,18 +2325,23 @@ static SHELL_NONNULL(1, 3) size_t
  * executable child, assignment word, or argument position. */
 static SHELL_NONNULL(1, 3) bool control_pending_function_declarator(
     const char *input, size_t length, const shell_token_t *token) {
+  /* The received declarator can end only at its opener or in inline
+   * trivia. Reject other final bytes before probing the name. */
+  unsigned char last = (unsigned char)input[length - 1];
+  if (!shell_source_blank(last) && last != '(' && last != '\\' && last != '\n')
+    return false;
   size_t end, equals;
   if (!control_token_is_word(token) ||
-      !shell_source_skip_shell_word(input, length, token->position, &end) ||
-      shell_source_assignment_equals(input + token->position,
-                                     end - token->position, &equals))
+      !shell_source_skip_shell_word(input, length, token->position, &end))
     return false;
   size_t open = shell_source_skip_inline_continuations(input, length, end);
   if (open == length || input[open] != '(')
     return false;
   size_t close =
       shell_source_skip_inline_continuations(input, length, open + 1);
-  return close == length || (close + 1 == length && input[close] == '\\');
+  return (close == length || (close + 1 == length && input[close] == '\\')) &&
+         !shell_source_assignment_equals(input + token->position,
+                                         end - token->position, &equals);
 }
 
 /* A final received word can still grow into a compound introducer. Compare
@@ -2466,8 +2499,6 @@ static SHELL_NONNULL(1) shell_control_syntax_t
     size_t prior_case_depth = cases.depth;
     if (!shell_tokenizer_next_case_structured(&state, &cases, &token, NULL))
       break;
-    if (cases.depth > prior_case_depth && parsed_case)
-      *parsed_case = true;
     if (function_body) {
       if (token.position < function_body)
         continue;
@@ -2634,11 +2665,13 @@ static SHELL_NONNULL(1) shell_control_syntax_t
       continue;
 
     if (!list_parses_case && keyword == SHELL_KEYWORD_NONE &&
+        !(state.lexical_prefix & LEXICAL_ASSIGNED) &&
         control_pending_function_declarator(input, input_length, &token))
       return SHELL_CONTROL_SYNTAX_PREFIX;
 
     if (keyword == SHELL_KEYWORD_FUNCTION ||
         (keyword == SHELL_KEYWORD_NONE &&
+         !(state.lexical_prefix & LEXICAL_ASSIGNED) &&
          control_token_starts_function_definition(&token, input,
                                                   input_length))) {
       bool keyword_form = keyword == SHELL_KEYWORD_FUNCTION;
@@ -2796,6 +2829,10 @@ static SHELL_NONNULL(1) shell_control_syntax_t
       return SHELL_CONTROL_SYNTAX_INCOMPLETE;
   if (frame_count != 0)
     return SHELL_CONTROL_SYNTAX_PREFIX;
+  /* The caller can retain structured case records only after a complete
+   * strict control walk has established their boundaries. */
+  if (saw_control && cases.saw_case && parsed_case)
+    *parsed_case = true;
   return saw_control ? SHELL_CONTROL_SYNTAX_COMPLETE
                      : SHELL_CONTROL_SYNTAX_NONE;
 }
@@ -3830,6 +3867,7 @@ static shell_error_t shell_list_validate_substitutions(
       /* List markers and timing prefixes leave the opening parenthesis
        * available to the subshell grammar. */
       if (at_command && !for_header && !declarator && !pipeline_prefix_word &&
+          !(tokenizer.lexical_prefix & LEXICAL_ASSIGNED) &&
           control_token_is_word(&token) &&
           (reserved == SHELL_KEYWORD_NONE ||
            reserved == SHELL_KEYWORD_FUNCTION)) {
@@ -5715,6 +5753,24 @@ typedef struct {
   bool ready, exhausted;
 } pathname_loop_cursor_t;
 
+/* Loop introducers remain diagnostic words, but the following command
+ * starts a fresh list and must not inherit their argv or pipeline role. */
+static SHELL_NONNULL(1, 2) bool full_loop_introducer(
+    const shell_tokenizer_state_t *state, const shell_token_t *token) {
+  if (!state->lexical_command_position || state->loop_depth <= 0 ||
+      !control_token_is_word(token) ||
+      (token->start[0] != 'w' && token->start[0] != 'u' &&
+       token->start[0] != 'd'))
+    return false;
+  size_t after;
+  const shell_keyword_t *keyword = shell_source_keyword(
+      state->input, state->length, token->position, &after);
+  return keyword && after == token->position + token->length &&
+         (keyword->kind == SHELL_KEYWORD_WHILE ||
+          keyword->kind == SHELL_KEYWORD_UNTIL ||
+          keyword->kind == SHELL_KEYWORD_DO);
+}
+
 static SHELL_NONNULL(2) bool pathname_loop_introducer(
     pathname_loop_cursor_t *cursor, const shell_lex_word_view_t *word) {
   if (!cursor || cursor->exhausted ||
@@ -5737,16 +5793,7 @@ static SHELL_NONNULL(2) bool pathname_loop_introducer(
   if (cursor->state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY &&
       cursor->token.position < cursor->state.lexical_case_data_end)
     return true;
-  if (!cursor->state.lexical_command_position || cursor->state.loop_depth <= 0)
-    return false;
-  size_t after;
-  const shell_keyword_t *keyword =
-      shell_source_keyword(cursor->state.input, cursor->state.length,
-                           cursor->token.position, &after);
-  return keyword && after == cursor->token.position + cursor->token.length &&
-         (keyword->kind == SHELL_KEYWORD_WHILE ||
-          keyword->kind == SHELL_KEYWORD_UNTIL ||
-          keyword->kind == SHELL_KEYWORD_DO);
+  return full_loop_introducer(&cursor->state, &cursor->token);
 }
 
 /* Pathname expansion depends on the complete word's grammar role. */
@@ -6055,6 +6102,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   size_t count = 0;
   bool expect_command = true;
   bool pipeline_start = true;
+  bool loop_header_pending = false;
   /* Whether the source holds any token beyond line structure. */
   bool visible = false;
   shell_pipeline_prefix_state_t pipeline_prefix =
@@ -6142,6 +6190,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       continue;
     }
     if (token.type == SHELL_TOKEN_GROUP_START) {
+      loop_header_pending = false;
       /* The outer modifier sequence belongs to the compound, not to an
        * empty timed pipeline inside it. Count the body in its own context. */
       expect_command = true;
@@ -6174,19 +6223,31 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
                            token.type == SHELL_TOKEN_REDIRECT_BOTH ||
                            token.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND ||
                            token.type == SHELL_TOKEN_PROCESS_SUB)) {
-      count++;
+      if (!loop_header_pending)
+        count++;
+      loop_header_pending = false;
       expect_command = false;
       pipeline_start = false;
       pipeline_prefix = shell_pipeline_prefix_state_initial(false);
     }
 
+    if ((at_command || after_compound) &&
+        full_loop_introducer(&temp_state, &token)) {
+      loop_header_pending = true;
+      expect_command = true;
+      pipeline_start = true;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(true);
+    }
+
     if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
         token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
         token.type == SHELL_TOKEN_BACKGROUND || token.type == SHELL_TOKEN_OR) {
-      if (expect_command && pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE &&
+      if (!loop_header_pending && expect_command &&
+          pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE &&
           (token.type == SHELL_TOKEN_SEMICOLON ||
            token.type == SHELL_TOKEN_BACKGROUND))
         count++;
+      loop_header_pending = false;
       expect_command = true;
       pipeline_start =
           token.type != SHELL_TOKEN_PIPE && token.type != SHELL_TOKEN_PIPE_BOTH;
@@ -6197,7 +6258,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   if (cases.failed || cases.depth)
     return shell_source_structural_exhausted() ? SHELL_TOKENIZE_EOVERFLOW
                                                : SHELL_TOKENIZE_EPARSE;
-  if (expect_command && pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE)
+  if (!loop_header_pending && expect_command &&
+      pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE)
     count++;
 
   /* Validation keeps an unfinished group for diagnostics. Only a source of
@@ -6282,6 +6344,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
    * including all fragments of its operand, rather than searching backward
    * and reframing the same operand for every subsequent token. */
   size_t record_redirect_end = 0;
+  loop_header_pending = false;
   heredoc_body_features_t heredoc_notes = {.count = 0};
   size_t heredoc_notes_after = 0, heredoc_notes_used = 0;
 
@@ -6421,6 +6484,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     saw_case = saw_case || state.case_depth > 0 || cases.saw_case;
     if (token.type == SHELL_TOKEN_GROUP_START ||
         token.type == SHELL_TOKEN_GROUP_END) {
+      loop_header_pending = false;
       group_tail_active = token.type == SHELL_TOKEN_GROUP_END;
       detached_tail_active =
           cases.closed_case || (structure_case && group_tail_active &&
@@ -6581,7 +6645,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       return SHELL_TOKENIZE_EOVERFLOW;
     }
     if (prefix_step != SHELL_PIPE_PREFIX_NOT_ACCEPTED &&
-        pipeline_modifier_token_count == 0 && current_cmd->token_count != 0) {
+        pipeline_modifier_token_count == 0 && current_cmd->token_count != 0 &&
+        !loop_header_pending) {
       /* A completed record still owns its list separator. The new prefix
        * belongs to the successor, including an argv-less timing operation. */
       if (!full_commands_start_record(
@@ -6664,7 +6729,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
           pipeline_modifier_token_count != 0 &&
           current_cmd->token_count == pipeline_modifier_token_count;
       if (current_cmd->token_count > 0 && !redirect_operand &&
-          !has_only_pipeline_modifiers) {
+          !has_only_pipeline_modifiers && !loop_header_pending) {
         if (!full_commands_start_record(
                 commands, &count, &current_command, &state, token.position,
                 pipeline_scope_negation_count,
@@ -6680,6 +6745,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         token_capacity = 16;
         record_redirect_end = 0;
       }
+      loop_header_pending = false;
       expect_command = false;
       pipeline_start = false;
       pipeline_prefix.time_keyword_allowed = false;
@@ -6829,9 +6895,25 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       note_expansions(current_cmd, token.start, token.length, false,
                       &nested_controls);
 
+    if ((at_command || after_compound) &&
+        full_loop_introducer(&state, &token)) {
+      /* Retain the header with an ordinary following command, as before.
+       * Real group delimiters still start a separate body record. */
+      loop_header_pending = true;
+      expect_command = true;
+      pipeline_start = true;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(true);
+      pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
+      pipeline_scope_negation_count = 0;
+      pipeline_modifier_token_count = 0;
+      group_tail_active = false;
+      detached_tail_active = false;
+    }
+
     if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
         token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
         token.type == SHELL_TOKEN_BACKGROUND || token.type == SHELL_TOKEN_OR) {
+      loop_header_pending = false;
       expect_command = true;
       pipeline_start =
           token.type != SHELL_TOKEN_PIPE && token.type != SHELL_TOKEN_PIPE_BOTH;

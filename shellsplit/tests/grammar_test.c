@@ -4183,6 +4183,28 @@ static void tokenizer_run_iterator_cases(const tokenizer_iterator_case_t *cases,
   }
 }
 
+static void tokenizer_check_multiline_function_declarators(void) {
+  static const char *const sources[] = {"f()\n{ :; }", "function f()\n{ :; }"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    bool valid =
+        shell_tokenizer_init(&state, sources[i], strlen(sources[i]), NULL);
+    unsigned declarators = 0;
+    bool body = false;
+    while (valid && shell_tokenizer_next(&state, &token)) {
+      if (token.start[0] == '(' || token.start[0] == ')') {
+        valid = !(token.group_kinds & SHELL_GROUP_SUBSHELL);
+        ++declarators;
+      } else if (token.start[0] == '{') {
+        body = (token.group_kinds & SHELL_GROUP_BRACE) != 0;
+      }
+    }
+    test("Multiline function declaration leaves parentheses outside subshells",
+         valid && declarators == 2 && body);
+  }
+}
+
 static void tokenizer_test_iterator_argument_contracts(void) {
   shell_tokenizer_state_t state;
   memset(&state, 0xA5, sizeof(state));
@@ -8452,6 +8474,7 @@ static int run_tokenizer(int argc, char **argv) {
   };
   tokenizer_run_iterator_cases(iterator_cases, sizeof(iterator_cases) /
                                                    sizeof(iterator_cases[0]));
+  tokenizer_check_multiline_function_declarators();
   tokenizer_test_iterator_argument_contracts();
   printf("Running unified tokenizer tests...\n\n");
   printf("=== BASIC TOKENIZER TESTS ===\n\n");
@@ -8690,7 +8713,7 @@ static int run_tokenizer(int argc, char **argv) {
         "cat ${REPORT_DIR}/errors_${DATE}.txt | mail -s \"Error Report "
         "${DATE}\" ${ALERT_EMAIL}";
     tokenizer_check_tokenizer_case(
-        "Extended tokenizer: log aggregation and analysis", input, 15);
+        "Extended tokenizer: log aggregation and analysis", input, 16);
   }
 
   // Test 82: File processing with subshells and globs
