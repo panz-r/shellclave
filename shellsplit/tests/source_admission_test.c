@@ -3002,7 +3002,9 @@ static void source_loop_drafts(void) {
       {"echo before; for i in a; do echo reached;", SHELL_SOURCE_INCOMPLETE, 0},
       {"while false; do :;", SHELL_SOURCE_INCOMPLETE, 0},
       {"while ; do :; done", SHELL_SOURCE_INVALID, 0},
-      {"for i in a; do done", SHELL_SOURCE_INVALID, 0},
+      {"for i in a; do done", SHELL_SOURCE_INCOMPLETE, 0},
+      {"for i in a; do done;", SHELL_SOURCE_INVALID, 0},
+      {"for i in a; do done_word; done", SHELL_SOURCE_COMPLETE, 0},
       {"for i in a; do :; done extra", SHELL_SOURCE_INVALID, 0},
       {"for ((i=0;i<2;++i)); do :; done", SHELL_SOURCE_UNSUPPORTED, 0},
   };
@@ -3829,9 +3831,30 @@ static bool source_span_within_header(shell_source_span_t span,
  * collection: words, redirects, arithmetic/conditional spans and heredoc
  * declaration metadata. */
 static void source_failed_headers_retain_owned_extents(void) {
+  static const struct {
+    const char *source;
+    shell_tokenize_status_t expected;
+  } function_names[] = {
+      {"echo $(while :; do :; done; function >", SHELL_TOKENIZE_OK},
+      {"echo $(while :; do :; done; function >file", SHELL_TOKENIZE_EPARSE},
+  };
+  for (size_t i = 0; i < sizeof(function_names) / sizeof(*function_names);
+       ++i) {
+    const char *input = function_names[i].source;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(input, strlen(input), &commands, &count);
+    CHECK(status == function_names[i].expected);
+    CHECK(status == SHELL_TOKENIZE_OK || (!commands && !count));
+    shell_commands_free(commands, count);
+  }
+
+  /* A pending function declarator is append-repairable unsupported syntax,
+   * but its diagnostic header must still retain its word extent. */
   const char *source = "f(";
   CHECK(shell_parse_draft(source, strlen(source), NULL, &source_draft) ==
-        SHELL_SOURCE_INVALID);
+        SHELL_SOURCE_UNSUPPORTED);
   CHECK(source_draft.header_count == 2 &&
         source_draft.headers[0].word_count == 1 &&
         source_span_within_header(source_draft.headers[0].words[0],

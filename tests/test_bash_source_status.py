@@ -402,7 +402,9 @@ class SourceStatusContract(unittest.TestCase):
              b"payload\nEOF\ndo :; done; done", 0),
             (b"for i in a; d", 1),
             (b"until false; do :;", 1),
-            (b"for i in a; do done", 2),
+            (b"for i in a; do done", 1),
+            (b"for i in a; do done;", 2),
+            (b"for i in a; do done_word; done", 0),
             (b"while false; do :; done extra", 2),
         ):
             with self.subTest(source=source):
