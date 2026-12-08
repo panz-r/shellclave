@@ -1225,6 +1225,16 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         i = (uint32_t)extglob_after;
         continue;
       }
+      /* A diagnostic unfinished pattern owns its remaining source. Its
+       * internal punctuation is not a command group or pipeline. */
+      if (shell_source_extglob_unfinished(p, len, i)) {
+        if (context != FAST_FEATURE_CASE_SELECTOR &&
+            i >= pathname_suppressed_until)
+          *features |= SHELL_FEAT_EXTGLOB;
+        detect_expansion_features(p + i, len - i, false, false, features,
+                                  false);
+        break;
+      }
     }
     if (!in_double_quotes && c == '{') {
       size_t operator_position = 0;
@@ -2013,6 +2023,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   uint16_t brace_group_stack_depth = 0;
   uint32_t comment_start = UINT32_MAX;
   bool in_quotes = false;
+  bool unfinished_fragment = false;
   char quote_char = 0;
   uint32_t last_closed_group_end = UINT32_MAX;
   uint32_t last_closed_group_first_command = 0;
@@ -2170,6 +2181,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
           result->count = subcmd_idx;
           return SHELL_EPARSE;
         }
+        unfinished_fragment = true;
+        pos = cmd_len;
+        continue;
       } else {
         pos = (uint32_t)after;
         continue;
@@ -2261,6 +2275,16 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       if (shell_source_skip_extglob(cmd, cmd_len, pos, &after) &&
           after <= UINT32_MAX) {
         pos = (uint32_t)after;
+        continue;
+      }
+      if (shell_source_extglob_unfinished(cmd, cmd_len, pos)) {
+        if (limits->strict_mode) {
+          result->status = SHELL_STATUS_ERROR;
+          result->count = subcmd_idx;
+          return SHELL_EPARSE;
+        }
+        unfinished_fragment = true;
+        pos = (uint32_t)cmd_len;
         continue;
       }
     }
@@ -2936,6 +2960,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
           result->count = subcmd_idx;
           return SHELL_EPARSE;
         }
+        unfinished_fragment = true;
         pos = cmd_len;
       } else {
         pos = (uint32_t)after;
@@ -3621,7 +3646,10 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     uint32_t start_pos = subcmd_start;
     uint32_t end_pos = range_end_before_comment(start_pos, pos, comment_start);
     start_pos = fast_range_trim_start(cmd, start_pos, end_pos);
-    end_pos = fast_range_trim_end(cmd, start_pos, end_pos);
+    /* In a diagnostic unfinished quote/substitution, EOF whitespace is
+     * part of the unfinished word, not list separator trivia. */
+    if (!in_quotes && !unfinished_fragment)
+      end_pos = fast_range_trim_end(cmd, start_pos, end_pos);
 
     if (start_pos < end_pos) {
       if (subcmd_idx == max_cmds) {

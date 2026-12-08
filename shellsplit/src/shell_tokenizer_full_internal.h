@@ -37,6 +37,7 @@ enum {
   LEXICAL_PENDING_COMMAND,
   LEXICAL_PENDING_COPROC_BODY,
   LEXICAL_PENDING_FUNCTION_BODY,
+  LEXICAL_PENDING_FUNCTION_DECLARATOR,
 };
 
 bool shell_tokenizer_pending_command(const shell_tokenizer_state_t *state)

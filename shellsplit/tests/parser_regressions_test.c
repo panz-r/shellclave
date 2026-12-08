@@ -3,7 +3,9 @@
 #endif
 #include "../src/shell_conditional_internal.h"
 #include "../src/shell_processor_internal.h"
+#include "../src/shell_source_admission_internal.h"
 #include "../src/shell_source_internal.h"
+#include "../src/shell_token_context_internal.h"
 #include "../src/shell_tokenizer_full_internal.h"
 #include "shell_abstract.h"
 #include "shell_sequence.h"
@@ -7212,11 +7214,822 @@ static bool spaced_function_declarator(void) {
   return valid_ok && invalid_ok;
 }
 
+
+static bool audit_quote_frame_work(const char *opener) {
+  char source[1004];
+  size_t prefix = strlen(opener);
+  memcpy(source, opener, prefix);
+  memset(source + prefix, 'x', sizeof(source) - prefix - 1);
+  source[sizeof(source) - 1] = opener[prefix - 1];
+  for (unsigned complete = 0; complete < 2; ++complete) {
+    size_t length = sizeof(source) - !complete;
+    for (unsigned enough = 0; enough < 2; ++enough) {
+      CHECK(shell_source_operation_begin_owned(source, length));
+      shell_source_work_limit(enough ? 32 * length : 64);
+      size_t after = 0;
+      bool framed = shell_source_skip_shell_word(source, length, 0, &after);
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(exhausted == !enough && framed == (enough && complete) &&
+            after == (framed ? length : 0));
+    }
+  }
+  return true;
+}
+
+static bool audit_single_quote_frame_work(void) {
+  return audit_quote_frame_work("'");
+}
+
+static bool audit_double_quote_frame_work(void) {
+  return audit_quote_frame_work("\"");
+}
+
+static bool audit_ansi_quote_frame_work(void) {
+  return audit_quote_frame_work("$'");
+}
+
+static bool audit_shared_variable_frame_work(void) {
+  char source[1004];
+  source[0] = '$';
+  memset(source + 1, 'a', sizeof(source) - 2);
+  source[sizeof(source) - 1] = '/';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32 * sizeof(source) : 64);
+    size_t after = 0;
+    bool framed =
+        shell_source_skip_variable_expansion(source, sizeof(source), 0, &after);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && framed == !!enough &&
+          after == (enough ? sizeof(source) - 1 : 0));
+  }
+  return true;
+}
+
+static bool audit_semantic_blank_work(void) {
+  char source[1000];
+  for (size_t i = 0; i < sizeof(source); i += 5)
+    memcpy(source + i, " \t\n\\\n", 5);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32 * sizeof(source) : 64);
+    shell_source_empty_kind_t kind =
+        shell_source_empty_kind(source, sizeof(source));
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && kind == SHELL_SOURCE_BLANK);
+  }
+  return true;
+}
+
+static bool audit_empty_comment_work(void) {
+  char source[1004];
+  memcpy(source, "<(#", 3);
+  memset(source + 3, 'x', sizeof(source) - 5);
+  source[sizeof(source) - 2] = '\n';
+  source[sizeof(source) - 1] = ')';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source + 2, sizeof(source) - 3));
+    shell_source_work_limit(enough ? 32 * sizeof(source) : 64);
+    shell_source_empty_kind_t kind =
+        shell_source_empty_kind(source + 2, sizeof(source) - 3);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && kind == SHELL_SOURCE_COMMENT);
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32 * sizeof(source) : 64);
+    size_t after = 0;
+    bool framed =
+        shell_source_empty_process_fragment(source, sizeof(source), 0, &after);
+    exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && framed && after == sizeof(source));
+  }
+  return true;
+}
+
+static bool audit_reverse_continuation_work(void) {
+  char source[1001];
+  for (unsigned even = 0; even < 2; ++even) {
+    if (even) {
+      memset(source, '\\', sizeof(source) - 1);
+      source[sizeof(source) - 1] = '\n';
+    } else {
+      source[0] = 'x';
+      for (size_t i = 1; i < sizeof(source); i += 2)
+        memcpy(source + i, "\\\n", 2);
+    }
+    for (unsigned enough = 0; enough < 2; ++enough) {
+      CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+      shell_source_work_limit(enough ? 32 * sizeof(source) : 64);
+      size_t after = shell_source_skip_escaped_line_endings_backward(
+          source, sizeof(source), sizeof(source));
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(exhausted == !enough && after == (even ? sizeof(source) : 1));
+    }
+  }
+  return true;
+}
+
+static bool audit_multiline_declarator_context(void) {
+  static const struct {
+    const char *source;
+    size_t depth;
+  } cases[] = {{"f()\n{ :; }", 0},
+               {"f( ) # comment\n{ :; }", 0},
+               {"function f() # comment\n[[ x ]]", 0},
+               {"(f()\n{ :; }; :)", 1}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    size_t open = (size_t)(strchr(source + !!cases[i].depth, '(') - source);
+    size_t close = (size_t)(strchr(source + open, ')') - source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    size_t seen = 0;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.position != open && token.position != close)
+        continue;
+      CHECK(token.type == (token.position == open ? SHELL_TOKEN_GROUP_START
+                                                  : SHELL_TOKEN_GROUP_END));
+      CHECK(token.group_depth == cases[i].depth &&
+            token.group_kinds == (cases[i].depth ? SHELL_GROUP_SUBSHELL : 0));
+      CHECK(state.paren_depth == (int)cases[i].depth);
+      ++seen;
+    }
+    CHECK(seen == 2 && !state.heredoc_error && state.position == length &&
+          state.paren_depth == 0 && state.brace_group_depth == 0 &&
+          state.group_kinds == 0);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+  }
+  return true;
+}
+
+static bool audit_contextual_name_work(void) {
+  char source[1008];
+  memset(source, 'a', sizeof(source));
+  memcpy(source + 1000, "[0]=x", 5);
+  for (unsigned kind = 0; kind < 3; ++kind) {
+    for (unsigned enough = 0; enough < 2; ++enough) {
+      CHECK(shell_source_operation_begin_owned(source, 1005));
+      shell_source_work_limit(enough ? 32000 : 64);
+      size_t after = 0;
+      bool matched;
+      if (kind == 0) {
+        after = shell_source_prefix_identifier_end(source, 1005, 0);
+        matched = after == 1000;
+      } else if (kind == 1) {
+        matched = shell_source_assignment_equals(source, 1005, &after) &&
+                  after == 1003;
+      } else {
+        matched = shell_tokenizer_array_assignment_probe(
+                      source, 1005, 0, true, &after) == ARRAY_WORD_INDEXED;
+      }
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(exhausted == !enough);
+      if (enough)
+        CHECK(matched);
+    }
+  }
+  return true;
+}
+
+static bool audit_inline_reverse_work(void) {
+  char source[1001];
+  source[0] = 'x';
+  for (size_t i = 1; i < sizeof(source); i += 2)
+    memcpy(source + i, "\\\n", 2);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    size_t after =
+        shell_source_skip_inline_continuations_backward(source, sizeof(source));
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(after == 1 && exhausted == !enough);
+  }
+  return true;
+}
+
+static bool audit_extglob_opener_work(void) {
+  char source[1003];
+  memset(source, '$', 1001);
+  memcpy(source + 1001, "@(", 2);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    bool unfinished =
+        shell_source_extglob_unfinished(source, sizeof(source), 1001);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(!unfinished && exhausted == !enough);
+  }
+  return true;
+}
+
+static bool audit_fd_move_suffix_work(void) {
+  char source[1001];
+  memset(source, '\\', 1000);
+  source[1000] = '-';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    size_t prefix = 0;
+    bool matched = shell_source_fd_move_prefix(source, sizeof(source), &prefix);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(matched && prefix == 1000 && exhausted == !enough);
+  }
+  return true;
+}
+
+static bool audit_named_fd_parameter_work(void) {
+  char source[1003];
+  memcpy(source, "${", 2);
+  memset(source + 2, 'a', 1000);
+  source[1002] = '}';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    size_t start = 0, end = 0;
+    bool matched = shell_source_parse_named_fd_parameter(
+        source, 0, sizeof(source), &start, &end);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(matched && start == 2 && end == 1002);
+  }
+  return true;
+}
+
+static bool audit_heredoc_fragment_probe_work(void) {
+  char source[1000];
+  memset(source, 'a', sizeof(source));
+  shell_source_pending_heredoc_t pending = {.word = source,
+                                            .word_length = sizeof(source)};
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 2 * sizeof(source) + 16);
+    shell_source_heredoc_delimiter_t delimiter;
+    bool matched = shell_source_prepare_heredoc(&pending, &delimiter);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(matched && !delimiter.quoted && delimiter.length == sizeof(source));
+  }
+  return true;
+}
+
+static bool audit_loop_compound_word_roles(void) {
+  const char *literal[] = {
+      "while ! ( a=* ); do :; done", "while time { a=*; }; do :; done",
+      "while if a=*; then :; fi; do :; done", "until ! ( a=* ); do :; done",
+      "while :; do ! ( a=* ); done"};
+  for (size_t i = 0; i < sizeof(literal) / sizeof(*literal); ++i)
+    CHECK(check_case_lexical_features(literal[i], SHELL_FEAT_LOOPS,
+                                      SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0,
+                                      -1));
+  CHECK(check_case_lexical_features("while ! ( echo a=* ); do :; done",
+                                    SHELL_FEAT_LOOPS | SHELL_FEAT_GLOBS, 0, 1,
+                                    -1));
+  const char *source = "while :; do ! :; time :; done";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool negated = false, timed = false;
+  for (size_t i = 0; i < count; ++i) {
+    negated |= commands[i].pipeline_negation_count == 1;
+    timed |= commands[i].pipeline_time_mode == SHELL_PIPE_TIME_DEFAULT;
+  }
+  shell_commands_free(commands, count);
+  CHECK(negated && timed);
+  return true;
+}
+
+static bool audit_token_fragment_gap_work(void) {
+  char source[1007];
+  memcpy(source, "$1", 2);
+  for (size_t i = 2; i < 1002; i += 2)
+    memcpy(source + i, "\\\n", 2);
+  memcpy(source + 1002, " word", 5);
+  for (unsigned separated = 0; separated < 2; ++separated) {
+    size_t start = separated ? 1003 : 1002;
+    if (!separated)
+      memcpy(source + 1002, "word", 4);
+    else
+      memcpy(source + 1002, " word", 5);
+    size_t length = start + 4;
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token) && token.position == 0 &&
+          token.length == 2);
+    do {
+      CHECK(shell_tokenizer_next(&state, &token));
+    } while (token.position < start);
+    CHECK(token.position == start && token.length == 4);
+    for (unsigned enough = 0; enough < 2; ++enough) {
+      CHECK(shell_source_operation_begin_owned(source, length));
+      shell_source_work_limit(enough ? 32000 : 64);
+      bool continues = shell_tokenizer_token_continues_word(&token, 2);
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(exhausted == !enough && continues == !separated);
+    }
+  }
+  return true;
+}
+
+static bool audit_literal_escape_probe_work(void) {
+  char source[1002];
+  memset(source, 'a', 1000);
+  source[1000] = '\\';
+  for (unsigned escaped = 0; escaped < 2; ++escaped) {
+    source[1001] = escaped ? 'x' : '\n';
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, sizeof(source), NULL));
+    CHECK(shell_tokenizer_next(&state, &token) && token.is_escaped &&
+          !token.is_quoted && token.length == sizeof(source));
+    for (unsigned enough = 0; enough < 2; ++enough) {
+      CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+      shell_source_work_limit(enough ? 32000 : 64);
+      bool literal = shell_token_is_literal(&token);
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(exhausted == !enough);
+      if (enough)
+        CHECK(literal == !!escaped);
+    }
+  }
+  return true;
+}
+
+static bool audit_heredoc_operator_probe_work(void) {
+  char source[1010];
+  memset(source, '0', 1000);
+  memcpy(source + 1000, "<<Q\nbody\nQ", 10);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, sizeof(source), NULL));
+  CHECK(shell_tokenizer_next(&state, &token) &&
+        token.type == SHELL_TOKEN_HEREDOC && token.length == 1003);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    size_t operator_position = 0;
+    bool found = heredoc_token_operator_position(&token, &operator_position);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(found && operator_position == 1000);
+  }
+  return true;
+}
+
+static bool audit_quote_projection_byte(unsigned char byte, bool quoted,
+                                        void *context) {
+  (void)byte;
+  (void)quoted;
+  ++*(size_t *)context;
+  return true;
+}
+
+static bool audit_quote_projection_work(void) {
+  char source[1001];
+  memset(source, '\'', 1000);
+  source[1000] = 'x';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    size_t count = 0;
+    bool ok = shell_source_visit_quoted_word(
+        source, sizeof(source), audit_quote_projection_byte, &count);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    CHECK(ok == !!enough && count == (enough ? 1 : 0));
+  }
+  return true;
+}
+
+static bool audit_empty_process_elision_work(void) {
+  char source[999];
+  for (size_t i = 0; i < sizeof(source); i += 3)
+    memcpy(source + i, "<()", 3);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    bool elided = shell_source_word_is_elided(source, sizeof(source));
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && elided == !!enough);
+  }
+  return true;
+}
+
+static bool audit_word_decoder_work(void) {
+  char source[1001];
+  memset(source, '\'', 1000);
+  source[1000] = 'x';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    size_t length = 0;
+    shell_process_status_t status =
+        shell_measure_decoded_word(source, sizeof(source), &length);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough &&
+          status == (enough ? SHELL_PROCESS_OK : SHELL_PROCESS_EOUTPUT_LIMIT) &&
+          length == (enough ? 1 : 0));
+  }
+  return true;
+}
+
+static bool audit_committed_function_body(void) {
+  const char *invalid[] = {"function { :; }", "function f echo x", "f() :;"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    CHECK(!shell_tokenizer_list_syntax_valid(invalid[i], strlen(invalid[i])));
+  const char *valid[] = {"function { { :; }", "function 1 [[ x ]]", "f()"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
+    CHECK(shell_tokenizer_list_syntax_valid(valid[i], strlen(valid[i])));
+  return true;
+}
+
+static bool audit_unfinished_word_range(void) {
+  const char *sources[] = {"echo 'x \t\n", "echo \"x \t", "echo `x \t\n",
+                           "echo $'x\\' \t", "echo \"`x \t\n"};
+  shell_parse_result_t result;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t n = strlen(sources[i]);
+    CHECK(shell_parse_fast(sources[i], n, NULL, &result) == SHELL_OK &&
+          result.count == 1 && result.cmds[0].start == 0 &&
+          result.cmds[0].len == n);
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    CHECK(shell_parse_fast(sources[i], n, &strict, &result) == SHELL_EPARSE);
+  }
+  const char complete[] = "echo 'x ' \t";
+  CHECK(shell_parse_fast(complete, sizeof(complete) - 1, NULL, &result) ==
+            SHELL_OK &&
+        result.count == 1 && result.cmds[0].len == 9);
+  return true;
+}
+
+static bool audit_heredoc_delimiter_frame_work(void) {
+  char source[1002];
+  for (unsigned quoted = 0; quoted < 2; ++quoted) {
+    memset(source, 'a', sizeof(source));
+    if (quoted)
+      source[0] = source[sizeof(source) - 1] = '\'';
+    for (unsigned enough = 0; enough < 2; ++enough) {
+      CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+      shell_source_work_limit(enough ? 32000 : 64);
+      size_t after = 0;
+      shell_source_pending_heredoc_t pending;
+      shell_source_heredoc_word_status_t status =
+          shell_source_probe_heredoc_delimiter(source, sizeof(source), &after,
+                                               &pending);
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(exhausted == !enough);
+      if (enough)
+        CHECK(status == SHELL_HEREDOC_WORD_COMPLETE &&
+              after == sizeof(source) && pending.word == source &&
+              pending.word_length == sizeof(source));
+      else
+        CHECK(status != SHELL_HEREDOC_WORD_COMPLETE);
+    }
+  }
+  return true;
+}
+
+static bool audit_parameter_glob_prefilter_work(void) {
+  char source[1000];
+  memset(source, 'a', sizeof(source));
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 64);
+    unsigned kinds =
+        shell_source_word_parameter_value_glob_kinds(source, sizeof(source));
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && kinds == 0);
+  }
+  const char pattern[] = "${a:-*}";
+  CHECK(shell_source_word_parameter_value_glob_kinds(pattern,
+                                                     sizeof(pattern) - 1) &
+        SHELL_SOURCE_GLOB_PLAIN);
+  return true;
+}
+
+static bool audit_literal_heredoc_newline_work(void) {
+  char source[1006];
+  for (unsigned connector = 0; connector < 2; ++connector) {
+    size_t prefix = connector ? 4 : 2;
+    memcpy(source, connector ? "$(:;" : "$(", prefix);
+    memset(source + prefix, '\n', 1000);
+    memcpy(source + prefix + 1000, ":)", 2);
+    size_t n = prefix + 1002;
+    for (unsigned enough = 0; enough < 2; ++enough) {
+      CHECK(shell_source_operation_begin_owned(source, n));
+      shell_source_work_limit(enough ? 32000 : 1500);
+      size_t after = 0;
+      shell_source_heredoc_word_status_t status =
+          shell_source_heredoc_fragment(source, n, &after);
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      CHECK(exhausted == !enough);
+      if (enough)
+        CHECK(status == SHELL_HEREDOC_WORD_COMPLETE && after == n);
+      else
+        CHECK(status != SHELL_HEREDOC_WORD_COMPLETE);
+    }
+  }
+  return true;
+}
+
+static bool audit_loop_record_layout(void) {
+  const char source[] = "while read file; do wc -l \"$file\"; done";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, sizeof(source) - 1, &commands,
+                                &count) == SHELL_TOKENIZE_OK);
+  bool ok = count == 3 && commands[0].token_count == 4 &&
+            commands[1].token_count >= 4;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
+static bool audit_case_in_loop_word_roles(void) {
+  const char *literal[] = {
+      "while :; do case x in x) declare a=*;; esac; done",
+      "while :; do case x in x) a=*;; esac; done",
+      "while :; do case * in x) :;; esac; done",
+      "until :; do case x in x) declare a[0]=*;; esac; done"};
+  for (size_t i = 0; i < sizeof(literal) / sizeof(*literal); ++i)
+    CHECK(check_case_lexical_features(
+        literal[i], SHELL_FEAT_LOOPS | SHELL_FEAT_CASE,
+        SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0, -1));
+  CHECK(check_case_lexical_features(
+      "while :; do case x in x) echo a=*;; esac; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_CASE | SHELL_FEAT_GLOBS, 0, 1, -1));
+  const char source[] = "while :; do case x in x) declare a=*;; esac; done";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, sizeof(source) - 1, &commands,
+                                &count) == SHELL_TOKENIZE_OK);
+  bool body = false;
+  for (size_t i = 0; i < count; ++i)
+    if ((commands[i].group_kinds & SHELL_GROUP_CASE) && commands[i].token_count)
+      body |= commands[i].group_depth == 1 && !commands[i].has_globs &&
+              commands[i].tokens[0].length == 7 &&
+              !memcmp(commands[i].tokens[0].start, "declare", 7);
+  shell_commands_free(commands, count);
+  CHECK(body);
+  return true;
+}
+
+static bool audit_expansion_metadata_search_work(void) {
+  char source[1011];
+  memcpy(source, "echo ${x:-", 10);
+  memset(source + 10, 'a', 1000);
+  source[1010] = '}';
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, sizeof(source), NULL));
+    CHECK(shell_tokenizer_next(&state, &token) && token.length == 4);
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 32000 : 2500);
+    bool ok = shell_tokenizer_next(&state, &token);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough && ok == !!enough);
+    if (enough)
+      CHECK(token.type == SHELL_TOKEN_VARIABLE && token.position == 5 &&
+            token.length == sizeof(source) - 5 && !token.is_escaped &&
+            !token.is_quoted);
+    else
+      CHECK(state.heredoc_error);
+  }
+  return true;
+}
+
+static bool audit_fast_range_trim_work(void) {
+  char source[1009];
+  memcpy(source, "echo x", 6);
+  memset(source + 6, ' ', 1000);
+  memcpy(source + 1006, "; :", 3);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 64000 : 22400);
+    shell_parse_result_t result;
+    shell_error_t status =
+        shell_parse_fast(source, sizeof(source), NULL, &result);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(status == SHELL_OK && result.count == 2 &&
+            result.cmds[0].len == 6 && result.cmds[1].len == 1);
+    else
+      CHECK(status == SHELL_ETRUNC &&
+            (result.status & SHELL_STATUS_WORK_LIMIT));
+  }
+  return true;
+}
+
+static bool audit_fast_comment_work(void) {
+  char source[1010];
+  memcpy(source, "echo x #", 8);
+  memset(source + 8, 'a', 1000);
+  memcpy(source + 1008, "\n:", 2);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source)));
+    shell_source_work_limit(enough ? 64000 : 14400);
+    shell_parse_result_t result;
+    shell_error_t status =
+        shell_parse_fast(source, sizeof(source), NULL, &result);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(status == SHELL_OK && result.count == 2 &&
+            result.cmds[0].len == 6 && result.cmds[1].len == 1);
+    else
+      CHECK(status == SHELL_ETRUNC &&
+            (result.status & SHELL_STATUS_WORK_LIMIT));
+  }
+  return true;
+}
+
+static bool audit_unfinished_extglob_range(void) {
+  static const char *const sources[] = {"echo @(a|b ", "echo @(a ; b",
+                                        "echo @(",     "echo !(a",
+                                        "echo x*(a|b", "echo @\\\n(a|b "};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    size_t n = strlen(sources[i]);
+    shell_parse_result_t result;
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = false;
+    CHECK(shell_parse_fast(sources[i], n, &limits, &result) == SHELL_OK);
+    CHECK(result.count == 1 && result.group_count == 0);
+    CHECK(result.cmds[0].start == 0 && result.cmds[0].len == n);
+    CHECK(result.cmds[0].group_depth == 0 && !result.cmds[0].group_kinds);
+    CHECK(result.cmds[0].features & SHELL_FEAT_EXTGLOB);
+    CHECK(!(result.cmds[0].features &
+            (SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND)));
+    limits.strict_mode = true;
+    CHECK(shell_parse_fast(sources[i], n, &limits, &result) != SHELL_OK);
+    CHECK(shell_parse_draft(sources[i], n, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+  }
+  CHECK(check_fast_features("echo @(a|b)", SHELL_FEAT_EXTGLOB,
+                            SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE));
+  CHECK(check_fast_features("echo \"@(a\"", 0, SHELL_FEAT_EXTGLOB));
+  return true;
+}
+
+static bool audit_fast_extra_work(const char *source, size_t length,
+                                  size_t budget, uint32_t features) {
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, length));
+    shell_source_work_limit(enough ? 200000 : budget);
+    shell_parse_result_t result;
+    shell_error_t status = shell_parse_fast(source, length, NULL, &result);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(status == SHELL_OK && result.count == 1 &&
+            result.cmds[0].len == length &&
+            (result.cmds[0].features & features) == features);
+    else
+      CHECK(status == SHELL_ETRUNC &&
+            (result.status & SHELL_STATUS_WORK_LIMIT));
+  }
+  return true;
+}
+
+static bool audit_declaration_equals_search_work(void) {
+  char source[1008];
+  memcpy(source, "declare ", 8);
+  memset(source + 8, 'a', 1000);
+  return audit_fast_extra_work(source, sizeof(source), 93000, 0);
+}
+
+static bool audit_arithmetic_feature_blank_work(void) {
+  char source[1011];
+  memcpy(source, "echo $((", 8);
+  memset(source + 8, ' ', 1000);
+  memcpy(source + 1008, "x))", 3);
+  return audit_fast_extra_work(source, sizeof(source), 6250, SHELL_FEAT_ARITH);
+}
+
+static bool audit_combined_redirect_gap_work(void) {
+  char source[1008];
+  memcpy(source, "echo &>", 7);
+  memset(source + 7, ' ', 1000);
+  source[1007] = 'f';
+  return audit_fast_extra_work(source, sizeof(source), 21300,
+                               SHELL_FEAT_COMBINED_REDIRECT);
+}
+
+static bool audit_source_document_operator_work(void) {
+  char complete[1008], partial[1005];
+  memset(complete, '0', 1000);
+  memcpy(complete + 1000, "<<Q\nx\nQ\n", 8);
+  memset(partial, '0', 1000);
+  memcpy(partial + 1000, "<<'\xc3\xa9", 5);
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(complete, sizeof(complete)));
+    shell_source_work_limit(enough ? 200000 : 48700);
+    shell_source_status_t status =
+        shell_parse_draft(complete, sizeof(complete), NULL, &draft);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    CHECK(status == (enough ? SHELL_SOURCE_COMPLETE : SHELL_SOURCE_TRUNCATED));
+    if (enough)
+      CHECK(draft.heredoc_count == 1 &&
+            draft.heredocs[0].delimiter_word.start == 1002 &&
+            draft.heredocs[0].delimiter_word.length == 1);
+    else
+      CHECK(draft.work_limit_exceeded);
+    CHECK(shell_source_operation_begin_owned(partial, sizeof(partial)));
+    shell_source_work_limit(enough ? 32000 : 4500);
+    status = shell_source_bytes_status(partial, sizeof(partial));
+    exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    CHECK(status == (enough ? SHELL_SOURCE_COMPLETE : SHELL_SOURCE_TRUNCATED));
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"audit unfinished word range", audit_unfinished_word_range},
+      {"audit heredoc delimiter frame work",
+       audit_heredoc_delimiter_frame_work},
+      {"audit parameter glob prefilter work",
+       audit_parameter_glob_prefilter_work},
+      {"audit literal heredoc newline work",
+       audit_literal_heredoc_newline_work},
+      {"audit loop record layout (carryover)", audit_loop_record_layout},
+      {"audit case in loop word roles", audit_case_in_loop_word_roles},
+      {"audit expansion metadata search work",
+       audit_expansion_metadata_search_work},
+      {"audit fast range trim work", audit_fast_range_trim_work},
+      {"audit fast comment work", audit_fast_comment_work},
+      {"audit unfinished extglob range", audit_unfinished_extglob_range},
+      {"audit declaration equals search work",
+       audit_declaration_equals_search_work},
+      {"audit arithmetic feature blank work",
+       audit_arithmetic_feature_blank_work},
+      {"audit combined redirect gap work", audit_combined_redirect_gap_work},
+      {"audit source document operator work",
+       audit_source_document_operator_work},
+      {"audit single quote frame work", audit_single_quote_frame_work},
+      {"audit double quote frame work", audit_double_quote_frame_work},
+      {"audit ANSI-C quote frame work", audit_ansi_quote_frame_work},
+      {"audit shared variable frame work", audit_shared_variable_frame_work},
+      {"audit semantic blank work", audit_semantic_blank_work},
+      {"audit empty comment work", audit_empty_comment_work},
+      {"audit reverse continuation work", audit_reverse_continuation_work},
+      {"audit multiline declarator context",
+       audit_multiline_declarator_context},
+      {"audit contextual name work", audit_contextual_name_work},
+      {"audit inline reverse work", audit_inline_reverse_work},
+      {"audit extglob opener work", audit_extglob_opener_work},
+      {"audit fd move suffix work", audit_fd_move_suffix_work},
+      {"audit named fd parameter work", audit_named_fd_parameter_work},
+      {"audit heredoc fragment probe work", audit_heredoc_fragment_probe_work},
+      {"audit loop compound word roles", audit_loop_compound_word_roles},
+      {"audit committed function body (carryover)",
+       audit_committed_function_body},
+      {"audit token fragment gap work", audit_token_fragment_gap_work},
+      {"audit literal escape probe work", audit_literal_escape_probe_work},
+      {"audit heredoc operator probe work", audit_heredoc_operator_probe_work},
+      {"audit quote projection work", audit_quote_projection_work},
+      {"audit empty process elision work", audit_empty_process_elision_work},
+      {"audit word decoder work", audit_word_decoder_work},
       {"closed array element grammar", closed_array_element_grammar},
       {"diagnostic function name required", diagnostic_function_name_required},
       {"diagnostic function compound required",
