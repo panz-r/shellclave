@@ -5479,7 +5479,10 @@ static int test_descriptor_move(uint8_t selector, const char *input) {
       continue;
     const auto &owner = graph.nodes[reads ? edge.to : edge.from];
     const auto &file = graph.nodes[reads ? edge.from : edge.to];
-    if (file.type == SHELL_NODE_FD)
+    // This oracle checks standard-stream restoration. Explicit auxiliary
+    // copies have their own byte routes in the graph.
+    unsigned fd = reads ? edge.target_fd : edge.source_fd;
+    if (file.type == SHELL_NODE_FD || fd > 2)
       continue;
     const char *command = form == 64                               ? "\"$cmd\""
                           : form == 65                             ? "command"
@@ -5507,9 +5510,11 @@ static int test_descriptor_move(uint8_t selector, const char *input) {
             file.doc.kind == SHELL_DOC_FILE &&
             file.doc.path_len == strlen("/tmp/move-pad") &&
             !memcmp(file.doc.path, "/tmp/move-pad", file.doc.path_len);
-        if ((!expected && !first && !unchanged) ||
-            (reads ? edge.target_fd : edge.source_fd) != (reads ? 0u : 1u))
+        if ((!expected && !first && !unchanged) || fd != (reads ? 0u : 1u)) {
+          fprintf(stderr, "descriptor move unexpected standard route %u: %s\n",
+                  selector, input);
           return 1;
+        }
         routes++;
       }
     }

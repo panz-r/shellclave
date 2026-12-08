@@ -15430,8 +15430,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                        ? SHELL_DEP_EDGE_FLAG_NONE
                                        : original->flags;
           if (setup_only_edges[original_edge] &&
-              ((original->from == owner || original->to == owner) ||
-               fd.value > 2))
+              (original->from == owner || original->to == owner))
             continue;
           if (route.kind == DEP_ROUTE_DOC &&
               (original->type == SHELL_EDGE_READ ||

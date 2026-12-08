@@ -40,8 +40,9 @@ static bool command_writes(const shell_dep_graph_t *graph, const char *command,
   return false;
 }
 
-/* Compare the complete consumer route set, not just one expected document.
- * Setup writes from earlier commands are intentionally outside this set. */
+/* Compare the complete consumer standard-input/output route set, not just
+ * one expected document. Setup writes and explicit auxiliary byte routes are
+ * outside these standard-stream restoration checks. */
 static bool command_routes_exact(const shell_dep_graph_t *graph,
                                  const char *command,
                                  shell_dep_edge_type_t kind,
@@ -59,7 +60,8 @@ static bool command_routes_exact(const shell_dep_graph_t *graph,
       continue;
     const shell_dep_node_t *file =
         &graph->nodes[kind == SHELL_EDGE_READ ? edge->from : edge->to];
-    if (file->type == SHELL_NODE_FD)
+    if (file->type == SHELL_NODE_FD ||
+        (kind == SHELL_EDGE_READ ? edge->target_fd : edge->source_fd) > 2)
       continue;
     if (file->type != SHELL_NODE_DOC || file->doc.kind != SHELL_DOC_FILE ||
         (kind == SHELL_EDGE_READ ? edge->target_fd : edge->source_fd) !=
@@ -86,7 +88,9 @@ static bool command_routes_include(const shell_dep_graph_t *graph,
     bool found = false;
     for (uint32_t i = 0; !found && i < graph->edge_count; i++) {
       const shell_dep_edge_t *edge = &graph->edges[i];
-      if (edge->type != kind)
+      if (edge->type != kind ||
+          (kind == SHELL_EDGE_READ ? edge->target_fd : edge->source_fd) !=
+              (kind == SHELL_EDGE_READ ? 0u : 1u))
         continue;
       const shell_dep_node_t *owner =
           &graph->nodes[kind == SHELL_EDGE_READ ? edge->to : edge->from];

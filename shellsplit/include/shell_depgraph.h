@@ -1370,9 +1370,9 @@ typedef struct {
  * inheriting child execution scope. Numeric setup such
  * as `exec 3>file`, `exec 4>&3`, and `exec 3>&-` is represented by setup
  * edges; it is not byte flow until a later command uses it as an active
- * standard stream or duplicates it onto one. Child scopes inherit a snapshot
- * but never export
- * their changes. A descriptor setup can cross a direct, unambiguous `&&`
+ * standard stream, duplicates it onto one, or explicitly redirects another
+ * auxiliary descriptor to it. Child scopes inherit a snapshot but never
+ * export their changes. A descriptor setup can cross a direct, unambiguous `&&`
  * success continuation, because that right-hand command runs only after the
  * setup succeeded; it never promotes into the ordinary persistent table or
  * across `||`/mixed conditional joins. A nested expansion in an ordinary

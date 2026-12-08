@@ -9175,6 +9175,65 @@ typedef struct {
   size_t calls;
 } dep_argument_fixture_t;
 
+/* A later explicit duplication of an exec-installed numeric descriptor is
+ * a potential byte route, including when its destination is auxiliary. */
+TEST(persistent_auxiliary_duplication_routes) {
+  static const struct {
+    const char *source, *path;
+    shell_dep_edge_type_t type;
+    bool reading;
+  } cases[] = {
+      {"exec 3>out; cat 4>&3", "out", SHELL_EDGE_WRITE, false},
+      {"exec 3<in; cat 4<&3", "in", SHELL_EDGE_READ, true},
+      {"exec 3>>out; cat 4>&3", "out", SHELL_EDGE_APPEND, false},
+      {"exec 3>out && cat 4>&3", "out", SHELL_EDGE_WRITE, false},
+      {"exec 3>out; { cat 4>&3; }", "out", SHELL_EDGE_WRITE, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    int doc = find_file_doc(&graph, cases[i].path);
+    int owner = -1;
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      if (graph.nodes[n].type == SHELL_NODE_CMD &&
+          graph.nodes[n].cmd.token_count &&
+          graph.nodes[n].cmd.token_lens[0] == 3 &&
+          !memcmp(graph.nodes[n].cmd.tokens[0], "cat", 3))
+        owner = (int)n;
+    ASSERT(owner >= 0 && doc >= 0);
+    ASSERT(has_edge_fds(&graph, cases[i].type, cases[i].reading ? doc : owner,
+                        cases[i].reading ? owner : doc,
+                        cases[i].reading ? SHELL_DEP_FD_NONE : 4,
+                        cases[i].reading ? 4 : SHELL_DEP_FD_NONE));
+    ASSERT(!(graph.nodes[doc].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  /* The same route expansion must preserve process-substitution endpoints,
+   * but a second descriptor-only exec must remain setup rather than I/O. */
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3> >(cat); cat 4>&3", &graph) == SHELL_DEP_OK);
+  bool output = false;
+  for (uint32_t e = 0; e < graph.edge_count; ++e)
+    output |= graph.edges[e].type == SHELL_EDGE_WRITE &&
+              graph.edges[e].source_fd == 4 &&
+              graph.nodes[graph.edges[e].to].type == SHELL_NODE_ENDPOINT;
+  ASSERT(output && shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3< <(cat); cat 4<&3", &graph) == SHELL_DEP_OK);
+  bool input = false;
+  for (uint32_t e = 0; e < graph.edge_count; ++e)
+    input |= graph.edges[e].type == SHELL_EDGE_SUBST &&
+             graph.edges[e].source_fd == 1 && graph.edges[e].target_fd == 4;
+  ASSERT(input && shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3>out; exec 4>&3", &graph) == SHELL_DEP_OK);
+  int doc = find_file_doc(&graph, "out");
+  ASSERT(doc >= 0);
+  for (uint32_t e = 0; e < graph.edge_count; ++e)
+    ASSERT(graph.edges[e].type != SHELL_EDGE_WRITE ||
+           graph.edges[e].to != (uint32_t)doc);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 /* The executor contract opens only 0, 1 and 2. A safe input never fails for
  * want of a descriptor: every copy/move source and `read -u` descriptor must
  * exist on every path reaching it (SHELL_DEP_EUNMODELED otherwise). */
@@ -16944,6 +17003,7 @@ int main(int argc, char **argv) {
   RUN(timing_report_document_liveness);
   RUN(bash_pipeline_time_document_stages);
   RUN(descriptor_contract);
+  RUN(persistent_auxiliary_duplication_routes);
   RUN(exit_operand_and_status_transfer);
   RUN(scope_termination_descriptor_continuations);
   RUN(named_fd_allocation_cleanup);
