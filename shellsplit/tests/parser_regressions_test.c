@@ -6723,11 +6723,419 @@ static bool audit_raw_whitespace_work_accounting(void) {
   return true;
 }
 
+static bool diagnostic_status_cases(const char *const *sources, size_t count,
+                                    shell_tokenize_status_t expected) {
+  bool ok = true;
+  for (size_t i = 0; i < count; ++i) {
+    shell_command_t *commands = NULL;
+    size_t command_count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        sources[i], strlen(sources[i]), &commands, &command_count);
+    bool cleared = !commands && !command_count;
+    shell_commands_free(commands, command_count);
+    if (status != expected || (status != SHELL_TOKENIZE_OK && !cleared)) {
+      fprintf(stderr, "diagnostic status %d, wanted %d: %s\n", status, expected,
+              sources[i]);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+static bool closed_array_element_grammar(void) {
+  static const char *const invalid[] = {
+      "a=(a ; b)",
+      "a=(a & b)",
+      "a=(a | b)",
+      "a=(a >x)",
+      "a=(a <x)",
+      "declare a=(a ; b)",
+      "while :; do a=(a ; b); done",
+  };
+  static const char *const valid[] = {
+      "a=(a \\; b)",     "a=(a '|' b)",    "a=(a \"&\" b)",
+      "a=(a <(x) >(x))", "a=([0]= [1]=x)", "a=(a # comment\nb)",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool valid_ok = diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                          SHELL_TOKENIZE_OK);
+  return invalid_ok && valid_ok;
+}
+
+static bool diagnostic_function_name_required(void) {
+  static const char *const invalid[] = {
+      "function >x",
+      "function ; :",
+      "function\nf { :; }",
+      "while :; do :; done; function >x",
+  };
+  static const char *const valid[] = {
+      "function",
+      "function f",
+      "function >(x) { :; }",
+      "function <(x) { :; }",
+      "function ! { :; }",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool valid_ok = diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                          SHELL_TOKENIZE_OK);
+  return invalid_ok && valid_ok;
+}
+
+static bool diagnostic_function_compound_required(void) {
+  static const char *const invalid[] = {
+      "function f :",
+      "f() :",
+      "f(); :",
+      "function f; :",
+      "while :; do :; done; f() :",
+      "function f() ordinary",
+  };
+  static const char *const valid[] = {
+      "function f",
+      "function f()",
+      "f()",
+      "f() i",
+      "f() i\\\n",
+      "f() [",
+      "f() ca",
+      "function f # comment\n{ :; }",
+      "function f ( : )",
+      "f() { :; }",
+      "f() [[ x ]]",
+      "f() ((1))",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool valid_ok = diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                          SHELL_TOKENIZE_OK);
+  return invalid_ok && valid_ok;
+}
+
+static bool diagnostic_coproc_operand_required(void) {
+  static const char *const invalid[] = {
+      "coproc; :",
+      "coproc\n:",
+      "coproc # comment\n:",
+      "coproc & :",
+  };
+  static const char *const valid[] = {
+      "coproc",     "coproc W",     "coproc >x",      "coproc &",
+      "coproc &\\", "coproc &\\\n", "coproc &\\\n>x", "coproc &>>x",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool valid_ok = diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                          SHELL_TOKENIZE_OK);
+  return invalid_ok && valid_ok;
+}
+
+static bool diagnostic_coproc_reserved_operand(void) {
+  static const char *const invalid[] = {
+      "coproc ! :",
+      "coproc W ! :",
+      "coproc coproc :",
+      "coproc W then ",
+      "coproc function f { :; }",
+  };
+  static const char *const valid[] = {
+      "coproc !",        "coproc W !",
+      "coproc W then",   "coproc W thenx",
+      "coproc W '!':",   "coproc a=1 !",
+      "coproc >f !",     "coproc W if :; then :; fi",
+      "coproc W { :; }",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool valid_ok = diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                          SHELL_TOKENIZE_OK);
+  return invalid_ok && valid_ok;
+}
+
+static bool diagnostic_orphan_control_marker(void) {
+  static const char *const invalid[] = {
+      "do :",
+      "done; :",
+      "in; :",
+      "esac; :",
+      "while :; do :; done; do :",
+      "for x in a; do :; done; in x",
+  };
+  static const char *const valid[] = {
+      "do",
+      "done",
+      "in",
+      "esac",
+      "echo do done in esac",
+      "for do in x; do :; done",
+      "for x\nin a; do :; done",
+      "case in in x) :;; esac",
+      "while :; do echo in; done",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool valid_ok = diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                          SHELL_TOKENIZE_OK);
+  return invalid_ok && valid_ok;
+}
+
+static bool diagnostic_loop_list_phases(void) {
+  static const char *const invalid[] = {
+      "while :; done ",    "while do :; done",
+      "while :; do done;", "while :; do :; do :; done",
+      "until :; done ",    "until :; do # empty\ndone;",
+  };
+  static const char *const valid[] = {
+      "while :; do",          "while :; do :",
+      "while :; do :; done",  "while :; do while :; do :; done; done",
+      "until :; do :; done",  "while :; do case x in x) :;; esac; done",
+      "while (:) do :; done",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool valid_ok = diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                          SHELL_TOKENIZE_OK);
+  return invalid_ok && valid_ok;
+}
+
+static bool closed_case_reserved_recovery(void) {
+  static const char *const invalid[] = {
+      "case x in x) elif :;; esac",
+      "case x in x) :; then :;; esac",
+      "case x in x) :; then :; esac",
+      "case x in x) >x if :; then :; fi;; esac",
+  };
+  static const char *const retained[] = {
+      "case x in x) :; then :;",
+      "case x in x) :; then :; echo esac",
+      "case x in x) :; then :; echo 'esac'",
+      "if :; then case x in x) :; else :; fi",
+      "case x in x) if :; then :; fi;; esac",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool retained_ok = diagnostic_status_cases(
+      retained, sizeof(retained) / sizeof(*retained), SHELL_TOKENIZE_OK);
+  return invalid_ok && retained_ok;
+}
+
+static bool coproc_combined_redirect_operand(void) {
+  static const char *const valid[] = {
+      "coproc &>x",
+      "coproc &>>x",
+      "coproc &>x :",
+      "coproc &\\\n>x",
+      "while :; do :; done; coproc &>x",
+      "echo $(coproc &>x)",
+  };
+  static const char *const invalid[] = {"coproc & :", "coproc &>"};
+  bool valid_ok =
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  bool invalid_ok = strict_lexical_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_EPARSE);
+  return valid_ok && invalid_ok;
+}
+
+static bool open_child_control_error_propagation(void) {
+  static const char *const invalid[] = {
+      "echo $(while :; done; ",
+      "echo $(for ; do :; done; ",
+      "echo $(coproc; :; ",
+      "echo $(f() :; ",
+      "echo $(while :; do done; ",
+      "echo $(while :; do echo \"$(if :; then :)\"; done; ",
+      "echo $(while :; do echo $(; ",
+      "echo $(while :; do echo \"$(while :; done;)\"; done; ",
+      "echo $(while :; do : > ; done; ",
+      "echo $(while :; do [[ x == ]]; done; ",
+      "echo $(while :; do a=(a ; b); done; ",
+      "echo $(while :; do :; done; : > # bad\n",
+      "echo $(while :; do cat << # bad\n",
+      "echo $(while :; do :; done; case x in x|) :;; esac; ",
+      "echo <(while :; done; ",
+      "echo \"$(while :; done; ",
+  };
+  static const char *const retained[] = {
+      "echo $(while :; do :",
+      "echo $(while :; do : |",
+      "echo $(for x in a; do :;",
+      "echo $(for x; d",
+      "echo $(while :; do :; done; : >",
+      "echo $(while :; do {",
+      "echo $(while :; do cat <<",
+      "echo $(while :; do cat <<-",
+      "echo $(while :; do cat <<'",
+      "echo $(while :; do cat <<E\na\n",
+      "echo $(while :; do f(",
+      "echo $(while :; do f ( ",
+      "echo $(while :; do f(\\",
+      "echo $(while :; do f(\\\n",
+      "echo $(while :; do a=(a b",
+      "echo $(while :; do echo $(echo |",
+      "echo $(while :; do echo \"$(while :; do :; done)\"; ",
+      "echo $(while :; do :; done)",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool retained_ok = diagnostic_status_cases(
+      retained, sizeof(retained) / sizeof(*retained), SHELL_TOKENIZE_OK);
+  return invalid_ok && retained_ok;
+}
+
+static bool diagnostic_for_keyword_prefix(void) {
+  static const char *const invalid[] = {
+      "for x; :",         "for x; doo",      "for x; i",
+      "for x other",      "select x; :",     "select x; in",
+      "for ((1;2;3)); :", "echo $(for x; :", "echo $(select x; :",
+  };
+  static const char *const retained[] = {
+      "for x; d",
+      "for x i",
+      "for x; d\\",
+      "for x; do\\",
+      "for x i\\",
+      "for x in\\",
+      "for x; d\\\n",
+      "for ((1;2;3)); d",
+      "for ((1;2;3)); do\\",
+      "for x; do :; done",
+      "select x in a; do :; done",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool retained_ok = diagnostic_status_cases(
+      retained, sizeof(retained) / sizeof(*retained), SHELL_TOKENIZE_OK);
+  return invalid_ok && retained_ok;
+}
+
+static bool pending_function_declarator_prefix(void) {
+  static const char *const prefixes[] = {
+      "f(", "f( ", "f(\\", "echo $(f(", "echo $(f( ", "echo $(f(\\",
+  };
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    shell_source_status_t status =
+        shell_parse_draft(prefixes[i], strlen(prefixes[i]), NULL, &draft);
+    CHECK(status == SHELL_SOURCE_INCOMPLETE ||
+          status == SHELL_SOURCE_UNSUPPORTED);
+  }
+  CHECK(shell_parse_draft("echo <(f(", 9, NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  static const char *const invalid[] = {
+      "f=1(",
+      "echo $(echo f(",
+      "echo $(f(a",
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+  return diagnostic_status_cases(prefixes, sizeof(prefixes) / sizeof(*prefixes),
+                                 SHELL_TOKENIZE_OK);
+}
+
+static bool diagnostic_for_body_markers(void) {
+  static const char *const invalid[] = {
+      "for x; do done;",
+      "select x; do done;",
+      "for x; do :; do :; done;",
+      "for ((1;2;3)); do done;",
+      "for x in a b; do # empty\ndone;",
+  };
+  static const char *const valid[] = {
+      "for x; do",
+      "select x; do",
+      "for x; do done",
+      "for x; do :; done",
+      "for ((1;2;3)); do :; done",
+      "for x; do for y; do :; done; done",
+      "for x; do case x in x) :;; esac; done",
+  };
+  bool invalid_ok = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  bool valid_ok = diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                          SHELL_TOKENIZE_OK);
+  return invalid_ok && valid_ok;
+}
+
+static bool shorthand_function_body_role(void) {
+  static const char *const valid[] = {
+      "f() { :; }",
+      "f() ( : )",
+      "f() if :; then :; fi",
+      "f() { for x; do :; done; }",
+      "case x in x) f() { :; };; esac",
+      "echo $(f() { :; })",
+  };
+  return strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+}
+
+static bool function_declarator_group_boundaries(void) {
+  static const char *const sources[] = {
+      "( function f() { :; }; )",
+      "( f() { :; }; )",
+      "( function f ( ) { :; }; )",
+      "( f( ) { :; }; )",
+  };
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    shell_parse_result_t result;
+    CHECK(shell_parse_fast(source, length, &limits, &result) == SHELL_OK);
+    CHECK(result.group_count == 2 && result.count == 2);
+    CHECK(result.groups[0].start == 0 && result.groups[0].end == length);
+    CHECK(result.groups[1].parent == 0 &&
+          result.groups[1].kind == SHELL_GROUP_BRACE);
+    CHECK(result.cmds[0].group_depth == 1 && result.cmds[1].group_depth == 2);
+    CHECK(result.cmds[0].start + result.cmds[0].len ==
+          (size_t)(strchr(source + 1, ')') - source + 1));
+  }
+  return true;
+}
+
+static bool spaced_function_declarator(void) {
+  static const char *const valid[] = {
+      "f ( ) { :; }",    "f( ) { :; }", "function f ( ) { :; }",
+      "f( \\\n) { :; }", "f () ( : )",
+  };
+  static const char *const invalid[] = {"( )", "while :; do ( ); done",
+                                        "f ( a )"};
+  bool valid_ok =
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  bool invalid_ok = strict_lexical_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_EPARSE);
+  return valid_ok && invalid_ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"closed array element grammar", closed_array_element_grammar},
+      {"diagnostic function name required", diagnostic_function_name_required},
+      {"diagnostic function compound required",
+       diagnostic_function_compound_required},
+      {"diagnostic coproc operand required",
+       diagnostic_coproc_operand_required},
+      {"diagnostic coproc reserved operand",
+       diagnostic_coproc_reserved_operand},
+      {"diagnostic orphan control marker", diagnostic_orphan_control_marker},
+      {"diagnostic loop list phases", diagnostic_loop_list_phases},
+      {"closed case reserved recovery", closed_case_reserved_recovery},
+      {"coproc combined redirect operand", coproc_combined_redirect_operand},
+      {"open child control error propagation",
+       open_child_control_error_propagation},
+      {"diagnostic for keyword prefix", diagnostic_for_keyword_prefix},
+      {"pending function declarator prefix",
+       pending_function_declarator_prefix},
+      {"diagnostic for body markers", diagnostic_for_body_markers},
+      {"shorthand function body role", shorthand_function_body_role},
+      {"function declarator group boundaries",
+       function_declarator_group_boundaries},
+      {"spaced function declarator", spaced_function_declarator},
       {"diagnostic control committed errors",
        diagnostic_control_committed_errors},
       {"open child projection limit", open_child_projection_limit},
