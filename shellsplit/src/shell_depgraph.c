@@ -15588,13 +15588,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
               dep_stream_fd(&sources[out]), dep_fd_numeric(0),
               SHELL_DEP_EDGE_FLAG_NONE);
       } else {
-        for (uint32_t in = 0; in < target_count; in++)
-          complete =
-              dep_add_resolved_edge_refs(
+        for (uint32_t in = 0; in < target_count; in++) {
+          DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PIPE_PUBLICATION);
+          if (!dep_add_resolved_edge_refs(
                   graph, max_edges, sources[out].owner, targets[in].owner,
                   SHELL_EDGE_PIPE, dep_stream_fd(&sources[out]),
-                  dep_stream_fd(&targets[in]), SHELL_DEP_EDGE_FLAG_NONE) &&
-              complete;
+                  dep_stream_fd(&targets[in]), SHELL_DEP_EDGE_FLAG_NONE)) {
+            /* Capacity cannot recover within this publication pass. Keep
+             * visiting producers to mark omitted timing reports unknown,
+             * but do not attempt their remaining Cartesian-product edges. */
+            complete = false;
+            break;
+          }
+        }
       }
       if (!complete && graph->nodes[sources[out].owner].type == SHELL_NODE_TIME)
         graph->nodes[sources[out].owner].time.report_route_flags |=

@@ -5368,6 +5368,38 @@ TEST(process_pipe_descriptor_installation) {
   pass_count++;
 }
 
+TEST(pipe_publication_respects_edge_budget) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  const char *source =
+      "cat 3>&1 4>&1 5>&1 6>&1 7>&1 8>&1 9>&1 10>&1 11>&1 12>&1 13>&1 14>&1"
+      " | cat 3<&0 4<&0 5<&0 6<&0 7<&0 8<&0 9<&0 10<&0 11<&0 12<&0 13<&0 14<&0";
+  shell_dep_graph_t graph = {0};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  /* Thirteen source and thirteen target descriptors: all 169 edges are
+   * necessary in a complete graph. A bounded graph needs only its retained
+   * edges and at most one rejected attempt per source. */
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(count_edge_type(&graph, SHELL_EDGE_PIPE) == 169);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PIPE_PUBLICATION) ==
+         169);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  limits.max_edges = 32;
+  shellsplit_test_source_scan_reset();
+  ASSERT(shell_dep_graph_parse(source, strlen(source), "/workspace", &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
+  ASSERT(graph.status & SHELL_DEP_STATUS_TRUNCATED);
+  ASSERT(graph.edge_count == limits.max_edges);
+  ASSERT(count_edge_type(&graph, SHELL_EDGE_PIPE) == limits.max_edges);
+  size_t work =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PIPE_PUBLICATION);
+  ASSERT(work >= limits.max_edges && work <= limits.max_edges + 13);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#endif
+  pass_count++;
+}
+
 TEST(descriptor_metadata_scaling) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   static const struct {
@@ -16994,6 +17026,7 @@ int main(int argc, char **argv) {
   RUN(pipeline_group_scope_state);
   RUN(unconnected_process_redirect_replaces_descriptor);
   RUN(descriptor_metadata_scaling);
+  RUN(pipe_publication_respects_edge_budget);
   RUN(construction_stage_work_accounting);
   RUN(endpoint_compaction_work_accounting);
   RUN(capture_endpoint_work_accounting);

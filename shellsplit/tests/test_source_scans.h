@@ -147,6 +147,8 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_MEMBERSHIP_PUBLICATION,
   /* Bulk initialization of snapshot collector marks, in cache lines. */
   SHELLSPLIT_TEST_WORK_SNAPSHOT_MARK_RESET,
+  /* Attempted effective pipe edge publication. */
+  SHELLSPLIT_TEST_WORK_PIPE_PUBLICATION,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);
