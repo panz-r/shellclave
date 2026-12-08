@@ -353,8 +353,11 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
       if (unmodeled_operator && *spelling == '=' && end < n &&
           !shell_source_space((unsigned char)s[end]))
         return r; /* Regex punctuation may be part of the operand. */
-      if (op < 3 && !comparison_rhs(s, n, p, end, &r.predicate))
+      if (op < 3 && !comparison_rhs(s, n, p, end, &r.predicate)) {
         r.unsupported = true;
+        r.extended_pattern = (shell_source_word_glob_kinds(s + p, end - p) &
+                              SHELL_SOURCE_GLOB_EXTENDED) != 0;
+      }
       p = trivia(s, n, end, true);
       if (p == n)
         return r;
@@ -478,6 +481,8 @@ static SHELL_NONNULL(1) uint16_t
         parse_primary(s, n, start, inside_group);
     p->position = primary.after;
     p->unsupported |= primary.unsupported;
+    if (primary.extended_pattern)
+      p->result->features |= SHELL_FEAT_EXTGLOB;
     if (!p->compound) {
       p->result->predicate = primary.predicate;
       p->result->negated = primary.negated;

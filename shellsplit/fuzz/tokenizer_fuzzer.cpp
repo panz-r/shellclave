@@ -6103,8 +6103,11 @@ static int test_tokenizer_state(const char *input, size_t length) {
     shell_token_t token = {};
     int case_depth_before = state.case_depth;
     const int if_depth_before = state.if_depth;
+    const bool function_body_command =
+        state.lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY;
     const bool group_command_position =
-        state.lexical_command_position && !state.lexical_redirect_operand;
+        (state.lexical_command_position || function_body_command) &&
+        !state.lexical_redirect_operand;
     const bool after_compound = state.lexical_compound_end;
     bool produced = shell_tokenizer_next(&state, &token);
     if (!produced) {
@@ -6207,7 +6210,8 @@ static int test_tokenizer_state(const char *input, size_t length) {
        * fresh empty inner record here. Track its first token directly, not by
        * rescanning all preceding lexical tokens at each opener. */
       if (group_command_position &&
-          (expect_command || modifier_only || case_body_command)) {
+          (expect_command || modifier_only || case_body_command ||
+           function_body_command)) {
         prefix_allowed = true;
         expect_command = true;
         stage_token = iterated.size();

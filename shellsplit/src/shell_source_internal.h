@@ -2652,11 +2652,17 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
         previous_pipe = false;
       size_t keyword_end;
       bool in_case_body = case_count && case_depth[case_count - 1] == depth;
-      if (case_arm_pending && (!pending_count || (c != '\n' && c != '#'))) {
+      if (case_arm_pending) {
+        /* Skip a horizontal/continuation run once. If it reaches a
+         * declaration LF, let the ordinary document handler consume it. */
         size_t next =
             shell_source_skip_inline_continuations(input, length, position);
-        /* Deferred here-input still belongs to the preceding list. The
-         * newline handler must consume it before we look for the next arm. */
+        if (pending_count && next != position &&
+            (next == length || input[next] == '\n' || input[next] == '#')) {
+          position = next - 1;
+          word_boundary = true;
+          continue;
+        }
         if (!pending_count ||
             (next < length && input[next] != '\n' && input[next] != '#')) {
           shell_source_case_arm_t arm;
@@ -5681,6 +5687,9 @@ static inline bool shell_source_skip_shell_word_impl(const char *input,
   if (!input || !after || position > length)
     return false;
   while (position < length) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     char c = input[position];
     size_t pid_after = 0;
     if (shell_source_skip_pid_parameter(input, length, position, &pid_after)) {

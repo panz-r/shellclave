@@ -57,6 +57,10 @@ static inline SHELL_NONNULL(4, 5) shell_source_io_number_t
       value = value * 10u + digit;
     position++;
   }
+  /* Decimal digits and removed continuations are source work even when
+   * overflow has already made this candidate an ordinary word. */
+  if (position != start)
+    SHELL_SOURCE_WORD_SCAN(position - start);
   *after = position;
   if (position == start)
     return SHELL_SOURCE_IO_NUMBER_NONE;
@@ -256,6 +260,7 @@ static inline size_t shell_source_skip_escaped_line_endings(const char *input,
                                                             size_t position) {
   if (!input || position > length)
     return 0;
+  size_t start = position;
   while (position + 1 < length && input[position] == '\\') {
     if (input[position + 1] == '\n') {
       position += 2;
@@ -263,6 +268,8 @@ static inline size_t shell_source_skip_escaped_line_endings(const char *input,
     }
     break;
   }
+  if (position != start)
+    SHELL_SOURCE_PREFIX_SCAN(position - start);
   return position;
 }
 
