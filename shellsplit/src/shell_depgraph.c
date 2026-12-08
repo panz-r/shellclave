@@ -1222,10 +1222,10 @@ static bool dep_process_substitution_is_output(dep_redirect_t redirect,
           redirect == DEP_REDIRECT_BOTH_APPEND);
 }
 
-/* Bash treats $(<word) as command substitution of the file's content without
- * starting an external command. Keep it distinct from a general redirected
- * command substitution: only the single default-input redirection form is a
- * direct FILE-to-shell-word flow. */
+/* Bash treats $(<word) and `<word` as substitution of the file's content
+ * without starting an external command. Keep it distinct from a general
+ * redirected command substitution: only the single default-input redirection
+ * form is a direct FILE-to-shell-word flow. */
 static bool dep_file_command_substitution(const char *content,
                                           uint32_t content_len,
                                           const char **path,
@@ -12261,9 +12261,10 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
                                 const dep_parse_context_t *context,
                                 uint32_t owner, uint32_t position,
                                 dep_snapshot_phase_t phase) {
-  dep_snapshot_source_t *source =
-      &context->workspace
-           ->snapshot_sources[context->snapshot->prepared_source[owner]];
+  /* Truncated setup can leave this owner without a prepared source slot.
+   * Do not interpret diagnostics against incomplete setup metadata. */
+  if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
+    return SHELL_DEP_ETRUNC;
   if (phase == DEP_SNAPSHOT_REDIRECT_OPERAND ||
       phase == DEP_SNAPSHOT_BODY_WORD) {
     uint32_t table;
@@ -12271,6 +12272,9 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         graph, streams, context, owner, position, phase, &table);
     if (error != SHELL_DEP_OK)
       return error;
+    dep_snapshot_source_t *source =
+        &context->workspace
+             ->snapshot_sources[context->snapshot->prepared_source[owner]];
     /* A deferred heredoc can reuse a checkpoint at its document boundary.
      * Retain this exact expansion position too, without replaying its prefix.
      */
@@ -12282,8 +12286,12 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       source->checkpoint_diagnostic[checkpoint] = true;
       source->redirect_diagnostic_count++;
     }
-  } else
+  } else {
+    dep_snapshot_source_t *source;
+    if (!dep_snapshot_fd_operations(graph, context, owner, &source))
+      return SHELL_DEP_EPARSE;
     source->entry_diagnostic = true;
+  }
   return SHELL_DEP_OK;
 }
 
@@ -17534,7 +17542,7 @@ static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
           shell_source_empty_process_word(subshell.start, subshell.len))) {
       bool file_handled = false;
       shell_dep_error_t file_error = SHELL_DEP_OK;
-      if (subshell.start[0] == '$')
+      if (!process_fragment)
         file_error = dep_connect_file_command_substitution(
             out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
             sub_content, sub_len, cwd, limits, depth, context, expansion_owner,
@@ -22732,6 +22740,27 @@ static bool dep_direct_parameter_read_valid(const shell_dep_graph_t *graph,
   return !proved || match.matched;
 }
 
+/* Case selectors emit direct parameter reads using this same scanner.
+ * Retained selector spans are complete even when other graph data is
+ * truncated. Keep the replay budget and uncertainty rule used for test/[. */
+static bool dep_case_parameter_read_valid(const shell_dep_group_t *group,
+                                          const shell_dep_doc_t *doc) {
+  if (!group->case_selector || !group->case_selector_length ||
+      group->case_selector_length > 4096)
+    return true;
+  dep_arithmetic_read_match_t match = {doc, false};
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(group->case_selector,
+                               group->case_selector_length);
+  bool proved = shell_conditional_visit_parameters(
+                    group->case_selector, group->case_selector_length,
+                    dep_match_arithmetic_read, &match) &&
+                !shell_source_scratch_exhausted();
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return !proved || match.matched;
+}
+
 /* Return the last retained source span of an execution endpoint. */
 static const char *dep_execution_last_span(const shell_dep_node_t *node,
                                            uint32_t *length) {
@@ -22777,11 +22806,11 @@ static SHELL_NONNULL(1, 2, 3) bool dep_assignment_owner_span_valid(
   if (successor_start &&
       (start >= end || value > end || doc->value_len > end - value))
     return false;
-  if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
-      !cmd->tokens[0])
-    return true;
-  uintptr_t first = (uintptr_t)cmd->tokens[0];
-  if (value > start && value <= first && doc->value_len <= first - value) {
+  bool has_argv = cmd->token_count &&
+                  cmd->token_count <= SHELL_DEP_MAX_TOKENS && cmd->tokens[0];
+  uintptr_t first = has_argv ? (uintptr_t)cmd->tokens[0] : 0;
+  if (!has_argv ||
+      (value > start && value <= first && doc->value_len <= first - value)) {
     /* The predecessor's last retained word or compound span bounds this
      * prefix. Do not infer boundaries absent from a truncated graph. */
     uint32_t length;
@@ -23506,6 +23535,7 @@ typedef struct {
   bool endpoint_topology_valid[SHELL_DEP_MAX_NODES];
   bool expansion_substitution;
   bool expansion_collector[SHELL_DEP_MAX_NODES];
+  uint32_t expansion_consumer[SHELL_DEP_MAX_NODES];
   uint32_t control_head[SHELL_DEP_MAX_NODES];
   uint32_t control_next[SHELL_DEP_MAX_EDGES];
   uint16_t comparison_owner[SHELL_DEP_MAX_NODES];
@@ -23796,8 +23826,10 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
     if (edge->type == SHELL_EDGE_FILE_TEST && to->type == SHELL_NODE_DOC)
       index->file_test_count[edge->to]++;
     if ((expansion_substitution || process_word) &&
-        from->type == SHELL_NODE_ENDPOINT && from->endpoint.reserved == 0)
+        from->type == SHELL_NODE_ENDPOINT && from->endpoint.reserved == 0) {
       index->expansion_collector[edge->from] = true;
+      index->expansion_consumer[edge->from] = edge->to + 1;
+    }
     if (edge->type == SHELL_EDGE_FD_OPEN || edge->type == SHELL_EDGE_READ ||
         edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_APPEND) {
       index->doc_opened[edge->from] |= from->type == SHELL_NODE_DOC;
@@ -24155,6 +24187,19 @@ static bool dep_case_selector_dynamic(const char *word, size_t length) {
       word, length, SHELL_SOURCE_WORD_CASE);
 }
 
+/* Only the case selector consumes a compound command's shell-word
+ * substitutions directly. Trailing redirect expansions instead target their
+ * document or process endpoint. */
+static SHELL_NONNULL(1) bool dep_group_word_consumer_valid(
+    const shell_dep_group_t *group, bool process_word) {
+  return group->kind == SHELL_GROUP_CASE && group->case_selector &&
+         group->case_selector_length &&
+         dep_validation_word_may_match(
+             group->case_selector, group->case_selector_length,
+             process_word ? dep_word_has_process_input
+                          : shell_source_word_has_executable_substitution);
+}
+
 /* A redirect-free simple command or conditional with no possible assignment
  * expansion needs a potentially reached expansion-bearing retained word to
  * receive substitution bytes. Assignment ownership is deliberately
@@ -24336,6 +24381,12 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
   uint32_t queue[SHELL_DEP_MAX_NODES];
   memcpy(indegree, index->control_indegree,
          graph->node_count * sizeof(indegree[0]));
+  /* Retained syntactic pipe pairs may survive without an effective PIPE
+   * edge. They are control topology too, including when neither endpoint
+   * retains argv with which to prove source order. */
+  if (!reverse_structural)
+    for (uint32_t node = 0; node < graph->node_count; ++node)
+      indegree[node] += index->pipe_predecessor_node[node] != 0;
   uint32_t head = 0;
   uint32_t tail = 0;
   uint32_t visited = 0;
@@ -24347,6 +24398,11 @@ static SHELL_NONNULL(1, 2) bool dep_validation_control_acyclic(
   while (head < tail) {
     uint32_t node = queue[head++];
     visited++;
+    if (!reverse_structural && index->pipe_successor_node[node]) {
+      uint32_t target = index->pipe_successor_node[node] - 1;
+      if (--indegree[target] == 0)
+        queue[tail++] = target;
+    }
     for (uint32_t edge = index->control_head[node]; edge != UINT32_MAX;
          edge = index->control_next[edge]) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
@@ -24616,6 +24672,163 @@ static SHELL_NONNULL(1, 2, 4) bool dep_validation_setup_operand(
   return true;
 }
 
+/* Retained execution spans are evidence of nesting, independent of node IDs.
+ * An argv-less stage may not retain enough evidence for a negative proof. */
+static bool dep_validation_producer_in_span(const shell_dep_node_t *node,
+                                            const char *word, uint32_t length) {
+  if (node->type == SHELL_NODE_TIME)
+    return dep_validation_span_contains(word, length, node->time.start,
+                                        node->time.length);
+  uint32_t last_length;
+  const char *first = dep_execution_occurrence(node);
+  const char *last = dep_execution_last_span(node, &last_length);
+  return !first || !last ||
+         (dep_validation_span_contains(word, length, first, 1) &&
+          dep_validation_span_contains(word, length, last, last_length));
+}
+
+/* A redirect-free simple consumer without assignment expansion must capture
+ * a producer nested in one of its retained words. Do not infer ancestry from
+ * node numbering: merged child graphs need not follow source order. */
+static SHELL_NONNULL(1, 2) bool dep_validation_word_producer_span(
+    const shell_dep_graph_t *g, const dep_validation_index_t *index,
+    uint32_t producer, uint32_t owner) {
+  const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  if ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
+      cmd->kind != SHELL_COMMAND_SIMPLE || cmd->has_redirections ||
+      index->command_assignment[owner] || index->unowned_assignment)
+    return true;
+  if (cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  for (uint32_t i = 0; i < cmd->token_count; ++i)
+    if (cmd->tokens[i] &&
+        dep_validation_producer_in_span(&g->nodes[producer], cmd->tokens[i],
+                                        cmd->token_lens[i]))
+      return true;
+  return false;
+}
+
+/* Document operands and case selectors retain their own expansion source.
+ * Descriptor-bearing routes may originate outside these spans, so this
+ * applies only to direct word capture and its intermediate collector. */
+static bool dep_validation_capture_producer(const shell_dep_graph_t *g,
+                                            const dep_validation_index_t *index,
+                                            uint32_t producer, uint32_t owner) {
+  if (g->status & SHELL_DEP_STATUS_TRUNCATED)
+    return true;
+  const shell_dep_node_t *consumer = &g->nodes[owner];
+  if (consumer->type == SHELL_NODE_CMD)
+    return dep_validation_word_producer_span(g, index, producer, owner);
+  if (consumer->type == SHELL_NODE_GROUP)
+    return dep_validation_producer_in_span(
+        &g->nodes[producer], consumer->group.case_selector,
+        consumer->group.case_selector_length);
+  if (consumer->type == SHELL_NODE_DOC) {
+    const shell_dep_doc_t *doc = &consumer->doc;
+    return dep_validation_producer_in_span(
+        &g->nodes[producer],
+        doc->kind == SHELL_DOC_FILE ? doc->path : doc->value,
+        doc->kind == SHELL_DOC_FILE ? doc->path_len : doc->value_len);
+  }
+  return true;
+}
+
+/* Match the direct shortcut operand, not just an arbitrary substring of
+ * another executable substitution. Nested ordinary command substitutions
+ * have their own execution owners. Use the same lexical iterator and bounded
+ * failure convention as other retained-source validation. */
+static SHELL_NONNULL(1, 3) bool dep_validation_file_capture_word_context(
+    const char *word, uint32_t length, const shell_dep_doc_t *doc,
+    bool heredoc) {
+  if (!doc->path || doc->path_len >= length ||
+      !dep_validation_span_contains(word, length, doc->path, doc->path_len))
+    return false;
+  _Alignas(max_align_t) unsigned char scratch[16384];
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(word, length);
+  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
+      word, length, scratch, sizeof(scratch));
+  dep_token_t token = {word, length}, substitution;
+  shell_source_substitution_scan_t scan = {
+      .scope = {.heredoc = heredoc, .suppress_process = heredoc}};
+  bool matched = false;
+  while (dep_next_word_substitution(&token, &scan, &substitution) ==
+         SHELL_SOURCE_SCAN_FOUND) {
+    if (substitution.start[0] != '$' && substitution.start[0] != '`')
+      continue;
+    uint32_t content_len = 0, path_len = 0;
+    const char *content = extract_subshell_content(&substitution, &content_len);
+    const char *path = NULL;
+    if (content &&
+        dep_file_command_substitution(content, content_len, &path, &path_len) &&
+        path == doc->path && path_len == doc->path_len) {
+      matched = true;
+      break;
+    }
+  }
+  bool limited =
+      shell_source_scratch_exhausted() || shell_source_work_exhausted();
+  shell_source_workspace_end(scope);
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return matched || limited;
+}
+
+static SHELL_NONNULL(1, 3) bool dep_validation_file_capture_word(
+    const char *word, uint32_t length, const shell_dep_doc_t *doc) {
+  return dep_validation_file_capture_word_context(word, length, doc, false);
+}
+
+/* Document consumers retain the exact expansion source, even when their
+ * owner command's argv or redirection metadata is incomplete. */
+static SHELL_NONNULL(1, 2) bool dep_validation_file_capture_document(
+    const shell_dep_doc_t *consumer, const shell_dep_doc_t *file) {
+  if (consumer->kind == SHELL_DOC_FILE)
+    return consumer->cwd_known == file->cwd_known &&
+           consumer->cwd_absolute == file->cwd_absolute &&
+           (!file->cwd_known || consumer->cwd_offset == file->cwd_offset) &&
+           consumer->path &&
+           dep_validation_file_capture_word(consumer->path, consumer->path_len,
+                                            file);
+  return consumer->value && dep_validation_file_capture_word_context(
+                                consumer->value, consumer->value_len, file,
+                                consumer->kind == SHELL_DOC_HEREDOC);
+}
+
+/* Match potentially reached primary operands rather than any substring of
+ * the expression, whose right subtrees may be statically skipped. */
+static SHELL_NONNULL(1, 2) bool dep_validation_compound_file_capture(
+    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc) {
+  if (!dep_validation_span_contains(cmd->conditional_expression,
+                                    cmd->conditional_expression_length,
+                                    doc->path, doc->path_len))
+    return false;
+  shell_conditional_t condition;
+  if (!dep_conditional_replay(cmd, &condition))
+    return true;
+  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition.after != cmd->conditional_expression_length + 6)
+    return false;
+  bool reachable[SHELL_CONDITIONAL_MAX_NODES];
+  dep_compound_reachable(cmd, &condition, reachable);
+  for (unsigned i = 0; i < condition.count; ++i) {
+    const shell_condition_node_t *node = &condition.nodes[i];
+    if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY)
+      continue;
+    for (unsigned side = 0; side < node->primary.operand_count; ++side) {
+      size_t offset = node->primary.operands[side];
+      if (offset >= 3 && offset - 3 <= cmd->conditional_expression_length &&
+          node->primary.operand_lengths[side] <=
+              cmd->conditional_expression_length - (offset - 3) &&
+          dep_validation_file_capture_word(
+              cmd->conditional_expression + (offset - 3),
+              node->primary.operand_lengths[side], doc))
+        return true;
+    }
+  }
+  return false;
+}
+
 /* The $(<file) shortcut records the pathname inside the consuming source
  * word. When other possible expansion sites are absent, complete retained
  * argv establishes its lexical owner, not merely that some word expands. */
@@ -24623,21 +24836,29 @@ static SHELL_NONNULL(1, 2, 4) bool dep_validation_file_capture_owner(
     const shell_dep_graph_t *g, const dep_validation_index_t *index,
     uint32_t owner, const shell_dep_doc_t *doc) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  if (!dep_file_cwd_matches_command(cmd, doc))
+    return false;
   if (cmd->has_redirections || (g->status & SHELL_DEP_STATUS_TRUNCATED) ||
       index->command_assignment[owner] || index->unowned_assignment)
     return true;
-  if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
-    return dep_validation_span_contains(cmd->conditional_expression,
-                                        cmd->conditional_expression_length,
-                                        doc->path, doc->path_len);
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL) {
+    if (cmd->conditional_operand_count && cmd->conditional_operand_count <= 2) {
+      for (uint32_t i = 0; i < cmd->conditional_operand_count; ++i)
+        if (cmd->conditional_operands[i] &&
+            dep_validation_file_capture_word(
+                cmd->conditional_operands[i],
+                cmd->conditional_operand_lengths[i], doc))
+          return true;
+      return false;
+    }
+    return dep_validation_compound_file_capture(cmd, doc);
+  }
   if (cmd->kind != SHELL_COMMAND_SIMPLE ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
   for (uint32_t i = 0; i < cmd->token_count; ++i)
-    if (doc->path_len < cmd->token_lens[i] &&
-        dep_validation_span_contains(cmd->tokens[i], cmd->token_lens[i],
-                                     doc->path, doc->path_len) &&
-        dep_validation_word_may_substitute(cmd->tokens[i], cmd->token_lens[i]))
+    if (cmd->tokens[i] && dep_validation_file_capture_word(
+                              cmd->tokens[i], cmd->token_lens[i], doc))
       return true;
   return false;
 }
@@ -25990,6 +26211,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
    * operations are intentionally not included. */
   shell_avl_node_t flow_routes[SHELL_DEP_MAX_EDGES];
   uint32_t flow_root = 0;
+  bool document_open_witness[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0;
        i < g->edge_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
        i++) {
@@ -26145,7 +26367,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              ((tt == SHELL_NODE_CMD &&
                g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
                dep_command_word_consumer_valid(g, &index, e->to, false)) ||
-              tt == SHELL_NODE_GROUP ||
+              (tt == SHELL_NODE_GROUP &&
+               dep_group_word_consumer_valid(&g->nodes[e->to].group, false)) ||
               (tt == SHELL_NODE_DOC &&
                ((g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC &&
                  dep_heredoc_word_consumer_valid(&g->nodes[e->to].doc)) ||
@@ -26155,18 +26378,35 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                      g->nodes[e->to].doc.value,
                      g->nodes[e->to].doc.value_len))))) &&
              e->target_fd == SHELL_DEP_FD_NONE;
+        /* A shell-word capture is nested within the consuming occurrence,
+         * not a separate command linked to it by a list connector. */
+        if (ok && (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP) &&
+            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
+            (index.list_predecessor_node[e->to] == e->from + 1 ||
+             index.list_predecessor_node[e->from] == e->to + 1))
+          ok = false;
         if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD)
           ok = dep_validation_file_capture_owner(g, &index, e->to,
                                                  &g->nodes[e->from].doc);
+        if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_GROUP &&
+            !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+          const shell_dep_group_t *group = &g->nodes[e->to].group;
+          ok = dep_validation_file_capture_word(group->case_selector,
+                                                group->case_selector_length,
+                                                &g->nodes[e->from].doc);
+        }
       } else {
         /* Unflagged SUBST represents process-substitution descriptor routing.
          * It reaches a distinct execution endpoint and may carry that fd. */
-        ok = ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
-             e->from != e->to &&
-             (e->target_fd != SHELL_DEP_FD_NONE || tt == SHELL_NODE_GROUP ||
-              dep_command_word_consumer_valid(g, &index, e->to, true)) &&
-             (!dep_expression_command(g, e->to) ||
-              e->target_fd == SHELL_DEP_FD_NONE);
+        ok =
+            ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
+            e->from != e->to &&
+            (e->target_fd != SHELL_DEP_FD_NONE ||
+             (tt == SHELL_NODE_GROUP
+                  ? dep_group_word_consumer_valid(&g->nodes[e->to].group, true)
+                  : dep_command_word_consumer_valid(g, &index, e->to, true))) &&
+            (!dep_expression_command(g, e->to) ||
+             e->target_fd == SHELL_DEP_FD_NONE);
         /* A local pipe installs stdin before explicit redirects. Without
          * those redirects it cannot also receive process-substitution bytes. */
         if (ok && tt == SHELL_NODE_CMD && e->target_fd == 0) {
@@ -26174,6 +26414,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ok = cmd->has_redirections || cmd->pipe_stdin_target != e->to;
         }
       }
+      if (ok && e->target_fd == SHELL_DEP_FD_NONE &&
+          (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
+           ft == SHELL_NODE_TIME))
+        ok = dep_validation_capture_producer(g, &index, e->from, e->to);
+      if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_DOC)
+        ok = dep_validation_file_capture_document(&g->nodes[e->to].doc,
+                                                  &g->nodes[e->from].doc);
       break;
     case SHELL_EDGE_SEQ:
     case SHELL_EDGE_AND:
@@ -26265,6 +26512,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (ok && tt == SHELL_NODE_ENDPOINT &&
           index.process_word_owner[e->to] == e->from + 1)
         ok = false;
+      if (ok && tt == SHELL_NODE_ENDPOINT && index.expansion_consumer[e->to])
+        ok = dep_validation_capture_producer(
+            g, &index, e->from, index.expansion_consumer[e->to] - 1);
       if (ok && ft == SHELL_NODE_CMD && e->source_fd == 1 &&
           (tt == SHELL_NODE_DOC || tt == SHELL_NODE_FD))
         ok = g->nodes[e->from].cmd.pipe_stdout_source == UINT32_MAX;
@@ -26343,7 +26593,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
              e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
              e->source_fd == SHELL_DEP_FD_NONE &&
              e->target_fd == SHELL_DEP_FD_NONE &&
-             dep_doc_env_read_valid(&g->nodes[e->from].doc);
+             dep_doc_env_read_valid(&g->nodes[e->from].doc) &&
+             dep_case_parameter_read_valid(&g->nodes[e->to].group,
+                                           &g->nodes[e->from].doc);
         break;
       }
       ok = ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
@@ -26575,6 +26827,30 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       break;
     }
 
+    /* When an ordinary document has no separate setup edge, construction
+     * retains at least one effective route at its original opening owner.
+     * Other inherited routes need not agree with that owner's CWD or span. */
+    if (ok && !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
+        (e->type == SHELL_EDGE_READ || e->type == SHELL_EDGE_WRITE ||
+         e->type == SHELL_EDGE_APPEND)) {
+      uint32_t document = dep_edge_document_index(g, e);
+      if (document != UINT32_MAX && !index.doc_setup[document] &&
+          !document_open_witness[document]) {
+        const shell_dep_doc_t *doc = &g->nodes[document].doc;
+        uint32_t owner = document == e->from ? e->to : e->from;
+        const shell_dep_node_t *node = &g->nodes[owner];
+        if ((doc->kind == SHELL_DOC_FILE || doc->kind == SHELL_DOC_HERESTRING ||
+             doc->kind == SHELL_DOC_HEREDOC) &&
+            !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
+            (node->type == SHELL_NODE_GROUP ||
+             (node->type == SHELL_NODE_CMD && node->cmd.has_redirections &&
+              (doc->kind != SHELL_DOC_FILE ||
+               dep_file_cwd_matches_command(&node->cmd, doc)))) &&
+            dep_validation_setup_operand(g, &index, owner, doc))
+          document_open_witness[document] = true;
+      }
+    }
+
     if (ok && (e->type == SHELL_EDGE_READ || e->type == SHELL_EDGE_WRITE ||
                e->type == SHELL_EDGE_APPEND || e->type == SHELL_EDGE_PIPE ||
                e->type == SHELL_EDGE_SUBST)) {
@@ -26599,6 +26875,68 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               ? shell_dep_doc_kind_name(g->nodes[e->to].doc.kind)
               : "",
           shell_dep_edge_type_name(e->type));
+    }
+  }
+
+  if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+    bool possible_background = false, implicit_input = false;
+
+    for (uint32_t i = 0;
+         i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
+         ++i) {
+      const shell_dep_node_t *node = &g->nodes[i];
+      /* A trailing asynchronous compound may have no BACKGROUND connector;
+       * its public group metadata does not retain a background flag. A
+       * group-free complete graph, however, retains every async stage as a
+       * backgrounded CMD. Do not require each individual reader to have that
+       * flag: a nested substitution can inherit a parent's input. */
+      possible_background |=
+          node->type == SHELL_NODE_GROUP ||
+          (node->type == SHELL_NODE_CMD && node->cmd.backgrounded);
+      if (node->type != SHELL_NODE_DOC || node->doc.kind == SHELL_DOC_ENVVAR)
+        continue;
+      if (node->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)
+        implicit_input = true;
+      else if (index.doc_descriptor_use[i] && !index.doc_setup[i] &&
+               !document_open_witness[i])
+        dep_validation_error(&r, "DOC node %u: no opening owner", i);
+    }
+    if (r.valid && implicit_input && !possible_background)
+      dep_validation_error(&r, "implicit async input without background stage");
+    if (r.valid && implicit_input) {
+      for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
+        const shell_dep_edge_t *edge = &g->edges[i];
+        const shell_dep_node_t *from = &g->nodes[edge->from];
+        const shell_dep_node_t *to = &g->nodes[edge->to];
+        if (edge->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC &&
+            (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
+            to->type == SHELL_NODE_CMD && !to->cmd.backgrounded) {
+          /* Only inspect nesting after encountering a suspicious route.
+           * A nested stage may legitimately inherit asynchronous stdin. */
+          bool possible_nesting = index.unowned_assignment;
+          for (uint32_t j = 0; j < g->node_count && !possible_nesting; ++j) {
+            const shell_dep_node_t *node = &g->nodes[j];
+            if (node->type == SHELL_NODE_GROUP) {
+              possible_nesting = true;
+            } else if (node->type == SHELL_NODE_CMD) {
+              const shell_dep_cmd_t *cmd = &node->cmd;
+              possible_nesting = cmd->has_redirections ||
+                                 cmd->kind != SHELL_COMMAND_SIMPLE ||
+                                 index.command_assignment[j];
+              for (uint32_t w = 0; w < cmd->token_count && !possible_nesting;
+                   ++w)
+                if (cmd->tokens[w])
+                  possible_nesting = dep_validation_word_may_substitute(
+                      cmd->tokens[w], cmd->token_lens[w]);
+            }
+          }
+          if (!possible_nesting)
+            dep_validation_edge_error(
+                &r, i, "implicit async input at foreground stage");
+          /* All suspicious routes share the same nesting proof. */
+          break;
+        }
+      }
     }
   }
 

@@ -1040,7 +1040,8 @@ typedef struct {
  * expandable here-documents use stderr after preceding redirects, before the
  * current redirect and before cleanup. Expansion failure syntax retains a
  * possible diagnostic route without evaluating variable or arithmetic values.
- * Optimized `$(<word)` readers also retain possible open/read diagnostics,
+ * Optimized `$(<word)` and supported legacy backtick file readers also
+ * retain possible open/read diagnostics,
  * even when pathname resolution removes their stdout content flow. Those
  * diagnostics use the enclosing expansion phase's stderr; the read failure
  * remains local to the substitution. Resolving a pathname does not prove I/O
@@ -1767,6 +1768,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * terminal operands remain subject to this check under truncation. Compound
  * conditional ENV_READ observations match references in potentially reached
  * numeric or terminal operands when bounded replay establishes those names.
+ * Case group ENV_READ observations agree with their retained selector when
+ * the bounded direct parameter scanner establishes its reference names.
  * A retained assignment precedes its owner's argv or belongs to a modeled
  * export argument. A retained list predecessor cannot intervene between a
  * prefix assignment and its owner; a prefix cannot overlap or precede
@@ -1784,6 +1787,13 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * retained group and neighboring stage boundaries, cannot overlap argv,
  * and follows any group or expression body. These source checks apply to
  * FD_OPEN, since later byte routes can use another command's open document.
+ * In a complete graph an explicit FILE, HERESTRING or HEREDOC with descriptor
+ * byte routes but no separate FD_OPEN must have at least one route consistent
+ * with its original opening owner; other routes may be inherited. A group-free
+ * complete graph
+ * with implicit asynchronous input retains at least one backgrounded CMD.
+ * When retained source excludes nested execution, every implicit async input
+ * route targets a backgrounded stage.
  * Document setup edges belong to a single execution
  * owner, and a document's setup and byte-use edges agree on REQUIRED.
  * Read-write setup binds the same descriptor in both
@@ -1833,7 +1843,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * truncation; depth zero has no kind bits, positive depth has at least one,
  * and the number of distinct kinds cannot exceed the depth. SEQ, AND, OR, PIPE,
  * BACKGROUND, and GROUP edges together form an acyclic control/containment
- * topology. A retained BACKGROUND edge from a CMD requires that CMD to be
+ * topology, including retained syntactic pipe pairs without a byte-flow edge.
+ * A retained BACKGROUND edge from a CMD requires that CMD to be
  * backgrounded even under truncation. A GROUP with a retained BACKGROUND
  * successor also requires inherited background state in its commands.
  * A retained execution endpoint has at
@@ -1864,7 +1875,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * separate acyclic expansion ancestry relation, including capture producers,
  * group containment, and directly timed targets; unflagged process-substitution
  * routes are not ancestry edges but cannot connect an execution endpoint
- * directly to itself. An
+ * directly to itself. Direct word captures (including descriptor-free process
+ * words and their collector producers) must agree with retained consuming
+ * source spans when those establish ancestry. A direct file capture used for
+ * filename selection agrees with the consuming document's CWD facts. An
  * arithmetic or
  * conditional command reads no stdin and writes no stdout: its only byte
  * output is the stderr diagnostics of its own expansion, and an arithmetic

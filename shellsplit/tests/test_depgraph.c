@@ -14467,6 +14467,20 @@ TEST(validation_rejects_foreign_test_parameter_read) {
   pass_count++;
 }
 
+TEST(validation_rejects_foreign_case_parameter_read) {
+  shell_dep_graph_t graph;
+  const char *source = "case \"$x\" in *) : ;; esac; echo z";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX &&
+         graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+         graph.nodes[graph.edges[edge].to].type == SHELL_NODE_GROUP);
+  graph.nodes[graph.edges[edge].from].doc.name = strrchr(source, 'z');
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_foreign_terminal_parameter_read) {
   shell_dep_graph_t graph;
   const char *source = "[[ -t $x ]]; echo z";
@@ -17063,6 +17077,24 @@ TEST(document_prefix_preserves_conditional_looking_argv) {
   pass_count++;
 }
 
+TEST(truncated_case_selector_diagnostic) {
+  static const char *const sources[] = {
+      "case $((1)) in *) :;; esac",
+      "case $((1/0)) in *) :;; esac",
+      "case ${x:?} in *) :;; esac",
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.cwd_buf_size = 3;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(shell_dep_graph_parse(sources[i], strlen(sources[i]), "/base",
+                                 &limits, &graph) == SHELL_DEP_ETRUNC);
+    ASSERT(graph.status & SHELL_DEP_STATUS_TRUNCATED);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(cwd_leading_parent_physical_fallback) {
   static const char *const sources[] = {
       "cd ../target && cat >out",
@@ -17103,6 +17135,332 @@ TEST(bash_stdin_code_inherited_posix_mode) {
     graph.nodes[cmd].cmd.stdin_code = SHELL_DEP_STDIN_CODE_NONE;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
+  pass_count++;
+}
+
+TEST(validation_rejects_assignment_only_crossing_predecessor) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("x=1; echo hi; y=2", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  int cmd = find_nth_cmd(&graph, 2);
+  ASSERT(edge != UINT32_MAX && cmd >= 0);
+  ASSERT(graph.edges[edge].to != (uint32_t)cmd);
+  graph.edges[edge].to = (uint32_t)cmd;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_false_file_capture_operand) {
+  const char *source = "echo \"$(<in)\" \"$(echo xx)\"";
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "in");
+  ASSERT(file >= 0);
+  graph.nodes[file].doc.path = strstr(source, "xx");
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_file_capture_cwd_mismatch) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("echo $(<in); cd /tmp && echo ok", "/base", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "in");
+  ASSERT(file >= 0 && graph.nodes[file].doc.cwd_known);
+  uint32_t offset = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.cwd_buf.len; ++i)
+    if (!strcmp(graph.cwd_buf.data + i, "/tmp")) {
+      offset = i;
+      break;
+    }
+  ASSERT(offset != UINT32_MAX && offset != graph.nodes[file].doc.cwd_offset);
+  graph.nodes[file].doc.cwd_offset = offset;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_nonselector_group_capture) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(echo x); { :; }", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  ASSERT(edge != UINT32_MAX);
+  uint32_t group = 0;
+  while (group < graph.node_count &&
+         graph.nodes[group].type != SHELL_NODE_GROUP)
+    ++group;
+  ASSERT(group < graph.node_count && graph.edges[edge].to != group);
+  graph.edges[edge].to = group;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_list_sibling_capture) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo a; echo $(echo b)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  int sibling = find_nth_cmd(&graph, 0);
+  ASSERT(edge != UINT32_MAX && sibling >= 0);
+  ASSERT(graph.edges[edge].from != (uint32_t)sibling);
+  graph.edges[edge].from = (uint32_t)sibling;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(backtick_file_capture) {
+  static const char *sources[] = {"echo \"`<in`\"", "cat <<<\"`<in`\"",
+                                  "cat >\"`<in`\"", "cat <<EOF\n`<in`\nEOF\n",
+                                  "case `0<in` in *) :;; esac"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, "in");
+    ASSERT(file >= 0);
+    bool captured = false;
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      captured |=
+          graph.edges[e].from == (uint32_t)file &&
+          graph.edges[e].type == SHELL_EDGE_SUBST &&
+          (graph.edges[e].flags & (SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD |
+                                   SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME));
+    ASSERT(captured);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_retained_pipe_cycle_without_flow) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("1>&- 2>&- | 0<&- 2>&-", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_nth_cmd(&graph, 0), b = find_nth_cmd(&graph, 1);
+  ASSERT(a >= 0 && b >= 0);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_PIPE) == UINT32_MAX);
+  graph.nodes[a].cmd.pipe_stdin_source = b;
+  graph.nodes[a].cmd.pipe_stdin_target = a;
+  graph.nodes[a].cmd.pipe_stdout_source = a;
+  graph.nodes[a].cmd.pipe_stdout_target = b;
+  graph.nodes[b].cmd.pipe_stdin_source = a;
+  graph.nodes[b].cmd.pipe_stdin_target = b;
+  graph.nodes[b].cmd.pipe_stdout_source = b;
+  graph.nodes[b].cmd.pipe_stdout_target = a;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_false_document_capture_operand) {
+  static const char *sources[] = {"cat >\"$(<in)$(echo xx)\"",
+                                  "cat <<<\"$(<in)$(echo xx)\"",
+                                  "cat <<EOF\n$(<in)$(echo xx)\nEOF\n"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, "in");
+    ASSERT(file >= 0);
+    graph.nodes[file].doc.path = strstr(sources[i], "xx");
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_unreached_conditional_file_capture) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ $(<in) && ( \"\" && $(<xx) ) ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int reached = find_file_doc(&graph, "in");
+  int skipped = find_file_doc(&graph, "xx");
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  ASSERT(reached >= 0 && skipped >= 0 && edge != UINT32_MAX);
+  ASSERT(graph.edges[edge].from == (uint32_t)reached);
+  graph.edges[edge].from = (uint32_t)skipped;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ $(<in) && $(echo xx) ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_direct_file_open_owner) {
+  shell_dep_graph_t graph;
+  const char *source = "cat >out";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out");
+  ASSERT(file >= 0 && round4_edge(&graph, SHELL_EDGE_FD_OPEN) == UINT32_MAX);
+  graph.nodes[file].doc.path = source;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat >out; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  file = find_file_doc(&graph, "out");
+  int owner = find_nth_cmd(&graph, 1);
+  ASSERT(file >= 0 && owner >= 0);
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].to == (uint32_t)file)
+      graph.edges[i].from = (uint32_t)owner;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse_cwd("cat >out; cd /tmp && echo ok", "/base", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  file = find_file_doc(&graph, "out");
+  owner = find_nth_cmd(&graph, 2);
+  ASSERT(file >= 0 && owner >= 0);
+  ASSERT(graph.nodes[owner].cmd.cwd_offset != graph.nodes[file].doc.cwd_offset);
+  graph.nodes[file].doc.cwd_offset = graph.nodes[owner].cmd.cwd_offset;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_nonneighbor_word_capture) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo $(echo a); echo b; echo c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  int unrelated = find_nth_cmd(&graph, 3);
+  ASSERT(edge != UINT32_MAX && unrelated >= 0);
+  graph.edges[edge].from = (uint32_t)unrelated;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_implicit_input_without_async_stage) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_first_cmd(&graph);
+  int document = find_file_doc(&graph, "/dev/null");
+  ASSERT(command >= 0 && document >= 0);
+  ASSERT(graph.nodes[command].cmd.backgrounded);
+  ASSERT(graph.nodes[document].doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT);
+  graph.nodes[command].cmd.backgrounded = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo $(cat &)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("case $(cat) in x) :;; esac &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+/* An inline input without separate setup must still have an opening owner. */
+TEST(validation_rejects_missing_inline_input_owner) {
+  static const char *sources[] = {"cat <<<word; cat",
+                                  "cat <<EOF\nword\nEOF\ncat"};
+  shell_dep_graph_t graph;
+  for (size_t s = 0; s < sizeof(sources) / sizeof(sources[0]); ++s) {
+    ASSERT(parse(sources[s], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_READ);
+    int later = find_nth_cmd(&graph, 1);
+    ASSERT(edge != UINT32_MAX && later >= 0);
+    ASSERT(graph.nodes[graph.edges[edge].from].type == SHELL_NODE_DOC);
+    ASSERT(round4_edge(&graph, SHELL_EDGE_FD_OPEN) == UINT32_MAX);
+    graph.edges[edge].to = (uint32_t)later;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_filename_capture_cwd_mismatch) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cat >\"$(<in)\"; cd /tmp && :", "/base", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "in");
+  int later = find_nth_cmd(&graph, 2);
+  ASSERT(file >= 0 && later >= 0);
+  ASSERT(graph.nodes[file].doc.cwd_known && graph.nodes[later].cmd.cwd_known);
+  ASSERT(graph.nodes[file].doc.cwd_offset != graph.nodes[later].cmd.cwd_offset);
+  graph.nodes[file].doc.cwd_offset = graph.nodes[later].cmd.cwd_offset;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unrelated_filename_producer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat >\"$(echo a)\"; echo b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  int later = find_nth_cmd(&graph, 2);
+  ASSERT(edge != UINT32_MAX && later >= 0);
+  ASSERT(graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME);
+  graph.edges[edge].from = (uint32_t)later;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unrelated_process_word_producer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat <(echo a); echo b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  int later = find_nth_cmd(&graph, 2);
+  ASSERT(edge != UINT32_MAX && later >= 0);
+  ASSERT(graph.edges[edge].flags == 0 &&
+         graph.edges[edge].target_fd == SHELL_DEP_FD_NONE);
+  graph.edges[edge].from = (uint32_t)later;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unrelated_selector_producer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case $(echo a) in x) :;; esac; echo b; echo c", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  int later = find_nth_cmd(&graph, 3);
+  ASSERT(edge != UINT32_MAX && later >= 0);
+  ASSERT(graph.nodes[graph.edges[edge].to].type == SHELL_NODE_GROUP);
+  graph.edges[edge].from = (uint32_t)later;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unrelated_collector_producer) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("echo \"$(echo a; echo b)\"; echo c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t capture = round4_edge(&graph, SHELL_EDGE_SUBST);
+  int later = find_nth_cmd(&graph, 3);
+  ASSERT(capture != UINT32_MAX && later >= 0);
+  uint32_t collector = graph.edges[capture].from;
+  ASSERT(graph.nodes[collector].type == SHELL_NODE_ENDPOINT);
+  uint32_t producer = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].to == collector) {
+      producer = i;
+      break;
+    }
+  ASSERT(producer != UINT32_MAX);
+  graph.edges[producer].from = (uint32_t)later;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_foreground_async_input) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat & cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "/dev/null");
+  int later = find_nth_cmd(&graph, 1);
+  ASSERT(file >= 0 && later >= 0 && !graph.nodes[later].cmd.backgrounded);
+  uint32_t edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_READ &&
+        graph.edges[i].from == (uint32_t)file) {
+      edge = i;
+      break;
+    }
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge].to = (uint32_t)later;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo \"$(cat)\" & cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -17149,12 +17507,32 @@ int main(int argc, char **argv) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(resolved_route_publication_work_bound);
 #endif
+  RUN(validation_rejects_missing_inline_input_owner);
+  RUN(validation_rejects_filename_capture_cwd_mismatch);
+  RUN(validation_rejects_unrelated_filename_producer);
+  RUN(validation_rejects_unrelated_process_word_producer);
+  RUN(validation_rejects_unrelated_selector_producer);
+  RUN(validation_rejects_unrelated_collector_producer);
+  RUN(validation_rejects_foreground_async_input);
+  RUN(backtick_file_capture);
+  RUN(validation_rejects_retained_pipe_cycle_without_flow);
+  RUN(validation_rejects_false_document_capture_operand);
+  RUN(validation_rejects_unreached_conditional_file_capture);
+  RUN(validation_rejects_missing_direct_file_open_owner);
+  RUN(validation_rejects_nonneighbor_word_capture);
+  RUN(validation_rejects_implicit_input_without_async_stage);
   RUN(bash_stdin_code_inherited_posix_mode);
+  RUN(validation_rejects_assignment_only_crossing_predecessor);
+  RUN(validation_rejects_false_file_capture_operand);
+  RUN(validation_rejects_file_capture_cwd_mismatch);
+  RUN(validation_rejects_nonselector_group_capture);
+  RUN(validation_rejects_list_sibling_capture);
   RUN(supplied_fast_parser_contract);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
   RUN(document_prefix_preserves_conditional_looking_argv);
   RUN(validation_diagnostic_invariants);
+  RUN(truncated_case_selector_diagnostic);
 
   printf("\nOperators:\n");
   RUN(bash_pipeline_time_report_routes);
@@ -17498,6 +17876,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_duplicate_static_test_observation);
   RUN(validation_rejects_foreign_test_parameter_read);
   RUN(validation_rejects_foreign_terminal_parameter_read);
+  RUN(validation_rejects_foreign_case_parameter_read);
   RUN(validation_rejects_assignment_after_unrelated_argv);
   RUN(validation_rejects_static_expansion_uncertainty);
   RUN(validation_rejects_proved_numeric_coverage_barrier);
