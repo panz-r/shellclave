@@ -2212,7 +2212,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
      * escaped literal word component. Keep the complete parenthesized suffix
      * opaque so strict group validation cannot reinterpret it as a subshell
      * command. */
-    if (!in_quotes && c == '\\' && pos + 2 < cmd_len && cmd[pos + 1] == '$' &&
+    /* pos is uint32_t, and the public API admits UINT32_MAX source bytes.
+     * Test the remaining length before adding to the position. */
+    if (!in_quotes && c == '\\' && cmd_len - pos > 2 && cmd[pos + 1] == '$' &&
         cmd[pos + 2] == '(') {
       size_t after = 0;
       if (!shell_source_find_balanced_parentheses(cmd, cmd_len, pos + 2,

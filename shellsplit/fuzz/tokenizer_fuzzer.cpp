@@ -5628,7 +5628,7 @@ static int test_full_parser(const char *input, size_t length) {
   size_t command_count = 0;
 
   shell_tokenize_status_t status =
-      shell_tokenize_commands(input, strlen(input), &commands, &command_count);
+      shell_tokenize_commands(input, length, &commands, &command_count);
   bool success = status == SHELL_TOKENIZE_OK;
 
   if (!success) {
@@ -10816,6 +10816,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   input[cmd.size()] = '\0';
   size_t text_length = strlen(input);
 
+  /* Unlike std::string storage, this allocation has no accessible sentinel
+   * byte under ASan. Exercise span APIs on every byte, including NUL and
+   * malformed suffixes that the textual adapters cannot represent. */
+  char *span = static_cast<char *>(malloc(cmd.empty() ? 1 : cmd.size()));
+  if (!span) {
+    free(input);
+    return 0;
+  }
+  memcpy(span, cmd.data(), cmd.size());
+
   // A non-zero helper result represents a violated parser invariant. Returning
   // success here would make libFuzzer discard the finding.
   bool failed = false;
@@ -10825,8 +10835,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
       fprintf(stderr, "shellsplit fuzz invariant failed: %s\n", name);
     }
   };
-  run_check("fast parser", test_fast_parser(cmd.data(), cmd.size()));
-  run_check("draft source", test_draft_source(cmd.data(), cmd.size()));
+  run_check("fast parser", test_fast_parser(span, cmd.size()));
+  run_check("draft source", test_draft_source(span, cmd.size()));
   run_check(
       "draft redirect operand",
       test_draft_redirect_operand(size ? data[0] : 0, size > 1 ? data[1] : 0));
@@ -10845,13 +10855,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   draft_document += cmd;
   run_check("draft document",
             test_draft_source(draft_document.data(), draft_document.size()));
-  run_check("dependency graph", test_depgraph(cmd.data(), cmd.size(), cwd));
+  run_check("dependency graph", test_depgraph(span, cmd.size(), cwd));
   run_check("resolved dependency graph",
-            test_resolved_depgraph(cmd.data(), cmd.size(), cwd,
+            test_resolved_depgraph(span, cmd.size(), cwd,
                                    size ? data[size - 1] : 0,
                                    size > 1 && (data[1] & 1)));
-  run_check("full parser", test_full_parser(input, text_length));
-  run_check("tokenizer iterator", test_tokenizer_state(input, text_length));
+  run_check("full parser", test_full_parser(span, cmd.size()));
+  run_check("tokenizer iterator", test_tokenizer_state(span, cmd.size()));
   run_check(
       "unsupported syntax consumers",
       !tokenizer_unsupported_semantics_rejected(input, text_length, false));
@@ -10904,6 +10914,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         test_generated_resolved_depgraph(data[0], size > 1 && (data[1] & 1)));
     break;
   }
+  free(span);
   free(input);
   if (failed)
     abort();
