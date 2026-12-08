@@ -1866,7 +1866,26 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * binding on a CMD without explicit redirects also excludes a process-
  * substitution byte route on the same standard descriptor. A routed PIPE
  * edge from CMD fd 1 to CMD fd 0 must agree with both endpoint pairs when both
- * are retained and definite.
+ * are retained and definite. A local pipe pair and its effective fd-1 to
+ * fd-0 flow also require the unredirected peer's binding in a complete
+ * graph. Neither endpoint may claim the opposite end as its effective
+ * standard input/output. A direct list connector excludes a PIPE route
+ * between its unredirected simple command endpoints in a complete graph.
+ * In a complete flat graph of static redirect-free simple commands, a
+ * command-to-command PIPE requires both local bindings and a consumer fd 0;
+ * stderr cannot simultaneously have external and pipe byte routes. Inherited
+ * byte routes preserve their descriptor identity, and implicit asynchronous
+ * input uses fd 0. Timing reports cannot claim closed or internal routes or
+ * a different inherited descriptor; a sole timed command cannot claim an
+ * unavailable report. Definite local bindings between two reached external
+ * stages require their stdout-to-stdin PIPE edge in this flat static case.
+ * Known CWD identities agree when no CWD transition is retained; reached
+ * stages also agree on whether their CWD is known. The immediate AND/OR
+ * successor of a statically decisive first unpiped foreground stage cannot
+ * retain byte flow or a CWD transition when provably skipped. Its timing
+ * report must be unavailable, whereas a timed stage with retained body
+ * flow cannot have an exclusively unavailable report. These flat proofs
+ * also cover static foreground unpiped lists with argument-only FILE docs.
  * An endpoint also has at most one
  * outgoing list connector, except that distinct AND and OR successors can
  * represent an if condition's alternatives. An AND/OR pair requires a
@@ -1875,16 +1894,37 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * separate acyclic expansion ancestry relation, including capture producers,
  * group containment, and directly timed targets; unflagged process-substitution
  * routes are not ancestry edges but cannot connect an execution endpoint
- * directly to itself. Direct word captures (including descriptor-free process
- * words and their collector producers) must agree with retained consuming
- * source spans when those establish ancestry. A direct file capture used for
- * filename selection agrees with the consuming document's CWD facts. An
- * arithmetic or
+ * directly to itself. Direct process-substitution setup and descriptor input
+ * routes between execution endpoints cannot connect members of the same
+ * retained list component in a complete graph. Direct word captures (including
+ * descriptor- free process words and their collector producers) must agree with
+ * retained consuming source spans when those establish ancestry. A direct file
+ * capture used for filename selection agrees with the consuming document's CWD
+ * facts. For inline input, a direct file capture agrees with the unique
+ * retained command opening owner when that owner establishes its CWD. A
+ * conditional word capture must agree with a potentially reached primary
+ * operand. Direct ENV_READ edges to a case selector, retained test/[ arguments,
+ * a terminal operand, or statically replayable numeric conditional operands
+ * cannot outnumber the corresponding logical identifier references when
+ * bounded replay proves those counts.
+ * Persistent descriptor-only exec has no body byte reads or non-stderr
+ * body writes, including PIPE and descriptor-bearing SUBST routes;
+ * independently collected setup diagnostics remain possible. In complete
+ * graphs, an unredirected argv-less simple command has no default FD byte
+ * reads or non-stderr FD byte writes. A statically identified, unredirected
+ * root-level simple command (other than read) does not publish auxiliary
+ * descriptor byte routes. An elided file or inline-input setup with an
+ * ordinary retained opening command cannot supply another execution stage
+ * in its retained list component. Separate
+ * setups, including potentially persistent named allocations, are not
+ * covered by that last check. An arithmetic or
  * conditional command reads no stdin and writes no stdout: its only byte
  * output is the stderr diagnostics of its own expansion, and an arithmetic
  * command, which is literal-only, reads no variable. A CWD edge is the
  * self-edge of a simple cd (not an exec target). A retained static wrapper
- * prefix must agree with that target even under truncation. Effective READ,
+ * prefix must agree with that target even under truncation. In a complete
+ * graph, ordinary body byte flow on an unredirected static current-shell cd
+ * requires its CWD edge. Effective READ,
  * WRITE, APPEND, PIPE, and SUBST routes are unique by edge identity; repeated
  * setup transitions need not be unique. Retained local timing members share the
  * direct target's immediate containment scope and pipeline negation count.

@@ -9089,42 +9089,21 @@ TEST(validation_rejects_duplicate_time_report_routes) {
 }
 
 TEST(bash_pipeline_time_external_count_validation) {
-  static const char source[] = "time true";
+  static const char source[] =
+      "if x; then exec 2>&0; elif x; then exec 2>&1; fi; time true";
   shell_dep_graph_t graph = {0};
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   ASSERT(parse(source, &graph) == SHELL_DEP_OK);
   int timer = find_time(&graph);
   ASSERT(timer >= 0);
-  graph.nodes[timer].time.report_route = SHELL_TIME_REPORT_MULTIPLE;
-  graph.nodes[timer].time.report_target_fd = SHELL_DEP_FD_NONE;
-  /* The executor contract inherits descriptors 0, 1 and 2 only, so these are
-   * the alternatives a report can distinctly reach. */
+  /* Obtain genuine alternative inherited routes from descriptor state,
+   * rather than fabricating impossible aliases on a redirect-free command. */
   enum { INHERITED = 3 };
-  graph.nodes[timer].time.report_external_fd_count = INHERITED;
-  for (uint32_t fd = 0; fd < INHERITED; fd++)
-    graph.nodes[timer].time.report_external_fds[fd] = fd;
-  /* External summaries are derived conveniences, so a valid fixture retains
-   * a matching WRITE-to-FD relation for every declared alternative. */
-  for (uint32_t fd = 0; fd < INHERITED; fd++) {
-    uint32_t endpoint = UINT32_MAX;
-    for (uint32_t node = 0; node < graph.node_count; node++)
-      if (graph.nodes[node].type == SHELL_NODE_FD &&
-          graph.nodes[node].fd.number == fd)
-        endpoint = node;
-    if (endpoint == UINT32_MAX) {
-      endpoint = graph.node_count++;
-      graph.nodes[endpoint] =
-          (shell_dep_node_t){.type = SHELL_NODE_FD, .fd = {.number = fd}};
-    }
-    if (fd != 2)
-      graph.edges[graph.edge_count++] =
-          (shell_dep_edge_t){.from = (uint32_t)timer,
-                             .to = endpoint,
-                             .type = SHELL_EDGE_WRITE,
-                             .dir = SHELL_DIR_FORWARD,
-                             .source_fd = 2,
-                             .target_fd = SHELL_DEP_FD_NONE};
-  }
+  ASSERT(graph.nodes[timer].time.report_route == SHELL_TIME_REPORT_MULTIPLE);
+  ASSERT(graph.nodes[timer].time.report_target_fd == SHELL_DEP_FD_NONE);
+  ASSERT(graph.nodes[timer].time.report_external_fd_count == INHERITED);
+  for (uint32_t fd = 0; fd < INHERITED; ++fd)
+    ASSERT(graph.nodes[timer].time.report_external_fds[fd] == fd);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(shellsplit_test_depgraph_invariants(source, sizeof(source) - 1,
                                              SHELL_DEP_OK, &graph, &limits));
@@ -17497,6 +17476,720 @@ TEST(resolved_route_publication_work_bound) {
 }
 #endif
 
+TEST(validation_rejects_conditional_capture_provenance) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ $(echo a) ]]; echo b; echo c",
+                           "[[ $(echo a) && ( \"\" && $(echo b) ) ]]"};
+  for (unsigned i = 0; i < 2; ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+    int unrelated = find_nth_cmd(&graph, i ? 2 : 3);
+    ASSERT(edge != UINT32_MAX && unrelated >= 0 &&
+           graph.edges[edge].from != (uint32_t)unrelated);
+    graph.edges[edge].from = (uint32_t)unrelated;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ $(echo a; echo b) ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_inline_capture_cwd_mismatch) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {
+      "cat <<<\"$(<in)\"; cd /tmp && :", "cat <<EOF\n$(<in)\nEOF\ncd /tmp && :",
+      "exec 3<<<\"$(<in)\"; cd /tmp && :"};
+  for (unsigned i = 0; i < 3; ++i) {
+    ASSERT(parse_cwd(sources[i], "/base", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, "in");
+    int later = find_nth_cmd(&graph, 2);
+    ASSERT(file >= 0 && later >= 0);
+    ASSERT(graph.nodes[file].doc.cwd_known && graph.nodes[later].cmd.cwd_known);
+    ASSERT(graph.nodes[file].doc.cwd_offset !=
+           graph.nodes[later].cmd.cwd_offset);
+    graph.nodes[file].doc.cwd_offset = graph.nodes[later].cmd.cwd_offset;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_descriptor_exec_body_io) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"exec >out", "exec <in", "command exec >out"};
+  for (unsigned i = 0; i < 3; ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int file = find_file_doc(&graph, i == 1 ? "in" : "out");
+    uint32_t setup = round4_edge(&graph, SHELL_EDGE_FD_OPEN);
+    ASSERT(file >= 0 && setup != UINT32_MAX &&
+           graph.edge_count < SHELL_DEP_MAX_EDGES);
+    ASSERT(graph.nodes[file].doc.flags & SHELL_DEP_DOC_FLAG_TRANSIENT);
+    graph.nodes[file].doc.flags &= ~SHELL_DEP_DOC_FLAG_TRANSIENT;
+    graph.edges[graph.edge_count] = graph.edges[setup];
+    graph.edges[graph.edge_count++].type =
+        i == 1 ? SHELL_EDGE_READ : SHELL_EDGE_WRITE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("builtin exec >out", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec >out; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_pipe_binding_across_list) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int first = find_nth_cmd(&graph, 0), second = find_nth_cmd(&graph, 1);
+  int later = find_nth_cmd(&graph, 2);
+  ASSERT(first >= 0 && second >= 0 && later >= 0);
+  graph.nodes[later].cmd.pipe_stdin_source = (uint32_t)first;
+  graph.nodes[later].cmd.pipe_stdin_target = (uint32_t)second;
+  uint32_t read = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_READ &&
+        graph.edges[i].to == (uint32_t)later && graph.edges[i].target_fd == 0) {
+      read = i;
+      break;
+    }
+  ASSERT(read != UINT32_MAX);
+  graph.edges[read] = graph.edges[--graph.edge_count];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+static uint32_t round10_fd(const shell_dep_graph_t *graph, unsigned number) {
+  for (uint32_t i = 0; i < graph->node_count; ++i)
+    if (graph->nodes[i].type == SHELL_NODE_FD &&
+        graph->nodes[i].fd.number == number)
+      return i;
+  return UINT32_MAX;
+}
+
+static void round10_append(shell_dep_graph_t *graph, shell_dep_edge_type_t type,
+                           uint32_t from, uint32_t to, uint32_t source_fd,
+                           uint32_t target_fd) {
+  ASSERT(from < graph->node_count && to < graph->node_count &&
+         graph->edge_count < SHELL_DEP_MAX_EDGES);
+  graph->edges[graph->edge_count++] =
+      (shell_dep_edge_t){.type = type,
+                         .from = from,
+                         .to = to,
+                         .source_fd = source_fd,
+                         .target_fd = target_fd,
+                         .dir = SHELL_DIR_FORWARD};
+}
+
+TEST(validation_rejects_missing_local_pipe_binding) {
+  shell_dep_graph_t graph;
+  for (unsigned side = 0; side < 2; ++side) {
+    ASSERT(parse("cat | cat", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int a = find_nth_cmd(&graph, 0), b = find_nth_cmd(&graph, 1);
+    ASSERT(a >= 0 && b >= 0 &&
+           round4_edge(&graph, SHELL_EDGE_PIPE) != UINT32_MAX);
+    shell_dep_cmd_t *cmd = &graph.nodes[side ? b : a].cmd;
+    if (side) {
+      ASSERT(cmd->pipe_stdin_source == (uint32_t)a &&
+             cmd->pipe_stdin_target == (uint32_t)b);
+      cmd->pipe_stdin_source = cmd->pipe_stdin_target = UINT32_MAX;
+    } else {
+      ASSERT(cmd->pipe_stdout_source == (uint32_t)a &&
+             cmd->pipe_stdout_target == (uint32_t)b);
+      cmd->pipe_stdout_source = cmd->pipe_stdout_target = UINT32_MAX;
+    }
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_wrong_side_of_local_pipe) {
+  shell_dep_graph_t graph;
+  for (unsigned side = 0; side < 2; ++side) {
+    ASSERT(parse("cat | cat; cat", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int a = find_nth_cmd(&graph, 0), b = find_nth_cmd(&graph, 1);
+    ASSERT(a >= 0 && b >= 0);
+    uint32_t boundary = round10_fd(&graph, side ? 1 : 0);
+    ASSERT(boundary != UINT32_MAX);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      const shell_dep_edge_t *e = &graph.edges[i];
+      if ((!side && e->type == SHELL_EDGE_READ && e->from == boundary &&
+           e->to == (uint32_t)a) ||
+          (side && e->type == SHELL_EDGE_WRITE && e->from == (uint32_t)b &&
+           e->to == boundary)) {
+        edge = i;
+        break;
+      }
+    }
+    ASSERT(edge != UINT32_MAX);
+    graph.edges[edge] = graph.edges[--graph.edge_count];
+    if (side) {
+      graph.nodes[b].cmd.pipe_stdout_source = (uint32_t)a;
+      graph.nodes[b].cmd.pipe_stdout_target = (uint32_t)b;
+    } else {
+      graph.nodes[a].cmd.pipe_stdin_source = (uint32_t)a;
+      graph.nodes[a].cmd.pipe_stdin_target = (uint32_t)b;
+    }
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_list_neighbor_pipe_flow) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_nth_cmd(&graph, 0), b = find_nth_cmd(&graph, 1);
+  ASSERT(a >= 0 && b >= 0);
+  round10_append(&graph, SHELL_EDGE_PIPE, a, b, 1, 0);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_descriptor_exec_pipe_flow) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"exec | cat", "cat | exec"};
+  for (unsigned i = 0; i < 2; ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int a = find_nth_cmd(&graph, 0), b = find_nth_cmd(&graph, 1);
+    ASSERT(a >= 0 && b >= 0);
+    round10_append(&graph, SHELL_EDGE_PIPE, a, b, 1, 0);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_argvless_default_io) {
+  shell_dep_graph_t graph;
+  for (unsigned side = 0; side < 2; ++side) {
+    ASSERT(parse("x=1; cat", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int a = find_nth_cmd(&graph, 0);
+    ASSERT(a >= 0 && !graph.nodes[a].cmd.token_count);
+    uint32_t fd = round10_fd(&graph, side ? 1 : 0);
+    ASSERT(fd != UINT32_MAX);
+    if (side)
+      round10_append(&graph, SHELL_EDGE_WRITE, a, fd, 1, SHELL_DEP_FD_NONE);
+    else
+      round10_append(&graph, SHELL_EDGE_READ, fd, a, SHELL_DEP_FD_NONE, 0);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("x=1 | cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse(">out", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unselected_auxiliary_route) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("exec 3>out; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out"), cat = find_nth_cmd(&graph, 1);
+  ASSERT(file >= 0 && cat >= 0);
+  graph.nodes[file].doc.flags &= ~SHELL_DEP_DOC_FLAG_TRANSIENT;
+  round10_append(&graph, SHELL_EDGE_WRITE, cat, file, 4, SHELL_DEP_FD_NONE);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  cat = find_nth_cmd(&graph, 0);
+  ASSERT(cat >= 0);
+  round10_append(&graph, SHELL_EDGE_WRITE, cat, round10_fd(&graph, 1), 3,
+                 SHELL_DEP_FD_NONE);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3>out; cat 4>&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3<in; read -u3 x", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_nonpersistent_open_escape) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat >out; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "out"), cat = find_nth_cmd(&graph, 1);
+  ASSERT(file >= 0 && cat >= 0);
+  round10_append(&graph, SHELL_EDGE_WRITE, cat, file, 1, SHELL_DEP_FD_NONE);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec >out; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("true 11>&- {f}>out 4>/missing/x || printf value >&$f",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec {fd}>old || exit; : 3>new {fd}>&3 && exec 2>&$fd && "
+               "time true",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_process_route_list_scope) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat; exec 3< <(cat)", "cat; cat < <(cat)"};
+  for (unsigned i = 0; i < 2; ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge =
+        round4_edge(&graph, i ? SHELL_EDGE_SUBST : SHELL_EDGE_FD_OPEN);
+    int first = find_nth_cmd(&graph, 0);
+    ASSERT(edge != UINT32_MAX && first >= 0 &&
+           graph.edges[edge].from != (uint32_t)first);
+    graph.edges[edge].from = first;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("exec 3< <(cat); cat <&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_both_pipe_bindings) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_nth_cmd(&graph, 0), b = find_nth_cmd(&graph, 1);
+  ASSERT(a >= 0 && b >= 0 &&
+         round4_edge(&graph, SHELL_EDGE_PIPE) != UINT32_MAX);
+  graph.nodes[a].cmd.pipe_stdout_source =
+      graph.nodes[a].cmd.pipe_stdout_target = UINT32_MAX;
+  graph.nodes[b].cmd.pipe_stdin_source = graph.nodes[b].cmd.pipe_stdin_target =
+      UINT32_MAX;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_plain_pipe_nonstdin_reader) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_PIPE);
+  ASSERT(edge != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  shell_dep_edge_t copy = graph.edges[edge];
+  copy.target_fd = 1;
+  graph.edges[graph.edge_count++] = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat | cat 1<&0", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_conflicting_plain_stderr_routes) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_PIPE);
+  ASSERT(edge != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES);
+  shell_dep_edge_t copy = graph.edges[edge];
+  copy.source_fd = 2;
+  graph.edges[graph.edge_count++] = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat |& cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("true |& wc -c & wait", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("echo ${x:?} |& cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_elided_document_scope_escape) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat <<<x; cat", "cat >out; cat; cat",
+                           "cat <<EOF\nx\nEOF\ncat"};
+  for (unsigned i = 0; i < 3; ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int first = find_nth_cmd(&graph, 0),
+        later = find_nth_cmd(&graph, i == 1 ? 2 : 1);
+    ASSERT(first >= 0 && later >= 0 && graph.edge_count < SHELL_DEP_MAX_EDGES);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t j = 0; j < graph.edge_count; ++j) {
+      shell_dep_edge_t *e = &graph.edges[j];
+      if ((i == 1 && e->type == SHELL_EDGE_WRITE &&
+           e->from == (uint32_t)first &&
+           graph.nodes[e->to].type == SHELL_NODE_DOC) ||
+          (i != 1 && e->type == SHELL_EDGE_READ && e->to == (uint32_t)first &&
+           graph.nodes[e->from].type == SHELL_NODE_DOC)) {
+        edge = j;
+        break;
+      }
+    }
+    ASSERT(edge != UINT32_MAX);
+    shell_dep_edge_t copy = graph.edges[edge];
+    if (i == 1)
+      copy.from = later;
+    else
+      copy.to = later;
+    graph.edges[graph.edge_count++] = copy;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("exec <in; cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec <<<x; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("true <<<x >\"$(printf redirect >redirect-out; printf target)\"",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_plain_closed_timing_report) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int t = find_time(&graph);
+  ASSERT(t >= 0);
+  uint32_t edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].from == (uint32_t)t) {
+      edge = i;
+      break;
+    }
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge] = graph.edges[--graph.edge_count];
+  graph.nodes[t].time.report_route = SHELL_TIME_REPORT_CLOSED;
+  graph.nodes[t].time.report_route_flags = SHELL_TIME_REPORT_ROUTE_CLOSED;
+  graph.nodes[t].time.report_target_fd = SHELL_DEP_FD_NONE;
+  graph.nodes[t].time.report_external_fd_count = 0;
+  memset(graph.nodes[t].time.report_external_fds, 0,
+         sizeof(graph.nodes[t].time.report_external_fds));
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 2>&-; time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_excess_case_parameter_reads) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$x\" in *) :;; esac", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES &&
+         graph.node_count < SHELL_DEP_MAX_NODES);
+  shell_dep_edge_t copy = graph.edges[edge];
+  ASSERT(copy.flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+  graph.nodes[graph.node_count] = graph.nodes[copy.from];
+  copy.from = graph.node_count++;
+  graph.edges[graph.edge_count++] = copy;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("case \"$x$x\" in *) :;; esac", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_plain_wrong_inherited_anchor) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_FD && graph.nodes[i].fd.number != 0)
+      graph.nodes[i].fd.number = 3 - graph.nodes[i].fd.number;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat 2>&1", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_plain_wrong_timing_route) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int t = find_time(&graph);
+  ASSERT(t >= 0);
+  uint32_t report = UINT32_MAX, stdout_node = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].from == (uint32_t)t)
+      report = i;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_FD && graph.nodes[i].fd.number == 1)
+      stdout_node = i;
+  ASSERT(report != UINT32_MAX && stdout_node != UINT32_MAX);
+  graph.edges[report].to = stdout_node;
+  graph.nodes[t].time.report_target_fd = 1;
+  graph.nodes[t].time.report_external_fds[0] = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.edges[report] = graph.edges[--graph.edge_count];
+  graph.nodes[t].time.report_route = SHELL_TIME_REPORT_UNAVAILABLE;
+  graph.nodes[t].time.report_route_flags = SHELL_TIME_REPORT_ROUTE_UNAVAILABLE;
+  graph.nodes[t].time.report_target_fd = SHELL_DEP_FD_NONE;
+  graph.nodes[t].time.report_external_fd_count = 0;
+  memset(graph.nodes[t].time.report_external_fds, 0,
+         sizeof(graph.nodes[t].time.report_external_fds));
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 2>&1; time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false && time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_plain_wrong_async_descriptor) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t read = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_READ &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC &&
+        (graph.nodes[graph.edges[i].from].doc.flags &
+         SHELL_DEP_DOC_FLAG_IMPLICIT))
+      read = i;
+  ASSERT(read != UINT32_MAX);
+  graph.edges[read].target_fd = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat 3<&0 &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_case_parameter_name_overcount) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("case \"$x$y\" in *) :;; esac", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int x = -1, y = -1;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_ENVVAR)
+      continue;
+    if (node->doc.name_len == 1 && node->doc.name[0] == 'x')
+      x = i;
+    if (node->doc.name_len == 1 && node->doc.name[0] == 'y')
+      y = i;
+  }
+  ASSERT(x >= 0 && y >= 0);
+  graph.nodes[y].doc.name = graph.nodes[x].doc.name;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("case \"$x$x$y\" in *) :;; esac", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_plain_cwd_disagreement) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cat; cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int second = find_nth_cmd(&graph, 1);
+  ASSERT(second >= 0 &&
+         graph.cwd_buf.len + sizeof("/other") <= SHELL_DEP_CWD_BUF_SIZE);
+  graph.nodes[second].cmd.cwd_offset = graph.cwd_buf.len;
+  memcpy(graph.cwd_buf.data + graph.cwd_buf.len, "/other", sizeof("/other"));
+  graph.cwd_buf.len += sizeof("/other");
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse_cwd("cd /tmp && cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_reached_cd_transition) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cd /tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_CWD);
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge] = graph.edges[--graph.edge_count];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false && cd /tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec cd /tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_provably_skipped_plain_stage_flow) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"false && cat", "true || cat", "! true && cat"};
+  for (unsigned i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int first = find_nth_cmd(&graph, 0), second = find_nth_cmd(&graph, 1);
+    ASSERT(first >= 0 && second >= 0 && graph.edge_count < SHELL_DEP_MAX_EDGES);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t j = 0; j < graph.edge_count; ++j)
+      if (graph.edges[j].type == SHELL_EDGE_WRITE &&
+          graph.edges[j].from == (uint32_t)first &&
+          graph.edges[j].source_fd == 1)
+        edge = j;
+    ASSERT(edge != UINT32_MAX);
+    shell_dep_edge_t copy = graph.edges[edge];
+    copy.from = second;
+    graph.edges[graph.edge_count++] = copy;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("false || cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false && true || cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_timing_reachability_conflict) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("false && time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int t = find_time(&graph);
+  ASSERT(t >= 0);
+  graph.nodes[t].time.report_route = SHELL_TIME_REPORT_EXTERNAL;
+  graph.nodes[t].time.report_route_flags = SHELL_TIME_REPORT_ROUTE_EXTERNAL;
+  graph.nodes[t].time.report_target_fd = 2;
+  graph.nodes[t].time.report_external_fd_count = 1;
+  graph.nodes[t].time.report_external_fds[0] = 2;
+  round10_append(&graph, SHELL_EDGE_WRITE, t, round10_fd(&graph, 2), 2,
+                 SHELL_DEP_FD_NONE);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat; time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  t = find_time(&graph);
+  ASSERT(t >= 0);
+  uint32_t report = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_WRITE &&
+        graph.edges[i].from == (uint32_t)t)
+      report = i;
+  ASSERT(report != UINT32_MAX);
+  graph.edges[report] = graph.edges[--graph.edge_count];
+  graph.nodes[t].time.report_route = SHELL_TIME_REPORT_UNAVAILABLE;
+  graph.nodes[t].time.report_route_flags = SHELL_TIME_REPORT_ROUTE_UNAVAILABLE;
+  graph.nodes[t].time.report_target_fd = SHELL_DEP_FD_NONE;
+  graph.nodes[t].time.report_external_fd_count = 0;
+  memset(graph.nodes[t].time.report_external_fds, 0,
+         sizeof(graph.nodes[t].time.report_external_fds));
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat && time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false || time cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_reached_plain_pipe_flow) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_PIPE);
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge] = graph.edges[--graph.edge_count];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  const char *valid[] = {"false && cat | cat", "cat | exec", "cat | read -n0 x",
+                         "cat | cat <in", "cat |& cat"};
+  for (unsigned i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    ASSERT(parse(valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_skipped_cd_transition) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("false && cd /tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int cd = find_nth_cmd(&graph, 1);
+  ASSERT(cd >= 0);
+  round10_append(&graph, SHELL_EDGE_CWD, cd, cd, SHELL_DEP_FD_NONE,
+                 SHELL_DEP_FD_NONE);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false || cd /tmp", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("false |& cd . &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_plain_cwd_certainty_loss) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cat; cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int second = find_nth_cmd(&graph, 1);
+  ASSERT(second >= 0 && graph.nodes[second].cmd.cwd_known);
+  graph.nodes[second].cmd.cwd_known = false;
+  graph.nodes[second].cmd.cwd_absolute = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse_cwd("cd /tmp; cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_nonadjacent_process_list_route) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat < <(cat); cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SUBST);
+  int later = find_nth_cmd(&graph, 3);
+  ASSERT(edge != UINT32_MAX && later >= 0);
+  graph.edges[edge].from = later;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat; cat; exec 3< <(cat)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  edge = round4_edge(&graph, SHELL_EDGE_FD_OPEN);
+  int first = find_nth_cmd(&graph, 0);
+  ASSERT(edge != UINT32_MAX && first >= 0);
+  graph.edges[edge].from = first;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exec 3< <(cat); cat <&3", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_excess_direct_command_parameter_reads) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x -eq 1 ]]", "test \"$x\" -eq 1",
+                           "[[ -t \"$x\" ]]"};
+  for (unsigned i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX && graph.edge_count < SHELL_DEP_MAX_EDGES &&
+           graph.node_count < SHELL_DEP_MAX_NODES);
+    shell_dep_edge_t copy = graph.edges[edge];
+    ASSERT(copy.flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+    graph.nodes[graph.node_count] = graph.nodes[copy.from];
+    copy.from = graph.node_count++;
+    graph.edges[graph.edge_count++] = copy;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *valid[] = {"[[ x+x -eq 0 ]]", "test \"$x\" = \"$x\"",
+                         "[[ -t \"$x$x\" ]]", "[[ x -eq x ]]"};
+  for (unsigned i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    ASSERT(parse(valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_plain_group_member) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"{ cat; }", "( cat )"};
+  for (unsigned i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_GROUP);
+    int child = find_nth_cmd(&graph, 0);
+    ASSERT(edge != UINT32_MAX && child >= 0);
+    graph.edges[edge] = graph.edges[--graph.edge_count];
+    graph.nodes[child].cmd.group_depth = 0;
+    graph.nodes[child].cmd.group_kinds = 0;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *valid[] = {"cat; { cat; }", "{ echo $(cat); }", "{ cat; } >out",
+                         "( cat; cat )", "{ cat; } | cat"};
+  for (unsigned i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+    ASSERT(parse(valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -17507,6 +18200,38 @@ int main(int argc, char **argv) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(resolved_route_publication_work_bound);
 #endif
+  RUN(validation_rejects_plain_wrong_inherited_anchor);
+  RUN(validation_rejects_plain_wrong_timing_route);
+  RUN(validation_rejects_plain_wrong_async_descriptor);
+  RUN(validation_rejects_case_parameter_name_overcount);
+  RUN(validation_rejects_plain_cwd_disagreement);
+  RUN(validation_rejects_missing_reached_cd_transition);
+  RUN(validation_rejects_provably_skipped_plain_stage_flow);
+  RUN(validation_rejects_timing_reachability_conflict);
+  RUN(validation_rejects_missing_reached_plain_pipe_flow);
+  RUN(validation_rejects_skipped_cd_transition);
+  RUN(validation_rejects_plain_cwd_certainty_loss);
+  RUN(validation_rejects_nonadjacent_process_list_route);
+  RUN(validation_rejects_excess_direct_command_parameter_reads);
+  RUN(validation_rejects_missing_plain_group_member);
+  RUN(validation_rejects_process_route_list_scope);
+  RUN(validation_rejects_missing_both_pipe_bindings);
+  RUN(validation_rejects_plain_pipe_nonstdin_reader);
+  RUN(validation_rejects_conflicting_plain_stderr_routes);
+  RUN(validation_rejects_elided_document_scope_escape);
+  RUN(validation_rejects_plain_closed_timing_report);
+  RUN(validation_rejects_excess_case_parameter_reads);
+  RUN(validation_rejects_missing_local_pipe_binding);
+  RUN(validation_rejects_wrong_side_of_local_pipe);
+  RUN(validation_rejects_list_neighbor_pipe_flow);
+  RUN(validation_rejects_descriptor_exec_pipe_flow);
+  RUN(validation_rejects_argvless_default_io);
+  RUN(validation_rejects_unselected_auxiliary_route);
+  RUN(validation_rejects_nonpersistent_open_escape);
+  RUN(validation_rejects_conditional_capture_provenance);
+  RUN(validation_rejects_inline_capture_cwd_mismatch);
+  RUN(validation_rejects_descriptor_exec_body_io);
+  RUN(validation_rejects_pipe_binding_across_list);
   RUN(validation_rejects_missing_inline_input_owner);
   RUN(validation_rejects_filename_capture_cwd_mismatch);
   RUN(validation_rejects_unrelated_filename_producer);

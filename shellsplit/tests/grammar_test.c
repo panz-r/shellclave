@@ -15175,8 +15175,15 @@ static void boundary_parse(const char *source, shell_dep_limits_t *limits,
     fprintf(stderr, "source: %s\nstatus: %d\n", source, status);
   CHECK(status == SHELL_DEP_OK);
   /* The invariant helper validates successful graphs before inspecting them. */
-  CHECK(shellsplit_test_depgraph_invariants(source, strlen(source), status,
-                                            graph, limits));
+  bool valid = shellsplit_test_depgraph_invariants(source, strlen(source),
+                                                   status, graph, limits);
+  if (!valid) {
+    fprintf(stderr, "invalid graph for %s\n", source);
+    shell_dep_graph_validation_t validation = shell_dep_graph_validate(graph);
+    for (uint32_t i = 0; i < validation.error_count; ++i)
+      fprintf(stderr, "%s\n", validation.errors[i].msg);
+  }
+  CHECK(valid);
   for (uint32_t i = 0; i < graph->node_count; i++)
     if (graph->nodes[i].type == SHELL_NODE_FD)
       for (uint32_t j = 0; j < i; j++)
