@@ -9,6 +9,9 @@ static SHELL_NONNULL(1) bool quoted_rhs(const char *s, size_t n, size_t p,
                                         size_t end) {
   bool quoted = false;
   while ((p = shell_source_skip_escaped_line_endings(s, end, p)) < end) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
     size_t after;
     if (s[p] == '$' && shell_source_logical_next_is(s, end, p, '\'', NULL)) {
       if (!shell_source_skip_complete_ansi_c_quote(s, n, p, &after))
