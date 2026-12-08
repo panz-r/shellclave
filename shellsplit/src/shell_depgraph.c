@@ -2268,7 +2268,10 @@ static SHELL_NONNULL(1) bool dep_startup_prefix_span_contains(
  * modifying caller metadata. Construction passes graph itself for updates. */
 static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     const shell_dep_graph_t *graph, shell_dep_graph_t *update) {
-  dep_prior_startup_state_t state = {0};
+  /* A source assignment can preserve an inherited export attribute.
+   * Start with that possibility, not an assumed ambient startup filename. */
+  dep_prior_startup_state_t state = {.bash_env = {.exported = true},
+                                     .posix_env = {.exported = true}};
   /* A Bash command's own prefix assignments supersede inherited values.
    * Retain the last assignment per variable by its source occurrence, not
    * edge order, which can differ after graph joins. Only active ENV edges

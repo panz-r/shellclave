@@ -2093,6 +2093,28 @@ TEST(bash_stdin_code_quoted_export_operands) {
   pass_count++;
 }
 
+TEST(bash_stdin_code_inherited_export_attribute) {
+  static const char *const cases[] = {
+      "BASH_ENV=/dev/stdin; bash -c :",
+      "ENV=/dev/stdin; bash --posix -i -c :",
+      "BASH_ENV=/dev/null export -n BASH_ENV=/dev/stdin; bash -c :",
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i], &graph) == SHELL_DEP_OK);
+    int last = -1;
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      if (graph.nodes[n].type == SHELL_NODE_CMD)
+        last = (int)n;
+    ASSERT(last >= 0 &&
+           graph.nodes[last].cmd.stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    graph.nodes[last].cmd.stdin_code = SHELL_DEP_STDIN_CODE_NONE;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 /* The export attribute persists on the variable when a later command writes
  * its value. This differs from a temporary assignment on the Bash command. */
 TEST(bash_stdin_code_mutated_exported_startup_files) {
@@ -2125,8 +2147,10 @@ TEST(bash_stdin_code_mutated_exported_startup_files) {
        SHELL_DEP_STDIN_CODE_NONE},
       {"export BASH_ENV=/dev/null; read OTHER <<< /dev/stdin; bash -c :",
        SHELL_DEP_STDIN_CODE_NONE},
-      {"declare BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
-      {"read BASH_ENV <<< /dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"ENV=/dev/stdin; bash --posix -i -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"declare BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"read BASH_ENV <<< /dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_UNKNOWN},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
     shell_dep_graph_t graph;
@@ -2210,7 +2234,8 @@ TEST(bash_stdin_code_combined_declaration_flags) {
        SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"declare -gx ENV=/dev/stdin; bash --posix -i -c :",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
-      {"declare -g BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
+      {"declare -g BASH_ENV=/dev/stdin; bash -c :",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"declare +x BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_STDIN_CODE_NONE},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
@@ -2475,7 +2500,7 @@ TEST(bash_stdin_code_startup_regressions) {
       {"declare -lx BASH_ENV=/DEV/NULL; bash -c :", "/",
        SHELL_DEP_STDIN_CODE_NONE},
       {"declare -l BASH_ENV=/DEV/STDIN; bash -c :", "/",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       /* Read option operands and non-writing polls cannot modify the name. */
       {"export BASH_ENV=/dev/null; read -p BASH_ENV OTHER; bash -c :", "/",
        SHELL_DEP_STDIN_CODE_NONE},
@@ -2486,7 +2511,7 @@ TEST(bash_stdin_code_startup_regressions) {
       {"export BASH_ENV=/dev/null; read -p prompt BASH_ENV; bash -c :", "/",
        SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"BASH_ENV=/dev/stdin; export BASH_ENV=/dev/null; bash -c :", "/",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
     shell_dep_graph_t graph;
@@ -2796,7 +2821,7 @@ TEST(bash_stdin_code_printf_opaque_startup_write) {
       {"export BASH_ENV=/dev/null; printf '%s' BASH_ENV; bash -c :", "/dev/fd",
        SHELL_DEP_STDIN_CODE_NONE},
       {"printf \"$fmt\" BASH_ENV; bash -c :", "/dev/fd",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
   };
   check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
   pass_count++;
@@ -2812,7 +2837,7 @@ TEST(bash_stdin_code_getopts_startup_write) {
       {"export BASH_ENV=/dev/null; getopts -Z 0 BASH_ENV -0; bash -c :",
        "/dev/fd", SHELL_DEP_STDIN_CODE_NONE},
       {"getopts 0 BASH_ENV -0; bash -c :", "/dev/fd",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
   };
   check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
   pass_count++;
@@ -3033,7 +3058,7 @@ TEST(bash_stdin_code_declaration_unexport_assignment) {
       {"export BASH_ENV=/dev/null; export -n BASH_ENV=/dev/stdin; bash -c :",
        "/", SHELL_DEP_STDIN_CODE_NONE},
       {"BASH_ENV=/dev/null export -n BASH_ENV=/dev/stdin; bash -c :", "/",
-       SHELL_DEP_STDIN_CODE_NONE},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null export -n BASH_ENV; "
        "bash -c :",
        "/", SHELL_DEP_STDIN_CODE_NONE},
@@ -16957,6 +16982,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_prior_exported_startup_files);
   RUN(bash_stdin_code_quoted_export_operands);
   RUN(bash_stdin_code_mutated_exported_startup_files);
+  RUN(bash_stdin_code_inherited_export_attribute);
   RUN(bash_stdin_code_relative_and_thread_aliases);
   RUN(bash_stdin_code_combined_declaration_flags);
   RUN(bash_stdin_code_cwd_descriptor_aliases);

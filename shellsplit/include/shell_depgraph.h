@@ -477,6 +477,8 @@ typedef enum {
  * bundled/quote-removed declaration flags such as `-gx`) can establish those
  * variables for a later Bash command as well. The command's own last scalar
  * prefix assignment supersedes a retained earlier export for that variable.
+ * An inherited export attribute is also possible when source writes these
+ * variables; this does not classify an untouched ambient startup filename.
  * The export attribute can survive a later scalar assignment,
  * `declare`/`typeset` assignment without `-x` or `+x`, `printf`, `getopts`,
  * or `read`; a later write can invalidate a previously safe startup-file
