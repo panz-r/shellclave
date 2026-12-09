@@ -290,6 +290,17 @@ inline bool inspect_ir(const char *source, size_t length,
     return false;
   size_t seen[64] = {}, entries[64] = {};
   const shell_dep_scalar_assignment_t *state[SHELL_MAX_GROUPS] = {};
+  shell_dep_scalar_assignment_t entry[SHELL_MAX_GROUPS] = {};
+  if (graph.entry_scalar_count > SHELL_MAX_GROUPS)
+    return false;
+  for (size_t i = 0; i < graph.entry_scalar_count; ++i) {
+    const auto &fact = graph.entry_scalars[i];
+    entry[i].name = fact.name;
+    entry[i].name_len = fact.name_len;
+    entry[i].value = fact.value;
+    entry[i].value_len = fact.value_len;
+    state[i] = &entry[i];
+  }
   size_t next_assignment = 0;
   for (size_t s = 0; s < ir.count; ++s) {
     const auto &seg = ir.segments[s];
