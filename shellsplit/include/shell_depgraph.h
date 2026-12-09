@@ -461,7 +461,8 @@ typedef enum {
  * These aliases may make Bash parse inherited stdin, depending on filesystem
  * and descriptor state. Relative startup filenames such as "stdin" and
  * "./0" can also become descriptor aliases in the future Bash CWD. An explicit
- * non-login --rcfile or --init-file naming such an alias likewise leaves
+ * non-login --rcfile or --init-file naming such an alias, or a filename
+ * beginning with a tilde Bash may expand itself, likewise leaves
  * stdin-code consumption UNKNOWN when startup can read the rcfile. This
  * includes interactive non-POSIX invocations and the noninteractive -c
  * remote-shell startup path (whose executor/environment facts are unknown).
@@ -494,6 +495,9 @@ typedef enum {
  * acquire an fd-zero spelling. Such values are likewise UNKNOWN. Since
  * reachability and runtime environment effects are not proven, such a
  * possibility makes the later command UNKNOWN rather than a definite NONE.
+ * Unforced noexec and string-dump modes reading main stdin are UNKNOWN:
+ * automatic interactivity can clear noexec. The classification does not
+ * prove that a particular descriptor is not a terminal.
  * Unforced --pretty-print is UNKNOWN: it can be disabled by automatic
  * interactivity, and startup files can execute before pretty-print mode
  * takes effect. Other commands are NONE. This fact does not follow external

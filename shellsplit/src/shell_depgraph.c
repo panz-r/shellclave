@@ -1943,8 +1943,6 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
           return SHELL_DEP_STDIN_CODE_NONE;
         if (!strcmp(name, "dump-strings") || !strcmp(name, "dump-po-strings")) {
           dump_strings = true;
-          if (positive_mode && !command_string)
-            *positive_mode = SHELL_DEP_STDIN_CODE_PARSES;
         } else if (!strcmp(name, "pretty-print"))
           pretty_print = true;
         else if (!strcmp(name, "posix"))
@@ -1968,7 +1966,11 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
           const dep_token_t *filename = &tokens->tokens[operand];
           dep_static_word_t file;
           if (dep_static_word(filename, &file))
-            startup_stdin_possible = dep_stdin_fd_zero_alias(&file);
+            /* maybe_execute_file expands tilde in the received filename,
+             * even if the invoking shell passed it quoted. */
+            startup_stdin_possible = dep_stdin_fd_zero_alias(&file) ||
+                                     (file.length && file.head[0] == '~' &&
+                                      !dep_stdin_requires_directory(&file));
           else if (dep_word_is_single_argument(filename))
             startup_stdin_possible = true;
           else
@@ -2009,8 +2011,6 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
         login = true; /* Both signs select a login shell. */
       else if (letter == 'D') {
         dump_strings = true; /* +D dumps too, and neither -n nor +n undoes it */
-        if (positive_mode && !command_string)
-          *positive_mode = SHELL_DEP_STDIN_CODE_PARSES;
       } else if (letter == 'o' || letter == 'O') {
         /* The next word is the option name; without one, Bash lists. */
         uint32_t operand = i + 1;
@@ -2053,7 +2053,8 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
                         : SHELL_DEP_STDIN_CODE_NONE;
   }
   shell_dep_stdin_code_t mode =
-      noexec || dump_strings         ? SHELL_DEP_STDIN_CODE_PARSES
+      noexec || dump_strings ? (interactive ? SHELL_DEP_STDIN_CODE_PARSES
+                                            : SHELL_DEP_STDIN_CODE_UNKNOWN)
       : pretty_print && !interactive ? SHELL_DEP_STDIN_CODE_UNKNOWN
                                      : SHELL_DEP_STDIN_CODE_EXECUTES;
   if (positive_mode && options_ended && !command_string)
@@ -2066,6 +2067,10 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
     /* A dynamic operand may expand to no word at all. */
     if (!dep_static_word(&tokens->tokens[i], &word))
       return SHELL_DEP_STDIN_CODE_UNKNOWN;
+    /* A known script operand (without -s) prevents automatic interactivity.
+     * Even when the file is a descriptor alias, noexec remains in effect. */
+    if (positive_mode && (noexec || dump_strings))
+      *positive_mode = SHELL_DEP_STDIN_CODE_PARSES;
     /* A script-file operand normally replaces stdin as the script source,
      * but these conventional descriptor paths can refer to the inherited
      * fd 0 itself. They are subject to the executor's filesystem and fd
