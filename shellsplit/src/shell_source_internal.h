@@ -4267,6 +4267,9 @@ typedef struct {
 typedef struct {
   size_t position;
   char quote;
+  /* Lexical variable queries may inspect the suffix of a complete opaque
+   * parameter without publishing that parameter as a supported fragment. */
+  bool skip_unsupported_parameter;
 } shell_word_fragment_scan_t;
 
 static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
@@ -4309,6 +4312,14 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
                                input, length, position, &after)) {
       /* The complete parameter owns its nested operand. */
     } else {
+      if (scan->skip_unsupported_parameter && c == '$' &&
+          shell_source_logical_next_is(input, length, position, '{', NULL) &&
+          shell_source_frame_parameter_expansion(input, length, position,
+                                                 &after) ==
+              SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED) {
+        scan->position = after;
+        continue;
+      }
       bool recognized = false;
       if ((c == '$' || c == '`') &&
           !shell_source_skip_double_quote_expansion(input, length, position,

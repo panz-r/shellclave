@@ -11713,6 +11713,41 @@ static bool round14_translated_body_conditional(void) {
       SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GROUP);
 }
 
+static bool round14_quoted_suffix_scalar(void) {
+  return round12_word_metadata("echo \"${x:}$y\"", 5, 9,
+                               SHELL_TOKEN_VARIABLE_QUOTED, true, false);
+}
+
+static bool round14_quoted_suffix_positional(void) {
+  return round12_word_metadata("echo \"${x!}$1\"", 5, 9,
+                               SHELL_TOKEN_VARIABLE_QUOTED, true, false);
+}
+
+static bool round14_quoted_suffix_braced(void) {
+  return round12_word_metadata("echo \"${.}${y}\"", 5, 10,
+                               SHELL_TOKEN_VARIABLE_QUOTED, true, false);
+}
+
+static bool round14_quoted_suffix_after_child(void) {
+  return round12_word_metadata("echo \"${x:}$(echo x)${y}\"", 5, 20,
+                               SHELL_TOKEN_VARIABLE_QUOTED, true, false);
+}
+
+static bool round14_compatibility_controls(void) {
+  bool ok = round3_admission("echo do a=*", true);
+  ok &= round3_admission("while read file; do echo do; done", true);
+  ok &= round3_admission("while (:); do :; done", true);
+  ok &= round11_opaque_features("echo \"${0:+$'$(printf ch\\x69ld)'}\"",
+                                SHELL_FEAT_VARS);
+  ok &= round11_opaque_features("echo \"${0:+$'$(printf ch\\x69ld)'\\$(|)}\"",
+                                SHELL_FEAT_VARS);
+  ok &= round12_word_metadata("echo \"${x:}\\$y\"", 5, 10, SHELL_TOKEN_ARGUMENT,
+                              true, true);
+  ok &= round12_word_metadata("echo \"${x:}\"", 5, 7, SHELL_TOKEN_ARGUMENT,
+                              true, false);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -11790,6 +11825,11 @@ int main(void) {
       {"round14 translated body glob", round14_translated_body_glob},
       {"round14 translated body conditional",
        round14_translated_body_conditional},
+      {"round14 quoted suffix scalar", round14_quoted_suffix_scalar},
+      {"round14 quoted suffix positional", round14_quoted_suffix_positional},
+      {"round14 quoted suffix braced", round14_quoted_suffix_braced},
+      {"round14 quoted suffix after child", round14_quoted_suffix_after_child},
+      {"round14 compatibility controls", round14_compatibility_controls},
       {"round12 compound append subshell", round12_compound_append_subshell},
       {"round12 compound append brace", round12_compound_append_brace},
       {"round12 compound append child", round12_compound_append_child},
