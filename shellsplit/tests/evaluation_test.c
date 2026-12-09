@@ -4060,16 +4060,25 @@ static void presence_check_inspection_outcomes(void) {
 
 static void presence_check_observation_capacity(void) {
   char source[8192];
-  for (unsigned lookup = 0; lookup < 2; ++lookup) {
+  static const struct {
+    unsigned commands;
+    bool lookup;
+    shell_dep_error_t expected;
+  } cases[] = {
+      {33, false, SHELL_DEP_OK},
+      {12, true, SHELL_DEP_OK},
+      {33, true, SHELL_DEP_ETRUNC},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
     size_t used = 0;
-    for (unsigned command = 0; command < 33; ++command) {
+    for (unsigned command = 0; command < cases[i].commands; ++command) {
       int n = snprintf(source + used, sizeof(source) - used, "test x");
       CHECK(n >= 0 && (size_t)n < sizeof(source) - used);
       used += (size_t)n;
       for (unsigned operand = 0; operand < 9; ++operand) {
         n = snprintf(source + used, sizeof(source) - used,
-                     lookup ? " -o -v name_%u_%u" : " -a name_%u_%u", command,
-                     operand);
+                     cases[i].lookup ? " -o -v name_%u_%u" : " -a name_%u_%u",
+                     command, operand);
         CHECK(n >= 0 && (size_t)n < sizeof(source) - used);
         used += (size_t)n;
       }
@@ -4080,8 +4089,15 @@ static void presence_check_observation_capacity(void) {
     source[used] = 0;
     presence_current = source;
     CHECK(shell_dep_graph_parse(source, used, "/workspace", &limits, graph) ==
-          SHELL_DEP_OK);
+          cases[i].expected);
     CHECK(shell_dep_graph_validate(graph).valid);
+    if (cases[i].expected == SHELL_DEP_OK) {
+      unsigned reads = 0;
+      for (uint32_t e = 0; e < graph->edge_count; ++e)
+        reads += graph->edges[e].type == SHELL_EDGE_ENV &&
+                 graph->edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ;
+      CHECK(reads == (cases[i].lookup ? cases[i].commands * 9 : 0));
+    }
   }
 }
 
