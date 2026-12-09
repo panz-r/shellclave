@@ -18208,6 +18208,38 @@ TEST(validation_rejects_missing_plain_group_member) {
   pass_count++;
 }
 
+/* The public API accepts caller-owned output storage; it does not require
+ * the caller to clear fields from an earlier parse. Poison only the ordinal
+ * to avoid depending on invalid representations of unrelated fields. */
+TEST(document_constructors_reset_execution_ordinal) {
+  shell_dep_graph_t graph = {0};
+  const char *sources[] = {
+      "X=y cat",    "x=1",       "cat <<<hi",    "cat <<EOF\nhi\nEOF\n",
+      "[[ -f a ]]", "test -f a", "test a -nt b", "[[ a -nt b ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    for (uint32_t j = 0; j < SHELL_DEP_MAX_NODES; ++j)
+      graph.nodes[j].execution_ordinal = UINT32_MAX;
+    ASSERT(shell_dep_graph_parse(sources[i], strlen(sources[i]), ".", NULL,
+                                 &graph) == SHELL_DEP_OK);
+    ASSERT(count_type(&graph, SHELL_NODE_DOC) != 0);
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      ASSERT(graph.nodes[j].execution_ordinal == 0);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  /* Also exercise reuse of real graph storage, including in-range stale
+   * ordinals that a simple upper-bound check would not detect. */
+  const char *loop = "for x in /a /b; do cat \"$x\"; done";
+  ASSERT(parse(loop, &graph) == SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 2);
+  ASSERT(shell_dep_graph_parse("X=y cat", 7, ".", NULL, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignments == NULL && !graph.scalar_assignment_count);
+  for (uint32_t j = 0; j < graph.node_count; ++j)
+    ASSERT(graph.nodes[j].execution_ordinal == 0);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(loop_invalid_cwd_capacity_is_input_error) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -18301,6 +18333,27 @@ TEST(validation_rejects_malformed_scalar_assignments) {
   ASSERT(parse("for x in '' /a; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(graph.scalar_assignment_count == 2 &&
          graph.scalar_assignments[0].value_len == 0);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_cross_occurrence_argument_document) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in /a /b; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(edge != UINT32_MAX);
+  uint32_t doc = graph.edges[edge].from;
+  if (graph.nodes[doc].type != SHELL_NODE_DOC)
+    doc = graph.edges[edge].to;
+  ASSERT(graph.nodes[doc].type == SHELL_NODE_DOC);
+  uint32_t ordinal = graph.nodes[doc].execution_ordinal;
+  ASSERT(ordinal == 1 || ordinal == 2);
+  graph.nodes[doc].execution_ordinal = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[doc].execution_ordinal = 3 - ordinal;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[doc].execution_ordinal = ordinal;
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
@@ -18536,8 +18589,10 @@ int main(int argc, char **argv) {
   RUN(child_join_maps_inherited_cwd_directly);
   RUN(group_resolution_qualifies_absolute_cwd);
   RUN(nested_loop_join_reuses_root_cwd);
+  RUN(document_constructors_reset_execution_ordinal);
   RUN(loop_invalid_cwd_capacity_is_input_error);
   RUN(validation_rejects_malformed_scalar_assignments);
+  RUN(validation_rejects_cross_occurrence_argument_document);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(resolved_route_publication_work_bound);
 #endif
