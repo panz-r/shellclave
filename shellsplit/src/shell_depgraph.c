@@ -5473,12 +5473,12 @@ _Static_assert(DEP_LOOP_WORD_CACHE_CAPACITY <= UINT16_MAX,
                "loop word cache must fit AVL links");
 
 typedef struct {
-  size_t binding_start;
+  uintptr_t binding_identity;
   size_t prefix, suffix;
   /* Multi-parameter keys include the immutable word occurrence and every
    * participating binding identity, in parameter order. */
   const char *source_word;
-  const size_t *bindings;
+  const uintptr_t *bindings;
   size_t binding_count;
 } dep_loop_word_key_t;
 
@@ -19250,8 +19250,8 @@ static SHELL_NONNULL(1, 3) int dep_loop_word_compare(const void *context,
     }
     return 0;
   }
-  if (left->binding_start != right->binding_start)
-    return left->binding_start < right->binding_start ? -1 : 1;
+  if (left->binding_identity != right->binding_identity)
+    return left->binding_identity < right->binding_identity ? -1 : 1;
   if (left->prefix != right->prefix)
     return left->prefix < right->prefix ? -1 : 1;
   if (left->suffix != right->suffix)
@@ -19293,7 +19293,7 @@ typedef struct {
   shell_word_fragment_view_t fragments[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   const char *values[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   size_t lengths[DEP_LOOP_WORD_FRAGMENT_LIMIT];
-  size_t identities[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  uintptr_t identities[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   /* Numeric expansions have a small owned decimal representation. Other
    * transforms borrow a contiguous slice of the binding or source. */
   char decimal[DEP_LOOP_WORD_FRAGMENT_LIMIT][3 * sizeof(uint64_t) + 2];
@@ -19520,7 +19520,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     if (plan->count == DEP_LOOP_WORD_FRAGMENT_LIMIT)
       return SHELL_DEP_EUNMODELED;
     const char *selected;
-    size_t selected_length, identity;
+    size_t selected_length;
+    uintptr_t identity;
     char *decimal = plan->decimal[plan->count];
     if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
       dep_loop_parameter_t selection;
@@ -19531,16 +19532,29 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                              : SHELL_DEP_EPARSE;
       const shell_dep_for_binding_t *binding = dep_for_find_binding(
           variables, variable_count, selection.name, selection.name_length);
-      if (!binding)
-        return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                             : SHELL_DEP_EPARSE;
-      selected = binding->word.first;
-      selected_length = binding->word.first_length;
-      identity = binding->source_start;
-      if (!dep_for_parameter_select(&selection, &selected, &selected_length,
-                                    decimal))
-        return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                             : SHELL_DEP_EPARSE;
+      if (!binding) {
+        /* Both possible selections of an empty alternate operand are empty,
+         * independently of presence, nullness, or nounset. Do not invent a
+         * binding or infer absence. Special/array names are not ordinary
+         * scalar facts and cannot use this proof. */
+        if (shell_source_work_exhausted())
+          return SHELL_DEP_ETRUNC;
+        if ((selection.op != '+' && selection.op != 'A') ||
+            selection.operand_length ||
+            !dep_for_name_supported(selection.name, selection.name_length))
+          return SHELL_DEP_EPARSE;
+        selected = "";
+        selected_length = 0;
+        identity = 0;
+      } else {
+        selected = binding->word.first;
+        selected_length = binding->word.first_length;
+        identity = (uintptr_t)binding;
+        if (!dep_for_parameter_select(&selection, &selected, &selected_length,
+                                      decimal))
+          return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                               : SHELL_DEP_EPARSE;
+      }
     } else if (parameter.kind == SHELL_WORD_FRAGMENT_ARITHMETIC) {
       size_t start, length, after;
       if (!shell_source_arithmetic_content(word->start, word->len,
@@ -19560,9 +19574,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       uint64_t magnitude = (uint64_t)result.value;
       selected = dep_for_decimal_value(negative ? 0u - magnitude : magnitude,
                                        negative, decimal, &selected_length);
-      /* The source word already identifies this constant fragment. It has
-       * no scalar dependency, so reserve a non-source offset as its key. */
-      identity = SIZE_MAX;
+      /* The immutable source word identifies this constant fragment. Zero
+       * is not a retained binding address. */
+      identity = 0;
     } else {
       return SHELL_DEP_EPARSE;
     }
@@ -19642,8 +19656,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       *value = cached->value;
       return SHELL_DEP_OK;
     }
-    size_t *stored = shell_source_scratch_take_array(
-        plan.count, sizeof(*stored), _Alignof(size_t));
+    uintptr_t *stored = shell_source_scratch_take_array(
+        plan.count, sizeof(*stored), _Alignof(uintptr_t));
     if (!stored)
       return SHELL_DEP_EWORKSPACE;
     memcpy(stored, plan.identities, plan.count * sizeof(*stored));
@@ -19668,8 +19682,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
 }
 
 /* A cache belongs to one lowering operation on immutable source. A single
- * parameter is keyed by its binding position and decoded affixes; a composed
- * word is keyed by its occurrence and all participating binding positions.
+ * parameter is keyed by its retained binding identity and decoded affixes;
+ * a composed word is keyed by its occurrence and all participating identities.
  * The caller finishes a new entry before replay proceeds or aborts lowering
  * on failure. Standalone iteration preparation can pass NULL for the cache. */
 static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
@@ -19726,7 +19740,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   dep_loop_cached_word_t *cached = NULL;
   if (cache) {
     dep_loop_word_lookup_t lookup = {
-        .key = {.binding_start = binding->source_start,
+        .key = {.binding_identity = (uintptr_t)binding,
                 .prefix = prefix,
                 .suffix = suffix},
         .word = word->start,
@@ -22444,9 +22458,6 @@ static SHELL_NONNULL(1) shell_dep_error_t
   for (size_t i = 0; i < count; ++i) {
     const shell_dep_entry_scalar_t *fact = &entry[i];
     values[i] = (shell_dep_for_binding_t){0};
-    /* Source offsets, entry identities and constant arithmetic's SIZE_MAX
-     * sentinel occupy disjoint key spaces (checked at the public boundary). */
-    values[i].source_start = SIZE_MAX - 1 - i;
     if (!shell_source_work_charge(fact->name_len))
       return SHELL_DEP_ETRUNC;
     if (fact->value) {
@@ -22732,6 +22743,89 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* An explicit nonliteral list is admitted only when each source word is
+ * proved to yield exactly one field. Resolve every word against the same
+ * pre-loop scalar state: assigning the target cannot change later list words.
+ * Retain a fresh binding per word and visit, even for the same source span. */
+static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
+    dep_loop_resolve_list(dep_loop_script_t *script,
+                          const shell_loop_span_t *span, dep_for_list_t *list,
+                          size_t *count) {
+  const char *source = script->source;
+  if (shell_source_prefix_identifier_end(source, span->name_end,
+                                         span->name_start) != span->name_end)
+    return SHELL_DEP_EPARSE;
+  size_t name_bytes = span->name_end - span->name_start;
+  if (!list->name) {
+    char *name = shell_source_scratch_take(name_bytes);
+    size_t length;
+    if (!name)
+      return SHELL_DEP_EWORKSPACE;
+    if (shell_process_write_word_value(source + span->name_start, name_bytes,
+                                       name, name_bytes,
+                                       &length) != SHELL_PROCESS_OK)
+      return SHELL_DEP_EPARSE;
+    list->name = name;
+    list->name_length = length;
+  }
+  if (!dep_for_name_supported(list->name, list->name_length))
+    return SHELL_DEP_EPARSE;
+  shell_dep_for_binding_t *bindings = shell_source_scratch_take_array(
+      DEP_FOR_ITERATION_LIMIT, sizeof(*bindings),
+      _Alignof(shell_dep_for_binding_t));
+  if (!bindings)
+    return SHELL_DEP_EWORKSPACE;
+  *count = 0;
+  for (size_t cursor = span->words_start; cursor < span->words_end;) {
+    size_t start, end;
+    if (!shell_tokenizer_for_list_word(source, span->words_end, cursor, &start,
+                                       &end))
+      return SHELL_DEP_EPARSE;
+    if (start == end)
+      break;
+    if (*count == DEP_FOR_ITERATION_LIMIT)
+      return SHELL_DEP_EUNMODELED;
+    shell_dep_for_binding_t *binding = &bindings[(*count)++];
+    binding->source_start = start;
+    binding->source_end = end;
+    if (shell_source_word_has_dynamic_syntax_in_context(
+            source + start, end - start, SHELL_SOURCE_WORD_FOR_LIST)) {
+      dep_token_t word = {source + start, (uint32_t)(end - start)};
+      const shell_dep_word_value_t *value;
+      shell_dep_error_t status = dep_for_argument_value(
+          &word, script->variables, script->variable_count, true, NULL, &value);
+      if (status != SHELL_DEP_OK)
+        return status;
+      binding->word = *value;
+      binding->word.loop_plain =
+          dep_for_plain_bytes(value->first, value->first_length);
+    } else {
+      size_t payload, written;
+      char *bytes;
+      if (shell_process_measure_word_value(source + start, end - start,
+                                           &payload) != SHELL_PROCESS_OK)
+        return SHELL_DEP_EPARSE;
+      shell_dep_error_t status =
+          dep_for_word_record(payload, &binding->word, &bytes);
+      if (status != SHELL_DEP_OK)
+        return status;
+      if (shell_process_write_word_value(source + start, end - start, bytes,
+                                         payload,
+                                         &written) != SHELL_PROCESS_OK ||
+          written != payload)
+        return SHELL_DEP_EPARSE;
+      dep_for_measure_display(&binding->word, &binding->word.loop_plain);
+    }
+    cursor = end;
+  }
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (shell_source_scratch_exhausted())
+    return SHELL_DEP_EWORKSPACE;
+  list->values = bindings;
+  return SHELL_DEP_OK;
+}
+
 /* Source framing already collected valid compound spans in opening order.
  * Split only at complete child compounds. A connector or redirect that couples
  * a loop to a neighboring segment fails ordinary segment admission. */
@@ -22744,19 +22838,27 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (span->kind != SHELL_LOOP_FOR_LIST)
     return dep_compile_guarded_loop(script, span);
   const char *source = script->source;
-  shell_dep_error_t status = dep_for_check_list(source, span);
-  if (status != SHELL_DEP_OK)
-    return status;
-  if (!span->literal_word_count) {
-    dep_loop_skip_list(script, span->body_end);
-    return SHELL_DEP_OK;
-  }
   size_t span_index = (size_t)(span - script->spans);
   dep_for_list_t *list = &script->lists[span_index];
-  if (!list->name) {
-    status = dep_for_decode_list(source, span, list);
+  size_t count = span->literal_word_count;
+  shell_dep_error_t status;
+  if (span->literal) {
+    status = dep_for_check_list(source, span);
     if (status != SHELL_DEP_OK)
       return status;
+    if (count && !list->name) {
+      status = dep_for_decode_list(source, span, list);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+  } else {
+    status = dep_loop_resolve_list(script, span, list, &count);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  if (!count) {
+    dep_loop_skip_list(script, span->body_end);
+    return SHELL_DEP_OK;
   }
   if (!dep_for_name_supported(list->name, list->name_length))
     return SHELL_DEP_EPARSE;
@@ -22779,7 +22881,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     script->variable_count++;
   }
   const size_t body_index = script->next_span;
-  for (size_t j = 0; j < span->literal_word_count; ++j) {
+  for (size_t j = 0; j < count; ++j) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
     if (++script->visits[span_index] > DEP_SCRIPT_UNROLL_LIMIT ||
         script->assignment_count == SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT)
@@ -22788,6 +22890,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     dep_loop_variable_t *binding = &script->variables[variable];
     const shell_dep_for_binding_t *value = &list->values[j];
+    if (value->word.first_length > UINT32_MAX)
+      return SHELL_DEP_ETRUNC;
     binding->value = value;
     size_t a = script->assignment_count++;
     script->assignments[a] = (shell_dep_scalar_assignment_t){
@@ -22965,7 +23069,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t dep_standalone_loop_graph(
   if (parsed != SHELL_OK)
     return dep_stop_graph_construction(
         out, parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE);
-  if (!count || spans[0].start != opening)
+  if (opening == length || (count && spans[0].start < opening))
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
   /* A declaration can own body bytes beyond a skipped list or compound.
    * Until SAIR carries those deferred spans, never reinterpret them as
@@ -23070,7 +23174,6 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
    * segment is a parse failure, not the public caller's input error. */
   if (limits->cwd_buf_size == 1 ||
       (entry_mode && (cmd_len == 0 || cmd_len > UINT32_MAX ||
-                      cmd_len > SIZE_MAX - SHELL_MAX_GROUPS - 1 ||
                       entry_count > SHELL_MAX_GROUPS ||
                       (entry != NULL) != (entry_count != 0)))) {
     out->node_count = out->edge_count = 0;
@@ -23105,11 +23208,8 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
       fast && fast->status == SHELL_STATUS_TRUNCATED && fast->count;
   bool try_loop = !fast || fast->status == SHELL_STATUS_OK || range_limit;
   size_t opening = try_loop ? shell_analysis_loop_start(cmd, cmd_len) : cmd_len;
-  if (entry_mode && try_loop && opening == cmd_len) {
-    size_t start = shell_source_skip_list_trivia(cmd, cmd_len, 0);
-    if (shell_source_match_plain_word(cmd, cmd_len, start, "if", 2, NULL))
-      opening = start;
-  }
+  if (entry_mode && try_loop)
+    opening = shell_source_skip_list_trivia(cmd, cmd_len, 0);
   bool loop = opening != cmd_len;
   shell_dep_error_t status;
   if (loop) {
@@ -23158,12 +23258,20 @@ shell_dep_error_t shell_dep_graph_parse(const char *cmd, size_t cmd_len,
                               NULL, NULL, NULL, false, NULL, 0);
 }
 
+shell_dep_error_t shell_dep_graph_parse_entry_ir(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir) {
+  return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
+                              NULL, NULL, ir, true, entry, entry_count);
+}
+
 shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out) {
-  return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
-                              NULL, NULL, NULL, true, entry, entry_count);
+  return shell_dep_graph_parse_entry_ir(cmd, cmd_len, initial_cwd, limits,
+                                        entry, entry_count, out, NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_fast(

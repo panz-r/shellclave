@@ -1519,25 +1519,29 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
     SHELL_NONNULL(1, 5);
 
 /* Opt in to bounded SAIR analysis with explicit entry scalar facts. This
- * admits loop-led scripts and leading if/elif/else compounds under the
- * same bounded, stable-command contract. entry_count <= SHELL_MAX_GROUPS
- * (currently 64); distinct names only. NULL array is valid iff count is zero.
- * Facts describe the shell-visible entry state, not the raw host environment;
- * no getenv(), environment import, or startup execution is performed.
- * As for source-only replay, the caller must establish the executor
- * contract (ordinary scalar variables, default IFS, stable command lookup
- * and no unmodeled shell option/trap effects); these facts do not override it.
- * Unknown reached guard operands return EUNMODELED with no graph; unknown
- * ordinary expansions also fail closed. Explicitly absent variables may be
- * used with the supported default/alternate operators, not direct expansion
- * or substring/length/trim operators. A loop assignment replaces the fact.
- * The combined number of entry names and reached assigned names is bounded
- * by SHELL_MAX_GROUPS. Values, work and output remain workspace/budget limited.
- * Only complete successful graphs borrow entry_scalars; on failure the
- * pointer and count are cleared. Do not use a graph with entry assumptions
- * for a different entry state. Existing source-only and anomaly entry points
- * do not consume these facts; they retain their unknown-entry behavior.
- * All other graph storage, source, and executor preconditions apply. */
+ * admits stable simple-command lists and their mixtures with explicit for,
+ * while/until and if/elif/else compounds under the bounded replay contract.
+ * entry_count <= SHELL_MAX_GROUPS (currently 64); distinct names only. NULL
+ * array is valid iff count is zero. Facts describe the shell-visible entry
+ * state, not the raw host environment; no getenv(), environment import, or
+ * startup execution is performed. As for source-only replay, the caller must
+ * establish the executor contract (ordinary scalar variables, default IFS,
+ * stable command lookup and no unmodeled shell option/trap effects); these
+ * facts do not override it. Unknown reached guard operands return EUNMODELED
+ * with no graph; unknown ordinary expansions also fail closed, except
+ * value-independent selections such as an empty alternate operand (${name+} or
+ * ${name:+}). Explicitly absent variables may be used with the supported
+ * default/alternate operators, not direct expansion or substring/length/trim
+ * operators. A loop assignment replaces the fact. The combined number of entry
+ * names and reached assigned names is bounded by SHELL_MAX_GROUPS. An explicit
+ * for list may contain words proved to yield one field, evaluated against the
+ * state before any iteration assignment. Values, work and output remain
+ * workspace/budget limited. Only complete successful graphs borrow
+ * entry_scalars; on failure the pointer and count are cleared. Do not use a
+ * graph with entry assumptions for a different entry state. Existing
+ * source-only entry points do not consume these facts; they retain their
+ * unknown-entry behavior. All other graph storage, source, and executor
+ * preconditions apply. */
 shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,

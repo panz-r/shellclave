@@ -215,9 +215,19 @@ inline int scalar_word(const char *word, size_t length,
           binding = state[i];
           break;
         }
-      if (!binding)
-        equal = false;
-      else {
+      if (!binding) {
+        if (op == '+' && !operand_length)
+          consume("", 0);
+        else
+          equal = false;
+      } else if (!binding->value) {
+        if (op == '-')
+          consume(word + operand_start, operand_length);
+        else if (op == '+')
+          consume("", 0);
+        else
+          equal = false;
+      } else {
         const char *selected = binding->value;
         size_t selected_length = binding->value_len;
         std::string decimal;
@@ -975,6 +985,76 @@ inline example generate_scalar_branches(uint8_t form, uint8_t values,
     ex.command({"echo", "p/tail-" + v});
   }
   ex.command({"echo", "p/final-" + last});
+  return ex;
+}
+
+/* Independently snapshot every inner header before assigning its target.
+ * Include shadowing: the second header word must see the *old* binding.
+ * Repeated lexical headers with different outer values exercise cache keys. */
+inline example generate_headers(uint8_t form, uint8_t values, uint8_t counts) {
+  static const char *const pool[] = {"a", "",    "b",  "a b",
+                                     "*", "p/q", "-n", "!"};
+  std::vector<std::string> outer;
+  example ex;
+  bool shadow = form & 1, reverse = form & 2, bracket = form & 4;
+  unsigned op = (form >> 3) % 4;
+  bool invert = form & 32;
+  std::string name = shadow ? "x" : "y";
+  ex.source = "for x in";
+  for (unsigned i = 0; i < 1u + counts % 3; ++i) {
+    outer.emplace_back(pool[(values + (form & 64 ? 0 : i)) % 8]);
+    ex.source += " " + quote(outer.back());
+  }
+  ex.source += "; do for " + name + " in ";
+  ex.source += reverse ? "\"p/$x\" \"$x\"" : "\"$x\" \"p/$x\"";
+  std::string ref = "\"$" + name + "\"";
+  std::string pred = op == 0   ? "! -z " + ref
+                     : op == 1 ? ref + " -a yes"
+                     : op == 2 ? ref + " -o ''"
+                               : "! " + ref + " = p/a";
+  ex.source += "; do if ";
+  if (invert)
+    ex.source += "! ";
+  ex.source += (bracket ? "[ " : "test ") + pred + (bracket ? " ]" : "") +
+               "; then cat \"r/$" + name +
+               "\"; else cat p/empty; fi; done; done";
+  for (const auto &v : outer) {
+    ex.assign("x", v);
+    std::vector<std::string> header = {v, "p/" + v};
+    if (reverse)
+      std::reverse(header.begin(), header.end());
+    for (const auto &w : header) {
+      ex.assign(name, w);
+      std::vector<std::string> args = {bracket ? "[" : "test"};
+      if (op == 0) {
+        args.push_back("!");
+        args.push_back("-z");
+        args.push_back(w);
+      }
+      if (op == 1) {
+        args.push_back(w);
+        args.push_back("-a");
+        args.push_back("yes");
+      }
+      if (op == 2) {
+        args.push_back(w);
+        args.push_back("-o");
+        args.push_back("");
+      }
+      if (op == 3) {
+        args.push_back("!");
+        args.push_back(w);
+        args.push_back("=");
+        args.push_back("p/a");
+      }
+      if (bracket)
+        args.push_back("]");
+      ex.reads.emplace_back(ex.argv.size(), name);
+      ex.command(std::move(args), false, false, invert);
+      bool result = op == 3 ? w != "p/a" : !w.empty();
+      ex.command({"cat", result != invert ? "r/" + w : "p/empty"});
+    }
+  }
   return ex;
 }
 
