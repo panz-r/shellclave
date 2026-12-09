@@ -5113,6 +5113,8 @@ struct resolved_fuzz_context {
   std::vector<uint8_t> seen;
   const char *payload;
   size_t payload_length;
+  size_t fail_at = 1;
+  bool failure_delivered = false;
 };
 
 static shell_expand_status_t
@@ -5132,8 +5134,11 @@ resolved_fuzz_word(const shell_expand_word_request_t *request,
   fixture->calls++;
   *netargv = fixture->payload;
   *length = fixture->payload_length;
-  if (fixture->mode == 0)
+  if (fixture->mode == 0 ||
+      (fixture->mode >= 5 && fixture->calls != fixture->fail_at))
     return SHELL_EXPAND_UNRESOLVED;
+  if (fixture->mode >= 5)
+    fixture->failure_delivered = true;
   if (fixture->mode == 6)
     return SHELL_EXPAND_FAILED;
   return SHELL_EXPAND_RESOLVED;
@@ -5162,6 +5167,7 @@ static int test_resolved_depgraph(const char *input, size_t length,
       input,   length, (uint8_t)(selector % 7),
       false,   0,      std::vector<uint8_t>(length),
       nullptr, 0};
+  fixture.fail_at = 1 + (selector / 7) % 4;
   switch (fixture.mode) {
   case 0:
   case 1:
@@ -5183,6 +5189,14 @@ static int test_resolved_depgraph(const char *input, size_t length,
   default:
     break; /* Empty successful expansion, or explicit callback failure. */
   }
+  /* The callback contract supplies an explicit-length immutable buffer, not
+   * a C string. Put its end at the allocation boundary for sanitizer builds. */
+  std::unique_ptr<char[]> exact_payload;
+  if (fixture.payload_length) {
+    exact_payload.reset(new char[fixture.payload_length]);
+    memcpy(exact_payload.get(), fixture.payload, fixture.payload_length);
+    fixture.payload = exact_payload.get();
+  }
   shell_dep_graph_t graph = {};
   uint8_t unresolved[SHELL_DEP_MAX_NODES];
   memset(unresolved, 0xff, sizeof(unresolved));
@@ -5191,7 +5205,7 @@ static int test_resolved_depgraph(const char *input, size_t length,
                                      resolved_fuzz_word, &fixture, unresolved);
   if (fixture.invalid_request ||
       validate_depgraph(input, length, error, &graph, &limits) ||
-      (fixture.calls && fixture.mode >= 5 && error != SHELL_DEP_EEXPAND))
+      (fixture.failure_delivered && error != SHELL_DEP_EEXPAND))
     return 1;
   for (size_t i = 0; i < SHELL_DEP_MAX_NODES; i++) {
     if (unresolved[i] > 1 || (i >= graph.node_count && unresolved[i]))
@@ -5712,6 +5726,31 @@ static int test_depgraph(const char *input, size_t length, const char *cwd) {
     }
   }
   return 0;
+}
+
+/* Work exhaustion is not ordinary graph-capacity truncation: it cannot
+ * publish even a structurally valid prefix. Vary the budget independently
+ * of the input's graph capacities and inspect all retained output fields. */
+static int test_depgraph_work_limit(const char *input, size_t length,
+                                    const char *cwd, uint8_t selector) {
+  shell_dep_limits_t limits;
+  if (!fuzz_dep_limits(nullptr, length, &limits))
+    return 1;
+  std::unique_ptr<shell_dep_graph_t> graph(new shell_dep_graph_t{});
+  shell_source_work_begin(length);
+  shell_source_work_limit((length + 1) * static_cast<size_t>(selector));
+  shell_dep_error_t error =
+      shell_dep_graph_parse(input, length, cwd, &limits, graph.get());
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_work_end();
+  if (exhausted &&
+      (error != SHELL_DEP_ETRUNC ||
+       graph->status !=
+           (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT) ||
+       graph->node_count || graph->edge_count || graph->cwd_buf.len ||
+       graph->scalar_assignments || graph->scalar_assignment_count))
+    return 1;
+  return validate_depgraph(input, length, error, graph.get(), &limits);
 }
 
 // Test full parser
@@ -10028,6 +10067,21 @@ static void run_fixed_oracles() {
                 selector, truncate);
         abort();
       }
+  /* Exercise failures after earlier unresolved requests, not only the first
+   * callback. The first command publishes a dynamic path before a later
+   * expansion can fail. */
+  const char *late_failure =
+      "cat <\"$IN\"; echo \"$V\" >\"$OUT\"; echo \"$OTHER\"";
+  for (uint8_t ordinal = 0; ordinal < 4; ordinal++)
+    for (uint8_t mode : {5, 6})
+      if (test_resolved_depgraph(late_failure, strlen(late_failure),
+                                 "/workspace", mode + 7 * ordinal, false))
+        abort();
+  const char *work_source = "x=1; { echo \"$(cat <f)\"; } >out";
+  for (uint8_t budget : {0, 1, 16, 64, 128, 255})
+    if (test_depgraph_work_limit(work_source, strlen(work_source), "/workspace",
+                                 budget))
+      abort();
   fixed_oracle_phase("complete");
 }
 
@@ -11064,6 +11118,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   run_check("draft document",
             test_draft_source(draft_document.data(), draft_document.size()));
   run_check("dependency graph", test_depgraph(span, cmd.size(), cwd));
+  if (!size || (data[0] & 7) == 0)
+    run_check("dependency graph work limit",
+              test_depgraph_work_limit(span, cmd.size(), cwd,
+                                       size ? data[size - 1] : 0));
   /* Inspect the retained IR of arbitrary loop-led input once, not for each
    * of the generic graph capacity variants above. */
   if (shell_analysis_loop_start(span, cmd.size()) < cmd.size()) {
