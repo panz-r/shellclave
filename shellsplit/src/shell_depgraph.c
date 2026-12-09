@@ -18299,8 +18299,11 @@ static SHELL_NONNULL(1, 3) bool dep_partial_stage_complete(
         missing_redirect = true;
       tail = after;
     }
-    if (tail >= retained_end)
-      return !missing_redirect;
+    if (tail >= retained_end) {
+      if (missing_redirect)
+        return false;
+      retained_end = tail;
+    }
   }
   if (retained_end && retained_end < length &&
       source[retained_end - 1] == '\\' && source[retained_end] == '\n')
@@ -18312,7 +18315,12 @@ static SHELL_NONNULL(1, 3) bool dep_partial_stage_complete(
   shell_lex_redirect_t redirect;
   if (shell_source_redirect_at(source, next, length, &redirect))
     return false;
-  return strchr(";\n|&#", source[next]) != NULL;
+  /* A pipeline or AND/OR list is one asynchronous/timing unit. Its
+   * omitted suffix can change the retained prefix's execution context. */
+  if (source[next] == '|' ||
+      shell_source_match_logical_punctuation(source, length, next, "&&", NULL))
+    return false;
+  return strchr(";\n&#", source[next]) != NULL;
 }
 
 static SHELL_NONNULL(1) uint32_t
