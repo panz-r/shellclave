@@ -705,7 +705,7 @@ static bool parse_variable(shell_tokenizer_state_t *state, shell_token_t *token,
 bool shell_tokenizer_token_has_variable(const shell_token_t *token) {
   if (token->length == 0)
     return false;
-  shell_source_variable_scan_t scan = {0};
+  shell_source_variable_scan_t scan = {.skip_unsupported_parameter = true};
   size_t start = 0, after = 0;
   return shell_source_next_variable_expansion(token->start, token->length,
                                               &scan, &start, &after);
