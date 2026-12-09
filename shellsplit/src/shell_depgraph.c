@@ -5472,6 +5472,11 @@ _Static_assert(DEP_LOOP_WORD_CACHE_CAPACITY <= UINT16_MAX,
 typedef struct {
   size_t binding_start;
   size_t prefix, suffix;
+  /* Multi-parameter keys include the immutable word occurrence and every
+   * participating binding identity, in parameter order. */
+  const char *source_word;
+  const size_t *bindings;
+  size_t binding_count;
 } dep_loop_word_key_t;
 
 typedef struct {
@@ -18961,7 +18966,7 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   return value ? value : &absent;
 }
 
-/* The surrounding double quotes and the one active parameter have already
+/* The surrounding double quotes and active parameters have already
  * been framed. Project only a literal gap inside those quotes. */
 static SHELL_NONNULL(1) size_t
     dep_for_quoted_gap(const char *word, size_t start, size_t end, char *out) {
@@ -19037,6 +19042,21 @@ static SHELL_NONNULL(1, 3) int dep_loop_word_compare(const void *context,
   const dep_loop_word_key_t *left = &cached->key;
   const dep_loop_word_lookup_t *lookup = pending;
   const dep_loop_word_key_t *right = &lookup->key;
+  if ((left->source_word != NULL) != (right->source_word != NULL))
+    return left->source_word ? 1 : -1;
+  if (left->source_word) {
+    if (left->source_word != right->source_word)
+      return left->source_word < right->source_word ? -1 : 1;
+    if (left->binding_count != right->binding_count)
+      return left->binding_count < right->binding_count ? -1 : 1;
+    for (size_t i = 0; i < left->binding_count; ++i) {
+      if (!shell_source_work_charge(1))
+        return 0;
+      if (left->bindings[i] != right->bindings[i])
+        return left->bindings[i] < right->bindings[i] ? -1 : 1;
+    }
+    return 0;
+  }
   if (left->binding_start != right->binding_start)
     return left->binding_start < right->binding_start ? -1 : 1;
   if (left->prefix != right->prefix)
@@ -19053,8 +19073,134 @@ static SHELL_NONNULL(1, 3) int dep_loop_word_compare(const void *context,
       value->first + value->first_length - left->suffix);
 }
 
-/* A cache belongs to one lowering operation on immutable source. The key is
- * the binding's source position and the decoded bytes on either side of it.
+static SHELL_NONNULL(1, 3) const shell_dep_for_binding_t *dep_for_find_binding(
+    const dep_loop_variable_t *variables, size_t variable_count,
+    const char *name, size_t name_length) {
+  for (size_t i = 0; i < variable_count; ++i) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+    if (variables[i].name_length != name_length)
+      continue;
+    if (!shell_source_work_charge(name_length))
+      return NULL;
+    if (memcmp(name, variables[i].name, name_length) == 0)
+      return variables[i].value;
+  }
+  return NULL;
+}
+
+/* A bounded composition is a single wholly double-quoted word. Each active
+ * fragment must be a plain parameter with an established literal binding.
+ * Do not interpret substituted bytes as shell source a second time. */
+enum { DEP_LOOP_WORD_PARAMETER_LIMIT = 16 };
+
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_for_composed_argument(const dep_token_t *word,
+                              const dep_loop_variable_t *variables,
+                              size_t variable_count,
+                              dep_loop_word_cache_t *cache,
+                              const shell_dep_word_value_t **value) {
+  size_t end;
+  if (word->start[0] != '"' ||
+      !shell_source_skip_complete_quoted_text(word->start, word->len, 0, '"',
+                                              &end) ||
+      end != word->len)
+    return SHELL_DEP_EPARSE;
+  if (!shell_source_work_charge(word->len))
+    return SHELL_DEP_ETRUNC;
+  shell_word_fragment_view_t fragments[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  const shell_dep_for_binding_t *bindings[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  size_t identities[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t parameter;
+  size_t count = 0, payload = 0, cursor = 1;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &parameter)) {
+    const char *name;
+    size_t name_length;
+    if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        parameter.quote != '"' ||
+        !shell_source_word_parameter_name(word->start + parameter.start,
+                                          parameter.after - parameter.start,
+                                          &name, &name_length))
+      return SHELL_DEP_EPARSE;
+    if (count == DEP_LOOP_WORD_PARAMETER_LIMIT)
+      return SHELL_DEP_EUNMODELED;
+    const shell_dep_for_binding_t *binding =
+        dep_for_find_binding(variables, variable_count, name, name_length);
+    if (!binding)
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EPARSE;
+    size_t gap = dep_for_quoted_gap(word->start, cursor, parameter.start, NULL);
+    if (gap > SIZE_MAX - payload ||
+        binding->word.first_length > SIZE_MAX - payload - gap)
+      return SHELL_DEP_ETRUNC;
+    payload += gap + binding->word.first_length;
+    fragments[count] = parameter;
+    bindings[count] = binding;
+    identities[count++] = binding->source_start;
+    cursor = parameter.after;
+  }
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  size_t suffix = dep_for_quoted_gap(word->start, cursor, end - 1, NULL);
+  if (suffix > SIZE_MAX - payload)
+    return SHELL_DEP_ETRUNC;
+  payload += suffix;
+
+  dep_loop_cached_word_t *cached = NULL;
+  if (cache) {
+    dep_loop_word_lookup_t lookup = {.key = {.source_word = word->start,
+                                             .bindings = identities,
+                                             .binding_count = count}};
+    uint32_t candidate = cache->count + 1, match = 0;
+    cache->root = shell_avl_insert(
+        cache->index, cache->root, candidate, DEP_LOOP_WORD_CACHE_CAPACITY,
+        dep_loop_word_compare, cache, &lookup, &match);
+    if (!match || shell_source_work_exhausted())
+      return SHELL_DEP_ETRUNC;
+    cached = &cache->words[match - 1];
+    if (match != candidate) {
+      *value = cached->value;
+      return SHELL_DEP_OK;
+    }
+    size_t *stored = shell_source_scratch_take_array(count, sizeof(*stored),
+                                                     _Alignof(size_t));
+    if (!stored)
+      return SHELL_DEP_EWORKSPACE;
+    memcpy(stored, identities, count * sizeof(*stored));
+    cached->key = lookup.key;
+    cached->key.bindings = stored;
+    cache->count++;
+  }
+  shell_dep_word_value_t *entry = shell_source_scratch_take_array(
+      1, sizeof(*entry), _Alignof(shell_dep_word_value_t));
+  if (!entry)
+    return SHELL_DEP_EWORKSPACE;
+  char *bytes;
+  shell_dep_error_t error = dep_for_word_record(payload, entry, &bytes);
+  if (error != SHELL_DEP_OK)
+    return error;
+  cursor = 1;
+  size_t used = 0;
+  for (size_t i = 0; i < count; ++i) {
+    used += dep_for_quoted_gap(word->start, cursor, fragments[i].start,
+                               bytes + used);
+    const shell_dep_word_value_t *binding = &bindings[i]->word;
+    memcpy(bytes + used, binding->first, binding->first_length);
+    used += binding->first_length;
+    cursor = fragments[i].after;
+  }
+  (void)dep_for_quoted_gap(word->start, cursor, end - 1, bytes + used);
+  dep_for_measure_display(entry);
+  if (cached)
+    cached->value = entry;
+  *value = entry;
+  return SHELL_DEP_OK;
+}
+
+/* A cache belongs to one lowering operation on immutable source. A single
+ * parameter is keyed by its binding position and decoded affixes; a composed
+ * word is keyed by its occurrence and all participating binding positions.
  * The caller finishes a new entry before replay proceeds or aborts lowering
  * on failure. Standalone iteration preparation can pass NULL for the cache. */
 static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
@@ -19072,24 +19218,16 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
       !shell_source_word_parameter_name(word->start + parameter.start,
                                         parameter.after - parameter.start,
-                                        &name, &name_length) ||
-      shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
+                                        &name, &name_length))
     return SHELL_DEP_EPARSE;
+  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
+    return dep_for_composed_argument(word, variables, variable_count, cache,
+                                     value);
 
-  const shell_dep_for_binding_t *binding = NULL;
-  for (size_t i = 0; i < variable_count; ++i) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
-    if (variables[i].name_length != name_length)
-      continue;
-    if (!shell_source_work_charge(name_length))
-      return SHELL_DEP_ETRUNC;
-    if (memcmp(name, variables[i].name, name_length) == 0) {
-      binding = variables[i].value;
-      break;
-    }
-  }
+  const shell_dep_for_binding_t *binding =
+      dep_for_find_binding(variables, variable_count, name, name_length);
   if (!binding)
-    return SHELL_DEP_EPARSE;
+    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
 
   bool quoted = parameter.quote == '"';
   size_t prefix = 0, suffix = 0, end;
@@ -19116,7 +19254,9 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   dep_loop_cached_word_t *cached = NULL;
   if (cache) {
     dep_loop_word_lookup_t lookup = {
-        .key = {binding->source_start, prefix, suffix},
+        .key = {.binding_start = binding->source_start,
+                .prefix = prefix,
+                .suffix = suffix},
         .word = word->start,
         .prefix_end = parameter.start,
         .suffix_start = parameter.after,

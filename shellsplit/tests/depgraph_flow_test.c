@@ -2377,6 +2377,66 @@ static void check_loop_anomaly_amplified_values(void) {
   shell_netstring_buffer_free(&typed);
 }
 
+static void check_sair_composed_values(void) {
+  static const char source[] =
+      "for a in '' 'a b' '$literal'; do for b in '*' z; do "
+      "echo \"pre:${a}\\$-${b}${a}:post\"; done; done";
+  static const char *const expected[] = {"pre:$-*:post",
+                                         "pre:$-z:post",
+                                         "pre:a b$-*a b:post",
+                                         "pre:a b$-za b:post",
+                                         "pre:$literal$-*$literal:post",
+                                         "pre:$literal$-z$literal:post"};
+  shell_dep_limits_t limits;
+  if (!shellsplit_test_dep_limits(NULL, &limits)) {
+    CHECK(false);
+    return;
+  }
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  CHECK(shell_dep_graph_parse_with_fast_resolver(
+            source, sizeof(source) - 1, "/tmp", &limits, NULL, &graph, NULL,
+            NULL, &ir) == SHELL_DEP_OK);
+  CHECK(ir.count == 6 && shell_dep_graph_validate(&graph).valid);
+  const char *word = strstr(source, "\"pre:");
+  for (size_t i = 0; i < ir.count && i < 6; ++i) {
+    const shell_dep_word_value_t *value =
+        shell_analysis_argument_lookup(&ir.segments[i].arguments, word);
+    CHECK(value && value->count == 1);
+    if (value)
+      CHECK(value->first_length == strlen(expected[i]) &&
+            !memcmp(value->first, expected[i], value->first_length));
+  }
+  /* A cache hit must not depend on unrelated changing variables. */
+  static const char repeated[] =
+      "for a in X; do for unused in 1 2; do echo \"${a}${a}\"; done; done";
+  CHECK(shell_dep_graph_parse_with_fast_resolver(
+            repeated, sizeof(repeated) - 1, "/tmp", &limits, NULL, &graph, NULL,
+            NULL, &ir) == SHELL_DEP_OK);
+  CHECK(ir.count == 2);
+  if (ir.count == 2) {
+    word = strstr(repeated, "\"${a}");
+    const shell_dep_word_value_t *a =
+        shell_analysis_argument_lookup(&ir.segments[0].arguments, word);
+    const shell_dep_word_value_t *b =
+        shell_analysis_argument_lookup(&ir.segments[1].arguments, word);
+    CHECK(a && a == b && a->first_length == 2 && !memcmp(a->first, "XX", 2));
+  }
+  char bound[256] = "for i in a; do echo \"";
+  size_t end = strlen(bound);
+  for (size_t i = 0; i < 16; ++i) {
+    memcpy(bound + end, "${i}", 4);
+    end += 4;
+  }
+  memcpy(bound + end, "\"; done", 8);
+  CHECK(shell_dep_graph_parse(bound, end + 7, "/tmp", &limits, &graph) ==
+        SHELL_DEP_OK);
+  memcpy(bound + end, "${i}\"; done", 12);
+  CHECK(shell_dep_graph_parse(bound, end + 11, "/tmp", &limits, &graph) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(!graph.node_count && !graph.edge_count && !graph.scalar_assignments);
+}
+
 #undef CHECK
 
 int main(int argc, char **argv) {
@@ -2396,6 +2456,7 @@ int main(int argc, char **argv) {
   check_loop_recovery_and_workspace();
   check_loop_admission_effects_and_capacity();
   check_loop_anomaly_amplified_values();
+  check_sair_composed_values();
   status |= run_flow(argc, argv);
   status |= run_scaling(argc, argv);
   return status != 0;
