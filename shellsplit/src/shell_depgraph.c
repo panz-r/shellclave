@@ -22049,7 +22049,9 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
   shell_dep_error_t status =
       dep_graph_parse_root(cmd, cmd_len, initial_cwd, &graph_limits, NULL, out,
                            &resolver, unresolved_paths, NULL);
-  if (cache.error != SHELL_DEP_OK)
+  if (cache.error != SHELL_DEP_OK &&
+      !(cache.error == SHELL_DEP_ETRUNC && status == SHELL_DEP_ETRUNC &&
+        (out->status & SHELL_DEP_STATUS_WORK_LIMIT)))
     status = dep_stop_graph_construction(out, cache.error);
   return status;
 }
