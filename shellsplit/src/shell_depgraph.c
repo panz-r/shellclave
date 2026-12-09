@@ -26614,7 +26614,7 @@ static void dep_match_parameter_read(const char *name, size_t length,
  * retained observation document has exactly one ENV_READ edge. */
 static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                                          const dep_validation_index_t *index,
-                                         uint32_t isolated_command,
+                                         uint32_t entry_command,
                                          shell_dep_graph_validation_t *result) {
   shell_avl_node_t names[SHELL_DEP_MAX_NODES];
   uint32_t roots[SHELL_DEP_MAX_NODES] = {0};
@@ -26642,7 +26642,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
             &(dep_token_t){node->cmd.tokens[0], node->cmd.token_lens[0]});
     bool lowered_test = direct_test && node->execution_ordinal;
     if (!roots[i] && !lowered_test &&
-        (i != isolated_command || node->type != SHELL_NODE_CMD ||
+        (i != entry_command || node->type != SHELL_NODE_CMD ||
          (node->cmd.kind != SHELL_COMMAND_CONDITIONAL && !direct_test)))
       continue;
     const shell_dep_cmd_t *cmd = &node->cmd;
@@ -26704,7 +26704,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           group ? "GROUP" : "CMD", i);
     if (proved &&
         (lowered_test ||
-         (i == isolated_command && (numeric || terminal || presence_known))) &&
+         (i == entry_command && (numeric || terminal || presence_known))) &&
         !cmd->has_redirections && !cmd->group_depth &&
         replay.expected != index->parameter_env_reads[i])
       dep_validation_error(result, "CMD node %u: missing parameter read", i);
@@ -29333,25 +29333,38 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
   }
 
-  /* A sole, redirect-free command cannot be skipped by an
-   * enclosing control construct. A TIME node measures the sole command,
-   * not a separate execution stage. For the narrowly proved static cases,
-   * require observations, not just agreement of edges that are retained. */
-  uint32_t isolated_command = UINT32_MAX;
+  /* A root entry command cannot be skipped by a preceding list stage.
+   * In the flat, substitution-free subset, its initial observations can be
+   * checked without inferring the effects of any later stage. A sole TIME
+   * measures this command rather than introducing a separate stage. */
+  uint32_t entry_command = UINT32_MAX;
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
-    uint32_t sole = UINT32_MAX;
-    bool isolated = true;
-    for (uint32_t i = 0; i < g->node_count && isolated; ++i) {
+    uint32_t sole = UINT32_MAX, command_count = 0;
+    bool flat = !index.expansion_substitution;
+    bool plain_entries = true;
+    for (uint32_t i = 0; i < g->node_count && flat; ++i) {
       const shell_dep_node_t *node = &g->nodes[i];
       if (node->type == SHELL_NODE_CMD) {
-        isolated = sole == UINT32_MAX;
-        sole = i;
+        ++command_count;
+        plain_entries &= !node->cmd.has_redirections &&
+                         dep_execution_occurrence(node) != NULL;
+        if (sole == UINT32_MAX ||
+            (uintptr_t)dep_execution_occurrence(node) <
+                (uintptr_t)dep_execution_occurrence(&g->nodes[sole]))
+          sole = i;
       } else if (node->type == SHELL_NODE_GROUP ||
-                 node->type == SHELL_NODE_ENDPOINT)
-        isolated = false;
+                 node->type == SHELL_NODE_ENDPOINT) {
+        flat = false;
+      }
     }
-    if (isolated && sole != UINT32_MAX) {
-      isolated_command = sole;
+    if (flat && sole != UINT32_MAX &&
+        (command_count == 1 ||
+         (plain_entries && !g->nodes[sole].execution_ordinal &&
+          !index.list_incoming_edge_count[sole] &&
+          !index.pipe_predecessor_node[sole] &&
+          !index.pipe_successor_node[sole] &&
+          !g->nodes[sole].cmd.backgrounded))) {
+      entry_command = sole;
       const shell_dep_cmd_t *cmd = &g->nodes[sole].cmd;
       if (cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->has_redirections &&
           !cmd->group_depth && !index.command_assignment[sole]) {
@@ -29399,7 +29412,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   }
 
   if (r.valid)
-    dep_validate_parameter_reads(g, &index, isolated_command, &r);
+    dep_validate_parameter_reads(g, &index, entry_command, &r);
 
   /* In a complete flat graph with one brace/subshell group, static argv
    * and no expansion sites or descriptor operands, an execution span

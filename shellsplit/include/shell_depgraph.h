@@ -1900,12 +1900,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * selector when the bounded direct parameter scanner establishes its reference
  * names. Complete ordinary simple commands with a retained static effective
  * target other than export require literal pathname ARG observations, including
- * wrapper targets, skipped stages and stages with redirects.
- * For an isolated, complete, redirect-free command, bounded static
- * proofs also require the corresponding filesystem and single-primary
- * numeric or terminal ENV_READ observations, including when a TIME node
- * measures that sole command. These narrow checks are not a general
- * completeness proof for arbitrary retained graphs. Only the initial CWD
+ * wrapper targets, skipped stages and stages with redirects. Bounded static
+ * proofs also require filesystem and single-primary numeric or terminal
+ * ENV_READ observations for an isolated redirect-free command or the unpiped
+ * foreground entry of a flat, substitution-free redirect-free list. Only the initial CWD
  * identity may have an empty spelling in a complete graph.
  * A retained assignment precedes its owner's argv or belongs to a modeled
  * export argument. A retained list predecessor cannot intervene between a

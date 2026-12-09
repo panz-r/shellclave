@@ -20594,6 +20594,21 @@ TEST(validation_rejects_missing_wrapper_argument) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_entry_observation) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"test -e /a; cat", "[[ -e a ]]; cat",
+                           "[[ -e a && -e b ]]; cat"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    round5_remove_edge(&graph, round4_edge(&graph, SHELL_EDGE_FILE_TEST));
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("false && test -e /a; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_preserves_ambient_source_work) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in /a; do cat $x; done", &graph) == SHELL_DEP_OK);
@@ -20617,6 +20632,7 @@ int main(int argc, char **argv) {
   printf("Basic Commands:\n");
   RUN(validation_rejects_missing_redirected_argument);
   RUN(validation_rejects_missing_wrapper_argument);
+  RUN(validation_rejects_missing_entry_observation);
   RUN(validation_preserves_ambient_source_work);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
