@@ -18593,6 +18593,19 @@ TEST(validation_rejects_lost_initial_cwd_certainty) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_standalone_async_input) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_nth_cmd(&graph, 0);
+  ASSERT(command >= 0 && !graph.nodes[command].cmd.backgrounded);
+  graph.nodes[command].cmd.backgrounded = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 static void round5_remove_edge(shell_dep_graph_t *graph, uint32_t edge) {
   ASSERT(edge < graph->edge_count);
   --graph->edge_count;
@@ -18658,6 +18671,36 @@ TEST(validation_rejects_plain_cwd_absolute_disagreement) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_plain_standard_routes) {
+  shell_dep_graph_t graph;
+  for (uint32_t fd = 0; fd < 3; ++fd) {
+    ASSERT(parse("cat; cat", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t removed = UINT32_MAX;
+    int command = find_nth_cmd(&graph, 1);
+    ASSERT(command >= 0);
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph.edges[e];
+      if ((fd == 0 && edge->type == SHELL_EDGE_READ &&
+           edge->to == (uint32_t)command && edge->target_fd == 0) ||
+          (fd != 0 && edge->type == SHELL_EDGE_WRITE &&
+           edge->from == (uint32_t)command && edge->source_fd == fd)) {
+        removed = e;
+        break;
+      }
+    }
+    round5_remove_edge(&graph, removed);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *controls[] = {"false && cat", "cat | cat",     "cat & cat",
+                            "cat <in; cat", "exec cat; cat", "command cat"};
+  for (size_t i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+    ASSERT(parse(controls[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -18669,6 +18712,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_replay_bridge);
   RUN(validation_rejects_background_replay_stage);
   RUN(validation_rejects_plain_cwd_absolute_disagreement);
+  RUN(validation_rejects_missing_plain_standard_routes);
   RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(loop_replay_normalizes_initial_cwd_once);
@@ -18677,6 +18721,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_guard_replay_ordinal_gap);
   RUN(validation_rejects_noncanonical_cwd_pool);
   RUN(validation_rejects_lost_initial_cwd_certainty);
+  RUN(validation_rejects_missing_standalone_async_input);
   RUN(dot_only_cd_reuses_cwd_identity);
   RUN(child_cwd_initialization_reuses_normalized_identity);
   RUN(child_join_maps_inherited_cwd_directly);
