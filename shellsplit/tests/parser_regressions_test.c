@@ -10157,11 +10157,130 @@ static bool round7_pattern_controls(void) {
   return ok;
 }
 
+static bool round9_case_close_scalar_assignment(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then a=*; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF, SHELL_FEAT_GLOBS,
+      0, 0);
+}
+
+static bool round9_case_close_bracket_pipe(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then a[|]; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GLOBS,
+      SHELL_FEAT_PIPELINE, 1, 0);
+}
+
+static bool round9_case_close_bracket_ampersand(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then a[&]; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GLOBS,
+      SHELL_FEAT_BACKGROUND, 1, 0);
+}
+
+static bool round9_case_close_bracket_redirect(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then a[<<]; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GLOBS,
+      SHELL_FEAT_HEREDOC, 1, 0);
+}
+
+static bool round9_case_close_bracket_blank(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then a[x y]; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GLOBS,
+      0, 1, 0);
+}
+
+static bool round9_case_close_arithmetic(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then ((x)); fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_ARITH |
+          SHELL_FEAT_VARS,
+      0, 0, 0);
+}
+
+static bool round9_case_close_array(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then a=(x); fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_ARRAY,
+      0, 0, 0);
+}
+
+static bool round9_case_close_index_assignment(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then a[i]=*; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_ARRAY,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round9_case_close_parameter_assignment(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then a=${x:-*}; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_VARS,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round9_case_close_declaration(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then declare a=*; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF, SHELL_FEAT_GLOBS,
+      0, 0);
+}
+
+static bool round9_case_close_array_declaration(void) {
+  return check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then declare a=(x); fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_ARRAY,
+      0, 0, 0);
+}
+
+static bool round9_case_close_else(void) {
+  return check_case_lexical_features(
+      "echo $(if :; then case x in x) :;; esac else a=*; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF, SHELL_FEAT_GLOBS,
+      0, 0);
+}
+
+static bool round9_case_close_elif(void) {
+  return check_case_lexical_features(
+      "echo $(if :; then case x in x) :;; esac elif a=*; then :; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF, SHELL_FEAT_GLOBS,
+      0, 0);
+}
+
+static bool round9_case_close_loop_body(void) {
+  return check_case_lexical_features(
+      "echo $(while case x in x) :;; esac do a=*; done)",
+      SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL | SHELL_FEAT_LOOPS,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round9 case close scalar assignment",
+       round9_case_close_scalar_assignment},
+      {"round9 case close bracket pipe", round9_case_close_bracket_pipe},
+      {"round9 case close bracket ampersand",
+       round9_case_close_bracket_ampersand},
+      {"round9 case close bracket redirect",
+       round9_case_close_bracket_redirect},
+      {"round9 case close bracket blank", round9_case_close_bracket_blank},
+      {"round9 case close arithmetic", round9_case_close_arithmetic},
+      {"round9 case close array", round9_case_close_array},
+      {"round9 case close index assignment",
+       round9_case_close_index_assignment},
+      {"round9 case close parameter assignment",
+       round9_case_close_parameter_assignment},
+      {"round9 case close declaration", round9_case_close_declaration},
+      {"round9 case close array declaration",
+       round9_case_close_array_declaration},
+      {"round9 case close else", round9_case_close_else},
+      {"round9 case close elif", round9_case_close_elif},
+      {"round9 case close loop body", round9_case_close_loop_body},
       {"round7 nested unary extglob", round7_nested_unary_extglob},
       {"round7 nested lhs extglob", round7_nested_lhs_extglob},
       {"round7 nested regex extglob", round7_nested_regex_extglob},

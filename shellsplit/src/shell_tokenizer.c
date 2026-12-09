@@ -591,6 +591,7 @@ typedef enum {
   FAST_FEATURE_CONDITIONAL_WORD,
   FAST_FEATURE_CASE_SELECTOR,
   FAST_FEATURE_CASE_PATTERNS,
+  FAST_FEATURE_CASE_CLOSER,
   FAST_FEATURE_COMMAND_BODY,
   /* A range split by a document redirect is not a new command boundary. */
   FAST_FEATURE_COMMAND_TAIL,
@@ -605,6 +606,7 @@ typedef struct {
   shell_tokenizer_state_t state;
   shell_tokenizer_case_cursor_t cases;
   shell_tokenizer_case_words_t words;
+  fast_case_feature_span_t closer;
   bool exhausted;
 } fast_case_feature_cursor_t;
 
@@ -626,7 +628,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
  * pass has already framed this range, so no complete-source table is needed. */
 static SHELL_NONNULL(1) fast_case_feature_span_t
     fast_case_feature_next(fast_case_feature_cursor_t *cursor) {
-  while (!cursor->words.header.length && !cursor->words.selector.length) {
+  while (!cursor->words.header.length && !cursor->words.selector.length &&
+         !cursor->closer.length) {
     shell_token_t token;
     if (cursor->exhausted ||
         !shell_tokenizer_next_case_structured(&cursor->state, &cursor->cases,
@@ -634,6 +637,11 @@ static SHELL_NONNULL(1) fast_case_feature_span_t
       cursor->exhausted = true;
       return (fast_case_feature_span_t){0};
     }
+    if (cursor->cases.closed_case)
+      cursor->closer =
+          (fast_case_feature_span_t){.start = (uint32_t)token.position,
+                                     .length = (uint32_t)token.length,
+                                     .context = FAST_FEATURE_CASE_CLOSER};
   }
   if (cursor->words.header.length) {
     shell_tokenizer_case_word_span_t header = cursor->words.header;
@@ -643,6 +651,11 @@ static SHELL_NONNULL(1) fast_case_feature_span_t
         (uint32_t)header.start, (uint32_t)header.length,
         (uint32_t)patterns.start, (uint32_t)patterns.length,
         FAST_FEATURE_CASE_PATTERNS};
+  }
+  if (!cursor->words.selector.length) {
+    fast_case_feature_span_t closer = cursor->closer;
+    cursor->closer.length = 0;
+    return closer;
   }
   shell_tokenizer_case_word_span_t selector = cursor->words.selector;
   cursor->words.selector.length = 0;
@@ -904,17 +917,23 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     while (span.length && i >= span.start + span.length)
       span = fast_case_feature_next(cases);
     if (span.length && i == span.start) {
-      detect_features(p, span.content_start, span.content_length, features,
-                      false, span.context);
+      if (span.context != FAST_FEATURE_CASE_CLOSER)
+        detect_features(p, span.content_start, span.content_length, features,
+                        false, span.context);
       i = span.start + span.length;
-      if (span.context == FAST_FEATURE_CASE_PATTERNS) {
+      if (span.context == FAST_FEATURE_CASE_PATTERNS ||
+          span.context == FAST_FEATURE_CASE_CLOSER) {
         /* The raw ')' token closes a group in the unstructured iterator,
          * but a case arm header opens a fresh command list. Preserve the
          * lexer state of earlier tokens before crossing that boundary. */
         while (array_context.state.position < span.start &&
                fast_array_context_next(&array_context))
           ;
-        fast_case_boundary(&array_context, i, true);
+        /* The structured cursor also proves where the case compound ends.
+         * The unstructured stream cannot infer that an esac after a pattern
+         * terminator closes a compound, rather than naming a command. */
+        fast_case_boundary(&array_context, i,
+                           span.context == FAST_FEATURE_CASE_PATTERNS);
       }
       continue;
     }
