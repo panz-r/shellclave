@@ -6122,6 +6122,87 @@ static bool tokenizer_matches_case_projection(
                   expected[next]->position);
 }
 
+/* Scratch is a byte buffer, not an aligned object supplied by the caller.
+ * Compare an isolated, aligned iteration with one using an exact-size,
+ * deliberately unaligned arena. Interleave a different source using its own
+ * arena, so stale operation-local facts cannot silently change either stream.
+ * The trailing byte is outside the allocation (ASan redzone), and the leading
+ * guard is outside the declared workspace. */
+static int test_iterator_workspace_isolation(const char *input, size_t length) {
+  static const char other[] =
+      "a[1]=x; b[2]=y; c[3]=z; d[4]=q; e[5]=r; f[6]=s; "
+      "g[7]=t; h[8]=u; i[9]=v; cat <<'END'\n[body]\nEND\n";
+  const char *sources[] = {input, other};
+  const size_t lengths[] = {length, sizeof(other) - 1};
+  struct iteration {
+    shell_tokenizer_state_t state = {};
+    std::unique_ptr<unsigned char[]> storage;
+    std::vector<shell_token_t> tokens;
+    bool initialized = false, exhausted = false;
+  } expected[2], interleaved[2];
+  for (unsigned i = 0; i < 2; ++i) {
+    size_t bytes = 0;
+    if (!shell_source_workspace_size(lengths[i], &bytes) || bytes == SIZE_MAX)
+      return tokenizer_invariant_failure("iterator workspace size");
+    for (unsigned shifted = 0; shifted < 2; ++shifted) {
+      iteration &it = shifted ? interleaved[i] : expected[i];
+      it.storage.reset(new unsigned char[bytes + 1]);
+      it.storage[0] = 0xA5;
+      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+      limits.workspace = it.storage.get() + shifted;
+      limits.workspace_size = bytes;
+      it.initialized =
+          shell_tokenizer_init(&it.state, sources[i], lengths[i], &limits);
+      if (!shifted && it.initialized) {
+        shell_token_t token;
+        while (shell_tokenizer_next(&it.state, &token)) {
+          if (it.tokens.size() >= lengths[i])
+            return tokenizer_invariant_failure("isolated iterator progress");
+          it.tokens.push_back(token);
+        }
+        it.exhausted = it.state.heredoc_error;
+      }
+    }
+    if (expected[i].initialized != interleaved[i].initialized)
+      return tokenizer_invariant_failure("unaligned iterator admission");
+  }
+  size_t next[2] = {0, 0};
+  bool active[2] = {interleaved[0].initialized, interleaved[1].initialized};
+  while (active[0] || active[1]) {
+    for (unsigned i = 0; i < 2; ++i) {
+      if (!active[i])
+        continue;
+      iteration &it = interleaved[i];
+      shell_token_t token = {};
+      bool found = shell_tokenizer_next(&it.state, &token);
+      if (!found) {
+        active[i] = false;
+        if (next[i] != expected[i].tokens.size() ||
+            it.state.heredoc_error != expected[i].exhausted ||
+            token.type != SHELL_TOKEN_END || token.start || token.length ||
+            token.position)
+          return tokenizer_invariant_failure("interleaved iterator end");
+        continue;
+      }
+      if (next[i] == expected[i].tokens.size())
+        return tokenizer_invariant_failure("interleaved iterator extra token");
+      const shell_token_t &want = expected[i].tokens[next[i]++];
+      if (token.type != want.type || token.start != want.start ||
+          token.length != want.length || token.position != want.position ||
+          token.is_quoted != want.is_quoted ||
+          token.is_escaped != want.is_escaped ||
+          token.group_depth != want.group_depth ||
+          token.group_kinds != want.group_kinds)
+        return tokenizer_invariant_failure("interleaved iterator token",
+                                           token.position);
+    }
+  }
+  for (const iteration &it : interleaved)
+    if (it.storage[0] != 0xA5)
+      return tokenizer_invariant_failure("iterator workspace underrun");
+  return 0;
+}
+
 static int test_tokenizer_state(const char *input, size_t length) {
   size_t workspace_size;
   if (!shell_source_workspace_size(length, &workspace_size))
@@ -11136,6 +11217,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                                    size > 1 && (data[1] & 1)));
   run_check("full parser", test_full_parser(span, cmd.size()));
   run_check("tokenizer iterator", test_tokenizer_state(span, cmd.size()));
+  if (!size || (data[0] & 7) == 0)
+    run_check("iterator workspace isolation",
+              test_iterator_workspace_isolation(span, cmd.size()));
   run_check(
       "unsupported syntax consumers",
       !tokenizer_unsupported_semantics_rejected(input, text_length, false));
