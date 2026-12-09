@@ -1547,6 +1547,31 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out) SHELL_NONNULL(1, 7);
 
+typedef enum {
+  SHELL_DEP_ENTRY_NONE = 0,    /* No successful analysis. */
+  SHELL_DEP_ENTRY_EXACT,       /* Bounded replay under the supplied facts. */
+  SHELL_DEP_ENTRY_SOURCE_ONLY, /* Ordinary, fact-independent graph. */
+} shell_dep_entry_analysis_t;
+
+/* Explicit fallback for applications that can consume ordinary conditional
+ * dependency graphs as well as exact replay. First try the entry-state API.
+ * Only EPARSE/EUNMODELED permit a second, source-only analysis, sharing the
+ * work budget. Invalid facts and resource exhaustion never trigger fallback.
+ * On SOURCE_ONLY, all supplied entry assumptions have been discarded; the
+ * graph has the ordinary source-only contract, not an exact argv or reached
+ * sequence guarantee. It may retain alternative branches and unresolved
+ * dependencies; consumers must account for those (or reject the result).
+ * Unknown-dependent loops may still fail closed: this does not merge traces
+ * or fabricate a concrete value for an unknown variable. No partial graph is
+ * published on failure, and *analysis remains NONE. All input, workspace and
+ * borrowing preconditions of the entry-state API apply; analysis is distinct
+ * writable output storage. */
+shell_dep_error_t shell_dep_graph_parse_entry_or_source(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out,
+    shell_dep_entry_analysis_t *analysis) SHELL_NONNULL(1, 7, 8);
+
 /* Build from the unchanged strict result of shell_parse_fast(), or the
  * qualified prefix result of shell_parse_draft(). cmd and cmd_len must be
  * exactly the immutable source span described by fast. Supplying different

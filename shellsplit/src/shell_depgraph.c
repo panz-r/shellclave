@@ -23274,6 +23274,33 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
                                         entry, entry_count, out, NULL);
 }
 
+shell_dep_error_t shell_dep_graph_parse_entry_or_source(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out,
+    shell_dep_entry_analysis_t *analysis) {
+  *analysis = SHELL_DEP_ENTRY_NONE;
+  /* Share the work budget across both attempts. A failed exact proof must
+   * never turn a resource failure or malformed fact into a source success. */
+  shell_source_operation_begin(cmd, cmd_len);
+  shell_dep_error_t status = shell_dep_graph_parse_with_entry_scalars(
+      cmd, cmd_len, initial_cwd, limits, entry, entry_count, out);
+  if (status == SHELL_DEP_OK) {
+    *analysis = SHELL_DEP_ENTRY_EXACT;
+  } else if (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE) {
+    status = shell_dep_graph_parse(cmd, cmd_len, initial_cwd, limits, out);
+    if (status == SHELL_DEP_OK)
+      *analysis = SHELL_DEP_ENTRY_SOURCE_ONLY;
+    else if (status == SHELL_DEP_ETRUNC) {
+      uint32_t work = out->status & SHELL_DEP_STATUS_WORK_LIMIT;
+      dep_stop_graph_construction(out, status);
+      out->status |= work;
+    }
+  }
+  shell_source_operation_end();
+  return status;
+}
+
 shell_dep_error_t shell_dep_graph_parse_with_fast(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,

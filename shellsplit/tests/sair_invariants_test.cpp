@@ -744,9 +744,76 @@ bool entry_extensions(arena &workspace) {
   }
   if (!changed || shell_dep_graph_validate(&graph).valid)
     return fail("presence observation validation", source);
+  shell_dep_entry_analysis_t analysis;
   const std::string choice =
       "if test \"$MODE\" = build; then cat p/build; else cat p/test; fi";
+  auto fallback = [&](const std::string &script,
+                      const shell_dep_entry_scalar_t *entry, size_t count,
+                      const shell_dep_limits_t &caps, shell_dep_error_t want,
+                      shell_dep_entry_analysis_t kind) {
+    memset(&graph, 0xa5, sizeof(graph));
+    analysis = SHELL_DEP_ENTRY_EXACT;
+    auto result = shell_dep_graph_parse_entry_or_source(
+        script.data(), script.size(), "/workspace", &caps, entry, count, &graph,
+        &analysis);
+    if (result != want || analysis != kind) {
+      fprintf(stderr, "fallback: expected %s/%d, got %s/%d\n",
+              shell_dep_error_string(want), kind,
+              shell_dep_error_string(result), analysis);
+      return fail("entry fallback status", script);
+    }
+    if (result != SHELL_DEP_OK)
+      return (!graph.node_count && !graph.edge_count && !graph.entry_scalars &&
+              !graph.entry_scalar_count && !graph.scalar_assignments &&
+              !graph.scalar_assignment_count && !graph.cwd_buf.len) ||
+             fail("entry fallback publication", script);
+    if (!shellsplit_test_depgraph_invariants(script.data(), script.size(),
+                                             result, &graph, &caps))
+      return fail("entry fallback graph", script);
+    if (kind == SHELL_DEP_ENTRY_SOURCE_ONLY) {
+      if (graph.entry_scalars || graph.entry_scalar_count ||
+          graph.scalar_assignment_count)
+        return fail("source fallback retained exact facts", script);
+      for (uint32_t i = 0; i < graph.node_count; ++i)
+        if (graph.nodes[i].execution_ordinal)
+          return fail("ordinary conditional acquired replay ordinal", script);
+    }
+    return true;
+  };
+  if (!fallback(choice, facts, 4, limits, SHELL_DEP_OK,
+                SHELL_DEP_ENTRY_EXACT) ||
+      !fallback(choice, facts + 1, 3, limits, SHELL_DEP_OK,
+                SHELL_DEP_ENTRY_SOURCE_ONLY))
+    return false;
+  std::vector<std::string> paths;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const auto &node = graph.nodes[i];
+    if (node.type != SHELL_NODE_DOC || node.doc.kind != SHELL_DOC_FILE)
+      continue;
+    char path[512];
+    shell_dep_file_identity_t identity;
+    if (!shell_dep_doc_file_identity_write(&graph, &node.doc, path,
+                                           sizeof(path), &identity))
+      return fail("source fallback path", choice);
+    paths.emplace_back(path, identity.length);
+  }
+  std::sort(paths.begin(), paths.end());
+  if (paths !=
+      std::vector<std::string>{"/workspace/p/build", "/workspace/p/test"})
+    return fail("source fallback omitted branch", choice);
+  auto tiny = limits;
+  tiny.max_nodes = 1;
+  if (!fallback(choice, facts, 4, tiny, SHELL_DEP_ETRUNC,
+                SHELL_DEP_ENTRY_NONE) ||
+      !fallback(choice, facts + 1, 3, tiny, SHELL_DEP_ETRUNC,
+                SHELL_DEP_ENTRY_NONE))
+    return false;
   const shell_dep_entry_scalar_t bad = {"IFS", "x", 3, 1};
+  if (!fallback(choice, &bad, 1, limits, SHELL_DEP_EINPUT,
+                SHELL_DEP_ENTRY_NONE) ||
+      !fallback("for x in a; do if test -v UNKNOWN; then :; fi; done", nullptr,
+                0, limits, SHELL_DEP_EUNMODELED, SHELL_DEP_ENTRY_NONE))
+    return false;
   sequences failed;
   if (shell_build_anomaly_netseqs_with_entry_scalars(
           choice.data(), choice.size(), nullptr, nullptr, 0, &failed.raw,
