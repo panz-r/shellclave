@@ -253,7 +253,61 @@ bool next_boundaries(arena &workspace) {
       !expect_status(limited, limits, SHELL_DEP_OK, 6))
     return false;
 
+  // A selected nested branch transfers to the nearest enclosing loop.
+  example conditional;
+  conditional.source = "for x in a b; do if false; then :; elif true; then "
+                       "if :; then break; fi; fi; cat never; done; echo \"$x\"";
+  conditional.transfer = true;
+  conditional.assign("x", "a");
+  conditional.command({"false"});
+  conditional.command({"true"});
+  conditional.command({":"});
+  conditional.command({"break"});
+  conditional.command({"echo", "a"});
+  if (!generated(conditional, workspace, true))
+    return false;
+
+  example guarded_exit;
+  guarded_exit.source = "until false; do if false; then continue; else break; "
+                        "fi; cat never; done; cat reached";
+  guarded_exit.transfer = true;
+  guarded_exit.command({"false"});
+  guarded_exit.command({"false"});
+  guarded_exit.command({"break"});
+  guarded_exit.command({"cat", "reached"});
+  if (!generated(guarded_exit, workspace, true))
+    return false;
+
+  // Actual reached stage count, not the hypothetical full iteration count.
+  auto selected = stage_loop(16, 5);
+  selected.insert(selected.find("done"),
+                  "if true; then break; fi; cat never; ");
+  if (!expect_status(selected, limits, SHELL_DEP_OK, 7))
+    return false;
+  std::string exact = "for x in a b c d e f g h i j k l m n o p; do "
+                      ":; :; if true; then continue; fi; cat never; done";
+  if (!expect_status(exact, limits, SHELL_DEP_OK, 64) ||
+      !expect_status(exact + "; :", limits, SHELL_DEP_EUNMODELED))
+    return false;
+
+  example numeric_transfer;
+  numeric_transfer.source = "for x in a b; do for y in c d; do break '+0001'; "
+                            "cat never; done; continue 01; cat never; done";
+  numeric_transfer.transfer = true;
+  for (const std::string v : {"a", "b"}) {
+    numeric_transfer.assign("x", v);
+    numeric_transfer.assign("y", "c");
+    numeric_transfer.command({"break", "+0001"});
+    numeric_transfer.command({"continue", "01"});
+  }
+  if (!generated(numeric_transfer, workspace, true))
+    return false;
+
   const char *rejected[] = {
+      "for x in a; do break +0; done",
+      "for x in a; do continue 02; done",
+      "for x in a; do continue 1x; done",
+      "for x in a; do break 01 1; done",
       "for x in a; do :; done && cat yes",
       "for x in a; do :; done | cat",
       "for x in a; do :; done >file",
@@ -264,7 +318,7 @@ bool next_boundaries(arena &workspace) {
       "for x in a b; do : | break; cat yes; done",
       "for x in a b; do break | cat; cat yes; done",
       "for x in a b; do false || break; cat yes; done",
-      "for x in a b; do if :; then break; fi; cat yes; done",
+      "for x in a b; do if :; then break; fi && cat yes; done",
       "while :; do break & cat yes; done",
       "while :; do break; echo && ; done",
       "for x in a; do if false; then :; elif test -e file; then :; fi; done",
@@ -275,6 +329,12 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do cat p/${x}*; done",
       "for x in 'a b'; do cat \"p/\"$x; done",
       "for x in a; do cat p/${x}/${missing}; done",
+      "for x in a; do if true; then break; fi | cat; done",
+      "for x in a; do if true; then break; fi; echo && ; done",
+      "while true; do if true; then continue; fi; break; done",
+      "for x in a; do if true $(echo x); then :; fi; done",
+      "for x in a; do if true >out; then :; fi; done",
+      "for x in a; do cat $'p/'$x; done",
   };
   for (const char *source : rejected) {
     shell_dep_graph_t graph;

@@ -1455,11 +1455,10 @@ typedef struct {
  * simple lists can follow or separate compounds. Explicit `for NAME in`
  * lists must be literal. An empty list skips the body without assigning NAME.
  * A script must reach at least one command. Guards in `while`, `until`,
- * `if` and `elif` must be literal `true`, `false` or `:` when reached.
- * An entering `while` or `until` body requires a bare direct `break`.
- * In a `for` body, a bare direct `break` ends the loop after its first
- * iteration, and a bare direct `continue` ends each iteration. Conditional,
- * numeric and piped transfers are outside the subset. Reached simple
+ * `if` and `elif` must be literal `true`, `false` or `:`.
+ * An entering `while` or `until` body must reach a `break`.
+ * Reached branches can transfer to the nearest loop with `break` or
+ * `continue`, optionally with a static decimal level equal to one. Reached
  * commands must preserve parent shell state. A word can concatenate literal
  * text and up to 16 known scalar references under ordinary quoting.
  * Unprotected bytes must be inert under default IFS and pathname expansion.
