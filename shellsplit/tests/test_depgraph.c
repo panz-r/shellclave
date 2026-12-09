@@ -18957,6 +18957,19 @@ TEST(startup_replay_skipped_without_candidates) {
   pass_count++;
 }
 
+TEST(nonalias_operands_skip_path_normalization) {
+  shell_dep_graph_t graph;
+  const char *source = "bash script alpha beta gamma path/to/file";
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse_cwd(source, "/base", &graph) == SHELL_DEP_OK);
+  size_t work =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+  if (verbose)
+    printf("path normalization visits: %zu; ", work);
+  ASSERT(work == strlen("/base"));
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
 #endif
 
 /* Remove a node and its edges from the isolated fixtures below. These
@@ -18973,6 +18986,7 @@ int main(int argc, char **argv) {
   RUN(startup_candidate_join_propagation);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(startup_replay_skipped_without_candidates);
+  RUN(nonalias_operands_skip_path_normalization);
 #endif
   RUN(validation_rejects_truncated_guard_replay);
   RUN(validation_rejects_missing_replay_bridge);
