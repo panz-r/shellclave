@@ -1,0 +1,1 @@
+for x in a b; do if echo "$x"; ! false; then cat "p/$x"; "continue" 1; fi; cat never; done

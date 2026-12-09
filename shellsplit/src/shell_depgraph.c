@@ -18906,10 +18906,6 @@ static SHELL_NONNULL(1) bool dep_for_plain_bytes(const char *text, size_t len) {
   return true;
 }
 
-static SHELL_NONNULL(1) bool dep_for_plain_field(const char *text, size_t len) {
-  return len && dep_for_plain_bytes(text, len);
-}
-
 /* Allocate the canonical framing and leave its payload span writable. */
 static SHELL_NONNULL(2, 3) shell_dep_error_t
     dep_for_word_record(size_t payload, shell_dep_word_value_t *word,
@@ -19512,13 +19508,25 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+static bool dep_for_command_byte(unsigned char byte, size_t offset,
+                                 void *context) {
+  (void)offset;
+  bool *plain = context;
+  *plain &= dep_for_plain_byte(byte);
+  return true;
+}
+
 static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
   if (dep_token_static_equals(word, ":") ||
       dep_token_static_equals(word, "echo") ||
       dep_token_static_equals(word, "true") ||
       dep_token_static_equals(word, "false"))
     return true;
-  return dep_for_plain_field(word->start, word->len) &&
+  size_t length;
+  bool plain = true;
+  return shell_word_visit_static_value(word->start, word->len,
+                                       dep_for_command_byte, &plain, &length) &&
+         plain && length &&
          !shell_source_word_is_builtin(word->start, word->len);
 }
 
@@ -19546,7 +19554,12 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t dep_loop_body_arguments(
   for (uint32_t i = 0; i < plan->body.count; ++i) {
     const shell_range_t *range = &plan->body.cmds[i];
     dep_token_list_t tokens;
-    if (range->kind != SHELL_COMMAND_SIMPLE || range->modifiers ||
+    if (range->kind != SHELL_COMMAND_SIMPLE ||
+        (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+        (range->pipeline_negation_count &&
+         (range->type == SHELL_TYPE_PIPELINE ||
+          (i + 1 < plan->body.count &&
+           plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE))) ||
         range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
         (range->type != SHELL_TYPE_SIMPLE &&
          range->type != SHELL_TYPE_SEMICOLON &&
@@ -22141,22 +22154,38 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     return SHELL_DEP_EPARSE;
   size_t guard =
       shell_source_skip_list_trivia(source, span->guard_end, span->guard_start);
-  size_t after;
-  *success = shell_source_match_plain_word(source, span->guard_end, guard,
-                                           "true", 4, &after);
-  if (!*success)
-    *success = shell_source_match_plain_word(source, span->guard_end, guard,
-                                             ":", 1, &after);
-  if (!*success && !shell_source_match_plain_word(source, span->guard_end,
-                                                  guard, "false", 5, &after))
+  shell_dep_for_plan_t plan;
+  shell_dep_error_t status =
+      dep_loop_prepare_body(source, guard, span->guard_end - guard, &plan);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (!plan.body.count || plan.event_count != plan.body.count ||
+      plan.body.group_count)
     return SHELL_DEP_EUNMODELED;
-  after =
-      shell_source_skip_inline_continuations(source, span->guard_end, after);
-  if (after < span->guard_end && source[after] == ';')
-    after++;
-  if (shell_source_skip_list_trivia(source, span->guard_end, after) !=
-      span->guard_end)
+  for (uint32_t i = 0; i < plan.body.count; ++i) {
+    const shell_range_t *stage = &plan.body.cmds[i];
+    if (stage->kind != SHELL_COMMAND_SIMPLE ||
+        (stage->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+        stage->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (stage->type != SHELL_TYPE_SIMPLE &&
+         stage->type != SHELL_TYPE_SEMICOLON))
+      return SHELL_DEP_EUNMODELED;
+  }
+  const shell_range_t *range = &plan.body.cmds[plan.body.count - 1];
+  dep_token_list_t tokens;
+  bool limited = scan_tokens(source + guard, range->start, range->len,
+                             range->kind, &tokens);
+  if (limited)
+    return SHELL_DEP_ETRUNC;
+  if (tokens.malformed || !tokens.count)
+    return SHELL_DEP_EPARSE;
+  *success = dep_token_static_equals(&tokens.tokens[0], "true") ||
+             dep_token_static_equals(&tokens.tokens[0], ":");
+  if (!*success && !dep_token_static_equals(&tokens.tokens[0], "false"))
     return SHELL_DEP_EUNMODELED;
+  *success ^= (range->pipeline_negation_count & 1u) != 0;
+  /* Arguments still undergo ordinary stable-segment admission/resolution.
+   * A status builtin ignores its argv, not the effects of expanding it. */
   return dep_loop_compile_segment(script, guard, span->guard_end,
                                   DEP_LOOP_TRANSFER_NONE);
 }
@@ -26232,7 +26261,6 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (ordinal &&
           (n->cmd.backgrounded || n->cmd.has_redirections ||
            n->cmd.group_depth || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
-           n->cmd.pipeline_negation_count ||
            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
            !dep_validation_replay_target(&n->cmd)))
         dep_validation_error(&r, "CMD node %u: inadmissible replay metadata",
