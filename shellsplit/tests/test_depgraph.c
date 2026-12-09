@@ -18358,6 +18358,40 @@ TEST(validation_rejects_cross_occurrence_argument_document) {
   pass_count++;
 }
 
+TEST(heredoc_logical_header_framing) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat <<EOF \\\n $(echo hi)\nbody\nEOF\n",
+                           "cat <<EOF \"foo\nbar\"\nbody\nEOF\n",
+                           "cat <<EOF \\\n <<BAR\nbody\nEOF\nsecond\nBAR\n",
+                           "{ cat; } <<EOF \\\n 2>err\nbody\nEOF\n"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned documents = 0;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      const shell_dep_node_t *node = &graph.nodes[j];
+      if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_HEREDOC)
+        continue;
+      if (node->doc.name_len == 3 && !memcmp(node->doc.name, "BAR", 3)) {
+        ASSERT_STRN_EQ(node->doc.value, node->doc.value_len, "second\n");
+      } else {
+        ASSERT_STRN_EQ(node->doc.value, node->doc.value_len, "body\n");
+      }
+      documents++;
+    }
+    ASSERT(documents == (i == 2 ? 2u : 1u));
+  }
+  /* A delimiter-looking header line must not hide a real body dependency. */
+  ASSERT(parse("cat <<EOF \"x\nEOF\ny\"\n$(cat <secret)\nEOF\n", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int body = find_doc(&graph, SHELL_DOC_HEREDOC);
+  ASSERT(body >= 0 && find_file_doc(&graph, "secret") >= 0);
+  ASSERT_STRN_EQ(graph.nodes[body].doc.value, graph.nodes[body].doc.value_len,
+                 "$(cat <secret)\n");
+  pass_count++;
+}
+
 static void long_inherited_cwd(char *cwd, size_t length) {
   cwd[0] = '/';
   memset(cwd + 1, 'a', length - 1);
@@ -18761,6 +18795,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_noncanonical_cwd_pool);
   RUN(validation_rejects_lost_initial_cwd_certainty);
   RUN(validation_rejects_missing_standalone_async_input);
+  RUN(heredoc_logical_header_framing);
   RUN(dot_only_cd_reuses_cwd_identity);
   RUN(child_cwd_initialization_reuses_normalized_identity);
   RUN(child_join_maps_inherited_cwd_directly);

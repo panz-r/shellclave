@@ -85,13 +85,6 @@ static uint32_t skip_shell_word(const char *cmd, uint32_t pos,
   return (uint32_t)after;
 }
 
-typedef struct {
-  uint32_t start;
-  uint32_t end;
-  uint32_t operator_position;
-  uint32_t features;
-} heredoc_body_span_t;
-
 static SHELL_NONNULL(1, 5) void detect_expansion_features(
     const char *input, size_t length, bool outer_double_quote,
     bool arithmetic_body, uint32_t *features, bool heredoc);
@@ -100,9 +93,9 @@ static SHELL_NONNULL(1, 5) void detect_expansion_features(
  * expansion features attached to each declaration's source position. Root
  * body bytes are never interpreted as list syntax. An incomplete declaration
  * is tolerated only by the diagnostic parser; strict validation rejects it. */
-static SHELL_NONNULL(1, 3, 5) bool collect_heredoc_body_spans(
-    const char *cmd, uint32_t length, heredoc_body_span_t *spans,
-    uint32_t capacity, uint32_t *span_count) {
+bool shell_tokenizer_collect_heredoc_body_spans(
+    const char *cmd, uint32_t length, shell_heredoc_body_span_t *spans,
+    uint32_t capacity, uint32_t *span_count, bool collect_features) {
   shell_source_pending_heredoc_t pending[SHELL_MAX_SUBCOMMANDS];
   size_t pending_positions[SHELL_MAX_SUBCOMMANDS];
   *span_count = 0;
@@ -142,10 +135,15 @@ static SHELL_NONNULL(1, 3, 5) bool collect_heredoc_body_spans(
        * Strict callers have already rejected it; diagnostic callers must
        * not reinterpret its punctuation or delimiter prefix as commands. */
       position = frame.after;
-      heredoc_body_span_t *span = &spans[(*span_count)++];
-      *span = (heredoc_body_span_t){(uint32_t)body_start, (uint32_t)position,
-                                    (uint32_t)pending_positions[h], 0};
-      if (!shell_source_heredoc_delimiter_is_quoted(&pending[h]))
+      shell_heredoc_body_span_t *span = &spans[(*span_count)++];
+      *span = (shell_heredoc_body_span_t){.start = (uint32_t)body_start,
+                                          .end = (uint32_t)position,
+                                          .operator_position =
+                                              (uint32_t)pending_positions[h],
+                                          .body_end = (uint32_t)frame.body_end,
+                                          .complete = frame.complete};
+      if (collect_features &&
+          !shell_source_heredoc_delimiter_is_quoted(&pending[h]))
         detect_expansion_features(cmd + body_start, frame.body_end - body_start,
                                   false, false, &span->features, true);
       if (!frame.complete)
@@ -858,11 +856,11 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
   /* Nested command bodies are shell source with deferred documents, not a
    * single word. Preserve each body's own quoting rules and keep its raw
    * bytes out of the surrounding command-feature walk. */
-  heredoc_body_span_t bodies[SHELL_MAX_SUBCOMMANDS];
+  shell_heredoc_body_span_t bodies[SHELL_MAX_SUBCOMMANDS];
   uint32_t body_count = 0, next_body = 0;
   /* A later incomplete frame does not invalidate earlier complete bodies. */
-  (void)collect_heredoc_body_spans(p, len, bodies, SHELL_MAX_SUBCOMMANDS,
-                                   &body_count);
+  (void)shell_tokenizer_collect_heredoc_body_spans(
+      p, len, bodies, SHELL_MAX_SUBCOMMANDS, &body_count, true);
   fast_array_context_t array_context;
   fast_array_context_init(&array_context, p, len, allow_initial_time);
   bool suppress_word_patterns = context == FAST_FEATURE_CONDITIONAL_WORD ||
@@ -1433,7 +1431,7 @@ static SHELL_NONNULL(1, 4) bool detect_control_features(
  * Merge only into retained declaration ranges, in one monotonic sweep; a
  * truncated parse need not have retained a later document's declaration. */
 static SHELL_NONNULL(1, 2, 4) void merge_heredoc_features(
-    shell_parse_result_t *result, const heredoc_body_span_t *bodies,
+    shell_parse_result_t *result, const shell_heredoc_body_span_t *bodies,
     uint32_t body_count, const shell_execution_map_t *execution) {
   uint32_t range = 0;
   for (uint32_t h = 0; h < body_count; h++) {
@@ -1457,7 +1455,7 @@ static SHELL_NONNULL(1, 2, 4) void merge_heredoc_features(
  * would in an otherwise identical complete parse. */
 static SHELL_NONNULL(1, 3, 4) void normalize_result_metadata(
     const char *cmd, size_t cmd_len, shell_parse_result_t *result,
-    const heredoc_body_span_t *bodies, uint32_t body_count) {
+    const shell_heredoc_body_span_t *bodies, uint32_t body_count) {
   shell_execution_map_t execution;
   shell_execution_map_build(cmd, cmd_len, result, &execution);
   merge_heredoc_features(result, bodies, body_count, &execution);
@@ -1834,10 +1832,11 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     max_cmds = SHELL_MAX_SUBCOMMANDS;
   }
 
-  heredoc_body_span_t heredoc_bodies[SHELL_MAX_SUBCOMMANDS];
+  shell_heredoc_body_span_t heredoc_bodies[SHELL_MAX_SUBCOMMANDS];
   uint32_t heredoc_body_count = 0;
-  if (!collect_heredoc_body_spans(cmd, (uint32_t)cmd_len, heredoc_bodies,
-                                  SHELL_MAX_SUBCOMMANDS, &heredoc_body_count)) {
+  if (!shell_tokenizer_collect_heredoc_body_spans(
+          cmd, (uint32_t)cmd_len, heredoc_bodies, SHELL_MAX_SUBCOMMANDS,
+          &heredoc_body_count, true)) {
     if (shell_source_structural_exhausted()) {
       result->status = SHELL_STATUS_TRUNCATED;
       return SHELL_ETRUNC;

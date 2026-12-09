@@ -3138,10 +3138,8 @@ typedef struct {
   const char *delimiter;
   uint32_t delimiter_len;
   bool literal;
-  uint32_t line_end;
   uint32_t content_start_pos;
   uint32_t content_end_pos;
-  uint32_t body_after_pos;
   bool has_source_span;
   bool document_built;
 } heredoc_info_t;
@@ -3218,47 +3216,39 @@ static uint32_t prescan_heredocs(const char *cmd, size_t cmd_len,
       hd->delimiter_len -= 2;
     }
 
-    uint32_t mend = result->cmds[i].start + result->cmds[i].len;
-    hd->line_end = (uint32_t)shell_source_line_end(cmd, cmd_len, mend);
     hd->content_start_pos = 0;
     hd->content_end_pos = 0;
-    hd->body_after_pos = 0;
     hd->has_source_span = false;
     hcount++;
   }
 
-  /* Heredocs consume bodies in marker order. Recover physical source spans
-   * rather than relying on fast-parser ranges, which do not retain leading
-   * `<<-` tabs and cannot encode shared-header ordering. */
+  if (!hcount)
+    return 0;
+
+  /* Match the tokenizer's logical declaration headers, not physical lines.
+   * The scanner owns quoting, continuations and FIFO body framing. A retained
+   * marker without a matching frame cannot qualify a complete graph. */
+  shell_heredoc_body_span_t spans[SHELL_MAX_SUBCOMMANDS];
+  uint32_t span_count;
+  (void)shell_tokenizer_collect_heredoc_body_spans(
+      cmd, (uint32_t)cmd_len, spans, SHELL_MAX_SUBCOMMANDS, &span_count, false);
+  uint32_t next = 0, range = 0;
   for (uint32_t h = 0; h < hcount; h++) {
     heredoc_info_t *hd = &heredocs[h];
-    uint32_t body_start = hd->line_end < cmd_len ? hd->line_end + 1 : cmd_len;
-    if (h > 0 && heredocs[h - 1].line_end == hd->line_end &&
-        heredocs[h - 1].has_source_span)
-      body_start = heredocs[h - 1].body_after_pos;
-
-    shell_source_heredoc_frame_t frame =
-        shell_source_frame_heredoc(cmd, cmd_len, body_start, &hd->pending);
-    if (frame.complete) {
-      hd->content_start_pos = body_start;
-      hd->content_end_pos = (uint32_t)frame.body_end;
-      hd->body_after_pos = (uint32_t)frame.after;
-      hd->has_source_span = true;
-      for (uint32_t i = hd->marker_idx + 1; i < result->count; i++) {
-        if (result->cmds[i].start >= body_start &&
-            result->cmds[i].start < hd->body_after_pos)
-          skip[i] = true;
-      }
-    }
-    if (!hd->has_source_span) {
-      /* The permissive parser treats an unfinished heredoc as opaque data to
-       * EOF. Never turn its body into dependency commands. Strict callers
-       * reject this form before graph construction. */
-      for (uint32_t i = hd->marker_idx + 1; i < result->count; i++) {
-        if (result->cmds[i].start > hd->line_end)
-          skip[i] = true;
-      }
-    }
+    uint32_t marker = result->cmds[hd->marker_idx].start;
+    while (next < span_count && spans[next].operator_position < marker)
+      next++;
+    if (next == span_count || spans[next].operator_position != marker ||
+        !spans[next].complete)
+      return UINT32_MAX;
+    const shell_heredoc_body_span_t *span = &spans[next++];
+    hd->content_start_pos = span->start;
+    hd->content_end_pos = span->body_end;
+    hd->has_source_span = true;
+    while (range < result->count && result->cmds[range].start < span->start)
+      range++;
+    while (range < result->count && result->cmds[range].start < span->end)
+      skip[range++] = true;
   }
 
   return hcount;
@@ -19366,6 +19356,12 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   heredoc_info_t heredocs[SHELL_DEP_MAX_HEREDOCS];
   uint32_t hcount = prescan_heredocs(cmd, cmd_len, &fast_result, heredocs,
                                      SHELL_DEP_MAX_HEREDOCS, skip_buf);
+  if (hcount == UINT32_MAX)
+    return dep_stop_graph_construction(
+        out,
+        shell_source_work_exhausted() || shell_source_structural_exhausted()
+            ? SHELL_DEP_ETRUNC
+            : SHELL_DEP_EPARSE);
   shell_execution_map_t execution;
   shell_execution_map_build(cmd, cmd_len, &fast_result, &execution);
   /* Document parsers need the exact lexical operator/operand span, whereas
