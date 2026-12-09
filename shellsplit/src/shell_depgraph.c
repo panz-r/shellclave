@@ -20435,8 +20435,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       token_length--;
 
     dep_token_list_t tokens;
-    if (scan_tokens(cmd, rstart, token_length, range->kind, &tokens))
-      out->status |= SHELL_DEP_STATUS_TRUNCATED;
+    bool token_overflow =
+        scan_tokens(cmd, rstart, token_length, range->kind, &tokens);
     if (tokens.malformed) {
       out->node_count = 0;
       out->edge_count = 0;
@@ -20444,6 +20444,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       out->cwd_buf.len = 0;
       return SHELL_DEP_EPARSE;
     }
+
+    if (token_overflow)
+      return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
 
     if (empty_timed_pipeline)
       tokens = (dep_token_list_t){0};

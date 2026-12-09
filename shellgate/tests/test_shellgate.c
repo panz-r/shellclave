@@ -6910,7 +6910,11 @@ TEST(truncated_graph_skips_anomaly_work) {
       shellsplit_test_source_scan_reset();
       ASSERT(eval_cmd(gate, source, &result) == SG_ERR_TRUNC);
       ASSERT(result.verdict == SG_VERDICT_UNDETERMINED && result.truncated &&
-             result.subcommand_truncated && result.subcommand_count != 0);
+             result.subcommand_truncated);
+      /* Range exhaustion leaves complete stages. Token exhaustion occurs
+       * inside the only stage, so there is no qualified argv to publish. */
+      ASSERT(graph_only ? result.subcommand_count == 0
+                        : result.subcommand_count != 0);
       ASSERT(result.anomaly_score == 0 && !result.anomaly_detected);
       ASSERT(result.anomaly_update == SG_ANOMALY_UPDATE_NOT_ATTEMPTED);
       ASSERT(test_anomaly_vocabulary(gate) == 0);
