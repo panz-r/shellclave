@@ -888,6 +888,19 @@ typedef struct {
   uint32_t before_ordinal;
 } shell_dep_scalar_assignment_t;
 
+/* An application-proved scalar fact at the shell entry boundary (after
+ * shell startup), not a script assignment. name and value are byte spans.
+ * A NULL value with value_len == 0 explicitly establishes absence; a non-NULL
+ * zero-length value establishes a set but empty scalar. Omitted names are
+ * UNKNOWN, never implicitly unset. Only ordinary scalar identifiers are
+ * admitted; variable attributes and shell startup effects are not inferred. */
+typedef struct {
+  const char *name;
+  const char *value;
+  uint32_t name_len;
+  uint32_t value_len;
+} shell_dep_entry_scalar_t;
+
 typedef struct {
   shell_dep_node_t nodes[SHELL_DEP_MAX_NODES];
   uint32_t node_count;
@@ -901,6 +914,12 @@ typedef struct {
    * through script exit. NULL when there are no assignments. */
   const shell_dep_scalar_assignment_t *scalar_assignments;
   uint32_t scalar_assignment_count;
+  /* Entry assumptions, distinct from effects of the script. Borrow the
+   * immutable caller array and its spans for the graph lifetime. Entry facts
+   * occupy variable indices [0, entry_scalar_count); later assignments to
+   * the same names reuse those indices. Empty for ordinary entry points. */
+  const shell_dep_entry_scalar_t *entry_scalars;
+  uint32_t entry_scalar_count;
 } shell_dep_graph_t;
 
 /**
@@ -1498,6 +1517,31 @@ shell_dep_error_t
 shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
                       const shell_dep_limits_t *limits, shell_dep_graph_t *out)
     SHELL_NONNULL(1, 5);
+
+/* Opt in to bounded SAIR analysis with explicit entry scalar facts. This
+ * admits loop-led scripts and leading if/elif/else compounds under the
+ * same bounded, stable-command contract. entry_count <= SHELL_MAX_GROUPS
+ * (currently 64); distinct names only. NULL array is valid iff count is zero.
+ * Facts describe the shell-visible entry state, not the raw host environment;
+ * no getenv(), environment import, or startup execution is performed.
+ * As for source-only replay, the caller must establish the executor
+ * contract (ordinary scalar variables, default IFS, stable command lookup
+ * and no unmodeled shell option/trap effects); these facts do not override it.
+ * Unknown reached guard operands return EUNMODELED with no graph; unknown
+ * ordinary expansions also fail closed. Explicitly absent variables may be
+ * used with the supported default/alternate operators, not direct expansion
+ * or substring/length/trim operators. A loop assignment replaces the fact.
+ * The combined number of entry names and reached assigned names is bounded
+ * by SHELL_MAX_GROUPS. Values, work and output remain workspace/budget limited.
+ * Only complete successful graphs borrow entry_scalars; on failure the
+ * pointer and count are cleared. Do not use a graph with entry assumptions
+ * for a different entry state. Existing source-only and anomaly entry points
+ * do not consume these facts; they retain their unknown-entry behavior.
+ * All other graph storage, source, and executor preconditions apply. */
+shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out) SHELL_NONNULL(1, 7);
 
 /* Build from the unchanged strict result of shell_parse_fast(), or the
  * qualified prefix result of shell_parse_draft(). cmd and cmd_len must be

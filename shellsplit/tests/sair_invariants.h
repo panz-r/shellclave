@@ -64,7 +64,8 @@ inline bool empty_failure(const shell_dep_graph_t &graph,
                           const uint8_t *unresolved) {
   return graph.node_count == 0 && graph.edge_count == 0 &&
          graph.cwd_buf.len == 0 && !graph.scalar_assignments &&
-         graph.scalar_assignment_count == 0 && ir.count == 0 &&
+         graph.scalar_assignment_count == 0 && !graph.entry_scalars &&
+         graph.entry_scalar_count == 0 && ir.count == 0 &&
          ir.source_features == 0 &&
          std::all_of(unresolved, unresolved + SHELL_DEP_MAX_NODES,
                      [](uint8_t b) { return b == 0; });
@@ -496,6 +497,7 @@ struct example {
   std::vector<std::vector<std::string>> argv;
   std::vector<assignment> assignments;
   std::vector<uint32_t> negations;
+  std::vector<std::pair<size_t, std::string>> reads;
   bool transfer = false;
 
   void assign(const std::string &name, const std::string &value) {
@@ -874,6 +876,97 @@ inline example generate_transforms(uint8_t form, uint8_t values,
   return ex;
 }
 
+/* The branch reference enumerator compares its original values, not the
+ * lowered state or a production test evaluator. Different visits may reach
+ * different numbers of stages or end the enclosing loop. */
+inline example generate_scalar_branches(uint8_t form, uint8_t values,
+                                        uint8_t counts) {
+  static const char *const pool[] = {"a", "b",  "",  "a b",
+                                     "*", "-n", "=", "p/q"};
+  std::vector<std::string> outer;
+  for (unsigned i = 0; i < 2u + counts % 3; ++i)
+    outer.emplace_back(pool[(values + i) % 8]);
+  unsigned op = form % 8;
+  bool bracket = form & 8, negated = form & 16;
+  bool skip = form & 32, stop = form & 64, two = form & 128;
+  example ex;
+  ex.transfer = skip || stop;
+  ex.source = "for x in";
+  for (const auto &v : outer)
+    ex.source += " " + quote(v);
+  ex.source += "; do ";
+  std::string rhs = two ? "$y" : "a";
+  if (two)
+    ex.source += "for y in a; do :; done; ";
+  std::vector<std::string> words = {"\"$x\" = \"" + rhs + "\"",
+                                    "\"$x\" == \"" + rhs + "\"",
+                                    "\"$x\" != \"" + rhs + "\"",
+                                    "-n \"$x\"",
+                                    "-z \"$x\"",
+                                    "\"$x\"",
+                                    "",
+                                    "\"$x\" = \"$x\""};
+  std::string guard = bracket ? "[ " : "test ";
+  guard += words[op];
+  if (bracket)
+    guard += " ]";
+  ex.source += std::string("if ") + (negated ? "! " : "") + guard +
+               "; then cat \"p/yes-$x\"; ";
+  if (stop)
+    ex.source += "break; ";
+  else if (skip)
+    ex.source += "continue; ";
+  ex.source +=
+      "else cat p/no; fi; echo \"p/tail-$x\"; done; echo \"p/final-$x\"";
+  std::string last;
+  for (const auto &v : outer) {
+    last = v;
+    ex.assign("x", v);
+    if (two) {
+      ex.assign("y", "a");
+      ex.command({":"});
+    }
+    bool result = false;
+    std::vector<std::string> args = {bracket ? "[" : "test"};
+    const size_t occurrence = ex.argv.size();
+    if (op != 6)
+      ex.reads.emplace_back(occurrence, "x");
+    if (op <= 2 || op == 7) {
+      args.push_back(v);
+      args.push_back(op == 1 ? "==" : op == 2 ? "!=" : "=");
+      args.push_back(op == 7 ? v : "a");
+      if (op == 7)
+        ex.reads.emplace_back(occurrence, "x");
+      else if (two)
+        ex.reads.emplace_back(occurrence, "y");
+      result = op == 7 || ((v == "a") != (op == 2));
+    } else if (op != 6) {
+      if (op == 3 || op == 4)
+        args.push_back(op == 3 ? "-n" : "-z");
+      args.push_back(v);
+      result = (v.empty() == (op == 4));
+    }
+    if (bracket)
+      args.push_back("]");
+    ex.command(std::move(args), false, false, negated);
+    if (result != negated) {
+      ex.command({"cat", "p/yes-" + v});
+      if (stop) {
+        ex.command({"break"});
+        break;
+      }
+      if (skip) {
+        ex.command({"continue"});
+        continue;
+      }
+    } else
+      ex.command({"cat", "p/no"});
+    ex.command({"echo", "p/tail-" + v});
+  }
+  ex.command({"echo", "p/final-" + last});
+  return ex;
+}
+
 /* Test-only normalization. Use ordered command occurrences, literal decoded
  * argv, and the complete multiset of typed edges between command occurrences,
  * canonical file identities and inherited descriptors. Node allocation order,
@@ -885,14 +978,18 @@ struct projection {
   std::vector<std::vector<std::string>> argv;
   std::vector<relation> edges;
   std::vector<uint32_t> ordinals, negations;
+  std::vector<std::pair<size_t, std::string>> reads;
 };
 
 inline bool project(const shell_dep_graph_t &graph,
                     const shell_analysis_ir_t *ir, projection &out) {
   std::string keys[SHELL_DEP_MAX_NODES];
+  size_t command_index[SHELL_DEP_MAX_NODES] = {};
+  bool read_doc[SHELL_DEP_MAX_NODES] = {}, witnessed[SHELL_DEP_MAX_NODES] = {};
   for (uint32_t n = 0; n < graph.node_count; ++n) {
     const auto &node = graph.nodes[n];
     if (node.type == SHELL_NODE_CMD) {
+      command_index[n] = out.argv.size();
       keys[n] = "cmd:" + std::to_string(out.argv.size());
       std::vector<std::string> args;
       for (uint32_t t = 0; t < node.cmd.token_count; ++t) {
@@ -928,6 +1025,10 @@ inline bool project(const shell_dep_graph_t &graph,
       keys[n] = std::string(identity.absolute ? "absolute:" : "relative:") +
                 (identity.requires_directory ? "dir:" : "file:") +
                 std::string(path, identity.length);
+    } else if (node.type == SHELL_NODE_DOC &&
+               node.doc.kind == SHELL_DOC_ENVVAR && node.doc.name &&
+               !node.doc.value) {
+      read_doc[n] = true;
     } else {
       return false;
     }
@@ -936,9 +1037,28 @@ inline bool project(const shell_dep_graph_t &graph,
     const auto &edge = graph.edges[e];
     if (edge.source_fd_name_len || edge.target_fd_name_len)
       return false;
+    if (read_doc[edge.from] || read_doc[edge.to]) {
+      if (!read_doc[edge.from] || witnessed[edge.from] ||
+          graph.nodes[edge.to].type != SHELL_NODE_CMD ||
+          edge.type != SHELL_EDGE_ENV ||
+          edge.flags != SHELL_DEP_EDGE_FLAG_ENV_READ ||
+          edge.dir != SHELL_DIR_FORWARD ||
+          edge.source_fd != SHELL_DEP_FD_NONE ||
+          edge.target_fd != SHELL_DEP_FD_NONE)
+        return false;
+      witnessed[edge.from] = true;
+      const auto &doc = graph.nodes[edge.from].doc;
+      out.reads.emplace_back(command_index[edge.to],
+                             std::string(doc.name, doc.name_len));
+      continue;
+    }
     out.edges.emplace_back(keys[edge.from], keys[edge.to], edge.type, edge.dir,
                            edge.flags, edge.source_fd, edge.target_fd);
   }
+  for (uint32_t n = 0; n < graph.node_count; ++n)
+    if (read_doc[n] != witnessed[n])
+      return false;
+  std::sort(out.reads.begin(), out.reads.end());
   std::sort(out.edges.begin(), out.edges.end());
   return true;
 }
@@ -980,12 +1100,15 @@ inline bool generated(const example &ex, arena &workspace,
       &graph, nullptr, nullptr, &ir);
   size_t stages;
   projection lowered;
+  auto reads = ex.reads;
+  std::sort(reads.begin(), reads.end());
   if (status != SHELL_DEP_OK ||
       !shellsplit_test_depgraph_invariants(ex.source.data(), ex.source.size(),
                                            status, &graph, &limits) ||
       !inspect_ir(ex.source.data(), ex.source.size(), graph, ir, stages) ||
       !project(graph, &ir, lowered) || lowered.argv != ex.argv ||
-      lowered.negations != ex.negations || !assignment_log(ex, graph, lowered))
+      lowered.negations != ex.negations || lowered.reads != reads ||
+      !assignment_log(ex, graph, lowered))
     return fail("generated argv or assignment log", ex.source);
   const uint32_t nodes_required = graph.node_count;
   const uint32_t edges_required = graph.edge_count;
@@ -1012,7 +1135,7 @@ inline bool generated(const example &ex, arena &workspace,
             ex.literal.data(), ex.literal.size(), status, &graph, &limits) ||
         !project(graph, nullptr, literal) || literal.argv != ex.argv ||
         literal.negations != lowered.negations ||
-        literal.edges != lowered.edges)
+        literal.edges != lowered.edges || !literal.reads.empty())
       return fail("literal dependency projection differs", ex.source);
     // The typed anomaly signature is source-sensitive for literal quoted
     // words (STR) but classifies resolved values as data (e.g. RP). Only

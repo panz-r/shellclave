@@ -204,9 +204,21 @@ static inline SHELL_NONNULL(1, 2) bool shellsplit_test_graph_equal(
     const shell_dep_graph_t *a, const shell_dep_graph_t *b) {
   if (a->node_count != b->node_count || a->edge_count != b->edge_count ||
       a->status != b->status || a->cwd_buf.len != b->cwd_buf.len ||
-      a->scalar_assignment_count != b->scalar_assignment_count) {
+      a->scalar_assignment_count != b->scalar_assignment_count ||
+      a->entry_scalar_count != b->entry_scalar_count) {
     fprintf(stderr, "graph counts, status or CWD length differ\n");
     return false;
+  }
+  for (uint32_t i = 0; i < a->entry_scalar_count; ++i) {
+    const shell_dep_entry_scalar_t *x = &a->entry_scalars[i];
+    const shell_dep_entry_scalar_t *y = &b->entry_scalars[i];
+    if (x->name_len != y->name_len || x->value_len != y->value_len ||
+        (x->value != NULL) != (y->value != NULL) ||
+        memcmp(x->name, y->name, x->name_len) ||
+        (x->value && memcmp(x->value, y->value, x->value_len))) {
+      fprintf(stderr, "graph entry scalar %u differs\n", i);
+      return false;
+    }
   }
   for (uint32_t i = 0; i < a->scalar_assignment_count; ++i) {
     const shell_dep_scalar_assignment_t *x = &a->scalar_assignments[i];

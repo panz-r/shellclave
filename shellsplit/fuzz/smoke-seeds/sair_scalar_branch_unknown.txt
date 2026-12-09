@@ -1,0 +1,1 @@
+for x in a b; do if test "$unknown" = "$x"; then cat "p/$x"; else cat p/fallback; fi; done
