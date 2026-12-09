@@ -2724,12 +2724,11 @@ shell_process_status_t shell_build_anomaly_netseqs_from_ir(
 
 /* Use the same admission and lowering as Shellgate. Keep graph scratch
  * alive through rendering because the IR borrows its resolved words. */
-static SHELL_NONNULL(1, 6) shell_process_status_t
-    build_loop_anomaly_sequences(const char *source, size_t length,
-                                 const shell_process_limits_t *limits,
-                                 shell_netstring_buffer_t *command,
-                                 shell_netstring_buffer_t *type,
-                                 size_t *subcommand_count) {
+static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
+    const char *source, size_t length, const shell_process_limits_t *limits,
+    shell_netstring_buffer_t *command, shell_netstring_buffer_t *type,
+    size_t *subcommand_count, bool entry_mode,
+    const shell_dep_entry_scalar_t *entry, size_t entry_count) {
   shell_dep_limits_t graph_limits = SHELL_DEP_LIMITS_DEFAULT;
   size_t graph_size, source_size;
   if (!shell_dep_workspace_size(&graph_limits, &graph_size) ||
@@ -2752,8 +2751,13 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
         shell_source_workspace_begin_retained(
             source, length,
             (unsigned char *)graph_limits.workspace + graph_size, source_size);
-    error = shell_dep_graph_parse_with_fast_resolver(
-        source, length, NULL, &graph_limits, NULL, &graph, NULL, NULL, &ir);
+    error = entry_mode
+                ? shell_dep_graph_parse_entry_ir(source, length, NULL,
+                                                 &graph_limits, entry,
+                                                 entry_count, &graph, &ir)
+                : shell_dep_graph_parse_with_fast_resolver(
+                      source, length, NULL, &graph_limits, NULL, &graph, NULL,
+                      NULL, &ir);
     bool retry = error == SHELL_DEP_EWORKSPACE && attempt < 4 &&
                  source_size <= (SIZE_MAX - graph_size) / 2 &&
                  !shell_source_work_exhausted() &&
@@ -2772,6 +2776,8 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
                                                  type, subcommand_count);
   else if (error == SHELL_DEP_ETRUNC || error == SHELL_DEP_EWORKSPACE)
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  else if (entry_mode && error == SHELL_DEP_EINPUT)
+    status = SHELL_PROCESS_EINPUT;
   else
     status = SHELL_PROCESS_EPARSE;
   free(graph_limits.workspace);
@@ -2798,7 +2804,8 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
   } else if (shell_analysis_loop_start(command_line, command_length) <
              command_length) {
     status = build_loop_anomaly_sequences(command_line, command_length, limits,
-                                          command, type, subcommand_count);
+                                          command, type, subcommand_count,
+                                          false, NULL, 0);
   } else {
     shell_anomaly_stages_t stages = {0};
     status = shell_anomaly_stages_parse(command_line, command_length, limits,
@@ -2843,4 +2850,29 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
     shell_netstring_buffer_t *type, size_t *subcommand_count) {
   return build_anomaly_sequences(command_line, command_length, limits, command,
                                  type, subcommand_count);
+}
+
+shell_process_status_t shell_build_anomaly_netseqs_with_entry_scalars(
+    const char *command_line, size_t command_length,
+    const shell_process_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_netstring_buffer_t *command,
+    shell_netstring_buffer_t *type, size_t *subcommand_count) {
+  *subcommand_count = 0;
+  if (!command_length || command_length > UINT32_MAX ||
+      entry_count > SHELL_MAX_GROUPS || (entry != NULL) != (entry_count != 0))
+    return SHELL_PROCESS_EINPUT;
+  if (!shell_source_operation_begin_owned(command_line, command_length))
+    return SHELL_PROCESS_ENOMEM;
+  shell_process_status_t status = build_loop_anomaly_sequences(
+      command_line, command_length, limits, command, type, subcommand_count,
+      true, entry, entry_count);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  if (status != SHELL_PROCESS_OK) {
+    shell_netstring_buffer_free(command);
+    shell_netstring_buffer_free(type);
+    *subcommand_count = 0;
+  }
+  shell_source_operation_end();
+  return status;
 }
