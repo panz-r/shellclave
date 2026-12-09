@@ -1825,11 +1825,8 @@ static void check_standalone_for_graph(void) {
   CHECK(graph.node_count == 0 && graph.edge_count == 0);
 
   static const char *const unsupported[] = {
-      "for f in a; do cd /tmp; done",
-      "for f in a; do :; done >output",
-      "for f in a; do :; done; echo after",
-      "false; for f in a; do :; done",
-      "for f in; do :; done",
+      "for f in a; do cd /tmp; done",  "for f in a; do :; done >output",
+      "false; for f in a; do :; done", "for f in; do :; done",
       "for f in a; do read f; done",
   };
   for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
@@ -2634,6 +2631,8 @@ static void check_sair_control_boundaries(void) {
     const char *source;
     size_t commands, assignments;
   } ok[] = {
+      {"for i in a; do :; done; echo after", 2, 1},
+      {"for i in a; do :; done; echo middle; for j in b; do :; done", 3, 2},
       {"for i in a b; do cat p/${i}/${i}.c; done", 2, 2},
       {"for i in a b; do echo \"$i\"; continue; cat no; done", 4, 2},
       {"for i in a; do continue; for z in b; do cat no; done; done", 1, 1},
