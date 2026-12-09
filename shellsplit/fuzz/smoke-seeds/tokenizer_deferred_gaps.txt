@@ -1,0 +1,6 @@
+cat <<'A' <<-B; printf '%s' adjacent # trailing comment
+literal | # ( )
+A
+	$var $(printf '%s' child)
+	B
+case x in (x) { :; };; esac
