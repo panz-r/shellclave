@@ -1601,6 +1601,56 @@ shell_dep_error_t shell_dep_graph_parse_entry_or_source(
     size_t entry_count, shell_dep_graph_t *out,
     shell_dep_entry_analysis_t *analysis) SHELL_NONNULL(1, 7, 8);
 
+/* Exhaustive single-scalar entry partition: separate exact graphs for
+ * absent, empty and nonempty states (in that order), omitting states
+ * excluded by the supplied fact. An existing exact fact is preserved.
+ * Other entry facts are unchanged. Nonempty is an abstract fact, not a
+ * fabricated value; any unproved argument or branch fails the whole call.
+ * All attempts share the work budget. On failure every graph is empty and
+ * *case_count is zero; no source-only fallback or partial set is published.
+ * Each used limits[i] must supply its own nonoverlapping caller workspace.
+ * Output storage must not overlap input, workspace or other output storage.
+ * Source, names, exact values, cases and all used arenas must remain alive
+ * and immutable while any resulting graph is used. Do not move cases:
+ * each graph borrows its own facts array. No allocation or execution. */
+#define SHELL_DEP_ENTRY_MAX_PARTITIONS 3u
+
+typedef struct {
+  shell_dep_entry_scalar_t facts[SHELL_MAX_GROUPS];
+  shell_dep_graph_t graph;
+} shell_dep_entry_partition_t;
+
+shell_dep_error_t shell_dep_graph_parse_entry_partition(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len,
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_MAX_PARTITIONS],
+    size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 10);
+
+/* Two-axis exhaustive entry partition. The two distinct ordinary scalar
+ * names are partitioned by the same absent/empty/nonempty refinement rules
+ * as the single-axis API. Return the Cartesian product (first key changes
+ * slowest). At most nine exact alternatives. Every
+ * alternative must succeed. All nine output slots must be writable and are
+ * empty on failure, even if some alternatives succeeded first. Only the
+ * used limits slots require valid, distinct workspaces. All lifetime,
+ * aliasing, shared-work-budget and fact preconditions above apply. */
+#define SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS 9u
+
+typedef struct {
+  const char *name;
+  uint32_t name_len;
+} shell_dep_entry_partition_key_t;
+
+shell_dep_error_t shell_dep_graph_parse_entry_partition_pair(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count,
+    const shell_dep_entry_partition_key_t keys[2],
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
+    size_t *case_count) SHELL_NONNULL(1, 4, 7, 8, 9);
+
 /* Build from the unchanged strict result of shell_parse_fast(), or the
  * qualified prefix result of shell_parse_draft(). cmd and cmd_len must be
  * exactly the immutable source span described by fast. Supplying different
