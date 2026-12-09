@@ -187,6 +187,9 @@ void shell_source_operation_end(void) {
     source_operation.index = NULL;
     source_operation.workspace = NULL;
     source_operation.workspace_size = source_operation.scratch_used = 0;
+    /* Resource failures belong to the operation that has just ended. Leaf
+     * graph readers also decode retained words outside a source operation. */
+    source_operation.scratch_exhausted = false;
   }
 }
 
