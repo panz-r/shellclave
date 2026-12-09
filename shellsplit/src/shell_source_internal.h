@@ -4503,9 +4503,18 @@ static SHELL_NONNULL(1, 3, 4, 5) inline bool shell_source_glob_fragment_step(
         input, length, cursor, shell_source_glob_ansi_byte, brackets);
   bool expansion = false;
   size_t after = 0;
-  if (!shell_source_skip_double_quote_expansion(input, length, position,
-                                                &expansion, &after))
+  /* Classification uses lexical ownership, not parameter admission.
+   * A closed unsupported parameter is an opaque dynamic member; it must
+   * not hide a bracket closer or a subsequent unquoted pattern. */
+  if (byte == '$' &&
+      shell_source_logical_next_is(input, length, position, '{', NULL)) {
+    expansion = true;
+    if (!shell_source_skip_framed_parameter(input, length, position, &after))
+      return false;
+  } else if (!shell_source_skip_double_quote_expansion(input, length, position,
+                                                       &expansion, &after)) {
     return false;
+  }
   if (!expansion && byte == '$')
     expansion =
         shell_source_skip_variable_expansion(input, length, position, &after);

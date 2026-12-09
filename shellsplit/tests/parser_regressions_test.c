@@ -11238,13 +11238,13 @@ static bool round12_index_escape(void) {
 }
 
 static bool round12_contextual_word_quote(void) {
-  return round12_word_metadata("a[${x:}\"q\"]", 0, 11, SHELL_TOKEN_COMMAND,
-                               true, false);
+  return round12_word_metadata("a[${x:}\"q\"]", 0, 11, SHELL_TOKEN_GLOB, true,
+                               false);
 }
 
 static bool round12_contextual_word_escape(void) {
-  return round12_word_metadata("a[${x:}\\ x]", 0, 11, SHELL_TOKEN_COMMAND,
-                               false, true);
+  return round12_word_metadata("a[${x:}\\ x]", 0, 11, SHELL_TOKEN_GLOB, false,
+                               true);
 }
 
 static bool parameter_metadata_controls(void) {
@@ -11418,6 +11418,82 @@ static bool round13_opaque_operand_if(void) {
 static bool round13_opaque_operand_pattern_subshell(void) {
   return round11_opaque_features("echo \"${0#$'\\x24(foo)'$(echo x)}\"",
                                  SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
+}
+
+static bool round13_opaque_parameter_star(void) {
+  return round12_word_metadata("echo p${x:}*", 5, 7, SHELL_TOKEN_GLOB, false,
+                               false);
+}
+
+static bool round13_opaque_parameter_question(void) {
+  return round12_word_metadata("echo p${x:}?", 5, 7, SHELL_TOKEN_GLOB, false,
+                               false);
+}
+
+static bool round13_opaque_parameter_bracket(void) {
+  return round12_word_metadata("echo p${x:}[ab]", 5, 10, SHELL_TOKEN_GLOB,
+                               false, false);
+}
+
+static bool round13_opaque_parameter_extglob(void) {
+  return round12_word_metadata("echo p${x:}@(a)", 5, 10, SHELL_TOKEN_GLOB,
+                               false, false);
+}
+
+static bool round13_opaque_parameter_quoted_prefix(void) {
+  return round12_word_metadata("echo \"${x:}\"*", 5, 8, SHELL_TOKEN_GLOB, true,
+                               false);
+}
+
+static bool round13_opaque_parameter_bracket_member(void) {
+  return round12_word_metadata("a[${x:}]", 0, 8, SHELL_TOKEN_GLOB, false,
+                               false);
+}
+
+static bool round13_opaque_parameter_contextual_blank(void) {
+  return round12_word_metadata("a[${x:} x]", 0, 10, SHELL_TOKEN_GLOB, false,
+                               false);
+}
+
+static bool round13_opaque_parameter_posix_class(void) {
+  return round12_word_metadata("echo p${x:}[[:digit:]]", 5, 17,
+                               SHELL_TOKEN_GLOB, false, false);
+}
+
+static bool round13_opaque_parameter_negated_bracket(void) {
+  return round12_word_metadata("echo p${x:}[!a]", 5, 10, SHELL_TOKEN_GLOB,
+                               false, false);
+}
+
+static bool round13_opaque_parameter_logical_opener(void) {
+  return round12_word_metadata("echo p$\\\n{x:}*", 5, 9, SHELL_TOKEN_GLOB,
+                               false, true);
+}
+
+static bool round13_opaque_parameter_quoted_member(void) {
+  return round12_word_metadata("echo p${x:}[\"a\"]", 5, 11, SHELL_TOKEN_GLOB,
+                               true, false);
+}
+
+static bool round13_positive_controls(void) {
+  bool ok = true;
+  /* The decoded fragment is still opaque, and protected source suffixes
+   * must not manufacture executable children or pathname patterns. */
+  ok &= round11_opaque_features("echo \"${x:-$'\\x24(foo)'\\$(|)}\"",
+                                SHELL_FEAT_VARS);
+  ok &= round11_opaque_features("echo \"${x:-$'\\x24(foo)'suffix}\"",
+                                SHELL_FEAT_VARS);
+  ok &= round11_opaque_features("echo \"${x:-$'\\x24(foo)'}$(echo x)\"",
+                                SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
+  ok &= round12_word_metadata("echo p${x:}\\*", 5, 8, SHELL_TOKEN_COMMAND,
+                              false, true);
+  ok &= round12_word_metadata("echo p${x:}\"*\"", 5, 9, SHELL_TOKEN_COMMAND,
+                              true, false);
+  ok &= round12_word_metadata("echo p${x:}[a", 5, 8, SHELL_TOKEN_COMMAND, false,
+                              false);
+  ok &= round12_word_metadata("echo \"${x:}*\"", 5, 8, SHELL_TOKEN_ARGUMENT,
+                              true, false);
+  return ok;
 }
 
 /* A received do at a compound boundary belongs to the new loop-body
@@ -11662,6 +11738,25 @@ int main(void) {
       {"round13 opaque operand if", round13_opaque_operand_if},
       {"round13 opaque operand pattern subshell",
        round13_opaque_operand_pattern_subshell},
+      {"round13 opaque parameter star", round13_opaque_parameter_star},
+      {"round13 opaque parameter question", round13_opaque_parameter_question},
+      {"round13 opaque parameter bracket", round13_opaque_parameter_bracket},
+      {"round13 opaque parameter extglob", round13_opaque_parameter_extglob},
+      {"round13 opaque parameter quoted prefix",
+       round13_opaque_parameter_quoted_prefix},
+      {"round13 opaque parameter bracket member",
+       round13_opaque_parameter_bracket_member},
+      {"round13 opaque parameter contextual blank",
+       round13_opaque_parameter_contextual_blank},
+      {"round13 opaque parameter posix class",
+       round13_opaque_parameter_posix_class},
+      {"round13 opaque parameter negated bracket",
+       round13_opaque_parameter_negated_bracket},
+      {"round13 opaque parameter logical opener",
+       round13_opaque_parameter_logical_opener},
+      {"round13 opaque parameter quoted member",
+       round13_opaque_parameter_quoted_member},
+      {"round13 positive controls", round13_positive_controls},
       {"round14 loop subshell glob", round14_loop_subshell_glob},
       {"round14 until subshell boundary", round14_until_subshell_boundary},
       {"round14 loop condition kind", round14_loop_condition_kind},
