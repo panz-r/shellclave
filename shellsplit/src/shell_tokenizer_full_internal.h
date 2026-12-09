@@ -269,7 +269,9 @@ typedef struct {
 /* A complete-grammar cursor gives case headers and arm boundaries their
  * structural roles while retaining ordinary lexer tokens for each body.
  * words is an optional, caller-zeroed destination for skipped arm and selector
- * spans. A step can report both when an arm begins with a nested case. */
+ * spans. A step can report both when an arm begins with a nested case.
+ * Received pattern or selector spans may also be reported when no token is
+ * returned, so syntax consumers inspect words before handling EOF. */
 typedef struct {
   bool enabled, saw_case, failed, invalid, closed_case, case_terminator;
   size_t depth;
