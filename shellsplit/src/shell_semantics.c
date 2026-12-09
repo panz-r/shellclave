@@ -1609,9 +1609,9 @@ shell_tokenizer_semantic_preflight(const char *input, size_t input_length) {
   bool previous_needs_grammar = semantic_needs_grammar;
   semantic_needs_grammar = false;
   bool unsupported = semantic_source_unsupported(input, input_length, NULL);
-  bool needs_grammar = semantic_needs_grammar ||
-                       shell_source_work_exhausted() ||
-                       shell_source_scratch_exhausted();
+  bool needs_grammar =
+      semantic_needs_grammar || shell_source_work_exhausted() ||
+      shell_source_scratch_exhausted() || shell_source_structural_exhausted();
   semantic_needs_grammar = previous_needs_grammar;
   if (!unsupported)
     return SHELL_SEMANTIC_PREFLIGHT_NO_FINDING;
