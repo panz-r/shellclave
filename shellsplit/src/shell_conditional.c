@@ -153,6 +153,7 @@ static SHELL_NONNULL(1) bool misplaced_supported_operator(const char *s,
 #undef FILE_OPERATOR
   return plain(s, n, p, end, "-n") || plain(s, n, p, end, "-z") ||
          plain(s, n, p, end, "-v") || plain(s, n, p, end, "-t") ||
+         plain(s, n, p, end, "-o") || plain(s, n, p, end, "-R") ||
          plain(s, n, p, end, "!");
 }
 
@@ -258,12 +259,20 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
   SHELL_FILE_PREDICATES(FILE_WORD)
 #undef FILE_WORD
 #define FILE_UNARY(kind, name, ordinal, spelling, alias) || file_##name
-  bool unary = variable || terminal SHELL_FILE_PREDICATES(FILE_UNARY) ||
+  bool unmodeled_unary = plain(s, n, p, end, "-o") || plain(s, n, p, end, "-R");
+  bool unary = unmodeled_unary || variable ||
+               terminal SHELL_FILE_PREDICATES(FILE_UNARY) ||
                plain(s, n, p, end, "-n") || plain(s, n, p, end, "-z");
 #undef FILE_UNARY
   r.predicate = SHELL_CONDITIONAL_STRING_NONEMPTY;
   if (unary) {
-    if (variable) {
+    if (unmodeled_unary) {
+      /* Frame the operand and following grammar even when the predicate
+       * cannot be evaluated. Otherwise invalid children and Boolean tails
+       * are hidden by an early unsupported result. */
+      r.unsupported = true;
+      r.predicate = SHELL_CONDITIONAL_PREDICATE_NONE;
+    } else if (variable) {
       r.predicate = SHELL_CONDITIONAL_VARIABLE_SET;
     } else if (terminal) {
       r.predicate = SHELL_CONDITIONAL_TERMINAL;
@@ -290,15 +299,6 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
       return r;
     if (variable && !shell_word_static_scalar(s + p, end - p))
       r.unsupported = true;
-  } else {
-    /* Bash gives lexical unary operators precedence over a possible binop. */
-    for (const char *letter = "abcdefghkLoOprRsStuvwxGN"; *letter; ++letter) {
-      const char operator_word[] = {'-', *letter, 0};
-      if (plain(s, n, p, end, operator_word)) {
-        r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
-        return r;
-      }
-    }
   }
   p = trivia(s, n, end, unary);
   if (p == n)
