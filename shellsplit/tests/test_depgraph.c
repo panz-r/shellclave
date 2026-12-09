@@ -18994,6 +18994,23 @@ static void round8_remove_node(shell_dep_graph_t *graph, uint32_t node) {
           (graph->node_count - node) * sizeof(graph->nodes[0]));
 }
 
+TEST(validation_rejects_special_replay_assignments) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in a; do echo \"$i\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 1);
+  shell_dep_scalar_assignment_t assignment = graph.scalar_assignments[0];
+  graph.scalar_assignments = &assignment;
+  static const char *const names[] = {
+      "PATH", "IFS", "_", "EXECIGNORE", "HISTFILESIZE", "BASH_ARGV0"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+    assignment.name = names[i];
+    assignment.name_len = strlen(names[i]);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_builtin_file_observation) {
   shell_dep_graph_t graph;
   const char *sources[] = {"test -f a", "[ -f a ]", "test -f a -a -f b"};
@@ -19364,6 +19381,7 @@ int main(int argc, char **argv) {
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
   RUN(cwd_index_lengths_survive_child_joins);
+  RUN(validation_rejects_special_replay_assignments);
   RUN(resolved_identity_preserves_layout);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(cwd_index_skips_unequal_length_prefix);
@@ -19414,6 +19432,7 @@ int main(int argc, char **argv) {
   RUN(document_constructors_reset_execution_ordinal);
   RUN(loop_invalid_cwd_capacity_is_input_error);
   RUN(validation_rejects_malformed_scalar_assignments);
+  RUN(validation_rejects_special_replay_assignments);
   RUN(validation_rejects_cross_occurrence_argument_document);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(resolved_route_publication_work_bound);
