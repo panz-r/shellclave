@@ -18816,8 +18816,8 @@ typedef struct {
 /* A conservative one-field subset for a bare parameter with default IFS.
  * Every allowed byte is inert in both field splitting and pathname expansion.
  */
-static SHELL_NONNULL(1) bool dep_for_plain_field(const char *text, size_t len) {
-  if (!shell_source_work_charge(len) || len == 0)
+static SHELL_NONNULL(1) bool dep_for_plain_bytes(const char *text, size_t len) {
+  if (!shell_source_work_charge(len))
     return false;
   for (size_t i = 0; i < len; ++i) {
     unsigned char byte = (unsigned char)text[i];
@@ -18826,6 +18826,10 @@ static SHELL_NONNULL(1) bool dep_for_plain_field(const char *text, size_t len) {
       return false;
   }
   return true;
+}
+
+static SHELL_NONNULL(1) bool dep_for_plain_field(const char *text, size_t len) {
+  return len && dep_for_plain_bytes(text, len);
 }
 
 /* Allocate the canonical framing and leave its payload span writable. */
@@ -19144,23 +19148,29 @@ static SHELL_NONNULL(1, 3) const shell_dep_for_binding_t *dep_for_find_binding(
   return NULL;
 }
 
-/* A bounded composition is a single wholly double-quoted word. Each active
- * fragment must be a plain parameter with an established literal binding.
+/* A bounded composition is wholly double-quoted, or unquoted with default
+ * IFS and only inert field bytes in every literal gap and bound value.
+ * Each active fragment must be a plain parameter with a known binding.
  * Do not interpret substituted bytes as shell source a second time. */
 enum { DEP_LOOP_WORD_PARAMETER_LIMIT = 16 };
 
-static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     dep_for_composed_argument(const dep_token_t *word,
                               const dep_loop_variable_t *variables,
-                              size_t variable_count,
+                              size_t variable_count, bool default_ifs,
                               dep_loop_word_cache_t *cache,
                               const shell_dep_word_value_t **value) {
-  size_t end;
-  if (word->start[0] != '"' ||
-      !shell_source_skip_complete_quoted_text(word->start, word->len, 0, '"',
-                                              &end) ||
-      end != word->len)
+  bool quoted = word->start[0] == '"';
+  size_t end = word->len;
+  if (quoted) {
+    if (!shell_source_skip_complete_quoted_text(word->start, word->len, 0, '"',
+                                                &end) ||
+        end != word->len)
+      return SHELL_DEP_EPARSE;
+    --end; /* closing quote is not a literal gap */
+  } else if (!default_ifs) {
     return SHELL_DEP_EPARSE;
+  }
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
   shell_word_fragment_view_t fragments[DEP_LOOP_WORD_PARAMETER_LIMIT];
@@ -19168,13 +19178,13 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   size_t identities[DEP_LOOP_WORD_PARAMETER_LIMIT];
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t parameter;
-  size_t count = 0, payload = 0, cursor = 1;
+  size_t count = 0, payload = 0, cursor = quoted ? 1 : 0;
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &parameter)) {
     const char *name;
     size_t name_length;
     if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        parameter.quote != '"' ||
+        parameter.quote != (quoted ? '"' : 0) ||
         !shell_source_word_parameter_name(word->start + parameter.start,
                                           parameter.after - parameter.start,
                                           &name, &name_length))
@@ -19186,7 +19196,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     if (!binding)
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
-    size_t gap = dep_for_quoted_gap(word->start, cursor, parameter.start, NULL);
+    size_t gap = parameter.start - cursor;
+    if (quoted)
+      gap = dep_for_quoted_gap(word->start, cursor, parameter.start, NULL);
+    else if (!dep_for_plain_bytes(word->start + cursor, gap) ||
+             !dep_for_plain_bytes(binding->word.first,
+                                  binding->word.first_length))
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EPARSE;
     if (gap > SIZE_MAX - payload ||
         binding->word.first_length > SIZE_MAX - payload - gap)
       return SHELL_DEP_ETRUNC;
@@ -19198,10 +19215,17 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   }
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     return SHELL_DEP_ETRUNC;
-  size_t suffix = dep_for_quoted_gap(word->start, cursor, end - 1, NULL);
+  size_t suffix = end - cursor;
+  if (quoted)
+    suffix = dep_for_quoted_gap(word->start, cursor, end, NULL);
+  else if (!dep_for_plain_bytes(word->start + cursor, suffix))
+    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
   if (suffix > SIZE_MAX - payload)
     return SHELL_DEP_ETRUNC;
   payload += suffix;
+  /* A wholly unquoted empty expansion disappears, not one empty argv. */
+  if (!quoted && !payload)
+    return SHELL_DEP_EPARSE;
 
   dep_loop_cached_word_t *cached = NULL;
   if (cache) {
@@ -19236,17 +19260,26 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   shell_dep_error_t error = dep_for_word_record(payload, entry, &bytes);
   if (error != SHELL_DEP_OK)
     return error;
-  cursor = 1;
+  cursor = quoted ? 1 : 0;
   size_t used = 0;
   for (size_t i = 0; i < count; ++i) {
-    used += dep_for_quoted_gap(word->start, cursor, fragments[i].start,
-                               bytes + used);
+    if (quoted)
+      used += dep_for_quoted_gap(word->start, cursor, fragments[i].start,
+                                 bytes + used);
+    else {
+      size_t gap = fragments[i].start - cursor;
+      memcpy(bytes + used, word->start + cursor, gap);
+      used += gap;
+    }
     const shell_dep_word_value_t *binding = &bindings[i]->word;
     memcpy(bytes + used, binding->first, binding->first_length);
     used += binding->first_length;
     cursor = fragments[i].after;
   }
-  (void)dep_for_quoted_gap(word->start, cursor, end - 1, bytes + used);
+  if (quoted)
+    (void)dep_for_quoted_gap(word->start, cursor, end, bytes + used);
+  else
+    memcpy(bytes + used, word->start + cursor, end - cursor);
   dep_for_measure_display(entry);
   if (cached)
     cached->value = entry;
@@ -19276,9 +19309,10 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
                                         parameter.after - parameter.start,
                                         &name, &name_length))
     return SHELL_DEP_EPARSE;
-  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
-    return dep_for_composed_argument(word, variables, variable_count, cache,
-                                     value);
+  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra) ||
+      (!parameter.quote && (parameter.start || parameter.after != word->len)))
+    return dep_for_composed_argument(word, variables, variable_count,
+                                     default_ifs, cache, value);
 
   const shell_dep_for_binding_t *binding =
       dep_for_find_binding(variables, variable_count, name, name_length);

@@ -106,8 +106,9 @@ inline int scalar_word(const char *word, size_t length,
     return 0;
   bool quoted = length >= 2 && word[0] == '"' && word[length - 1] == '"';
   size_t p = quoted ? 1 : 0, end = quoted ? length - 1 : length;
-  if (!quoted && word[0] != '$')
-    return 0;
+  auto plain = [subsequent](unsigned char c) {
+    return subsequent(c) || c == '-' || c == '.' || c == '/';
+  };
   bool parameter = false, equal = value != nullptr;
   size_t offset = 0;
   auto consume = [&](const char *bytes, size_t n) {
@@ -137,8 +138,6 @@ inline int scalar_word(const char *word, size_t length,
       size_t name_length = p - start;
       if (braced && (p == end || word[p++] != '}'))
         return 0;
-      if (!quoted && p != end)
-        return 0;
       parameter = true;
       const shell_dep_scalar_assignment_t *binding = nullptr;
       for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
@@ -149,16 +148,23 @@ inline int scalar_word(const char *word, size_t length,
         }
       if (!binding)
         equal = false;
-      else
+      else {
+        if (!quoted && !std::all_of(binding->value,
+                                    binding->value + binding->value_len, plain))
+          return 0;
         consume(binding->value, binding->value_len);
+      }
     } else {
-      if (!quoted || c == '"' || c == '`' ||
+      if ((!quoted && !plain(c)) || c == '"' || c == '`' ||
           (c == '$' && p < end && strchr("0123456789@*#?$!-([", word[p])))
         return 0;
       consume(word + p - 1, 1);
     }
   }
-  return !parameter ? 0 : equal && offset == value->first_length ? 1 : -1;
+  return !parameter ? 0
+         : equal && (quoted || offset != 0) && offset == value->first_length
+             ? 1
+             : -1;
 }
 
 /* Counts are checked by the existing independent graph invariant before this
