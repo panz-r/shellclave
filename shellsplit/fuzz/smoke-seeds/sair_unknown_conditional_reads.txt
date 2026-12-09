@@ -1,0 +1,1 @@
+if [[ "$MODE" == prod* && -v REGION ]]; then cat p/yes; else cat p/no; fi

@@ -1,0 +1,1 @@
+for x in 101 010 -12; do if test "$x" -gt 0; then cat "p/${x: -2}"; else cat "p/${x:0:-1}"; fi; done

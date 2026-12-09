@@ -65,17 +65,17 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_dynamic_header.txt
   sair_elif_break_both.txt
   sair_empty_unquoted_tail.txt
-  sair_mixed_guard.txt
   sair_negated_guard.txt
   sair_nested_replay.txt
-  sair_parameter_operands.txt
+  sair_presence_fallback.txt
   sair_presence_negated.txt
-  sair_presence_quoted.txt
+  sair_recursive_presence.txt
   sair_replay_failure.txt
   sair_replay_stage_limit.txt
-  sair_scalar_branch_unknown.txt
-  sair_scalar_branches.txt
-  sair_scalar_transforms.txt
+  sair_signed_numeric.txt
+  sair_star_guards.txt
+  sair_unknown_conditional_reads.txt
+  sair_unknown_transform_guard.txt
   sair_zero_slice.txt
   select_loop.txt
   tab_heredoc.txt

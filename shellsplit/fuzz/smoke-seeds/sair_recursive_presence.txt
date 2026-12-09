@@ -1,0 +1,1 @@
+for x in a b; do if test -v x -o -v UNKNOWN; then cat "p/$x"; else cat never; fi; done

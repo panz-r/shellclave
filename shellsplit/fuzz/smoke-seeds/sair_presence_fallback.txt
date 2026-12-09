@@ -1,0 +1,1 @@
+if [[ -v MODE && -v OTHER ]]; then cat p/yes; else command test -v MODE >p/log; fi
