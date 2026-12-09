@@ -20711,6 +20711,32 @@ TEST(validation_preserves_ambient_source_work) {
   pass_count++;
 }
 
+TEST(file_identity_preserves_ambient_source_work) {
+  shell_dep_graph_t graph;
+  const char source[] = "cat /a/./b";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  int file = find_file_doc(&graph, "/a/./b");
+  ASSERT(file >= 0);
+  const size_t capacities[] = {5, 16};
+  for (size_t i = 0; i < sizeof(capacities) / sizeof(*capacities); ++i) {
+    for (size_t budget = 0; budget < 32; ++budget) {
+      char destination[16];
+      memset(destination, 'Z', sizeof(destination));
+      shell_dep_file_identity_t identity;
+      shell_source_operation_begin(source, sizeof(source) - 1);
+      shell_source_work_limit(budget);
+      bool ok = shell_dep_doc_file_identity_write(
+          &graph, &graph.nodes[file].doc, destination, capacities[i],
+          &identity);
+      bool exhausted = shell_source_work_exhausted();
+      shell_source_operation_end();
+      ASSERT(ok && !exhausted && identity.absolute && identity.length == 4 &&
+             !identity.requires_directory && !strcmp(destination, "/a/b"));
+    }
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -20726,6 +20752,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_impossible_timed_test_route);
   RUN(validation_rejects_missing_nested_containment);
   RUN(validation_preserves_ambient_source_work);
+  RUN(file_identity_preserves_ambient_source_work);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
