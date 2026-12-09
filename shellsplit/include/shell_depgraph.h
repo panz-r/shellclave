@@ -1694,7 +1694,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * belong to the admitted loop subset. Replay admits one field per argument
  * and no unresolved ARG documents. A whole scalar reference must agree with
  * the latest assignment at that execution ordinal, including whether the
- * assigned value requires an ARG observation.
+ * assigned value requires an ARG observation. An unquoted replay argument
+ * must retain one nonempty field under the admitted inert-byte rules.
+ * Composed replay words must use admitted fragments and known bindings,
+ * with ARG presence and resolved bytes matching the decoded composition.
+ * Static pathname arguments also require their ARG observations in replay.
  *
  * A resolved dynamic word may supply multiple pathname
  * fields, but cannot also retain an unresolved ARG for that same physical

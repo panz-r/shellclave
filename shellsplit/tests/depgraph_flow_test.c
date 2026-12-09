@@ -2265,6 +2265,40 @@ static void check_for_argument_boundaries(void) {
   }
 }
 
+/* Repeated bare references to a prepared immutable binding need not scan its
+ * complete value. Restrict the work budget only after preparation, so it
+ * measures argument reuse rather than decoding the source list. */
+static void check_for_binding_reuse_work(void) {
+  static char source[32768];
+  static unsigned char scratch[262144];
+  size_t end = sizeof("for x in ") - 1;
+  memcpy(source, "for x in ", end);
+  memset(source + end, 'a', 16384);
+  end += 16384;
+  const char body[] = "; do echo $x $x $x $x; done";
+  memcpy(source + end, body, sizeof(body));
+  end += sizeof(body) - 1;
+  shell_source_operation_begin(source, end);
+  shell_source_workspace_scope_t workspace =
+      shell_source_workspace_begin(source, end, scratch, sizeof(scratch));
+  shell_loop_span_t span;
+  size_t count;
+  shell_dep_for_plan_t plan;
+  bool prepared =
+      shell_tokenizer_loop_spans(source, end, &span, 1, &count) == SHELL_OK &&
+      count == 1 && shell_dep_for_prepare(source, &span, &plan) == SHELL_DEP_OK;
+  CHECK(prepared);
+  if (prepared) {
+    shell_source_work_limit(4096);
+    shell_dep_for_arguments_t arguments;
+    CHECK(shell_dep_for_prepare_arguments(source, &plan, 0, true, &arguments) ==
+          SHELL_DEP_OK);
+    CHECK(!shell_source_work_exhausted());
+  }
+  shell_source_workspace_end(workspace);
+  shell_source_operation_end();
+}
+
 /* Loop admission must distinguish unsupported shell-state changes and
  * capacity exhaustion, and publish neither an IR nor a partial graph. */
 static void check_loop_admission_effects_and_capacity(void) {
@@ -2758,6 +2792,7 @@ int main(int argc, char **argv) {
   check_for_event_capacity();
   check_for_iteration_arguments();
   check_for_argument_boundaries();
+  check_for_binding_reuse_work();
   check_unlowered_document_ordinals();
   check_standalone_for_graph();
   check_nested_for_graph();

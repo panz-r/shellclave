@@ -54,6 +54,8 @@ typedef struct {
   size_t first_length;
   bool resolved;
   bool dynamic;
+  /* Set by bounded-loop binding decoding; not a callback-resolution fact. */
+  bool loop_plain;
 } shell_dep_word_value_t;
 
 static inline bool shell_expand_display_byte_plain(unsigned char byte) {
