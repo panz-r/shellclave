@@ -9886,11 +9886,48 @@ static bool audit_malformed_heredoc_expansion_admission(void) {
   return all_passed;
 }
 
+static bool unsupported_unary_retains_grammar(void) {
+  static const char *const invalid[] = {
+      "[[ -o $(|) ]]", "[[ -R $(|) ]]", "[[ -o foo && ]] ", "[[ -R name || ]] ",
+      "[[ -o ]] ",     "[[ -R ]] ",     "[[ a -o b ]]",     "[[ a -R b ]]"};
+  static const char *const valid[] = {"[[ -o nounset ]]", "[[ -R name ]]",
+                                      "[[ -o $(echo x) ]]",
+                                      "[[ -R name && x ]]"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_source_status_t status =
+        shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft);
+    if (status != SHELL_SOURCE_INVALID || draft.prefix_length ||
+        !strict_tokenizer_status(invalid[i], SHELL_EPARSE)) {
+      fprintf(stderr, "unmodeled unary grammar: %d: %s\n", status, invalid[i]);
+      ok = false;
+    }
+  }
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    size_t n = strlen(valid[i]);
+    CHECK(shell_parse_draft(valid[i], n, NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+    CHECK(strict_tokenizer_status(valid[i], SHELL_OK));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_supported_commands(
+        valid[i], n, true, true, &commands, &count, NULL);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_EPARSE && cleared);
+  }
+  return ok;
+}
+
+/* Raw parameter grammar can contain a process substitution even when that
+ * operand's expansion rules suppress process execution. Validate the child
+ * without publishing it as an executable dependency. */
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"unsupported unary retains grammar", unsupported_unary_retains_grammar},
       {"round6 empty selector extent", audit_empty_selector_extent},
       {"round6 invalid selector extent", audit_invalid_selector_extent},
       {"round6 invalid selector child", audit_invalid_selector_child},
