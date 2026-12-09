@@ -3325,7 +3325,8 @@ static SHELL_NONNULL(1) shell_error_t
       .scope = {.heredoc = heredoc,
                 .suppress_process = heredoc || arithmetic,
                 .arithmetic_scope = arithmetic},
-      .inspect_raw_process = !heredoc && !arithmetic};
+      .inspect_raw_process = !heredoc && !arithmetic,
+      .diagnostic_opaque_ansi_operand = !require_complete};
   size_t start = 0;
   size_t after = 0;
   shell_source_substitution_kind_t kind;
