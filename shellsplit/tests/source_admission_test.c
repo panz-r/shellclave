@@ -125,6 +125,47 @@ static void suppressed_process_child_grammar(void) {
   CHECK(ok);
 }
 
+/* The closing parenthesis does not establish an array index's code domain.
+ * It is already known when the complete [index]= prefix has arrived. */
+static void received_array_index_byte_domain(void) {
+  static const char *const rejected[] = {"a=( [\xc3\xa9]=x",
+                                         "declare a=( [\xc3\xa9]=x",
+                                         "a=( [\xc3\xa9]+=",
+                                         "a=( x # \xc3\xa9\n[\xc3\xa9]=x",
+                                         "echo $(a=( [\xc3\xa9]=x",
+                                         ">f a=( [\xc3\xa9]=x",
+                                         "case x in x) a=( [\xc3\xa9]=x",
+                                         "a=( [\xc3\xa9]=x)"};
+  static const char *const admitted[] = {
+      "a=(\xc3\xa9",           "a=( [0]=\xc3\xa9",
+      "a=( [0]=\"\xc3\xa9",    "a=( [0]=\"${x:-\xc3\xa9}",
+      "a=( # \xc3\xa9\nx",     "a=( x[\xc3\xa9]=x",
+      "echo a=( [\xc3\xa9]=x", "a=( [0]=\xc3\xa9)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i) {
+    const char *source = rejected[i];
+    size_t n = strlen(source);
+    shell_tokenizer_state_t state;
+    bool admitted = shell_tokenizer_init(&state, source, n, NULL);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, n, &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    if (admitted || status != SHELL_TOKENIZE_EINPUT || !cleared) {
+      fprintf(stderr, "received array index admitted: %s (%d %d)\n", source,
+              admitted, status);
+      ok = false;
+    }
+  }
+  for (size_t i = 0; i < sizeof(admitted) / sizeof(*admitted); ++i) {
+    shell_tokenizer_state_t state;
+    CHECK(shell_tokenizer_init(&state, admitted[i], strlen(admitted[i]), NULL));
+  }
+  CHECK(ok);
+}
+
 static void status_heredoc_failure_domains(void) {
   const char *const bodies[] = {"ascii", "é", "日本"};
   const char *const delimiters[] = {"END", "éEOF"};
@@ -970,6 +1011,7 @@ static int run_status(int argc, char **argv) {
   case_append_completion();
   case_resolver_scalar_contract();
   suppressed_process_child_grammar();
+  received_array_index_byte_domain();
   status_heredoc_failure_domains();
   status_case_heredoc_separator_prefix();
   status_heredoc_cache_view_end();

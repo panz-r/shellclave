@@ -9943,8 +9943,10 @@ static bool unsupported_unary_retains_grammar(void) {
   return ok;
 }
 
-/* The closing parenthesis does not establish an array index's code domain.
- * It is already known when the complete [index]= prefix has arrived. */
+/* Public EXTGLOB records lexical syntax. The full command's active-pattern
+ * projection must not depend on which executable scope contains a literal
+ * conditional operand. Conversely, unsupported comparison semantics must
+ * not hide a statically visible active pattern. */
 int main(void) {
   static const struct {
     const char *name;
