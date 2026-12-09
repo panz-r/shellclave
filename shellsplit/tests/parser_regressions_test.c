@@ -5251,8 +5251,8 @@ static bool case_arm_compound_scope(void) {
   static const char *const invalid[] = {
       "while :; do :; done; case x in x) ( :;; y) : );; esac",
       "while :; do :; done; case x in x) { :;; y) :; };; esac",
-      "echo $(while :; do :; done; case x in x) if :; then :;; y) :; fi;; "
-      "esac)",
+      ("echo $(while :; do :; done; case x in x) if :; then :;; y) :; fi;; "
+       "esac)"),
       "while :; do :; done; case x in x) { :;& y) :; };; esac",
       "while :; do :; done; case x in x) { :;;& y) :; };; esac",
   };
@@ -5320,8 +5320,8 @@ static bool conditional_marker_order(void) {
       "echo $(while :; do :; done; if :; then if :; then :; fi; fi)",
       "echo $(while :; do :; done; if :; then echo then else fi; fi)",
       "echo $(while :; do :; done; if :; then >f; fi)",
-      "echo $(while :; do :; done; if :; then :; elif :; then :; elif :; then "
-      ":; fi)",
+      ("echo $(while :; do :; done; if :; then :; elif :; then :; elif :; then "
+       ":; fi)"),
       "echo $(while :; do :; done; for then in a; do :; done)",
   };
   bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
