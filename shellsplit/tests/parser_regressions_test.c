@@ -11279,11 +11279,40 @@ static bool combined_append_prefix_controls(void) {
   return ok;
 }
 
+/* The control classifier must reopen the reserved command role after
+ * compound conditions and branch lists, as the forward lexer does. */
+static bool control_after_compound_if_marker(void) {
+  static const char *const invalid[] = {
+      "if (:) then coproc; fi",
+      "if [[ x ]] then function f; fi",
+      "if :; then (:) else coproc; fi",
+      "if :; then (:) elif coproc; then :; fi",
+      "if (:) then function f; fi",
+      "while :; do if (:) then f(); fi; done",
+      "echo $(if (:) then coproc; fi)"};
+  static const char *const valid[] = {"if (:) then :; fi",
+                                      "if [[ x ]] then f() { :; }; fi",
+                                      "if ((1)) then coproc :; fi",
+                                      "if :; then (:) else coproc :; fi",
+                                      "if :; then (:) elif (:) then :; fi",
+                                      "if (:) then echo coproc; fi"};
+  bool ok = diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                    SHELL_TOKENIZE_EPARSE);
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    ok &= strict_tokenizer_status(invalid[i], SHELL_EPARSE);
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
+    ok &= strict_tokenizer_status(valid[i], SHELL_OK);
+  return diagnostic_status_cases(valid, sizeof(valid) / sizeof(*valid),
+                                 SHELL_TOKENIZE_OK) &&
+         ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"control after compound if marker", control_after_compound_if_marker},
       {"round12 compound append subshell", round12_compound_append_subshell},
       {"round12 compound append brace", round12_compound_append_brace},
       {"round12 compound append child", round12_compound_append_child},
