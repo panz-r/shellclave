@@ -19986,7 +19986,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                     (uint32_t)(operator_token->start - cmd), group_node[group],
                     UINT32_MAX, DEP_GROUP_EVENT_DUP_OPERAND, redirect,
                     *operator_token, tokens.tokens[token + 1], NULL, 0}))
-          out->status |= SHELL_DEP_STATUS_TRUNCATED;
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         token += consumes_word && token + 1 < tokens.count ? 2 : 1;
         continue;
       }
@@ -20059,7 +20059,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                   (uint32_t)(operator_token->start - cmd), group_node[group],
                   document, DEP_GROUP_EVENT_REDIRECT, redirect, *operator_token,
                   *target, NULL, 0}))
-        out->status |= SHELL_DEP_STATUS_TRUNCATED;
+        return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
       token += 2;
     }
   }
@@ -20080,7 +20080,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     if (count)
       group_exec[group].setup_can_fail = true;
     if (!complete)
-      out->status |= SHELL_DEP_STATUS_TRUNCATED;
+      return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     for (uint32_t index = 0; index < count; index++) {
       const dep_group_herestring_t *item = &items[index];
       uint32_t document = UINT32_MAX;
@@ -20112,7 +20112,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                            {item->value, item->value_len},
                                            item->value,
                                            item->value_len}))
-        out->status |= SHELL_DEP_STATUS_TRUNCATED;
+        return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     }
   }
 
@@ -20172,7 +20172,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                          {0},
                                          content,
                                          content_length}))
-      out->status |= SHELL_DEP_STATUS_TRUNCATED;
+      return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
   }
 
   shell_sort_inplace(group_events, group_event_count, sizeof(group_events[0]),

@@ -19818,6 +19818,57 @@ TEST(truncation_unreconciled_prefix_routes) {
   pass_count++;
 }
 
+/* Duplicate operands consume events even when they share graph endpoints.
+ * Do not silently drop a later executable operand after the table fills. */
+static void check_group_event_inventory(const char *tail) {
+  shell_dep_graph_t graph;
+  char source[4096];
+  static const unsigned duplicate_counts[] = {253, 256, 257};
+  for (size_t test = 0;
+       test < sizeof(duplicate_counts) / sizeof(duplicate_counts[0]); ++test) {
+    source[0] = 0;
+    unsigned remaining = duplicate_counts[test];
+    while (remaining) {
+      unsigned count = remaining < 23 ? remaining : 23;
+      strcat(source, "{ :; }");
+      for (unsigned dup = 0; dup < count; ++dup)
+        strcat(source, " 2>&1");
+      strcat(source, "; ");
+      remaining -= count;
+    }
+    strcat(source, tail);
+    ASSERT(strlen(source) < sizeof(source));
+    /* At 256 duplicate events the tail append itself fails; at 257 a
+     * preceding duplicate append fails. Exercise both capacity stops. */
+    ASSERT(parse(source, &graph) ==
+           (test == 0 ? SHELL_DEP_OK : SHELL_DEP_ETRUNC));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    if (test != 0) {
+      assert_empty_capacity_stop(&graph);
+    } else {
+      bool marker = false;
+      for (uint32_t i = 0; i < graph.node_count; ++i)
+        if (graph.nodes[i].type == SHELL_NODE_DOC &&
+            graph.nodes[i].doc.kind == SHELL_DOC_FILE &&
+            graph.nodes[i].doc.path_len == 6 &&
+            memcmp(graph.nodes[i].doc.path, "marker", 6) == 0)
+          marker = true;
+      ASSERT(marker);
+    }
+  }
+}
+
+TEST(truncation_group_redirect_events) {
+  check_group_event_inventory("{ cat; } <\"$(cat <marker)\"");
+  pass_count++;
+}
+
+TEST(truncation_group_inline_document_events) {
+  check_group_event_inventory("{ cat; } <<<\"$(cat <marker)\"");
+  check_group_event_inventory("{ cat; } <<EOF\n$(cat <marker)\nEOF\n");
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19964,6 +20015,8 @@ int main(int argc, char **argv) {
   RUN(truncation_argv_startup_replay);
   RUN(truncation_argv_startup_cwd_alias);
   RUN(truncation_unreconciled_prefix_routes);
+  RUN(truncation_group_redirect_events);
+  RUN(truncation_group_inline_document_events);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
   RUN(document_prefix_preserves_conditional_looking_argv);
