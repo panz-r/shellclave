@@ -191,22 +191,126 @@ bool extra_words(arena &workspace) {
   }
   return generated(ex, workspace, true);
 }
+bool next_boundaries(arena &workspace) {
+  // Empty list does not overwrite the outer binding; a reached inner break
+  // changes only its own loop. The selected elif skips all later guards.
+  example ex;
+  ex.source = "for x in a b; do for x in; do cat never; done; "
+              "for y in c d; do if false; then cat never; elif :; then "
+              "cat p/${x}/${y}; else cat never; fi; break; cat never; done; "
+              "echo \"$x\"; done; cat \"p/$y\"";
+  ex.transfer = true;
+  for (const auto &v : {std::string("a"), std::string("b")}) {
+    ex.assign("x", v);
+    ex.assign("y", "c");
+    ex.command({"false"});
+    ex.command({":"});
+    ex.command({"cat", "p/" + v + "/c"});
+    ex.command({"break"});
+    ex.command({"echo", v});
+  }
+  ex.command({"cat", "p/c"});
+  if (!generated(ex, workspace, true))
+    return false;
+
+  // Only reached guards require a proof. A skipped elif may contain an
+  // unknown condition, but its source must still be syntactically valid.
+  example dead;
+  dead.source = "for x in a; do if :; then cat p/${x}; "
+                "elif test -e unknown; then cat never; fi; done";
+  dead.assign("x", "a");
+  dead.command({":"});
+  dead.command({"cat", "p/a"});
+  if (!generated(dead, workspace, true))
+    return false;
+
+  // A list whose only loop has zero visits needs a real following stage.
+  example empty;
+  empty.source = "for x in; do cat never; done; cat reached";
+  empty.command({"cat", "reached"});
+  if (!generated(empty, workspace, true))
+    return false;
+
+  // Both entering guarded-loop forms, plus nested direct break ownership.
+  example until;
+  until.source = "until false; do for x in a b; do break; cat never; done; "
+                 "cat p/${x}; break; cat never; done; echo \"$x\"";
+  until.transfer = true;
+  until.command({"false"});
+  until.assign("x", "a");
+  until.command({"break"});
+  until.command({"cat", "p/a"});
+  until.command({"break"});
+  until.command({"echo", "a"});
+  if (!generated(until, workspace, true))
+    return false;
+
+  // Early break reduces actual stage visits, not the maximum list length.
+  auto limited = stage_loop(16, 5);
+  limited.insert(limited.find("done"), "break; cat never; ");
+  shell_dep_limits_t limits;
+  if (!workspace.limits(2048, limits) ||
+      !expect_status(limited, limits, SHELL_DEP_OK, 6))
+    return false;
+
+  const char *rejected[] = {
+      "for x in a; do :; done && cat yes",
+      "for x in a; do :; done | cat",
+      "for x in a; do :; done >file",
+      "for x in a; do :; done & cat yes",
+      "for x in a; do :; done; cd /tmp",
+      "for x in; do cat never; done; cat \"$x\"",
+      "for x in a b; do break 2; done",
+      "for x in a b; do : | break; cat yes; done",
+      "for x in a b; do break | cat; cat yes; done",
+      "for x in a b; do false || break; cat yes; done",
+      "for x in a b; do if :; then break; fi; cat yes; done",
+      "while :; do break & cat yes; done",
+      "while :; do break; echo && ; done",
+      "for x in a; do if false; then :; elif test -e file; then :; fi; done",
+      "for x in a; do if :; then :; elif false; then echo && ; fi; done",
+      "for x in 'a b'; do cat p/${x}; done",
+      "for x in '*'; do cat p/${x}; done",
+      "for x in ''; do cat $x$x; done",
+      "for x in a; do cat p/${x}*; done",
+      "for x in a; do cat \"p/\"$x; done",
+      "for x in a; do cat p/${x}/${missing}; done",
+  };
+  for (const char *source : rejected) {
+    shell_dep_graph_t graph;
+    shell_analysis_ir_t ir;
+    uint8_t unresolved[SHELL_DEP_MAX_NODES];
+    memset(&graph, 0xa5, sizeof(graph));
+    memset(&ir, 0xa5, sizeof(ir));
+    memset(unresolved, 0xa5, sizeof(unresolved));
+    auto status = shell_dep_graph_parse_with_fast_resolver(
+        source, strlen(source), "/workspace", &limits, nullptr, &graph, nullptr,
+        unresolved, &ir);
+    if (status == SHELL_DEP_OK || !empty_failure(graph, ir, unresolved))
+      return fail("new admission boundary", source);
+  }
+  return true;
+}
 } // namespace
 
 int main() {
   sair_test::arena workspace;
   if (!boundaries(workspace) || !admission(workspace) ||
-      !extra_words(workspace))
+      !extra_words(workspace) || !next_boundaries(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
                                   static_cast<uint8_t>(form),
                                   static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(ex, workspace, true)) {
+    auto next = sair_test::generate_next(static_cast<uint8_t>(form),
+                                         static_cast<uint8_t>(form),
+                                         static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(ex, workspace, true) ||
+        !sair_test::generated(next, workspace, true)) {
       fprintf(stderr, "generated selector %u\n", form);
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (256 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (512 generated cases and fixed boundaries)");
   return 0;
 }

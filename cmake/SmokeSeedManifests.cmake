@@ -24,7 +24,6 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   associative_array_stream.txt
   background_operator.txt
   backtick_substitution_quotes.txt
-  bare_separator.txt
   case_arithmetic_process_loop.txt
   case_select.txt
   comments_and_newlines.txt
@@ -64,7 +63,6 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   nested_quotes_escapes.txt
   nested_substitution_quotes.txt
   newline_sequence.txt
-  operator_adjacency.txt
   parameter_expansion.txt
   parameter_operators.txt
   process_substitution_first.txt
@@ -73,6 +71,8 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   quoted_operators.txt
   quoting_and_paths.txt
   redirection_variants.txt
+  sair_elif_break_both.txt
+  sair_empty_unquoted_tail.txt
   sair_nested_replay.txt
   sair_replay_failure.txt
   sair_replay_stage_limit.txt

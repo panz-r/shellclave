@@ -391,9 +391,10 @@ struct example {
   void assign(const std::string &name, const std::string &value) {
     assignments.push_back({name, value, argv.size()});
   }
-  void command(std::vector<std::string> args, bool pipe = false) {
+  void command(std::vector<std::string> args, bool pipe = false,
+               bool pipe_both = false) {
     if (!literal.empty())
-      literal += pipe ? " | " : "; ";
+      literal += pipe_both ? " |& " : pipe ? " | " : "; ";
     literal += args[0];
     for (size_t i = 1; i < args.size(); ++i)
       literal += " " + quote(args[i]);
@@ -470,6 +471,77 @@ inline example generate(uint8_t form, uint8_t values, uint8_t counts) {
     if (nested)
       ex.command({"echo", "after:" + (shadow ? inner.back() : x)});
   }
+  return ex;
+}
+
+/* Independently enumerate the new bounded forms. Every generated source
+ * starts with a literal for, and its expected visits are determined by the
+ * selector, not by inspecting the lowerer's spans or assignment table. */
+inline example generate_next(uint8_t form, uint8_t values, uint8_t counts) {
+  static const char *const pool[] = {"a",   "b",      "",   "a-b",
+                                     "q_z", "/tmp/p", "a.c"};
+  constexpr size_t nvalues = sizeof(pool) / sizeof(*pool);
+  std::vector<std::string> outer;
+  for (unsigned i = 0; i < 1u + counts % 3; ++i)
+    outer.emplace_back(pool[(values + i) % nvalues]);
+  bool empty = form & 1, chain = form & 2, stop = form & 4;
+  bool guarded = form & 8, unquoted = form & 16, pipe_both = form & 32;
+  bool colon = form & 64, tail = form & 128;
+  const std::string first_guard = colon ? ":" : "false";
+  const std::string second_guard = values & 1 ? "true" : "false";
+  const std::string word = unquoted ? "p/${x}/${x}.c" : "\"p/${x}/${x}.c\"";
+  std::string command = "cat " + word + (pipe_both ? " |& cat; " : "; ");
+  example ex;
+  ex.transfer = stop || guarded;
+  ex.source = "for x in";
+  for (const auto &v : outer)
+    ex.source += " " + quote(v);
+  ex.source += "; do ";
+  if (empty)
+    ex.source += "for x in; do for y in never; do cat never; done; done; ";
+  if (chain)
+    ex.source += "if " + first_guard + "; then " + command + "elif " +
+                 second_guard + "; then " + command + "elif :; then " +
+                 command + "else cat never; fi; ";
+  else
+    ex.source += command;
+  if (stop)
+    ex.source += "break; cat never; ";
+  ex.source += "done";
+  if (tail)
+    ex.source += "; echo \"$x\"";
+  if (guarded)
+    ex.source += "; while :; do echo \"$x\"; break; cat never; done";
+  if (tail && guarded)
+    ex.source += "; cat \"p/$x\"";
+  size_t visits = stop ? 1 : outer.size();
+  for (size_t i = 0; i < visits; ++i) {
+    const auto &v = outer[i];
+    ex.assign("x", v);
+    if (chain) {
+      ex.command({first_guard});
+      if (!colon) {
+        ex.command({second_guard});
+        if (second_guard == "false")
+          ex.command({":"});
+      }
+    }
+    ex.command({"cat", "p/" + v + "/" + v + ".c"});
+    if (pipe_both)
+      ex.command({"cat"}, true, true);
+    if (stop)
+      ex.command({"break"});
+  }
+  const auto &last = outer[visits - 1];
+  if (tail)
+    ex.command({"echo", last});
+  if (guarded) {
+    ex.command({":"});
+    ex.command({"echo", last});
+    ex.command({"break"});
+  }
+  if (tail && guarded)
+    ex.command({"cat", "p/" + last});
   return ex;
 }
 

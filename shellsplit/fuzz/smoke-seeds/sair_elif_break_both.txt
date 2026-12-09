@@ -1,0 +1,6 @@
+for x in a b; do
+  if false; then cat never; elif :; then cat "p/$x" |& cat; else cat never; fi
+  break
+  cat skipped
+done
+cat "$x"
