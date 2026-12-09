@@ -8323,6 +8323,28 @@ static bool heredoc_decode_fill_exhaustion(void) {
   return true;
 }
 
+static bool supported_tokenizer_work_error_classification(void) {
+  static const char source[] = "echo a >f";
+  size_t length = sizeof(source) - 1;
+  for (size_t budget = 1; budget <= 1000; ++budget) {
+    CHECK(shell_source_operation_begin_owned(source, length));
+    shell_source_work_limit(budget);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_supported_commands(
+        source, length, true, true, &commands, &count, NULL);
+    bool exhausted = shell_source_work_exhausted();
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    shell_source_operation_end();
+    if (exhausted)
+      CHECK(status == SHELL_TOKENIZE_EOVERFLOW && cleared);
+    else
+      CHECK(status == SHELL_TOKENIZE_OK);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -8333,6 +8355,8 @@ int main(void) {
       {"heredoc unprepared body not confirmed",
        heredoc_unprepared_body_not_confirmed},
       {"heredoc decode fill exhaustion", heredoc_decode_fill_exhaustion},
+      {"supported tokenizer work error classification",
+       supported_tokenizer_work_error_classification},
       {"audit unfinished word range", audit_unfinished_word_range},
       {"audit heredoc delimiter frame work",
        audit_heredoc_delimiter_frame_work},

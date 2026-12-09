@@ -5573,9 +5573,11 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
                                  shell_command_t **commands,
                                  size_t *command_count, bool allow_initial_time,
                                  bool require_complete, bool reject_unsupported,
-                                 bool *closed_group) {
+                                 bool *closed_group, bool *semantic_rejected) {
   *commands = NULL;
   *command_count = 0;
+  if (semantic_rejected)
+    *semantic_rejected = false;
   shell_source_status_t bytes = shell_source_bytes_status(input, input_length);
   if (bytes != SHELL_SOURCE_COMPLETE)
     return bytes == SHELL_SOURCE_TRUNCATED ? SHELL_TOKENIZE_EOVERFLOW
@@ -5588,6 +5590,8 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
       reject_unsupported
           ? shell_tokenizer_semantic_preflight(input, input_length)
           : SHELL_SEMANTIC_PREFLIGHT_NO_FINDING;
+  if (semantic_rejected)
+    *semantic_rejected = preflight == SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED;
   shell_error_t syntax;
   if (reject_unsupported) {
     syntax =
@@ -7013,8 +7017,9 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
     *command_count = 0;
     return SHELL_TOKENIZE_ENOMEM;
   }
-  shell_tokenize_status_t status = shell_tokenize_commands_impl(
-      input, input_length, commands, command_count, true, false, false, NULL);
+  shell_tokenize_status_t status =
+      shell_tokenize_commands_impl(input, input_length, commands, command_count,
+                                   true, false, false, NULL, NULL);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
       shell_source_structural_exhausted()) {
     shell_commands_free(*commands, *command_count);
@@ -7035,16 +7040,17 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
     *command_count = 0;
     return SHELL_TOKENIZE_ENOMEM;
   }
+  bool semantic_rejected;
   shell_tokenize_status_t status = shell_tokenize_commands_impl(
       input, input_length, commands, command_count, allow_initial_time,
-      require_complete, true, closed_group);
+      require_complete, true, closed_group, &semantic_rejected);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
       shell_source_structural_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
     *command_count = 0;
     /* A definitive semantic rejection outranks syntax-work exhaustion. */
-    if (status != SHELL_TOKENIZE_EPARSE)
+    if (status != SHELL_TOKENIZE_EPARSE || !semantic_rejected)
       status = SHELL_TOKENIZE_EOVERFLOW;
   }
   shell_source_operation_end();
