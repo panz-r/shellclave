@@ -13224,6 +13224,103 @@ static bool round19_case_after_document(void) {
   return true;
 }
 
+/* An unfinished non-case suffix must not turn a closed case's structural
+ * syntax into argv words or its pattern ')' into a subshell closer. */
+static bool test_closed_case_in_diagnostic_source(void) {
+  static const struct {
+    const char *source;
+    const char *words[3];
+    size_t depths[3];
+    uint8_t kinds[3];
+    size_t count;
+  } cases[] = {
+      {"case x in esac; (echo", {"echo"}, {1}, {SHELL_GROUP_SUBSHELL}, 1},
+      {"case $x in a) A;; esac; (B",
+       {"A", "B"},
+       {1, 1},
+       {SHELL_GROUP_CASE, SHELL_GROUP_SUBSHELL},
+       2},
+      {"case x in a) A;; b) B;; esac; (C",
+       {"A", "B", "C"},
+       {1, 1, 1},
+       {SHELL_GROUP_CASE, SHELL_GROUP_CASE, SHELL_GROUP_SUBSHELL},
+       3},
+      {"case x in esac >$x; (B", {"B"}, {1}, {SHELL_GROUP_SUBSHELL}, 1},
+      {"case x in a) A;; esac >$x; (B",
+       {"A", "B"},
+       {1, 1},
+       {SHELL_GROUP_CASE, SHELL_GROUP_SUBSHELL},
+       2},
+      {"(case x in a) A;; esac; B",
+       {"A", "B"},
+       {2, 1},
+       {SHELL_GROUP_CASE | SHELL_GROUP_SUBSHELL, SHELL_GROUP_SUBSHELL},
+       2},
+      {"case x in a) A;; esac; if B",
+       {"A", "B"},
+       {1, 1},
+       {SHELL_GROUP_CASE, SHELL_GROUP_IF},
+       2},
+      {"(case x in esac; B", {"B"}, {1}, {SHELL_GROUP_SUBSHELL}, 1},
+      {"case x in esac; case y in esac; (B",
+       {"B"},
+       {1},
+       {SHELL_GROUP_SUBSHELL},
+       1},
+      {"case x in a) case y in b) A;; esac;; esac; (B",
+       {"A", "B"},
+       {2, 1},
+       {SHELL_GROUP_CASE, SHELL_GROUP_SUBSHELL},
+       2},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_EPARSE);
+    CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_OK);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    bool ok = status == SHELL_TOKENIZE_OK && count == cases[i].count;
+    for (size_t j = 0; ok && j < count; ++j) {
+      const shell_command_t *command = &commands[j];
+      const char *word = cases[i].words[j];
+      ok = command->token_count > 0 && command->has_case &&
+           command->group_depth == cases[i].depths[j] &&
+           command->group_kinds == cases[i].kinds[j] && !command->has_variables;
+      if (!ok)
+        break;
+      const shell_token_t *first = &command->tokens[0];
+      ok = first->type == SHELL_TOKEN_COMMAND &&
+           first->length == strlen(word) &&
+           !memcmp(first->start, word, first->length) &&
+           first->group_depth == cases[i].depths[j] &&
+           first->group_kinds == cases[i].kinds[j];
+      for (size_t k = 1; ok && k < command->token_count; ++k)
+        ok = command->tokens[k].type == SHELL_TOKEN_SEMICOLON;
+    }
+    shell_commands_free(commands, count);
+    if (!ok)
+      fprintf(stderr, "closed case diagnostic source: %s\n", source);
+    CHECK(ok);
+  }
+  /* An actually unfinished case still uses the established raw recovery
+   * path, even if an earlier case has already closed. */
+  const char source[] = "case x in esac; case y in b) B;;# unfinished";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, sizeof(source) - 1, &commands,
+                                &count) == SHELL_TOKENIZE_OK);
+  bool retained = false;
+  for (size_t i = 0; i < count; ++i)
+    for (size_t j = 0; j < commands[i].token_count; ++j)
+      retained |= commands[i].tokens[j].type == SHELL_TOKEN_CASE_TERMINATE;
+  shell_commands_free(commands, count);
+  CHECK(retained);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -13253,6 +13350,8 @@ int main(void) {
        round19_condition_numeric_extra_word},
       {"round19 case after document", round19_case_after_document},
       {"round19 controls", round19_controls},
+      {"closed case in diagnostic source",
+       test_closed_case_in_diagnostic_source},
       {"received heredoc expansion features",
        test_received_heredoc_expansion_features},
       {"array assignment quote metadata", test_array_assignment_quote_metadata},
