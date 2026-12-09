@@ -11853,6 +11853,145 @@ static bool unframed_conditional_byte_domains(void) {
   return ok;
 }
 
+/* A coprocess's retained introducer and contextual indexed operand do not
+ * turn a declaration assignment into an ordinary pathname-expanding argv. */
+static bool round15_pathname_roles(const char *source, bool globs,
+                                   uint32_t required) {
+  CHECK(round3_admission(source, true));
+  CHECK(
+      lexical_fast_features(source, required | (globs ? SHELL_FEAT_GLOBS : 0),
+                            globs ? 0 : SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB));
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool actual = false, variables = false, subshells = false;
+  for (size_t i = 0; i < count; ++i) {
+    actual |= commands[i].has_globs;
+    variables |= commands[i].has_variables;
+    subshells |= commands[i].has_subshells;
+  }
+  shell_commands_free(commands, count);
+  CHECK(actual == globs);
+  CHECK(!(required & SHELL_FEAT_VARS) || variables);
+  CHECK(!(required & SHELL_FEAT_SUBSHELL) || subshells);
+  return true;
+}
+
+static bool round15_declare_star(void) {
+  return round15_pathname_roles("coproc declare a[0]=*", false, 0);
+}
+
+static bool round15_readonly_star(void) {
+  return round15_pathname_roles("coproc readonly a[0]=*", false, 0);
+}
+
+static bool round15_typeset_literal(void) {
+  return round15_pathname_roles("coproc typeset a[0]=x", false, 0);
+}
+
+static bool round15_local_literal(void) {
+  return round15_pathname_roles("coproc local a[0]=x", false, 0);
+}
+
+static bool round15_export_literal(void) {
+  return round15_pathname_roles("coproc export a[0]=x", false, 0);
+}
+
+static bool round15_declare_append(void) {
+  return round15_pathname_roles("coproc declare a[0]+=*", false, 0);
+}
+
+static bool round15_declare_parameter(void) {
+  return round15_pathname_roles("coproc declare a[0]=${x:-*}", false,
+                                SHELL_FEAT_VARS);
+}
+
+static bool round15_declare_question(void) {
+  return round15_pathname_roles("coproc declare a[0]=a?", false, 0);
+}
+
+static bool round15_declare_extglob(void) {
+  return round15_pathname_roles("coproc declare a[0]=@(a)", false, 0);
+}
+
+static bool round15_declare_second_operand(void) {
+  return round15_pathname_roles("coproc declare a[0]=x b=*", false, 0);
+}
+
+static bool round15_declare_logical_name(void) {
+  return round15_pathname_roles("coproc de\\\nclare a[0]=*", false, 0);
+}
+
+static bool round15_declare_multiple_indexes(void) {
+  return round15_pathname_roles("coproc declare a[0]=x b[1]=y", false, 0);
+}
+
+static bool round15_declare_quoted_index(void) {
+  return round15_pathname_roles("coproc declare a[\"i\"]=x", false, 0);
+}
+
+static bool round15_declare_after_timing(void) {
+  return round15_pathname_roles("time -p coproc declare a[0]=*", false, 0);
+}
+
+static bool round15_declare_after_negation(void) {
+  return round15_pathname_roles("! coproc declare a[0]=*", false, 0);
+}
+
+static bool round15_declare_conditional(void) {
+  return round15_pathname_roles("if :; then coproc declare a[0]=*; fi", false,
+                                SHELL_FEAT_IF);
+}
+
+static bool round15_declare_loop(void) {
+  return round15_pathname_roles("while :; do coproc declare a[0]=*; done",
+                                false, SHELL_FEAT_LOOPS);
+}
+
+static bool round15_indexed_semicolon(void) {
+  return round15_pathname_roles("coproc declare a[;]=*", false, 0);
+}
+
+static bool round15_indexed_pipe(void) {
+  return round15_pathname_roles("coproc declare a[|]=*", false, 0);
+}
+
+static bool round15_indexed_blank(void) {
+  return round15_pathname_roles("coproc declare a[x y]=*", false, 0);
+}
+
+static bool round15_indexed_shift(void) {
+  return round15_pathname_roles("coproc declare a[<<]=*", false, 0);
+}
+
+static bool round15_indexed_parenthesis(void) {
+  return round15_pathname_roles("coproc declare a[)]=*", false, 0);
+}
+
+static bool round15_indexed_nested_child(void) {
+  return round15_pathname_roles("echo $(coproc declare a[;]=*)", false,
+                                SHELL_FEAT_SUBSHELL);
+}
+
+static bool round15_indexed_extglob_suffix(void) {
+  return round15_pathname_roles("coproc declare a[;]=@(a)", false, 0);
+}
+
+static bool coprocess_pathname_controls(void) {
+  CHECK(round15_pathname_roles("coproc W a[i]=*", true, 0));
+  CHECK(round15_pathname_roles("coproc W declare a[i]=*", false, 0));
+  CHECK(round15_pathname_roles("echo coproc declare a[i]=*", true, 0));
+  CHECK(round15_pathname_roles("coproc dec\"lare\" a[0]=*", true, 0));
+  CHECK(round15_pathname_roles("coproc declare a[;]=* *", true, 0));
+  CHECK(round15_pathname_roles("coproc declare a[;]=* >*", true, 0));
+  CHECK(round15_pathname_roles("coproc declare a[0]=$(echo *)", true,
+                               SHELL_FEAT_SUBSHELL));
+  CHECK(round15_pathname_roles("echo $(coproc declare a[;]=* *)", true,
+                               SHELL_FEAT_SUBSHELL));
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -11867,6 +12006,31 @@ int main(void) {
       {"case recovery requires group content",
        case_recovery_requires_group_content},
       {"unframed conditional byte domains", unframed_conditional_byte_domains},
+      {"round15 declare star", round15_declare_star},
+      {"round15 readonly star", round15_readonly_star},
+      {"round15 typeset literal", round15_typeset_literal},
+      {"round15 local literal", round15_local_literal},
+      {"round15 export literal", round15_export_literal},
+      {"round15 declare append", round15_declare_append},
+      {"round15 declare parameter", round15_declare_parameter},
+      {"round15 declare question", round15_declare_question},
+      {"round15 declare extglob", round15_declare_extglob},
+      {"round15 declare second operand", round15_declare_second_operand},
+      {"round15 declare logical name", round15_declare_logical_name},
+      {"round15 declare multiple indexes", round15_declare_multiple_indexes},
+      {"round15 declare quoted index", round15_declare_quoted_index},
+      {"round15 declare after timing", round15_declare_after_timing},
+      {"round15 declare after negation", round15_declare_after_negation},
+      {"round15 declare conditional", round15_declare_conditional},
+      {"round15 declare loop", round15_declare_loop},
+      {"round15 indexed semicolon", round15_indexed_semicolon},
+      {"round15 indexed pipe", round15_indexed_pipe},
+      {"round15 indexed blank", round15_indexed_blank},
+      {"round15 indexed shift", round15_indexed_shift},
+      {"round15 indexed parenthesis", round15_indexed_parenthesis},
+      {"round15 indexed nested child", round15_indexed_nested_child},
+      {"round15 indexed extglob suffix", round15_indexed_extglob_suffix},
+      {"coprocess pathname controls", coprocess_pathname_controls},
       {"control after compound if marker", control_after_compound_if_marker},
       {"case recovery preserves operator grammar",
        case_recovery_preserves_operator_grammar},

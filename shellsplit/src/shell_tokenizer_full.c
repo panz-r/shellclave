@@ -6036,7 +6036,14 @@ static SHELL_NONNULL(2) bool pathname_loop_introducer(
   if (cursor->token.position != word->span.position ||
       cursor->token.length != word->span.length)
     return false;
-  if (cursor->state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY &&
+  /* An indexed operand can keep the coproc phase alive past the body
+   * command name. Restore command position after the introducer, but do
+   * not reset declaration-operand roles at the indexed argument itself. */
+  if ((cursor->state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY ||
+       (cursor->state.lexical_case_phase ==
+            LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT &&
+        token_is_plain_word(cursor->state.input, cursor->state.length,
+                            &cursor->token, "coproc"))) &&
       cursor->token.position < cursor->state.lexical_case_data_end)
     return true;
   return full_loop_introducer(&cursor->state, &cursor->token);

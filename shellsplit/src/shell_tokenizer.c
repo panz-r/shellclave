@@ -961,7 +961,11 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         shell_identifier_start(c) && fast_lexical_token_at(&array_context, i) &&
         array_context.token_pathname_suppressed) {
       size_t after;
-      if (shell_source_skip_complete_shell_word(p, len, i, &after))
+      /* A contextual indexed token can own blanks and list punctuation.
+       * Use the same token-aware word extent as the role query. */
+      if (shell_tokenizer_word_end(p, len, &array_context.token, &after) ||
+          (shell_source_skip_complete_shell_word(p, len, i, &after) &&
+           after >= array_context.token.position + array_context.token.length))
         pathname_suppressed_until = after;
     }
     if (!in_single_quotes && !in_double_quotes && c == '[' &&
