@@ -1,0 +1,8 @@
+cat <<-'END'
+		valuemore
+
+ kept	inside
+	END
+cat <<'EMPTY'
+EMPTY
+cat <<<"$value"

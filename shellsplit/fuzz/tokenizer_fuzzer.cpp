@@ -18,6 +18,7 @@
 #include "../tests/arithmetic_cases.h"
 #include "../tests/conditional_cases.h"
 #include "../tests/depgraph_compare.h"
+#include "../tests/depgraph_document_invariants.h"
 #include "../tests/malformed_source_cases.h"
 #include "../tests/sair_invariants.h"
 #include "../tests/source_compare.h"
@@ -5133,10 +5134,17 @@ static int validate_depgraph(const char *input, size_t length,
                              shell_dep_error_t error,
                              const shell_dep_graph_t *graph,
                              const shell_dep_limits_t *limits) {
-  return shellsplit_test_depgraph_invariants(input, length, error, graph,
-                                             limits)
-             ? 0
-             : 1;
+  if (!shellsplit_test_depgraph_invariants(input, length, error, graph, limits))
+    return 1;
+  // Only successful, validated graphs: accessor calls borrow both the source
+  // and any caller/resolver workspace still live at this point.
+  if (error == SHELL_DEP_OK &&
+      !shellsplit_document_test::graph_documents(*graph)) {
+    if (g_verbose)
+      fprintf(stderr, "depgraph document accessor invariant failure\n");
+    return 1;
+  }
+  return 0;
 }
 
 struct resolved_fuzz_context {
