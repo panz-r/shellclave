@@ -393,6 +393,22 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         shell_source_case_arm_t arm;
         shell_source_case_arm_boundary_t boundary =
             shell_source_case_arm_boundary(source, length, position, &arm);
+        if (boundary == SHELL_SOURCE_CASE_ARM_BODY ||
+            boundary == SHELL_SOURCE_CASE_ARM_INCOMPLETE) {
+          /* Static pattern admission is separate from child grammar. Inspect
+           * the received patterns before an unsupported-pattern result or a
+           * missing closer can hide malformed executable children. Keep
+           * pattern-local recovery separate from the owning case diagnostic. */
+          bool unfinished = boundary == SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+          size_t pattern_end = arm.end - (unfinished ? 0 : 1);
+          source_body_t pattern = {.base = base};
+          if (pattern_end > arm.patterns_start &&
+              !collect_expansions(
+                  collector, &pattern, base + arm.patterns_start,
+                  pattern_end - arm.patterns_start, depth + group_count - 1,
+                  SOURCE_EXPANSION_WORD, unfinished))
+            return false;
+        }
         if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
           break; /* List grammar classifies the unclosed header. */
         if (boundary == SHELL_SOURCE_CASE_ARM_END) {

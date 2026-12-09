@@ -8531,6 +8531,106 @@ static bool unfinished_heredoc_child_grammar(void) {
   return true;
 }
 
+static bool case_arm_redirect_grammar_state(void) {
+  static const char *const first[] = {">f", "echo >f", "{ :; } >f", "( : ) >f",
+                                      "[[ x ]] >f"};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  for (size_t i = 0; i < sizeof(first) / sizeof(*first); ++i) {
+    char source[128];
+    int n =
+        snprintf(source, sizeof(source),
+                 "case x in x) %s;; y) for x foo; do :; done;; esac", first[i]);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    CHECK(shell_parse_draft(source, (size_t)n, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(shell_parse_fast(source, (size_t)n, &limits, &result) ==
+          SHELL_EPARSE);
+    n = snprintf(source, sizeof(source),
+                 "case x in x) %s;; y) for x in foo; do :; done;; esac",
+                 first[i]);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    CHECK(shell_parse_fast(source, (size_t)n, &limits, &result) == SHELL_OK);
+  }
+  return true;
+}
+
+static bool case_pattern_child_grammar(void) {
+  static const char *const invalid[] = {
+      "case x in $(|)) :;; esac", "case x in $(|)", "case x in a|$(echo hi; |",
+      "echo $(case x in $(|))", "echo $(case x in $(|)"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t length = strlen(invalid[i]);
+    CHECK(shell_parse_draft(invalid[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(!draft.prefix_length);
+    if (i >= 3) {
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      shell_tokenize_status_t status =
+          shell_tokenize_commands(invalid[i], length, &commands, &count);
+      bool cleared = !commands && !count;
+      shell_commands_free(commands, count);
+      CHECK(status == SHELL_TOKENIZE_EPARSE && cleared);
+    }
+  }
+  static const char valid[] = "case x in $(echo hi)) :;; esac";
+  CHECK(shell_parse_draft(valid, sizeof(valid) - 1, NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  static const char open[] = "case x in $(echo hi)";
+  CHECK(shell_parse_draft(open, sizeof(open) - 1, NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(draft.header_count == 2 && draft.headers[1].complete);
+  return true;
+}
+
+/* An earlier unsupported pattern stops draft projection. The allocating
+ * tokenizer's fallback walk must still inspect the last received header. */
+static bool received_case_fallback_child_grammar(void) {
+  static const char *const invalid[] = {
+      "echo $(case x in ?) :;; $(|)", "echo $(case x in ?) :;; $(|))",
+      "echo $(case x in ?) :;; $(echo hi; |",
+      "echo $(case x in ?) :;; y) case $(|)",
+      "echo $(case x in ?) :;; y) case $(echo hi; |"};
+  static const char *const tolerated[] = {
+      "echo $(case x in ?) :;; $(echo hi)",
+      "echo $(case x in ?) :;; y) case $(echo hi"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        invalid[i], strlen(invalid[i]), &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_EPARSE && cleared);
+  }
+  for (size_t i = 0; i < sizeof(tolerated) / sizeof(*tolerated); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        tolerated[i], strlen(tolerated[i]), &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_OK);
+  }
+  return true;
+}
+
+/* Narrow case recovery must not hide a later committed invalid header. */
+static bool case_recovery_rejects_later_invalid_header(void) {
+  static const char *const invalid[] = {
+      "case x in x) then;; y) ;;; esac",
+      "case x in x) then;; y) case x in;; esac"};
+  static const char *const retained[] = {"case x in x) :; then :;",
+                                         "case x in x) then;; y) :;;",
+                                         "case x in x) then;; y) a"};
+  bool rejected = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
+                                 SHELL_TOKENIZE_OK) &&
+         rejected;
+}
+
 static bool comment_bytes_preserve_heredoc_diagnostic(void) {
   static const char *const invalid[] = {"cat <<$(time)", "cat <<$\"E\"",
                                         "| cat <<$\"E\""};
@@ -8586,7 +8686,13 @@ int main(void) {
   } cases[] = {
       {"comment bytes preserve heredoc diagnostic",
        comment_bytes_preserve_heredoc_diagnostic},
+      {"case recovery rejects later invalid header",
+       case_recovery_rejects_later_invalid_header},
+      {"received case fallback child grammar",
+       received_case_fallback_child_grammar},
+      {"case pattern child grammar", case_pattern_child_grammar},
       {"unfinished heredoc child grammar", unfinished_heredoc_child_grammar},
+      {"case arm redirect grammar state", case_arm_redirect_grammar_state},
       {"compound here-string range capacity",
        compound_herestring_range_capacity},
       {"draft compound here-string range capacity",

@@ -2134,6 +2134,7 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
                                    size_t position,
                                    shell_source_case_arm_t *arm) {
   position = shell_source_skip_list_trivia(input, length, position);
+  *arm = (shell_source_case_arm_t){position, position, position};
   if (shell_source_work_exhausted())
     return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
   size_t start = position;
@@ -2146,6 +2147,9 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
     position++;
   size_t patterns =
       shell_source_skip_inline_continuations(input, length, position);
+  /* On incomplete framing retain the received pattern span for child
+   * syntax inspection; a missing ')' does not hide a closed substitution. */
+  *arm = (shell_source_case_arm_t){start, patterns, length};
   position = patterns;
   for (;;) {
     if (position == length)

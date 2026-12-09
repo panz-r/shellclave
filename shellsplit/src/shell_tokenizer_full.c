@@ -3762,9 +3762,18 @@ static shell_error_t shell_list_validate_substitutions(
                                : tokenizer.lexical_prefix;
     size_t prior_word_end = tokenizer.lexical_operand_end;
     bool prior_redirect = tokenizer.lexical_redirect_operand;
-    if (!shell_tokenizer_next_case_structured(&tokenizer, &cases, &token,
-                                              &words))
-      break;
+    bool have_token = shell_tokenizer_next_case_structured(&tokenizer, &cases,
+                                                           &token, &words);
+    /* The structured cursor can consume an arm header and reset its lexical
+     * state before returning the first body token. Use that boundary rather
+     * than the previous arm's command/redirect state. */
+    if (words.header.length) {
+      prior_command = true;
+      prior_compound = false;
+      prior_redirect = false;
+      prior_word_end = 0;
+      prior_prefix = LEXICAL_TIME_ALLOWED | LEXICAL_ASSIGNMENT_ALLOWED;
+    }
     /* A pattern list and a selector are word source, even when their bytes
      * would open groups or introduce operators in the command stream. */
     const shell_tokenizer_case_word_span_t spans[] = {words.patterns,
@@ -3778,6 +3787,10 @@ static shell_error_t shell_list_validate_substitutions(
       if (error != SHELL_OK)
         return error;
     }
+    /* A received case header can carry word source without yielding a body
+     * token. Validate those spans before honoring end of iteration. */
+    if (!have_token)
+      break;
     if (token.position > input_length ||
         token.length > input_length - token.position)
       return SHELL_EPARSE;
@@ -4353,7 +4366,7 @@ static SHELL_NONNULL(1) bool special_parameter_extglob_tail(const char *input,
  * by the diagnostic API. A closed owning case has no such recovery contract.
  * Use the structured cursor rather than searching for a raw `esac` spelling
  * (which could be quoted, an argument, or close a nested case). */
-static SHELL_NONNULL(1) bool diagnostic_recovery_case_closed(
+static SHELL_NONNULL(1) bool diagnostic_recovery_case_rejected(
     const char *input, size_t length, size_t invalid_at) {
   shell_tokenizer_state_t state;
   shell_tokenizer_init_prechecked(&state, input, length);
@@ -4366,7 +4379,9 @@ static SHELL_NONNULL(1) bool diagnostic_recovery_case_closed(
     else if (owner && cases.depth < owner)
       return true;
   }
-  return false;
+  /* A committed malformed header also ends this narrow recovery path. An
+   * incomplete header, unlike an invalid one, may still be appended to. */
+  return cases.invalid;
 }
 
 static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
@@ -4411,8 +4426,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       return shell_list_validate_substitutions(
           input, input_length, recursion_depth, false, true, end_context, NULL);
     return diagnostic.case_reserved_recovery &&
-                   !diagnostic_recovery_case_closed(input, input_length,
-                                                    diagnostic.invalid_at)
+                   !diagnostic_recovery_case_rejected(input, input_length,
+                                                      diagnostic.invalid_at)
                ? SHELL_OK
                : error;
   }
@@ -6002,6 +6017,9 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
       shell_source_case_arm_boundary_t boundary =
           shell_source_case_arm_boundary(input, length, start, &arm);
       if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE) {
+        if (words && boundary == SHELL_SOURCE_CASE_ARM_INCOMPLETE)
+          words->patterns = (shell_tokenizer_case_word_span_t){
+              arm.patterns_start, arm.end - arm.patterns_start};
         cursor->invalid = boundary == SHELL_SOURCE_CASE_ARM_UNFRAMED;
         cursor->failed = true;
         return false;
@@ -6040,6 +6058,9 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
       }
       shell_source_case_header_status_t status =
           shell_tokenizer_case_header(state, end, &header);
+      if (words)
+        words->selector = (shell_tokenizer_case_word_span_t){
+            header.selector_start, header.selector_end - header.selector_start};
       if (status != SHELL_SOURCE_CASE_COMPLETE) {
         cursor->invalid = status == SHELL_SOURCE_CASE_INVALID;
         cursor->failed = true;
@@ -6056,9 +6077,6 @@ bool shell_tokenizer_next_case_structured(shell_tokenizer_state_t *state,
             (shell_tokenized_case_selector_t){
                 token->position, header.selector_start, header.selector_end};
       }
-      if (words)
-        words->selector = (shell_tokenizer_case_word_span_t){
-            header.selector_start, header.selector_end - header.selector_start};
       cursor->depth++;
       cursor->saw_case = cursor->arm_pending = true;
       token->type = SHELL_TOKEN_GROUP_START;
