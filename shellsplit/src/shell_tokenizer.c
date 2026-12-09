@@ -1058,10 +1058,10 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     // physical content range so a continuation inside either opener cannot
     // turn the following `(` into an ordinary command group.
     if (c == '$' && shell_source_dollar_arithmetic_open(p, len, i, NULL)) {
-      *features |= SHELL_FEAT_ARITH;
       size_t content_start = 0, content_length = 0, arithmetic_after = 0;
       if (shell_source_arithmetic_content(p, len, i, &content_start,
                                           &content_length, &arithmetic_after)) {
+        *features |= SHELL_FEAT_ARITH;
         bool has_array = shell_tokenizer_arithmetic_has_array_semantics(
             p + content_start, content_length);
         if (has_array)
@@ -1089,7 +1089,22 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         i = (uint32_t)arithmetic_after;
         continue;
       }
-      /* Leave malformed arithmetic to the structural parser. */
+      /* A failed arithmetic frame may be a command substitution. */
+      bool arithmetic;
+      if (shell_source_frame_dollar_parens(p, len, i, &arithmetic_after,
+                                           &arithmetic) &&
+          !arithmetic) {
+        size_t open;
+        if (shell_source_dollar_parentheses_open(p, len, i, &open)) {
+          *features |= SHELL_FEAT_SUBSHELL;
+          detect_features(p, (uint32_t)(open + 1),
+                          (uint32_t)(arithmetic_after - open - 2), features,
+                          true, FAST_FEATURE_COMMAND_BODY);
+          i = (uint32_t)arithmetic_after;
+          continue;
+        }
+      }
+      *features |= SHELL_FEAT_ARITH;
       i++;
       continue;
     }
@@ -2738,12 +2753,16 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(cmd, cmd_len, pos, NULL)) {
       size_t after = 0;
-      if (!shell_source_skip_arithmetic_expansion(cmd, cmd_len, pos, &after) ||
+      bool arithmetic;
+      if (!shell_source_frame_dollar_parens(cmd, cmd_len, pos, &after,
+                                            &arithmetic) ||
           after > UINT32_MAX) {
         result->status = SHELL_STATUS_ERROR;
         result->count = subcmd_idx;
         return SHELL_EPARSE;
       }
+      if (!arithmetic && current_type == SHELL_TYPE_SIMPLE)
+        current_type = SHELL_TYPE_SUBSTITUTION;
       pos = (uint32_t)after;
       continue;
     }

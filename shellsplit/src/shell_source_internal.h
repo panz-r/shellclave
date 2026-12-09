@@ -1602,6 +1602,42 @@ static inline bool shell_source_skip_arithmetic_expansion(const char *input,
                                                       after, 1);
 }
 
+/* A $(( prefix is ambiguous until the arithmetic frame is known. Bash
+ * falls back to $( with a subshell body when arithmetic framing fails.
+ * Do not turn a scanner resource refusal into another grammar attempt. */
+static inline SHELL_NONNULL(1, 5) bool shell_source_dollar_parens_fallback(
+    const char *input, size_t length, size_t position, size_t epoch,
+    size_t *after) {
+  size_t open, content, end, frame_after;
+  /* Failure within an otherwise framed arithmetic expression does not
+   * establish the subshell alternative. In particular, do not reinterpret
+   * a rejected parameter operand as a shell command merely because a
+   * different scanner can balance its braces. */
+  return epoch == shell_source_scan_limit_epoch &&
+         !shell_source_work_exhausted() &&
+         shell_source_dollar_parentheses_open(input, length, position, &open) &&
+         shell_source_arithmetic_command(input, length, open, &content, &end,
+                                         &frame_after) ==
+             SHELL_ARITHMETIC_FRAME_NONE &&
+         epoch == shell_source_scan_limit_epoch &&
+         shell_source_find_balanced_parentheses(input, length, open, after);
+}
+
+static inline SHELL_NONNULL(1, 4) bool shell_source_frame_dollar_parens(
+    const char *input, size_t length, size_t position, size_t *after,
+    bool *arithmetic) {
+  size_t epoch = shell_source_scan_limit_epoch;
+  if (shell_source_skip_arithmetic_expansion(input, length, position, after)) {
+    if (arithmetic)
+      *arithmetic = true;
+    return true;
+  }
+  if (arithmetic)
+    *arithmetic = false;
+  return shell_source_dollar_parens_fallback(input, length, position, epoch,
+                                             after);
+}
+
 static inline SHELL_NONNULL(
     1,
     4) bool shell_source_skip_arithmetic_expansion_depth_impl(const char *input,
@@ -1646,8 +1682,11 @@ static inline SHELL_NONNULL(
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
       size_t nested_after = 0;
+      size_t epoch = shell_source_scan_limit_epoch;
       if (!shell_source_skip_arithmetic_expansion_depth(
-              input, length, position, &nested_after, nesting + 1))
+              input, length, position, &nested_after, nesting + 1) &&
+          !shell_source_dollar_parens_fallback(input, length, position, epoch,
+                                               &nested_after))
         return false;
       position = nested_after - 1;
     } else if (c == '$') {
@@ -1802,8 +1841,8 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
     }
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
-      if (!shell_source_skip_arithmetic_expansion(input, length, position,
-                                                  &next))
+      if (!shell_source_frame_dollar_parens(input, length, position, &next,
+                                            NULL))
         break;
       shell_source_arithmetic_note_height(heights, depth);
       position = next;
@@ -2625,8 +2664,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
     }
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
-      if (!shell_source_skip_arithmetic_expansion(input, length, position,
-                                                  cursor))
+      if (!shell_source_frame_dollar_parens(input, length, position, cursor,
+                                            NULL))
         return SHELL_SOURCE_DECL_MALFORMED;
       continue;
     }
@@ -3008,8 +3047,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
       size_t arithmetic_after = 0;
-      if (!shell_source_skip_arithmetic_expansion(input, length, position,
-                                                  &arithmetic_after))
+      if (!shell_source_frame_dollar_parens(input, length, position,
+                                            &arithmetic_after, NULL))
         return false;
       position = arithmetic_after - 1;
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
@@ -3275,8 +3314,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
       size_t arithmetic_after = 0;
-      if (!shell_source_skip_arithmetic_expansion(input, length, position,
-                                                  &arithmetic_after))
+      if (!shell_source_frame_dollar_parens(input, length, position,
+                                            &arithmetic_after, NULL))
         goto unfinished;
       position = arithmetic_after - 1;
     } else if (c == '$' || c == '<' || c == '>') {
@@ -3817,8 +3856,8 @@ static inline SHELL_NONNULL(1, 4) shell_source_parameter_frame_t
     if (shell_source_dollar_arithmetic_open(input, length, position,
                                             &arithmetic_open)) {
       size_t arithmetic_after = 0;
-      if (!shell_source_skip_arithmetic_expansion(input, length, position,
-                                                  &arithmetic_after))
+      if (!shell_source_frame_dollar_parens(input, length, position,
+                                            &arithmetic_after, NULL))
         return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
       position = arithmetic_after;
       continue;
@@ -3905,8 +3944,8 @@ static inline SHELL_NONNULL(4, 5) bool shell_source_skip_double_quote_expansion(
     return true;
   if (shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
     *recognized = true;
-    return shell_source_skip_arithmetic_expansion(input, length, position,
-                                                  after);
+    return shell_source_frame_dollar_parens(input, length, position, after,
+                                            NULL);
   }
   if (shell_source_logical_next_is(input, length, position, '{', NULL)) {
     *recognized = true;
@@ -4148,8 +4187,12 @@ static inline SHELL_NONNULL(3, 4) bool shell_source_next_word_fragment(
                                                     &recognized, &after))
         return false;
       if (recognized) {
-        kind = c == '$' && shell_source_dollar_arithmetic_open(input, length,
-                                                               position, NULL)
+        size_t arithmetic_after;
+        kind = c == '$' &&
+                       shell_source_dollar_arithmetic_open(input, length,
+                                                           position, NULL) &&
+                       shell_source_skip_arithmetic_expansion(
+                           input, length, position, &arithmetic_after)
                    ? SHELL_WORD_FRAGMENT_ARITHMETIC
                    : SHELL_WORD_FRAGMENT_COMMAND;
       } else {
@@ -4591,8 +4634,8 @@ static inline bool shell_source_word_has_process_substitution(const char *input,
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
       size_t after = 0;
-      if (!shell_source_skip_arithmetic_expansion(input, length, position,
-                                                  &after))
+      if (!shell_source_frame_dollar_parens(input, length, position, &after,
+                                            NULL))
         return false;
       position = after;
       continue;
@@ -5015,7 +5058,8 @@ static SHELL_NONNULL(1, 4) inline void shell_source_note_parameter(
  * Consume
  * through DONE before publishing results: a later malformed enclosing scope
  * can follow a complete substitution. Parameter and arithmetic scopes close
- * during forward traversal, never by balancing and revisiting their suffixes.
+ * during forward traversal. Resolve the ambiguous arithmetic opener using
+ * the shared cached framing decision before publishing expansion events.
  * Whole-word lexical quote validation belongs to the caller; a classifier may
  * initialize scope.in_double_quote for an already-open containing quote.
  * For an unquoted heredoc body initialize scope.heredoc and
@@ -5441,8 +5485,15 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       continue;
     }
     size_t open = 0;
-    if (c == '$' &&
-        shell_source_dollar_arithmetic_open(input, length, position, &open)) {
+    bool arithmetic_prefix = c == '$' && shell_source_dollar_arithmetic_open(
+                                             input, length, position, &open);
+    bool arithmetic = true;
+    size_t framed_after;
+    bool fallback = arithmetic_prefix &&
+                    shell_source_frame_dollar_parens(
+                        input, length, position, &framed_after, &arithmetic) &&
+                    !arithmetic;
+    if (arithmetic_prefix && !fallback) {
       if (scan->scope_count >= SHELL_MAX_SUBCOMMANDS) {
         scan->exhausted = true;
         return SHELL_SOURCE_SCAN_MALFORMED;
@@ -5469,10 +5520,10 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
     }
     if (c == '$' &&
         shell_source_dollar_parentheses_open(input, length, position, &open)) {
-      size_t substitution_after = 0;
+      size_t substitution_after = fallback ? framed_after : 0;
       shell_source_report_word_code(input, scan, position);
-      if (!shell_source_find_balanced_parentheses(input, length, open,
-                                                  &substitution_after)) {
+      if (!fallback && !shell_source_find_balanced_parentheses(
+                           input, length, open, &substitution_after)) {
         scan->unfinished.kind = SHELL_SOURCE_SUBST_COMMAND;
         scan->unfinished.body_start = open + 1;
         scan->unfinished.body_length = length - open - 1;
@@ -5815,8 +5866,8 @@ static inline bool shell_source_skip_shell_word_impl(const char *input,
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
       size_t arithmetic_after = 0;
-      if (!shell_source_skip_arithmetic_expansion(input, length, position,
-                                                  &arithmetic_after))
+      if (!shell_source_frame_dollar_parens(input, length, position,
+                                            &arithmetic_after, NULL))
         return false;
       position = arithmetic_after;
       continue;
@@ -6815,8 +6866,8 @@ static SHELL_NONNULL(1) inline shell_source_brace_fragment_t
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
       dynamic = true;
-      complete = shell_source_skip_arithmetic_expansion(input, length, position,
-                                                        &after);
+      complete = shell_source_frame_dollar_parens(input, length, position,
+                                                  &after, NULL);
     } else if ((c == '$' && shell_source_dollar_parentheses_open(
                                 input, length, position, &substitution_open)) ||
                (!quote && (c == '<' || c == '>') &&
@@ -7037,8 +7088,8 @@ static inline shell_source_word_expansion_t shell_source_word_expansion_scan(
           c == '`' ? shell_source_skip_complete_backtick(input, length,
                                                          position, &after)
           : shell_source_dollar_arithmetic_open(input, length, position, &open)
-              ? shell_source_skip_arithmetic_expansion(input, length, position,
-                                                       &after)
+              ? shell_source_frame_dollar_parens(input, length, position,
+                                                 &after, NULL)
           : shell_source_dollar_parentheses_open(input, length, position, &open)
               ? shell_source_find_balanced_parentheses(input, length, open,
                                                        &after)
