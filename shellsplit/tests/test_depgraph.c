@@ -1524,6 +1524,58 @@ TEST(cd_graph_visible_effects) {
   pass_count++;
 }
 
+/* A finished source operation must not poison independent consumers of
+ * previously retained graph metadata, even if its scratch was exhausted. */
+TEST(file_identity_after_source_scratch_exhaustion) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cat <foo", "/", &graph) == SHELL_DEP_OK);
+  int file = find_file_doc(&graph, "foo");
+  ASSERT(file >= 0);
+  const shell_dep_doc_t *doc = &graph.nodes[file].doc;
+  char text[16];
+  shell_dep_file_identity_t identity;
+  ASSERT(shell_dep_doc_file_identity_write(&graph, doc, text, sizeof(text),
+                                           &identity));
+  ASSERT_STR_EQ(text, "/foo");
+
+  /* More indexed candidates than the default inline bracket storage. The
+   * fast parser intentionally has no external workspace in this call. */
+  static const char source[] =
+      "a[1]=a b[1]=a c[1]=a d[1]=a e[1]=a f[1]=a g[1]=a h[1]=a i[1]=a";
+  shell_parse_result_t result;
+  ASSERT(shell_parse_fast(source, sizeof(source) - 1, NULL, &result) ==
+         SHELL_ETRUNC);
+  ASSERT(result.status == SHELL_STATUS_TRUNCATED && result.count == 0);
+  ASSERT(shell_dep_doc_file_identity_write(&graph, doc, text, sizeof(text),
+                                           &identity));
+  ASSERT_STR_EQ(text, "/foo");
+  ASSERT(identity.length == 4 && identity.absolute &&
+         !identity.requires_directory);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+/* Empty comparison operands require an exact semantic-word measurement.
+ * Validator results, like FILE identities, must not depend on an unrelated
+ * earlier operation's resource failure. */
+TEST(graph_validation_after_source_scratch_exhaustion) {
+  static const char *const cases[] = {"[[ '' -nt file ]]", "cat <foo",
+                                      "echo x | cat", "echo /a"};
+  static const char source[] =
+      "a[1]=a b[1]=a c[1]=a d[1]=a e[1]=a f[1]=a g[1]=a h[1]=a i[1]=a";
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    ASSERT(parse_cwd(cases[i], "/", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_parse_result_t result;
+    ASSERT(shell_parse_fast(source, sizeof(source) - 1, NULL, &result) ==
+           SHELL_ETRUNC);
+    ASSERT(result.status == SHELL_STATUS_TRUNCATED && result.count == 0);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 /* A trailing separator or terminal `.` keeps one lexical identity but makes
  * the lookup require a directory; the identity bytes must not change. */
 TEST(file_identity_requires_directory) {
@@ -20700,6 +20752,8 @@ int main(int argc, char **argv) {
   RUN(cwd_leading_parent_physical_fallback);
   RUN(cwd_decoded_operand_matrix);
   RUN(cd_graph_visible_effects);
+  RUN(file_identity_after_source_scratch_exhaustion);
+  RUN(graph_validation_after_source_scratch_exhaustion);
   RUN(file_identity_requires_directory);
   RUN(duplication_operand_does_not_take_the_next_redirect);
   RUN(final_backslash_is_a_literal_word);
