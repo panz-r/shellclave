@@ -8345,11 +8345,61 @@ static bool supported_tokenizer_work_error_classification(void) {
   return true;
 }
 
+static bool comment_bytes_preserve_heredoc_diagnostic(void) {
+  static const char *const invalid[] = {"cat <<$(time)", "cat <<$\"E\"",
+                                        "| cat <<$\"E\""};
+  static const char *const comments[] = {"# aa\n", "# \xc3\xa9\n"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    for (size_t j = 0; j < sizeof(comments) / sizeof(*comments); ++j) {
+      char source[128];
+      int n = snprintf(source, sizeof(source), "%s%s", comments[j], invalid[i]);
+      CHECK(n > 0 && (size_t)n < sizeof(source));
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      shell_tokenize_status_t status =
+          shell_tokenize_commands(source, (size_t)n, &commands, &count);
+      bool cleared = !commands && !count;
+      shell_commands_free(commands, count);
+      if (status != SHELL_TOKENIZE_EPARSE || !cleared) {
+        fprintf(stderr, "heredoc grammar diagnostic changed: %d: %s\n", status,
+                source);
+        ok = false;
+      }
+    }
+  }
+  static const char *const invalid_drafts[] = {
+      "# aa\ncase a[1 + 2] in x) :;; esac && cat <<$(time)",
+      "# \xc3\xa9\ncase a[1 + 2] in x) :;; esac && cat <<$(time)"};
+  for (size_t i = 0; i < sizeof(invalid_drafts) / sizeof(*invalid_drafts);
+       ++i) {
+    shell_source_status_t status = shell_parse_draft(
+        invalid_drafts[i], strlen(invalid_drafts[i]), NULL, &draft);
+    if (status != SHELL_SOURCE_INVALID) {
+      fprintf(stderr, "heredoc admission hid draft grammar error: %d\n",
+              status);
+      ok = false;
+    }
+  }
+  /* Do not admit non-ASCII bytes whose code/data role cannot be framed. */
+  static const char unknown_domain[] = "cat <<$(time)\n((\xc3\xa9))";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status = shell_tokenize_commands(
+      unknown_domain, sizeof(unknown_domain) - 1, &commands, &count);
+  bool cleared = !commands && !count;
+  shell_commands_free(commands, count);
+  CHECK(status == SHELL_TOKENIZE_EINPUT && cleared);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"comment bytes preserve heredoc diagnostic",
+       comment_bytes_preserve_heredoc_diagnostic},
       {"heredoc draft delimiter replay exhaustion",
        heredoc_draft_delimiter_replay_exhaustion},
       {"heredoc unprepared body not confirmed",
