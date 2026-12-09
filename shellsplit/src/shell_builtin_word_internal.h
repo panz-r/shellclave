@@ -56,10 +56,51 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar(
   return true;
 }
 
-static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
+/* test/[ need a one-argument proof, not a concrete expansion value. A
+ * quoted named parameter with an inert literal default/alternate or trim
+ * operand is scalar even when its entry value is unknown. Do not admit
+ * nested expansions, assignment/error operators, list/indirect selectors,
+ * or dynamic lookup targets. This extra grammar is test-specific. */
+static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
+    const char *word, size_t length) {
+  if (length < 5 || word[0] != '$' || word[1] != '{' ||
+      word[length - 1] != '}' ||
+      !(shell_ascii_alpha((unsigned char)word[2]) || word[2] == '_'))
+    return false;
+  size_t end = length - 1, p = 3;
+  while (p < end &&
+         (shell_ascii_alnum((unsigned char)word[p]) || word[p] == '_'))
+    ++p;
+  if (p == end)
+    return false;
+  bool colon = word[p] == ':';
+  p += colon;
+  if (p == end)
+    return false;
+  char op = word[p++];
+  bool trim = !colon && (op == '#' || op == '%');
+  if (!trim && op != '+' && op != '-')
+    return false;
+  if (trim && p < end && word[p] == op)
+    ++p;
+  bool star = false;
+  for (; p < end; ++p) {
+    unsigned char c = (unsigned char)word[p];
+    if (trim && c == '*' && !star) {
+      star = true;
+    } else if (!(shell_ascii_alnum(c) || c == '_' || c == '-' || c == '.' ||
+                 c == '/')) {
+      return false;
+    }
+  }
+  SHELL_SOURCE_WORD_SCAN(length);
+  return !shell_source_work_exhausted();
+}
+
+static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
     const char *word, size_t length, shell_source_byte_visitor_t literal,
     shell_builtin_word_dynamic_fn dynamic, void *context, bool allow_unquoted,
-    shell_builtin_word_process_fn process) {
+    shell_builtin_word_process_fn process, bool test_transforms) {
   char quote = 0;
   bool start = true;
   shell_source_brace_scan_t braces = {0};
@@ -134,8 +175,11 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
       } else {
         if (!shell_source_skip_variable_expansion(word, length, position,
                                                   &after) ||
-            !shell_builtin_parameter_is_scalar(word + position,
-                                               after - position))
+            (!shell_builtin_parameter_is_scalar(word + position,
+                                                after - position) &&
+             !(test_transforms && quote == '"' &&
+               shell_builtin_test_scalar_transform(word + position,
+                                                   after - position))))
           return false;
       }
       dynamic(word + position, after - position, quote == '"', context);
@@ -172,6 +216,21 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
     position++;
   }
   return quote == 0;
+}
+
+static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_impl(
+    const char *word, size_t length, shell_source_byte_visitor_t literal,
+    shell_builtin_word_dynamic_fn dynamic, void *context, bool allow_unquoted,
+    shell_builtin_word_process_fn process) {
+  return shell_builtin_visit_word_mode(word, length, literal, dynamic, context,
+                                       allow_unquoted, process, false);
+}
+
+static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_test_word(
+    const char *word, size_t length, shell_source_byte_visitor_t literal,
+    shell_builtin_word_dynamic_fn dynamic, void *context) {
+  return shell_builtin_visit_word_mode(word, length, literal, dynamic, context,
+                                       false, NULL, true);
 }
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_single_word(

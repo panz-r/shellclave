@@ -362,7 +362,7 @@ static inline SHELL_NONNULL(1) void shell_builtin_test_append(
 static inline SHELL_NONNULL(1, 2) void shell_builtin_test_word(
     shell_builtin_test_t *state, const char *word, size_t length) {
   shell_builtin_test_scan_t scan = {0};
-  state->unresolved_arity |= !shell_builtin_visit_single_word(
+  state->unresolved_arity |= !shell_builtin_visit_test_word(
       word, length, shell_builtin_test_byte, shell_builtin_test_dynamic, &scan);
   shell_builtin_test_word_t classified = {
       .dynamic = scan.dynamic,

@@ -1558,6 +1558,112 @@ bool entry_partition_pairs() {
   return limited && run(source, nullptr, 0, SHELL_DEP_EINPUT, {});
 }
 
+bool transformed_entry_guards(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  struct fixture {
+    const char *expression;
+    shell_dep_scalar_fact_kind_t kind;
+    const char *value;
+    const char *selected;
+  };
+  const fixture fixtures[] = {
+      {"${MODE-default}", SHELL_DEP_SCALAR_EXACT, nullptr, "default"},
+      {"${MODE-default}", SHELL_DEP_SCALAR_EXACT, "", ""},
+      {"${MODE:-default}", SHELL_DEP_SCALAR_NULLISH, nullptr, "default"},
+      {"${MODE+yes}", SHELL_DEP_SCALAR_PRESENT, nullptr, "yes"},
+      {"${MODE:+yes}", SHELL_DEP_SCALAR_NONEMPTY, nullptr, "yes"},
+      {"${MODE:+yes}", SHELL_DEP_SCALAR_NULLISH, nullptr, ""},
+      {"${MODE##*}", SHELL_DEP_SCALAR_PRESENT, nullptr, ""},
+      {"${MODE%%*}", SHELL_DEP_SCALAR_NONEMPTY, nullptr, ""},
+      {"${MODE##*/}", SHELL_DEP_SCALAR_EXACT, "a/b/c", "c"},
+      {"${MODE%%.*}", SHELL_DEP_SCALAR_EXACT, "a.b.c", "a"},
+      {"${MODE##*}", SHELL_DEP_SCALAR_EXACT, "\xc3\xa9", ""}};
+  for (const auto &f : fixtures) {
+    shell_dep_entry_scalar_t fact = {
+        "MODE", f.value, 4,
+        static_cast<uint32_t>(f.value ? strlen(f.value) : 0), f.kind};
+    const std::string source = std::string("if test -n \"") + f.expression +
+                               "\"; then cat p/yes; else cat p/no; fi";
+    projection actual;
+    size_t stages;
+    const std::vector<std::vector<std::string>> expected = {
+        {"test", "-n", f.selected}, {"cat", *f.selected ? "p/yes" : "p/no"}};
+    if (shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                       "/workspace", &limits, &fact, 1, &graph,
+                                       &ir) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !inspect_ir(source.data(), source.size(), graph, ir, stages) ||
+        !project(graph, &ir, actual) || actual.argv != expected ||
+        stages != 2 ||
+        actual.reads !=
+            std::vector<std::pair<size_t, std::string>>{{0, "MODE"}})
+      return fail("transformed entry guard", source);
+    sequences derived, standalone;
+    if (from_ir(source.data(), source.size(), ir, nullptr, derived) !=
+            SHELL_PROCESS_OK ||
+        shell_build_anomaly_netseqs_with_entry_scalars(
+            source.data(), source.size(), nullptr, &fact, 1, &standalone.raw,
+            &standalone.typed, &standalone.count) != SHELL_PROCESS_OK ||
+        !derived.same(standalone) || !derived.matches_argv(expected))
+      return fail("transformed entry guard anomaly", source);
+  }
+  for (const std::string expression :
+       {"${MODE-default}", "${MODE:-default}", "${MODE+yes}", "${MODE:+yes}",
+        "${MODE##*/}"}) {
+    const std::string source =
+        "if test -n \"" + expression + "\"; then cat p/yes; else cat p/no; fi";
+    shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;
+    if (shell_dep_graph_parse_entry_or_source(
+            source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+            &graph, &analysis) != SHELL_DEP_OK ||
+        analysis != SHELL_DEP_ENTRY_SOURCE_ONLY ||
+        !shell_dep_graph_validate(&graph).valid || graph.entry_scalars ||
+        graph.scalar_assignments)
+      return fail("unknown transformed guard fallback", source);
+    bool yes = false, no = false;
+    unsigned reads = 0;
+    for (uint32_t n = 0; n < graph.node_count; ++n) {
+      const auto &node = graph.nodes[n];
+      if (node.execution_ordinal)
+        return fail("fallback invented replay", source);
+      if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_FILE) {
+        yes |= node.doc.path_len == 5 && !memcmp(node.doc.path, "p/yes", 5);
+        no |= node.doc.path_len == 4 && !memcmp(node.doc.path, "p/no", 4);
+      }
+    }
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      if (graph.edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+        const auto &doc = graph.nodes[graph.edges[e].from].doc;
+        if (doc.name_len != 4 || memcmp(doc.name, "MODE", 4))
+          return fail("unknown transformed guard read identity", source);
+        ++reads;
+      }
+    if (!yes || !no || reads != 1)
+      return fail("unknown transformed guard coverage", source);
+  }
+  // More complicated pattern or operand syntax and unknown lookup targets
+  // are not admitted by the new cardinality proof.
+  for (const std::string source :
+       {"for x in a; do cat \"${x#a*b*c}\"; done",
+        "for x in a; do cat \"${x#?}\"; done",
+        "for x in a; do cat \"${x#[a]}\"; done",
+        "for x in a; do if test -v \"${x:-MODE}\"; then :; fi; done",
+        "if test -n \"${MODE:-$(echo a)}\"; then :; fi",
+        "if test -n \"${MODE:=a}\"; then :; fi"}) {
+    auto status = shell_dep_graph_parse_with_entry_scalars(
+        source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+        &graph);
+    if (status == SHELL_DEP_OK || graph.node_count || graph.edge_count ||
+        graph.entry_scalars || graph.scalar_assignments)
+      return fail("unsafe transform admission", source);
+  }
+  return true;
+}
+
 bool compound_read_mutations(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
@@ -1623,6 +1729,7 @@ int main() {
       !entry_partitions() || !signed_and_numeric(workspace) ||
       !fallback_presence(workspace) ||
       !static_predicate_rejections(workspace) || !entry_partition_pairs() ||
+      !transformed_entry_guards(workspace) ||
       !compound_read_mutations(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
@@ -1650,7 +1757,11 @@ int main() {
     auto signed_numeric = sair_test::generate_signed_numeric(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
+    auto stars = sair_test::generate_star_guards(
+        static_cast<uint8_t>(form), static_cast<uint8_t>(form),
+        static_cast<uint8_t>(form % 9));
     if (!sair_test::generated(signed_numeric, workspace, true) ||
+        !sair_test::generated(stars, workspace, true) ||
         !sair_test::static_predicate_case(static_cast<uint8_t>(form),
                                           static_cast<uint8_t>(form),
                                           workspace) ||
@@ -1668,6 +1779,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (2560 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (2816 generated cases and fixed boundaries)");
   return 0;
 }
