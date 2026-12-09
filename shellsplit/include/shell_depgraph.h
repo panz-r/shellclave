@@ -1776,6 +1776,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * numeric or terminal operands when bounded replay establishes those names.
  * Case group ENV_READ observations agree with their retained selector when
  * the bounded direct parameter scanner establishes its reference names.
+ * For an isolated, complete, redirect-free command, bounded static proofs
+ * also require the corresponding ARG, filesystem and single-primary numeric
+ * or terminal ENV_READ observations. These narrow checks are not a general
+ * completeness proof for arbitrary retained graphs. Only the initial CWD
+ * identity may have an empty spelling in a complete graph.
  * A retained assignment precedes its owner's argv or belongs to a modeled
  * export argument. A retained list predecessor cannot intervene between a
  * prefix assignment and its owner; a prefix cannot overlap or precede

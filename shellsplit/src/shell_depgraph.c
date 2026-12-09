@@ -25278,6 +25278,8 @@ static SHELL_NONNULL(1) bool dep_cwd_pool_normalized(
   for (size_t offset = 0; offset < pool->len;) {
     const char *p = pool->data + offset;
     size_t length = strlen(p);
+    if (!length && offset)
+      return false;
     offset += length + 1;
     bool absolute = *p == '/', ordinary = false;
     if (absolute)
