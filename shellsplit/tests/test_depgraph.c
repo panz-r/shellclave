@@ -19662,6 +19662,28 @@ TEST(truncation_missing_compound_redirect) {
   pass_count++;
 }
 
+TEST(truncation_heredoc_inventory) {
+  shell_dep_graph_t graph;
+  char source[512];
+  for (unsigned count = 8; count <= 9; ++count) {
+    size_t pos = (size_t)snprintf(source, sizeof(source), "cat");
+    for (unsigned i = 0; i < count; ++i)
+      pos += (size_t)snprintf(source + pos, sizeof(source) - pos, " <<D%u", i);
+    pos += (size_t)snprintf(source + pos, sizeof(source) - pos, "\n");
+    for (unsigned i = 0; i < count; ++i)
+      pos += (size_t)snprintf(source + pos, sizeof(source) - pos, "%u\nD%u\n",
+                              i, i);
+    ASSERT(pos < sizeof(source));
+    ASSERT(parse(source, &graph) ==
+           (count == 8 ? SHELL_DEP_OK : SHELL_DEP_ETRUNC));
+    if (count == 8)
+      ASSERT(shell_dep_graph_validate(&graph).valid);
+    else
+      assert_empty_capacity_stop(&graph);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19798,6 +19820,7 @@ int main(int argc, char **argv) {
   RUN(truncation_missing_compound_scope);
   RUN(truncation_incomplete_simple_stage);
   RUN(truncation_missing_compound_redirect);
+  RUN(truncation_heredoc_inventory);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
   RUN(document_prefix_preserves_conditional_looking_argv);
