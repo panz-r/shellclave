@@ -716,11 +716,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) bool dep_identity_compact_decoded(
   return true;
 }
 
-bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
-                                       const shell_dep_doc_t *doc,
-                                       char *destination,
-                                       size_t destination_size,
-                                       shell_dep_file_identity_t *identity) {
+static bool dep_doc_file_identity_write(const shell_dep_graph_t *graph,
+                                        const shell_dep_doc_t *doc,
+                                        char *destination,
+                                        size_t destination_size,
+                                        shell_dep_file_identity_t *identity) {
   *identity = (shell_dep_file_identity_t){0};
   if ((doc->kind != SHELL_DOC_FILE) || (!doc->path))
     return false;
@@ -770,6 +770,21 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
       destination + layout.prefix_len, &decoded_len);
   dep_file_identity_finish(doc, &layout, destination, identity);
   return true;
+}
+
+/* Both decode passes must see the same immutable input without borrowing
+ * another operation's source-work allowance. In particular, exhausting that
+ * allowance between the passes could expose a partially written identity. */
+bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
+                                       const shell_dep_doc_t *doc,
+                                       char *destination,
+                                       size_t destination_size,
+                                       shell_dep_file_identity_t *identity) {
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  bool ok = dep_doc_file_identity_write(graph, doc, destination,
+                                        destination_size, identity);
+  shell_source_operation_restore(previous);
+  return ok;
 }
 
 /* Each distinct directory is the initial directory or comes from a retained

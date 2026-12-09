@@ -1726,7 +1726,8 @@ typedef struct {
  * the graph's CWD pool. Metadata and source spans remain immutable during
  * the call; destination and `*identity` must not overlap their storage. This
  * function tests path availability and capacity for the normalized identity
- * including its terminating NUL, not graph integrity.
+ * including its terminating NUL, not graph integrity. Rendering does not
+ * consume an enclosing source-analysis operation's work allowance.
  * Use shell_dep_graph_validate() if validating an externally supplied graph. */
 bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
                                        const shell_dep_doc_t *doc,
