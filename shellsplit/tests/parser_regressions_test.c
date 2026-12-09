@@ -10821,6 +10821,14 @@ static bool round10_encoded_operand_controls(void) {
   return ok;
 }
 
+static bool round10_invalid_arithmetic_kind(void) {
+  bool ok = round9_word_extent("echo $(( ${x:-)} )) tail", true,
+                               SHELL_TOKEN_ARITHMETIC, 14, "tail", 20);
+  ok &= round3_admission("echo $(( : ) )", true);
+  ok &= round3_admission("echo $((1+2))", true);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -10856,6 +10864,7 @@ int main(void) {
       {"round10 encoded then bad redirect", round10_encoded_then_bad_redirect},
       {"round10 encoded then bad backtick", round10_encoded_then_bad_backtick},
       {"round10 encoded operand controls", round10_encoded_operand_controls},
+      {"round10 invalid arithmetic kind", round10_invalid_arithmetic_kind},
       {"round9 case close scalar assignment",
        round9_case_close_scalar_assignment},
       {"round9 case close bracket pipe", round9_case_close_bracket_pipe},
