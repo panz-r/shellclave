@@ -2092,7 +2092,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * external stages retain their list/pipeline connectivity. Unconditional
  * external foreground pipelines retain the standard stream routes; reached
  * unpiped asynchronous stages retain both modeled input alternatives.
- * Validation preserves an enclosing source operation's work budget and scratch.
+ * In static substitution-free brace and subshell groups without descriptor
+ * operands, source intervals establish immediate containment, including
+ * nesting and sibling groups. Validation preserves an enclosing source
+ * operation's work budget and scratch.
  */
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) SHELL_NONNULL(1);

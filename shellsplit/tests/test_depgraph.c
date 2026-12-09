@@ -20632,6 +20632,34 @@ TEST(validation_rejects_impossible_timed_test_route) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_nested_containment) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"{ { cat /a; }; }", "( { cat /a; } )"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t owner = (uint32_t)find_nth_cmd(&graph, 0), removed = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      if (graph.edges[e].to == owner &&
+          graph.edges[e].type == SHELL_EDGE_GROUP) {
+        removed = e;
+        break;
+      }
+    ASSERT(removed != UINT32_MAX);
+    round5_remove_edge(&graph, removed);
+    graph.nodes[owner].cmd.group_depth = 0;
+    graph.nodes[owner].cmd.group_kinds = 0;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *controls[] = {"{ cat /a; }; { cat /b; }", "{ { cat; }; cat; }",
+                            "cat; ( { cat; } ); cat", "false && { { cat; }; }"};
+  for (size_t j = 0; j < sizeof(controls) / sizeof(*controls); ++j) {
+    ASSERT(parse(controls[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_preserves_ambient_source_work) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in /a; do cat $x; done", &graph) == SHELL_DEP_OK);
@@ -20657,6 +20685,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_wrapper_argument);
   RUN(validation_rejects_missing_entry_observation);
   RUN(validation_rejects_impossible_timed_test_route);
+  RUN(validation_rejects_missing_nested_containment);
   RUN(validation_preserves_ambient_source_work);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
