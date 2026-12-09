@@ -16,37 +16,32 @@ set(SHELLCLAVE_SHELLGATE_SMOKE_SEEDS
   redirections.txt
   substitution.txt)
 
+# Broader seeds remain available to the long-running fuzzer. Prefer targeted
+# regression inputs over overlapping examples in the bounded smoke corpus.
 set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
-  arithmetic_command.txt
   arithmetic_expansion_status.txt
-  arithmetic_loop.txt
-  assignment_and_export.txt
   associative_array_stream.txt
   background_operator.txt
   backtick_substitution_quotes.txt
   case_arithmetic_process_loop.txt
-  case_select.txt
-  comments_and_newlines.txt
   composition.txt
-  conditional_command.txt
   compound_expansions.txt
-  compound_subshell.txt
-  conditional_expression.txt
+  conditional_command.txt
   control_features.txt
   dense_arithmetic_status.txt
   dense_array_arithmetic_loop.txt
   dense_feature_path.txt
   dense_function_pipeline_loop.txt
   dense_functions_arrays.txt
+  document_content_bytes.txt
+  document_env_names.txt
+  document_identity_capacity.txt
   draft_incomplete_fifo_heredoc.txt
   draft_invalid_retained_heredoc.txt
   draft_unsupported_retained_redirect.txt
   empty_commands.txt
-  escaped_quoting.txt
-  file_substitution.txt
   function_definition.txt
   glob_forms.txt
-  here_string.txt
   heredoc.txt
   leading_boolean.txt
   line_continuation.txt
@@ -57,28 +52,35 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   malformed.txt
   malformed_quotes.txt
   nested_arithmetic_substitution.txt
-  nested_command_quotes.txt
   nested_dataflow.txt
   nested_guarded_loops.txt
   nested_quotes_escapes.txt
   nested_substitution_quotes.txt
-  newline_sequence.txt
   parameter_expansion.txt
   parameter_operators.txt
-  process_substitution_first.txt
   process_substitution_multiple.txt
   quoted_heredoc.txt
-  quoted_operators.txt
-  quoting_and_paths.txt
-  redirection_variants.txt
+  sair_conditional_transfer.txt
+  sair_constant_arithmetic.txt
+  sair_dynamic_header.txt
   sair_elif_break_both.txt
   sair_empty_unquoted_tail.txt
+  sair_mixed_guard.txt
+  sair_negated_guard.txt
   sair_nested_replay.txt
+  sair_parameter_operands.txt
+  sair_presence_negated.txt
+  sair_presence_quoted.txt
   sair_replay_failure.txt
   sair_replay_stage_limit.txt
+  sair_scalar_branch_unknown.txt
+  sair_scalar_branches.txt
+  sair_scalar_transforms.txt
+  sair_zero_slice.txt
   select_loop.txt
-  special_variables.txt
   tab_heredoc.txt
+  tokenizer_deferred_gaps.txt
+  tokenizer_raw_trivia.txt
   unclosed_arithmetic.txt
   unclosed_backtick.txt)
 
