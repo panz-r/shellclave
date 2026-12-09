@@ -84,13 +84,13 @@ inline bool value_record(const shell_dep_word_value_t &value) {
          shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_DONE;
 }
 
-/* Small independent reference evaluator for the admitted plain-reference
- * and literal-operand parameter grammar. It has no production lexer/cache
- * dependency. Return zero for forms outside this test oracle (notably physical
- * line continuations and special parameter syntax), -1 for a recognized word
- * with wrong/missing bytes, and 1 for agreement. Compare directly against the
- * retained payload so repeated large values do not require another expanded
- * allocation. */
+/* Small independent reference evaluator for the admitted scalar grammar.
+ * It has no production lexer/cache dependency. Return zero for forms outside
+ * this test oracle (notably physical continuations and arithmetic, which is
+ * checked by separately enumerated generated cases), -1 for a recognized word
+ * with wrong/missing
+ * bytes, and 1 for agreement. Compare directly against the retained payload
+ * so repeated large values do not require another expanded allocation. */
 inline int scalar_word(const char *word, size_t length,
                        const shell_dep_scalar_assignment_t *const *state,
                        const shell_dep_word_value_t *value) {
@@ -148,26 +148,60 @@ inline int scalar_word(const char *word, size_t length,
     if (c == '$' && p < end && (word[p] == '{' || initial(word[p]))) {
       bool braced = word[p] == '{';
       p += braced;
+      bool measure = braced && p < end && word[p] == '#';
+      p += measure;
       if (p == end || !initial(word[p]))
         return 0;
       size_t start = p++;
       while (p < end && subsequent(word[p]))
         ++p;
       size_t name_length = p - start;
-      bool colon = false;
-      char op = 0;
+      bool colon = false, bounded = false;
+      char op = measure ? 'L' : 0;
       size_t operand_start = p, operand_length = 0;
+      uint64_t slice_start = 0, slice_length = 0;
+      // Independent decimal conversion; only canonical unsigned 32-bit
+      // literals are in the new substring subset.
+      auto index = [&](uint64_t &n) {
+        size_t first = p;
+        while (p < end && word[p] >= '0' && word[p] <= '9') {
+          n = n * 10 + static_cast<unsigned>(word[p++] - '0');
+          if (n > UINT32_MAX)
+            return false;
+        }
+        return p != first && (p - first == 1 || word[first] != '0');
+      };
       if (braced) {
         if (p < end && word[p] != '}') {
+          if (measure)
+            return 0;
           colon = word[p] == ':';
           p += colon;
-          if (p == end || (word[p] != '-' && word[p] != '+'))
+          if (p == end)
             return 0;
-          op = word[p++];
-          operand_start = p;
-          while (p < end && plain(word[p]))
-            ++p;
-          operand_length = p - operand_start;
+          if (colon && word[p] >= '0' && word[p] <= '9') {
+            op = 'S';
+            if (!index(slice_start))
+              return 0;
+            if (p < end && word[p] == ':') {
+              ++p;
+              bounded = true;
+              if (!index(slice_length))
+                return 0;
+            }
+          } else {
+            op = word[p++];
+            if (!colon && (op == '#' || op == '%')) {
+              if (p < end && word[p] == op)
+                ++p;
+            } else if (op != '-' && op != '+') {
+              return 0;
+            }
+            operand_start = p;
+            while (p < end && plain(word[p]))
+              ++p;
+            operand_length = p - operand_start;
+          }
         }
         if (p == end || word[p++] != '}')
           return 0;
@@ -185,12 +219,43 @@ inline int scalar_word(const char *word, size_t length,
       else {
         const char *selected = binding->value;
         size_t selected_length = binding->value_len;
+        std::string decimal;
         const bool present = !colon || binding->value_len != 0;
         if ((op == '-' && !present) || (op == '+' && present)) {
           selected = word + operand_start;
           selected_length = operand_length;
         } else if (op == '+') {
           selected_length = 0;
+        } else if (op == 'L' || op == 'S' || op == '#' || op == '%') {
+          if (!std::all_of(selected, selected + selected_length,
+                           [](unsigned char ch) { return ch < 128; }))
+            return 0;
+          if (op == 'L') {
+            decimal = std::to_string(selected_length);
+            selected = decimal.data();
+            selected_length = decimal.size();
+          } else if (op == 'S') {
+            size_t skip = static_cast<size_t>(
+                std::min<uint64_t>(selected_length, slice_start));
+            selected += skip;
+            selected_length -= skip;
+            if (bounded)
+              selected_length = static_cast<size_t>(
+                  std::min<uint64_t>(selected_length, slice_length));
+          } else if (operand_length <= selected_length) {
+            if (op == '#' &&
+                std::equal(word + operand_start,
+                           word + operand_start + operand_length, selected)) {
+              selected += operand_length;
+              selected_length -= operand_length;
+            } else if (op == '%' &&
+                       std::equal(word + operand_start,
+                                  word + operand_start + operand_length,
+                                  selected + selected_length -
+                                      operand_length)) {
+              selected_length -= operand_length;
+            }
+          }
         }
         if (!quoting &&
             !std::all_of(selected, selected + selected_length, plain))

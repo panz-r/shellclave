@@ -339,7 +339,37 @@ bool next_boundaries(arena &workspace) {
   if (!generated(numeric_transfer, workspace, true))
     return false;
 
+  // Edge cases independent of the generated transform family: empty,
+  // beyond-end, zero-length and clamped slices, plus empty literal patterns.
+  example transforms;
+  transforms.source = "for x in 'p/a.txt' ''; do \"cat\" \"${#x}\" \"${x:0}\" "
+                      "\"${x:1:99}\" \"${x:4294967295}\" \"${x:0:0}\" "
+                      "\"${x#p/}\" \"${x%%.txt}\" \"${x#}\" \"${x%}\"; done";
+  transforms.assign("x", "p/a.txt");
+  transforms.command({"cat", "7", "p/a.txt", "/a.txt", "", "", "a.txt", "p/a",
+                      "p/a.txt", "p/a.txt"});
+  transforms.assign("x", "");
+  transforms.command({"cat", "0", "", "", "", "", "", "", "", ""});
+  if (!generated(transforms, workspace, true))
+    return false;
   const char *rejected[] = {
+      "for x in a; do cat \"${#unknown}\"; done",
+      "for x in $'\\xff'; do cat \"${#x}\"; done",
+      "for x in $'\\xff'; do cat \"${x:0}\"; done",
+      "for x in $'\\xff'; do cat \"${x#a}\"; done",
+      "for x in a; do cat \"${x:01}\"; done",
+      "for x in a; do cat \"${x:1:01}\"; done",
+      "for x in a; do cat \"${x:4294967296}\"; done",
+      "for x in a; do cat \"${x: -1}\"; done",
+      "for x in a; do cat \"${x:0:-1}\"; done",
+      "for x in a; do cat \"${x:0:1+1}\"; done",
+      "for x in a; do cat \"${x:x=1}\"; done",
+      "for x in a; do cat \"${x##*}\"; done",
+      "for x in a; do cat \"${x%?}\"; done",
+      "for x in a; do cat \"${x#${x}}\"; done",
+      "for x in a; do cat ${x:1}; done",
+      "for x in 'a b'; do cat ${x:0}; done",
+      "for x in '*'; do cat ${x:0}; done",
       "for x in a; do \"cd\" /tmp; done",
       "for x in a; do \"read\" x; done",
       "for x in cat; do \"$x\" file; done",

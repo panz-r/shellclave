@@ -1454,29 +1454,29 @@ typedef struct {
  * The graph entry points admit bounded scripts beginning with a loop. Stable
  * simple lists can follow or separate compounds. Explicit `for NAME in`
  * lists must be literal. An empty list skips the body without assigning NAME.
- * A script must reach at least one command. Guards are sequential lists
- * ending in `true`, `false` or `:`, with optional arguments and negation.
- * An entering `while` or `until` body must reach a `break`.
- * Reached branches can transfer to the nearest loop with `break` or
- * `continue`, optionally with a static decimal level equal to one. Reached
- * commands must preserve parent shell state. A word can concatenate literal
- * text and up to 16 known scalar references under ordinary quoting.
- * Known-set parameters admit inert default and alternate operands.
- * Unprotected bytes must be inert under default IFS and pathname expansion.
- * An unquoted result must contain at least one byte. Skipped lists remain
- * subject to strict syntax validation.
- * Outer-list heredocs are outside the subset because deferred body bytes can
- * cross segment cuts. Analysis starts with Bash's default IFS and inherited
- * standard descriptors. SEQ edges join the lowered command segments, including
- * executed guards and loop transfers. Compound exit-status consumers remain
- * outside the lowered subset. A script requiring more than 16 iterations per
- * loop or more than 64 lowered command stages across all depths returns
- * SHELL_DEP_EUNMODELED.
- * The shared compound span inventory, work and graph limits still apply
- * and can return SHELL_DEP_ETRUNC.
- * A loop graph is published only on success. Resolved path arguments may
- * borrow bytes from the workspace. Keep the workspace alive and do not reuse
- * it while reading those bytes.
+ * A script must reach at least one command. Guards in `while`, `until`,
+ * `if` and `elif` are sequential lists ending in `true`, `false` or `:`.
+ * The guard may negate its final command. An entering `while` or `until`
+ * body must reach a `break`. Reached branches can transfer control to their
+ * nearest loop with `break` or `continue`, optionally with a static decimal
+ * level equal to one. Reached commands must preserve parent shell state. A word
+ * may concatenate literal text and up to 16 expansion fragments under ordinary
+ * quoting. Known scalars support literal default and alternate operands, ASCII
+ * length and substring operations, and literal prefix and suffix removal.
+ * Substring indices are nonnegative decimal integers bounded by UINT32_MAX.
+ * Unprotected bytes must be inert under default IFS and
+ * pathname expansion. An unquoted result must contain at least one byte.
+ * Skipped lists still undergo syntax checks. Outer-list heredocs are outside
+ * the subset because deferred body bytes can cross segment cuts. Analysis
+ * starts with Bash's default IFS and inherited standard descriptors. SEQ edges
+ * join the lowered command segments, including executed guards and loop
+ * transfers. Compound exit-status consumers remain outside the lowered subset.
+ * A script requiring more than 16 iterations per loop or more than 64 lowered
+ * command stages across all depths returns SHELL_DEP_EUNMODELED. The shared
+ * compound span inventory, work and graph limits still apply and can return
+ * SHELL_DEP_ETRUNC. A loop graph is published only on success. Resolved path
+ * arguments may borrow bytes from the workspace. Keep the workspace alive and
+ * do not reuse it while reading those bytes.
  *
  * Cost. Descriptor analysis is one forward interpretation over the execution
  * events, on one persistent state: hash-consed Patricia maps keyed by 32-bit

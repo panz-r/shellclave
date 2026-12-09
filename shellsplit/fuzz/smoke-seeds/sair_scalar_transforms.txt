@@ -1,0 +1,1 @@
+for x in p/a.txt ""; do /bin/"cat" "p/${#x}/${x#p/}/${x:1:2}/${x%%.txt}"; continue +001; cat never; done
