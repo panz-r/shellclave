@@ -19957,6 +19957,155 @@ TEST(truncation_group_inline_document_events) {
   pass_count++;
 }
 
+/* The public argv budget applies only to published argv, not the private
+ * token inventory used to construct assignments and descriptor setup. */
+static void check_fitting_argv_budget(const char *source, uint32_t capacity) {
+  shell_dep_graph_t full, bounded;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  ASSERT(parse(source, &full) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&full).valid);
+  limits.max_tokens_per_cmd = capacity;
+  ASSERT(shell_dep_graph_parse(source, strlen(source), ".", &limits,
+                               &bounded) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&bounded).valid);
+  ASSERT(shellsplit_test_graph_equal(&full, &bounded));
+  for (uint32_t i = 0; i < bounded.node_count; i++)
+    if (bounded.nodes[i].type == SHELL_NODE_CMD)
+      ASSERT(bounded.nodes[i].cmd.token_count <= capacity);
+}
+
+TEST(argv_budget_excludes_redirects) {
+  check_fitting_argv_budget("cat <in", 1);
+  check_fitting_argv_budget("cat 2>&1", 1);
+  check_fitting_argv_budget("cat >out 2>>err", 1);
+  check_fitting_argv_budget("cat <<<hi", 1);
+  pass_count++;
+}
+
+TEST(argv_budget_excludes_prefix_assignments) {
+  check_fitting_argv_budget("X=y cat", 1);
+  check_fitting_argv_budget("X=y Z=w cat", 1);
+  pass_count++;
+}
+
+TEST(argv_budget_allows_empty_argv) {
+  check_fitting_argv_budget("X=y", 0);
+  check_fitting_argv_budget(">out", 0);
+  check_fitting_argv_budget("X=y >out", 0);
+  pass_count++;
+}
+
+TEST(argv_budget_preserves_recursive_graphs) {
+  check_fitting_argv_budget("echo $(cat <in)", 2);
+  check_fitting_argv_budget("cat < <(echo x >out)", 2);
+  check_fitting_argv_budget("echo $(echo $(cat <in))", 2);
+  pass_count++;
+}
+
+/* Documents have separate lexical ranges and do not consume scanner slots.
+ * Exercise both exact fit and a genuine excess token after the document. */
+static void check_inline_document_at_token_limit(const char *tail,
+                                                 shell_dep_doc_kind_t kind) {
+  shell_dep_graph_t graph;
+  char source[256] = "cat";
+  for (unsigned i = 1; i < SHELL_DEP_MAX_TOKENS; i++)
+    strcat(source, " a");
+  strcat(source, tail);
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_first_cmd(&graph);
+  ASSERT(command >= 0 &&
+         graph.nodes[command].cmd.token_count == SHELL_DEP_MAX_TOKENS);
+  ASSERT(find_doc(&graph, kind) >= 0);
+  /* Insert one real word before the document. */
+  size_t end = strlen(source) - strlen(tail);
+  memmove(source + end + 2, source + end, strlen(tail) + 1);
+  memcpy(source + end, " a", 2);
+  ASSERT(parse(source, &graph) == SHELL_DEP_ETRUNC);
+  assert_empty_capacity_stop(&graph);
+}
+
+TEST(herestring_after_exact_token_inventory) {
+  check_inline_document_at_token_limit(" <<<hi", SHELL_DOC_HERESTRING);
+  pass_count++;
+}
+
+TEST(heredoc_after_exact_token_inventory) {
+  check_inline_document_at_token_limit(" <<EOF\nhi\nEOF\n", SHELL_DOC_HEREDOC);
+  pass_count++;
+}
+
+TEST(group_tail_token_capacity_is_truncation) {
+  shell_dep_graph_t graph;
+  char source[512] = "{ cat; }";
+  for (unsigned i = 0; i < SHELL_DEP_MAX_TOKENS / 2; i++)
+    strcat(source, " 2>&1");
+  /* A complete tail at the private token bound is allowed. */
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  strcat(source, " <in");
+  ASSERT(parse(source, &graph) == SHELL_DEP_ETRUNC);
+  assert_empty_capacity_stop(&graph);
+  /* Inline documents split the lexical range inventory, but not the
+   * aggregate group setup. The snapshot must propagate the same error. */
+  strcpy(source, "{ cat; }");
+  for (unsigned i = 0; i < SHELL_DEP_MAX_TOKENS / 4; i++)
+    strcat(source, " 2>&1");
+  strcat(source, " <<<hi");
+  for (unsigned i = 0; i <= SHELL_DEP_MAX_TOKENS / 4; i++)
+    strcat(source, " 2>&1");
+  ASSERT(parse(source, &graph) == SHELL_DEP_ETRUNC);
+  assert_empty_capacity_stop(&graph);
+  pass_count++;
+}
+
+TEST(group_document_after_exact_token_inventory) {
+  shell_dep_graph_t graph;
+  char source[512] = "{ cat; }";
+  for (unsigned i = 0; i < SHELL_DEP_MAX_TOKENS / 2; i++)
+    strcat(source, " 2>&1");
+  strcat(source, " <<<hi");
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(find_doc(&graph, SHELL_DOC_HERESTRING) >= 0);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(loop_body_token_capacity_is_truncation) {
+  shell_dep_graph_t graph;
+  char source[256] = "for x in a; do cat";
+  for (unsigned i = 1; i < SHELL_DEP_MAX_TOKENS; i++)
+    strcat(source, " a");
+  size_t end = strlen(source);
+  strcat(source, "; done");
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  strcpy(source + end, " a; done");
+  ASSERT(parse(source, &graph) == SHELL_DEP_ETRUNC);
+  assert_empty_capacity_stop(&graph);
+  pass_count++;
+}
+
+TEST(group_inventory_exhaustion_clears_unprepared_owners) {
+  shell_dep_graph_t graph;
+  const char *source = "case \"$x\" in a) cat;; esac; { cat; }";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(graph.nodes[0].type == SHELL_NODE_GROUP &&
+         graph.nodes[0].group.case_selector_unresolved);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_nodes = 1;
+  ASSERT(shell_dep_graph_parse(source, strlen(source), ".", &limits, &graph) ==
+         SHELL_DEP_ETRUNC);
+  /* A preallocated group with the default selector flags is not a completed
+   * semantic owner. No earlier body has been evaluated at this point. */
+  assert_empty_capacity_stop(&graph);
+  limits.max_nodes = 0;
+  ASSERT(shell_dep_graph_parse(source, strlen(source), ".", &limits, &graph) ==
+         SHELL_DEP_ETRUNC);
+  assert_empty_capacity_stop(&graph);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -20101,6 +20250,16 @@ int main(int argc, char **argv) {
   RUN(truncation_redirect_document_allocation);
   RUN(truncation_assignment_document_allocation);
   RUN(truncation_internal_token_inventory);
+  RUN(argv_budget_excludes_redirects);
+  RUN(argv_budget_excludes_prefix_assignments);
+  RUN(argv_budget_allows_empty_argv);
+  RUN(argv_budget_preserves_recursive_graphs);
+  RUN(herestring_after_exact_token_inventory);
+  RUN(heredoc_after_exact_token_inventory);
+  RUN(group_tail_token_capacity_is_truncation);
+  RUN(group_document_after_exact_token_inventory);
+  RUN(loop_body_token_capacity_is_truncation);
+  RUN(group_inventory_exhaustion_clears_unprepared_owners);
   RUN(truncation_zero_argv_body_routes);
   RUN(truncation_zero_argv_named_binding);
   RUN(truncation_argv_startup_replay);
