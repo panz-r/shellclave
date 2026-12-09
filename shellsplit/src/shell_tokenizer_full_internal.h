@@ -7,6 +7,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Root-list heredoc framing shared by the fast tokenizer and dependency
+ * construction. The end includes the delimiter line; body_end excludes it.
+ * Incomplete frames retain the opaque body through EOF. Features are optional.
+ */
+typedef struct {
+  uint32_t start, end, operator_position, features, body_end;
+  bool complete;
+} shell_heredoc_body_span_t;
+
+bool shell_tokenizer_collect_heredoc_body_spans(
+    const char *cmd, uint32_t length, shell_heredoc_body_span_t *spans,
+    uint32_t capacity, uint32_t *span_count, bool collect_features)
+    SHELL_NONNULL(1, 3, 5);
+
 /* Private bits in the existing iterator byte; no additional public state.
  * Assignment eligibility survives prefix assignments and leading redirects,
  * unlike reserved-word eligibility. Declaration operands have their own role.
