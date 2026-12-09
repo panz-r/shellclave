@@ -204,7 +204,10 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   return &entry->value;
 
 rejected:
-  cache->error = SHELL_DEP_EEXPAND;
+  /* Arithmetic payload validation shares the parser's work budget. A valid
+   * callback result may be refused because that budget was exhausted. */
+  cache->error =
+      shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EEXPAND;
 refused:
   /* A refused callback result leaves no entry behind a handle. */
   cache->offsets[offset] = 0;
