@@ -4014,6 +4014,11 @@ static shell_error_t shell_list_validate_substitutions(
           reserved == SHELL_KEYWORD_TEST_OPEN &&
           token.type != SHELL_TOKEN_CONDITIONAL_COMMAND)
         return SHELL_EPARSE;
+      /* As in the modeled list walk, a complete source cannot use an
+       * unmatched reserved conditional closer at a command boundary. */
+      if (require_complete && !for_header && !declarator &&
+          reserved == SHELL_KEYWORD_TEST_CLOSE)
+        return SHELL_EPARSE;
       pipeline_prefix_word =
           at_command && !for_header && !declarator &&
           (token.type == SHELL_TOKEN_PIPE_NEGATE ||
