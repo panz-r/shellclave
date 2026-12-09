@@ -3852,7 +3852,9 @@ static shell_error_t shell_list_validate_substitutions(
    * Only a second walk of the same top-level source can omit these checks. */
   bool validate_expansions = !validate_received_structure ||
                              end_context == SHELL_LIST_END_RECEIVED_CHILD;
-  shell_tokenizer_case_cursor_t cases = {.enabled = validate_structure};
+  /* Even the preliminary diagnostic walk must distinguish case header
+   * punctuation from executable list operators in an arm's body. */
+  shell_tokenizer_case_cursor_t cases = {.enabled = true};
   size_t heredoc_sequence_after = 0;
   loop_lexical_scope_t loop_scopes[SHELL_MAX_SUBCOMMANDS];
   /* Received while/until lists need phase information as well as lexical
@@ -4254,11 +4256,7 @@ static shell_error_t shell_list_validate_substitutions(
         return SHELL_EPARSE;
     }
     if (!continuation_token) {
-      if (!validate_structure && tokenizer.case_depth > 0) {
-        /* A diagnostic case's raw pattern stream is not a list grammar. */
-        pending_connector = pending_pipe = false;
-        operator_boundary = false;
-      } else if (list_binary_connector(token.type)) {
+      if (list_binary_connector(token.type)) {
         if (operator_boundary || pending_connector || prefix_only)
           return SHELL_EPARSE;
         pending_connector = operator_boundary = true;
