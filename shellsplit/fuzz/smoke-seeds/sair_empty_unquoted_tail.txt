@@ -1,0 +1,5 @@
+for x in src tests; do
+  for x in; do cat skipped; done
+  for y in main util; do cat p/${x}/${y}.c; done
+done
+cat p/${x}/${y}.c
