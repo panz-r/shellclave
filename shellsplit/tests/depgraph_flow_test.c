@@ -2634,6 +2634,7 @@ static void check_sair_control_boundaries(void) {
     const char *source;
     size_t commands, assignments;
   } ok[] = {
+      {"for i in a b; do cat p/${i}/${i}.c; done", 2, 2},
       {"for i in a b; do echo \"$i\"; continue; cat no; done", 4, 2},
       {"for i in a; do continue; for z in b; do cat no; done; done", 1, 1},
       {"for i in a; do continue; { cat no; }; done", 1, 1},
@@ -2675,7 +2676,7 @@ static void check_sair_control_boundaries(void) {
       "for i in a; do { continue; }; cat yes; done",
       "for i in a; do continue; echo x && ; done",
       "for i in a; do echo \"$i$unknown\"; done",
-      "for i in a; do echo $i$i; done",
+      "for i in 'a b'; do echo $i$i; done",
       "for i in a; do echo \"$i\"\"$i\"; done",
       "for i in a; do echo \"$i${i:-other}\"; done",
       "for i in a; do echo \"$i$(true)\"; done",
