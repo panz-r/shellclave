@@ -2268,7 +2268,8 @@ static void check_for_argument_boundaries(void) {
   }
 }
 
-/* Executed loop bindings may change shell state outside the replay model. */
+/* Loop admission must distinguish unsupported shell-state changes and
+ * capacity exhaustion, and publish neither an IR nor a partial graph. */
 static void check_loop_admission_effects_and_capacity(void) {
   static const char *const unsupported[] = {
       "for HISTFILESIZE in 1; do :; done",
@@ -2293,6 +2294,32 @@ static void check_loop_admission_effects_and_capacity(void) {
                               &graph) == SHELL_DEP_OK);
   CHECK(!graph.scalar_assignment_count &&
         shell_dep_graph_validate(&graph).valid);
+
+  char source[256] = "for i in a; do echo";
+  size_t end = strlen(source);
+  for (size_t n = 1; n < SHELL_DEP_MAX_TOKENS; ++n) {
+    memcpy(source + end, " a", 2);
+    end += 2;
+  }
+  memcpy(source + end, "; done", 7);
+  CHECK(shell_dep_graph_parse_with_fast_resolver(source, end + 6, "/tmp",
+                                                 &limits, NULL, &graph, NULL,
+                                                 NULL, &ir) == SHELL_DEP_OK);
+  CHECK(ir.count == 1 && shell_dep_graph_validate(&graph).valid);
+  memcpy(source + end, " a; done", 9);
+  CHECK(shell_dep_graph_parse_with_fast_resolver(
+            source, end + 8, "/tmp", &limits, NULL, &graph, NULL, NULL, &ir) ==
+        SHELL_DEP_ETRUNC);
+  CHECK(graph.status == SHELL_DEP_STATUS_TRUNCATED && !graph.node_count &&
+        !graph.edge_count && !ir.count && !graph.scalar_assignments);
+  shell_netstring_buffer_t raw = {0}, typed = {0};
+  size_t count = 0;
+  CHECK(shell_build_anomaly_netseqs_buffer(source, end + 8, NULL, &raw, &typed,
+                                           &count) ==
+        SHELL_PROCESS_EOUTPUT_LIMIT);
+  CHECK(!count && !raw.data && !typed.data);
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
 }
 
 #undef CHECK
