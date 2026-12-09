@@ -18245,6 +18245,66 @@ TEST(loop_invalid_cwd_capacity_is_input_error) {
   pass_count++;
 }
 
+/* Use a genuine constructed loop graph for each mutation. Restore each
+ * field so the subsequent rejection is independent of the preceding one. */
+TEST(validation_rejects_malformed_scalar_assignments) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in /a /b; do cat \"$x\"; done; "
+               "for y in /c; do cat \"$y\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 3);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_scalar_assignment_t entries[3];
+  memcpy(entries, graph.scalar_assignments, sizeof(entries));
+  graph.scalar_assignments = entries;
+  ASSERT(entries[0].variable_index == entries[1].variable_index &&
+         entries[0].variable_index != entries[2].variable_index);
+
+  uint32_t saved = entries[1].variable_index;
+  entries[1].variable_index = entries[2].variable_index;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  entries[1].variable_index = saved;
+
+  saved = entries[2].variable_index;
+  entries[2].variable_index = entries[0].variable_index;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  entries[2].variable_index = saved;
+
+  const char *name = entries[2].name;
+  entries[2].name = "!";
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  entries[2].name = name;
+
+  const char *value = entries[2].value;
+  ASSERT(entries[2].value_len == 2);
+  entries[2].value = "a\0";
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  entries[2].value = value;
+
+  saved = entries[2].before_ordinal;
+  ASSERT(saved == 3);
+  entries[2].before_ordinal = 5;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* The public table includes assignments through script exit. */
+  entries[2].before_ordinal = 4;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  entries[2].before_ordinal = saved;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
+  /* Byte-identical names need not share backing storage. */
+  name = entries[1].name;
+  entries[1].name = "x";
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  entries[1].name = name;
+
+  /* Empty decoded scalar values are valid. */
+  ASSERT(parse("for x in '' /a; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 2 &&
+         graph.scalar_assignments[0].value_len == 0);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 static void long_inherited_cwd(char *cwd, size_t length) {
   cwd[0] = '/';
   memset(cwd + 1, 'a', length - 1);
@@ -18477,6 +18537,7 @@ int main(int argc, char **argv) {
   RUN(group_resolution_qualifies_absolute_cwd);
   RUN(nested_loop_join_reuses_root_cwd);
   RUN(loop_invalid_cwd_capacity_is_input_error);
+  RUN(validation_rejects_malformed_scalar_assignments);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(resolved_route_publication_work_bound);
 #endif
