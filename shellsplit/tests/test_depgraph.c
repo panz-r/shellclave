@@ -20566,6 +20566,43 @@ TEST(group_inventory_exhaustion_clears_unprepared_owners) {
 }
 
 /* Each fixture starts with a complete constructor-produced graph. */
+TEST(validation_rejects_missing_async_pipeline_entry) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int null_doc = find_file_doc(&graph, "/dev/null");
+  ASSERT(null_doc >= 0 && (uint32_t)null_doc == graph.node_count - 1);
+  round8_remove_node(&graph, (uint32_t)null_doc);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_mixed_async_routes) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat & cat | cat", "cat | cat &"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t owner = (uint32_t)find_nth_cmd(&graph, j ? 0 : 1);
+    uint32_t removed = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph.edges[e];
+      if ((!j && edge->type == SHELL_EDGE_READ && edge->target_fd == 0 &&
+           edge->to == owner &&
+           graph.nodes[edge->from].type == SHELL_NODE_FD) ||
+          (j && edge->type == SHELL_EDGE_WRITE && edge->source_fd == 2 &&
+           edge->from == owner)) {
+        removed = e;
+        break;
+      }
+    }
+    ASSERT(removed != UINT32_MAX);
+    round5_remove_edge(&graph, removed);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_redirected_argument) {
   shell_dep_graph_t graph;
   const char *sources[] = {"cat /a >x", "X=1 cat /a", "false && cat /a >x",
@@ -20681,6 +20718,8 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_rejects_missing_async_pipeline_entry);
+  RUN(validation_rejects_missing_mixed_async_routes);
   RUN(validation_rejects_missing_redirected_argument);
   RUN(validation_rejects_missing_wrapper_argument);
   RUN(validation_rejects_missing_entry_observation);

@@ -2090,12 +2090,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * absolute-path cd success continuation agrees with its decoded logical target
  * when fallback is excluded within the word-verification bound. Static direct
  * external stages retain their list/pipeline connectivity. Unconditional
- * external foreground pipelines retain the standard stream routes; reached
- * unpiped asynchronous stages retain both modeled input alternatives.
- * In static substitution-free brace and subshell groups without descriptor
- * operands, source intervals establish immediate containment, including
- * nesting and sibling groups. Validation preserves an enclosing source
- * operation's work budget and scratch.
+ * external pipelines and asynchronous lists retain the standard stream
+ * routes. Reached asynchronous pipeline entries and unpiped stages retain
+ * both modeled input alternatives. In static substitution-free brace and
+ * subshell groups without descriptor operands, source intervals establish
+ * immediate containment, including nesting and sibling groups. Validation
+ * preserves an enclosing source operation's work budget and scratch.
  */
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) SHELL_NONNULL(1);
