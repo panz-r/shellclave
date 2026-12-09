@@ -223,6 +223,10 @@ typedef struct {
   size_t guard_start, guard_end; /* after while/until/if, before do/then */
   size_t else_start, else_end;   /* after else to before fi; zero if absent */
   bool has_elif;
+  /* End of the first bare direct continue in a for-list body, if any.
+   * Only the SAIR collector records this candidate; lowering still admits
+   * the entire reached prefix and the transfer command itself. */
+  size_t continue_end;
 } shell_loop_span_t;
 
 /* Collect explicit for-list and while/until spans in source order during
@@ -242,8 +246,8 @@ shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
                                          size_t capacity, size_t *count)
     SHELL_NONNULL(1, 5);
 
-/* SAIR variant of the same strict walk, also collecting if spans. For an
- * if, body_start/body_end
+/* SAIR variant of the same strict walk, also collecting if spans and bare
+ * direct for-body continue candidates. For an if, body_start/body_end
  * delimit the then list; else_start (when nonzero)
  * starts the else list and guard_end ends the condition. An elif marks the
  * span unsupported by the bounded lowering. The ordinary loop collector

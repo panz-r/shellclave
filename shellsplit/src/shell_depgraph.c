@@ -19311,6 +19311,7 @@ static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
 typedef enum {
   DEP_LOOP_TRANSFER_NONE,
   DEP_LOOP_TRANSFER_BREAK,
+  DEP_LOOP_TRANSFER_CONTINUE,
 } dep_loop_transfer_t;
 
 static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t dep_loop_body_arguments(
@@ -19349,7 +19350,9 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t dep_loop_body_arguments(
     }
     if (transfer != DEP_LOOP_TRANSFER_NONE && i + 1 == plan->body.count) {
       if (range->type == SHELL_TYPE_PIPELINE || tokens.count != 1 ||
-          !dep_token_static_equals(&tokens.tokens[0], "break")) {
+          !dep_token_static_equals(
+              &tokens.tokens[0],
+              transfer == DEP_LOOP_TRANSFER_BREAK ? "break" : "continue")) {
         error = SHELL_DEP_EUNMODELED;
         goto failed;
       }
@@ -21972,9 +21975,13 @@ static SHELL_NONNULL(1) shell_dep_error_t
   if (script->item_count == sizeof(script->items) / sizeof(*script->items))
     return SHELL_DEP_EUNMODELED;
   dep_loop_item_t *item = &script->items[script->item_count++];
-  status = dep_loop_compile_list(script, span->body_start, span->body_end,
-                                 repeats, DEP_LOOP_TRANSFER_NONE);
+  size_t body_end = span->continue_end ? span->continue_end : span->body_end;
+  dep_loop_transfer_t transfer =
+      span->continue_end ? DEP_LOOP_TRANSFER_CONTINUE : DEP_LOOP_TRANSFER_NONE;
+  status = dep_loop_compile_list(script, span->body_start, body_end, repeats,
+                                 transfer);
   if (status == SHELL_DEP_OK) {
+    dep_loop_skip_list(script, span->body_end);
     *item = (dep_loop_item_t){.after = script->item_count,
                               .variable = variable,
                               .bindings = span->literal_word_count,
@@ -25617,16 +25624,17 @@ static int dep_validation_scalar_name_compare(const void *context,
   return memcmp(a->name, b->name, a->name_len);
 }
 
-/* Loop lowering accepts only stable commands and the bare terminal break
- * of a guarded loop. Reuse its target predicate rather than maintaining a
- * second list of admitted builtin names. */
+/* Replay admits stable commands and bare loop transfers. The command-node
+ * check also establishes that a transfer ends its unpiped segment. */
 static bool dep_validation_replay_target(const shell_dep_cmd_t *cmd) {
   dep_token_t target;
   return cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
          cmd->effective_command_token == 0 &&
          dep_validation_effective_token(cmd, &target) &&
          (dep_for_stable_command(&target) ||
-          (cmd->token_count == 1 && dep_token_static_equals(&target, "break")));
+          (cmd->token_count == 1 &&
+           (dep_token_static_equals(&target, "break") ||
+            dep_token_static_equals(&target, "continue"))));
 }
 
 /* A complete replay segment has one scalar field for every admitted
@@ -26200,7 +26208,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         bool admitted = false;
         if (cmd->token_count && cmd->tokens[0] && cmd->token_lens[0]) {
           dep_token_t word = {cmd->tokens[0], cmd->token_lens[0]};
-          if (dep_token_static_equals(&word, "break")) {
+          if (dep_token_static_equals(&word, "break") ||
+              dep_token_static_equals(&word, "continue")) {
             admitted = cmd->token_count == 1 &&
                        !index.pipe_predecessor_node[i] &&
                        !index.pipe_successor_node[i];
