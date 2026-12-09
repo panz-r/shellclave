@@ -7065,12 +7065,13 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     case SHELL_TOKEN_ARITHMETIC_COMMAND:
       current_cmd->kind = SHELL_COMMAND_ARITHMETIC;
       current_cmd->ends_group = !state.in_arithmetic;
-      /* The body between the parentheses is an arithmetic expression. */
-      if (!state.in_arithmetic) {
+      /* Received arithmetic expressions also own already framed children.
+       * Only a completed token has closing parentheses to remove. */
+      {
         const char *content;
         size_t content_length;
-        shell_tokenizer_arithmetic_content(&token, true, &content,
-                                           &content_length);
+        shell_tokenizer_arithmetic_content(&token, !state.in_arithmetic,
+                                           &content, &content_length);
         note_expansions(current_cmd, content, content_length, true,
                         &nested_controls);
       }
