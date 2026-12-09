@@ -208,6 +208,39 @@ static SHELL_NONNULL(1, 2) bool collect_expansions(
     collector->failure = SHELL_SOURCE_TRUNCATED;
     return false;
   }
+  if (unfinished && scan.raw_open_body_start && !scan.has_backtick_escapes &&
+      (terminal == SHELL_SOURCE_SCAN_INCOMPLETE ||
+       terminal == SHELL_SOURCE_SCAN_DONE)) {
+    size_t body = scan.raw_open_body_start;
+    source_body_t child = {.base = base + body};
+    uint32_t headers = collector->header_count;
+    uint32_t redirects = collector->redirect_count;
+    uint32_t heredocs = collector->heredoc_count;
+    uint32_t header = collector->header;
+    shell_redirect_word_t redirect_word = collector->redirect_word;
+    shell_source_status_t previous_failure = collector->failure;
+    bool previous_invalid_located = collector->invalid_located;
+    uint32_t previous_invalid_at = collector->invalid_at;
+    shell_source_status_t status =
+        collect(collector, &child, length - body, depth + 1,
+                SHELL_SOURCE_END_OPEN_CHILD);
+    collector->header_count = headers;
+    collector->redirect_count = redirects;
+    collector->heredoc_count = heredocs;
+    collector->header = header;
+    collector->redirect_word = redirect_word;
+    if (status == SHELL_SOURCE_INVALID || status == SHELL_SOURCE_TRUNCATED) {
+      collector->failure = status;
+      if (status == SHELL_SOURCE_INVALID && child.grammar.invalid_located)
+        invalid(collector, child.base + child.grammar.invalid_at);
+      return false;
+    }
+    /* Do not publish headers or unsupported semantic projection from a raw
+     * child. The semantic walk still retains its active nested expansions. */
+    collector->failure = previous_failure;
+    collector->invalid_located = previous_invalid_located;
+    collector->invalid_at = previous_invalid_at;
+  }
   if (terminal == SHELL_SOURCE_SCAN_MALFORMED ||
       terminal == SHELL_SOURCE_SCAN_UNSUPPORTED || scan.has_backtick_escapes)
     return false;

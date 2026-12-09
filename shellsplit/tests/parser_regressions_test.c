@@ -10602,11 +10602,51 @@ static bool round9_positive_controls(void) {
   return ok;
 }
 
+/* The raw grammar child can be open even if the suppressed semantic scan
+ * has already consumed the parameter's received closing punctuation. */
+static bool received_raw_process_child_grammar(void) {
+  static const char *const invalid[] = {
+      "echo ${x[<(|",        "echo ${x:<(|",          "echo \"${x:-<(|",
+      "echo ${x[<(|]}",      "echo \"${x:-<(|}\"",    "echo $(echo ${x[<(|",
+      "echo $(echo ${x:<(|", "echo $(echo ${x[<(|]}", "echo $(echo ${x:<(|}"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t n = strlen(invalid[i]);
+    shell_source_status_t source =
+        shell_parse_draft(invalid[i], n, NULL, &draft);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t lexical =
+        shell_tokenize_commands(invalid[i], n, &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    if (source != SHELL_SOURCE_INVALID || draft.prefix_length ||
+        lexical != SHELL_TOKENIZE_EPARSE || !cleared) {
+      fprintf(stderr, "received raw process child: %s (%d %d)\n", invalid[i],
+              source, lexical);
+      ok = false;
+    }
+  }
+  static const char valid[] = "echo ${x[<(echo hi";
+  CHECK(shell_parse_draft(valid, sizeof(valid) - 1, NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(draft.header_count == 1);
+  static const char nested[] = "echo \"${x:-<(echo $(echo hi)";
+  CHECK(shell_parse_draft(nested, sizeof(nested) - 1, NULL, &draft) ==
+        SHELL_SOURCE_INCOMPLETE);
+  CHECK(draft.header_count == 2);
+  CHECK(draft.headers[1].source.start ==
+        (size_t)(strstr(nested, "echo hi") - nested));
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"received raw process child grammar",
+       received_raw_process_child_grammar},
       {"round9 case close scalar assignment",
        round9_case_close_scalar_assignment},
       {"round9 case close bracket pipe", round9_case_close_bracket_pipe},
