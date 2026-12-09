@@ -1871,10 +1871,14 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   bool pending = shell_tokenizer_pending_command(state);
   bool coproc_operand = pending && state->lexical_case_phase ==
                                        LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT;
+  bool coproc_declaration_operand =
+      coproc_operand && (state->lexical_prefix & LEXICAL_DECLARATION_OPERANDS);
   if (pending) {
     state->lexical_command_position = true;
     state->lexical_operand_end = 0;
     state->lexical_prefix = LEXICAL_ASSIGNMENT_ALLOWED;
+    if (coproc_declaration_operand)
+      state->lexical_prefix |= LEXICAL_DECLARATION_OPERANDS;
     if (state->lexical_case_phase == LEXICAL_PENDING_COMMAND)
       state->lexical_prefix |= LEXICAL_TIME_ALLOWED;
   }
@@ -2108,10 +2112,14 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
                                           : LEXICAL_PENDING_FUNCTION_BODY;
           state->lexical_case_data_end = body;
           if (keyword->kind == SHELL_KEYWORD_COPROC && body > start) {
-            size_t end;
-            if (shell_tokenizer_array_assignment_probe(
-                    state->input, state->length, body, true, &end) ==
-                ARRAY_WORD_INDEXED)
+            size_t end, subscript_open, subscript_after;
+            array_word_t array = shell_tokenizer_array_assignment_probe(
+                state->input, state->length, body, true, &end);
+            if (array == ARRAY_WORD_INDEXED ||
+                (array != ARRAY_WORD_COMPOUND &&
+                 shell_source_word_subscript(state->input, state->length, body,
+                                             &subscript_open,
+                                             &subscript_after)))
               state->lexical_case_phase =
                   LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT;
             /* The optional WORD before a compound body still has the
