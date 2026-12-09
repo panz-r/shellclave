@@ -3666,9 +3666,10 @@ static SHELL_NONNULL(1, 3) bool list_for_header_step(
   case LIST_FOR_NONE:
     return true;
   }
-  if (keyword == SHELL_KEYWORD_DO ||
-      (arithmetic_ok && token->type == SHELL_TOKEN_GROUP_START &&
-       token->start[0] == '{' && *phase != LIST_FOR_AFTER_NAME)) {
+  /* Brace-bodied for loops are not framed by the control validator. Do
+   * not consume a brace as a header terminator and then let a later do/done
+   * incorrectly close the same loop. */
+  if (keyword == SHELL_KEYWORD_DO) {
     *phase = LIST_FOR_NONE;
     return true;
   }
