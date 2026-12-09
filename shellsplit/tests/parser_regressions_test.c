@@ -11748,11 +11748,35 @@ static bool round14_compatibility_controls(void) {
   return ok;
 }
 
+/* The fallback may not use a brace body to finish a header and then accept
+ * another do/done body as if the brace had belonged to the word list. */
+static bool for_header_rejects_mixed_body_forms(void) {
+  static const char *const invalid[] = {
+      "for x; { :; }; do :; done", "for x in a; { :; }; do :; done",
+      "for ((;;)); { :; }; do :; done",
+      "echo $(for x in a; { :; }; do :; done)",
+      "echo $(case x in ?) :;; esac; for x in a; { :; }; do :; done"};
+  static const char *const retained[] = {"for x; do { :; }; done",
+                                         "for x in a; do { :; }; done",
+                                         "for ((;;)); do { :; }; done"};
+  bool ok = diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                    SHELL_TOKENIZE_EPARSE);
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    ok &= strict_tokenizer_status(invalid[i], SHELL_EPARSE);
+  for (size_t i = 0; i < sizeof(retained) / sizeof(*retained); ++i)
+    ok &= strict_tokenizer_status(retained[i], SHELL_OK);
+  return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
+                                 SHELL_TOKENIZE_OK) &&
+         ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"for header rejects mixed body forms",
+       for_header_rejects_mixed_body_forms},
       {"control after compound if marker", control_after_compound_if_marker},
       {"case recovery preserves operator grammar",
        case_recovery_preserves_operator_grammar},
