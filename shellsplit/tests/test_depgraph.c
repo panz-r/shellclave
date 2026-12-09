@@ -19732,6 +19732,80 @@ TEST(truncation_internal_token_inventory) {
   pass_count++;
 }
 
+/* An argv publication limit must not change descriptor resolution. Compare
+ * the complete and limited graph's retained topology, not its token spans. */
+static void check_zero_argv_routes(const char *source) {
+  shell_dep_graph_t full, limited;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  ASSERT(parse(source, &full) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&full).valid);
+  limits.max_tokens_per_cmd = 0;
+  ASSERT(shell_dep_graph_parse(source, strlen(source), ".", &limits,
+                               &limited) == SHELL_DEP_ETRUNC);
+  ASSERT(shell_dep_graph_validate(&limited).valid);
+  ASSERT(limited.node_count == full.node_count);
+  ASSERT(limited.edge_count == full.edge_count);
+  for (uint32_t i = 0; i < limited.node_count; ++i) {
+    ASSERT(limited.nodes[i].type == full.nodes[i].type);
+    if (limited.nodes[i].type == SHELL_NODE_CMD) {
+      ASSERT(limited.nodes[i].cmd.token_count == 0);
+      ASSERT(!limited.nodes[i].cmd.effective_command_known);
+    }
+  }
+  for (uint32_t i = 0; i < limited.edge_count; ++i) {
+    const shell_dep_edge_t *a = &limited.edges[i], *b = &full.edges[i];
+    ASSERT(a->from == b->from && a->to == b->to && a->type == b->type &&
+           a->dir == b->dir && a->flags == b->flags &&
+           a->source_fd == b->source_fd && a->target_fd == b->target_fd &&
+           a->source_fd_name == b->source_fd_name &&
+           a->source_fd_name_len == b->source_fd_name_len &&
+           a->target_fd_name == b->target_fd_name &&
+           a->target_fd_name_len == b->target_fd_name_len);
+  }
+}
+
+TEST(truncation_zero_argv_body_routes) {
+  check_zero_argv_routes("cat");
+  check_zero_argv_routes("cat <in");
+  check_zero_argv_routes("cat | cat");
+  pass_count++;
+}
+
+TEST(truncation_zero_argv_named_binding) {
+  check_zero_argv_routes("true {fd}>out; cat >&$fd");
+  check_zero_argv_routes("exec {fd}>out; cat >&$fd");
+  pass_count++;
+}
+
+static void check_limited_startup(const char *source, const char *cwd) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  ASSERT(shell_dep_graph_parse(source, strlen(source), cwd, &limits, &graph) ==
+         SHELL_DEP_OK);
+  int bash = find_cmd_tokens(&graph, "bash", NULL);
+  ASSERT(bash >= 0 &&
+         graph.nodes[bash].cmd.stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+  limits.max_tokens_per_cmd = 1;
+  ASSERT(shell_dep_graph_parse(source, strlen(source), cwd, &limits, &graph) ==
+         SHELL_DEP_ETRUNC);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bash = find_cmd_tokens(&graph, "bash", NULL);
+  ASSERT(bash >= 0 && graph.nodes[bash].cmd.token_count == 1 &&
+         graph.nodes[bash].cmd.stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+}
+
+TEST(truncation_argv_startup_replay) {
+  check_limited_startup("export BASH_ENV=/dev/stdin; bash -c :", "/base");
+  check_limited_startup("printf -v BASH_ENV /dev/stdin; bash -c :", "/base");
+  pass_count++;
+}
+
+TEST(truncation_argv_startup_cwd_alias) {
+  check_limited_startup("bash stdin", "/dev");
+  check_limited_startup("bash --rcfile stdin -i -c :", "/dev");
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19873,6 +19947,10 @@ int main(int argc, char **argv) {
   RUN(truncation_redirect_document_allocation);
   RUN(truncation_assignment_document_allocation);
   RUN(truncation_internal_token_inventory);
+  RUN(truncation_zero_argv_body_routes);
+  RUN(truncation_zero_argv_named_binding);
+  RUN(truncation_argv_startup_replay);
+  RUN(truncation_argv_startup_cwd_alias);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
   RUN(document_prefix_preserves_conditional_looking_argv);
