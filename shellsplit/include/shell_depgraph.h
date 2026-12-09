@@ -1535,16 +1535,17 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
 
 /* Opt in to bounded SAIR analysis with explicit entry scalar facts. This
  * admits stable simple-command lists and their mixtures with explicit for,
- * while/until and if/elif/else compounds under the bounded replay contract.
+ * while/until and if/elif/else compounds within the limits for loop lowering.
  * entry_count <= SHELL_MAX_GROUPS (currently 64); distinct names only. NULL
  * array is valid iff count is zero. Facts describe the shell-visible entry
  * state, not the raw host environment; no getenv(), environment import, or
- * startup execution is performed. As for source-only replay, the caller must
- * establish the executor contract (ordinary scalar variables, default IFS,
- * stable command lookup and no unmodeled shell option/trap effects); these
- * facts do not override it. Unknown reached guard operands return EUNMODELED
- * with no graph; unknown ordinary expansions also fail closed, except
- * value-independent selections such as an empty alternate operand (${name+} or
+ * startup execution is performed. As for lowering without supplied entry facts,
+ * the caller must establish the executor contract (ordinary scalar variables,
+ * default IFS, stable command lookup and no unmodeled shell option/trap
+ * effects); these facts do not override it. Unknown reached guard operands
+ * return EUNMODELED with no graph; unknown ordinary expansions also fail
+ * closed, except value-independent selections such as an empty alternate
+ * operand (${name+} or
  * ${name:+}). Abstract facts permit only expressions proved to have the same
  * bytes and field count for every represented scalar state: PRESENT selects
  * ${name+word}; NONEMPTY also selects ${name:+word}; NULLISH selects
@@ -1552,43 +1553,43 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * zero-length substring is empty regardless of its contents. Presence guards
  * can use PRESENT and NONEMPTY; NULLISH alone does not determine presence. No
  * abstract value is rendered as argv, and unknown status or argument bytes fail
- * closed. An EXACT replay describes reached commands and argument bytes, not a
- * fully concrete entry environment. Explicitly absent variables may be used
- * with the supported default/alternate operators, not direct expansion or
- * substring/length/trim operators. A loop assignment replaces the fact. The
- * combined number of entry names and reached assigned names is bounded by
- * SHELL_MAX_GROUPS. An explicit for list may contain words proved to yield one
- * field, evaluated against the state before any iteration assignment. Values,
- * work and output remain workspace/budget limited. Only complete successful
- * graphs borrow entry_scalars; on failure the pointer and count are cleared. Do
- * not use a graph with entry assumptions for a different entry state. Existing
- * source-only entry points do not consume these facts; they retain their
- * unknown-entry behavior. All other graph storage, source, and executor
- * preconditions apply. */
+ * closed. An EXACT result determines the reached commands and their argument
+ * bytes from the supplied entry facts, which may describe several entry states.
+ * Explicitly absent variables may be used with the supported default/alternate
+ * operators, not direct expansion or substring/length/trim operators. A loop
+ * assignment replaces the fact. The combined number of entry names and reached
+ * assigned names is bounded by SHELL_MAX_GROUPS. An explicit for list may
+ * contain words proved to yield one field, evaluated against the state before
+ * any iteration assignment. Values, work and output remain workspace/budget
+ * limited. Only complete successful graphs borrow entry_scalars; on failure the
+ * pointer and count are cleared. Do not use a graph with entry assumptions for
+ * a different entry state. Existing source-only entry points do not consume
+ * these facts; they retain their unknown-entry behavior. All other graph
+ * storage, source, and executor preconditions apply. */
 shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out) SHELL_NONNULL(1, 7);
 
 typedef enum {
-  SHELL_DEP_ENTRY_NONE = 0,    /* No successful analysis. */
-  SHELL_DEP_ENTRY_EXACT,       /* Bounded replay under the supplied facts. */
+  SHELL_DEP_ENTRY_NONE = 0, /* No successful analysis. */
+  SHELL_DEP_ENTRY_EXACT, /* Exact command sequence under the supplied facts. */
   SHELL_DEP_ENTRY_SOURCE_ONLY, /* Ordinary, fact-independent graph. */
 } shell_dep_entry_analysis_t;
 
 /* Explicit fallback for applications that can consume ordinary conditional
- * dependency graphs as well as exact replay. First try the entry-state API.
- * Only EPARSE/EUNMODELED permit a second, source-only analysis, sharing the
- * work budget. Invalid facts and resource exhaustion never trigger fallback.
- * On SOURCE_ONLY, all supplied entry assumptions have been discarded; the
- * graph has the ordinary source-only contract, not an exact argv or reached
- * sequence guarantee. It may retain alternative branches and unresolved
- * dependencies; consumers must account for those (or reject the result).
- * Unknown-dependent loops may still fail closed: this does not merge traces
- * or fabricate a concrete value for an unknown variable. No partial graph is
- * published on failure, and *analysis remains NONE. All input, workspace and
- * borrowing preconditions of the entry-state API apply; analysis is distinct
- * writable output storage. */
+ * dependency graphs as well as exact sequences of lowered commands. First try
+ * the entry-state API. Only EPARSE/EUNMODELED permit a second, source-only
+ * analysis, sharing the work budget. Invalid facts and resource exhaustion
+ * never trigger fallback. On SOURCE_ONLY, all supplied entry assumptions have
+ * been discarded; the graph has the ordinary source-only contract, not an exact
+ * argv or reached sequence guarantee. It may retain alternative branches and
+ * unresolved dependencies; consumers must account for those (or reject the
+ * result). Unknown-dependent loops may still fail closed: this does not merge
+ * traces or fabricate a concrete value for an unknown variable. No partial
+ * graph is published on failure, and *analysis remains NONE. All input,
+ * workspace and borrowing preconditions of the entry-state API apply; analysis
+ * is distinct writable output storage. */
 shell_dep_error_t shell_dep_graph_parse_entry_or_source(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
@@ -1787,15 +1788,16 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * An ARG pathname cannot partially overlap a retained argv word, including
  * under truncation.
  *
- * Bounded replay command targets, scalar names and list connectors must
- * belong to the admitted loop subset. Replay admits one field per argument
+ * Lowered command targets, scalar names and list connectors must
+ * belong to the admitted loop subset. Lowering admits one field per argument
  * and no unresolved ARG documents. A whole scalar reference must agree with
  * the latest assignment at that execution ordinal, including whether the
- * assigned value requires an ARG observation. An unquoted replay argument
- * must retain one nonempty field under the admitted inert-byte rules.
- * Composed replay words must use admitted fragments and known bindings,
- * with ARG presence and resolved bytes matching the decoded composition.
- * Static pathname arguments also require their ARG observations in replay.
+ * assigned value requires an ARG observation. An unquoted argument of a lowered
+ * command must retain one nonempty field under the admitted inert-byte rules.
+ * Composed words in lowered commands must use admitted fragments and known
+ * bindings, with ARG presence and resolved bytes matching the decoded
+ * composition. Static pathname arguments also require their ARG observations in
+ * lowered commands.
  *
  * A resolved dynamic word may supply multiple pathname
  * fields, but cannot also retain an unresolved ARG for that same physical
@@ -1893,13 +1895,13 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * direct parameter reads within the bounded verification budget. Retained
  * terminal operands remain subject to this check under truncation. Compound
  * conditional ENV_READ observations match references in potentially reached
- * numeric or terminal operands when bounded replay establishes those names.
- * Case group ENV_READ observations agree with their retained selector when
- * the bounded direct parameter scanner establishes its reference names.
- * For an isolated, complete, redirect-free command, bounded static proofs
- * also require the corresponding ARG, filesystem and single-primary numeric
- * or terminal ENV_READ observations, including when a TIME node measures
- * that sole command. These narrow checks are not a general
+ * numeric or terminal operands when validation can establish those names from
+ * retained operands. Case group ENV_READ observations agree with their retained
+ * selector when the bounded direct parameter scanner establishes its reference
+ * names. For an isolated, complete, redirect-free command, bounded static
+ * proofs also require the corresponding ARG, filesystem and single-primary
+ * numeric or terminal ENV_READ observations, including when a TIME node
+ * measures that sole command. These narrow checks are not a general
  * completeness proof for arbitrary retained graphs. Only the initial CWD
  * identity may have an empty spelling in a complete graph.
  * A retained assignment precedes its owner's argv or belongs to a modeled
@@ -2037,24 +2039,22 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * retained command opening owner when that owner establishes its CWD. A
  * conditional word capture must agree with a potentially reached primary
  * operand. Direct ENV_READ edges to a case selector, retained test/[ arguments,
- * a terminal operand, or statically replayable numeric conditional operands
- * cannot outnumber the corresponding logical identifier references when
- * bounded replay proves those counts.
- * Persistent descriptor-only exec has no body byte reads or non-stderr
- * body writes, including PIPE and descriptor-bearing SUBST routes;
- * independently collected setup diagnostics remain possible. In complete
- * graphs, an unredirected argv-less simple command has no default FD byte
- * reads or non-stderr FD byte writes. A statically identified, unredirected
- * root-level simple command (other than read) does not publish auxiliary
- * descriptor byte routes. An elided file or inline-input setup with an
- * ordinary retained opening command cannot supply another execution stage
- * in its retained list component. Separate
- * setups, including potentially persistent named allocations, are not
- * covered by that last check. An arithmetic or
- * conditional command reads no stdin and writes no stdout: its only byte
- * output is the stderr diagnostics of its own expansion, and an arithmetic
- * command, which is literal-only, reads no variable. A CWD edge is the
- * self-edge of a simple cd (not an exec target). A retained static wrapper
+ * a terminal operand, or numeric conditional operands available for static
+ * analysis cannot outnumber the corresponding logical identifier references
+ * when static analysis proves those counts. Persistent descriptor-only exec has
+ * no body byte reads or non-stderr body writes, including PIPE and
+ * descriptor-bearing SUBST routes; independently collected setup diagnostics
+ * remain possible. In complete graphs, an unredirected argv-less simple command
+ * has no default FD byte reads or non-stderr FD byte writes. A statically
+ * identified, unredirected root-level simple command (other than read) does not
+ * publish auxiliary descriptor byte routes. An elided file or inline-input
+ * setup with an ordinary retained opening command cannot supply another
+ * execution stage in its retained list component. Separate setups, including
+ * potentially persistent named allocations, are not covered by that last check.
+ * An arithmetic or conditional command reads no stdin and writes no stdout: its
+ * only byte output is the stderr diagnostics of its own expansion, and an
+ * arithmetic command, which is literal-only, reads no variable. A CWD edge is
+ * the self-edge of a simple cd (not an exec target). A retained static wrapper
  * prefix must agree with that target even under truncation. In a complete
  * graph, ordinary body byte flow on an unredirected static current-shell cd
  * requires its CWD edge. Effective READ,
@@ -2070,28 +2070,27 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * graph itself must address valid shell_dep_graph_t storage. It does not prove
  * that retained source pointers address readable spans: source-storage sizes
  * and lifetimes remain caller preconditions for graph consumers.
- * In bounded replay, every ARG document identifies its actual retained token
+ * For lowered commands, every ARG document identifies its actual retained token
  * occurrence, and every path-like argument has exactly one such document.
  * Resolved path bytes must agree with the ordered scalar assignment table;
- * all dynamic replay arguments must belong to the supported scalar grammar.
- * This does not independently reconstruct the original source or prove that
- * the published assignment table itself is faithful to that source.
- * This public validator checks graph topology. Exact membership of every
- * later pipeline stage is source grammar, not recoverable from PIPE edges
- * after descriptor routing. A retained local pipe pair cannot be the
- * definite binding of a same-scope command separated by an immediate list
- * connector. Construction derives membership from the
- * parser-produced ranges; an unchanged parse and its matching immutable
- * source are caller preconditions, not independently revalidated input.
- * In the complete flat static subset with no redirects, the first command
- * agrees with the initial CWD. A direct unnegated absolute-path cd success
- * continuation agrees with its decoded logical target when fallback is
- * excluded within the word-verification bound. Static direct external
- * stages retain their list/pipeline connectivity. Unconditional external
- * foreground pipelines retain the standard stream routes; reached unpiped
- * asynchronous stages retain both modeled input alternatives. The same narrow
- * proof requires literal pathname ARG observations independently of byte flow
- * and does not rely on every FILE document already having an ARG edge.
+ * all dynamic arguments of lowered commands must belong to the supported scalar
+ * grammar. This does not independently reconstruct the original source or prove
+ * that the published assignment table itself is faithful to that source. This
+ * public validator checks graph topology. Exact membership of every later
+ * pipeline stage is source grammar, not recoverable from PIPE edges after
+ * descriptor routing. A retained local pipe pair cannot be the definite binding
+ * of a same-scope command separated by an immediate list connector.
+ * Construction derives membership from the parser-produced ranges; an unchanged
+ * parse and its matching immutable source are caller preconditions, not
+ * independently revalidated input. In the complete flat static subset with no
+ * redirects, the first command agrees with the initial CWD. A direct unnegated
+ * absolute-path cd success continuation agrees with its decoded logical target
+ * when fallback is excluded within the word-verification bound. Static direct
+ * external stages retain their list/pipeline connectivity. Unconditional
+ * external foreground pipelines retain the standard stream routes; reached
+ * unpiped asynchronous stages retain both modeled input alternatives. The same
+ * narrow proof requires literal pathname ARG observations independently of byte
+ * flow and does not rely on every FILE document already having an ARG edge.
  */
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) SHELL_NONNULL(1);

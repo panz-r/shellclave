@@ -118,10 +118,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
             : (left.status & DEP_STATUS_MAY_SUCCEED) |
                   ((left.status & DEP_STATUS_MAY_FAIL) ? right.status : 0);
     if (conditional) {
-      error = dep_complete_substitution(ctx->graph, ctx->streams, ctx->context,
-                                        ctx->owner, UINT32_MAX, result->end,
-                                        DEP_SNAPSHOT_BODY_WORD, false,
-                                        DEP_EXPANSION_INCOMING, NULL, guard);
+      error = dep_publish_substitution_completion(
+          ctx->graph, ctx->streams, ctx->context, ctx->owner, UINT32_MAX,
+          result->end, DEP_SNAPSHOT_BODY_WORD, false, DEP_EXPANSION_INCOMING,
+          NULL, guard);
       if (error != SHELL_DEP_OK)
         return error;
     }
@@ -176,7 +176,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           arithmetic_unresolved |= unresolved;
         }
       }
-      error = dep_connect_expansions_kind(
+      error = dep_analyze_expansions(
           ctx->graph, ctx->max_nodes, ctx->max_edges, ctx->cwd_size,
           ctx->streams, &operands[i].source, ctx->cwd, ctx->limits, ctx->depth,
           ctx->context, ctx->owner, UINT32_MAX, DEP_SNAPSHOT_BODY_WORD,

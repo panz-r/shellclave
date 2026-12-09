@@ -109,18 +109,17 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
  * span are the unchanged inputs and result of the strict span collector.
  * The caller owns an active source operation with scratch, and keeps source
  * and the returned scratch allocations alive until analysis completes. Body
- * offsets index the original body slice at source + body_start. A replay
- * visits the same body in binding order; the binding index distinguishes
- * visits to one source command. The caller applies each assignment to its
- * incoming shell state, including its variable attributes, before interpreting
- * that body.
+ * offsets index the original body slice at source + body_start. Analyze the
+ * body in binding order. The binding index identifies each occurrence of a
+ * source command. The caller applies each assignment to its incoming shell
+ * state, including its variable attributes, before interpreting that body.
  *
  * This step accepts literal lists and ordinary identifier spellings. A body
  * must be independently frameable (in particular, its heredoc data must be
  * inside the body). Nested loops are outside this subset. Preparation orders
  * the body once. It rejects iterations beyond DEP_FOR_ITERATION_LIMIT or
  * expanded body events beyond DEP_SCRIPT_UNROLL_LIMIT with
- * SHELL_DEP_EUNMODELED. Replay also draws from
+ * SHELL_DEP_EUNMODELED. Analysis of the resulting occurrences also draws from
  * the enclosing work budget. Failure leaves no usable plan. */
 shell_dep_error_t shell_dep_for_prepare(const char *source,
                                         const shell_loop_span_t *span,
@@ -135,10 +134,10 @@ typedef shell_dep_error_t (*dep_for_body_fn)(
     struct dep_for_flow *flow, const struct dep_domain_collection *pins,
     void *context);
 
-/* Replay a prepared body for an ordinary assignable scalar. The scheduler
- * establishes the target's attributes on every reaching path and handles
- * compound setup and restoration. flow supplies the entry landing state and
- * receives the joined exit state. It has matching outcome masks for
+/* Analyze each iteration of a prepared body for an ordinary assignable scalar.
+ * The scheduler establishes the target's attributes on every reaching path and
+ * handles compound setup and restoration. flow supplies the entry landing state
+ * and receives the joined exit state. It has matching outcome masks for
  * descriptors and CWD. The body replaces both projections, keeps their masks
  * in agreement, and links pins as parents at collection points.
  * parent_pins may be NULL. The body receives context unchanged, including
@@ -193,8 +192,8 @@ bool shell_dep_doc_file_identity_from_decoded(
     shell_dep_file_identity_t *identity) SHELL_NONNULL(1, 2, 3, 5, 7);
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-/* Exercise flow replay with a prepared zero- or two-binding plan. Workspace
- * is exclusively borrowed as for the other route contracts below. */
+/* Exercise descriptor and CWD analysis with a zero- or two-binding plan.
+ * Workspace is exclusively borrowed as for the other route contracts below. */
 bool shellsplit_test_for_flow_contract(void *workspace, const char *source,
                                        const shell_dep_for_plan_t *plan)
     SHELL_NONNULL(1, 2, 3);
