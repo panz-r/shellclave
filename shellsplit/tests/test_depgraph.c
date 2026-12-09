@@ -19869,6 +19869,97 @@ TEST(validation_rejects_missing_group_member_with_argument) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_literal_replay_argument) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in a b; do cat /a \"$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  round8_remove_node(&graph,
+                     graph.edges[round4_edge(&graph, SHELL_EDGE_ARG)].to);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_nonfield_replay_binding) {
+  shell_dep_graph_t graph;
+  const char *invalid[] = {"/a b", "/a*", "/a?", "/a[bc]"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    ASSERT(parse("for x in /a; do cat $x; done", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_scalar_assignment_t assignment = *graph.scalar_assignments;
+    graph.scalar_assignments = &assignment;
+    shell_dep_doc_t *doc =
+        &graph.nodes[graph.edges[round4_edge(&graph, SHELL_EDGE_ARG)].to].doc;
+    assignment.value = doc->value = invalid[i];
+    assignment.value_len = doc->value_len = (uint32_t)strlen(invalid[i]);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("for x in plain; do cat $x; done", &graph) == SHELL_DEP_OK);
+  shell_dep_scalar_assignment_t assignment = *graph.scalar_assignments;
+  graph.scalar_assignments = &assignment;
+  assignment.value = "";
+  assignment.value_len = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for x in '/a b' '/a*' ''; do cat \"$x\"; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_inadmissible_composed_replay_argument) {
+  shell_dep_graph_t graph;
+  const char *invalid[] = {"cat $(id)", "cat $x*", "cat \"prefix$y\"",
+                           "cat $x$y"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    ASSERT(parse("for x in a; do cat plain; done", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_dep_cmd_t *cmd = &graph.nodes[find_nth_cmd(&graph, 0)].cmd;
+    cmd->tokens[0] = invalid[i];
+    cmd->tokens[1] = invalid[i] + 4;
+    cmd->token_lens[1] = (uint32_t)strlen(cmd->tokens[1]);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *valid[] = {"for x in a; do cat \"$x$x\"; done",
+                         "for x in a; do cat \"./$x\"; done",
+                         "for x in ''; do cat ${x}a; done"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    ASSERT(parse(valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_incorrect_composed_replay_path) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"for x in a; do cat \"./$x\"; done",
+                           "for x in a; do cat ./${x}; done",
+                           "for x in a; do cat \"./$x$x\"; done",
+                           "for x in a; do cat \".\\\"/$x\"; done",
+                           "for x in a; do cat \"./${x}\\\n\"; done"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t doc = graph.edges[round4_edge(&graph, SHELL_EDGE_ARG)].to;
+    graph.nodes[doc].doc.value = "./wrong";
+    graph.nodes[doc].doc.value_len = 7;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    round8_remove_node(&graph,
+                       graph.edges[round4_edge(&graph, SHELL_EDGE_ARG)].to);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* A fabricated pathname is equally invalid for a nonpath composition. */
+  ASSERT(parse("for x in a; do cat \"./$x\"; done", &graph) == SHELL_DEP_OK);
+  static const char nonpath[] = "cat \"ab$x\"";
+  shell_dep_cmd_t *cmd = &graph.nodes[find_nth_cmd(&graph, 0)].cmd;
+  cmd->tokens[0] = nonpath;
+  cmd->tokens[1] = nonpath + 4;
+  shell_dep_doc_t *doc =
+      &graph.nodes[graph.edges[round4_edge(&graph, SHELL_EDGE_ARG)].to].doc;
+  doc->path = cmd->tokens[1];
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_group_closer_word_suffix) {
   shell_dep_graph_t graph;
   const char *sources[] = {"{ cat; }", "if true; then cat; fi",
@@ -20371,6 +20462,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_timed_observation);
   RUN(validation_rejects_missing_async_entry_read);
   RUN(validation_rejects_missing_group_member_with_argument);
+  RUN(validation_rejects_missing_literal_replay_argument);
+  RUN(validation_rejects_nonfield_replay_binding);
+  RUN(validation_rejects_inadmissible_composed_replay_argument);
+  RUN(validation_rejects_incorrect_composed_replay_path);
   RUN(validation_rejects_group_closer_word_suffix);
   RUN(validation_rejects_incorrect_replay_argument_value);
   RUN(validation_rejects_duplicate_single_field_replay_argument);
