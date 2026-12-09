@@ -8379,6 +8379,33 @@ static bool draft_compound_herestring_range_capacity(void) {
   return true;
 }
 
+static bool draft_loop_pending_markers(void) {
+  static const struct {
+    const char *prefix, *suffix;
+    uint32_t headers;
+  } cases[] = {{"while (:) d", "o :; done", 3},
+               {"while [[ x ]] d", "o :; done", 2},
+               {"for x do (:) don", "e", 3},
+               {"until (:) do (:) d", "one", 5},
+               {"while (:) d\\", "\no :; done", 3}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    char complete[128];
+    int n = snprintf(complete, sizeof(complete), "%s%s", cases[i].prefix,
+                     cases[i].suffix);
+    CHECK(n > 0 && (size_t)n < sizeof(complete));
+    CHECK(shell_parse_draft(complete, (size_t)n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(shell_parse_draft(cases[i].prefix, strlen(cases[i].prefix), NULL,
+                            &draft) == SHELL_SOURCE_INCOMPLETE);
+    CHECK(draft.header_count == cases[i].headers && !draft.prefix_length);
+  }
+  CHECK(shell_parse_draft("while (:) dx", 12, NULL, &draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(shell_parse_draft("echo $(while (:) d)", 19, NULL, &draft) ==
+        SHELL_SOURCE_INVALID);
+  return true;
+}
+
 static bool unfinished_heredoc_child_grammar(void) {
   static const char *const invalid[] = {
       "cat <<EOF\n$(|)", "cat <<EOF\n$(echo hi; |", "cat <<A <<B\nok\nA\n$(|)"};
@@ -8470,6 +8497,7 @@ int main(void) {
        compound_herestring_range_capacity},
       {"draft compound here-string range capacity",
        draft_compound_herestring_range_capacity},
+      {"draft loop pending markers", draft_loop_pending_markers},
       {"heredoc draft delimiter replay exhaustion",
        heredoc_draft_delimiter_replay_exhaustion},
       {"heredoc unprepared body not confirmed",

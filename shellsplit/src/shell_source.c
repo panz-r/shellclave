@@ -715,12 +715,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     if (current != UINT32_MAX && collector->headers[current].compound &&
         collector->headers[current].redirect_count == 0 && group_count &&
         (group_kind[group_count - 1] == SHELL_GROUP_IF ||
-         group_kind[group_count - 1] == SHELL_GROUP_CASE) &&
+         group_kind[group_count - 1] == SHELL_GROUP_CASE ||
+         group_kind[group_count - 1] == SOURCE_GROUP_LOOP) &&
         (token.type == SHELL_TOKEN_COMMAND ||
          token.type == SHELL_TOKEN_ARGUMENT) &&
-        shell_source_pending_list_keyword(source, length, start,
-                                          group_role[group_count - 1],
-                                          &keyword_escape)) {
+        shell_source_pending_list_keyword(
+            source, length, start, group_role[group_count - 1],
+            group_kind[group_count - 1] == SOURCE_GROUP_LOOP,
+            &keyword_escape)) {
       /* The unfinished keyword belongs to the enclosing list, not to the
        * completed compound's argv or trailing redirection list. */
       if (!collector->headers[current].source.length)
