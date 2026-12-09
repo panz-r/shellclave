@@ -25351,6 +25351,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   uint32_t time_root = 0;
 
   uint32_t previous_command_ordinal = 0;
+  uint32_t previous_command_node = UINT32_MAX;
+  bool command_seen = false;
   for (uint32_t i = 0;
        i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
        i++) {
@@ -25362,12 +25364,43 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       dep_validation_error(&r, "node %u: invalid node type %u", i, n->type);
       continue;
     }
+    /* Bounded replay currently admits simple commands and their argument
+     * documents only. Shared FD resources and ordinary-syntax-only nodes
+     * do not belong to a replay segment. */
+    if (n->execution_ordinal && n->type != SHELL_NODE_CMD &&
+        !(n->type == SHELL_NODE_DOC && n->doc.kind == SHELL_DOC_FILE &&
+          index.argument_owner_count[i] == 1))
+      dep_validation_error(&r, "node %u: ordinal on non-replayed resource", i);
     if (n->type == SHELL_NODE_CMD) {
-      if (g->scalar_assignment_count &&
-          (!n->execution_ordinal ||
-           n->execution_ordinal < previous_command_ordinal))
+      uint32_t ordinal = n->execution_ordinal;
+      if ((g->scalar_assignment_count && !ordinal) ||
+          (!command_seen && ordinal > 1) ||
+          (command_seen && ((ordinal == 0) != (previous_command_ordinal == 0) ||
+                            ordinal < previous_command_ordinal ||
+                            ordinal - previous_command_ordinal > 1)))
         dep_validation_error(&r, "CMD node %u: unordered execution ordinal", i);
-      previous_command_ordinal = n->execution_ordinal;
+      if (ordinal &&
+          (g->status & (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_ERROR)))
+        dep_validation_error(&r, "CMD node %u: replay requires complete graph",
+                             i);
+      if (ordinal &&
+          (n->cmd.backgrounded || n->cmd.has_redirections ||
+           n->cmd.group_depth || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
+           n->cmd.pipeline_negation_count ||
+           n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE))
+        dep_validation_error(&r, "CMD node %u: inadmissible replay metadata",
+                             i);
+      /* Every published replay segment is joined from the final command of
+       * the preceding segment to its first command by exactly one SEQ. */
+      if (ordinal > 1 && previous_command_ordinal != ordinal &&
+          (previous_command_node == UINT32_MAX ||
+           index.list_predecessor_node[i] != previous_command_node + 1 ||
+           !(index.list_successors[previous_command_node] & 1u)))
+        dep_validation_error(&r, "CMD node %u: missing replay segment bridge",
+                             i);
+      previous_command_ordinal = ordinal;
+      previous_command_node = i;
+      command_seen = true;
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           n->cmd.conditional_operand_count &&
           index.conditional_observations[i] > 1)

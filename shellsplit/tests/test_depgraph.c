@@ -18526,6 +18526,42 @@ TEST(loop_replay_normalizes_initial_cwd_once) {
 }
 #endif
 
+TEST(validation_rejects_ordinals_on_shared_resources) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat",      "X=y cat",    "cat <<<hi",   "{ cat; }",
+                           "time cat", "[[ -f a ]]", "test a -nt b"};
+  unsigned tested = 0;
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type == SHELL_NODE_CMD)
+        continue;
+      ASSERT(node->execution_ordinal == 0);
+      node->execution_ordinal = 1;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      node->execution_ordinal = 0;
+      ++tested;
+    }
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(tested);
+  pass_count++;
+}
+
+TEST(validation_rejects_guard_replay_ordinal_gap) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("while true; do :; break; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 0);
+  int first = find_nth_cmd(&graph, 0);
+  ASSERT(first >= 0 && graph.nodes[first].execution_ordinal == 1);
+  graph.nodes[first].execution_ordinal = 2;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_noncanonical_cwd_pool) {
   shell_dep_graph_t graph;
   const char *invalid[] = {"/a/../b", "//base", "/base/.", "/base/", "a/../b"};
@@ -18557,6 +18593,58 @@ TEST(validation_rejects_lost_initial_cwd_certainty) {
   pass_count++;
 }
 
+static void round5_remove_edge(shell_dep_graph_t *graph, uint32_t edge) {
+  ASSERT(edge < graph->edge_count);
+  --graph->edge_count;
+  memmove(graph->edges + edge, graph->edges + edge + 1,
+          (graph->edge_count - edge) * sizeof(graph->edges[0]));
+}
+
+TEST(validation_rejects_truncated_guard_replay) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("while true; do :; break; done", &graph) == SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 0);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.status |= SHELL_DEP_STATUS_TRUNCATED;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_replay_bridge) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"for x in a b; do cat; done",
+                           "while true; do :; break; done",
+                           "for x in a b; do cat | cat; done"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t bridge = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph.edges[e];
+      if (edge->type == SHELL_EDGE_SEQ &&
+          graph.nodes[edge->from].execution_ordinal !=
+              graph.nodes[edge->to].execution_ordinal) {
+        bridge = e;
+        break;
+      }
+    }
+    round5_remove_edge(&graph, bridge);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_background_replay_stage) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in a b; do cat; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_nth_cmd(&graph, 1);
+  ASSERT(command >= 0);
+  graph.nodes[command].cmd.backgrounded = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_plain_cwd_absolute_disagreement) {
   shell_dep_graph_t graph;
   ASSERT(parse_cwd("cat; cat", "/base", &graph) == SHELL_DEP_OK);
@@ -18577,11 +18665,16 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_rejects_truncated_guard_replay);
+  RUN(validation_rejects_missing_replay_bridge);
+  RUN(validation_rejects_background_replay_stage);
   RUN(validation_rejects_plain_cwd_absolute_disagreement);
   RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(loop_replay_normalizes_initial_cwd_once);
 #endif
+  RUN(validation_rejects_ordinals_on_shared_resources);
+  RUN(validation_rejects_guard_replay_ordinal_gap);
   RUN(validation_rejects_noncanonical_cwd_pool);
   RUN(validation_rejects_lost_initial_cwd_certainty);
   RUN(dot_only_cd_reuses_cwd_identity);
