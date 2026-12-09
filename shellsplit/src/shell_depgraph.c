@@ -25553,6 +25553,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
     const shell_dep_scalar_assignment_t *assignment = &g->scalar_assignments[i];
     if (!dep_logical_env_name_valid(assignment->name, assignment->name_len) ||
+        !dep_for_name_supported(assignment->name, assignment->name_len) ||
         !assignment->value ||
         memchr(assignment->value, '\0', assignment->value_len) ||
         assignment->variable_index >= SHELL_MAX_GROUPS ||
