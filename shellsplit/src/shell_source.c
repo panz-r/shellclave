@@ -884,7 +884,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
             (uint32_t)condition.operand_lengths[operand]};
       if (condition.frame == SHELL_CONDITIONAL_INCOMPLETE) {
         header->complete = false;
-        need(body, SHELL_SOURCE_NEEDS_CONDITIONAL, base + start);
+        need(body,
+             condition.content == length ? SHELL_SOURCE_NEEDS_COMMAND
+                                         : SHELL_SOURCE_NEEDS_CONDITIONAL,
+             base + start);
       }
       shell_token_regions_t regions =
           shell_conditional_regions(source, &condition);

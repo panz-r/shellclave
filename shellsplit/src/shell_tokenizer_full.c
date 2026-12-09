@@ -3983,6 +3983,13 @@ static shell_error_t shell_list_validate_substitutions(
       }
       bool declarator =
           function_header_end && token.position < function_header_end;
+      /* The diagnostic lexer leaves a received-final [[ as an ordinary
+       * word. Strict control validation may bypass the modeled list walk,
+       * so reject that reserved opener here as well. */
+      if (require_complete && at_command && !for_header && !declarator &&
+          reserved == SHELL_KEYWORD_TEST_OPEN &&
+          token.type != SHELL_TOKEN_CONDITIONAL_COMMAND)
+        return SHELL_EPARSE;
       pipeline_prefix_word =
           at_command && !for_header && !declarator &&
           (token.type == SHELL_TOKEN_PIPE_NEGATE ||
@@ -5039,7 +5046,17 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       if (condition.frame == SHELL_CONDITIONAL_INCOMPLETE) {
         if (!draft)
           return !require_complete ? SHELL_OK : SHELL_EPARSE;
-        draft->need = SHELL_SOURCE_NEEDS_CONDITIONAL;
+        /* A received bare opener can still grow into an ordinary word.
+         * Complete child grammar cannot acquire a suffix outside its frame. */
+        if (condition.content == input_length) {
+          if (!can_append) {
+            draft->failure = SHELL_SOURCE_UNSUPPORTED;
+            return list_invalid_at(draft, token.position);
+          }
+          draft->need = SHELL_SOURCE_NEEDS_COMMAND;
+        } else {
+          draft->need = SHELL_SOURCE_NEEDS_CONDITIONAL;
+        }
         draft->incomplete_at = (uint32_t)token.position;
         break;
       }

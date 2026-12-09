@@ -8784,6 +8784,37 @@ static bool unsupported_predicate_preserves_grammar_error(void) {
   return ok;
 }
 
+static bool strict_control_rejects_bare_conditional(void) {
+  static const char *const invalid[] = {"coproc [[",  "coproc name [[",
+                                        "f() [[",     "function f [[",
+                                        "f() [[\\\n", "f() [\\\n["};
+  static const char *const valid[] = {"coproc echo x [[", "f() { echo [[; }",
+                                      "f() [[ x ]]", "coproc name [[ x ]]",
+                                      "coproc [[literal"};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_error_t status =
+        shell_parse_fast(invalid[i], strlen(invalid[i]), &limits, &result);
+    if (status != SHELL_EPARSE || result.count ||
+        result.status != SHELL_STATUS_ERROR) {
+      fprintf(stderr, "strict control accepted unfinished conditional: %s\n",
+              invalid[i]);
+      ok = false;
+    }
+  }
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    if (shell_parse_fast(valid[i], strlen(valid[i]), &limits, &result) !=
+        SHELL_OK) {
+      fprintf(stderr, "strict control refused valid source: %s\n", valid[i]);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 static bool comment_bytes_preserve_heredoc_diagnostic(void) {
   static const char *const invalid[] = {"cat <<$(time)", "cat <<$\"E\"",
                                         "| cat <<$\"E\""};
@@ -8939,6 +8970,69 @@ static bool conditional_angle_punctuation_boundary(void) {
           SHELL_EPARSE);
   }
   return ok;
+}
+
+/* A conditional opener retains its complete logical spelling at EOF. */
+static bool audit_conditional_opener_eof(void) {
+  static const char *const sources[] = {"[[", "[[\\\n", "[\\\n["};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, sources[i], strlen(sources[i]), NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.type == SHELL_TOKEN_CONDITIONAL_COMMAND &&
+          token.position == 0 && token.length == strlen(sources[i]));
+    CHECK(state.in_conditional && !shell_tokenizer_next(&state, &token));
+  }
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, "echo [[", 7, NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_COMMAND && !state.in_conditional);
+  return true;
+}
+
+static bool audit_conditional_function_body_eof(void) {
+  static const char *const invalid[] = {"function f [[", "f() [[",
+                                        "function f [[\\\n"};
+  static const char *const valid[] = {"function f [[ x ]]", "f() [[ x ]]"};
+  bool all_passed = strict_lexical_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_EPARSE);
+  all_passed &=
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  return all_passed;
+}
+
+static bool audit_conditional_coproc_body_eof(void) {
+  static const char *const invalid[] = {"coproc [[", "coproc W [["};
+  static const char *const valid[] = {"coproc [[ x ]]", "coproc W [[ x ]]"};
+  bool all_passed = strict_lexical_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_EPARSE);
+  all_passed &=
+      strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  return all_passed;
+}
+
+static bool audit_conditional_closed_child_eof(void) {
+  static const char *const invalid[] = {
+      "echo $(f() [[)", "echo $(function f [[)", "echo $(coproc [[)",
+      "echo <(coproc [[)"};
+  static const char *const valid[] = {"echo $(f() [[ x ]])",
+                                      "echo <(coproc [[ x ]])"};
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        invalid[i], strlen(invalid[i]), &commands, &count);
+    ok &= status == SHELL_TOKENIZE_EPARSE && commands == NULL && count == 0;
+    shell_commands_free(commands, count);
+  }
+  CHECK(ok);
+  return true;
 }
 
 /* EXTGLOB records extended-pattern syntax even in conditional string
@@ -9425,6 +9519,14 @@ static bool audit_adjacent_body_child(void) {
   return all_passed;
 }
 
+/* Preserve received-prefix recovery alongside strict EOF recognition. */
+static bool audit_received_conditional_opener(void) {
+  CHECK(shell_parse_draft("[[", 2, NULL, &draft) == SHELL_SOURCE_INCOMPLETE);
+  CHECK(draft.need == SHELL_SOURCE_NEEDS_COMMAND);
+  CHECK(shell_parse_draft("[[x", 3, NULL, &draft) == SHELL_SOURCE_COMPLETE);
+  return round3_admission("echo $(f() [[)", false);
+}
+
 /* Indexed arguments after COPROC WORD need contextual word framing without
  * the assignment-prefix token or pathname suppression. */
 static bool round5_coproc_index(const char *source) {
@@ -9603,7 +9705,14 @@ int main(void) {
       {"round4 coproc adjacent body", audit_coproc_adjacent_body},
       {"round4 function adjacent body", audit_function_adjacent_body},
       {"round4 adjacent body child", audit_adjacent_body_child},
+      {"round4 received conditional opener", audit_received_conditional_opener},
       {"audit arithmetic fallback array", audit_arithmetic_fallback_array},
+      {"audit conditional opener eof", audit_conditional_opener_eof},
+      {"audit conditional function body eof",
+       audit_conditional_function_body_eof},
+      {"audit conditional coproc body eof", audit_conditional_coproc_body_eof},
+      {"audit conditional closed child eof",
+       audit_conditional_closed_child_eof},
       {"audit conditional literal unary extglob",
        audit_conditional_literal_unary_extglob},
       {"audit conditional literal lhs extglob",
@@ -9627,6 +9736,8 @@ int main(void) {
        conditional_redirector_not_operand},
       {"conditional angle punctuation boundary",
        conditional_angle_punctuation_boundary},
+      {"strict control rejects bare conditional",
+       strict_control_rejects_bare_conditional},
       {"comment bytes preserve heredoc diagnostic",
        comment_bytes_preserve_heredoc_diagnostic},
       {"case recovery rejects later invalid header",
