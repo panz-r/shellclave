@@ -5424,15 +5424,13 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
               input, position, ansi_after, facts.value_end,
               position == scope->word_start && ansi_after < length &&
                   input[ansi_after] == '}')) {
-        /* An entire unsupported translated operand can stay opaque during
-         * diagnostic admission. A translated fragment of a larger operand
-         * instead needs the raw parameter-boundary recovery below, so later
-         * independently received expansions are not hidden by MALFORMED. */
+        /* An encoded fragment is opaque to diagnostic source inspection,
+         * not the remainder of its raw parameter operand. The received
+         * quote boundary is known: continue at that boundary, without
+         * lending decoded bytes or expansion prefixes to the next fragment.
+         * Semantic consumers must still refuse this translation. */
         if (!scan->diagnostic_opaque_ansi_operand)
           return SHELL_SOURCE_SCAN_MALFORMED;
-        if (position != scope->word_start || ansi_after == length ||
-            input[ansi_after] != '}')
-          return SHELL_SOURCE_SCAN_UNSUPPORTED;
         shell_source_clear_expansion_prefix(scope);
         scan->position = ansi_after;
         shell_source_report_word_code(input, scan, ansi_after);
@@ -5468,15 +5466,13 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
               input, position, ansi_after, facts.value_end,
               position == scope->word_start && ansi_after < length &&
                   input[ansi_after] == '}')) {
-        /* An entire unsupported translated operand can stay opaque during
-         * diagnostic admission. A translated fragment of a larger operand
-         * instead needs the raw parameter-boundary recovery below, so later
-         * independently received expansions are not hidden by MALFORMED. */
+        /* An encoded fragment is opaque to diagnostic source inspection,
+         * not the remainder of its raw parameter operand. The received
+         * quote boundary is known: continue at that boundary, without
+         * lending decoded bytes or expansion prefixes to the next fragment.
+         * Semantic consumers must still refuse this translation. */
         if (!scan->diagnostic_opaque_ansi_operand)
           return SHELL_SOURCE_SCAN_MALFORMED;
-        if (position != scope->word_start || ansi_after == length ||
-            input[ansi_after] != '}')
-          return SHELL_SOURCE_SCAN_UNSUPPORTED;
         shell_source_clear_expansion_prefix(scope);
         scan->position = ansi_after;
         shell_source_report_word_code(input, scan, ansi_after);
