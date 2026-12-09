@@ -1451,24 +1451,26 @@ typedef struct {
  * preconditions is invalid API use and is not checked at runtime.
  * Parsing errors that are detected before route resolution do not require
  * workspace.
- * The graph entry points also admit bounded scripts beginning with a loop,
- * including sequential and nested loops and literal-guard if compounds. A `for
- * NAME in` loop requires a nonempty literal list. A `while` or `until` loop
- * requires a literal `true` or `false` guard. A guard that enters the body
- * requires a final unconditional `break` without arguments. Reached bodies may
- * contain supported loops, `if` lists with one literal `true` or `false` guard
- * and optional `else` (no `elif`), and simple commands that preserve the parent
- * shell state. A bare direct `continue` in a `for` body ends that iteration;
- * conditional, numeric and piped transfers are outside the subset. A wholly
- * double-quoted argument may compose literal text and up to 16 known plain
- * scalar references. Skipped lists remain subject to strict source syntax
- * validation. Heredoc declarations in the script's outer lexical list are not
- * admitted, even in a skipped body, since deferred document bytes can cross
- * segment cuts. Analysis starts with Bash's default IFS and inherited standard
- * descriptors. SEQ edges join the lowered command segments, including executed
- * guards and loop transfers. Compound exit-status consumers remain outside the
- * lowered subset. A script requiring more than 16 iterations per loop or more
- * than 64 lowered command stages across all depths returns
+ * The graph entry points admit bounded scripts beginning with a loop. Stable
+ * simple lists can follow or separate compounds. Explicit `for NAME in`
+ * lists must be literal. An empty list skips the body without assigning NAME.
+ * A script must reach at least one command. Guards in `while`, `until`,
+ * `if` and `elif` must be literal `true`, `false` or `:` when reached.
+ * An entering `while` or `until` body requires a bare direct `break`.
+ * In a `for` body, a bare direct `break` ends the loop after its first
+ * iteration, and a bare direct `continue` ends each iteration. Conditional,
+ * numeric and piped transfers are outside the subset. Reached simple
+ * commands must preserve parent shell state. A wholly double-quoted word
+ * may compose literal text and up to 16 known plain scalar references.
+ * Unquoted composition admits ASCII alphanumerics, underscore, hyphen,
+ * period and slash in literal text and substitutions. The result must be
+ * nonempty. Skipped lists remain subject to strict syntax validation.
+ * Outer-list heredocs are outside the subset because deferred body bytes can
+ * cross segment cuts. Analysis starts with Bash's default IFS and inherited
+ * standard descriptors. SEQ edges join the lowered command segments, including
+ * executed guards and loop transfers. Compound exit-status consumers remain
+ * outside the lowered subset. A script requiring more than 16 iterations per
+ * loop or more than 64 lowered command stages across all depths returns
  * SHELL_DEP_EUNMODELED.
  * The shared compound span inventory, work and graph limits still apply
  * and can return SHELL_DEP_ETRUNC.

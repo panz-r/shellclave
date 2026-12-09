@@ -21981,6 +21981,9 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
   size_t after;
   *success = shell_source_match_plain_word(source, span->guard_end, guard,
                                            "true", 4, &after);
+  if (!*success)
+    *success = shell_source_match_plain_word(source, span->guard_end, guard,
+                                             ":", 1, &after);
   if (!*success && !shell_source_match_plain_word(source, span->guard_end,
                                                   guard, "false", 5, &after))
     return SHELL_DEP_EUNMODELED;
@@ -22014,13 +22017,11 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-/* Only a single literal true/false condition is admitted. Compound status
+/* Only literal true/false/: conditions are admitted. Compound status
  * is not projected: connectors that consume it remain outside this subset. */
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_compile_if(dep_loop_script_t *script, const shell_loop_span_t *span,
                    size_t repeats) {
-  if (span->has_elif)
-    return SHELL_DEP_EUNMODELED;
   bool success;
   shell_dep_error_t status =
       dep_compile_literal_guard(script, span, repeats, &success);

@@ -222,7 +222,8 @@ typedef struct {
   shell_loop_kind_t kind;
   size_t guard_start, guard_end; /* after while/until/if, before do/then */
   size_t else_start, else_end;   /* after else to before fi; zero if absent */
-  bool has_elif;
+  bool has_elif;      /* else list contains a synthetic if beginning at elif */
+  size_t elif_parent; /* parent span index plus one; zero for real if */
   /* End of the first bare direct transfer in a loop body, if any.
    * Only the SAIR collector records this candidate; lowering still admits
    * the entire reached prefix and the transfer command itself. */
@@ -249,8 +250,10 @@ shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
 /* SAIR variant of the same strict walk, also collecting if spans and bare
  * direct loop-body transfer candidates. For an if, body_start/body_end
  * delimit the then list; else_start (when nonzero)
- * starts the else list and guard_end ends the condition. An elif marks the
- * span unsupported by the bounded lowering. The ordinary loop collector
+ * starts the else list and guard_end ends the condition. Each elif is a
+ * synthetic if spanning that keyword through the shared fi; its parent
+ * has_elif marks an else list containing that span (including the fi).
+ * The ordinary loop collector
  * does not include these additional records. has_heredoc receives whether
  * a declaration in this list owns deferred body bytes; those may cross a
  * lowering boundary. The output follows the loop collector's storage and
