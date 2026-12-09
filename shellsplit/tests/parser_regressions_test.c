@@ -13224,6 +13224,125 @@ static bool round19_case_after_document(void) {
   return true;
 }
 
+/* Closing a nonempty compound must use its last retained body record even
+ * when a trailing, empty nested compound occupied the prospective slot. */
+static bool test_compound_tail_after_empty_body(void) {
+  static const struct {
+    const char *source, *tail;
+    size_t count, owner;
+    shell_pipe_mode_t pipe;
+    bool background, variables, subshells;
+  } cases[] = {
+      {"{ echo; case x in esac; }", "", 1, 0, SHELL_PIPE_MODE_NONE, false,
+       false, false},
+      {"{ echo; case x in esac; } >out", ">out", 1, 0, SHELL_PIPE_MODE_NONE,
+       false, false, false},
+      {"(echo; case x in esac) >out", ">out", 1, 0, SHELL_PIPE_MODE_NONE, false,
+       false, false},
+      {"if echo; then case x in esac; fi >out", ">out", 1, 0,
+       SHELL_PIPE_MODE_NONE, false, false, false},
+      {"{ first; echo; case x in esac; } >out", ">out", 2, 1,
+       SHELL_PIPE_MODE_NONE, false, false, false},
+      {"{ echo; { case x in esac; }; } >out", ">out", 1, 0,
+       SHELL_PIPE_MODE_NONE, false, false, false},
+      {"{ echo; case x in esac; } | next", "|", 2, 0, SHELL_PIPE_MODE_STDOUT,
+       false, false, false},
+      {"{ echo; case x in esac; } |& next", "|&", 2, 0,
+       SHELL_PIPE_MODE_STDOUT_AND_STDERR, false, false, false},
+      {"{ echo; case x in esac; } & next", "&", 2, 0, SHELL_PIPE_MODE_NONE,
+       true, false, false},
+      {"{ echo; case x in esac; } >$value", ">$value", 1, 0,
+       SHELL_PIPE_MODE_NONE, false, true, false},
+      {"{ echo; case x in esac; } >$(name); next", ">$(name)", 2, 0,
+       SHELL_PIPE_MODE_NONE, false, false, true},
+      {"{ echo; case x in esac; } <<E\n$var\nE\n", "<<E", 1, 0,
+       SHELL_PIPE_MODE_NONE, false, true, false},
+      {"{ echo; case x in esac; }\nnext", "", 2, 0, SHELL_PIPE_MODE_NONE, false,
+       false, false},
+      {"{ echo a b c d e f g h i j k l m n; case x in esac; } >out", ">out", 1,
+       0, SHELL_PIPE_MODE_NONE, false, false, false},
+      {"{ echo a b c d e f g h i j k l m n o p q r s t; "
+       "case x in esac; } >out",
+       ">out", 1, 0, SHELL_PIPE_MODE_NONE, false, false, false},
+      /* Case-owned redirects remain structural, even with a nonempty arm. */
+      {"case x in a) echo; case x in esac;; esac >out", "", 1, 0,
+       SHELL_PIPE_MODE_NONE, false, false, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    const size_t length = strlen(source);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(round3_admission(source, true));
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_OK);
+    bool ok = count == cases[i].count;
+    if (ok) {
+      const shell_command_t *owner = &commands[cases[i].owner];
+      ok = owner->ends_group && owner->has_groups &&
+           owner->pipe_output_mode == cases[i].pipe &&
+           owner->has_background == cases[i].background &&
+           owner->has_variables == cases[i].variables &&
+           owner->has_subshells == cases[i].subshells;
+      size_t tail_length = strlen(cases[i].tail);
+      if (tail_length) {
+        const char *tail = strstr(source, cases[i].tail);
+        size_t next = (size_t)(tail - source);
+        for (size_t j = 0; j < owner->token_count; ++j)
+          if (owner->tokens[j].position == next)
+            next += owner->tokens[j].length;
+        ok &= next >= (size_t)(tail - source) + tail_length;
+      } else {
+        for (size_t j = 0; j < owner->token_count; ++j)
+          ok &= !shell_token_type_is_redirection(owner->tokens[j].type);
+      }
+      size_t previous = 0;
+      for (size_t j = 0; j < count; ++j) {
+        const shell_command_t *record = &commands[j];
+        ok &= record->token_count != 0 && record->start_pos >= previous &&
+              record->end_pos <= length;
+        previous = record->start_pos;
+        for (size_t k = 0; k < record->token_count; ++k) {
+          const shell_token_t *token = &record->tokens[k];
+          ok &= token->position >= previous &&
+                token->position <= record->end_pos &&
+                token->length <= record->end_pos - token->position &&
+                token->start == source + token->position;
+          previous = token->position + token->length;
+        }
+        previous = record->end_pos;
+        if (j != cases[i].owner)
+          ok &= record->pipe_output_mode == SHELL_PIPE_MODE_NONE &&
+                !record->has_background && !record->has_variables &&
+                !record->has_subshells;
+      }
+    }
+    shell_commands_free(commands, count);
+    if (!ok) {
+      fprintf(stderr, "lost or misplaced compound tail: %s\n", source);
+      return false;
+    }
+  }
+  /* A wholly empty compound has no body record to reclaim. */
+  static const char empty[] = "{ case x in esac; } >out";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(empty, sizeof(empty) - 1, &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = count == 0 && commands == NULL;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  static const char unrelated[] = "echo; { case x in esac; } >out; next";
+  CHECK(shell_tokenize_commands(unrelated, sizeof(unrelated) - 1, &commands,
+                                &count) == SHELL_TOKENIZE_OK);
+  ok = count == 2 && commands[0].token_count == 2 &&
+       commands[0].tokens[0].position == 0 && !commands[0].ends_group &&
+       commands[1].token_count == 1 && !commands[1].has_groups;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
 /* An unfinished non-case suffix must not turn a closed case's structural
  * syntax into argv words or its pattern ')' into a subshell closer. */
 static bool test_closed_case_in_diagnostic_source(void) {
@@ -13356,6 +13475,7 @@ int main(void) {
        test_received_heredoc_expansion_features},
       {"array assignment quote metadata", test_array_assignment_quote_metadata},
       {"loop pipeline modifiers", test_loop_pipeline_modifiers},
+      {"compound tail after empty body", test_compound_tail_after_empty_body},
       {"round16 array plain bracket", round16_array_plain_bracket},
       {"round16 array semicolon", round16_array_semicolon},
       {"round16 array space", round16_array_space},
