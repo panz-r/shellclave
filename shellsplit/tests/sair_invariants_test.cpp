@@ -689,6 +689,12 @@ bool branch_boundaries(arena &workspace) {
 
 int main() {
   sair_test::arena workspace;
+  shell_dep_limits_t presence_limits;
+  const std::string presence =
+      "for x in a; do if [ ! -v x ]; then :; else cat p/$x; fi; done";
+  if (!workspace.limits(presence.size() + 256, presence_limits) ||
+      !expect_status(presence, presence_limits, SHELL_DEP_OK, 2))
+    return 1;
   if (!boundaries(workspace) || !admission(workspace) ||
       !extra_words(workspace) || !next_boundaries(workspace) ||
       !entry_boundaries(workspace) || !branch_boundaries(workspace))

@@ -1,0 +1,1 @@
+for x in a ""; do if [ ! -v x ]; then cat never; elif test ! -z "$x"; then cat "p/$x"; else cat "p/${UNKNOWN:+}empty"; fi; done

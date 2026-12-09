@@ -19800,6 +19800,9 @@ typedef enum {
   DEP_LOOP_TEST_EMPTY,
   DEP_LOOP_TEST_EQUAL,
   DEP_LOOP_TEST_UNEQUAL,
+  DEP_LOOP_TEST_AND,
+  DEP_LOOP_TEST_OR,
+  DEP_LOOP_TEST_PRESENT,
 } dep_loop_test_t;
 
 static SHELL_NONNULL(1) bool dep_loop_test_command(const dep_token_t *word) {
@@ -19807,9 +19810,12 @@ static SHELL_NONNULL(1) bool dep_loop_test_command(const dep_token_t *word) {
          dep_token_static_equals(word, "[");
 }
 
-static SHELL_NONNULL(1, 3, 4) dep_loop_test_t
+/* The operator positions must be source-static. Bash's three-argument
+ * binary shortcut precedes leading !; never reinterpret an unknown middle
+ * operand as a Boolean operator. Only the counted pure subset is admitted. */
+static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
     dep_loop_test_form(const dep_token_t *tokens, uint32_t count,
-                       uint32_t *left, uint32_t *right) {
+                       uint32_t *left, uint32_t *right, bool *negated) {
   if (!count || !dep_loop_test_command(tokens))
     return DEP_LOOP_TEST_INVALID;
   if (dep_token_static_equals(tokens, "[")) {
@@ -19818,30 +19824,78 @@ static SHELL_NONNULL(1, 3, 4) dep_loop_test_t
     --count;
   }
   *left = *right = 0;
-  switch (count) {
-  case 1:
+  *negated = false;
+  uint32_t first = 1;
+  if (count == 5 && dep_token_static_equals(&tokens[first], "!")) {
+    ++first;
+    *negated = true;
+  }
+  uint32_t argc = count - first;
+  if (argc == 3) {
+    const dep_token_t *op = &tokens[first + 1];
+    dep_loop_test_t form = DEP_LOOP_TEST_INVALID;
+    if (dep_token_static_equals(op, "=") || dep_token_static_equals(op, "=="))
+      form = DEP_LOOP_TEST_EQUAL;
+    else if (dep_token_static_equals(op, "!="))
+      form = DEP_LOOP_TEST_UNEQUAL;
+    else if (dep_token_static_equals(op, "-a"))
+      form = DEP_LOOP_TEST_AND;
+    else if (dep_token_static_equals(op, "-o"))
+      form = DEP_LOOP_TEST_OR;
+    if (form != DEP_LOOP_TEST_INVALID) {
+      *left = first;
+      *right = first + 2;
+      return form;
+    }
+    if (!dep_token_static_equals(&tokens[first], "!") ||
+        !(dep_token_static_equals(op, "-n") ||
+          dep_token_static_equals(op, "-z") ||
+          dep_token_static_equals(op, "-v") ||
+          dep_token_static_equals(op, "!")))
+      return DEP_LOOP_TEST_INVALID;
+    ++first;
+    --argc;
+    *negated = !*negated;
+  }
+  switch (argc) {
+  case 0:
     return DEP_LOOP_TEST_FALSE;
-  case 2:
-    *left = 1;
+  case 1:
+    *left = first;
     return DEP_LOOP_TEST_NONEMPTY;
-  case 3:
-    *left = 2;
-    if (dep_token_static_equals(&tokens[1], "-n"))
+  case 2:
+    *left = first + 1;
+    if (dep_token_static_equals(&tokens[first], "!")) {
+      *negated = !*negated;
       return DEP_LOOP_TEST_NONEMPTY;
-    if (dep_token_static_equals(&tokens[1], "-z"))
+    }
+    if (dep_token_static_equals(&tokens[first], "-n"))
+      return DEP_LOOP_TEST_NONEMPTY;
+    if (dep_token_static_equals(&tokens[first], "-z"))
       return DEP_LOOP_TEST_EMPTY;
-    break;
-  case 4:
-    *left = 1;
-    *right = 3;
-    if (dep_token_static_equals(&tokens[2], "=") ||
-        dep_token_static_equals(&tokens[2], "=="))
-      return DEP_LOOP_TEST_EQUAL;
-    if (dep_token_static_equals(&tokens[2], "!="))
-      return DEP_LOOP_TEST_UNEQUAL;
+    if (dep_token_static_equals(&tokens[first], "-v") &&
+        dep_logical_env_name_valid(tokens[*left].start, tokens[*left].len) &&
+        dep_for_name_supported(tokens[*left].start, tokens[*left].len))
+      return DEP_LOOP_TEST_PRESENT;
     break;
   }
   return DEP_LOOP_TEST_INVALID;
+}
+
+/* Retained argv of an admitted replay test. A static presence operand is a
+ * direct shell-state observation, not an ordinary $parameter expansion. */
+static SHELL_NONNULL(1, 2) bool dep_loop_test_presence_name(
+    const shell_dep_cmd_t *cmd, dep_token_t *name) {
+  dep_token_t tokens[SHELL_DEP_MAX_TOKENS];
+  for (uint32_t i = 0; i < cmd->token_count; ++i)
+    tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
+  uint32_t left, right;
+  bool negated;
+  if (dep_loop_test_form(tokens, cmd->token_count, &left, &right, &negated) !=
+      DEP_LOOP_TEST_PRESENT)
+    return false;
+  *name = tokens[left];
+  return true;
 }
 
 typedef enum {
@@ -19904,11 +19958,12 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t dep_loop_body_arguments(
       }
     } else if (dep_loop_test_command(&tokens.tokens[0])) {
       uint32_t left, right;
+      bool negated;
       if (range->type == SHELL_TYPE_PIPELINE ||
           (i + 1 < plan->body.count &&
            plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
-          dep_loop_test_form(tokens.tokens, tokens.count, &left, &right) ==
-              DEP_LOOP_TEST_INVALID) {
+          dep_loop_test_form(tokens.tokens, tokens.count, &left, &right,
+                             &negated) == DEP_LOOP_TEST_INVALID) {
         error = SHELL_DEP_EUNMODELED;
         goto failed;
       }
@@ -22531,12 +22586,23 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     dep_loop_test_guard(dep_loop_script_t *script,
                         const dep_token_list_t *tokens, bool *success) {
   uint32_t left, right;
-  dep_loop_test_t form =
-      dep_loop_test_form(tokens->tokens, tokens->count, &left, &right);
+  bool negated;
+  dep_loop_test_t form = dep_loop_test_form(tokens->tokens, tokens->count,
+                                            &left, &right, &negated);
   if (form == DEP_LOOP_TEST_INVALID)
     return SHELL_DEP_EUNMODELED;
   if (form == DEP_LOOP_TEST_FALSE) {
-    *success = false;
+    *success = negated;
+    return SHELL_DEP_OK;
+  }
+  if (form == DEP_LOOP_TEST_PRESENT) {
+    const dep_token_t *name = &tokens->tokens[left];
+    const shell_dep_for_binding_t *binding = dep_for_find_binding(
+        script->variables, script->variable_count, name->start, name->len);
+    if (!binding)
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EUNMODELED;
+    *success = (binding->word.first != NULL) ^ negated;
     return SHELL_DEP_OK;
   }
   size_t mark = shell_source_scratch_mark();
@@ -22548,7 +22614,11 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     if (right) {
       status = dep_loop_guard_value(script, &tokens->tokens[right], &b, &blen);
       if (status == SHELL_DEP_OK) {
-        if (alen == blen && !shell_source_work_charge(alen))
+        if (form == DEP_LOOP_TEST_AND)
+          *success = alen != 0 && blen != 0;
+        else if (form == DEP_LOOP_TEST_OR)
+          *success = alen != 0 || blen != 0;
+        else if (alen == blen && !shell_source_work_charge(alen))
           status = SHELL_DEP_ETRUNC;
         else
           *success = (alen == blen && !memcmp(a, b, alen)) ==
@@ -22559,6 +22629,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     }
   }
   shell_source_scratch_release(mark);
+  if (status == SHELL_DEP_OK)
+    *success ^= negated;
   return status;
 }
 
@@ -22787,6 +22859,19 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (status != SHELL_DEP_OK)
     return status;
 
+  uint32_t retained = body->graph.node_count;
+  for (uint32_t n = 0; n < retained; ++n) {
+    const shell_dep_node_t *node = &body->graph.nodes[n];
+    dep_token_t name;
+    if (node->type != SHELL_NODE_CMD ||
+        !dep_loop_test_presence_name(&node->cmd, &name))
+      continue;
+    dep_parameter_reads_t reads = {&body->graph, n, replay->max_nodes,
+                                   replay->max_edges};
+    dep_parameter_read(name.start, name.len, &reads);
+    if (body->graph.status & SHELL_DEP_STATUS_TRUNCATED)
+      return SHELL_DEP_ETRUNC;
+  }
   uint32_t ordinal = replay->ordinal + 1;
   uint32_t members = 0;
   uint32_t first = UINT32_MAX, last = UINT32_MAX;
@@ -26321,6 +26406,9 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
       shell_source_operation_end();
     }
+    dep_token_t presence;
+    if (proved && replay_test && dep_loop_test_presence_name(cmd, &presence))
+      dep_match_parameter_read(presence.start, presence.len, &replay);
     shell_source_operation_restore(previous);
     if (proved && replay.matched != index->parameter_env_reads[i])
       dep_validation_error(
@@ -27101,12 +27189,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           } else if (dep_loop_test_command(&word)) {
             dep_token_list_t argv;
             uint32_t left, right;
+            bool negated;
             admitted =
                 !index.pipe_predecessor_node[i] &&
                 !index.pipe_successor_node[i] &&
                 dep_validation_replay_argv(cmd, cmd->token_count, &argv) &&
-                dep_loop_test_form(argv.tokens, argv.count, &left, &right) !=
-                    DEP_LOOP_TEST_INVALID;
+                dep_loop_test_form(argv.tokens, argv.count, &left, &right,
+                                   &negated) != DEP_LOOP_TEST_INVALID;
           } else {
             admitted = dep_for_stable_command(&word);
           }
