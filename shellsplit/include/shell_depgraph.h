@@ -1457,6 +1457,8 @@ typedef struct {
  * A guard that enters the body requires a final unconditional `break`
  * without arguments. Reached bodies may contain supported loops and simple
  * commands that preserve the parent shell state.
+ * A wholly double-quoted argument may compose literal text and up to 16
+ * known plain scalar references.
  * Analysis starts with Bash's default IFS and inherited standard descriptors.
  * SEQ edges join the lowered command segments, including executed guards
  * and breaks. A script requiring more than 16 iterations per loop or more
