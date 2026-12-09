@@ -3939,7 +3939,7 @@ static shell_error_t shell_list_validate_substitutions(
         return SHELL_EPARSE;
       later_combined_append_operand =
           token.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND && !prior_command &&
-          (prior_prefix & LEXICAL_ASSIGNMENT_ALLOWED) &&
+          !compound_tail && (prior_prefix & LEXICAL_ASSIGNMENT_ALLOWED) &&
           !(prior_prefix & LEXICAL_ASSIGNED);
       bool continues = prior_word_end && shell_tokenizer_token_continues_word(
                                              &token, prior_word_end);
