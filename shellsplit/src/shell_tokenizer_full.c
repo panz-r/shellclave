@@ -5863,7 +5863,8 @@ typedef struct {
 static SHELL_NONNULL(1, 3) bool scan_expansion_features(
     const char *text, size_t length, expansion_features_t *features,
     shell_source_expansion_scope_t scope) {
-  shell_source_substitution_scan_t scan = {.scope = scope};
+  shell_source_substitution_scan_t scan = {
+      .scope = scope, .diagnostic_opaque_ansi_operand = true};
   size_t start, after;
   shell_source_substitution_kind_t kind;
   shell_source_scan_status_t status;

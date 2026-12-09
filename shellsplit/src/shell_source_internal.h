@@ -5425,11 +5425,14 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
               position == scope->word_start && ansi_after < length &&
                   input[ansi_after] == '}')) {
         /* An entire unsupported translated operand can stay opaque during
-         * diagnostic admission, but later independent expansions cannot. */
-        if (!scan->diagnostic_opaque_ansi_operand ||
-            position != scope->word_start || ansi_after == length ||
-            input[ansi_after] != '}')
+         * diagnostic admission. A translated fragment of a larger operand
+         * instead needs the raw parameter-boundary recovery below, so later
+         * independently received expansions are not hidden by MALFORMED. */
+        if (!scan->diagnostic_opaque_ansi_operand)
           return SHELL_SOURCE_SCAN_MALFORMED;
+        if (position != scope->word_start || ansi_after == length ||
+            input[ansi_after] != '}')
+          return SHELL_SOURCE_SCAN_UNSUPPORTED;
         shell_source_clear_expansion_prefix(scope);
         scan->position = ansi_after;
         shell_source_report_word_code(input, scan, ansi_after);
@@ -5466,11 +5469,14 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
               position == scope->word_start && ansi_after < length &&
                   input[ansi_after] == '}')) {
         /* An entire unsupported translated operand can stay opaque during
-         * diagnostic admission, but later independent expansions cannot. */
-        if (!scan->diagnostic_opaque_ansi_operand ||
-            position != scope->word_start || ansi_after == length ||
-            input[ansi_after] != '}')
+         * diagnostic admission. A translated fragment of a larger operand
+         * instead needs the raw parameter-boundary recovery below, so later
+         * independently received expansions are not hidden by MALFORMED. */
+        if (!scan->diagnostic_opaque_ansi_operand)
           return SHELL_SOURCE_SCAN_MALFORMED;
+        if (position != scope->word_start || ansi_after == length ||
+            input[ansi_after] != '}')
+          return SHELL_SOURCE_SCAN_UNSUPPORTED;
         shell_source_clear_expansion_prefix(scope);
         scan->position = ansi_after;
         shell_source_report_word_code(input, scan, ansi_after);
@@ -5656,6 +5662,7 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       scope->ansi_after = 0;
       scope->ansi_owner = ansi_owner;
       scope->closer = '}';
+      scope->expansion_start = position;
       continue;
     }
     size_t open = 0;
@@ -5845,6 +5852,43 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
                            : SHELL_SOURCE_SCAN_DONE;
 }
 
+/* A translated child or reconstructed opener has no immutable source span.
+ * Diagnostic consumers already tolerate that unsupported operand. Resume only
+ * at a proven raw parameter boundary, so independently received suffixes do
+ * not disappear with the untranslated child. Semantic scans never use this
+ * recovery. Do not recover from resource refusal or an unfinished frame. */
+static inline bool
+shell_source_resume_opaque_parameter(const char *input, size_t length,
+                                     shell_source_substitution_scan_t *scan) {
+  for (unsigned depth = scan->scope_count; depth > 0; --depth) {
+    const shell_source_expansion_scope_t *scope =
+        depth == scan->scope_count ? &scan->scope : &scan->scopes[depth];
+    if (scope->closer != '}' || scope->ansi_owner)
+      continue;
+    /* The ordinary parameter framer does not establish a translated
+     * heredoc operand's context. Limit this recovery to shell-word quotes. */
+    if (!scope->enclosing_double_quote || scope->heredoc ||
+        shell_source_heredoc_phase_present(scope->heredoc_phase))
+      return false;
+    size_t after;
+    size_t limit_epoch = shell_source_scan_limit_epoch;
+    if (!shell_source_skip_framed_parameter(input, length,
+                                            scope->expansion_start, &after) ||
+        limit_epoch != shell_source_scan_limit_epoch || after <= scan->position)
+      return false;
+    while (scan->scope_count >= depth) {
+      if (scan->scope.closer == ')')
+        --scan->arithmetic_depth;
+      scan->scope = scan->scopes[--scan->scope_count];
+    }
+    scan->position = after;
+    scan->unfinished.body_start = 0;
+    shell_source_clear_expansion_prefix(&scan->scope);
+    return true;
+  }
+  return false;
+}
+
 /* The observer also sees received code at unfinished arithmetic/quote EOF.
  * An unfinished executable child is opaque to the parent just like a closed
  * child. Its descriptor supplies the boundary's separate recursive domain.
@@ -5877,6 +5921,16 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       shell_source_discard_clipped_ansi(scan);
       shell_source_report_word_code(input, scan, scan->position);
       continue;
+    }
+    if (status == SHELL_SOURCE_SCAN_UNSUPPORTED &&
+        scan->diagnostic_opaque_ansi_operand && !scan->exhausted &&
+        !scan->code_visitor && !scan->parameter_visitor) {
+      if (shell_source_resume_opaque_parameter(input, length, scan))
+        continue;
+      if (limit_epoch != shell_source_scan_limit_epoch) {
+        scan->exhausted = true;
+        status = SHELL_SOURCE_SCAN_MALFORMED;
+      }
     }
     size_t end =
         status == SHELL_SOURCE_SCAN_INCOMPLETE ? length : scan->position;
