@@ -3241,6 +3241,8 @@ typedef struct {
   shell_loop_span_t *spans;
   size_t capacity, count;
   size_t open_indices[SHELL_MAX_SUBCOMMANDS];
+  size_t if_indices[SHELL_MAX_GROUPS];
+  bool analysis, has_heredoc;
 } shell_loop_spans_t;
 
 static shell_error_t shell_tokenizer_list_syntax_status_impl(
@@ -3935,6 +3937,8 @@ static shell_error_t shell_list_validate_substitutions(
      * token. Validate those spans before honoring end of iteration. */
     if (!have_token)
       break;
+    if (loops && token.type == SHELL_TOKEN_HEREDOC)
+      loops->has_heredoc = true;
     if (token.position > input_length ||
         token.length > input_length - token.position)
       return SHELL_EPARSE;
@@ -4254,6 +4258,24 @@ static shell_error_t shell_list_validate_substitutions(
           if_phase[current] =
               reserved == SHELL_KEYWORD_ELIF ? IF_CONDITION : IF_ELSE_BODY;
         }
+        if (loops && loops->analysis) {
+          shell_loop_span_t *span = &loops->spans[loops->if_indices[current]];
+          if (reserved == SHELL_KEYWORD_THEN && !span->has_elif) {
+            span->guard_end = token.position;
+            span->body_start = token.position + token.length;
+          } else if (reserved == SHELL_KEYWORD_ELIF) {
+            span->has_elif = true;
+          } else if (reserved == SHELL_KEYWORD_ELSE) {
+            span->body_end = token.position;
+            span->else_start = token.position + token.length;
+          } else if (reserved == SHELL_KEYWORD_FI) {
+            if (!span->else_start)
+              span->body_end = token.position;
+            else
+              span->else_end = token.position;
+            span->end = token.position + token.length;
+          }
+        }
         if_list_content[current] = false;
       } else if (if_count && !newline && !separator && !group_close) {
         if_list_content[if_count - 1] = true;
@@ -4261,6 +4283,15 @@ static shell_error_t shell_list_validate_substitutions(
       if (tokenizer.if_depth > prior_if_depth) {
         if (if_count == SHELL_MAX_GROUPS)
           return SHELL_ETRUNC;
+        if (loops && loops->analysis) {
+          if (loops->count == loops->capacity)
+            return SHELL_ETRUNC;
+          loops->if_indices[if_count] = loops->count;
+          loops->spans[loops->count++] =
+              (shell_loop_span_t){.start = token.position,
+                                  .kind = SHELL_LOOP_IF,
+                                  .guard_start = token.position + token.length};
+        }
         if_scopes[if_count] = (loop_lexical_scope_t){
             tokenizer.paren_depth, tokenizer.brace_group_depth,
             tokenizer.if_depth, cases.depth};
@@ -5748,6 +5779,20 @@ shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
   shell_error_t error =
       tokenizer_syntax_status(input, input_length, true, NULL, &lists);
   *count = error == SHELL_OK ? lists.count : 0;
+  return error;
+}
+
+shell_error_t shell_tokenizer_analysis_spans(const char *input,
+                                             size_t input_length,
+                                             shell_loop_span_t *spans,
+                                             size_t capacity, size_t *count,
+                                             bool *has_heredoc) {
+  shell_loop_spans_t lists = {
+      .spans = spans, .capacity = capacity, .analysis = true};
+  shell_error_t error =
+      tokenizer_syntax_status(input, input_length, true, NULL, &lists);
+  *count = error == SHELL_OK ? lists.count : 0;
+  *has_heredoc = error == SHELL_OK && lists.has_heredoc;
   return error;
 }
 

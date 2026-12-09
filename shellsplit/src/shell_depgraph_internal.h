@@ -77,7 +77,7 @@ typedef struct {
 
 /* Shell analysis IR (SAIR): ordered command segments and their resolved
  * arguments after source lowering, for subsequent static analysis. The
- * bounded-loop lowering currently supplies these segments to graph
+ * bounded-loop and literal-if lowering supplies these segments to graph
  * construction and retains them for policy and anomaly analysis. */
 typedef struct shell_analysis_ir {
   size_t count;

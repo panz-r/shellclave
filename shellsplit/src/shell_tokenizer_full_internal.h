@@ -209,6 +209,7 @@ typedef enum {
   SHELL_LOOP_FOR_LIST,
   SHELL_LOOP_WHILE,
   SHELL_LOOP_UNTIL,
+  SHELL_LOOP_IF, /* SAIR compound collection only */
 } shell_loop_kind_t;
 
 typedef struct {
@@ -219,7 +220,9 @@ typedef struct {
   size_t literal_word_count;     /* meaningful only for a literal list */
   bool literal;
   shell_loop_kind_t kind;
-  size_t guard_start, guard_end; /* after while/until, before do */
+  size_t guard_start, guard_end; /* after while/until/if, before do/then */
+  size_t else_start, else_end;   /* after else to before fi; zero if absent */
+  bool has_elif;
 } shell_loop_span_t;
 
 /* Collect explicit for-list and while/until spans in source order during
@@ -238,6 +241,20 @@ shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
                                          shell_loop_span_t *spans,
                                          size_t capacity, size_t *count)
     SHELL_NONNULL(1, 5);
+
+/* SAIR variant of the same strict walk, also collecting if spans. For an
+ * if, body_start/body_end
+ * delimit the then list; else_start (when nonzero)
+ * starts the else list and guard_end ends the condition. An elif marks the
+ * span unsupported by the bounded lowering. The ordinary loop collector
+ * does not include these additional records. has_heredoc receives whether
+ * a declaration in this list owns deferred body bytes; those may cross a
+ * lowering boundary. The output follows the loop collector's storage and
+ * capacity contract; has_heredoc is separate writable storage. On failure
+ * it is false and no spans are qualified. */
+shell_error_t shell_tokenizer_analysis_spans(
+    const char *input, size_t input_length, shell_loop_span_t *spans,
+    size_t capacity, size_t *count, bool *has_heredoc) SHELL_NONNULL(1, 5, 6);
 
 /* Find the next word in a qualified explicit for-list span. cursor starts
  * at words_start or the preceding word's end. At the end of the list,
