@@ -11185,11 +11185,92 @@ static bool round12_positive_controls(void) {
   return ok;
 }
 
+static bool round12_word_metadata(const char *source, size_t position,
+                                  size_t extent, shell_token_type_t kind,
+                                  bool quoted, bool escaped) {
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  if (position) {
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 0 && token.length == 4);
+  }
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.position == position && token.length == extent &&
+        token.type == kind);
+  CHECK(token.is_quoted == quoted && token.is_escaped == escaped);
+  return round3_admission(source, false);
+}
+
+static bool round12_extglob_escape(void) {
+  return round12_word_metadata("echo @(${x:}\\*)", 5, 10, SHELL_TOKEN_EXTGLOB,
+                               false, true);
+}
+
+static bool round12_extglob_quote(void) {
+  return round12_word_metadata("echo @(${x:}\"q\")", 5, 11, SHELL_TOKEN_EXTGLOB,
+                               true, false);
+}
+
+static bool round12_parameter_escape(void) {
+  return round12_word_metadata("echo ${x:-${y:}x\\ y}", 5, 15,
+                               SHELL_TOKEN_VARIABLE, false, true);
+}
+
+static bool round12_parameter_quote(void) {
+  return round12_word_metadata("echo ${x:-${y:}\"q\"}", 5, 14,
+                               SHELL_TOKEN_VARIABLE, true, false);
+}
+
+static bool round12_array_escape(void) {
+  return round12_word_metadata("a=(${x:}x\\ y)", 0, 13,
+                               SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true);
+}
+
+static bool round12_indexed_element_escape(void) {
+  return round12_word_metadata("a=([0]=${x:}\\*)", 0, 15,
+                               SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true);
+}
+
+static bool round12_index_escape(void) {
+  return round12_word_metadata("a[${x:}\\ x]=y", 0, 12,
+                               SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true);
+}
+
+static bool round12_contextual_word_quote(void) {
+  return round12_word_metadata("a[${x:}\"q\"]", 0, 11, SHELL_TOKEN_COMMAND,
+                               true, false);
+}
+
+static bool round12_contextual_word_escape(void) {
+  return round12_word_metadata("a[${x:}\\ x]", 0, 11, SHELL_TOKEN_COMMAND,
+                               false, true);
+}
+
+static bool parameter_metadata_controls(void) {
+  bool ok = true;
+  ok &= round12_word_metadata("echo ${x:-${y:}$(echo \"q\")}", 5, 22,
+                              SHELL_TOKEN_VARIABLE, false, false);
+  ok &= round12_word_metadata("echo ${x:-${y:}$(echo x\\ y)}", 5, 23,
+                              SHELL_TOKEN_VARIABLE, false, false);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round12 extglob escape", round12_extglob_escape},
+      {"round12 extglob quote", round12_extglob_quote},
+      {"round12 parameter escape", round12_parameter_escape},
+      {"round12 parameter quote", round12_parameter_quote},
+      {"round12 array escape", round12_array_escape},
+      {"round12 indexed element escape", round12_indexed_element_escape},
+      {"round12 index escape", round12_index_escape},
+      {"round12 contextual word quote", round12_contextual_word_quote},
+      {"round12 contextual word escape", round12_contextual_word_escape},
+      {"parameter metadata controls", parameter_metadata_controls},
       {"round12 encoded fragment pipe", round12_encoded_fragment_pipe},
       {"round12 encoded fragment prefix", round12_encoded_fragment_prefix},
       {"round12 encoded fragment redirect", round12_encoded_fragment_redirect},
