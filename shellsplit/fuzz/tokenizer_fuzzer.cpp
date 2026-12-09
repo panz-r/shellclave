@@ -11366,14 +11366,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     auto form = size > 1 ? data[1] : data[0];
     auto values = size > 2 ? data[2] : data[0];
     auto counts = size > 3 ? data[3] : data[0];
-    unsigned family = (size > 4 ? data[4] : data[0]) % 8;
+    unsigned family = (size > 4 ? data[4] : data[0]) % 11;
+    if (family == 9) {
+      run_check("recursive SAIR scalar predicates",
+                !sair_test::static_predicate_case(form, values, workspace));
+      break;
+    }
     if (family == 7) {
       run_check("abstract SAIR entry refinements",
                 !sair_test::abstract_entry_case(form, values, workspace));
       break;
     }
     auto example =
-        family == 6 ? sair_test::generate_headers(form, values, counts)
+        family == 10  ? sair_test::generate_star_guards(form, values, counts)
+        : family == 8 ? sair_test::generate_signed_numeric(form, values, counts)
+        : family == 6 ? sair_test::generate_headers(form, values, counts)
         : family == 5
             ? sair_test::generate_scalar_branches(form, values, counts)
         : family == 4 ? sair_test::generate_transforms(form, values, counts)

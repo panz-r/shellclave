@@ -1,0 +1,1 @@
+for x in a/b/c a.b.c ''; do if test -n "${x:+yes}"; then cat "p/${x##*/}" "q/${x%%.*}"; else cat "p/${x#*}"; fi; done
