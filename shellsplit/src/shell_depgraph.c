@@ -22985,8 +22985,8 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
     shell_dep_node_type_t from, shell_dep_node_type_t to,
     uint64_t used_tokens[SHELL_DEP_MAX_NODES],
     uint64_t physical_tokens[SHELL_DEP_MAX_NODES],
-    uint64_t resolved_tokens[SHELL_DEP_MAX_NODES],
-    const char *successor_start) {
+    uint64_t resolved_tokens[SHELL_DEP_MAX_NODES], const char *successor_start,
+    uint32_t *matched_token) {
   const shell_dep_cmd_t *cmd;
   const shell_dep_doc_t *doc;
   uint32_t owner;
@@ -23022,7 +23022,10 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
    * of the spelling multiset, which also accepts separately borrowed copies.
    * A resolved dynamic word may supply multiple pathname fields, but not
    * both resolved and unresolved representations. */
-  bool single_field = !(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
+  /* Literal loop lowering admits exactly one field per argument, even
+   * when it is resolved. Ordinary expansion callbacks may return many. */
+  bool single_field = graph->nodes[owner].execution_ordinal ||
+                      !(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
   uintptr_t start = (uintptr_t)doc->path;
   for (uint32_t token = 1; token < cmd->token_count; ++token) {
     if (!cmd->tokens[token] || !cmd->token_lens[token])
@@ -23052,6 +23055,7 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
         (!single_field || !(used_tokens[owner] & bit))) {
       if (single_field)
         used_tokens[owner] |= bit;
+      *matched_token = token;
       return true;
     }
   }
@@ -25354,6 +25358,84 @@ static bool dep_validation_replay_target(const shell_dep_cmd_t *cmd) {
           (cmd->token_count == 1 && dep_token_static_equals(&target, "break")));
 }
 
+/* A complete replay segment has one scalar field for every admitted
+ * argument. For a whole parameter reference, the ordered assignment table
+ * establishes that field without allocating or copying expanded bytes.
+ * Affixed expansions are left to the ordinary ARG checks. Run only after
+ * node/edge and assignment-table validation have succeeded. */
+static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_validate_replay_arguments(
+    const shell_dep_graph_t *g, const shell_avl_node_t *names, uint32_t root,
+    const shell_dep_scalar_assignment_t *const *by_index,
+    const uint8_t *matched_tokens, shell_dep_graph_validation_t *r) {
+  uint32_t head[SHELL_DEP_MAX_NODES] = {0}, next[SHELL_DEP_MAX_EDGES];
+  for (uint32_t e = 0; e < g->edge_count; ++e) {
+    const shell_dep_edge_t *edge = &g->edges[e];
+    if (edge->type != SHELL_EDGE_ARG)
+      continue;
+    uint32_t owner =
+        g->nodes[edge->from].type == SHELL_NODE_CMD ? edge->from : edge->to;
+    next[e] = head[owner];
+    head[owner] = e + 1;
+  }
+  const shell_dep_scalar_assignment_t *latest[SHELL_MAX_GROUPS] = {0};
+  bool path_like[SHELL_MAX_GROUPS];
+  uint32_t assignment = 0;
+  for (uint32_t i = 0; i < g->node_count && r->valid; ++i) {
+    const shell_dep_node_t *node = &g->nodes[i];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    while (assignment < g->scalar_assignment_count &&
+           g->scalar_assignments[assignment].before_ordinal <=
+               node->execution_ordinal) {
+      const shell_dep_scalar_assignment_t *entry =
+          &g->scalar_assignments[assignment++];
+      latest[entry->variable_index] = entry;
+      path_like[entry->variable_index] =
+          dep_bytes_look_like_path(entry->value, entry->value_len);
+    }
+    const shell_dep_doc_t *documents[SHELL_DEP_MAX_TOKENS] = {0};
+    for (uint32_t link = head[i]; link; link = next[link - 1]) {
+      uint32_t e = link - 1;
+      const shell_dep_edge_t *edge = &g->edges[e];
+      uint32_t doc = edge->from == i ? edge->to : edge->from;
+      documents[matched_tokens[e]] = &g->nodes[doc].doc;
+    }
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    for (uint32_t w = 1; w < cmd->token_count; ++w) {
+      const char *word = cmd->tokens[w], *name;
+      size_t length = cmd->token_lens[w], name_length;
+      if (length >= 2 && word[0] == '"' && word[length - 1] == '"') {
+        ++word;
+        length -= 2;
+      }
+      if (!shell_source_word_parameter_name(word, length, &name, &name_length))
+        continue;
+      const shell_dep_scalar_assignment_t key = {
+          .name = name, .name_len = (uint32_t)name_length};
+      uint32_t found = root;
+      while (found) {
+        int order =
+            dep_validation_scalar_name_compare(by_index, found - 1, &key);
+        if (!order)
+          break;
+        found = order > 0 ? names[found - 1].left : names[found - 1].right;
+      }
+      const shell_dep_scalar_assignment_t *entry =
+          found ? latest[found - 1] : NULL;
+      const shell_dep_doc_t *doc = documents[w];
+      if (!entry || path_like[found - 1] != (doc != NULL) ||
+          (doc && (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
+                   doc->value_len != entry->value_len ||
+                   (doc->value != entry->value &&
+                    memcmp(doc->value, entry->value, entry->value_len))))) {
+        dep_validation_error(r, "CMD node %u: inconsistent replay argument %u",
+                             i, w);
+        break;
+      }
+    }
+  }
+}
+
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -26751,6 +26833,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   uint32_t document_open_witness[SHELL_DEP_MAX_NODES] = {0};
   uint32_t document_open_fd[SHELL_DEP_MAX_NODES] = {0};
   bool document_open_ambiguous[SHELL_DEP_MAX_NODES] = {0};
+  /* ARG edges that belong to a replay segment have one matched argv word. */
+  uint8_t replay_argument_token[SHELL_DEP_MAX_EDGES];
   for (uint32_t i = 0;
        i < g->edge_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
        i++) {
@@ -27219,14 +27303,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                           doc->value, doc->value_len);
       }
       break;
-    case SHELL_EDGE_ARG:
+    case SHELL_EDGE_ARG: {
+      uint32_t matched_token = 0;
       ok = dep_execution_ordinal(&g->nodes[e->from]) ==
                dep_execution_ordinal(&g->nodes[e->to]) &&
            dep_arg_edge_endpoints_valid(
                g, e, ft, tt, used_argument_tokens, physical_argument_tokens,
                resolved_argument_tokens,
                dep_validation_successor_start(
-                   g, &index, ft == SHELL_NODE_CMD ? e->from : e->to)) &&
+                   g, &index, ft == SHELL_NODE_CMD ? e->from : e->to),
+               &matched_token) &&
            !dep_expansion_failed_document(g, e->from) &&
            !dep_expansion_failed_document(g, e->to);
       if (ok) {
@@ -27238,6 +27324,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           ok = false;
           break;
         }
+        if (g->nodes[owner].execution_ordinal) {
+          replay_argument_token[i] = (uint8_t)matched_token;
+          if (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) {
+            ok = false;
+            break;
+          }
+        }
         if (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) {
           ok = doc->value && doc->value_len &&
                dep_bytes_look_like_path(doc->value, doc->value_len);
@@ -27247,6 +27340,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         }
       }
       break;
+    }
     case SHELL_EDGE_FILE_TEST:
       ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_DOC &&
            dep_file_observer_valid(&g->nodes[e->from].cmd,
@@ -27523,6 +27617,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           shell_dep_edge_type_name(e->type));
     }
   }
+
+  if (r.valid && previous_command_ordinal)
+    dep_validate_replay_arguments(g, scalar_names, scalar_root, by_index,
+                                  replay_argument_token, &r);
 
   /* A sole, redirect-free command cannot be skipped by an
    * enclosing control construct. For the narrowly proved static cases,

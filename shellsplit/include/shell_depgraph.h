@@ -1680,7 +1680,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * under truncation.
  *
  * Bounded replay command targets, scalar names and list connectors must
- * belong to the admitted loop subset.
+ * belong to the admitted loop subset. Replay admits one field per argument
+ * and no unresolved ARG documents. A whole scalar reference must agree with
+ * the latest assignment at that execution ordinal, including whether the
+ * assigned value requires an ARG observation.
  *
  * A resolved dynamic word may supply multiple pathname
  * fields, but cannot also retain an unresolved ARG for that same physical
