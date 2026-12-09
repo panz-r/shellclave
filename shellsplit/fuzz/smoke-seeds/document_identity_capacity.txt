@@ -1,0 +1,1 @@
+cd /workspace; cat './a//./b/.' >'./out//'; [[ -e './a//./b' ]]; cat <"$path"

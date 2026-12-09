@@ -1,0 +1,3 @@
+VA\
+R=one; export VA\
+R+=two; test -v VAR; [[ -v VAR ]]
