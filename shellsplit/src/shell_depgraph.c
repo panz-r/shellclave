@@ -25207,6 +25207,19 @@ static uint32_t dep_validation_list_root(uint32_t *parent, uint32_t node) {
   return node;
 }
 
+/* Index only distinct logical scalar names; repeated assignments to the
+ * same variable use a direct lookup rather than traversing the name tree. */
+static int dep_validation_scalar_name_compare(const void *context,
+                                              uint32_t index, const void *key) {
+  const shell_dep_scalar_assignment_t *const *by_index = context;
+  const shell_dep_scalar_assignment_t *a = by_index[index];
+  const shell_dep_scalar_assignment_t *b = key;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
+  if (a->name_len != b->name_len)
+    return a->name_len < b->name_len ? -1 : 1;
+  return memcmp(a->name, b->name, a->name_len);
+}
+
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -25244,16 +25257,40 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
        !g->node_count))
     dep_validation_error(&r, "scalar assignments require a complete graph");
   uint32_t previous_assignment = 0;
+  const shell_dep_scalar_assignment_t *by_index[SHELL_MAX_GROUPS] = {0};
+  shell_avl_node_t scalar_names[SHELL_MAX_GROUPS];
+  uint32_t scalar_root = 0;
   for (uint32_t i = 0; i < g->scalar_assignment_count; ++i) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
     const shell_dep_scalar_assignment_t *assignment = &g->scalar_assignments[i];
-    if (!assignment->name || !assignment->name_len || !assignment->value ||
+    if (!dep_logical_env_name_valid(assignment->name, assignment->name_len) ||
+        !assignment->value ||
+        memchr(assignment->value, '\0', assignment->value_len) ||
         assignment->variable_index >= SHELL_MAX_GROUPS ||
         !assignment->before_ordinal ||
         assignment->before_ordinal < previous_assignment ||
         assignment->before_ordinal > DEP_SCRIPT_UNROLL_LIMIT + 1) {
       dep_validation_error(&r, "invalid scalar assignment at index %u", i);
       break;
+    }
+    uint32_t variable = assignment->variable_index;
+    if (by_index[variable]) {
+      if (dep_validation_scalar_name_compare(by_index, variable, assignment)) {
+        dep_validation_error(&r, "scalar index %u has conflicting names",
+                             variable);
+        break;
+      }
+    } else {
+      by_index[variable] = assignment;
+      uint32_t match = 0;
+      scalar_root = shell_avl_insert(
+          scalar_names, scalar_root, variable + 1, SHELL_MAX_GROUPS,
+          dep_validation_scalar_name_compare, by_index, assignment, &match);
+      if (match != variable + 1) {
+        dep_validation_error(&r, "scalar name has conflicting indices at %u",
+                             i);
+        break;
+      }
     }
     previous_assignment = assignment->before_ordinal;
   }
@@ -26517,6 +26554,14 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
     }
   }
+
+  /* Replay assigns at the next segment ordinal, including a possible
+   * assignment at script exit. A later ordinal cannot be published. */
+  if (g->scalar_assignment_count &&
+      (!previous_command_ordinal ||
+       (previous_assignment &&
+        previous_assignment - 1 > previous_command_ordinal)))
+    dep_validation_error(&r, "scalar assignment lies beyond graph exit");
 
   if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS && !arithmetic_barrier &&
       (g->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC) &&
