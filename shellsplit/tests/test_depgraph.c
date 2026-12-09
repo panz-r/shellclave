@@ -3421,6 +3421,20 @@ TEST(stdin_code_kornshell_names) {
   pass_count++;
 }
 
+TEST(round6_cwd_alias_matching) {
+  static const startup_filename_case_t cases[] = {
+      {"bash script alpha beta gamma", "/dev", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash stdin", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash stdin", "/dev/other", SHELL_DEP_STDIN_CODE_NONE},
+      {"bash ../stdin", "/dev/other", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash ../../fd/0", "/dev/a/b", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash fd/0", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash dev/stdin", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
 /* Startup rcfiles can be selected by noninteractive remote-shell startup.
  * Do not assume -i is the only way to read an explicitly supplied rcfile. */
 TEST(bash_stdin_code_remote_rcfile) {
@@ -18959,6 +18973,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_startup_value_reexpansion);
   RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
+  RUN(round6_cwd_alias_matching);
   RUN(bash_stdin_code_remote_rcfile);
   RUN(bash_stdin_code_pretty_print_execution);
   RUN(bash_stdin_code_exec_invocation_name);

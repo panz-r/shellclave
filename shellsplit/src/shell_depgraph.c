@@ -1718,16 +1718,12 @@ static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(const dep_static_word_t *word,
     if (!suffix)
       return false;
   }
-  size_t cwd_len = cwd ? strlen(cwd) : 0;
+  size_t parents = 0;
   while (strncmp(suffix, "../", 3) == 0) {
     suffix += 3;
-    if (cwd) {
-      while (cwd_len > 1 && cwd[cwd_len - 1] != '/')
-        --cwd_len;
-      if (cwd_len > 1)
-        --cwd_len;
-    }
+    ++parents;
   }
+  size_t cwd_len = SIZE_MAX;
   size_t length = strlen(suffix);
   for (size_t i = 0; i < DEP_STDIN_FULL_ALIAS_COUNT; ++i) {
     const char *alias = dep_stdin_alias_paths[i];
@@ -1739,9 +1735,27 @@ static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(const dep_static_word_t *word,
     size_t prefix = alias_len - length - 1;
     if (alias[prefix] != '/' || strcmp(alias + prefix + 1, suffix) != 0)
       continue;
-    if (!cwd ||
-        (prefix == 0 ? cwd_len == 1 && cwd[0] == '/'
-                     : cwd_len == prefix && memcmp(cwd, alias, prefix) == 0))
+    if (!cwd)
+      return true;
+    /* Most operands cannot match any alias. Do not scan a potentially long
+     * inherited CWD for those, or for a suffix needing no parent traversal. */
+    if (!parents) {
+      size_t expected = prefix ? prefix : 1;
+      if (strncmp(cwd, alias, expected) == 0 && cwd[expected] == '\0')
+        return true;
+      continue;
+    }
+    if (cwd_len == SIZE_MAX) {
+      cwd_len = strlen(cwd);
+      for (size_t j = 0; j < parents; ++j) {
+        while (cwd_len > 1 && cwd[cwd_len - 1] != '/')
+          --cwd_len;
+        if (cwd_len > 1)
+          --cwd_len;
+      }
+    }
+    if (prefix == 0 ? cwd_len == 1 && cwd[0] == '/'
+                    : cwd_len == prefix && memcmp(cwd, alias, prefix) == 0)
       return true;
   }
   return false;
