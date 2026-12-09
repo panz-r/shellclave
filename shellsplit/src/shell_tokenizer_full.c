@@ -1024,7 +1024,7 @@ static bool consume_quoted_expansion(shell_tokenizer_state_t *state,
 
 static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     shell_tokenizer_state_t *state, shell_token_t *token,
-    bool public_diagnostics) {
+    bool public_diagnostics, bool coproc_operand) {
   memset(token, 0, sizeof(*token));
   token->type = SHELL_TOKEN_END;
   if ((state->input == NULL) || (state->position >= state->length)) {
@@ -1377,7 +1377,11 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
         !shell_source_find_balanced_parentheses(state->input, state->length,
                                                 after, &after))
       array = ARRAY_WORD_UNCLASSIFIED;
-    if (array == ARRAY_WORD_INDEXED || array == ARRAY_WORD_COMPOUND) {
+    /* COPROC WORD gives an indexed argument contextual word framing,
+     * not the pathname-suppression role of an assignment prefix. Compound
+     * arrays still need their own token. */
+    if ((array == ARRAY_WORD_INDEXED && !coproc_operand) ||
+        array == ARRAY_WORD_COMPOUND) {
       token->type = SHELL_TOKEN_ARRAY_ASSIGNMENT;
       token->start = state->input + state->position;
       token->length = after - state->position;
@@ -1745,6 +1749,8 @@ static size_t next_raw_position(const shell_tokenizer_state_t *state) {
 bool shell_tokenizer_pending_command(const shell_tokenizer_state_t *state) {
   return (state->lexical_case_phase == LEXICAL_PENDING_COMMAND ||
           state->lexical_case_phase == LEXICAL_PENDING_COPROC_BODY ||
+          state->lexical_case_phase ==
+              LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT ||
           state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY) &&
          next_raw_position(state) == state->lexical_case_data_end;
 }
@@ -1845,6 +1851,8 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
                                       shell_token_t *token, bool frame_cases) {
   shell_source_scope_frontier(state->input, state->position);
   bool pending = shell_tokenizer_pending_command(state);
+  bool coproc_operand = pending && state->lexical_case_phase ==
+                                       LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT;
   if (pending) {
     state->lexical_command_position = true;
     state->lexical_operand_end = 0;
@@ -1862,12 +1870,13 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     state->lexical_redirect_operand = false;
     state->lexical_prefix = 0;
   }
-  if (!shell_tokenizer_next_raw(state, token, frame_cases))
+  if (!shell_tokenizer_next_raw(state, token, frame_cases, coproc_operand))
     return false;
   /* A diagnostic continuation token may precede the pending command. Keep
    * the role until its actual source byte has been consumed. */
   if ((state->lexical_case_phase == LEXICAL_PENDING_COMMAND ||
        state->lexical_case_phase == LEXICAL_PENDING_COPROC_BODY ||
+       state->lexical_case_phase == LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT ||
        state->lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY) &&
       state->position > state->lexical_case_data_end) {
     state->lexical_case_phase = LEXICAL_CASE_NONE;
@@ -2074,6 +2083,20 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
                                           ? LEXICAL_PENDING_COPROC_BODY
                                           : LEXICAL_PENDING_FUNCTION_BODY;
           state->lexical_case_data_end = body;
+          if (keyword->kind == SHELL_KEYWORD_COPROC && body > start) {
+            size_t end;
+            if (shell_tokenizer_array_assignment_probe(
+                    state->input, state->length, body, true, &end) ==
+                ARRAY_WORD_INDEXED)
+              state->lexical_case_phase =
+                  LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT;
+            /* The optional WORD before a compound body still has the
+             * contextual subscript role of the first word after COPROC.
+             * Do not give the name reserved-word or timing roles. */
+            state->lexical_command_position = false;
+            state->lexical_prefix = LEXICAL_ASSIGNMENT_ALLOWED;
+            return true;
+          }
         } else if (frame_cases && keyword->kind == SHELL_KEYWORD_FUNCTION) {
           lexical_pending_function_declarator(state, start, true);
         }
@@ -2163,6 +2186,12 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       (token->type == SHELL_TOKEN_ARRAY_ASSIGNMENT ||
        shell_source_parse_scalar_assignment_word(
            token->start, state->length - token->position, &assignment));
+  if (coproc_operand && assignment_open && !assignment_word) {
+    size_t end;
+    assignment_word = shell_tokenizer_array_assignment_probe(
+                          state->input, state->length, token->position, true,
+                          &end) == ARRAY_WORD_INDEXED;
+  }
   /* A shorthand declarator requires a word in the function-name role. */
   if (at_command && !assignment_word &&
       state->lexical_case_phase == LEXICAL_CASE_NONE &&
@@ -2419,10 +2448,7 @@ static SHELL_NONNULL(1, 3) bool control_coproc_received_invalid(
         shell_source_match_pipeline_negator(input, length, at, &end) ||
         shell_source_match_plain_word(input, length, at, "}", 1, &end))
       return end < length;
-    size_t equals;
-    if (word || !shell_source_skip_shell_word(input, length, at, &end) ||
-        end == at ||
-        shell_source_assignment_equals(input + at, end - at, &equals))
+    if (word || !shell_source_coproc_name_word(input, length, at, &end))
       break;
     at = shell_source_skip_inline_continuations(input, length, end);
   }
@@ -2745,12 +2771,9 @@ static SHELL_NONNULL(1) shell_control_syntax_t
             !shell_source_compound_command_start(input, input_length, after))
           return SHELL_CONTROL_SYNTAX_INCOMPLETE;
         if (!shell_source_compound_command_start(input, input_length, after)) {
-          size_t word_end, equals;
-          if (shell_source_skip_shell_word(input, input_length, after,
-                                           &word_end) &&
-              word_end > after &&
-              !shell_source_assignment_equals(input + after, word_end - after,
-                                              &equals)) {
+          size_t word_end;
+          if (shell_source_coproc_name_word(input, input_length, after,
+                                            &word_end)) {
             size_t second = shell_source_skip_inline_continuations(
                 input, input_length, word_end);
             const shell_keyword_t *next =
@@ -6572,7 +6595,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     }
     closed_group_at_end = token.type == SHELL_TOKEN_GROUP_END;
     saw_loop = saw_loop || state.loop_depth > 0;
-    saw_coproc |= state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY;
+    saw_coproc |=
+        state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY ||
+        state.lexical_case_phase == LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT;
     saw_if = saw_if || state.if_depth > 0;
     saw_conditional =
         saw_conditional || token.type == SHELL_TOKEN_CONDITIONAL_COMMAND;
