@@ -3291,6 +3291,22 @@ shell_tokenizer_closed_process_syntax_status(const char *input, size_t length,
       NULL);
 }
 
+shell_error_t shell_tokenizer_received_child_fallback(const char *body,
+                                                      size_t length,
+                                                      size_t depth) {
+  shell_source_scope_t previous = shell_source_scope_begin(body, length);
+  shell_error_t error = shell_list_validate_substitutions(
+      body, length, depth, false, true, SHELL_LIST_END_RECEIVED_CHILD, NULL);
+  if (error == SHELL_OK &&
+      !full_redirect_operands_have_inline_boundaries(body, length, true))
+    error = SHELL_EPARSE;
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted())
+    error = SHELL_ETRUNC;
+  shell_source_scope_end(previous);
+  return error;
+}
+
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_received_child(const char *body, size_t length,
                                        size_t recursion_depth) {
@@ -3307,16 +3323,8 @@ static SHELL_NONNULL(1) shell_error_t
     /* The draft may stop before a malformed control header or body.
      * Validate received structural roles, without requiring the open
      * child to finish its last command or compound. */
-    shell_source_scope_t previous = shell_source_scope_begin(body, length);
-    shell_error_t error = shell_list_validate_substitutions(
-        body, length, recursion_depth + 1, false, true,
-        SHELL_LIST_END_RECEIVED_CHILD, NULL);
-    if (error == SHELL_OK &&
-        !full_redirect_operands_have_inline_boundaries(body, length, true))
-      error = SHELL_EPARSE;
-    shell_source_scope_end(previous);
-    if (error != SHELL_OK)
-      return error;
+    return shell_tokenizer_received_child_fallback(body, length,
+                                                   recursion_depth + 1);
   }
   return SHELL_OK;
 }

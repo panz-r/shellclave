@@ -198,6 +198,13 @@ shell_error_t shell_tokenizer_syntax_status(const char *input,
 shell_error_t shell_tokenizer_closed_process_syntax_status(
     const char *input, size_t length, size_t recursion_depth) SHELL_NONNULL(1);
 
+/* Check received child grammar after unsupported draft projection. EPARSE
+ * remains a coarse rejection, not a proof of invalid Bash syntax. */
+shell_error_t shell_tokenizer_received_child_fallback(const char *input,
+                                                      size_t length,
+                                                      size_t depth)
+    SHELL_NONNULL(1);
+
 typedef enum {
   SHELL_LOOP_FOR_LIST,
   SHELL_LOOP_WHILE,

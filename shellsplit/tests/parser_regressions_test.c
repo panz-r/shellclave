@@ -11324,6 +11324,36 @@ static bool case_recovery_preserves_operator_grammar(void) {
          ok;
 }
 
+/* Raw process children do not contribute executable metadata. That does
+ * not allow an unsupported prefix to suppress later grammar inspection. */
+static bool received_raw_process_unsupported_prefix(void) {
+  static const char *const invalid[] = {
+      "echo $(echo \"${x:-<(a=(x); |", "echo $(echo \"${x:-<(f() { :; }; |",
+      "echo $(echo \"${x:-<(case x in ?) :;; esac; |",
+      "echo $(echo ${x[<(a=(x); : && |",
+      "echo $(echo ${x:<(a=(x); if :; then |"};
+  static const char *const retained[] = {
+      "echo $(echo \"${x:-<(a=(x); echo hi",
+      "echo $(echo \"${x:-<(f() { :; }; echo hi",
+      "echo $(echo \"${x:-<(case x in ?) :;; esac; echo hi"};
+  bool ok = diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                    SHELL_TOKENIZE_EPARSE);
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_source_status_t status =
+        shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft);
+    /* The fallback rejection is coarse, not a new Bash-invalid proof. */
+    CHECK(status == SHELL_SOURCE_UNSUPPORTED && !draft.prefix_length);
+  }
+  for (size_t i = 0; i < sizeof(retained) / sizeof(*retained); ++i) {
+    CHECK(shell_parse_draft(retained[i], strlen(retained[i]), NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(draft.header_count == 2);
+  }
+  return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
+                                 SHELL_TOKENIZE_OK) &&
+         ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -11332,6 +11362,8 @@ int main(void) {
       {"control after compound if marker", control_after_compound_if_marker},
       {"case recovery preserves operator grammar",
        case_recovery_preserves_operator_grammar},
+      {"received raw process unsupported prefix",
+       received_raw_process_unsupported_prefix},
       {"round12 compound append subshell", round12_compound_append_subshell},
       {"round12 compound append brace", round12_compound_append_brace},
       {"round12 compound append child", round12_compound_append_child},
