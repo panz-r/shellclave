@@ -1064,7 +1064,7 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
   /* The previous token was a `>&` or `<&` operator waiting for its operand. */
   bool duplication_operand_pending = false;
 
-  while (pos < end && out->count < SHELL_DEP_MAX_TOKENS) {
+  while (pos < end) {
     bool plain_word = false;
     while (pos < end) {
       size_t continued = shell_source_skip_escaped_line_endings(cmd, end, pos);
@@ -1137,6 +1137,11 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
             cmd, redirect.operator_end, end);
       }
     }
+
+    /* Inline documents and erased continuations do not occupy token slots.
+     * At exact capacity, stop only on an additional retained token. */
+    if (out->count == SHELL_DEP_MAX_TOKENS)
+      return true;
 
     size_t process_open = 0;
     if ((cmd[pos] == '<' || cmd[pos] == '>') &&
@@ -1222,7 +1227,7 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
       }
     }
 
-    if (pos > tok_start && out->count < SHELL_DEP_MAX_TOKENS) {
+    if (pos > tok_start) {
       out->tokens[out->count].start = cmd + tok_start;
       out->tokens[out->count].len = pos - tok_start;
       out->count++;
@@ -1236,9 +1241,7 @@ static bool scan_tokens(const char *cmd, uint32_t range_start,
       }
     }
   }
-  while (pos < end && shell_source_space((unsigned char)cmd[pos]))
-    pos++;
-  return pos < end;
+  return false;
 }
 
 /* --- TOKEN CLASSIFICATION HELPERS --- */
@@ -8195,9 +8198,11 @@ static SHELL_NONNULL(1) uint8_t
          (status->redirect_scopes & DEP_REDIRECT_CHILD ? DEP_UNDO_CHILD : 0);
 }
 
-static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
-    const shell_dep_graph_t *graph, const dep_parse_context_t *context,
-    uint32_t owner, dep_snapshot_source_t **prepared) {
+static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
+    dep_snapshot_fd_operations(const shell_dep_graph_t *graph,
+                               const dep_parse_context_t *context,
+                               uint32_t owner,
+                               dep_snapshot_source_t **prepared) {
   dep_snapshot_frame_t *frame = context->snapshot;
   dep_route_workspace_t *workspace = context->workspace;
   dep_snapshot_index_edges(graph, frame);
@@ -8206,7 +8211,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
       slot == UINT32_MAX ? 0 : workspace->snapshot_sources[slot].op_count;
   if (slot == UINT32_MAX) {
     if (workspace->snapshot_source_count == SHELL_DEP_MAX_NODES)
-      return false;
+      return SHELL_DEP_ETRUNC;
     slot = workspace->snapshot_source_count++;
     frame->prepared_source[owner] = slot;
     dep_snapshot_source_t *source = &workspace->snapshot_sources[slot];
@@ -8220,21 +8225,25 @@ static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
       uint32_t start = context->fast->groups[group].end;
       uint32_t length =
           context->execution->pipeline.group_tail[group].redirect_end - start;
-      if (scan_tokens(context->cmd, start, length, SHELL_COMMAND_SIMPLE,
-                      &source->tokens))
-        return false;
+      bool overflow = scan_tokens(context->cmd, start, length,
+                                  SHELL_COMMAND_SIMPLE, &source->tokens);
+      if (source->tokens.malformed)
+        return SHELL_DEP_EPARSE;
+      if (overflow)
+        return SHELL_DEP_ETRUNC;
     }
     bool invalid_dup = false;
     bool stopped = context->owner_assignment_stop[owner] != UINT32_MAX;
-    if ((!stopped &&
-         !dep_add_prepared_dup_operations(
-             context->cmd, source->tokens, source->ops, &source->op_count,
-             sizeof(source->ops) / sizeof(source->ops[0]), &invalid_dup)) ||
-        invalid_dup)
-      return false;
+    if (!stopped &&
+        !dep_add_prepared_dup_operations(
+            context->cmd, source->tokens, source->ops, &source->op_count,
+            sizeof(source->ops) / sizeof(source->ops[0]), &invalid_dup))
+      return SHELL_DEP_ETRUNC;
+    if (invalid_dup)
+      return SHELL_DEP_EPARSE;
     if (dep_owner_pipe_both(context, owner)) {
       if (source->op_count == sizeof(source->ops) / sizeof(source->ops[0]))
-        return false;
+        return SHELL_DEP_ETRUNC;
       source->ops[source->op_count++] = dep_pipe_both_operation();
     }
     dep_prepare_fd_close_history(source->ops, source->op_count);
@@ -8283,10 +8292,10 @@ static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
         source->test = shell_source_scratch_take_array(
             1, sizeof(*source->test), _Alignof(shell_test_program_t));
         if (!source->test)
-          return false;
+          return SHELL_DEP_EWORKSPACE;
         if (!shell_test_compile_conditional(context->cmd, &condition,
                                             source->test))
-          return false;
+          return SHELL_DEP_EPARSE;
       }
     }
     source->undo_observable = dep_owner_observes_undo(
@@ -8324,9 +8333,10 @@ static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
     source->stdin_redirect |= input && item->target_fd != SHELL_DEP_FD_NAMED;
     uint32_t document = input ? item->from : item->to;
     const char *spelling = dep_document_source(&graph->nodes[document]);
-    if (!spelling ||
-        source->op_count == sizeof(source->ops) / sizeof(source->ops[0]))
-      return false;
+    if (!spelling)
+      return SHELL_DEP_EPARSE;
+    if (source->op_count == sizeof(source->ops) / sizeof(source->ops[0]))
+      return SHELL_DEP_ETRUNC;
     source->deferred_document =
         source->deferred_document ||
         graph->nodes[document].doc.kind == SHELL_DOC_HEREDOC;
@@ -8359,7 +8369,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
           owner, context->process_routes, &source->process_route_cursor,
           source->ops, &source->op_count,
           sizeof(source->ops) / sizeof(source->ops[0])))
-    return false;
+    return SHELL_DEP_ETRUNC;
   if (source->op_count != prepared_count) {
     dep_prepare_fd_operation_resets(
         source->ops + prepared_count, source->op_count - prepared_count,
@@ -8384,7 +8394,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_snapshot_fd_operations(
     }
   }
   *prepared = source;
-  return true;
+  return SHELL_DEP_OK;
 }
 static SHELL_NONNULL(1, 2) bool dep_import_route_alternatives(
     dep_route_state_t *state, dep_route_journal_t *changes,
@@ -12167,8 +12177,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (frame->execution[owner] != DEP_EXECUTION_NEVER) {
     dep_snapshot_source_t *prepared;
     uint32_t op_count = 0, completed;
-    if (!dep_snapshot_fd_operations(graph, context, owner, &prepared))
-      return SHELL_DEP_EPARSE;
+    shell_dep_error_t preparation_error =
+        dep_snapshot_fd_operations(graph, context, owner, &prepared);
+    if (preparation_error != SHELL_DEP_OK)
+      return preparation_error;
     if (!dep_snapshot_process_words(context, prepared, entry, owner, false))
       return SHELL_DEP_ETRUNC;
     shell_dep_error_t error = dep_snapshot_operand_table(
@@ -12309,10 +12321,11 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     if (dep_coverage_effects_blocked(context, frame->owners[index].start))
       frame->execution[owner] = DEP_EXECUTION_NEVER;
     dep_snapshot_source_t *prepared;
-    if (frame->execution[owner] != DEP_EXECUTION_NEVER &&
-        !dep_snapshot_fd_operations(graph, context, owner, &prepared))
-      return SHELL_DEP_EPARSE;
     if (frame->execution[owner] != DEP_EXECUTION_NEVER) {
+      shell_dep_error_t preparation_error =
+          dep_snapshot_fd_operations(graph, context, owner, &prepared);
+      if (preparation_error != SHELL_DEP_OK)
+        return preparation_error;
       if (!dep_source_variables_supported(prepared, &selected, changes,
                                           context->fast))
         return SHELL_DEP_EPARSE;
@@ -12366,8 +12379,10 @@ static SHELL_NONNULL(1, 3, 7) shell_dep_error_t
 
   workspace->journal.diagnostic_owner = current_owner;
   dep_snapshot_source_t *prepared;
-  if (!dep_snapshot_fd_operations(graph, context, current_owner, &prepared))
-    return SHELL_DEP_EPARSE;
+  shell_dep_error_t preparation_error =
+      dep_snapshot_fd_operations(graph, context, current_owner, &prepared);
+  if (preparation_error != SHELL_DEP_OK)
+    return preparation_error;
   if (!dep_snapshot_process_words(context, prepared, entry, current_owner,
                                   false))
     return SHELL_DEP_ETRUNC;
@@ -12460,8 +12475,10 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     }
   } else {
     dep_snapshot_source_t *source;
-    if (!dep_snapshot_fd_operations(graph, context, owner, &source))
-      return SHELL_DEP_EPARSE;
+    shell_dep_error_t preparation_error =
+        dep_snapshot_fd_operations(graph, context, owner, &source);
+    if (preparation_error != SHELL_DEP_OK)
+      return preparation_error;
     source->entry_diagnostic = true;
   }
   return SHELL_DEP_OK;
@@ -12605,8 +12622,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     return SHELL_DEP_OK;
   }
   dep_snapshot_source_t *prepared;
-  if (!dep_snapshot_fd_operations(graph, context, owner, &prepared))
-    return SHELL_DEP_EPARSE;
+  shell_dep_error_t preparation_error =
+      dep_snapshot_fd_operations(graph, context, owner, &prepared);
+  if (preparation_error != SHELL_DEP_OK)
+    return preparation_error;
   if (prepared->setup_needs_walk || prepared->read.active) {
     uint32_t table;
     shell_dep_error_t error = dep_snapshot_phase_table(
@@ -15359,8 +15378,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     uint32_t source_event = dep_owner_event(context, owner);
     dep_route_state_t selected_state = frame->event_entry[source_event];
     dep_snapshot_source_t *stdin_source;
-    if (!dep_snapshot_fd_operations(graph, context, owner, &stdin_source))
-      return SHELL_DEP_EPARSE;
+    shell_dep_error_t preparation_error =
+        dep_snapshot_fd_operations(graph, context, owner, &stdin_source);
+    if (preparation_error != SHELL_DEP_OK)
+      return preparation_error;
     /* `exec` changes its current shell's descriptor table whenever it runs.
      * In a conditional list that table is only available to a proven `&&`
      * success continuation; it must not be promoted into `persistent`. */
@@ -19789,15 +19810,12 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     const shell_group_t *group = &fast_result.groups[i];
     /* The parser disables a group whose extent it cut off at a capacity.
      * No node can stand for it, yet its events remain in the stream. */
-    if (group->end <= group->start || group->end > cmd_len) {
-      out->status |= SHELL_DEP_STATUS_TRUNCATED;
-      return SHELL_DEP_ETRUNC;
-    }
-    /* Every later pass needs an endpoint for each group. */
-    if (out->node_count >= max_nodes) {
-      out->status |= SHELL_DEP_STATUS_TRUNCATED;
-      return SHELL_DEP_ETRUNC;
-    }
+    if (group->end <= group->start || group->end > cmd_len)
+      return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+    /* Every later pass needs an endpoint for each group. No group in this
+     * preconstruction inventory has had its body or descriptor setup walked. */
+    if (out->node_count >= max_nodes)
+      return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     uint32_t node_index = out->node_count++;
     group_node[i] = node_index;
     node_group[node_index] = i;
@@ -19964,9 +19982,19 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     if ((range->type & (SHELL_TYPE_HEREDOC | SHELL_TYPE_HERESTRING)) != 0)
       continue;
 
+    uint16_t trailing_group = execution.pipeline.trailing_group[si];
+    int32_t group = trailing_group == UINT16_MAX ? -1 : trailing_group;
+    if (group < 0 || group_node[group] == UINT32_MAX)
+      continue;
+
     dep_token_list_t tokens = {0};
-    if (scan_tokens(cmd, range->start, range->len, range->kind, &tokens) ||
-        tokens.malformed || tokens.count == 0)
+    bool overflow =
+        scan_tokens(cmd, range->start, range->len, range->kind, &tokens);
+    if (tokens.malformed)
+      return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+    if (overflow)
+      return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+    if (tokens.count == 0)
       continue;
 
     bool redirect_only = true;
@@ -19982,11 +20010,6 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                    : 1;
     }
     if (!redirect_only)
-      continue;
-
-    uint16_t trailing_group = execution.pipeline.trailing_group[si];
-    int32_t group = trailing_group == UINT16_MAX ? -1 : trailing_group;
-    if (group < 0 || group_node[group] == UINT32_MAX)
       continue;
 
     prebuilt_group_tail[si] = true;
