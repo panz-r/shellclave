@@ -1963,6 +1963,10 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * connector. Construction derives membership from the
  * parser-produced ranges; an unchanged parse and its matching immutable
  * source are caller preconditions, not independently revalidated input.
+ * In the complete flat static subset with no redirects, the first command
+ * agrees with the initial CWD. A direct unnegated absolute-path cd success
+ * continuation agrees with its decoded logical target when fallback is
+ * excluded within the word-verification bound.
  */
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) SHELL_NONNULL(1);
