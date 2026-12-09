@@ -2518,9 +2518,9 @@ static SHELL_NONNULL(1) shell_control_syntax_t
   for (;;) {
     /* Capture the iterator's forward adjacency history before it publishes
      * this token's end. A token can be just one fragment of a shell word. */
-    size_t preceding_word_end = state.lexical_operand_end;
-    bool after_compound = state.lexical_compound_end;
     bool pending_command = shell_tokenizer_pending_command(&state);
+    size_t preceding_word_end = pending_command ? 0 : state.lexical_operand_end;
+    bool after_compound = state.lexical_compound_end;
     bool pending_coproc = pending_command && state.lexical_case_phase ==
                                                  LEXICAL_PENDING_COPROC_BODY;
     size_t prior_case_depth = cases.depth;
@@ -3816,14 +3816,15 @@ static shell_error_t shell_list_validate_substitutions(
     int prior_if_depth = tokenizer.if_depth;
     int prior_brace_depth = tokenizer.brace_group_depth;
     size_t prior_case_depth = cases.depth;
-    bool prior_command = tokenizer.lexical_command_position ||
-                         shell_tokenizer_pending_command(&tokenizer);
+    bool pending_command = shell_tokenizer_pending_command(&tokenizer);
+    bool prior_command = tokenizer.lexical_command_position || pending_command;
     bool prior_compound = tokenizer.lexical_compound_end;
     int prior_paren_depth = tokenizer.paren_depth;
-    uint8_t prior_prefix = shell_tokenizer_pending_command(&tokenizer)
-                               ? LEXICAL_ASSIGNMENT_ALLOWED
-                               : tokenizer.lexical_prefix;
-    size_t prior_word_end = tokenizer.lexical_operand_end;
+    uint8_t prior_prefix =
+        pending_command ? LEXICAL_ASSIGNMENT_ALLOWED : tokenizer.lexical_prefix;
+    /* The lexer resets adjacency at a pending body boundary, even when
+     * its opening '(' immediately follows the function/coprocess name. */
+    size_t prior_word_end = pending_command ? 0 : tokenizer.lexical_operand_end;
     bool prior_redirect = tokenizer.lexical_redirect_operand;
     bool have_token = shell_tokenizer_next_case_structured(&tokenizer, &cases,
                                                            &token, &words);
