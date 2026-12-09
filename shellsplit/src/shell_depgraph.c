@@ -19231,15 +19231,19 @@ static SHELL_NONNULL(1, 3) const shell_dep_for_binding_t *dep_for_find_binding(
 /* A composition may concatenate ordinary quoted and unquoted fragments.
  * Every unprotected literal byte and unquoted substituted byte must be
  * inert under default IFS and pathname expansion. No substituted bytes
- * are interpreted as source. ANSI-C fragments mixed with parameters and
- * locale-translated quotes remain outside this subset. */
-enum { DEP_LOOP_WORD_PARAMETER_LIMIT = 16 };
+ * are interpreted as source. Only proved constant arithmetic is allowed.
+ * ANSI-C fragments mixed with expansions and locale-translated quotes
+ * remain outside this subset. */
+enum { DEP_LOOP_WORD_FRAGMENT_LIMIT = 16 };
 
 typedef struct {
-  shell_word_fragment_view_t fragments[DEP_LOOP_WORD_PARAMETER_LIMIT];
-  const char *values[DEP_LOOP_WORD_PARAMETER_LIMIT];
-  size_t lengths[DEP_LOOP_WORD_PARAMETER_LIMIT];
-  size_t identities[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  shell_word_fragment_view_t fragments[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  const char *values[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  size_t lengths[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  size_t identities[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  /* Numeric expansions have a small owned decimal representation. Other
+   * transforms borrow a contiguous slice of the binding or source. */
+  char decimal[DEP_LOOP_WORD_FRAGMENT_LIMIT][3 * sizeof(uint64_t) + 2];
   size_t count, payload;
 } dep_loop_composition_t;
 
@@ -19272,37 +19276,156 @@ static SHELL_NONNULL(1, 4, 5, 6) bool dep_for_composition_gap(
   return true;
 }
 
-/* The only operator operands admitted here are inert ASCII literal bytes.
- * Unknown entry variables are not assumed unset. With a known-set binding,
- * '-' tests unsetness, ':' also tests nullness, and '+' selects the alternate
- * word on the opposite predicate. No operand may execute or modify state. */
-static SHELL_NONNULL(1, 3, 4, 5, 6, 7) bool dep_for_parameter_operand(
-    const char *text, size_t length, const char **name, size_t *name_length,
-    char *op, const char **operand, size_t *operand_length) {
-  *op = 0;
-  *operand = text + length;
-  *operand_length = 0;
-  if (shell_source_word_parameter_name(text, length, name, name_length))
-    return true;
-  if (length < 5 || text[0] != '$' || text[1] != '{' ||
-      text[length - 1] != '}' ||
-      !(shell_ascii_alpha((unsigned char)text[2]) || text[2] == '_'))
+/* Literal operands and constant indices only. In particular, never pass a
+ * substring index to Bash arithmetic or treat an unknown binding as unset. */
+typedef struct {
+  const char *name, *operand;
+  size_t name_length, operand_length, offset, limit;
+  char op;
+  bool bounded;
+} dep_loop_parameter_t;
+
+static SHELL_NONNULL(1, 3, 4) bool dep_for_decimal_index(const char *text,
+                                                         size_t end, size_t *at,
+                                                         size_t *value) {
+  size_t start = *at;
+  if (start == end || !shell_ascii_digit((unsigned char)text[start]))
     return false;
-  size_t at = 3;
-  while (at < length - 1 &&
+  size_t n = 0;
+  do {
+    unsigned digit = (unsigned)(text[(*at)++] - '0');
+    if (n > (UINT32_MAX - digit) / 10u)
+      return false;
+    n = 10u * n + digit;
+  } while (*at < end && shell_ascii_digit((unsigned char)text[*at]));
+  /* Bash evaluates indices arithmetically: leading zero denotes octal.
+   * Admit only canonical decimal literals, not arithmetic expressions. */
+  if (*at - start > 1 && text[start] == '0')
+    return false;
+  *value = n;
+  return true;
+}
+
+static SHELL_NONNULL(1, 3) bool dep_for_parameter_operand(
+    const char *text, size_t length, dep_loop_parameter_t *parameter) {
+  *parameter = (dep_loop_parameter_t){0};
+  if (shell_source_word_parameter_name(text, length, &parameter->name,
+                                       &parameter->name_length))
+    return true;
+  if (length < 5 || text[0] != '$' || text[1] != '{' || text[length - 1] != '}')
+    return false;
+  size_t end = length - 1, start = 2;
+  bool measure = text[start] == '#';
+  start += measure;
+  if (start == end ||
+      !(shell_ascii_alpha((unsigned char)text[start]) || text[start] == '_'))
+    return false;
+  size_t at = start + 1;
+  while (at < end &&
          (shell_ascii_alnum((unsigned char)text[at]) || text[at] == '_'))
     ++at;
-  *name = text + 2;
-  *name_length = at - 2;
-  bool colon = at < length - 1 && text[at] == ':';
-  at += colon;
-  if (at >= length - 1 || (text[at] != '-' && text[at] != '+'))
+  parameter->name = text + start;
+  parameter->name_length = at - start;
+  if (measure) {
+    parameter->op = 'L';
+    return at == end;
+  }
+  if (at == end)
     return false;
-  /* Uppercase-like tags distinguish the two null-testing forms. */
-  *op = text[at++] == '-' ? (colon ? 'D' : '-') : (colon ? 'A' : '+');
-  *operand = text + at;
-  *operand_length = length - 1 - at;
-  return dep_for_plain_bytes(*operand, *operand_length);
+  bool colon = text[at] == ':';
+  at += colon;
+  if (at == end)
+    return false;
+  char op = text[at];
+  if (colon && shell_ascii_digit((unsigned char)op)) {
+    parameter->op = 'S';
+    if (!dep_for_decimal_index(text, end, &at, &parameter->offset))
+      return false;
+    if (at < end && text[at] == ':') {
+      ++at;
+      parameter->bounded = true;
+      if (!dep_for_decimal_index(text, end, &at, &parameter->limit))
+        return false;
+    }
+    return at == end;
+  }
+  ++at;
+  if (op == '-' || op == '+') {
+    parameter->op = op == '-' ? (colon ? 'D' : '-') : (colon ? 'A' : '+');
+  } else if (!colon && (op == '#' || op == '%')) {
+    /* For a literal pattern, shortest and longest removal coincide. */
+    parameter->op = op;
+    if (at < end && text[at] == op)
+      ++at;
+  } else {
+    return false;
+  }
+  parameter->operand = text + at;
+  parameter->operand_length = end - at;
+  return dep_for_plain_bytes(parameter->operand, parameter->operand_length);
+}
+
+/* Character counting/slicing is independent of the C/POSIX or UTF-8
+ * executor locale only for ASCII. Charge the scan even when a short slice
+ * is selected. Literal affix matching uses the same conservative domain. */
+static SHELL_NONNULL(1) bool dep_for_ascii_value(const char *value,
+                                                 size_t length) {
+  if (!shell_source_work_charge(length))
+    return false;
+  for (size_t i = 0; i < length; ++i)
+    if ((unsigned char)value[i] >= 128)
+      return false;
+  return true;
+}
+
+/* Format a proved magnitude without using the embedding process's locale.
+ * The caller supplies one composition-plan decimal slot. */
+static SHELL_NONNULL(3, 4) const
+    char *dep_for_decimal_value(uint64_t magnitude, bool negative,
+                                char *decimal, size_t *length) {
+  char *end = decimal + 3 * sizeof(uint64_t) + 2;
+  char *digits = end;
+  do {
+    *--digits = (char)('0' + magnitude % 10);
+    magnitude /= 10;
+  } while (magnitude);
+  if (negative)
+    *--digits = '-';
+  *length = (size_t)(end - digits);
+  return digits;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_parameter_select(
+    const dep_loop_parameter_t *parameter, const char **value, size_t *length,
+    char *decimal) {
+  char op = parameter->op;
+  if (op == '+' || (op == 'A' && *length) || (op == 'D' && !*length)) {
+    *value = parameter->operand;
+    *length = parameter->operand_length;
+  } else if (op == 'A') {
+    *length = 0;
+  } else if (op == 'L' || op == 'S' || op == '#' || op == '%') {
+    if (!dep_for_ascii_value(*value, *length))
+      return false;
+    if (op == 'L') {
+      *value = dep_for_decimal_value(*length, false, decimal, length);
+    } else if (op == 'S') {
+      size_t offset = parameter->offset < *length ? parameter->offset : *length;
+      *value += offset;
+      *length -= offset;
+      if (parameter->bounded && parameter->limit < *length)
+        *length = parameter->limit;
+    } else {
+      size_t n = parameter->operand_length;
+      if (n <= *length && !memcmp(*value + (op == '%' ? *length - n : 0),
+                                  parameter->operand, n)) {
+        if (op == '#')
+          *value += n;
+        *length -= n;
+      }
+    }
+  }
+  return true;
 }
 
 /* A plan is allocation-free: it can also replay the published scalar state
@@ -19322,36 +19445,40 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   bool quoted_word = false;
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &parameter)) {
-    const char *name, *operand;
-    size_t name_length, operand_length;
-    char op;
-    if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        (parameter.quote && parameter.quote != '"') ||
-        !dep_for_parameter_operand(
-            word->start + parameter.start, parameter.after - parameter.start,
-            &name, &name_length, &op, &operand, &operand_length) ||
+    if ((parameter.quote && parameter.quote != '"') ||
         !dep_for_composition_gap(word->start, cursor, parameter.start, &quote,
                                  &quoted_word, &plan->payload, NULL, NULL) ||
         quote != parameter.quote)
       return SHELL_DEP_EPARSE;
-    if (plan->count == DEP_LOOP_WORD_PARAMETER_LIMIT)
+    if (plan->count == DEP_LOOP_WORD_FRAGMENT_LIMIT)
       return SHELL_DEP_EUNMODELED;
-    const shell_dep_for_binding_t *binding =
-        dep_for_find_binding(variables, variable_count, name, name_length);
-    if (!binding)
-      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                           : SHELL_DEP_EPARSE;
-    const char *selected = binding->word.first;
-    size_t selected_length = binding->word.first_length;
-    if (op == '+' || (op == 'A' && selected_length) ||
-        (op == 'D' && !selected_length)) {
-      selected = operand;
-      selected_length = operand_length;
-    } else if (op == 'A') {
-      selected_length = 0;
+    const char *selected;
+    size_t selected_length, identity;
+    char *decimal = plan->decimal[plan->count];
+    if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
+      dep_loop_parameter_t selection;
+      if (!dep_for_parameter_operand(word->start + parameter.start,
+                                     parameter.after - parameter.start,
+                                     &selection))
+        return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                             : SHELL_DEP_EPARSE;
+      const shell_dep_for_binding_t *binding = dep_for_find_binding(
+          variables, variable_count, selection.name, selection.name_length);
+      if (!binding)
+        return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                             : SHELL_DEP_EPARSE;
+      selected = binding->word.first;
+      selected_length = binding->word.first_length;
+      identity = binding->source_start;
+      if (!dep_for_parameter_select(&selection, &selected, &selected_length,
+                                    decimal))
+        return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                             : SHELL_DEP_EPARSE;
+    } else {
+      return SHELL_DEP_EPARSE;
     }
-    if (!quote && (!default_ifs || (selected == binding->word.first &&
-                                    !binding->word.loop_plain)))
+    if (!quote &&
+        (!default_ifs || !dep_for_plain_bytes(selected, selected_length)))
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
     if (selected_length > SIZE_MAX - plan->payload)
@@ -19361,7 +19488,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     plan->fragments[i] = parameter;
     plan->values[i] = selected;
     plan->lengths[i] = selected_length;
-    plan->identities[i] = binding->source_start;
+    plan->identities[i] = identity;
     cursor = parameter.after;
   }
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
@@ -19468,7 +19595,7 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   size_t name_length;
   if (!shell_source_next_word_fragment(word->start, word->len, &scan,
                                        &parameter))
-    return SHELL_DEP_EPARSE;
+    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
   if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
       !shell_source_word_parameter_name(word->start + parameter.start,
                                         parameter.after - parameter.start,
@@ -19609,8 +19736,8 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t dep_loop_body_arguments(
         (range->type != SHELL_TYPE_SIMPLE &&
          range->type != SHELL_TYPE_SEMICOLON &&
          range->type != SHELL_TYPE_PIPELINE) ||
-        (range->features &
-         ~(SHELL_FEAT_VARS | SHELL_FEAT_PIPELINE | SHELL_FEAT_ANSI_C_QUOTE)))
+        (range->features & ~(SHELL_FEAT_VARS | SHELL_FEAT_PIPELINE |
+                             SHELL_FEAT_ANSI_C_QUOTE | SHELL_FEAT_ARITH)))
       goto failed;
     bool token_limit =
         scan_tokens(body, range->start, range->len, range->kind, &tokens);
