@@ -3421,6 +3421,25 @@ TEST(stdin_code_kornshell_names) {
   pass_count++;
 }
 
+TEST(round6_dynamic_startup_write_through) {
+  static const startup_filename_case_t cases[] = {
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null \"$cmd\" "
+       "-vBASH_ENV /dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null \"$cmd\" "
+       "-v BASH_ENV /dev/stdin; bash -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export BASH_ENV=/dev/null; BASH_ENV=/dev/null \"$cmd\" "
+       "0 BASH_ENV -0; bash -c :",
+       "/dev/fd", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"export ENV=/dev/null; ENV=/dev/null \"$cmd\" "
+       "-vENV /dev/stdin; bash --posix -i -c :",
+       "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
 TEST(round6_cwd_alias_matching) {
   static const startup_filename_case_t cases[] = {
       {"bash script alpha beta gamma", "/dev", SHELL_DEP_STDIN_CODE_NONE},
@@ -18974,6 +18993,7 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(round6_cwd_alias_matching);
+  RUN(round6_dynamic_startup_write_through);
   RUN(bash_stdin_code_remote_rcfile);
   RUN(bash_stdin_code_pretty_print_execution);
   RUN(bash_stdin_code_exec_invocation_name);
