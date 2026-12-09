@@ -942,8 +942,13 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         shell_source_match_logical_punctuation(source, length, position, "<<",
                                                &operator_after);
         shell_source_pending_heredoc_t pending;
-        shell_source_parse_heredoc_delimiter(source, length, &operator_after,
-                                             &pending);
+        /* The redirect visitor already established the operand span. A
+         * failed delimiter replay leaves pending.word_length at received EOF,
+         * not the extent of the admitted word. Do not publish that spelling
+         * or pass it to the complete-word quote scanner. */
+        if (!shell_source_parse_heredoc_delimiter(source, length,
+                                                  &operator_after, &pending))
+          return false;
         doc->delimiter_word = (shell_source_span_t){
             (uint32_t)(base + (size_t)(pending.word - source)),
             (uint32_t)pending.word_length};

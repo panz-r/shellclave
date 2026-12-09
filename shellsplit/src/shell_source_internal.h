@@ -893,7 +893,7 @@ shell_source_parse_heredoc_delimiter(const char *input, size_t length,
 
 typedef struct {
   unsigned char *bytes; /* NULL measures the decoded representation. */
-  size_t length;
+  size_t length, capacity;
 } shell_source_heredoc_decode_t;
 
 static inline SHELL_NONNULL(2) void shell_source_heredoc_decode_byte(
@@ -901,7 +901,7 @@ static inline SHELL_NONNULL(2) void shell_source_heredoc_decode_byte(
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_HEREDOC_PREPARATION);
 #endif
-  if (decoded->bytes)
+  if (decoded->bytes && decoded->length < decoded->capacity)
     decoded->bytes[decoded->length] = byte;
   decoded->length++;
 }
@@ -1097,9 +1097,12 @@ static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
                                            i))
       return shell_source_prepare_literal_heredoc(pending, delimiter);
   }
-  shell_source_heredoc_decode_t measure = {NULL, 0};
+  shell_source_heredoc_decode_t measure = {0};
   bool has_ansi =
       shell_source_decode_heredoc(pending, &measure, &delimiter->quoted);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted())
+    return false;
   delimiter->length = measure.length;
   /* With no quote removal or ANSI-C translation, the flat spelling can
    * only lose continuations. Equal length then proves byte identity. */
@@ -1112,10 +1115,16 @@ static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
       (unsigned char *)shell_source_scratch_take(measure.length);
   if (!bytes)
     return false;
-  shell_source_heredoc_decode_t fill = {bytes, 0};
+  shell_source_heredoc_decode_t fill = {.bytes = bytes,
+                                        .capacity = measure.length};
   bool quoted;
-  /* The same immutable spelling and emitter fill exactly the measured bytes. */
+  /* Resource-limited lexical replay need not follow the measure pass. Keep
+   * the emitter bounded and never expose an incompletely initialized span. */
   (void)shell_source_decode_heredoc(pending, &fill, &quoted);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted() || fill.length != measure.length ||
+      quoted != delimiter->quoted)
+    return false;
   delimiter->bytes = bytes;
   return true;
 }
@@ -1226,6 +1235,9 @@ static inline SHELL_NONNULL(1, 4) shell_source_heredoc_frame_t
   size_t mark = shell_source_scratch_mark();
   shell_source_heredoc_delimiter_t delimiter;
   if (!shell_source_prepare_heredoc(pending, &delimiter)) {
+    /* The raw received suffix is retained, but without a prepared delimiter
+     * none of it has been classified as body rather than closing spelling. */
+    frame.confirmed_end = body_start;
     shell_source_scratch_release(mark);
     return frame;
   }

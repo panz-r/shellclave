@@ -495,10 +495,14 @@ literal_prepare_word(literal_word_t word) {
                     (literal_output_t){literal_remove_byte, &remove});
   unsigned char *bytes = shell_source_scratch_take(measure.length);
   if (bytes) {
-    shell_source_heredoc_decode_t fill = {bytes, 0};
+    shell_source_heredoc_decode_t fill = {.bytes = bytes,
+                                          .capacity = measure.length};
     remove = (shell_source_heredoc_remove_t){&fill, word.quoted, false, '\0'};
     literal_emit_word(word.spelling.first,
                       (literal_output_t){literal_remove_byte, &remove});
+    if (fill.length != measure.length || shell_source_work_exhausted() ||
+        shell_source_scratch_exhausted() || shell_source_structural_exhausted())
+      bytes = NULL;
   }
   return (shell_source_heredoc_delimiter_t){bytes, measure.length, word.quoted};
 }
