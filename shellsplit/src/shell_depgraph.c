@@ -1696,8 +1696,12 @@ static SHELL_NONNULL(1) bool dep_stdin_fd_zero_alias(
  * from it before comparing path components. NULL denotes an unknown CWD. */
 static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(const dep_static_word_t *word,
                                                  const char *cwd) {
+  /* Every conventional alias ends in stdin or 0. No other terminal
+   * component can become one of those names by lexical normalization. */
   if (!word->length || word->head[0] == '/' ||
-      dep_stdin_requires_directory(word))
+      dep_stdin_requires_directory(word) ||
+      (!dep_static_word_names(word, "stdin") &&
+       !dep_static_word_names(word, "0")))
     return false;
   char path[DEP_WORD_HEAD + 1];
   const char *suffix = path;
