@@ -156,8 +156,14 @@ static SHELL_NONNULL(1) shell_source_status_t
                                                  &after_operator, &partial);
         if (status == SHELL_HEREDOC_WORD_INCOMPLETE)
           return SHELL_SOURCE_COMPLETE;
-        if (status == SHELL_HEREDOC_WORD_INVALID)
-          return SHELL_SOURCE_UNSUPPORTED;
+        if (status == SHELL_HEREDOC_WORD_INVALID) {
+          /* An unframeable delimiter makes later body/code roles unknown.
+           * If all remaining bytes are ASCII there is no byte-domain
+           * question: leave the grammar diagnosis to the parser, just as
+           * in the ASCII-only fast path. */
+          return ascii_span(source, op, length) ? SHELL_SOURCE_COMPLETE
+                                                : SHELL_SOURCE_UNSUPPORTED;
+        }
         if (status == SHELL_HEREDOC_WORD_MISSING) {
           /* Byte admission does not diagnose this grammar error or invent a
            * body. Keep checking later code/data islands; the collector will
