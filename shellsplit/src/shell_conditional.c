@@ -599,12 +599,12 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
   if (!shell_source_match_logical_punctuation(s, n, start, "[[", &p))
     return r;
   p = shell_source_skip_escaped_line_endings(s, n, p);
-  if (p == n ||
-      (!shell_source_space((unsigned char)s[p]) && !strchr(";|&()<>", s[p])))
+  if (p < n && !shell_source_space((unsigned char)s[p]) &&
+      !strchr(";|&()<>", s[p]))
     return r;
   /* A process substitution continues the word, so `[[<(cmd)` is an ordinary
    * command word and only a separated `[[ <(cmd)` opens a conditional. */
-  if ((s[p] == '<' || s[p] == '>') &&
+  if (p < n && (s[p] == '<' || s[p] == '>') &&
       shell_source_process_substitution_open(s, n, p, NULL))
     return r;
   r.content = p;
