@@ -5085,25 +5085,29 @@ static inline SHELL_NONNULL(1) const shell_source_expansion_scope_t
   return ansi && ansi->ansi_after > ansi->ansi_end + 1 ? ansi : NULL;
 }
 
-/* Requires an active clipped fragment from shell_source_clipped_ansi().
- * A decoded prefix ending inside an expansion requires reconstructed source.
- * Decline its semantics, but keep complete raw ANSI-C framing. Every popped
- * scope is discarded once; there is no source-prefix or parent-stack search. */
-static inline SHELL_NONNULL(1) void shell_source_discard_clipped_ansi(
+/* A complete raw ANSI-C fragment can own scopes that require translation.
+ * Discard only the fragment's scopes and resume at its raw closing quote.
+ * Requires an active owner from shell_source_active_ansi(). */
+static inline SHELL_NONNULL(1) void shell_source_discard_ansi(
     shell_source_substitution_scan_t *scan) {
   shell_source_expansion_scope_t *scope = &scan->scope;
-  unsigned owner = scope->ansi_end && scope->ansi_after > scope->ansi_end + 1
-                       ? scan->scope_count
-                       : scope->ansi_owner - 1;
+  unsigned owner = scope->ansi_end && scope->ansi_after ? scan->scope_count
+                                                        : scope->ansi_owner - 1;
   while (scan->scope_count > owner) {
     if (scope->closer == ')')
       --scan->arithmetic_depth;
     *scope = scan->scopes[--scan->scope_count];
   }
-  scan->has_ansi_nul = true;
   scan->position = scope->ansi_after;
   scope->ansi_end = scope->ansi_after = 0;
   scan->unfinished.body_start = 0;
+}
+
+/* Requires an active clipped fragment from shell_source_clipped_ansi(). */
+static inline SHELL_NONNULL(1) void shell_source_discard_clipped_ansi(
+    shell_source_substitution_scan_t *scan) {
+  scan->has_ansi_nul = true;
+  shell_source_discard_ansi(scan);
 }
 
 /* Owner identity for a child about to push the current scope. Translation
@@ -5141,6 +5145,23 @@ static inline void
 shell_source_clear_expansion_prefix(shell_source_expansion_scope_t *scope) {
   scope->expansion_prefix = 0;
   scope->translated_prefix = false;
+}
+
+/* A wholly contained executable child requiring ANSI translation is opaque
+ * for diagnostic consumers. Its raw quote boundary is known independently
+ * of the translated grammar, so the remaining received operand is not lost.
+ * Children crossing the fragment boundary still require reconstructed source.
+ */
+static inline SHELL_NONNULL(1, 2) bool shell_source_resume_translated_ansi_child(
+    shell_source_substitution_scan_t *scan,
+    const shell_source_expansion_scope_t *ansi, size_t child_after) {
+  if (!scan->diagnostic_opaque_ansi_operand || scan->code_visitor ||
+      scan->parameter_visitor || child_after > ansi->ansi_end)
+    return false;
+  shell_source_discard_ansi(scan);
+  shell_source_clear_expansion_prefix(&scan->scope);
+  scan->code_start = scan->position;
+  return true;
 }
 
 static inline bool
@@ -5594,8 +5615,12 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       }
       if (ansi && (substitution_after > ansi->ansi_end ||
                    shell_source_ansi_child_needs_translation(
-                       input, position + 1, substitution_after - 1)))
+                       input, position + 1, substitution_after - 1))) {
+        if (shell_source_resume_translated_ansi_child(scan, ansi,
+                                                      substitution_after))
+          continue;
         return SHELL_SOURCE_SCAN_UNSUPPORTED;
+      }
       shell_source_clear_expansion_prefix(scope);
       scan->code_start = substitution_after;
       *start = position;
@@ -5709,8 +5734,12 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       }
       if (ansi && (substitution_after > ansi->ansi_end ||
                    shell_source_ansi_child_needs_translation(
-                       input, open + 1, substitution_after - 1)))
+                       input, open + 1, substitution_after - 1))) {
+        if (shell_source_resume_translated_ansi_child(scan, ansi,
+                                                      substitution_after))
+          continue;
         return SHELL_SOURCE_SCAN_UNSUPPORTED;
+      }
       shell_source_clear_expansion_prefix(scope);
       scan->code_start = substitution_after;
       *start = position;
@@ -5747,8 +5776,12 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       }
       if (ansi && (substitution_after > ansi->ansi_end ||
                    shell_source_ansi_child_needs_translation(
-                       input, open + 1, substitution_after - 1)))
+                       input, open + 1, substitution_after - 1))) {
+        if (shell_source_resume_translated_ansi_child(scan, ansi,
+                                                      substitution_after))
+          continue;
         return SHELL_SOURCE_SCAN_UNSUPPORTED;
+      }
       shell_source_clear_expansion_prefix(scope);
       scan->code_start = substitution_after;
       *start = position;
