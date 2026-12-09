@@ -3408,6 +3408,16 @@ static SHELL_NONNULL(1) shell_error_t
   while (shell_source_next_array_element(body, length, &elements, &element)) {
     if (!element.word && complete)
       return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
+    /* An unquoted element-leading '[' owns a bracket frame even without
+     * a following assignment operator. A complete-source validator cannot
+     * treat an unmatched opener as an ordinary array element. */
+    if (require_complete && body[element.start] == '[' &&
+        element.value == element.start) {
+      size_t after;
+      if (!shell_source_skip_array_subscript(body, length, element.start,
+                                             &after))
+        return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
+    }
     shell_error_t error = shell_list_validate_substitution_span(
         body + element.start, element.end - element.start, depth,
         require_complete);
