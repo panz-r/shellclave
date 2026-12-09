@@ -1318,6 +1318,16 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_framed_parameter(
 
 static inline SHELL_NONNULL(4) bool shell_source_skip_array_subscript(
     const char *input, size_t length, size_t position, size_t *after);
+/* Deprecated $[...] arithmetic is outside semantic admission. Its brackets
+ * still own whitespace and shell punctuation. This is only a lexical frame. */
+static inline SHELL_NONNULL(1, 4) bool shell_source_skip_legacy_arithmetic(
+    const char *input, size_t length, size_t position, size_t *after) {
+  size_t open;
+  return position < length && input[position] == '$' &&
+         shell_source_logical_next_is(input, length, position, '[', &open) &&
+         shell_source_skip_array_subscript(input, length, open, after);
+}
+
 static inline bool shell_source_skip_shell_word(const char *input,
                                                 size_t length, size_t position,
                                                 size_t *after);
@@ -2685,6 +2695,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
     if (shell_source_skip_pid_parameter(input, length, position, cursor))
       continue;
     if (c == '$' &&
+        shell_source_logical_next_is(input, length, position, '[', NULL)) {
+      if (!shell_source_skip_legacy_arithmetic(input, length, position, cursor))
+        return SHELL_SOURCE_DECL_MALFORMED;
+      state->word_boundary = state->prefix_open = state->command_start = false;
+      continue;
+    }
+    if (c == '$' &&
         shell_source_logical_next_is(input, length, position, '{', NULL)) {
       if (!shell_source_skip_framed_parameter(input, length, position, cursor))
         return SHELL_SOURCE_DECL_MALFORMED;
@@ -3072,6 +3089,13 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
       /* Leave a newline visible for deferred heredoc-body processing. */
       size_t line_end = shell_source_line_end(input, length, position);
       position = line_end == length ? length - 1 : line_end - 1;
+    } else if (c == '$' && shell_source_logical_next_is(input, length, position,
+                                                        '[', NULL)) {
+      size_t arithmetic_after = 0;
+      if (!shell_source_skip_legacy_arithmetic(input, length, position,
+                                               &arithmetic_after))
+        return false;
+      position = arithmetic_after - 1;
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
       size_t arithmetic_after = 0;
@@ -3900,6 +3924,15 @@ static inline SHELL_NONNULL(1, 4) shell_source_parameter_frame_t
       position = parameter_after;
       continue;
     }
+    if (c == '$' && next < length && input[next] == '[') {
+      size_t arithmetic_after = 0;
+      if (!shell_source_skip_legacy_arithmetic(input, length, position,
+                                               &arithmetic_after))
+        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+      unsupported = true;
+      position = arithmetic_after;
+      continue;
+    }
     size_t arithmetic_open = 0;
     if (shell_source_dollar_arithmetic_open(input, length, position,
                                             &arithmetic_open)) {
@@ -3990,6 +4023,10 @@ static inline SHELL_NONNULL(4, 5) bool shell_source_skip_double_quote_expansion(
   }
   if (c != '$')
     return true;
+  if (shell_source_logical_next_is(input, length, position, '[', NULL)) {
+    *recognized = true;
+    return shell_source_skip_legacy_arithmetic(input, length, position, after);
+  }
   if (shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
     *recognized = true;
     return shell_source_skip_framed_dollar_parens(input, length, position,
@@ -4915,6 +4952,7 @@ typedef struct {
    * Distinguish invalid received parameter syntax from those lexical-only
    * cases so diagnostic admission need not discard established errors. */
   bool malformed_parameter;
+  bool legacy_arithmetic;
   /* Grammar callers also inspect raw process-substitution syntax in
    * parameter operands whose expansion semantics suppress that process.
    * Such an event is validation-only; resume the ordinary semantic walk
@@ -5469,8 +5507,10 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
      * and parentheses become outer list syntax or manufacture a syntax-error
      * judgment. Semantic consumers already decline unsupported arithmetic. */
     if (c == '$' &&
-        shell_source_logical_next_is(input, length, position, '[', NULL))
+        shell_source_logical_next_is(input, length, position, '[', NULL)) {
+      scan->legacy_arithmetic = ansi == NULL;
       return SHELL_SOURCE_SCAN_MALFORMED;
+    }
     if (scope->arithmetic_scope && c == '[')
       scan->has_arrays = true;
     if (!scope->heredoc && c == '$' && !scope->in_double_quote &&
@@ -5767,6 +5807,7 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
   for (;;) {
     size_t limit_epoch = shell_source_scan_limit_epoch;
     scan->malformed_parameter = false;
+    scan->legacy_arithmetic = false;
     shell_source_scan_status_t status = shell_source_next_word_expansion_body(
         input, length, scan, &event_start, &event_after, &event_kind);
     if (limit_epoch != shell_source_scan_limit_epoch) {
@@ -5953,6 +5994,15 @@ static inline bool shell_source_skip_shell_word_impl(const char *input,
                                                   &quoted))
         return false;
       position = quoted;
+      continue;
+    }
+    if (c == '$' &&
+        shell_source_logical_next_is(input, length, position, '[', NULL)) {
+      size_t arithmetic_after = 0;
+      if (!shell_source_skip_legacy_arithmetic(input, length, position,
+                                               &arithmetic_after))
+        return false;
+      position = arithmetic_after;
       continue;
     }
     if (c == '$' &&
