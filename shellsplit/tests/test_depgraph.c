@@ -19320,13 +19320,14 @@ static uint32_t lowered_argument_file(const shell_dep_graph_t *graph,
   return UINT32_MAX;
 }
 
-TEST(lowered_signed_substrings) {
+TEST(lowered_substrings_and_star_trims) {
   static const struct {
     const char *expression;
     const char *expected;
   } cases[] = {
       {"${x: -2}", "p/de"},  {"${x:2:-1}", "p/cd"},   {"${x: +1:+2}", "p/bc"},
-      {"${x: -9:-1}", "p/"}, {"${x: -0}", "p/abcde"},
+      {"${x: -9:-1}", "p/"}, {"${x: -0}", "p/abcde"}, {"${x#a*}", "p/bcde"},
+      {"${x##a*}", "p/"},    {"${x%*e}", "p/abcd"},   {"${x%%*e}", "p/"},
   };
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
@@ -20981,7 +20982,7 @@ int main(int argc, char **argv) {
   RUN(validation_checks_combined_pipe_in_lowered_loop);
   RUN(validation_lowered_commands_preserve_cwd);
   RUN(validation_requires_standard_routes_for_lowered_commands);
-  RUN(lowered_signed_substrings);
+  RUN(lowered_substrings_and_star_trims);
   RUN(validation_rejects_stale_lowered_path);
   RUN(validation_requires_lowered_path_arguments);
   RUN(validation_requires_bound_lowered_arguments);

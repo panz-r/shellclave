@@ -92,6 +92,43 @@ inline bool value_record(const shell_dep_word_value_t &value) {
  * with wrong/missing
  * bytes, and 1 for agreement. Compare directly against the retained payload
  * so repeated large values do not require another expanded allocation. */
+/* Independent one-star oracle: enumerate candidate lengths, rather than
+ * searching for the moving flank in the production scan direction. */
+inline std::string trim_reference(const std::string &value,
+                                  const std::string &pattern, bool prefix,
+                                  bool longest) {
+  auto star = pattern.find('*');
+  if (star == std::string::npos) {
+    if (value.size() < pattern.size())
+      return value;
+    const size_t start = prefix ? 0 : value.size() - pattern.size();
+    if (value.compare(start, pattern.size(), pattern) != 0)
+      return value;
+    return prefix ? value.substr(pattern.size()) : value.substr(0, start);
+  }
+  auto matches = [&](const std::string &candidate) {
+    auto suffix = pattern.substr(star + 1);
+    return candidate.size() >= pattern.size() - 1 &&
+           candidate.compare(0, star, pattern, 0, star) == 0 &&
+           candidate.compare(candidate.size() - suffix.size(), suffix.size(),
+                             suffix) == 0;
+  };
+  bool found = false;
+  size_t removed = 0;
+  for (size_t n = 0; n <= value.size(); ++n) {
+    if (matches(prefix ? value.substr(0, n) : value.substr(value.size() - n))) {
+      found = true;
+      removed = n;
+      if (!longest)
+        break;
+    }
+  }
+  if (!found)
+    return value;
+  return prefix ? value.substr(removed)
+                : value.substr(0, value.size() - removed);
+}
+
 inline int scalar_word(const char *word, size_t length,
                        const shell_dep_scalar_assignment_t *const *state,
                        const shell_dep_scalar_fact_kind_t *kinds,
@@ -158,7 +195,7 @@ inline int scalar_word(const char *word, size_t length,
       while (p < end && subsequent(word[p]))
         ++p;
       size_t name_length = p - start;
-      bool colon = false, bounded = false;
+      bool colon = false, bounded = false, longest = false;
       char op = measure ? 'L' : 0;
       size_t operand_start = p, operand_length = 0;
       int64_t slice_start = 0, slice_length = 0;
@@ -201,14 +238,22 @@ inline int scalar_word(const char *word, size_t length,
           } else {
             op = word[p++];
             if (!colon && (op == '#' || op == '%')) {
-              if (p < end && word[p] == op)
+              if (p < end && word[p] == op) {
+                longest = true;
                 ++p;
+              }
             } else if (op != '-' && op != '+') {
               return 0;
             }
             operand_start = p;
-            while (p < end && plain(word[p]))
+            bool star = false;
+            while (p < end) {
+              if ((op == '#' || op == '%') && word[p] == '*' && !star)
+                star = true;
+              else if (!plain(word[p]))
+                break;
               ++p;
+            }
             operand_length = p - operand_start;
           }
         }
@@ -251,8 +296,11 @@ inline int scalar_word(const char *word, size_t length,
               selected.assign(word + operand_start, operand_length);
           } else if (op == '-' && !nonempty) {
             // A selected original value is known empty in this category.
-          } else if (op == 'S' && set && bounded && !slice_length) {
-            // Every character sequence has an empty zero-length slice.
+          } else if ((op == 'S' && set && bounded && !slice_length) ||
+                     (set && (op == '#' || op == '%') && longest &&
+                      operand_length == 1 && word[operand_start] == '*')) {
+            // Every character sequence has an empty zero-length slice or
+            // is removed entirely by the longest all-matching pattern.
           } else {
             equal = false;
             break;
@@ -285,7 +333,9 @@ inline int scalar_word(const char *word, size_t length,
         } else if (op == '+') {
           selected_length = 0;
         } else if (op == 'L' || op == 'S' || op == '#' || op == '%') {
-          if (!std::all_of(selected, selected + selected_length,
+          if (!((op == '#' || op == '%') && longest && operand_length == 1 &&
+                word[operand_start] == '*') &&
+              !std::all_of(selected, selected + selected_length,
                            [](unsigned char ch) { return ch < 128; }))
             return 0;
           if (op == 'L') {
@@ -307,19 +357,17 @@ inline int scalar_word(const char *word, size_t length,
               selected += start;
               selected_length = static_cast<size_t>(stop - start);
             }
-          } else if (operand_length <= selected_length) {
-            if (op == '#' &&
-                std::equal(word + operand_start,
-                           word + operand_start + operand_length, selected)) {
-              selected += operand_length;
-              selected_length -= operand_length;
-            } else if (op == '%' &&
-                       std::equal(word + operand_start,
-                                  word + operand_start + operand_length,
-                                  selected + selected_length -
-                                      operand_length)) {
-              selected_length -= operand_length;
-            }
+          } else {
+            // Bound the deliberately simple enumerating oracle for fuzz inputs.
+            if (selected_length > 512 &&
+                memchr(word + operand_start, '*', operand_length))
+              return 0;
+            decimal = trim_reference(
+                std::string(selected, selected_length),
+                std::string(word + operand_start, operand_length), op == '#',
+                longest);
+            selected = decimal.data();
+            selected_length = decimal.size();
           }
         }
         if (!quoting &&
