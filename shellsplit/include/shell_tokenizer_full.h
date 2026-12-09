@@ -37,7 +37,9 @@ typedef enum {
   SHELL_TOKEN_PIPE,         // stdout pipe operator
   SHELL_TOKEN_REDIRECT_IN,  // Input redirection
   SHELL_TOKEN_REDIRECT_OUT, // Output redirection
-  SHELL_TOKEN_REDIRECT_ERR, // Error redirection
+  /* Legacy lexical category: explicit numeric > redirects and >&
+   * redirects, regardless of descriptor. It is not a stderr test. */
+  SHELL_TOKEN_REDIRECT_ERR,
   SHELL_TOKEN_REDIRECT_APPEND, // Append redirection
   SHELL_TOKEN_SEMICOLON,       // Command separator
   SHELL_TOKEN_AND,             // Logical AND
@@ -90,7 +92,8 @@ typedef struct {
   size_t length;           // Length of token
   size_t position;         // Position in original string
   bool is_quoted;          // Quote syntax owned by this lexical token
-  bool is_escaped;         // True if token contains escapes
+  bool is_escaped;         // Escape syntax owned by this lexical token;
+                           // not escapes in opaque child expressions/lists
   size_t group_depth;      // Enclosing command-group nesting depth
   uint8_t group_kinds;     // shell_group_kind_t bitset of enclosing groups
 } shell_token_t;
