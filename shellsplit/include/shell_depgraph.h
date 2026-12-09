@@ -1797,7 +1797,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * the bounded direct parameter scanner establishes its reference names.
  * For an isolated, complete, redirect-free command, bounded static proofs
  * also require the corresponding ARG, filesystem and single-primary numeric
- * or terminal ENV_READ observations. These narrow checks are not a general
+ * or terminal ENV_READ observations, including when a TIME node measures
+ * that sole command. These narrow checks are not a general
  * completeness proof for arbitrary retained graphs. Only the initial CWD
  * identity may have an empty spelling in a complete graph.
  * A retained assignment precedes its owner's argv or belongs to a modeled
@@ -1915,7 +1916,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * retain byte flow or a CWD transition when provably skipped. Its timing
  * report must be unavailable, whereas a timed stage with retained body
  * flow cannot have an exclusively unavailable report. These flat proofs
- * also cover static foreground unpiped lists with argument-only FILE docs.
+ * also cover graphs with argument-only FILE docs: those documents do not
+ * install descriptors.
  * An endpoint also has at most one
  * outgoing list connector, except that distinct AND and OR successors can
  * represent an if condition's alternatives. An AND/OR pair requires a
@@ -1980,8 +1982,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * excluded within the word-verification bound. Static direct external
  * stages retain their list/pipeline connectivity. Unconditional external
  * foreground pipelines retain the standard stream routes; reached unpiped
- * asynchronous stages retain the modeled input alternative. The same narrow
- * proof requires literal pathname ARG observations independently of byte flow.
+ * asynchronous stages retain both modeled input alternatives. The same narrow
+ * proof requires literal pathname ARG observations independently of byte flow
+ * and does not rely on every FILE document already having an ARG edge.
  */
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) SHELL_NONNULL(1);

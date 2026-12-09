@@ -23985,12 +23985,21 @@ static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
   return true;
 }
 
+/* A reserved closing word cannot immediately follow a nonseparator byte.
+ * A physical newline may be a continuation or a comment/document boundary;
+ * leave that ambiguity to grammar replay rather than rejecting valid groups. */
+static SHELL_NONNULL(1) bool dep_group_closer_boundary(const char *source,
+                                                       size_t position) {
+  return position && shell_source_word_separator(source[position - 1]);
+}
+
 /* Check the boundary spellings of a nonempty group span. */
 static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
     const shell_dep_group_t *group) {
   switch (group->kind) {
   case SHELL_GROUP_BRACE:
     return group->start[group->length - 1] == '}' &&
+           dep_group_closer_boundary(group->start, group->length - 1) &&
            shell_source_match_plain_word(group->start, group->length, 0, "{", 1,
                                          NULL);
   case SHELL_GROUP_SUBSHELL: {
@@ -24007,6 +24016,7 @@ static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
     size_t before_i =
         shell_source_skip_inline_continuations_backward(group->start, end - 1);
     return before_i && group->start[before_i - 1] == 'f' &&
+           dep_group_closer_boundary(group->start, before_i - 1) &&
            shell_source_match_plain_word(group->start, group->length, 0, "if",
                                          2, NULL);
   }
@@ -24019,7 +24029,8 @@ static SHELL_NONNULL(1) bool dep_group_delimiters_valid(
         return false;
     }
     size_t keyword_end;
-    if (!shell_source_match_plain_word(group->start, group->length, 0, "case",
+    if (!dep_group_closer_boundary(group->start, position) ||
+        !shell_source_match_plain_word(group->start, group->length, 0, "case",
                                        4, &keyword_end))
       return false;
     uintptr_t base = (uintptr_t)group->start;
@@ -28219,7 +28230,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                   replay_argument_token, &r);
 
   /* A sole, redirect-free command cannot be skipped by an
-   * enclosing control construct. For the narrowly proved static cases,
+   * enclosing control construct. A TIME node measures the sole command,
+   * not a separate execution stage. For the narrowly proved static cases,
    * require observations, not just agreement of edges that are retained. */
   uint32_t isolated_command = UINT32_MAX;
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
@@ -28231,8 +28243,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         isolated = sole == UINT32_MAX;
         sole = i;
       } else if (node->type == SHELL_NODE_GROUP ||
-                 node->type == SHELL_NODE_ENDPOINT ||
-                 node->type == SHELL_NODE_TIME)
+                 node->type == SHELL_NODE_ENDPOINT)
         isolated = false;
     }
     if (isolated && sole != UINT32_MAX) {
@@ -28309,7 +28320,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
 
   /* In a complete flat graph with one brace/subshell group, static argv
    * and no expansion sites or descriptor operands, an execution span
-   * inside the group must be one of its direct members. */
+   * inside the group must be one of its direct members. Argument-only FILE
+   * observations do not interfere with that proof. */
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
     uint32_t group_id = UINT32_MAX;
     bool plain_group = true;
@@ -28320,8 +28332,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                       (node->group.kind == SHELL_GROUP_BRACE ||
                        node->group.kind == SHELL_GROUP_SUBSHELL);
         group_id = i;
-      } else if (node->type == SHELL_NODE_DOC ||
-                 node->type == SHELL_NODE_ENDPOINT) {
+      } else if (node->type == SHELL_NODE_ENDPOINT ||
+                 (node->type == SHELL_NODE_DOC &&
+                  !(node->doc.kind == SHELL_DOC_FILE &&
+                    index.argument_owner_count[i]))) {
         plain_group = false;
       } else if (node->type == SHELL_NODE_CMD) {
         const shell_dep_cmd_t *cmd = &node->cmd;
@@ -28379,18 +28393,19 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     /* In a flat, entirely static, redirect-free graph there is no way to
      * close or duplicate a descriptor, create a substitution pipe, or change
      * the initial standard-descriptor occupancy. Use this deliberately narrow
-     * proof rather than assuming every routed PIPE is syntactic. */
-    bool plain_streams = true, argument_docs = false, complex_streams = false;
+     * proof rather than assuming every routed PIPE is syntactic. A FILE
+     * with no descriptor or predicate use does not disprove this subset:
+     * removing an ARG edge must not disable verification of that edge. */
+    bool plain_streams = true, complex_streams = false;
     for (uint32_t i = 0; i < g->node_count && plain_streams; ++i) {
       const shell_dep_node_t *node = &g->nodes[i];
       if (node->type == SHELL_NODE_GROUP || node->type == SHELL_NODE_ENDPOINT ||
           (node->type == SHELL_NODE_DOC &&
            !(node->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
-           !(node->doc.kind == SHELL_DOC_FILE &&
-             index.argument_owner_count[i]))) {
+           !(node->doc.kind == SHELL_DOC_FILE && !index.doc_opened[i] &&
+             !index.file_test_count[i] &&
+             !index.comparison_operand_count[i]))) {
         plain_streams = false;
-      } else if (node->type == SHELL_NODE_DOC) {
-        argument_docs |= index.argument_owner_count[i] != 0;
       } else if (node->type == SHELL_NODE_CMD) {
         const shell_dep_cmd_t *cmd = &node->cmd;
         complex_streams |= cmd->backgrounded ||
@@ -28407,9 +28422,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         }
       }
     }
-    /* Argument-only FILE observations do not install a descriptor. Admit
-     * them for simple foreground lists, not for pipeline/async proofs. */
-    if (plain_streams && !(argument_docs && complex_streams)) {
+    /* Argument-only FILE observations do not install a descriptor and do
+     * not invalidate the static stream proof. */
+    if (plain_streams) {
       bool skipped[SHELL_DEP_MAX_NODES] = {false};
       uint32_t command_count = 0, known_cwd = UINT32_MAX;
       bool cwd_changes = false, known_absolute = false;
@@ -28638,11 +28653,11 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 &r, "CMD node %u: missing external pipeline route", i);
           /* Only unpiped asynchronous commands have this independently
            * established input alternative. Do not infer it for a private
-           * pipeline or for a conditionally skipped stage. */
-          if (command_count > 1 && cmd->backgrounded &&
-              !index.pipe_predecessor_node[i] &&
-              !index.pipe_successor_node[i] && inherited_input[i] &&
-              !async_input[i])
+           * pipeline or for a conditionally skipped stage. Prove the entry
+           * route independently of both retained input alternatives. */
+          if (cmd->backgrounded && !index.pipe_predecessor_node[i] &&
+              !index.pipe_successor_node[i] &&
+              (!inherited_input[i] || !async_input[i]))
             dep_validation_error(&r, "CMD node %u: missing asynchronous input",
                                  i);
           /* Static pathname arguments are independent of byte flow. This
