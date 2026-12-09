@@ -1,0 +1,6 @@
+  # comment with a final backslash \
+  printf '%s' "$x"'#literal' \
+    next # skipped comment ; | >
+
+  :
+  # comment at EOF

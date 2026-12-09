@@ -188,28 +188,50 @@ static bool tokenizer_token_is_structural_prefix(
   return false;
 }
 
+/* A projection may be empty only at the sequence level (an empty case).
+ * It must never hide an invented empty record or a token with a bad borrow. */
+static bool tokenizer_records_valid(const char *input, size_t length,
+                                    const shell_command_t *commands,
+                                    size_t count) {
+  if ((commands == nullptr) != (count == 0))
+    return false;
+  size_t previous_end = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const shell_command_t &command = commands[i];
+    if (!command.tokens || !command.token_count ||
+        command.start_pos < previous_end ||
+        command.start_pos >= command.end_pos || command.end_pos > length)
+      return false;
+    size_t token_end = command.start_pos;
+    for (size_t j = 0; j < command.token_count; ++j) {
+      const shell_token_t &token = command.tokens[j];
+      if (token.type < SHELL_TOKEN_COMMAND || token.type == SHELL_TOKEN_END ||
+          token.type >= SHELL_TOKEN_TYPE_COUNT || token.position < token_end ||
+          token.position > command.end_pos || !token.length ||
+          token.length > command.end_pos - token.position ||
+          token.start != input + token.position)
+        return false;
+      token_end = token.position + token.length;
+    }
+    previous_end = command.end_pos;
+  }
+  return true;
+}
+
 static bool tokenizer_iterated_matches_structured(
     const char *input, size_t length,
     const std::vector<shell_token_t> &iterated, const shell_command_t *commands,
     size_t command_count,
     const std::vector<tokenizer_structural_prefix_span> &structural_prefixes =
         {}) {
-  if (!input || !commands || command_count == 0)
+  if (!input || command_count == 0 ||
+      !tokenizer_records_valid(input, length, commands, command_count))
     return false;
 
   std::vector<const shell_token_t *> structured;
   for (size_t i = 0; i < command_count; i++) {
-    if (commands[i].start_pos > commands[i].end_pos ||
-        commands[i].end_pos > length)
-      return false;
-    for (size_t token = 0; token < commands[i].token_count; token++) {
-      const shell_token_t &item = commands[i].tokens[token];
-      if (item.position < commands[i].start_pos ||
-          item.position > commands[i].end_pos ||
-          item.length > commands[i].end_pos - item.position)
-        return false;
-      structured.push_back(&item);
-    }
+    for (size_t token = 0; token < commands[i].token_count; token++)
+      structured.push_back(&commands[i].tokens[token]);
   }
 
   /* Compare both streams in source order.  A mismatch is acceptable only for
@@ -1777,6 +1799,19 @@ static int test_fixed_oracles(void) {
     if (!tokenizer_iterated_matches_structured(source, length, lexical, &record,
                                                1))
       return fixed_oracle_failure(__LINE__);
+    shell_command_t empty_record = {};
+    empty_record.start_pos = empty_record.end_pos = length;
+    const shell_command_t extra[] = {record, empty_record};
+    if (tokenizer_iterated_matches_structured(source, length, lexical, extra,
+                                              2))
+      return fixed_oracle_failure(__LINE__);
+    std::vector<shell_token_t> bad_borrow = lexical;
+    bad_borrow[0].start = nullptr;
+    record.tokens = bad_borrow.data();
+    if (tokenizer_iterated_matches_structured(source, length, lexical, &record,
+                                              1))
+      return fixed_oracle_failure(__LINE__);
+    record.tokens = lexical.data();
     for (size_t omitted = 0; omitted < lexical.size(); omitted++) {
       std::vector<shell_token_t> damaged = lexical;
       damaged.erase(damaged.begin() + omitted);
@@ -6046,6 +6081,8 @@ static bool tokenizer_matches_case_projection(
       tokenizer_invariant_failure(reason, position);
     return false;
   };
+  if (!tokenizer_records_valid(input, length, commands, command_count))
+    return mismatch("invalid case record shape or borrow", 0);
   std::vector<const shell_token_t *> expected;
   uint32_t range = 0;
   bool stage_open = false;
@@ -6203,6 +6240,25 @@ static int test_iterator_workspace_isolation(const char *input, size_t length) {
   return 0;
 }
 
+/* Independent byte accounting: the raw iterator emits continuations and LF,
+ * and skips only horizontal blanks, comments and deferred heredoc bodies.
+ * Do not consult the token classifier to decide whether a gap is trivia. */
+static bool tokenizer_raw_trivia(const char *input, size_t start, size_t end) {
+  while (start < end && (input[start] == ' ' || input[start] == '\t'))
+    ++start;
+  if (start < end && input[start] == '#') {
+    while (start < end && input[start] != '\n')
+      ++start;
+  }
+  return start == end;
+}
+
+static bool tokenizer_end_cleared(const shell_token_t &token) {
+  return token.type == SHELL_TOKEN_END && !token.start && !token.length &&
+         !token.position && !token.is_quoted && !token.is_escaped &&
+         !token.group_depth && !token.group_kinds;
+}
+
 static int test_tokenizer_state(const char *input, size_t length) {
   size_t workspace_size;
   if (!shell_source_workspace_size(length, &workspace_size))
@@ -6274,11 +6330,24 @@ static int test_tokenizer_state(const char *input, size_t length) {
         (state.lexical_command_position || compound_body_command) &&
         !state.lexical_redirect_operand;
     const bool after_compound = state.lexical_compound_end;
+    const size_t cursor_before = state.position;
+    const size_t pending_before = state.pending_heredoc_count;
     bool produced = shell_tokenizer_next(&state, &token);
     if (!produced) {
-      if (token.type != SHELL_TOKEN_END || token.start || token.length ||
-          token.position)
+      if (!tokenizer_end_cleared(token))
         return tokenizer_invariant_failure("iterator end token", previous_end);
+      if (!state.heredoc_error &&
+          (state.position != length ||
+           !tokenizer_raw_trivia(input, cursor_before, length)))
+        return tokenizer_invariant_failure("iterator skipped final source",
+                                           cursor_before);
+      /* Repeated exhaustion must clear a dirty output, not merely leave the
+       * previous successful call's END sentinel in place. */
+      token = {SHELL_TOKEN_COMMAND, input, 1, 1, true, true, 1,
+               SHELL_GROUP_BRACE};
+      if (shell_tokenizer_next(&state, &token) || !tokenizer_end_cleared(token))
+        return tokenizer_invariant_failure("iterator repeated exhaustion",
+                                           cursor_before);
       terminated = true;
       break;
     }
@@ -6297,6 +6366,17 @@ static int test_tokenizer_state(const char *input, size_t length) {
         token.start != input + token.position || token.position < previous_end)
       return tokenizer_invariant_failure("iterator token span or type",
                                          token.position);
+    const size_t token_end = token.position + token.length;
+    if (token.position < cursor_before || state.position < token_end ||
+        state.position > length ||
+        !tokenizer_raw_trivia(input, cursor_before, token.position))
+      return tokenizer_invariant_failure("iterator unexplained source gap",
+                                         cursor_before);
+    if (state.position != token_end &&
+        (!pending_before || !tokenizer_token_is_newline(token) ||
+         state.pending_heredoc_count != 0))
+      return tokenizer_invariant_failure("iterator unexpected deferred skip",
+                                         token_end);
     if (tokenizer_token_is_line_continuation(token)) {
       previous_end = token.position + token.length;
       continue;
@@ -6467,9 +6547,9 @@ static int test_tokenizer_state(const char *input, size_t length) {
     return tokenizer_invariant_failure(
         "allocator status disagrees with syntax");
   }
-  if ((commands == nullptr) != (command_count == 0)) {
+  if (!tokenizer_records_valid(input, length, commands, command_count)) {
     shell_commands_free(commands, command_count);
-    return tokenizer_invariant_failure("allocator command pointer/count");
+    return tokenizer_invariant_failure("allocator record shape or borrow");
   }
   if (syntax == SHELL_EPARSE) {
     shell_commands_free(commands, command_count);
