@@ -12512,6 +12512,102 @@ static bool test_array_assignment_quote_metadata(void) {
   return true;
 }
 
+/* Loops keep lexical header words in flattened records. A compound's
+ * timing context still reaches its body and its outer pipeline successors.
+ * Select a unique ordinary word to check its record without prescribing
+ * a new flattening convention for the loop header or done token. */
+static bool check_test_loop_pipeline_modifiers(const char *source,
+                                               const char *word,
+                                               shell_pipeline_time_mode_t mode,
+                                               uint32_t negations) {
+  CHECK(round3_admission(source, true));
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = true;
+  size_t found = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const shell_command_t *command = &commands[i];
+    for (size_t j = 0; j < command->token_count; ++j) {
+      const shell_token_t *token = &command->tokens[j];
+      if (token->type != SHELL_TOKEN_COMMAND || token->length != strlen(word) ||
+          memcmp(token->start, word, token->length))
+        continue;
+      ++found;
+      ok &= command->pipeline_time_mode == mode &&
+            command->pipeline_negation_count == negations &&
+            command->pipeline_negated == ((negations & 1u) != 0);
+    }
+  }
+  shell_commands_free(commands, count);
+  CHECK(ok && found == 1);
+  return true;
+}
+
+static bool test_loop_pipeline_modifiers(void) {
+  static const struct {
+    const char *source, *word;
+    shell_pipeline_time_mode_t mode;
+    uint32_t negations;
+  } cases[] = {
+      {"time -p while :; do body; done", "body", SHELL_PIPE_TIME_POSIX, 0},
+      {"time -p until :; do body; done", "body", SHELL_PIPE_TIME_POSIX, 0},
+      {"time for i in x; do body; done", "body", SHELL_PIPE_TIME_DEFAULT, 0},
+      {"time -p for ((i=0;i<1;i++)); do body; done", "body",
+       SHELL_PIPE_TIME_POSIX, 0},
+      {"time -p select i in x; do body; done", "body", SHELL_PIPE_TIME_POSIX,
+       0},
+      {"time -p while :; do body; done | next", "next", SHELL_PIPE_TIME_POSIX,
+       0},
+      {"! while :; do body; done | next", "next", SHELL_PIPE_TIME_NONE, 1},
+      {"! ! until :; do body; done | next", "next", SHELL_PIPE_TIME_NONE, 2},
+      {"time -p first | while :; do body; done | next", "next",
+       SHELL_PIPE_TIME_POSIX, 0},
+      {"time -p while :; do time body; done | next", "next",
+       SHELL_PIPE_TIME_POSIX, 0},
+      {"! while :; do ! body | mid; done | next", "next", SHELL_PIPE_TIME_NONE,
+       1},
+      {"time -p while :; do time while :; do inner; done | mid; outer; done | "
+       "next; later",
+       "inner", SHELL_PIPE_TIME_DEFAULT, 0},
+      {"time -p while :; do time while :; do inner; done | mid; outer; done | "
+       "next; later",
+       "mid", SHELL_PIPE_TIME_DEFAULT, 0},
+      {"time -p while :; do time while :; do inner; done | mid; outer; done | "
+       "next; later",
+       "outer", SHELL_PIPE_TIME_POSIX, 0},
+      {"time -p while (:) do body; done | next; later", "body",
+       SHELL_PIPE_TIME_POSIX, 0},
+      {"time -p while :; do if :; then body; fi; done; later", "body",
+       SHELL_PIPE_TIME_POSIX, 0},
+      {"time -p while :; do body; done >f | next", "next",
+       SHELL_PIPE_TIME_POSIX, 0},
+      {"time -p while :; do body <<E\nhi\nE\ndone | next", "body",
+       SHELL_PIPE_TIME_POSIX, 0},
+      {"time -p while :; do body; done; later", "later", SHELL_PIPE_TIME_NONE,
+       0},
+      {"! while :; do body; done | next; later", "body", SHELL_PIPE_TIME_NONE,
+       0},
+      {"! while :; do body; done | next; later", "later", SHELL_PIPE_TIME_NONE,
+       0},
+      {"time -p while :; do time body; done | next", "body",
+       SHELL_PIPE_TIME_DEFAULT, 0},
+      {"while :; do time -p body; done | next", "next", SHELL_PIPE_TIME_NONE,
+       0},
+      {"echo while time -p done | next", "next", SHELL_PIPE_TIME_NONE, 0},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    if (!check_test_loop_pipeline_modifiers(
+            source, cases[i].word, cases[i].mode, cases[i].negations)) {
+      fprintf(stderr, "failed case: %s\n", source);
+      return false;
+    }
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -12520,6 +12616,7 @@ int main(void) {
       {"received heredoc expansion features",
        test_received_heredoc_expansion_features},
       {"array assignment quote metadata", test_array_assignment_quote_metadata},
+      {"loop pipeline modifiers", test_loop_pipeline_modifiers},
       {"round16 array plain bracket", round16_array_plain_bracket},
       {"round16 array semicolon", round16_array_semicolon},
       {"round16 array space", round16_array_space},

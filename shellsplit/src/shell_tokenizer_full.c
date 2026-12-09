@@ -6691,6 +6691,11 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   } shell_modifier_group_state_t;
   shell_modifier_group_state_t modifier_group_stack[SHELL_MAX_GROUPS];
   size_t modifier_group_depth = 0;
+  /* Loop keywords remain in the flattened projection, but loops have the
+   * same compound-pipeline ownership as groups. Their inner list separators
+   * must not erase the outer pipeline's modifiers. */
+  shell_modifier_group_state_t modifier_loop_stack[SHELL_MAX_SUBCOMMANDS];
+  size_t modifier_loop_depth = 0;
   uint32_t nested_controls = 0;
   bool saw_loop = false;
   bool saw_coproc = false;
@@ -6721,9 +6726,12 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     int case_depth_before =
         structure_case ? (int)cases.depth : state.case_depth;
     int if_depth_before = state.if_depth;
+    int loop_depth_before = state.loop_depth;
     shell_tokenizer_case_words_t words = {0};
     if (!shell_tokenizer_next_case_structured(&state, &cases, &token, &words))
       break;
+    bool loop_open = state.loop_depth > loop_depth_before;
+    bool loop_close = state.loop_depth < loop_depth_before;
     int case_depth_after = structure_case ? (int)cases.depth : state.case_depth;
     if (!full_if_keyword_context_advance(&if_context, case_depth_before,
                                          case_depth_after, if_depth_before)) {
@@ -6731,6 +6739,19 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       *commands = NULL;
       *command_count = 0;
       return SHELL_TOKENIZE_EOVERFLOW;
+    }
+    if (loop_open) {
+      if (modifier_loop_depth == SHELL_MAX_SUBCOMMANDS) {
+        shell_commands_free(*commands, current_command + 1);
+        *commands = NULL;
+        return SHELL_TOKENIZE_EOVERFLOW;
+      }
+      modifier_loop_stack[modifier_loop_depth++] =
+          (shell_modifier_group_state_t){pipeline_scope_time_mode,
+                                         pipeline_scope_negation_count,
+                                         inherited_time_mode};
+      if (pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE)
+        inherited_time_mode = pipeline_scope_time_mode;
     }
     if (words.selector.length)
       nested_controls |= word_control_features(input + words.selector.start,
@@ -7284,6 +7305,17 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       pipeline_modifier_token_count = 0;
       group_tail_active = false;
       detached_tail_active = false;
+    }
+
+    if (loop_close && modifier_loop_depth != 0) {
+      shell_modifier_group_state_t outer =
+          modifier_loop_stack[--modifier_loop_depth];
+      pipeline_scope_time_mode = outer.pipeline_scope_time_mode;
+      pipeline_scope_negation_count = outer.pipeline_scope_negation_count;
+      inherited_time_mode = outer.inherited_time_mode;
+      pipeline_start = false;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(false);
+      pipeline_modifier_token_count = 0;
     }
 
     if (token.type == SHELL_TOKEN_PIPE || token.type == SHELL_TOKEN_PIPE_BOTH ||
