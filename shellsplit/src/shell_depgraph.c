@@ -19718,7 +19718,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       fast_result.cmds[i] = shell_execution_range(&fast_result, &execution, i);
   }
   if (heredoc_count > SHELL_DEP_MAX_HEREDOCS)
-    out->status |= SHELL_DEP_STATUS_TRUNCATED;
+    return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
 
   /* Initialize the retained first CWD entry, not unused pool capacity. */
   size_t init_len = init_cwd_length;
