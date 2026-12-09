@@ -1969,7 +1969,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * excluded within the word-verification bound. Static direct external
  * stages retain their list/pipeline connectivity. Unconditional external
  * foreground pipelines retain the standard stream routes; reached unpiped
- * asynchronous stages retain the modeled input alternative.
+ * asynchronous stages retain the modeled input alternative. The same narrow
+ * proof requires literal pathname ARG observations independently of byte flow.
  */
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) SHELL_NONNULL(1);

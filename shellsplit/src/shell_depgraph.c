@@ -28165,6 +28165,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               !async_input[i])
             dep_validation_error(&r, "CMD node %u: missing asynchronous input",
                                  i);
+          /* Static pathname arguments are independent of byte flow. This
+           * covers reached external stages in a list as well as a sole CMD. */
+          for (uint32_t w = 1; i != isolated_command && w < cmd->token_count;
+               ++w) {
+            dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
+            if (token_looks_like_path(&word) &&
+                !((used_argument_tokens[i] | resolved_argument_tokens[i]) &
+                  (UINT64_C(1) << w)))
+              dep_validation_error(
+                  &r, "CMD node %u: missing literal ARG observation", i);
+          }
         }
         if (node->type == SHELL_NODE_CMD &&
             (body_flow[i] || external_sequence)) {

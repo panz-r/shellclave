@@ -19578,6 +19578,23 @@ TEST(validation_rejects_missing_multi_async_input) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_list_argument) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat; cat /a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(edge != UINT32_MAX);
+  uint32_t doc = graph.edges[edge].to;
+  if (graph.nodes[doc].type != SHELL_NODE_DOC)
+    doc = graph.edges[edge].from;
+  ASSERT(graph.nodes[doc].type == SHELL_NODE_DOC);
+  round8_remove_node(&graph, doc);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat; cat /a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19599,6 +19616,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_pipeline_stderr);
   RUN(validation_rejects_missing_pipeline_stage_flow);
   RUN(validation_rejects_missing_multi_async_input);
+  RUN(validation_rejects_missing_list_argument);
   RUN(resolved_identity_preserves_layout);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(cwd_index_skips_unequal_length_prefix);
