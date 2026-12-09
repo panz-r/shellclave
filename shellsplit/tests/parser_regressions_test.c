@@ -437,6 +437,92 @@ static bool later_combined_append_subscript_boundaries(void) {
   return true;
 }
 
+static bool later_combined_append_command_reset(void) {
+  static const char *const invalid[] = {"a=1; >f &>>a=x",   "a=1 && >f &>>a=x",
+                                        "a=1 | >f &>>a=x",  "a=1\n>f &>>a=x",
+                                        "a=1 || >f &>>a=x", "a=1 & >f &>>a=x"};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t length = strlen(invalid[i]);
+    CHECK(shell_parse_draft(invalid[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(shell_parse_fast(invalid[i], length, &strict, &draft.prefix) ==
+          SHELL_EPARSE);
+  }
+  static const char valid[] = "a=1; b=2 >f &>>a=x";
+  CHECK(shell_parse_draft(valid, sizeof(valid) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  return true;
+}
+
+static bool later_combined_append_quoted_assignment(void) {
+  static const char *const invalid[] = {">f &>>a=\"x\"", ">f &>>a='x'",
+                                        ">f &>>a=\\x", ">f &>>a[\"0\"]=x"};
+  static const char *const valid[] = {">f &>>\"a=x\"", ">f &>>a\\=x",
+                                      "a=1 >f &>>a=\"x\""};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t length = strlen(invalid[i]);
+    CHECK(shell_parse_draft(invalid[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(shell_parse_fast(invalid[i], length, &strict, &draft.prefix) ==
+          SHELL_EPARSE);
+  }
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    size_t length = strlen(valid[i]);
+    CHECK(shell_parse_draft(valid[i], length, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(shell_parse_fast(valid[i], length, &strict, &draft.prefix) ==
+          SHELL_OK);
+  }
+  return true;
+}
+
+static bool later_combined_append_quoted_subscript_boundaries(void) {
+  static const char *const sources[] = {">f &>>a[\"x\";]", ">f &>>a[\"x\" y]"};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    size_t length = strlen(sources[i]);
+    CHECK(shell_parse_draft(sources[i], length, NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+    CHECK(!draft.prefix_length && !draft.prefix.count);
+    for (uint32_t h = 0; h < draft.header_count; ++h)
+      CHECK(!draft.headers[h].complete);
+    CHECK(shell_parse_fast(sources[i], length, &strict, &draft.prefix) ==
+          SHELL_EPARSE);
+  }
+  return true;
+}
+
+static bool later_combined_append_loop_grammar(void) {
+  static const char *const invalid[] = {"while :; do >f &>>a=x; done",
+                                        "for i in x; do >f &>>a=x; done",
+                                        "until :; do >f &>>a=\"x\"; done"};
+  static const char *const valid[] = {"while :; do >f &>>\"a=x\"; done",
+                                      "for i in x; do a=1 >f &>>a=x; done"};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    const char *source = invalid[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_fast(source, length, &strict, &draft.prefix) ==
+          SHELL_EPARSE);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_EPARSE);
+  }
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
+    CHECK(shell_parse_fast(valid[i], strlen(valid[i]), &strict,
+                           &draft.prefix) == SHELL_OK);
+  return true;
+}
+
 /* A bracket pattern may cross the lexer boundary at a substitution. */
 static bool fragmented_glob_features(void) {
   static const struct {
@@ -9119,6 +9205,14 @@ int main(void) {
        later_combined_append_open_subscript},
       {"later combined append subscript boundaries",
        later_combined_append_subscript_boundaries},
+      {"later combined append command reset",
+       later_combined_append_command_reset},
+      {"later combined append quoted assignment",
+       later_combined_append_quoted_assignment},
+      {"later combined append quoted subscript boundaries",
+       later_combined_append_quoted_subscript_boundaries},
+      {"later combined append loop grammar",
+       later_combined_append_loop_grammar},
       {"fragmented glob type sequence", fragmented_glob_type_sequence},
       {"compound redirect sequence order", compound_redirect_sequence_order},
       {"heredoc does not mask missing redirect",

@@ -3705,6 +3705,38 @@ static SHELL_NONNULL(1, 2) bool for_list_literal(const char *input,
   return true;
 }
 
+/* The lexer can classify a later &>> target as an assignment word when
+ * the simple command so far consists only of redirects. Inspect its source
+ * spelling, not whole-token quote metadata: a quoted value or subscript does
+ * not quote the outer assignment. Both list walks must reject an assignment
+ * operand and refuse subscripts whose interior our redirect framing cannot own.
+ */
+static SHELL_NONNULL(1, 3) shell_source_status_t
+    later_combined_append_operand_status(const char *input, size_t length,
+                                         const shell_token_t *token,
+                                         bool can_append) {
+  shell_source_assignment_word_t assignment;
+  size_t array_end, subscript_open, subscript_after;
+  array_word_t array = shell_tokenizer_array_assignment_probe(
+      input, length, token->position, true, &array_end);
+  bool complete_subscript = shell_source_word_subscript(
+      input, length, token->position, &subscript_open, &subscript_after);
+  if (array == ARRAY_WORD_INDEXED || array == ARRAY_WORD_COMPOUND ||
+      shell_source_parse_scalar_assignment_word(input + token->position,
+                                                token->length, &assignment))
+    return SHELL_SOURCE_INVALID;
+  if (array == ARRAY_WORD_UNCLASSIFIED && !complete_subscript)
+    return can_append ? SHELL_SOURCE_UNSUPPORTED : SHELL_SOURCE_INVALID;
+  if (complete_subscript) {
+    size_t ordinary_end;
+    if (!shell_source_skip_shell_word(input, subscript_after, token->position,
+                                      &ordinary_end) ||
+        ordinary_end != subscript_after)
+      return SHELL_SOURCE_UNSUPPORTED;
+  }
+  return SHELL_SOURCE_COMPLETE;
+}
+
 static shell_error_t shell_list_validate_substitutions(
     const char *input, size_t input_length, size_t recursion_depth,
     bool require_complete, bool validate_received_structure,
@@ -3733,6 +3765,7 @@ static shell_error_t shell_list_validate_substitutions(
   size_t loop_count = 0;
   bool operator_boundary = true, pending_connector = false;
   bool pending_pipe = false;
+  bool later_combined_append_operand = false;
   bool prefix_only = false;
   bool group_needs_content = false, compound_tail = false;
   size_t tail_redirect_end = 0, function_header_end = 0;
@@ -3800,6 +3833,14 @@ static shell_error_t shell_list_validate_substitutions(
     bool loop_body_opener = false;
     shell_loop_kind_t guard_kind = SHELL_LOOP_FOR_LIST;
     if (validate_structure && !continuation_token) {
+      if (later_combined_append_operand &&
+          later_combined_append_operand_status(input, input_length, &token,
+                                               false) != SHELL_SOURCE_COMPLETE)
+        return SHELL_EPARSE;
+      later_combined_append_operand =
+          token.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND && !prior_command &&
+          (prior_prefix & LEXICAL_ASSIGNMENT_ALLOWED) &&
+          !(prior_prefix & LEXICAL_ASSIGNED);
       bool continues = prior_word_end && shell_tokenizer_token_continues_word(
                                              &token, prior_word_end);
       bool at_command = (prior_command || words.header.length) && !continues &&
@@ -4796,41 +4837,13 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       }
     }
     if (state.redirect_operand) {
-      if (state.redirect_both_append_after_leading_redirect && !literal_token) {
-        shell_source_assignment_word_t assignment;
-        size_t array_end = 0;
-        array_word_t redirect_array = shell_tokenizer_array_assignment_probe(
-            input, input_length, token.position, true, &array_end);
-        size_t subscript_open = 0, subscript_after = 0;
-        bool complete_subscript =
-            shell_source_word_subscript(input, input_length, token.position,
-                                        &subscript_open, &subscript_after);
-        if (redirect_array == ARRAY_WORD_INDEXED ||
-            redirect_array == ARRAY_WORD_COMPOUND ||
-            shell_source_parse_scalar_assignment_word(
-                input + token.position, token.length, &assignment))
+      if (state.redirect_both_append_after_leading_redirect) {
+        shell_source_status_t status = later_combined_append_operand_status(
+            input, input_length, &token, can_append);
+        if (status != SHELL_SOURCE_COMPLETE) {
+          if (draft && status == SHELL_SOURCE_UNSUPPORTED)
+            draft->failure = status;
           return list_invalid_at(draft, token.position);
-        if (redirect_array == ARRAY_WORD_UNCLASSIFIED && !complete_subscript) {
-          /* Like an unresolved leading indexed candidate, a received
-           * subscript can acquire its closer. Do not prove a grammar error
-           * from this unclassified spelling, or qualify a recovery prefix. */
-          if (draft && can_append)
-            draft->failure = SHELL_SOURCE_UNSUPPORTED;
-          return list_invalid_at(draft, token.position);
-        }
-        if (complete_subscript) {
-          size_t ordinary_end;
-          /* Bash's later &>> target can absorb blanks and list operators
-           * inside NAME[...]. The ordinary redirect walkers do not own
-           * those bytes. Refuse that unmodeled framing before publishing a
-           * strict range or qualified draft with fabricated argv/stages. */
-          if (!shell_source_skip_shell_word(input, subscript_after,
-                                            token.position, &ordinary_end) ||
-              ordinary_end != subscript_after) {
-            if (draft)
-              draft->failure = SHELL_SOURCE_UNSUPPORTED;
-            return list_invalid_at(draft, token.position);
-          }
         }
       }
       state.redirect_both_append_after_leading_redirect = false;
@@ -5229,6 +5242,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       state.group_redirect_word_end = 0;
       state.group_redirect_operator_end = 0;
       state.assignment_prefix_open = true;
+      state.assignment_word_seen = false;
       state.declaration_operands = false;
       state.word_end = 0;
       continue;
