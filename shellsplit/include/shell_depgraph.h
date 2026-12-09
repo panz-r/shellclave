@@ -1546,19 +1546,17 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * startup execution is performed. As for lowering without supplied entry facts,
  * the caller must establish the executor contract (ordinary scalar variables,
  * default IFS, stable command lookup and no unmodeled shell option/trap
- * effects); these facts do not override it. Unknown reached guard operands
- * return EUNMODELED with no graph; unknown ordinary expansions also fail
- * closed, except value-independent selections such as an empty alternate
- * operand (${name+} or
- * ${name:+}). Abstract facts permit only expressions proved to have the same
- * bytes and field count for every represented scalar state: PRESENT selects
- * ${name+word}; NONEMPTY also selects ${name:+word}; NULLISH selects
- * ${name:-word}, ${name:+word} (empty), or ${name-} (empty). A known-present
- * zero-length substring or longest bare-star trim yields empty regardless
- * of its contents. Presence guards
- * can use PRESENT and NONEMPTY; NULLISH alone does not determine presence. No
- * abstract value is rendered as argv, and unknown status or argument bytes fail
- * closed. An EXACT result determines the reached commands and their argument
+ * effects). A reached guard must have a proved outcome. Counted scalar tests
+ * can compare signed decimal operands.
+ * A separate source-static grammar admits pure scalar groups and Boolean
+ * predicates without filesystem, descriptor or terminal tests. Missing
+ * ordinary argument values fail closed unless every represented scalar state
+ * yields the same bytes and field count. PRESENT selects ${name+word}.
+ * NONEMPTY also selects ${name:+word}. NULLISH selects ${name:-word},
+ * ${name:+word} (empty), or ${name-} (empty). A known-present zero-length
+ * substring and a longest trim with a bare star both yield empty. Presence
+ * guards use PRESENT and NONEMPTY as proofs of presence, while NULLISH may
+ * represent absence. An EXACT result determines the reached commands and their
  * bytes from the supplied entry facts, which may describe several entry states.
  * Explicitly absent variables may be used with the supported default/alternate
  * operators, not direct expansion or substring/length/trim operators. A loop

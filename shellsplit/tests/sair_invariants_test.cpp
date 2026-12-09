@@ -1206,6 +1206,75 @@ bool entry_partitions() {
   return limited;
 }
 
+bool signed_and_numeric(arena &workspace) {
+  example slices;
+  slices.source = "for x in abcde; do cat \"p/${x: -2}\" \"p/${x:2:-1}\" "
+                  "\"p/${x: +1:+2}\" \"p/${x: -9:-1}\" \"p/${x: -0}\" "
+                  "\"p/${x: -2:1}\" \"p/${x:5:-0}\"; done";
+  slices.assign("x", "abcde");
+  slices.command({"cat", "p/de", "p/cd", "p/bc", "p/", "p/abcde", "p/d", "p/"});
+  if (!generated(slices, workspace, true))
+    return false;
+  struct predicate {
+    const char *op;
+    bool less, equal, greater;
+  };
+  const predicate predicates[] = {
+      {"-eq", false, true, false}, {"-ne", true, false, true},
+      {"-lt", true, false, false}, {"-le", true, true, false},
+      {"-gt", false, false, true}, {"-ge", false, true, true}};
+  for (const auto &predicate : predicates) {
+    for (bool bracket : {false, true}) {
+      example ex;
+      ex.source = "for x in '-1' '  +00 ' 2; do if ";
+      ex.source += bracket ? "[ " : "test ";
+      ex.source += std::string("\"$x\" ") + predicate.op + " 0" +
+                   (bracket ? " ]" : "") +
+                   "; then cat p/yes; else cat p/no; fi; done";
+      for (unsigned i = 0; i < 3; ++i) {
+        std::string v = i == 0 ? "-1" : i == 1 ? "  +00 " : "2";
+        bool reached = i == 0   ? predicate.less
+                       : i == 1 ? predicate.equal
+                                : predicate.greater;
+        ex.assign("x", v);
+        ex.reads.emplace_back(ex.argv.size(), "x");
+        std::vector<std::string> argv = {bracket ? "[" : "test", v,
+                                         predicate.op, "0"};
+        if (bracket)
+          argv.emplace_back("]");
+        ex.command(argv);
+        ex.command({"cat", reached ? "p/yes" : "p/no"});
+      }
+      if (!generated(ex, workspace, true))
+        return false;
+    }
+  }
+  for (bool empty : {false, true}) {
+    example ex;
+    const std::string op = empty ? "-z" : "-n";
+    ex.source = "for x in a '' ')'; do if test '(' " + op +
+                " \"$x\" ')'; then cat p/yes; else cat p/no; fi; done";
+    for (const std::string v : {"a", "", ")"}) {
+      ex.assign("x", v);
+      ex.reads.emplace_back(ex.argv.size(), "x");
+      ex.command({"test", "(", op, v, ")"});
+      ex.command({"cat", v.empty() == empty ? "p/yes" : "p/no"});
+    }
+    if (!generated(ex, workspace, true))
+      return false;
+  }
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  for (const std::string v : {"x", "9223372036854775808", "1+1", "1 2"})
+    if (!expect_status("for x in " + quote(v) +
+                           "; do if test \"$x\" -eq 0; "
+                           "then :; else :; fi; done",
+                       limits, SHELL_DEP_EUNMODELED))
+      return false;
+  return true;
+}
+
 bool fallback_presence(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
@@ -1313,6 +1382,182 @@ bool fallback_presence(arena &workspace) {
   return true;
 }
 
+bool static_predicate_rejections(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  for (const std::string guard :
+       {"test -v A -a -v B", "test -v A -o -v B", "test yes -o 2 -eq invalid",
+        "test '' -a 2 -eq invalid", "test yes -o -e p/file",
+        "test '(' a -o '!' ')'", "test '(' '(' -o a ')'",
+        "test '(' a -o -a ')'"}) {
+    const std::string source =
+        "if " + guard + "; then cat p/yes; else cat p/no; fi";
+    shell_dep_graph_t graph;
+    memset(&graph, 0xa5, sizeof(graph));
+    auto status = shell_dep_graph_parse_with_entry_scalars(
+        source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+        &graph);
+    if (status != SHELL_DEP_EUNMODELED || graph.node_count ||
+        graph.edge_count || graph.entry_scalars || graph.scalar_assignments)
+      return fail("unproved static predicate admitted", source);
+  }
+  // Data spelling alone must not produce an ENV read.
+  const std::string data = "test '-v' = MODE";
+  shell_dep_graph_t graph;
+  if (shell_dep_graph_parse(data.data(), data.size(), "/workspace", &limits,
+                            &graph) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("predicate operand is data", data);
+  for (uint32_t e = 0; e < graph.edge_count; ++e)
+    if (graph.edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ)
+      return fail("invented presence lookup from data", data);
+  return true;
+}
+
+bool entry_partition_pairs() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  shell_dep_entry_partition_key_t keys[2] = {{"MODE", 4}, {"REGION", 6}};
+  const std::string source =
+      "for x in a b; do if test -v MODE -a -v REGION; then "
+      "cat \"p/both/$x/m${MODE:+1}r${REGION:+1}\"; else "
+      "cat \"p/other/$x/m${MODE+1}r${REGION+1}\"; fi; done";
+  auto category = [](const shell_dep_entry_scalar_t &f) -> unsigned {
+    return f.kind == SHELL_DEP_SCALAR_NONEMPTY ? 2
+           : !f.value                          ? 0
+           : f.value_len                       ? 2
+                                               : 1;
+  };
+  auto run = [&](const std::string &script,
+                 const shell_dep_entry_scalar_t *facts, size_t fact_count,
+                 shell_dep_error_t wanted,
+                 const std::vector<unsigned> &expected) {
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    size_t count = SIZE_MAX;
+    auto status = shell_dep_graph_parse_entry_partition_pair(
+        script.data(), script.size(), "/workspace", limits, facts, fact_count,
+        keys, cases.data(), &count);
+    if (status != wanted || count != expected.size()) {
+      fprintf(stderr, "pair partition: expected %s/%zu got %s/%zu\n",
+              shell_dep_error_string(wanted), expected.size(),
+              shell_dep_error_string(status), count);
+      return fail("pair publication", script);
+    }
+    for (size_t i = count; i < capacity; ++i) {
+      const auto &g = cases[i].graph;
+      if (g.node_count || g.edge_count || g.cwd_buf.len || g.entry_scalars ||
+          g.entry_scalar_count || g.scalar_assignments ||
+          g.scalar_assignment_count)
+        return fail("partial or unused pair published", script);
+    }
+    for (size_t i = 0; i < count; ++i) {
+      const auto &g = cases[i].graph;
+      if (!shell_dep_graph_validate(&g).valid ||
+          g.entry_scalars != cases[i].facts || g.scalar_assignment_count != 2)
+        return fail("pair graph or borrowing", script);
+      unsigned a = 3, b = 3;
+      for (size_t j = 0; j < g.entry_scalar_count; ++j) {
+        const auto &f = g.entry_scalars[j];
+        if (std::string(f.name, f.name_len) == "MODE")
+          a = category(f);
+        if (std::string(f.name, f.name_len) == "REGION")
+          b = category(f);
+        if (std::string(f.name, f.name_len) == "KEEP" &&
+            (!f.value || std::string(f.value, f.value_len) != "keep"))
+          return fail("unrelated pair fact changed", script);
+      }
+      if (a > 2 || b > 2 || 3 * a + b != expected[i])
+        return fail("pair refinement or order", script);
+      bool both = a && b;
+      std::vector<std::string> paths, wanted_paths;
+      for (const char *x : {"a", "b"}) {
+        std::string path = both ? "/workspace/p/both/" : "/workspace/p/other/";
+        path += x;
+        path += "/m";
+        if (both ? a == 2 : a != 0)
+          path += '1';
+        path += 'r';
+        if (both ? b == 2 : b != 0)
+          path += '1';
+        wanted_paths.push_back(path);
+      }
+      size_t commands = 0, reads = 0;
+      for (uint32_t n = 0; n < g.node_count; ++n) {
+        const auto &node = g.nodes[n];
+        if (node.type == SHELL_NODE_CMD) {
+          if (!node.execution_ordinal)
+            return fail("pair source-only graph", script);
+          ++commands;
+        }
+        if (node.type != SHELL_NODE_DOC)
+          continue;
+        if (node.doc.kind == SHELL_DOC_ENVVAR)
+          ++reads;
+        if (node.doc.kind != SHELL_DOC_FILE)
+          continue;
+        char path[512];
+        shell_dep_file_identity_t identity;
+        if (!shell_dep_doc_file_identity_write(&g, &node.doc, path,
+                                               sizeof(path), &identity))
+          return fail("pair path identity", script);
+        paths.emplace_back(path, identity.length);
+      }
+      std::sort(paths.begin(), paths.end());
+      if (paths != wanted_paths || commands != 4 || reads != 4)
+        return fail("pair mixed alternative traces", script);
+    }
+    return true;
+  };
+  if (!run(source, nullptr, 0, SHELL_DEP_OK, {0, 1, 2, 3, 4, 5, 6, 7, 8}))
+    return false;
+  const shell_dep_entry_scalar_t facts[] = {
+      {"KEEP", "keep", 4, 4, SHELL_DEP_SCALAR_EXACT},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT},
+      {"REGION", nullptr, 6, 0, SHELL_DEP_SCALAR_NULLISH}};
+  if (!run(source, facts, 3, SHELL_DEP_OK, {3, 4, 6, 7}) ||
+      !run(source, facts, 2, SHELL_DEP_OK, {3, 4, 5, 6, 7, 8}))
+    return false;
+  for (const char *v : {"private value", "*", "$literal", "é"}) {
+    shell_dep_entry_scalar_t witness[] = {
+        {"MODE", v, 4, static_cast<uint32_t>(strlen(v)),
+         SHELL_DEP_SCALAR_EXACT},
+        {"REGION", "", 6, 0, SHELL_DEP_SCALAR_EXACT}};
+    if (!run(source, witness, 2, SHELL_DEP_OK, {7}) ||
+        cases[0].facts[0].value != v)
+      return false;
+  }
+  const std::string late =
+      "if test -v MODE -a -v REGION; then cat \"p/$REGION\"; "
+      "else cat p/none; fi";
+  size_t count = 42;
+  auto status = shell_dep_graph_parse_entry_partition_pair(
+      late.data(), late.size(), "/workspace", limits, nullptr, 0, keys,
+      cases.data(), &count);
+  if (status == SHELL_DEP_OK || count)
+    return fail("late pair failure", late);
+  for (const auto &item : cases)
+    if (item.graph.node_count || item.graph.edge_count ||
+        item.graph.entry_scalars)
+      return fail("partial pair after late failure", late);
+  auto saved = limits[8];
+  limits[8].max_nodes = 1;
+  if (!run(source, nullptr, 0, SHELL_DEP_ETRUNC, {}))
+    return false;
+  limits[8] = saved;
+  shell_source_operation_begin(source.data(), source.size());
+  shell_source_work_limit(0);
+  bool limited = run(source, nullptr, 0, SHELL_DEP_ETRUNC, {});
+  shell_source_operation_end();
+  keys[1] = keys[0];
+  return limited && run(source, nullptr, 0, SHELL_DEP_EINPUT, {});
+}
+
 bool compound_read_mutations(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
@@ -1375,7 +1620,9 @@ int main() {
       !extra_words(workspace) || !next_boundaries(workspace) ||
       !branch_boundaries(workspace) || !entry_boundaries(workspace) ||
       !entry_extensions(workspace) || !abstract_boundaries(workspace) ||
-      !entry_partitions() || !fallback_presence(workspace) ||
+      !entry_partitions() || !signed_and_numeric(workspace) ||
+      !fallback_presence(workspace) ||
+      !static_predicate_rejections(workspace) || !entry_partition_pairs() ||
       !compound_read_mutations(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
@@ -1400,7 +1647,14 @@ int main() {
     auto headers = sair_test::generate_headers(static_cast<uint8_t>(form),
                                                static_cast<uint8_t>(form),
                                                static_cast<uint8_t>(form % 9));
-    if (!sair_test::abstract_entry_case(static_cast<uint8_t>(form),
+    auto signed_numeric = sair_test::generate_signed_numeric(
+        static_cast<uint8_t>(form), static_cast<uint8_t>(form),
+        static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(signed_numeric, workspace, true) ||
+        !sair_test::static_predicate_case(static_cast<uint8_t>(form),
+                                          static_cast<uint8_t>(form),
+                                          workspace) ||
+        !sair_test::abstract_entry_case(static_cast<uint8_t>(form),
                                         static_cast<uint8_t>(form),
                                         workspace) ||
         !sair_test::generated(headers, workspace, true) ||
@@ -1414,6 +1668,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (2048 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (2560 generated cases and fixed boundaries)");
   return 0;
 }

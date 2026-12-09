@@ -20096,6 +20096,9 @@ typedef enum {
   DEP_LOOP_TEST_AND,
   DEP_LOOP_TEST_OR,
   DEP_LOOP_TEST_PRESENT,
+#define DEP_LOOP_NUMERIC(kind, spelling) DEP_LOOP_TEST_NUMERIC_##kind,
+  SHELL_NUMERIC_COMPARISONS(DEP_LOOP_NUMERIC)
+#undef DEP_LOOP_NUMERIC
 } dep_loop_test_t;
 
 static SHELL_NONNULL(1) bool dep_loop_is_test_command(const dep_token_t *word) {
@@ -20134,7 +20137,15 @@ static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
   *left = *right = 0;
   *negated = false;
   uint32_t first = 1;
-  if (count == 5 && dep_token_static_equals(&tokens[first], "!")) {
+  /* The four-argument counted group has a fixed closing parenthesis.
+   * Longer general expressions can select different grammar after expansion. */
+  if (count == 5 && dep_token_static_equals(&tokens[first], "(") &&
+      dep_token_static_equals(&tokens[count - 1], ")")) {
+    ++first;
+    --count;
+  }
+  if (first == 1 && count == 5 &&
+      dep_token_static_equals(&tokens[first], "!")) {
     ++first;
     *negated = true;
   }
@@ -20150,6 +20161,11 @@ static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
       form = DEP_LOOP_TEST_AND;
     else if (dep_token_static_equals(op, "-o"))
       form = DEP_LOOP_TEST_OR;
+#define DEP_LOOP_NUMERIC(kind, spelling)                                       \
+  else if (dep_token_static_equals(op, spelling)) form =                       \
+      DEP_LOOP_TEST_NUMERIC_##kind;
+    SHELL_NUMERIC_COMPARISONS(DEP_LOOP_NUMERIC)
+#undef DEP_LOOP_NUMERIC
     if (form != DEP_LOOP_TEST_INVALID) {
       *left = first;
       *right = first + 2;
@@ -20191,8 +20207,18 @@ static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
   return DEP_LOOP_TEST_INVALID;
 }
 
+/* General static test expressions use the shared Bash grammar, rather than
+ * guessing operator roles from token spellings. Keep this new slice bounded
+ * and require all words to be source-static: a dynamic word can otherwise
+ * change the counted/group grammar after expansion. */
 #define DEP_STATIC_TEST_BYTES 4096u
 #define DEP_STATIC_TEST_SCRATCH 16384u
+
+static void dep_loop_check_presence(const char *name, size_t length,
+                                    void *context) {
+  bool *admitted = context;
+  *admitted &= dep_loop_scalar_name_allowed(name, length);
+}
 
 static SHELL_NONNULL(1, 3) bool dep_static_test_program(
     const dep_token_t *tokens, uint32_t count, shell_test_program_t *program,
@@ -20218,6 +20244,33 @@ static SHELL_NONNULL(1, 3) bool dep_static_test_program(
   }
   return shell_test_compile(words, count - 1,
                             dep_token_static_equals(tokens, "["), program);
+}
+
+static SHELL_NONNULL(1, 3) bool dep_loop_static_test_program(
+    const dep_token_t *tokens, uint32_t count, shell_test_program_t *program) {
+  if (!dep_static_test_program(tokens, count, program, true) ||
+      !shell_test_is_pure_scalar(program))
+    return false;
+  bool admitted = true;
+  shell_test_observe_presence(program, dep_loop_check_presence, &admitted);
+  return admitted;
+}
+
+/* The existing counted dynamic-operand subset is unchanged. For the
+ * additional source-static forms, prepare the shared grammar once in
+ * temporary scratch; neither decoded values nor program escape this check. */
+static SHELL_NONNULL(1) bool dep_loop_test_admitted(const dep_token_t *tokens,
+                                                    uint32_t count) {
+  uint32_t left, right;
+  bool negated;
+  if (dep_loop_classify_test_argv(tokens, count, &left, &right, &negated) !=
+      DEP_LOOP_TEST_INVALID)
+    return true;
+  size_t mark = shell_source_scratch_mark();
+  shell_test_program_t program;
+  bool admitted = dep_loop_static_test_program(tokens, count, &program);
+  shell_source_scratch_release(mark);
+  return admitted;
 }
 
 typedef enum {
@@ -20280,14 +20333,10 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
         goto failed;
       }
     } else if (dep_loop_is_test_command(&tokens.tokens[0])) {
-      uint32_t left, right;
-      bool negated;
       if (range->type == SHELL_TYPE_PIPELINE ||
           (i + 1 < plan->body.count &&
            plan->body.cmds[i + 1].type == SHELL_TYPE_PIPELINE) ||
-          dep_loop_classify_test_argv(tokens.tokens, tokens.count, &left,
-                                      &right,
-                                      &negated) == DEP_LOOP_TEST_INVALID) {
+          !dep_loop_test_admitted(tokens.tokens, tokens.count)) {
         error = SHELL_DEP_EUNMODELED;
         goto failed;
       }
@@ -22940,6 +22989,21 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* Only existence facts, never placeholder contents, are passed to the
+ * shared pure predicate evaluator. Unknown presence is both Boolean values. */
+static unsigned dep_loop_test_lookup(const char *name, size_t length,
+                                     void *context) {
+  const dep_loop_lowering_t *script = context;
+  const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+  const dep_loop_variable_t *variable =
+      dep_for_find_bound_variable(&variables, name, length);
+  if (!variable || variable->kind == SHELL_DEP_SCALAR_NULLISH)
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  return variable->kind != SHELL_DEP_SCALAR_EXACT || variable->value->word.first
+             ? SHELL_TEST_TRUE
+             : SHELL_TEST_FALSE;
+}
+
 static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     dep_loop_evaluate_test_guard(dep_loop_lowering_t *script,
                                  const dep_token_list_t *tokens,
@@ -22948,8 +23012,22 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   bool negated;
   dep_loop_test_t form = dep_loop_classify_test_argv(
       tokens->tokens, tokens->count, &left, &right, &negated);
-  if (form == DEP_LOOP_TEST_INVALID)
-    return SHELL_DEP_EUNMODELED;
+  if (form == DEP_LOOP_TEST_INVALID) {
+    size_t mark = shell_source_scratch_mark();
+    shell_test_program_t program;
+    unsigned outcomes = 0;
+    if (dep_loop_static_test_program(tokens->tokens, tokens->count, &program))
+      outcomes = shell_test_evaluate(&program, dep_loop_test_lookup, script);
+    shell_source_scratch_release(mark);
+    if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+      return SHELL_DEP_ETRUNC;
+    if (shell_source_scratch_exhausted())
+      return SHELL_DEP_EWORKSPACE;
+    if (outcomes != SHELL_TEST_TRUE && outcomes != SHELL_TEST_FALSE)
+      return SHELL_DEP_EUNMODELED;
+    *success = outcomes == SHELL_TEST_TRUE;
+    return SHELL_DEP_OK;
+  }
   if (form == DEP_LOOP_TEST_FALSE) {
     *success = negated;
     return SHELL_DEP_OK;
@@ -22983,7 +23061,23 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
           *success = alen != 0 && blen != 0;
         else if (form == DEP_LOOP_TEST_OR)
           *success = alen != 0 || blen != 0;
-        else if (alen == blen && !shell_source_work_charge(alen))
+        else if (form >= DEP_LOOP_TEST_NUMERIC_EQUAL) {
+          if (!shell_source_work_charge(alen) ||
+              !shell_source_work_charge(blen)) {
+            status = SHELL_DEP_ETRUNC;
+          } else {
+            shell_test_value_t av = {0}, bv = {0};
+            shell_test_set_value(&av, a, alen);
+            shell_test_set_value(&bv, b, blen);
+            if (!av.number || !bv.number)
+              status = SHELL_DEP_EUNMODELED;
+            else
+              *success = shell_numeric_compare(
+                  (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + form -
+                                               DEP_LOOP_TEST_NUMERIC_EQUAL),
+                  av.integer, bv.integer);
+          }
+        } else if (alen == blen && !shell_source_work_charge(alen))
           status = SHELL_DEP_ETRUNC;
         else
           *success = (alen == blen && !memcmp(a, b, alen)) ==
@@ -23000,7 +23094,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
 }
 
 /* A sequential guard list has the status of its final command, possibly
- * negated. Admit only fixed-status builtins or proved pure string tests.
+ * negated. Admit only fixed-status builtins or proved pure scalar tests.
  * Retain all reached guard command occurrences. */
 static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     dep_loop_evaluate_and_lower_guard(dep_loop_lowering_t *script,
@@ -24283,6 +24377,8 @@ static bool dep_file_observer_valid(const shell_dep_cmd_t *cmd,
          kind == SHELL_SOURCE_BUILTIN_BRACKET;
 }
 
+/* Conditional ENV_READ records are emitted for numeric and terminal
+ * operands. Compound summaries do not retain all primary predicates. */
 /* The retained argv omits prefixes, redirects and elided words, just as the
  * wrapper scanner does. A known command/builtin target must agree with the
  * wrapper steps that actually reach it. Exec has a separate option grammar. */
@@ -24668,6 +24764,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_static_test_operand_occurrence_valid(
 /* The numeric conditional adapter records direct scalar reads. With only
  * literal arithmetic operands, callback-derived names and opaque expansions
  * cannot justify a reference to a different variable. */
+
 /* Return the last retained source span of an execution endpoint. */
 static const char *dep_execution_last_span(const shell_dep_node_t *node,
                                            uint32_t *length) {
@@ -27001,11 +27098,18 @@ static void dep_match_parameter_read(const char *name, size_t length,
  * grammar in a private operation; dynamic unresolved grammar cannot prove
  * the absence of an observation after application-provided resolution. */
 static bool dep_validation_test_program(const dep_token_t *tokens,
-                                        uint32_t count,
+                                        uint32_t count, bool admission,
                                         shell_test_presence_observer_t observer,
                                         void *context) {
   if (!count || count > SHELL_DEP_MAX_TOKENS)
     return false;
+  if (admission) {
+    uint32_t left, right;
+    bool negated;
+    if (dep_loop_classify_test_argv(tokens, count, &left, &right, &negated) !=
+        DEP_LOOP_TEST_INVALID)
+      return true;
+  }
   char source[DEP_STATIC_TEST_BYTES + SHELL_DEP_MAX_TOKENS];
   dep_token_t copy[SHELL_DEP_MAX_TOKENS];
   size_t length = 0;
@@ -27024,9 +27128,11 @@ static bool dep_validation_test_program(const dep_token_t *tokens,
   shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
       source, length, scratch, sizeof(scratch));
   shell_test_program_t program;
-  bool proved = dep_static_test_program(copy, count, &program, false);
+  bool proved = admission
+                    ? dep_loop_static_test_program(copy, count, &program)
+                    : dep_static_test_program(copy, count, &program, false);
   proved &= !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
-  if (proved) {
+  if (proved && !admission) {
     if (program.uncertain)
       proved = false;
     else
@@ -27211,7 +27317,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
             dep_match_parameter_read(name.start, name.len, &replay);
         } else if (form == DEP_LOOP_TEST_INVALID) {
           proved = dep_validation_test_program(
-              argv, count, dep_match_parameter_read, &replay);
+              argv, count, false, dep_match_parameter_read, &replay);
         }
         presence_known = proved && replay.expected != expected;
       }
@@ -28139,15 +28245,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             }
           } else if (dep_loop_is_test_command(&word)) {
             dep_token_list_t argv;
-            uint32_t left, right;
-            bool negated;
             admitted =
                 !index.pipe_predecessor_node[i] &&
                 !index.pipe_successor_node[i] &&
                 dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-                dep_loop_classify_test_argv(argv.tokens, argv.count, &left,
-                                            &right,
-                                            &negated) != DEP_LOOP_TEST_INVALID;
+                dep_validation_test_program(argv.tokens, argv.count, true, NULL,
+                                            NULL);
           } else {
             admitted = dep_for_stable_command(&word);
           }
