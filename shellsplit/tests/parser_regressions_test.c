@@ -9943,9 +9943,8 @@ static bool unsupported_unary_retains_grammar(void) {
   return ok;
 }
 
-/* Raw parameter grammar can contain a process substitution even when that
- * operand's expansion rules suppress process execution. Validate the child
- * without publishing it as an executable dependency. */
+/* The closing parenthesis does not establish an array index's code domain.
+ * It is already known when the complete [index]= prefix has arrived. */
 int main(void) {
   static const struct {
     const char *name;

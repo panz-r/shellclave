@@ -188,6 +188,11 @@ shell_error_t shell_tokenizer_syntax_status(const char *input,
                                             size_t input_length,
                                             bool require_complete);
 
+/* Grammar-only admission for a closed raw process child. The caller has
+ * already admitted the containing immutable source's byte domain. */
+shell_error_t shell_tokenizer_closed_process_syntax_status(
+    const char *input, size_t length, size_t recursion_depth) SHELL_NONNULL(1);
+
 typedef enum {
   SHELL_LOOP_FOR_LIST,
   SHELL_LOOP_WHILE,

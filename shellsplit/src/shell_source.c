@@ -142,7 +142,8 @@ static SHELL_NONNULL(1, 2) bool collect_expansions(
   shell_source_substitution_scan_t scan = {
       .scope = {.heredoc = heredoc,
                 .suppress_process = heredoc || arithmetic,
-                .arithmetic_scope = arithmetic}};
+                .arithmetic_scope = arithmetic},
+      .inspect_raw_process = !heredoc && !arithmetic};
   size_t start, after;
   shell_source_substitution_kind_t kind;
   shell_source_scan_status_t terminal;
@@ -160,10 +161,42 @@ static SHELL_NONNULL(1, 2) bool collect_expansions(
       body = open + 1;
     }
     source_body_t child = {.base = base + body};
+    uint32_t headers = collector->header_count;
+    uint32_t redirects = collector->redirect_count;
+    uint32_t heredocs = collector->heredoc_count;
+    uint32_t header = collector->header;
+    shell_redirect_word_t redirect_word = collector->redirect_word;
+    shell_source_status_t previous_failure = collector->failure;
+    bool previous_invalid_located = collector->invalid_located;
+    uint32_t previous_invalid_at = collector->invalid_at;
     shell_source_status_t status = collect(
         collector, &child, after - body - 1, depth + 1,
         kind == SHELL_SOURCE_SUBST_BACKTICK ? SHELL_SOURCE_END_BACKTICK
                                             : SHELL_SOURCE_END_PARENTHESIZED);
+    if (scan.raw_process_only) {
+      /* The raw lexical child is parsed even where process execution is
+       * suppressed. Do not retain its headers as executable dependencies. */
+      collector->header_count = headers;
+      collector->redirect_count = redirects;
+      collector->heredoc_count = heredocs;
+      collector->header = header;
+      collector->redirect_word = redirect_word;
+      if (status == SHELL_SOURCE_UNSUPPORTED) {
+        /* Unsupported projection (for example, an array assignment in
+         * literal process spelling) does not preclude lexical admission. */
+        shell_error_t syntax = shell_tokenizer_closed_process_syntax_status(
+            word + body, after - body - 1, depth + 1);
+        if (syntax == SHELL_OK)
+          status = SHELL_SOURCE_COMPLETE;
+        else if (syntax == SHELL_ETRUNC)
+          status = SHELL_SOURCE_TRUNCATED;
+      }
+      if (status == SHELL_SOURCE_COMPLETE) {
+        collector->failure = previous_failure;
+        collector->invalid_located = previous_invalid_located;
+        collector->invalid_at = previous_invalid_at;
+      }
+    }
     if (status != SHELL_SOURCE_COMPLETE) {
       collector->failure = status;
       if (status == SHELL_SOURCE_INVALID && child.grammar.invalid_located)
