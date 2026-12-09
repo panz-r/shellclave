@@ -6522,10 +6522,12 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     if (full_function_declarator_punctuation(input, input_length, &token,
                                              at_command, &declarator_closer))
       continue;
-    /* The supported-list boundary has already declined empty negation at LF.
-     * Here a newline only continues a validated binary list operator. */
+    /* A newline continues a pending binary connector, but terminates an
+     * empty modifier-only pipeline. The diagnostic control walk can admit
+     * bare negation even though the modeled list grammar rejects it. */
     if (expect_command && shell_list_token_is_newline(&token)) {
-      if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE)
+      if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE &&
+          pipeline_prefix.negation_count == 0)
         continue;
     }
     visible = true;
@@ -6630,7 +6632,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         token.type == SHELL_TOKEN_SEMICOLON || token.type == SHELL_TOKEN_AND ||
         token.type == SHELL_TOKEN_BACKGROUND || token.type == SHELL_TOKEN_OR) {
       if (!loop_header_pending && expect_command &&
-          pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE &&
+          (pipeline_prefix.time_mode != SHELL_PIPE_TIME_NONE ||
+           pipeline_prefix.negation_count != 0) &&
           (token.type == SHELL_TOKEN_SEMICOLON ||
            token.type == SHELL_TOKEN_BACKGROUND))
         count++;
@@ -6707,6 +6710,9 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
   pipeline_start = true;
   pipeline_prefix = shell_pipeline_prefix_state_initial(allow_initial_time);
   size_t pipeline_modifier_token_count = 0;
+  /* A flattened pipeline can end with an empty compound. Remember the last
+   * retained stage by index, since growing the command array can move it. */
+  size_t pipeline_predecessor = SIZE_MAX;
   shell_pipeline_time_mode_t pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
   uint32_t pipeline_scope_negation_count = 0;
   shell_pipeline_time_mode_t inherited_time_mode = SHELL_PIPE_TIME_NONE;
@@ -6714,6 +6720,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     shell_pipeline_time_mode_t pipeline_scope_time_mode;
     uint32_t pipeline_scope_negation_count;
     shell_pipeline_time_mode_t inherited_time_mode;
+    size_t pipeline_predecessor;
+    size_t first_record;
   } shell_modifier_group_state_t;
   shell_modifier_group_state_t modifier_group_stack[SHELL_MAX_GROUPS];
   size_t modifier_group_depth = 0;
@@ -6773,9 +6781,12 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         return SHELL_TOKENIZE_EOVERFLOW;
       }
       modifier_loop_stack[modifier_loop_depth++] =
-          (shell_modifier_group_state_t){pipeline_scope_time_mode,
-                                         pipeline_scope_negation_count,
-                                         inherited_time_mode};
+          (shell_modifier_group_state_t){
+              .pipeline_scope_time_mode = pipeline_scope_time_mode,
+              .pipeline_scope_negation_count = pipeline_scope_negation_count,
+              .inherited_time_mode = inherited_time_mode,
+          };
+      pipeline_predecessor = SIZE_MAX;
       if (pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE)
         inherited_time_mode = pipeline_scope_time_mode;
     }
@@ -6800,6 +6811,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       expect_command = true;
       loop_header_pending = false;
       pipeline_start = true;
+      pipeline_predecessor = SIZE_MAX;
       pipeline_prefix = shell_pipeline_prefix_state_initial(true);
       pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
       pipeline_scope_negation_count = 0;
@@ -6850,7 +6862,11 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       pipeline_start =
           token.type != SHELL_TOKEN_PIPE && token.type != SHELL_TOKEN_PIPE_BOTH;
       pipeline_prefix = shell_pipeline_prefix_state_initial(pipeline_start);
+      if (token.type == SHELL_TOKEN_BACKGROUND &&
+          pipeline_predecessor != SIZE_MAX && current_cmd->token_count == 0)
+        (*commands)[pipeline_predecessor].has_background = true;
       if (pipeline_start) {
+        pipeline_predecessor = SIZE_MAX;
         pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
         pipeline_scope_negation_count = 0;
       }
@@ -6868,6 +6884,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
          * become a second token. It nevertheless ends the compound pipeline
          * and restores the reserved-word roles of a new list. */
         pipeline_start = true;
+        pipeline_predecessor = SIZE_MAX;
         pipeline_prefix = shell_pipeline_prefix_state_initial(true);
         pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
         pipeline_scope_negation_count = 0;
@@ -6875,7 +6892,10 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       }
       group_tail_active = false;
       detached_tail_active = false;
-      if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE)
+      /* Do not attach an empty negation to a command on the next line.
+       * Retain its terminator just as for an empty timed pipeline. */
+      if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE &&
+          pipeline_prefix.negation_count == 0)
         continue;
     }
     if ((expect_command || after_compound || compound_body) &&
@@ -6886,6 +6906,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
        * closing group, whether or not its body ended with a semicolon. */
       expect_command = true;
       pipeline_start = true;
+      pipeline_predecessor = SIZE_MAX;
       pipeline_prefix = shell_pipeline_prefix_state_initial(true);
       pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
       pipeline_scope_negation_count = 0;
@@ -6963,6 +6984,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
                 .pipeline_scope_time_mode = pipeline_scope_time_mode,
                 .pipeline_scope_negation_count = pipeline_scope_negation_count,
                 .inherited_time_mode = inherited_time_mode,
+                .pipeline_predecessor = pipeline_predecessor,
+                .first_record = current_command,
             };
         if (pipeline_scope_time_mode != SHELL_PIPE_TIME_NONE)
           inherited_time_mode = pipeline_scope_time_mode;
@@ -6989,6 +7012,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
         pipeline_scope_negation_count = 0;
         pipeline_start = true;
+        pipeline_predecessor = SIZE_MAX;
         pipeline_prefix = shell_pipeline_prefix_state_initial(true);
         /* Entering a group starts a new pipeline-prefix context. Ordinary
          * words retained by diagnostic parsing (such as `for` before `((`)
@@ -7004,6 +7028,15 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
                 .pipeline_scope_negation_count;
         inherited_time_mode =
             modifier_group_stack[modifier_group_depth - 1].inherited_time_mode;
+        /* Do not attribute an inner list's separator to an outer stage.
+         * Only a compound with no retained body can fall back to that stage. */
+        pipeline_predecessor =
+            modifier_group_stack[modifier_group_depth - 1].first_record ==
+                        current_command &&
+                    current_cmd->token_count == 0
+                ? modifier_group_stack[modifier_group_depth - 1]
+                      .pipeline_predecessor
+                : SIZE_MAX;
         modifier_group_depth--;
         pipeline_start = false;
         pipeline_prefix = shell_pipeline_prefix_state_initial(false);
@@ -7047,6 +7080,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         expect_command = true;
         pipeline_start = true;
         current_cmd->end_pos = token.position + token.length;
+        pipeline_predecessor = SIZE_MAX;
         pipeline_prefix = shell_pipeline_prefix_state_initial(true);
         pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
         pipeline_scope_negation_count = 0;
@@ -7325,6 +7359,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       loop_header_pending = true;
       expect_command = true;
       pipeline_start = true;
+      pipeline_predecessor = SIZE_MAX;
       pipeline_prefix = shell_pipeline_prefix_state_initial(true);
       pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
       pipeline_scope_negation_count = 0;
@@ -7339,6 +7374,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       pipeline_scope_time_mode = outer.pipeline_scope_time_mode;
       pipeline_scope_negation_count = outer.pipeline_scope_negation_count;
       inherited_time_mode = outer.inherited_time_mode;
+      pipeline_predecessor = SIZE_MAX;
       pipeline_start = false;
       pipeline_prefix = shell_pipeline_prefix_state_initial(false);
       pipeline_modifier_token_count = 0;
@@ -7352,6 +7388,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       pipeline_start =
           token.type != SHELL_TOKEN_PIPE && token.type != SHELL_TOKEN_PIPE_BOTH;
       current_cmd->end_pos = token.position + token.length;
+      pipeline_predecessor = pipeline_start ? SIZE_MAX : current_command;
       pipeline_prefix = shell_pipeline_prefix_state_initial(pipeline_start);
       if (token.type != SHELL_TOKEN_PIPE &&
           token.type != SHELL_TOKEN_PIPE_BOTH) {

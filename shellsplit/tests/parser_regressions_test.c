@@ -5533,6 +5533,69 @@ static bool implicit_prefix_closer(void) {
   return true;
 }
 
+/* The control-syntax fallback can admit a modifier-only pipeline that the
+ * modeled list grammar does not support. Diagnostic records must still keep
+ * its raw newline separate from the next command's pipeline. */
+static bool diagnostic_negation_newline_boundary(void) {
+  static const struct {
+    const char *source;
+    unsigned negations;
+    unsigned next_negations;
+    bool continued;
+  } cases[] = {
+      {"while :; do :; done; !\nMARK", 1, 0, false},
+      {"while :; do ! \nMARK; done", 1, 0, false},
+      {"until :; do ! # note\nMARK; done", 1, 0, false},
+      {"for i in x; do ! !\nMARK; done", 2, 0, false},
+      {"select i in x; do !\nMARK; done", 1, 0, false},
+      {"!\nMARK; while :; do :; done", 1, 0, false},
+      {"function f { :; }; !\nMARK", 1, 0, false},
+      {"f() { :; }; ! # note\nMARK", 1, 0, false},
+      {"coproc :; !\nMARK", 1, 0, false},
+      {"while :; do !\n! MARK; done", 1, 1, false},
+      {"while :; do ! \\\nMARK; done", 1, 1, true},
+      {"while :; do ! MARK; done", 1, 1, true},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    const char *marker = strstr(source, "MARK");
+    const char *bang = strchr(source, '!');
+    CHECK(marker && bang);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, strlen(source), &commands, &count);
+    size_t owner = count, next = count;
+    bool newline = false;
+    for (size_t j = 0; j < count; ++j) {
+      for (size_t k = 0; k < commands[j].token_count; ++k) {
+        const shell_token_t *token = &commands[j].tokens[k];
+        if (token->start == bang && token->type == SHELL_TOKEN_PIPE_NEGATE)
+          owner = j;
+        if (token->start == marker && token->length == 4)
+          next = j;
+        if (owner == j && token->type == SHELL_TOKEN_SEMICOLON &&
+            token->length == 1 && token->start[0] == '\n' &&
+            token->start < marker)
+          newline = true;
+      }
+    }
+    bool ok =
+        status == SHELL_TOKENIZE_OK && owner < count && next < count &&
+        commands[owner].pipeline_negation_count == cases[i].negations &&
+        commands[next].pipeline_negation_count == cases[i].next_negations &&
+        commands[next].pipeline_negated ==
+            ((cases[i].next_negations & 1u) != 0) &&
+        (cases[i].continued ? owner == next && !newline
+                            : owner < next && newline);
+    shell_commands_free(commands, count);
+    if (!ok)
+      fprintf(stderr, "diagnostic negation boundary: %s\n", source);
+    CHECK(ok);
+  }
+  return true;
+}
+
 static bool empty_case_with_loop(void) {
   static const char *const valid[] = {
       "while :; do case x in esac; done",
@@ -12608,6 +12671,50 @@ static bool test_loop_pipeline_modifiers(void) {
   return true;
 }
 
+/* Empty compound stages do not have a command record of their own. Keep a
+ * background connector on the last retained member of that same pipeline,
+ * without borrowing a record from another list or another nesting level. */
+static bool empty_compound_pipeline_background(void) {
+  static const struct {
+    const char *source;
+    size_t count;
+    size_t background;
+  } cases[] = {
+      {"echo | case x in esac &", 1, 0},
+      {"echo |& case x in esac &", 1, 0},
+      {"echo | case x in esac | case y in esac &", 1, 0},
+      {"echo | { case x in esac; } &", 1, 0},
+      {"echo | ( case x in esac ) &", 1, 0},
+      {"echo | if case x in esac; then case y in esac; fi &", 1, 0},
+      {"echo | case x in a) ;; esac &", 1, 0},
+      {"echo | case x in esac >file &", 1, 0},
+      {"echo | case x in esac &\nnext", 2, 0},
+      {"echo | { case x in esac; } | case y in esac &", 1, 0},
+      {"echo | { inner | case x in esac & }", 2, 1},
+      {"echo | case x in esac | next &", 2, 1},
+      {"echo | case x in esac ; case y in esac &", 1, SIZE_MAX},
+      {"echo | case x in esac\ncase y in esac &", 1, SIZE_MAX},
+      {"echo; case x in esac &", 1, SIZE_MAX},
+      {"echo | { case x in esac & }", 1, SIZE_MAX},
+      {"echo | case x in esac", 1, SIZE_MAX},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        cases[i].source, strlen(cases[i].source), &commands, &count);
+    bool ok = status == SHELL_TOKENIZE_OK && count == cases[i].count;
+    for (size_t j = 0; j < count; ++j)
+      ok &= commands[j].has_background == (j == cases[i].background);
+    shell_commands_free(commands, count);
+    if (!ok)
+      fprintf(stderr, "wrong empty-compound pipeline background: %s\n",
+              cases[i].source);
+    CHECK(ok);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -13346,6 +13453,8 @@ int main(void) {
       {"simple command group boundary", simple_command_group_boundary},
       {"orphan brace word role", orphan_brace_word_role},
       {"implicit prefix closer", implicit_prefix_closer},
+      {"diagnostic negation newline boundary",
+       diagnostic_negation_newline_boundary},
       {"empty case with loop", empty_case_with_loop},
       {"case pattern control word role", case_pattern_control_word_role},
       {"parenthesis cache array context", parenthesis_cache_array_context},
@@ -13631,6 +13740,8 @@ int main(void) {
       {"compound assignment prefix retained",
        compound_assignment_prefix_retained},
       {"loop pathname word roles", loop_pathname_word_roles},
+      {"empty compound pipeline background",
+       empty_compound_pipeline_background},
   };
   unsigned failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
