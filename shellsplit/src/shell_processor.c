@@ -865,7 +865,7 @@ static SHELL_NONNULL(1, 5, 6) bool anomaly_collect_document(
     queue->count = queue->used = 0;
     if (!shell_source_visit_heredoc_sequence(
             source, length, position, prefix_open, anomaly_note_heredoc_body,
-            queue, &queue->after, &complete) ||
+            queue, false, &queue->after, &complete) ||
         !complete)
       return false;
   }

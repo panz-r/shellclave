@@ -226,28 +226,28 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
 #elif TEST_BAD == 62
   shell_source_pending_heredoc_t pending = {.word = "EOF", .word_length = 3};
   (void)shell_source_visit_pending_heredoc_bodies(NULL, 0, 0, &pending, 1, NULL,
-                                                  NULL, &after);
+                                                  NULL, false, &after);
 #elif TEST_BAD == 63
   (void)shell_source_visit_pending_heredoc_bodies("", 0, 0, NULL, 1, NULL, NULL,
-                                                  &after);
+                                                  false, &after);
 #elif TEST_BAD == 64
   shell_source_pending_heredoc_t pending = {.word = "EOF", .word_length = 3};
   (void)shell_source_visit_pending_heredoc_bodies("", 0, 0, &pending, 1, NULL,
-                                                  NULL, NULL);
+                                                  NULL, false, NULL);
 #elif TEST_BAD == 65
   shell_source_pending_heredoc_t pending = {.word = "EOF", .word_length = 3};
   (void)shell_source_skip_pending_heredoc_bodies("", 0, 0, &pending, 1, NULL);
 #elif TEST_BAD == 66
   bool complete;
-  (void)shell_source_visit_heredoc_sequence(NULL, 0, 0, true, NULL, NULL,
+  (void)shell_source_visit_heredoc_sequence(NULL, 0, 0, true, NULL, NULL, false,
                                             &after, &complete);
 #elif TEST_BAD == 67
   bool complete;
   (void)shell_source_visit_heredoc_sequence("<<EOF", 5, 0, true, NULL, NULL,
-                                            NULL, &complete);
+                                            false, NULL, &complete);
 #elif TEST_BAD == 68
   (void)shell_source_visit_heredoc_sequence("<<EOF", 5, 0, true, NULL, NULL,
-                                            &after, NULL);
+                                            false, &after, NULL);
 #elif TEST_BAD == 69
   bool complete;
   (void)shell_source_skip_heredoc_sequence("<<EOF", 5, 0, NULL, &complete);
@@ -683,8 +683,8 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   (void)shell_source_match_plain_word("time", 4, 0, "time", 4, NULL);
   (void)shell_source_match_pipeline_negator("!", 1, 0, NULL);
   bool complete;
-  (void)shell_source_visit_heredoc_sequence("<<EOF\nx\nEOF\n", 12, 0, true,
-                                            NULL, NULL, &after, &complete);
+  (void)shell_source_visit_heredoc_sequence(
+      "<<EOF\nx\nEOF\n", 12, 0, true, NULL, NULL, false, &after, &complete);
   (void)shell_process_commands("echo", 4, NULL, &processed);
   shell_dep_graph_t direct_graph = {0};
   (void)shell_dep_graph_parse_with_fast_resolver(

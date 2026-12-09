@@ -742,7 +742,8 @@ static bool heredoc_sequence_has_unsupported_semantics(
   size_t after = length;
   if (!shell_source_visit_heredoc_sequence(
           input, length, operator_position, prefix_open,
-          scan_heredoc_body_unsupported_semantics, &scan, &after, &complete))
+          scan_heredoc_body_unsupported_semantics, &scan, false, &after,
+          &complete))
     return false;
   if (sequence_after)
     *sequence_after = after;

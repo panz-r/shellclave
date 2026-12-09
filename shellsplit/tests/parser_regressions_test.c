@@ -8345,6 +8345,37 @@ static bool supported_tokenizer_work_error_classification(void) {
   return true;
 }
 
+static bool unfinished_heredoc_child_grammar(void) {
+  static const char *const invalid[] = {
+      "cat <<EOF\n$(|)", "cat <<EOF\n$(echo hi; |", "cat <<A <<B\nok\nA\n$(|)"};
+  static const char *const tolerated[] = {
+      "cat <<EOF\n$(echo hi", "cat <<'EOF'\n$(|)", "cat <<EOF\n$(echo hi)\nEO"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t length = strlen(invalid[i]);
+    CHECK(shell_parse_draft(invalid[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(invalid[i], length, &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_EPARSE && cleared);
+  }
+  for (size_t i = 0; i < sizeof(tolerated) / sizeof(*tolerated); ++i) {
+    size_t length = strlen(tolerated[i]);
+    CHECK(shell_parse_draft(tolerated[i], length, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(tolerated[i], length, &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_OK);
+  }
+  return true;
+}
+
 static bool comment_bytes_preserve_heredoc_diagnostic(void) {
   static const char *const invalid[] = {"cat <<$(time)", "cat <<$\"E\"",
                                         "| cat <<$\"E\""};
@@ -8400,6 +8431,7 @@ int main(void) {
   } cases[] = {
       {"comment bytes preserve heredoc diagnostic",
        comment_bytes_preserve_heredoc_diagnostic},
+      {"unfinished heredoc child grammar", unfinished_heredoc_child_grammar},
       {"heredoc draft delimiter replay exhaustion",
        heredoc_draft_delimiter_replay_exhaustion},
       {"heredoc unprepared body not confirmed",
