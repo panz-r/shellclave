@@ -437,8 +437,7 @@ static unsigned word_region_metadata(const char *input, size_t start,
      * comment between words. Only the latter is omitted from metadata. */
     const char *body = input + start;
     size_t length = end - start, previous = 0;
-    shell_source_array_elements_t elements =
-        shell_source_array_elements(body, length);
+    shell_source_array_elements_t elements = {0};
     shell_source_array_element_t element;
     while ((flags & requested) != requested) {
       bool have_element =
@@ -3359,7 +3358,27 @@ static bool shell_list_validate_heredoc_body(const char *input,
 }
 
 /* A compound assignment contains element words and comments, not one
- * expansion word. Validate each region in the context that framed it. */
+ * expansion word. Validate each region in the context that framed it. An
+ * open body may retain an unfinished final element, but not conceal a
+ * definitively malformed executable child in that element. */
+static SHELL_NONNULL(1) shell_error_t
+    shell_list_validate_array_body(const char *body, size_t length,
+                                   size_t depth, bool complete,
+                                   bool require_complete) {
+  shell_source_array_elements_t elements = {0};
+  shell_source_array_element_t element;
+  while (shell_source_next_array_element(body, length, &elements, &element)) {
+    if (!element.word && complete)
+      return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
+    shell_error_t error = shell_list_validate_substitution_span(
+        body + element.start, element.end - element.start, depth,
+        require_complete);
+    if (error != SHELL_OK)
+      return error;
+  }
+  return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_OK;
+}
+
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_array_substitutions(const shell_token_t *token,
                                             size_t depth,
@@ -3378,23 +3397,9 @@ static SHELL_NONNULL(1) shell_error_t
       token->start, open, depth, require_complete);
   if (error != SHELL_OK)
     return error;
-  const char *body = token->start + open + 1;
-  size_t length = token->length - open - 2;
-  shell_source_array_elements_t elements =
-      shell_source_array_elements(body, length);
-  shell_source_array_element_t element;
-  while (shell_source_next_array_element(body, length, &elements, &element)) {
-    /* This token owns a closed compound assignment. Appending outer source
-     * cannot repair a non-word element inside its closing parenthesis. */
-    if (!element.word)
-      return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
-    error = shell_list_validate_substitution_span(body + element.start,
-                                                  element.end - element.start,
-                                                  depth, require_complete);
-    if (error != SHELL_OK)
-      return error;
-  }
-  return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_OK;
+  return shell_list_validate_array_body(token->start + open + 1,
+                                        token->length - open - 2, depth, true,
+                                        require_complete);
 }
 
 /* Adjacent list operators cannot manufacture a missing pipeline stage.
@@ -3883,8 +3888,18 @@ static shell_error_t shell_list_validate_substitutions(
                                      leading, blocked,
                                      &open) == ARRAY_WORD_COMPOUND &&
             !shell_source_find_balanced_parentheses(input, input_length, open,
-                                                    &after))
+                                                    &after)) {
+          shell_error_t error = shell_list_validate_substitution_span(
+              input + token.position, open - token.position, recursion_depth,
+              false);
+          if (error == SHELL_OK)
+            error = shell_list_validate_array_body(
+                input + open + 1, input_length - open - 1, recursion_depth,
+                false, false);
+          if (error != SHELL_OK)
+            return error;
           break;
+        }
       }
       if (for_header && for_phase == LIST_FOR_NAME && arithmetic_for &&
           token.type == SHELL_TOKEN_ARITHMETIC_COMMAND &&

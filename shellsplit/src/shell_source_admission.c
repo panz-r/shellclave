@@ -103,8 +103,7 @@ static SHELL_NONNULL(1) shell_source_status_t
   /* A compound-array token has a complete closing parenthesis. */
   const char *body = word + open + 1;
   size_t body_length = length - open - 2;
-  shell_source_array_elements_t elements =
-      shell_source_array_elements(body, body_length);
+  shell_source_array_elements_t elements = {0};
   shell_source_array_element_t element;
   while (
       shell_source_next_array_element(body, body_length, &elements, &element)) {
