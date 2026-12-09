@@ -18,8 +18,8 @@ typedef struct {
 
 bool shell_tokenizer_collect_heredoc_body_spans(
     const char *cmd, uint32_t length, shell_heredoc_body_span_t *spans,
-    uint32_t capacity, uint32_t *span_count, bool collect_features)
-    SHELL_NONNULL(1, 3, 5);
+    uint32_t capacity, uint32_t *span_count, bool collect_features,
+    uint32_t feature_mode) SHELL_NONNULL(1, 3, 5);
 
 /* Private bits in the existing iterator byte; no additional public state.
  * Assignment eligibility survives prefix assignments and leading redirects,
@@ -72,6 +72,11 @@ static inline SHELL_NONNULL(1) bool shell_tokenizer_contextual_prefix(
  * checked source operation. Uses the same grammar-aware feature walk as fast
  * ranges; operand text must not be passed as a command body. */
 uint32_t shell_tokenizer_body_features(const char *input, size_t length)
+    SHELL_NONNULL(1);
+
+/* Same walk with literal conditional extglob syntax excluded from the
+ * pattern bits. Active comparison patterns and executable children remain. */
+uint32_t shell_tokenizer_active_body_features(const char *input, size_t length)
     SHELL_NONNULL(1);
 
 /* Initialize iteration over a domain-checked immutable source span. The

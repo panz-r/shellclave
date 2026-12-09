@@ -408,8 +408,16 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
         return r; /* Regex punctuation may be part of the operand. */
       if (op < 3 && !comparison_rhs(s, n, p, end, &r.predicate)) {
         r.unsupported = true;
-        r.extended_pattern = (shell_source_word_glob_kinds(s + p, end - p) &
-                              SHELL_SOURCE_GLOB_EXTENDED) != 0;
+        /* Unsupported matching semantics do not erase lexical patterns.
+         * Include value-producing parameter operands, not removal/match
+         * operands or quoted data. */
+        unsigned kinds =
+            shell_source_word_glob_kinds(s + p, end - p) |
+            shell_source_word_parameter_value_glob_kinds(s + p, end - p);
+        if (kinds & SHELL_SOURCE_GLOB_PLAIN)
+          r.pattern_features |= SHELL_FEAT_GLOBS;
+        if (kinds & SHELL_SOURCE_GLOB_EXTENDED)
+          r.pattern_features |= SHELL_FEAT_EXTGLOB;
       }
       p = trivia(s, n, end, true);
       if (p == n)
@@ -534,8 +542,7 @@ static SHELL_NONNULL(1) uint16_t
         parse_primary(s, n, start, inside_group);
     p->position = primary.after;
     p->unsupported |= primary.unsupported;
-    if (primary.extended_pattern)
-      p->result->features |= SHELL_FEAT_EXTGLOB;
+    p->result->features |= primary.pattern_features;
     if (!p->compound) {
       p->result->predicate = primary.predicate;
       p->result->negated = primary.negated;

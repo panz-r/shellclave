@@ -185,9 +185,11 @@ typedef enum {
  * semantic support for the construct.
  * Arithmetic commands and expansions use arithmetic syntax for their bodies.
  * Conditional operands suppress pathname expansion and control-word roles.
- * Ordinary operand glob detection is suppressed; supported active RHS stars
- * set SHELL_FEAT_GLOBS for conditional pattern matching. Executable children
- * establish their own shell-command feature context.
+ * Ordinary operand glob detection is suppressed; statically visible active
+ * equality/inequality RHS patterns set the pattern bits even when matching
+ * semantics are unsupported. EXTGLOB also records literal conditional
+ * extglob syntax. Executable children establish their own shell-command
+ * feature context.
  * Scalar assignment values suppress pathname expansion.
  * Extglob alternatives are pattern data; active expansions within them still
  * contribute their feature bits, including nested executable-child features.

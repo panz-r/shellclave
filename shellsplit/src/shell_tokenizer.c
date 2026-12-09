@@ -89,13 +89,20 @@ static SHELL_NONNULL(1, 5) void detect_expansion_features(
     const char *input, size_t length, bool outer_double_quote,
     bool arithmetic_body, uint32_t *features, bool heredoc);
 
+/* Private feature-walk mode, never returned as a public feature bit.
+ * EXTGLOB in the public mask describes syntax, including literal conditional
+ * operands. The allocating tokenizer needs active patterns instead. Carry
+ * the mode through recursive walks and deferred document accumulators. */
+#define FAST_FEATURE_ACTIVE_PATTERNS_ONLY (UINT32_C(1) << 31)
+
 /* Retain complete document body/delimiter spans for structural skipping, with
  * expansion features attached to each declaration's source position. Root
  * body bytes are never interpreted as list syntax. An incomplete declaration
  * is tolerated only by the diagnostic parser; strict validation rejects it. */
 bool shell_tokenizer_collect_heredoc_body_spans(
     const char *cmd, uint32_t length, shell_heredoc_body_span_t *spans,
-    uint32_t capacity, uint32_t *span_count, bool collect_features) {
+    uint32_t capacity, uint32_t *span_count, bool collect_features,
+    uint32_t feature_mode) {
   shell_source_pending_heredoc_t pending[SHELL_MAX_SUBCOMMANDS];
   size_t pending_positions[SHELL_MAX_SUBCOMMANDS];
   *span_count = 0;
@@ -140,6 +147,7 @@ bool shell_tokenizer_collect_heredoc_body_spans(
                                           .end = (uint32_t)position,
                                           .operator_position =
                                               (uint32_t)pending_positions[h],
+                                          .features = feature_mode,
                                           .body_end = (uint32_t)frame.body_end,
                                           .complete = frame.complete};
       if (collect_features &&
@@ -832,15 +840,25 @@ static SHELL_NONNULL(1, 4) void detect_range_features(
                               context, tail_prefix);
 }
 
-uint32_t shell_tokenizer_body_features(const char *input, size_t length) {
+static SHELL_NONNULL(1) uint32_t
+    body_features(const char *input, size_t length, uint32_t mode) {
   if (length > UINT32_MAX) {
     shell_source_work_fail();
     return 0;
   }
-  uint32_t features = 0;
+  uint32_t features = mode;
   detect_features(input, 0, (uint32_t)length, &features, true,
                   FAST_FEATURE_COMMAND_BODY);
-  return features;
+  return features & ~FAST_FEATURE_ACTIVE_PATTERNS_ONLY;
+}
+
+uint32_t shell_tokenizer_body_features(const char *input, size_t length) {
+  return body_features(input, length, 0);
+}
+
+uint32_t shell_tokenizer_active_body_features(const char *input,
+                                              size_t length) {
+  return body_features(input, length, FAST_FEATURE_ACTIVE_PATTERNS_ONLY);
 }
 
 static SHELL_NONNULL(1, 4) void detect_features_impl(
@@ -860,7 +878,8 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
   uint32_t body_count = 0, next_body = 0;
   /* A later incomplete frame does not invalidate earlier complete bodies. */
   (void)shell_tokenizer_collect_heredoc_body_spans(
-      p, len, bodies, SHELL_MAX_SUBCOMMANDS, &body_count, true);
+      p, len, bodies, SHELL_MAX_SUBCOMMANDS, &body_count, true,
+      *features & FAST_FEATURE_ACTIVE_PATTERNS_ONLY);
   fast_array_context_t array_context;
   fast_array_context_init(&array_context, p, len, allow_initial_time);
   bool suppress_word_patterns = context == FAST_FEATURE_CONDITIONAL_WORD ||
@@ -1231,7 +1250,9 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         /* Scalar assignment values suppress pathname expansion, but
          * substitutions within them still have their own command context. */
         if (context != FAST_FEATURE_CASE_SELECTOR &&
-            i >= pathname_suppressed_until)
+            i >= pathname_suppressed_until &&
+            (!suppress_word_patterns ||
+             !(*features & FAST_FEATURE_ACTIVE_PATTERNS_ONLY)))
           *features |= SHELL_FEAT_EXTGLOB;
         detect_expansion_features(p + i, extglob_after - i, false, false,
                                   features, false);
@@ -1242,7 +1263,9 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
        * internal punctuation is not a command group or pipeline. */
       if (shell_source_extglob_unfinished(p, len, i)) {
         if (context != FAST_FEATURE_CASE_SELECTOR &&
-            i >= pathname_suppressed_until)
+            i >= pathname_suppressed_until &&
+            (!suppress_word_patterns ||
+             !(*features & FAST_FEATURE_ACTIVE_PATTERNS_ONLY)))
           *features |= SHELL_FEAT_EXTGLOB;
         detect_expansion_features(p + i, len - i, false, false, features,
                                   false);
@@ -1851,7 +1874,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   uint32_t heredoc_body_count = 0;
   if (!shell_tokenizer_collect_heredoc_body_spans(
           cmd, (uint32_t)cmd_len, heredoc_bodies, SHELL_MAX_SUBCOMMANDS,
-          &heredoc_body_count, true)) {
+          &heredoc_body_count, true, 0)) {
     if (shell_source_structural_exhausted()) {
       result->status = SHELL_STATUS_TRUNCATED;
       return SHELL_ETRUNC;
