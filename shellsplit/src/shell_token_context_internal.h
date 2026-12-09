@@ -23,15 +23,27 @@ static inline bool control_token_is_word(const shell_token_t *token) {
          token->type == SHELL_TOKEN_ARRAY_ASSIGNMENT;
 }
 
+/* An expansion can be the first fragment of a function-name WORD. This
+ * does not make expansion tokens eligible for reserved-word roles. */
+static inline bool control_token_is_function_word(const shell_token_t *token) {
+  return control_token_is_word(token) || token->type == SHELL_TOKEN_VARIABLE ||
+         token->type == SHELL_TOKEN_VARIABLE_QUOTED ||
+         token->type == SHELL_TOKEN_SPECIAL_VAR ||
+         token->type == SHELL_TOKEN_SUBSHELL ||
+         token->type == SHELL_TOKEN_ARITHMETIC ||
+         token->type == SHELL_TOKEN_PROCESS_SUB;
+}
+
 static inline bool control_token_starts_function_definition(
     const shell_token_t *token, const char *input, size_t input_length) {
-  if (!control_token_is_word(token) || token->position > input_length ||
+  if (!control_token_is_function_word(token) ||
+      token->position > input_length ||
       token->length > input_length - token->position)
     return false;
 
   size_t word_end;
-  if (!shell_source_skip_shell_word(input, input_length, token->position,
-                                    &word_end) ||
+  if (!shell_source_function_name_word(input, input_length, token->position,
+                                       false, &word_end) ||
       !shell_source_function_declarator_after(input, input_length, word_end))
     return false;
   size_t equals;

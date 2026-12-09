@@ -2251,16 +2251,35 @@ static inline SHELL_NONNULL(1) size_t
   return start;
 }
 
+/* A shorthand name is read at command position, unlike a keyword-form
+ * name. Preserve contextual subscript boundaries, and reject reserved }. */
+static inline SHELL_NONNULL(1, 5) bool shell_source_function_name_word(
+    const char *input, size_t length, size_t start, bool keyword_form,
+    size_t *end) {
+  if (start >= length || input[start] == '#')
+    return false;
+  if (!keyword_form) {
+    if (shell_source_match_plain_word(input, length, start, "}", 1, NULL))
+      return false;
+    bool assignment;
+    shell_source_prefix_word_status_t status =
+        shell_source_frame_prefix_word(input, length, start, end, &assignment);
+    if (status != SHELL_SOURCE_PREFIX_WORD_NONE)
+      return status == SHELL_SOURCE_PREFIX_WORD_COMPLETE && !assignment;
+  }
+  return shell_source_skip_shell_word(input, length, start, end) &&
+         *end > start;
+}
+
 /* The keyword spelling has a name and optional empty declarator. This
  * same-line lookahead must not jump over a pending here-document's LF. A
  * physical newline already restores lexical command position. */
 static inline SHELL_NONNULL(1) size_t
     shell_source_function_body_start(const char *input, size_t length,
-                                     size_t start) {
-  if (start >= length || input[start] == '#')
-    return length;
+                                     size_t start, bool keyword_form) {
   size_t end;
-  if (!shell_source_skip_shell_word(input, length, start, &end) || end == start)
+  if (!shell_source_function_name_word(input, length, start, keyword_form,
+                                       &end))
     return length;
   size_t body = shell_source_skip_inline_continuations(input, length, end);
   if (body < length && input[body] == '(') {
@@ -2373,8 +2392,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
         size_t start =
             shell_source_skip_inline_continuations(input, length, after);
         size_t body =
-            c == 'c' ? shell_source_coproc_body_start(input, length, start)
-                     : shell_source_function_body_start(input, length, start);
+            c == 'c'
+                ? shell_source_coproc_body_start(input, length, start)
+                : shell_source_function_body_start(input, length, start, true);
         if (body < length) {
           *cursor = body;
           state->time_allowed = false;
@@ -2773,7 +2793,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
                                                                 keyword_end);
           size_t body =
               c == 'c' ? shell_source_coproc_body_start(input, length, start)
-                       : shell_source_function_body_start(input, length, start);
+                       : shell_source_function_body_start(input, length, start,
+                                                          true);
           if (body < length) {
             position = body - 1;
             word_boundary = true;

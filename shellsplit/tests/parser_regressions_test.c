@@ -497,6 +497,26 @@ static bool later_combined_append_quoted_subscript_boundaries(void) {
   return true;
 }
 
+static bool quoted_function_declarators(void) {
+  static const char *const sources[] = {"f\\o() { :; }", "\"f\"() { :; }",
+                                        "f'o'() { :; }"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+    CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_OK);
+    CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_OK);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_OK);
+  }
+  return true;
+}
+
 static bool later_combined_append_loop_grammar(void) {
   static const char *const invalid[] = {"while :; do >f &>>a=x; done",
                                         "for i in x; do >f &>>a=x; done",
@@ -8801,6 +8821,70 @@ static bool round3_admission(const char *source, bool valid) {
   return ok;
 }
 
+static bool audit_reserved_function_closer(void) {
+  bool ok = round3_admission("}() { :; }", false);
+  ok &= round3_admission("\"}\"() { :; }", true);
+  ok &= round3_admission("function } { :; }", true);
+  return ok;
+}
+
+static bool audit_reserved_function_closer_child(void) {
+  bool all_passed = round3_admission("echo $(}() { :; })", false);
+  all_passed &= round3_admission("echo <(}() { :; })", false);
+  all_passed &= round3_admission("echo $(\"}\"() { :; })", true);
+  return all_passed;
+}
+
+static bool round3_function_name(const char *source, size_t name_end) {
+  bool ok = round3_admission(source, true);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  bool open = false, close = false;
+  while (shell_tokenizer_next(&state, &token)) {
+    if (token.position == name_end) {
+      open = token.type == SHELL_TOKEN_GROUP_START && token.group_depth == 0;
+    } else if (token.position == name_end + 1) {
+      close = token.type == SHELL_TOKEN_GROUP_END && token.group_depth == 0;
+    }
+  }
+  CHECK(open && close && ok);
+  return true;
+}
+
+static bool audit_expansion_function_name(void) {
+  bool all_passed = round3_function_name("$x() { :; }", 2);
+  all_passed &= round3_function_name("\"$x\"() { :; }", 4);
+  return all_passed;
+}
+
+static bool audit_substitution_function_name(void) {
+  bool all_passed = round3_function_name("$( :)() { :; }", 5);
+  all_passed &= round3_admission("echo $($( :)() { :; })", true);
+  return all_passed;
+}
+
+static bool audit_contextual_function_name_blank(void) {
+  bool all_passed = round3_function_name("a[x y]() { :; }", 6);
+  all_passed &= round3_admission("function a[x y] { :; }", false);
+  return all_passed;
+}
+
+static bool audit_contextual_function_name_punctuation(void) {
+  bool all_passed = round3_function_name("a[;]() { :; }", 4);
+  all_passed &= round3_function_name("a[)]() { :; }", 4);
+  all_passed &= round3_function_name("a[<<]() { :; }", 5);
+  return all_passed;
+}
+
+static bool audit_contextual_function_name_child(void) {
+  bool all_passed =
+      round3_admission("echo $(a[;]() case x in x) :;; esac)", true);
+  all_passed &= round3_admission("echo $(a[)]() { :; })", true);
+  all_passed &= round3_admission("echo $(a[<<]() { :; })", true);
+  return all_passed;
+}
+
 /* Closed compound assignments frame an initial bracket before deciding
  * whether it is an explicit index or an ordinary pattern word. */
 static bool audit_array_unclosed_bracket(void) {
@@ -8898,6 +8982,17 @@ int main(void) {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"audit reserved function closer", audit_reserved_function_closer},
+      {"audit reserved function closer child",
+       audit_reserved_function_closer_child},
+      {"audit expansion function name", audit_expansion_function_name},
+      {"audit substitution function name", audit_substitution_function_name},
+      {"audit contextual function name blank",
+       audit_contextual_function_name_blank},
+      {"audit contextual function name punctuation",
+       audit_contextual_function_name_punctuation},
+      {"audit contextual function name child",
+       audit_contextual_function_name_child},
       {"round4 array unclosed bracket", audit_array_unclosed_bracket},
       {"round4 array protected bracket closer",
        audit_array_protected_bracket_closer},
@@ -9353,6 +9448,7 @@ int main(void) {
        later_combined_append_quoted_assignment},
       {"later combined append quoted subscript boundaries",
        later_combined_append_quoted_subscript_boundaries},
+      {"quoted function declarators", quoted_function_declarators},
       {"later combined append loop grammar",
        later_combined_append_loop_grammar},
       {"fragmented glob type sequence", fragmented_glob_type_sequence},
