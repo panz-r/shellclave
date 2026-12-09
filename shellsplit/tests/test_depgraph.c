@@ -18384,9 +18384,10 @@ TEST(validation_rejects_malformed_scalar_assignments) {
   ASSERT(saved == 3);
   entries[2].before_ordinal = 5;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
-  /* The public table includes assignments through script exit. */
+  /* A final assignment can be retained through script exit, but it
+   * cannot be moved after a command that used its value. */
   entries[2].before_ordinal = 4;
-  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
   entries[2].before_ordinal = saved;
   ASSERT(shell_dep_graph_validate(&graph).valid);
 
@@ -19155,6 +19156,63 @@ TEST(validation_rejects_conditional_replay_connectors) {
   pass_count++;
 }
 
+TEST(validation_rejects_incorrect_replay_argument_value) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"for x in /a /b; do cat \"$x\"; done",
+                           "for x in /a /b; do cat ${x}; done"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ARG);
+    shell_dep_doc_t *doc = &graph.nodes[graph.edges[edge].to].doc;
+    ASSERT(doc->value_len == 2);
+    const char *value = doc->value;
+    doc->value = "/z";
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    doc->value = value;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  /* Distinct iterations use the latest binding, including nested updates
+   * of the same name. Affixed and empty values remain valid. */
+  ASSERT(parse("for x in /a /b; do for x in /c; do cat \"$x\"; done; "
+               "cat \"$x\" \"./$x\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for x in '' plain /a; do cat \"$x\"; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_duplicate_single_field_replay_argument) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in /a /b; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ARG);
+  ASSERT(graph.node_count < SHELL_DEP_MAX_NODES &&
+         graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.nodes[graph.node_count] = graph.nodes[graph.edges[edge].to];
+  graph.edges[graph.edge_count] = graph.edges[edge];
+  graph.edges[graph.edge_count++].to = graph.node_count++;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for x in /a; do cat \"$x\" \"$x\"; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_replay_argument) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in /a /b; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_ARG);
+  round8_remove_node(&graph, graph.edges[edge].to);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for x in plain; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19182,6 +19240,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_literal_argument);
   RUN(validation_rejects_missing_empty_operand_comparison);
   RUN(validation_rejects_empty_noninitial_cwd);
+  RUN(validation_rejects_incorrect_replay_argument_value);
+  RUN(validation_rejects_duplicate_single_field_replay_argument);
+  RUN(validation_rejects_missing_replay_argument);
   RUN(validation_rejects_forbidden_scalar_assignment_names);
   RUN(validation_rejects_inadmissible_replay_builtin);
   RUN(validation_rejects_conditional_replay_connectors);
