@@ -242,8 +242,9 @@ static SHELL_NONNULL(1) shell_source_status_t
       /* An unfinished quoted delimiter is still a data island. Syntax
        * validation, not byte admission, decides whether it is complete. */
     } else if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-      shell_conditional_t condition =
-          shell_conditional_parse(source, length, token.position);
+      size_t classified_end;
+      shell_conditional_t condition = shell_conditional_parse_prefix(
+          source, length, token.position, &classified_end);
       shell_token_regions_t regions =
           shell_conditional_regions(source, &condition);
       for (unsigned operand = 0; operand < regions.count; ++operand) {
@@ -255,6 +256,12 @@ static SHELL_NONNULL(1) shell_source_status_t
         if (status != SHELL_SOURCE_COMPLETE)
           return status;
       }
+      /* The diagnostic token can extend to EOF even if the conditional
+       * grammar stopped earlier. Only previously classified operands and
+       * trivia have a data-domain guarantee. */
+      if (condition.end == length &&
+          !ascii_span(source, classified_end, length))
+        return SHELL_SOURCE_UNSUPPORTED;
     } else if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
       shell_token_regions_t regions =
           shell_token_regions(&token, !lexer.in_arithmetic);

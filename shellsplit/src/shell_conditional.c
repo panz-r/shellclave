@@ -221,13 +221,15 @@ static SHELL_NONNULL(1) bool condition_join_prefix(const char *s, size_t n,
          token_at(s, n, p, "||", &after) == CONDITIONAL_TOKEN_PREFIX;
 }
 
-static SHELL_NONNULL(1) shell_conditional_primary_t
-    parse_primary(const char *s, size_t n, size_t p, bool inside_group) {
+static SHELL_NONNULL(1, 5) shell_conditional_primary_t
+    parse_primary(const char *s, size_t n, size_t p, bool inside_group,
+                  size_t *classified_end) {
   shell_conditional_primary_t r = {0};
   r.content = p;
   r.end = r.after = n;
   r.frame = SHELL_CONDITIONAL_INCOMPLETE;
   p = trivia(s, n, p, true);
+  *classified_end = p;
   size_t end = p, after;
   while (p < n) {
     if (operand_closer(s, n, p, &after)) {
@@ -248,6 +250,7 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
     r.operands[0] = r.operand_lengths[0] = 0;
     r.negated = !r.negated;
     p = trivia(s, n, end, true);
+    *classified_end = p;
   }
   if (p == n)
     return r;
@@ -289,6 +292,7 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
     r.operand_count = 0;
     r.operands[0] = r.operand_lengths[0] = 0;
     p = trivia(s, n, end, false);
+    *classified_end = p;
     if (p == n)
       return r;
     if (s[p] == '\n' || s[p] == '#' || operand_closer(s, n, p, &after)) {
@@ -301,6 +305,7 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
       r.unsupported = true;
   }
   p = trivia(s, n, end, unary);
+  *classified_end = p;
   if (p == n)
     return r;
   conditional_token_t closer = token_at(s, n, p, "]]", &after);
@@ -387,6 +392,7 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
                                 : SHELL_CONDITIONAL_STRING_EQUAL;
       }
       p = trivia(s, n, operator_end, false);
+      *classified_end = p;
       if (p == n)
         return r;
       if (s[p] == '\n' || s[p] == '#' || operand_closer(s, n, p, &after)) {
@@ -420,6 +426,7 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
           r.pattern_features |= SHELL_FEAT_EXTGLOB;
       }
       p = trivia(s, n, end, true);
+      *classified_end = p;
       if (p == n)
         return r;
       closer = token_at(s, n, p, "]]", &after);
@@ -539,8 +546,15 @@ static SHELL_NONNULL(1) uint16_t
     }
   } else {
     shell_conditional_primary_t primary =
-        parse_primary(s, n, start, inside_group);
-    p->position = primary.after;
+        parse_primary(s, n, start, inside_group, &p->position);
+    if (primary.frame == SHELL_CONDITIONAL_COMPLETE)
+      p->position = primary.after;
+    else
+      for (unsigned i = 0; i < primary.operand_count; ++i) {
+        size_t end = primary.operands[i] + primary.operand_lengths[i];
+        if (end > p->position)
+          p->position = end;
+      }
     p->unsupported |= primary.unsupported;
     p->result->features |= primary.pattern_features;
     if (!p->compound) {
@@ -606,9 +620,12 @@ static uint16_t condition_or(condition_parser_t *p, bool inside_group) {
   return left;
 }
 
-shell_conditional_t shell_conditional_parse(const char *s, size_t n,
-                                            size_t start) {
+shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
+                                                   size_t start,
+                                                   size_t *classified_end) {
   shell_conditional_t r = {0};
+  if (classified_end)
+    *classified_end = start;
   size_t p, after;
   if (!shell_source_match_logical_punctuation(s, n, start, "[[", &p))
     return r;
@@ -628,6 +645,8 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
   condition_parser_t parser = {
       .source = s, .length = n, .position = p, .result = &r};
   r.root = condition_or(&parser, false);
+  if (classified_end)
+    *classified_end = parser.position;
   if (shell_source_work_exhausted()) {
     r.frame = SHELL_CONDITIONAL_LIMIT;
     return r;
@@ -641,6 +660,8 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
     return r;
   }
   p = trivia(s, n, parser.position, true);
+  if (classified_end)
+    *classified_end = p;
   conditional_token_t closer = token_at(s, n, p, "]]", &after);
   if (shell_source_work_exhausted()) {
     r.frame = SHELL_CONDITIONAL_LIMIT;
@@ -656,9 +677,16 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
   }
   r.end = p;
   r.after = after;
+  if (classified_end)
+    *classified_end = after;
   if (parser.unsupported)
     r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
   return r;
+}
+
+shell_conditional_t shell_conditional_parse(const char *s, size_t n,
+                                            size_t start) {
+  return shell_conditional_parse_prefix(s, n, start, NULL);
 }
 
 bool shell_source_conditional_frame_after(const char *input, size_t length,
