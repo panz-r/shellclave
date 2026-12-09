@@ -19055,6 +19055,82 @@ TEST(validation_rejects_missing_replay_links) {
   pass_count++;
 }
 
+/* A combined pipe has two byte routes, but one control predecessor.
+ * Removing either route must not be mistaken for a valid complete replay. */
+TEST(validation_replay_combined_pipe) {
+  shell_dep_graph_t graph;
+  const char *source = "for i in /a /b; do cat \"$i\" |& cat; done";
+  for (uint32_t fd = 1; fd <= 2; ++fd) {
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; ++i)
+      if (graph.edges[i].type == SHELL_EDGE_PIPE &&
+          graph.edges[i].source_fd == fd) {
+        edge = i;
+        break;
+      }
+    ASSERT(edge != UINT32_MAX);
+    round5_remove_edge(&graph, edge);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+/* A dynamic argument must not disable validation of invariant shell state.
+ * Append a real normalized CWD entry, then change only one replay command. */
+TEST(validation_replay_preserves_cwd) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in a b; do echo \"$i\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t cmd = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        graph.nodes[i].execution_ordinal == 2)
+      cmd = i;
+  ASSERT(cmd != UINT32_MAX);
+  shell_dep_cmd_t saved = graph.nodes[cmd].cmd;
+  size_t end = graph.cwd_buf.len;
+  const char other[] = "/different-sair-cwd";
+  ASSERT(end + sizeof(other) <= sizeof(graph.cwd_buf.data));
+  memcpy(graph.cwd_buf.data + end, other, sizeof(other));
+  graph.cwd_buf.len += sizeof(other);
+  graph.nodes[cmd].cmd.cwd_offset = (uint32_t)end;
+  graph.nodes[cmd].cmd.cwd_absolute = true;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.cwd_buf.len = end;
+  graph.nodes[cmd].cmd = saved;
+  graph.nodes[cmd].cmd.cwd_known = false;
+  graph.nodes[cmd].cmd.cwd_absolute = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.nodes[cmd].cmd = saved;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_replay_requires_standard_routes) {
+  shell_dep_graph_t graph;
+  const char *source = "for i in a b; do echo \"$i\"; done";
+  for (uint32_t fd = 0; fd <= 2; ++fd) {
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      const shell_dep_edge_t *e = &graph.edges[i];
+      if ((fd == 0 && e->type == SHELL_EDGE_READ && e->target_fd == 0) ||
+          (fd != 0 && e->type == SHELL_EDGE_WRITE && e->source_fd == fd)) {
+        edge = i;
+        break;
+      }
+    }
+    ASSERT(edge != UINT32_MAX);
+    /* The other iteration still references the boundary FD node. */
+    round5_remove_edge(&graph, edge);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 /* Several stages can share an ordinal; the ordinal bound alone cannot
  * establish the global replay stage bound. */
 TEST(validation_rejects_excess_replay_stages) {
@@ -19956,6 +20032,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_ordinary_topology_as_replay);
   RUN(validation_rejects_missing_replay_links);
   RUN(validation_rejects_excess_replay_stages);
+  RUN(validation_replay_combined_pipe);
+  RUN(validation_replay_preserves_cwd);
+  RUN(validation_replay_requires_standard_routes);
   RUN(validation_rejects_special_replay_assignments);
   RUN(validation_rejects_cross_occurrence_argument_document);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS

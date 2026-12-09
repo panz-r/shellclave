@@ -25974,20 +25974,43 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
        * across segment boundaries only SEQ is admitted. No redirect can
        * erase a pipe's effective byte edge in the admitted subset. */
       if (ordinal) {
-        bool linked = !command_seen;
+        uint32_t matched = 0;
+        bool seq = false, pipe_out = false, pipe_err = false;
         if (command_seen)
           for (uint32_t edge = index.control_head[previous_command_node];
                edge != UINT32_MAX; edge = index.control_next[edge]) {
             DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
             const shell_dep_edge_t *relation = &g->edges[edge];
-            linked |=
-                relation->to == i && (relation->type == SHELL_EDGE_SEQ ||
-                                      (ordinal == previous_command_ordinal &&
-                                       relation->type == SHELL_EDGE_PIPE));
+            if (relation->to != i)
+              continue;
+            if (relation->type == SHELL_EDGE_SEQ) {
+              seq = true;
+              ++matched;
+            } else if (relation->type == SHELL_EDGE_PIPE &&
+                       ordinal == previous_command_ordinal &&
+                       relation->target_fd == 0) {
+              if (relation->source_fd == 1) {
+                pipe_out = true;
+                ++matched;
+              } else if (relation->source_fd == 2) {
+                pipe_err = true;
+                ++matched;
+              }
+            }
           }
-        if (!linked || index.control_indegree[i] != (command_seen ? 1u : 0u))
+        /* |& is one syntactic link with two distinct byte routes. A
+         * stderr-only pipe, duplicate route, or second predecessor is not
+         * an alternative way to satisfy the replay chain. */
+        bool linked = !command_seen ? matched == 0
+                      : seq         ? matched == 1 && !pipe_out && !pipe_err
+                            : pipe_out && matched == 1u + (uint32_t)pipe_err;
+        if (!linked || index.control_indegree[i] != matched)
           dep_validation_error(
               &r, "CMD node %u: missing or invalid replay link", i);
+        if (!n->cmd.cwd_known || n->cmd.cwd_offset != 0 ||
+            n->cmd.cwd_absolute !=
+                (g->cwd_buf.len && g->cwd_buf.data[0] == '/'))
+          dep_validation_error(&r, "CMD node %u: replay changes entry CWD", i);
       }
       previous_command_ordinal = ordinal;
       previous_command_node = i;
@@ -27243,6 +27266,17 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   uint32_t document_open_witness[SHELL_DEP_MAX_NODES] = {0};
   uint32_t document_open_fd[SHELL_DEP_MAX_NODES] = {0};
   bool document_open_ambiguous[SHELL_DEP_MAX_NODES] = {0};
+  /* Replay's redirect-free foreground commands retain a route for each
+   * standard descriptor, even when argv contains resolved parameters. */
+  enum {
+    REPLAY_STDIN = 1u,
+    REPLAY_STDOUT = 2u,
+    REPLAY_STDERR = 4u,
+    REPLAY_PIPE_IN = 8u,
+    REPLAY_PIPE_OUT = 16u,
+    REPLAY_PIPE_ERR = 32u
+  };
+  uint8_t replay_routes[SHELL_DEP_MAX_NODES] = {0};
   /* ARG edges that belong to a replay segment have one matched argv word. */
   uint8_t replay_argument_token[SHELL_DEP_MAX_EDGES];
   for (uint32_t i = 0;
@@ -27354,6 +27388,36 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
 
     shell_dep_node_type_t ft = g->nodes[e->from].type;
     shell_dep_node_type_t tt = g->nodes[e->to].type;
+
+    if (replay_command_count) {
+      bool route_ok = true;
+      if (e->type == SHELL_EDGE_READ) {
+        route_ok = ft == SHELL_NODE_FD && tt == SHELL_NODE_CMD &&
+                   g->nodes[e->from].fd.number == 0 && e->target_fd == 0;
+        if (route_ok)
+          replay_routes[e->to] |= REPLAY_STDIN;
+      } else if (e->type == SHELL_EDGE_WRITE) {
+        route_ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_FD &&
+                   (e->source_fd == 1 || e->source_fd == 2) &&
+                   g->nodes[e->to].fd.number == e->source_fd;
+        if (route_ok)
+          replay_routes[e->from] |=
+              e->source_fd == 1 ? REPLAY_STDOUT : REPLAY_STDERR;
+      } else if (e->type == SHELL_EDGE_PIPE) {
+        route_ok = ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD &&
+                   (e->source_fd == 1 || e->source_fd == 2) &&
+                   e->target_fd == 0;
+        if (route_ok) {
+          replay_routes[e->to] |= REPLAY_PIPE_IN;
+          replay_routes[e->from] |=
+              e->source_fd == 1 ? REPLAY_PIPE_OUT : REPLAY_PIPE_ERR;
+        }
+      }
+      if (!route_ok) {
+        dep_validation_edge_error(&r, i, "impossible replay descriptor route");
+        continue;
+      }
+    }
 
     bool ok = true;
     switch (e->type) {
@@ -28173,6 +28237,25 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           dep_validation_error(
               &r, "CMD node %u: missing retained group containment", i);
       }
+    }
+  }
+
+  if (r.valid && replay_command_count) {
+    for (uint32_t i = 0; i < g->node_count; ++i) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
+      if (g->nodes[i].type != SHELL_NODE_CMD)
+        continue;
+      unsigned routes = replay_routes[i];
+      unsigned input =
+          index.pipe_predecessor_node[i] ? REPLAY_PIPE_IN : REPLAY_STDIN;
+      unsigned output =
+          index.pipe_successor_node[i] ? REPLAY_PIPE_OUT : REPLAY_STDOUT;
+      unsigned error = routes & (REPLAY_STDERR | REPLAY_PIPE_ERR);
+      if ((error != REPLAY_STDERR && error != REPLAY_PIPE_ERR) ||
+          (error == REPLAY_PIPE_ERR && output != REPLAY_PIPE_OUT) ||
+          routes != (input | output | error))
+        dep_validation_error(
+            &r, "CMD node %u: incomplete replay descriptor routes", i);
     }
   }
 
