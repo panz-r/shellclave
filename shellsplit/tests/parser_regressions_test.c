@@ -10336,6 +10336,41 @@ static bool round8_case_comment_continuation(void) {
                              SHELL_TOKEN_CASE_TEST_NEXT);
 }
 
+static bool round8_malformed_arithmetic_open_paren(void) {
+  return round3_admission("echo $(( ${x:-(} ))", false);
+}
+
+static bool round8_malformed_arithmetic_heredoc(void) {
+  return round3_admission("cat <<E\n$(( ${x:-)} ))\nE", false);
+}
+
+static bool round8_malformed_arithmetic_carryover(void) {
+  return round3_admission("echo $(( ${x:-)} ))", false);
+}
+
+static bool round8_positive_controls(void) {
+  bool ok = round8_pending_if_records("f() if :; then :; fi");
+  ok &=
+      round8_case_comment("case x in x) :;& # z", SHELL_TOKEN_CASE_FALLTHROUGH);
+  ok &= round3_admission("echo $(( ${x:-1} ))", true);
+  ok &= round3_admission("echo $(( : ) )", true);
+  ok &= check_case_lexical_features("echo done do a=*", SHELL_FEAT_GLOBS,
+                                    SHELL_FEAT_LOOPS, 1, 0);
+  ok &= check_case_lexical_features(
+      "while while :; do :; done do echo done do a=*; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_GLOBS, 0, 1, 0);
+  static const char *const incomplete[] = {"echo $((", "echo $((1",
+                                           "echo $((1)"};
+  for (size_t i = 0; i < sizeof(incomplete) / sizeof(*incomplete); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    ok &= shell_tokenize_commands(incomplete[i], strlen(incomplete[i]),
+                                  &commands, &count) == SHELL_TOKENIZE_OK;
+    shell_commands_free(commands, count);
+  }
+  return ok;
+}
+
 static bool round9_case_close_scalar_assignment(void) {
   return check_case_lexical_features(
       "echo $(if case x in x) :;; esac then a=*; fi)",
@@ -10468,6 +10503,105 @@ static bool round9_if_close_then_function(void) {
   return round3_admission("if if :; then :; fi then f() { :; }; fi", true);
 }
 
+static bool round9_nested_arithmetic_carryover(void) {
+  return round5_rejected_parameter_child("echo $(echo $(( ${x:-)} )))",
+                                         SHELL_TOKEN_SUBSHELL);
+}
+
+static bool round9_nested_quoted_arithmetic(void) {
+  return round5_rejected_parameter_child("echo $(echo \"$(( ${x:-)} ))\")",
+                                         SHELL_TOKEN_SUBSHELL);
+}
+
+static bool round9_nested_process_arithmetic(void) {
+  return round5_rejected_parameter_child("echo <(echo $(( ${x:-)} )))",
+                                         SHELL_TOKEN_PROCESS_SUB);
+}
+
+/* An unsupported but closed arithmetic expansion must not consume the next
+ * independent word. The enclosing lexical frame does not authorize admission.
+ */
+static bool round9_word_extent(const char *source, bool echo_prefix,
+                               shell_token_type_t kind, size_t extent,
+                               const char *suffix, size_t suffix_position) {
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  if (echo_prefix) {
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 0 && token.length == 4);
+  }
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == kind && token.position == (echo_prefix ? 5 : 0) &&
+        token.length == extent);
+  if (suffix) {
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == suffix_position && token.length == strlen(suffix));
+    CHECK(memcmp(source + token.position, suffix, token.length) == 0);
+  }
+  CHECK(!shell_tokenizer_next(&state, &token));
+  return round3_admission(source, false);
+}
+
+static bool round9_arithmetic_quote_extent(void) {
+  return round9_word_extent("echo \"$(( ${x:-)} ))\" tail", true,
+                            SHELL_TOKEN_ARGUMENT, 16, "tail", 22);
+}
+
+static bool round9_arithmetic_parameter_extent(void) {
+  return round9_word_extent("echo ${x:-$(( ${y:-)} ))} tail", true,
+                            SHELL_TOKEN_VARIABLE, 20, "tail", 26);
+}
+
+static bool round9_arithmetic_subscript_extent(void) {
+  return round9_word_extent("a[$(( ${x:-)} ))]=x", false,
+                            SHELL_TOKEN_ARRAY_ASSIGNMENT, 18, "x", 18);
+}
+
+static bool round9_arithmetic_array_extent(void) {
+  return round9_word_extent("a=($(( ${x:-)} )))", false,
+                            SHELL_TOKEN_ARRAY_ASSIGNMENT, 18, NULL, 0);
+}
+
+static bool round9_arithmetic_command_extent(void) {
+  return round6_expression_boundary("(( $(( ${x:-)} )) )); echo tail", 20,
+                                    SHELL_TOKEN_ARITHMETIC_COMMAND);
+}
+
+static bool round9_arithmetic_conditional_extent(void) {
+  return round6_expression_boundary("[[ -n $(( ${x:-)} )) ]]; echo tail", 23,
+                                    SHELL_TOKEN_CONDITIONAL_COMMAND);
+}
+
+static bool round9_arithmetic_pending_heredoc_extent(void) {
+  const char source[] = "cat <<E; echo $(( ${x:-)} ))\nhello\nE\n";
+  size_t after = 0;
+  bool complete = false;
+  CHECK(shell_source_operation_begin_owned(source, sizeof(source) - 1));
+  bool framed = shell_source_skip_heredoc_sequence(source, sizeof(source) - 1,
+                                                   4, &after, &complete);
+  shell_source_operation_end();
+  CHECK(framed && complete && after == sizeof(source) - 1);
+  return round3_admission(source, false);
+}
+
+static bool round9_positive_controls(void) {
+  bool ok = check_case_lexical_features(
+      "echo $(if case x in x) :;; esac then echo a=*; fi)",
+      SHELL_FEAT_CASE | SHELL_FEAT_IF | SHELL_FEAT_GLOBS, 0, 1, 0);
+  ok &= check_case_lexical_features("echo $(echo esac then a=*)",
+                                    SHELL_FEAT_GLOBS, SHELL_FEAT_CASE, 1, 0);
+  ok &=
+      check_case_lexical_features("echo $(case x in esac; echo a=*)",
+                                  SHELL_FEAT_GLOBS | SHELL_FEAT_CASE, 0, 1, 0);
+  ok &= round3_admission("if { :; } then :; fi", true);
+  ok &= round3_admission("echo $(echo $(( ${x:-1} )))", true);
+  ok &= round3_admission("echo $(echo $(( : ) ))", true);
+  ok &= round3_admission("echo \"$(( ${x:-1} ))\" tail", true);
+  ok &= round3_admission("cat <<E; echo $(( ${x:-1} ))\nhello\nE\n", true);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -10502,6 +10636,22 @@ int main(void) {
       {"round9 conditional close then loop",
        round9_conditional_close_then_loop},
       {"round9 if close then function", round9_if_close_then_function},
+      {"round9 nested arithmetic carryover",
+       round9_nested_arithmetic_carryover},
+      {"round9 nested quoted arithmetic", round9_nested_quoted_arithmetic},
+      {"round9 nested process arithmetic", round9_nested_process_arithmetic},
+      {"round9 arithmetic quote extent", round9_arithmetic_quote_extent},
+      {"round9 arithmetic parameter extent",
+       round9_arithmetic_parameter_extent},
+      {"round9 arithmetic subscript extent",
+       round9_arithmetic_subscript_extent},
+      {"round9 arithmetic array extent", round9_arithmetic_array_extent},
+      {"round9 arithmetic command extent", round9_arithmetic_command_extent},
+      {"round9 arithmetic conditional extent",
+       round9_arithmetic_conditional_extent},
+      {"round9 arithmetic pending heredoc extent",
+       round9_arithmetic_pending_heredoc_extent},
+      {"round9 positive controls", round9_positive_controls},
       {"round8 loop conditional", round8_loop_conditional},
       {"round8 loop arithmetic", round8_loop_arithmetic},
       {"round8 loop array", round8_loop_array},
@@ -10523,6 +10673,13 @@ int main(void) {
       {"round8 case comment heredoc", round8_case_comment_heredoc},
       {"round8 case comment invalid child", round8_case_comment_invalid_child},
       {"round8 case comment continuation", round8_case_comment_continuation},
+      {"round8 malformed arithmetic open paren",
+       round8_malformed_arithmetic_open_paren},
+      {"round8 malformed arithmetic heredoc",
+       round8_malformed_arithmetic_heredoc},
+      {"round8 malformed arithmetic carryover",
+       round8_malformed_arithmetic_carryover},
+      {"round8 positive controls", round8_positive_controls},
       {"round7 nested unary extglob", round7_nested_unary_extglob},
       {"round7 nested lhs extglob", round7_nested_lhs_extglob},
       {"round7 nested regex extglob", round7_nested_regex_extglob},

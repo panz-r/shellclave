@@ -3299,9 +3299,9 @@ static SHELL_NONNULL(1) shell_error_t
        * In particular, diagnostic tokenization may have used its fallback
        * substitution framing after a failed arithmetic probe. */
       size_t framed_after;
-      if (require_complete && (!shell_source_skip_arithmetic_expansion(
-                                   input, input_length, start, &framed_after) ||
-                               framed_after != after))
+      if (!shell_source_skip_arithmetic_expansion(input, input_length, start,
+                                                  &framed_after) ||
+          framed_after != after)
         return SHELL_EPARSE;
       continue;
     }
