@@ -11012,11 +11012,216 @@ static bool modern_arithmetic_controls(void) {
   return ok;
 }
 
+static bool round11_opaque_features(const char *source, unsigned expected) {
+  size_t length = strlen(source);
+  CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_OK);
+  CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_EPARSE);
+  CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status =
+      shell_tokenize_commands(source, length, &commands, &count);
+  unsigned actual = 0;
+  if (status == SHELL_TOKENIZE_OK && count == 1) {
+    const shell_command_t *c = commands;
+    actual = (c->has_variables ? SHELL_FEAT_VARS : 0) |
+             (c->has_subshells ? SHELL_FEAT_SUBSHELL : 0) |
+             (c->has_arithmetic ? SHELL_FEAT_ARITH : 0) |
+             (c->has_globs ? SHELL_FEAT_GLOBS : 0) |
+             (c->has_if ? SHELL_FEAT_IF : 0) |
+             (c->has_groups ? SHELL_FEAT_GROUP : 0);
+  }
+  shell_commands_free(commands, count);
+  CHECK(status == SHELL_TOKENIZE_OK && count == 1);
+  CHECK(actual == expected);
+  return true;
+}
+
+static bool round11_opaque_suffix_substitution(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'}$(echo x)\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
+}
+
+static bool round11_opaque_suffix_variable(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'}$y\"",
+                                 SHELL_FEAT_VARS);
+}
+
+static bool round11_opaque_suffix_arithmetic(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'}$((1+2))\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_ARITH);
+}
+
+static bool round11_opaque_suffix_glob(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'}$(echo *)\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL |
+                                     SHELL_FEAT_GLOBS);
+}
+
+static bool round11_opaque_suffix_if(void) {
+  return round11_opaque_features(
+      "echo \"${x:-$'\\x24(foo)'}$(if :; then :; fi)\"",
+      SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GROUP);
+}
+
+static bool round11_join_suffix_pipe(void) {
+  return round3_admission("echo \"${0:+$'$'(printf child)}$(|)\"", false);
+}
+
+static bool round11_translated_child_suffix_pipe(void) {
+  return round3_admission("echo \"${0:+$'$(printf ch\\x69ld >&2)'}$(|)\"",
+                          false);
+}
+
+static bool round11_join_suffix_redirect(void) {
+  return round3_admission("echo \"${0:+$'$'(printf child)}$(echo >)\"", false);
+}
+
+static bool round11_join_suffix_backtick(void) {
+  return round3_admission("echo \"${0:+$'$'(printf child)}`|`\"", false);
+}
+
+static bool round11_join_suffix_features(void) {
+  return round11_opaque_features("echo \"${0:+$'$'(printf child)}$(echo x)\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
+}
+
+static bool round11_positive_controls(void) {
+  bool ok = true;
+  ok &= round11_opaque_features("echo \"${0:+$'$'(printf child)}\"",
+                                SHELL_FEAT_VARS);
+  ok &= round11_opaque_features("echo \"${0:+$'$(printf ch\\x69ld >&2)'}\"",
+                                SHELL_FEAT_VARS);
+  const char literal_child[] = "echo \"${x:-$'\\x24(foo)'}\\$(|)\"";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status = shell_tokenize_commands(
+      literal_child, sizeof(literal_child) - 1, &commands, &count);
+  ok &= status == SHELL_TOKENIZE_OK && count == 1 && !commands[0].has_subshells;
+  shell_commands_free(commands, count);
+  return ok;
+}
+
+static bool round12_encoded_fragment_pipe(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'suffix}$(|)\"", false);
+}
+
+static bool round12_encoded_fragment_prefix(void) {
+  return round3_admission("echo \"${x:-prefix$'\\x24(foo)'}$(|)\"", false);
+}
+
+static bool round12_encoded_fragment_redirect(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'suffix}$(echo >)\"", false);
+}
+
+static bool round12_encoded_fragment_backtick(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'suffix}`|`\"", false);
+}
+
+static bool round12_encoded_fragment_nested(void) {
+  return round3_admission("echo \"${z:-${x:-$'\\x24(foo)'suffix}$(|)}\"",
+                          false);
+}
+
+static bool round12_encoded_fragment_assignment(void) {
+  return round3_admission("a=\"${x:-$'\\x24(foo)'suffix}$(|)\"", false);
+}
+
+static bool round12_encoded_fragment_herestring(void) {
+  return round3_admission("cat <<<\"${x:-$'\\x24(foo)'suffix}$(|)\"", false);
+}
+
+static bool round12_encoded_fragment_bad_parameter(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'suffix}${z:}\"", false);
+}
+
+static bool round12_encoded_fragment_legacy(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'suffix}$[1+2]\"", false);
+}
+
+static bool round12_encoded_fragment_subshell(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'suffix}$(echo x)\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
+}
+
+static bool round12_encoded_fragment_variable(void) {
+  return round11_opaque_features("echo \"${x:-prefix$'\\x24(foo)'}$y\"",
+                                 SHELL_FEAT_VARS);
+}
+
+static bool round12_encoded_fragment_arithmetic(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'suffix}$((1+2))\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_ARITH);
+}
+
+static bool round12_encoded_fragment_glob(void) {
+  return round11_opaque_features("echo \"${x:-pre$'\\x24(foo)'post}$(echo *)\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL |
+                                     SHELL_FEAT_GLOBS);
+}
+
+static bool round12_encoded_fragment_if(void) {
+  return round11_opaque_features(
+      "echo \"${x:-$'\\x24(foo)'suffix}$(if :; then :; fi)\"",
+      SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GROUP);
+}
+
+static bool round12_positive_controls(void) {
+  bool ok = true;
+  const char *const opaque[] = {
+      "echo \"${x:-$'\\x24(foo)'suffix}\"",
+      "echo \"${x:-$'\\x24(foo)'suffix}\\$(|)\"",
+  };
+  for (size_t i = 0; i < sizeof(opaque) / sizeof(*opaque); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        opaque[i], strlen(opaque[i]), &commands, &count);
+    ok &=
+        status == SHELL_TOKENIZE_OK && count == 1 && !commands[0].has_subshells;
+    shell_commands_free(commands, count);
+  }
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round12 encoded fragment pipe", round12_encoded_fragment_pipe},
+      {"round12 encoded fragment prefix", round12_encoded_fragment_prefix},
+      {"round12 encoded fragment redirect", round12_encoded_fragment_redirect},
+      {"round12 encoded fragment backtick", round12_encoded_fragment_backtick},
+      {"round12 encoded fragment nested", round12_encoded_fragment_nested},
+      {"round12 encoded fragment assignment",
+       round12_encoded_fragment_assignment},
+      {"round12 encoded fragment herestring",
+       round12_encoded_fragment_herestring},
+      {"round12 encoded fragment bad parameter",
+       round12_encoded_fragment_bad_parameter},
+      {"round12 encoded fragment legacy", round12_encoded_fragment_legacy},
+      {"round12 encoded fragment subshell", round12_encoded_fragment_subshell},
+      {"round12 encoded fragment variable", round12_encoded_fragment_variable},
+      {"round12 encoded fragment arithmetic",
+       round12_encoded_fragment_arithmetic},
+      {"round12 encoded fragment glob", round12_encoded_fragment_glob},
+      {"round12 encoded fragment if", round12_encoded_fragment_if},
+      {"round12 positive controls", round12_positive_controls},
+      {"round11 opaque suffix substitution",
+       round11_opaque_suffix_substitution},
+      {"round11 opaque suffix variable", round11_opaque_suffix_variable},
+      {"round11 opaque suffix arithmetic", round11_opaque_suffix_arithmetic},
+      {"round11 opaque suffix glob", round11_opaque_suffix_glob},
+      {"round11 opaque suffix if", round11_opaque_suffix_if},
+      {"round11 join suffix pipe", round11_join_suffix_pipe},
+      {"round11 translated child suffix pipe",
+       round11_translated_child_suffix_pipe},
+      {"round11 join suffix redirect", round11_join_suffix_redirect},
+      {"round11 join suffix backtick", round11_join_suffix_backtick},
+      {"round11 join suffix features", round11_join_suffix_features},
+      {"round11 positive controls", round11_positive_controls},
       {"round11 legacy command kind", round11_legacy_command_kind},
       {"round11 legacy expansion kind", round11_legacy_expansion_kind},
       {"round11 legacy command extent", round11_legacy_command_extent},
