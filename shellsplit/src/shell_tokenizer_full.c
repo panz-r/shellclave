@@ -1822,10 +1822,11 @@ static void lexical_case_open(shell_tokenizer_state_t *state) {
  * declaration punctuation's own extent when the compound body follows later,
  * without looking across that LF or changing pending-document ownership. */
 static void lexical_pending_function_declarator(shell_tokenizer_state_t *state,
-                                                size_t name) {
+                                                size_t name,
+                                                bool keyword_form) {
   size_t end;
-  if (!shell_source_skip_shell_word(state->input, state->length, name, &end) ||
-      end == name ||
+  if (!shell_source_function_name_word(state->input, state->length, name,
+                                       keyword_form, &end) ||
       !shell_source_function_declarator_after(state->input, state->length, end))
     return;
   size_t open =
@@ -2067,14 +2068,14 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
                           ? shell_source_coproc_body_start(state->input,
                                                            state->length, start)
                           : shell_source_function_body_start(
-                                state->input, state->length, start);
+                                state->input, state->length, start, true);
         if (body < state->length) {
           state->lexical_case_phase = keyword->kind == SHELL_KEYWORD_COPROC
                                           ? LEXICAL_PENDING_COPROC_BODY
                                           : LEXICAL_PENDING_FUNCTION_BODY;
           state->lexical_case_data_end = body;
         } else if (frame_cases && keyword->kind == SHELL_KEYWORD_FUNCTION) {
-          lexical_pending_function_declarator(state, start);
+          lexical_pending_function_declarator(state, start, true);
         }
       }
       if (at_command && (keyword->kind == SHELL_KEYWORD_FOR ||
@@ -2168,12 +2169,12 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
       control_token_starts_function_definition(token, state->input,
                                                state->length)) {
     size_t body = shell_source_function_body_start(state->input, state->length,
-                                                   token->position);
+                                                   token->position, false);
     if (body < state->length) {
       state->lexical_case_phase = LEXICAL_PENDING_FUNCTION_BODY;
       state->lexical_case_data_end = body;
     } else if (frame_cases) {
-      lexical_pending_function_declarator(state, token->position);
+      lexical_pending_function_declarator(state, token->position, false);
     }
   }
   bool declaration = assignment_open && !assignment_word &&
@@ -2306,7 +2307,7 @@ static SHELL_NONNULL(1, 3) size_t
       return 0;
   }
   size_t end;
-  if (!shell_source_skip_shell_word(input, length, name, &end) || end == name)
+  if (!shell_source_function_name_word(input, length, name, keyword_form, &end))
     return 0;
   if (shell_source_function_declarator_after(input, length, end)) {
     size_t equals;
@@ -2330,8 +2331,9 @@ static SHELL_NONNULL(1, 3) bool control_pending_function_declarator(
   if (!shell_source_blank(last) && last != '(' && last != '\\' && last != '\n')
     return false;
   size_t end, equals;
-  if (!control_token_is_word(token) ||
-      !shell_source_skip_shell_word(input, length, token->position, &end))
+  if (!control_token_is_function_word(token) ||
+      !shell_source_function_name_word(input, length, token->position, false,
+                                       &end))
     return false;
   size_t open = shell_source_skip_inline_continuations(input, length, end);
   if (open == length || input[open] != '(')
@@ -3970,7 +3972,7 @@ static shell_error_t shell_list_validate_substitutions(
        * available to the subshell grammar. */
       if (at_command && !for_header && !declarator && !pipeline_prefix_word &&
           !(tokenizer.lexical_prefix & LEXICAL_ASSIGNED) &&
-          control_token_is_word(&token) &&
+          control_token_is_function_word(&token) &&
           (reserved == SHELL_KEYWORD_NONE ||
            reserved == SHELL_KEYWORD_FUNCTION)) {
         size_t header_end = control_function_header_end(
@@ -5368,11 +5370,14 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
         draft->incomplete_at = (uint32_t)token.position;
         return SHELL_OK;
       }
-      if (control_token_starts_function_definition(&token, input,
-                                                   input_length)) {
-        draft->failure = SHELL_SOURCE_UNSUPPORTED;
-        return list_invalid_at(draft, token.position);
-      }
+    }
+    /* Quoting prevents reserved-word recognition, not a WORD's function
+     * declarator role. Keep quoted/escaped shorthand names unsupported just
+     * like unquoted ones, rather than treating their () as an empty group. */
+    if (draft && state.needs_stage && at_command &&
+        control_token_starts_function_definition(&token, input, input_length)) {
+      draft->failure = SHELL_SOURCE_UNSUPPORTED;
+      return list_invalid_at(draft, token.position);
     }
     if (!shell_token_type_is_redirection(token.type) &&
         token.position >= state.word_end) {
