@@ -27046,7 +27046,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       }
       break;
     case SHELL_EDGE_ARG:
-      ok = dep_arg_edge_endpoints_valid(
+      ok = dep_execution_ordinal(&g->nodes[e->from]) ==
+               dep_execution_ordinal(&g->nodes[e->to]) &&
+           dep_arg_edge_endpoints_valid(
                g, e, ft, tt, used_argument_tokens, physical_argument_tokens,
                resolved_argument_tokens,
                dep_validation_successor_start(
