@@ -18251,6 +18251,20 @@ static void long_inherited_cwd(char *cwd, size_t length) {
   cwd[length] = '\0';
 }
 
+TEST(dot_only_cd_reuses_cwd_identity) {
+  shell_dep_graph_t graph;
+  char cwd[16001];
+  long_inherited_cwd(cwd, sizeof(cwd) - 1);
+  const char *sources[] = {"cd .", "cd ././", "cd \"./\""};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse_cwd(sources[i], cwd, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.cwd_buf.len == sizeof(cwd));
+    ASSERT(!strcmp(graph.cwd_buf.data, cwd));
+  }
+  pass_count++;
+}
+
 TEST(child_cwd_initialization_reuses_normalized_identity) {
   shell_dep_graph_t graph;
   char cwd[16001];
@@ -18312,6 +18326,28 @@ TEST(nested_loop_join_reuses_root_cwd) {
   pass_count++;
 }
 
+TEST(parent_cd_reuses_installed_prefix) {
+  shell_dep_graph_t graph;
+  char cwd[16002];
+  long_inherited_cwd(cwd, sizeof(cwd) - 1);
+  ASSERT(parse_cwd("cd ..", cwd, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.cwd_buf.len == sizeof(cwd) + 2);
+  ASSERT_STR_EQ(graph.cwd_buf.data + sizeof(cwd), "/");
+  const char *initial[] = {"/base/child", "../child", "..", "/", "child"};
+  const char *parent[] = {"/base", "..", "../..", "/", "."};
+  for (size_t i = 0; i < sizeof(initial) / sizeof(*initial); ++i) {
+    ASSERT(parse_cwd("cd .. && :", initial[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int next = find_nth_cmd(&graph, 1);
+    ASSERT(next >= 0);
+    ASSERT(graph.nodes[next].cmd.cwd_known);
+    ASSERT_STR_EQ(get_cwd_str(&graph, graph.nodes[next].cmd.cwd_offset),
+                  parent[i]);
+  }
+  pass_count++;
+}
+
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 TEST(loop_replay_normalizes_initial_cwd_once) {
   shell_dep_graph_t graph;
@@ -18357,10 +18393,12 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(loop_replay_normalizes_initial_cwd_once);
 #endif
   RUN(validation_rejects_noncanonical_cwd_pool);
+  RUN(dot_only_cd_reuses_cwd_identity);
   RUN(child_cwd_initialization_reuses_normalized_identity);
   RUN(child_join_maps_inherited_cwd_directly);
   RUN(nested_loop_join_reuses_root_cwd);
