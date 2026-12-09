@@ -1,5 +1,6 @@
 #include "../src/shell_builtin_internal.h"
 #include "../src/shell_depgraph_internal.h"
+#include "../src/shell_source_runtime_internal.h"
 #include "depgraph_compare.h"
 #include "depgraph_invariants.h"
 #include "depgraph_test_workspace.h"
@@ -20564,6 +20565,21 @@ TEST(group_inventory_exhaustion_clears_unprepared_owners) {
   pass_count++;
 }
 
+/* Each fixture starts with a complete constructor-produced graph. */
+TEST(validation_preserves_ambient_source_work) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in /a; do cat $x; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char other[] = "abc";
+  shell_source_operation_begin(other, sizeof(other) - 1);
+  shell_source_work_limit(0);
+  bool valid = shell_dep_graph_validate(&graph).valid;
+  bool exhausted = shell_source_work_exhausted();
+  shell_source_operation_end();
+  ASSERT(valid && !exhausted);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -20571,6 +20587,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_preserves_ambient_source_work);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);

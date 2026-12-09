@@ -2091,6 +2091,7 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * unpiped asynchronous stages retain both modeled input alternatives. The same
  * narrow proof requires literal pathname ARG observations independently of byte
  * flow and does not rely on every FILE document already having an ARG edge.
+ * Validation preserves an enclosing source operation's work budget and scratch.
  */
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) SHELL_NONNULL(1);

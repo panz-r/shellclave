@@ -26930,8 +26930,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   shell_source_operation_restore(previous);
 }
 
-shell_dep_graph_validation_t
-shell_dep_graph_validate(const shell_dep_graph_t *g) {
+static shell_dep_graph_validation_t
+dep_validate_graph(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
   r.valid = true;
 
@@ -29973,6 +29973,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     dep_validation_error(&r, "stdin code contradicts retained context");
 
   return r;
+}
+
+/* Validation may be called by another analysis of immutable source. Do
+ * not borrow or consume that caller's work allowance, caches or scratch. */
+shell_dep_graph_validation_t
+shell_dep_graph_validate(const shell_dep_graph_t *g) {
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_dep_graph_validation_t result = dep_validate_graph(g);
+  shell_source_operation_restore(previous);
+  return result;
 }
 
 const char *shell_dep_error_string(shell_dep_error_t err) {
