@@ -8212,6 +8212,57 @@ static SHELL_NONNULL(1, 2, 3) void test_nested_and_conditional_resolution(
   }
 }
 
+/* A valid scalar arithmetic resolution can exhaust work during validation
+ * of the callback payload itself. That is a parser resource failure, not a
+ * malformed callback result. Sweep all budgets through successful completion.
+ */
+static void test_arithmetic_resolution_work_limit(shell_dep_limits_t *limits,
+                                                  shell_dep_graph_t *graph) {
+  const char source[] = "[[ $x -eq 1 ]]";
+  const size_t length = sizeof(source) - 1;
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  bool completed = false, callback_exhausted = false;
+  for (size_t budget = 0; budget < 10000; ++budget) {
+    expand_fixture_t fixture = {.source = source,
+                                .payload = "1:1,",
+                                .payload_length = 4,
+                                .status = SHELL_EXPAND_RESOLVED};
+    memset(unresolved, 0xff, sizeof(unresolved));
+    shell_source_work_begin(length);
+    shell_source_work_limit(budget);
+    shell_dep_error_t error = shell_dep_graph_parse_resolved(
+        source, length, NULL, limits, graph, expand_expand_word, &fixture,
+        unresolved);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_work_end();
+    if (!exhausted) {
+      CHECK(error == SHELL_DEP_OK && fixture.calls == 1);
+      CHECK(shell_dep_graph_validate(graph).valid);
+      completed = true;
+      break;
+    }
+    callback_exhausted |= fixture.calls != 0;
+    CHECK(error == SHELL_DEP_ETRUNC);
+    CHECK(graph->status ==
+          (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT));
+    CHECK(graph->node_count == 0 && graph->edge_count == 0 &&
+          graph->cwd_buf.len == 0 && graph->scalar_assignment_count == 0 &&
+          graph->scalar_assignments == NULL);
+    for (size_t node = 0; node < sizeof(unresolved); ++node)
+      CHECK(unresolved[node] == 0);
+  }
+  CHECK(completed && callback_exhausted);
+  expand_fixture_t malformed = {.source = source,
+                                .payload = "1:+,",
+                                .payload_length = 4,
+                                .status = SHELL_EXPAND_RESOLVED};
+  CHECK(shell_dep_graph_parse_resolved(source, length, NULL, limits, graph,
+                                       expand_expand_word, &malformed,
+                                       unresolved) == SHELL_DEP_EEXPAND);
+  CHECK(malformed.calls == 1 && graph->node_count == 0 &&
+        graph->edge_count == 0);
+}
+
 static int run_expand(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -8227,6 +8278,7 @@ static int run_expand(int argc, char **argv) {
   limits.workspace_size = required;
   test_nested_and_conditional_resolution(&limits, graph,
                                          graph_fixture.graph[1]);
+  test_arithmetic_resolution_work_limit(&limits, graph);
   uint8_t unresolved[SHELL_DEP_MAX_NODES];
   static const struct {
     const char *source;
