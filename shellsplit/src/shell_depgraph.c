@@ -19194,10 +19194,16 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
          range->type != SHELL_TYPE_SEMICOLON &&
          range->type != SHELL_TYPE_PIPELINE) ||
         (range->features &
-         ~(SHELL_FEAT_VARS | SHELL_FEAT_PIPELINE | SHELL_FEAT_ANSI_C_QUOTE)) ||
-        scan_tokens(body, range->start, range->len, range->kind, &tokens) ||
-        tokens.malformed || !tokens.count)
+         ~(SHELL_FEAT_VARS | SHELL_FEAT_PIPELINE | SHELL_FEAT_ANSI_C_QUOTE)))
       goto failed;
+    bool token_limit =
+        scan_tokens(body, range->start, range->len, range->kind, &tokens);
+    if (tokens.malformed || !tokens.count)
+      goto failed;
+    if (token_limit) {
+      error = SHELL_DEP_ETRUNC;
+      goto failed;
+    }
     if (terminal_break && i + 1 == plan->body.count) {
       if (range->type == SHELL_TYPE_PIPELINE || tokens.count != 1 ||
           !dep_token_static_equals(&tokens.tokens[0], "break")) {
