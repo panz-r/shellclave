@@ -1504,16 +1504,24 @@ typedef bool (*shell_source_heredoc_body_visitor_t)(const char *input,
  * remainder as document data, while strict parsers reject it. The caller
  * supplies immutable input[0..length), line <= length, a pending array of
  * pending_count valid declarations, and writable after storage. visitor is
- * optional; context is passed through unchanged and may be NULL. */
-static SHELL_NONNULL(1, 4, 8) inline bool shell_source_visit_pending_heredoc_bodies(
+ * optional; context is passed through unchanged and may be NULL. When
+ * visit_confirmed_prefix is true, also visit the confirmed bytes of an
+ * unfinished body, excluding a tentative delimiter prefix. */
+static SHELL_NONNULL(1, 4, 9) inline bool shell_source_visit_pending_heredoc_bodies(
     const char *input, size_t length, size_t line,
     const shell_source_pending_heredoc_t *pending, size_t pending_count,
-    shell_source_heredoc_body_visitor_t visitor, void *context, size_t *after) {
+    shell_source_heredoc_body_visitor_t visitor, void *context,
+    bool visit_confirmed_prefix, size_t *after) {
   for (size_t h = 0; h < pending_count; h++) {
     shell_source_heredoc_frame_t frame =
         shell_source_frame_heredoc(input, length, line, &pending[h]);
     if (!frame.complete) {
       *after = length;
+      if (visit_confirmed_prefix && visitor &&
+          frame.confirmed_end > frame.body_start)
+        (void)visitor(
+            input, frame.body_start, frame.confirmed_end - frame.body_start,
+            shell_source_heredoc_delimiter_is_quoted(&pending[h]), context);
       return false;
     }
     if (visitor &&
@@ -1532,7 +1540,7 @@ static SHELL_NONNULL(1, 4, 6) inline bool shell_source_skip_pending_heredoc_bodi
     const shell_source_pending_heredoc_t *pending, size_t pending_count,
     size_t *after) {
   return shell_source_visit_pending_heredoc_bodies(
-      input, length, line, pending, pending_count, NULL, NULL, after);
+      input, length, line, pending, pending_count, NULL, NULL, false, after);
 }
 
 /* Skip every pending document declared on one physical line beginning at a
@@ -1545,10 +1553,10 @@ static SHELL_NONNULL(1, 4, 6) inline bool shell_source_skip_pending_heredoc_bodi
  * declarations and delimiters. prefix_open describes whether the lexer has
  * a pending command word with contextual subscript eligibility at this first
  * declaration. visitor/context follow the pending-body visitor contract. */
-static SHELL_NONNULL(1, 7, 8) inline bool shell_source_visit_heredoc_sequence(
+static SHELL_NONNULL(1, 8, 9) inline bool shell_source_visit_heredoc_sequence(
     const char *input, size_t length, size_t position, bool prefix_open,
-    shell_source_heredoc_body_visitor_t visitor, void *context, size_t *after,
-    bool *complete) {
+    shell_source_heredoc_body_visitor_t visitor, void *context,
+    bool visit_confirmed_prefix, size_t *after, bool *complete) {
   if (!shell_source_match_logical_punctuation(input, length, position, "<<",
                                               NULL) ||
       shell_source_match_logical_punctuation(input, length, position, "<<<",
@@ -1574,15 +1582,16 @@ static SHELL_NONNULL(1, 7, 8) inline bool shell_source_visit_heredoc_sequence(
     return false;
   size_t bodies = shell_source_next_line(input, length, position);
   *complete = shell_source_visit_pending_heredoc_bodies(
-      input, length, bodies, pending, pending_count, visitor, context, after);
+      input, length, bodies, pending, pending_count, visitor, context,
+      visit_confirmed_prefix, after);
   return true;
 }
 
 static SHELL_NONNULL(1, 4, 5) inline bool shell_source_skip_heredoc_sequence(
     const char *input, size_t length, size_t position, size_t *after,
     bool *complete) {
-  return shell_source_visit_heredoc_sequence(input, length, position, false,
-                                             NULL, NULL, after, complete);
+  return shell_source_visit_heredoc_sequence(
+      input, length, position, false, NULL, NULL, false, after, complete);
 }
 
 /* Skip one arithmetic expansion at its leading `$`.  Arithmetic syntax uses

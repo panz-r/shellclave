@@ -4241,7 +4241,8 @@ static shell_error_t shell_list_validate_substitutions(
     bool framed = shell_source_visit_heredoc_sequence(
         input, input_length, operator_position,
         shell_tokenizer_contextual_prefix(&tokenizer),
-        shell_list_validate_heredoc_body, &validation, &after, &complete);
+        shell_list_validate_heredoc_body, &validation, !require_complete,
+        &after, &complete);
     if (validation.error != SHELL_OK)
       return validation.error;
     if (!framed || (require_complete && !complete))
@@ -6405,7 +6406,8 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         if (shell_source_visit_heredoc_sequence(
                 input, input_length, operator_position,
                 shell_tokenizer_contextual_prefix(&state),
-                note_heredoc_body_features, &heredoc_notes, &after, &complete))
+                note_heredoc_body_features, &heredoc_notes, false, &after,
+                &complete))
           heredoc_notes_after = after;
       }
       if (heredoc_notes_used < heredoc_notes.count) {
