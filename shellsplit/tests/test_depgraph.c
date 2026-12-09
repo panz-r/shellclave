@@ -19818,6 +19818,18 @@ TEST(truncation_unreconciled_prefix_routes) {
   pass_count++;
 }
 
+TEST(truncation_incomplete_pipeline_unit) {
+  check_fast_capacity_stop("time cat | cat", 1);
+  check_fast_capacity_stop("cat | cat &", 1);
+  pass_count++;
+}
+
+TEST(truncation_incomplete_and_or_unit) {
+  check_fast_capacity_stop("cat && cat &", 1);
+  check_fast_capacity_stop("cat || cat &", 1);
+  pass_count++;
+}
+
 /* Duplicate operands consume events even when they share graph endpoints.
  * Do not silently drop a later executable operand after the table fills. */
 static void check_group_event_inventory(const char *tail) {
@@ -20015,6 +20027,8 @@ int main(int argc, char **argv) {
   RUN(truncation_argv_startup_replay);
   RUN(truncation_argv_startup_cwd_alias);
   RUN(truncation_unreconciled_prefix_routes);
+  RUN(truncation_incomplete_pipeline_unit);
+  RUN(truncation_incomplete_and_or_unit);
   RUN(truncation_group_redirect_events);
   RUN(truncation_group_inline_document_events);
   RUN(graph_pipeline_negation_parity);
