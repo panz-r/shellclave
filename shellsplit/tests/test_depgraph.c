@@ -18877,6 +18877,44 @@ TEST(validation_rejects_missing_plain_standard_routes) {
   pass_count++;
 }
 
+/* Recursive frames and the output graph are caller-owned scratch. Only
+ * retained graph metadata, not inactive union bytes, must be initialized. */
+TEST(graph_initialization_without_bulk_clear) {
+  static shell_dep_graph_t a, b;
+  const char *sources[] = {"echo $(cat <in)",
+                           "echo $(echo $(cat <in))",
+                           "echo $(X=y cat)",
+                           "echo $(test a -nt b)",
+                           "echo $(cat <<<hi)",
+                           "false && echo $(cat <in)",
+                           "cat <(cat <in)",
+                           "time echo $(cat <in)",
+                           "echo $(cd /child && cat <in); cat <out",
+                           "for x in a b; do cat \"$x\"; done"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    memset(shellsplit_test_dep_workspace, 0,
+           sizeof(shellsplit_test_dep_workspace));
+    memset(&a, 0, sizeof(a));
+    ASSERT(shell_dep_graph_parse(source, strlen(source), "/base", NULL, &a) ==
+           SHELL_DEP_OK);
+    /* The loop assignment table borrows workspace, so compare loop
+     * occurrences with the ordinary validator rather than reusing a's table. */
+    ASSERT(shell_dep_graph_validate(&a).valid);
+    memset(shellsplit_test_dep_workspace, 0xa5,
+           sizeof(shellsplit_test_dep_workspace));
+    memset(&b, 0xa5, sizeof(b));
+    ASSERT(shell_dep_graph_parse(source, strlen(source), "/base", NULL, &b) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&b).valid);
+    if (!a.scalar_assignment_count)
+      ASSERT(shellsplit_test_graph_equal(&a, &b));
+  }
+  pass_count++;
+}
+
+/* Contextual stdin facts must still be replayed through every kind of
+ * graph join, even when no other command in the root needs that replay. */
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -18885,6 +18923,7 @@ int main(int argc, char **argv) {
 
   printf("Basic Commands:\n");
   RUN(recursive_stream_frame_reinitialization);
+  RUN(graph_initialization_without_bulk_clear);
   RUN(validation_rejects_truncated_guard_replay);
   RUN(validation_rejects_missing_replay_bridge);
   RUN(validation_rejects_background_replay_stage);

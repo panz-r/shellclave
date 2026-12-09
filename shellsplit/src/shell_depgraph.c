@@ -3949,6 +3949,8 @@ typedef struct {
    * this child is joined. Loop replay may also supply the already installed
    * root identity after parsing its first segment. */
   const char *inherited_cwd;
+  /* Size including NUL, known when the first pool entry is installed. */
+  uint32_t initial_cwd_bytes;
   /* Parse depth of the graph these streams belong to. */
   uint32_t depth;
 } dep_subgraph_streams_t;
@@ -5601,10 +5603,9 @@ static SHELL_NONNULL(1) dep_recursive_parse_t *dep_recursive_parse_prepare(
     const shell_dep_limits_t *limits, uint32_t depth) {
   dep_route_workspace_t *workspace = limits->workspace;
   dep_recursive_parse_t *frame = &workspace->recursive[depth];
-  /* The raw constructor initializes the stream journals before use.
-   * Only the import table is prepared by callers before that constructor;
-   * clearing every stream array here would write the same storage twice. */
-  memset(&frame->graph, 0, sizeof(frame->graph));
+  /* The raw constructor initializes graph counts, active node/edge fields,
+   * CWD entries and stream journals. Only the import table is prepared by
+   * callers before that constructor. Leave unused capacity untouched. */
   memset(&frame->streams.fd_imports, 0, sizeof(frame->streams.fd_imports));
   return frame;
 }
@@ -16306,13 +16307,13 @@ static SHELL_NONNULL(1) void dep_add_subst_edge(shell_dep_graph_t *graph,
 static SHELL_NONNULL(1, 2, 3, 5) bool dep_merge_cwd_pool(
     shell_dep_cwd_buf_t *parent, dep_cwd_index_t *index,
     const shell_dep_cwd_buf_t *child, uint32_t capacity, uint16_t *offsets,
-    const char *inherited_cwd) {
+    const char *inherited_cwd, uint32_t initial_cwd_bytes) {
   size_t used = parent->len;
   uint32_t count = index->count;
   size_t source = 0;
   if (inherited_cwd && child->len) {
     offsets[0] = (uint16_t)(inherited_cwd - parent->data);
-    source = strlen(child->data) + 1;
+    source = initial_cwd_bytes;
   }
   for (; source < child->len;) {
     const char *path = child->data + source;
@@ -16343,7 +16344,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
   uint16_t cwd_offsets[SHELL_DEP_CWD_BUF_SIZE];
   if (!dep_merge_cwd_pool(&out->cwd_buf, &out_streams->cwd_index,
                           &subgraph->cwd_buf, cwd_capacity, cwd_offsets,
-                          subgraph_streams->inherited_cwd))
+                          subgraph_streams->inherited_cwd,
+                          subgraph_streams->initial_cwd_bytes))
     return false;
   out_streams->has_time_nodes |= subgraph_streams->has_time_nodes;
   out_streams->may_have_prunable_endpoints |=
@@ -19197,6 +19199,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
    * prepare imports in their depth-indexed stream frame so the large table is
    * never another automatic object. */
   dep_subgraph_streams_begin(streams, imports);
+  out->scalar_assignments = NULL;
+  out->scalar_assignment_count = 0;
   if (cmd_len == 0) {
 
     out->node_count = 0;
@@ -19407,8 +19411,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   if (heredoc_count > SHELL_DEP_MAX_HEREDOCS)
     out->status |= SHELL_DEP_STATUS_TRUNCATED;
 
-  /* Initialize CWD buffer - copy initial_cwd as first entry */
-  memset(&out->cwd_buf, 0, sizeof(out->cwd_buf));
+  /* Initialize the retained first CWD entry, not unused pool capacity. */
   size_t init_len = init_cwd_length;
   /* The retained pool is bounded, not the initial spelling. Normalize long
    * inputs separately without clipping away a later canceling component. */
@@ -19422,11 +19425,11 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                 sizeof(out->cwd_buf.data), depth != 0);
     if (init_clipped)
       out->cwd_buf.data[0] = '\0';
+    init_len = strlen(out->cwd_buf.data);
   } else {
     memcpy(out->cwd_buf.data, init_cwd, init_len);
     out->cwd_buf.data[init_len] = '\0';
   }
-  init_len = strlen(out->cwd_buf.data);
   if (init_len >= effective_cwd_buf_size) {
     init_len = effective_cwd_buf_size - 1;
     out->cwd_buf.data[init_len] = '\0';
@@ -19439,6 +19442,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     initial_cwd_absolute = false;
   }
   out->cwd_buf.len = init_len + 1;
+  streams->initial_cwd_bytes = out->cwd_buf.len;
   streams->cwd_index.links[0] = (shell_avl_node_t){.height = 1};
   streams->cwd_index.offsets[0] = 0;
   streams->cwd_index.parents[0] = 0;
@@ -21972,7 +21976,9 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     shell_source_operation_prechecked();
   shell_source_workspace_scope_t previous =
       dep_source_workspace(cmd, cmd_len, limits);
-  dep_subgraph_streams_t streams = {0};
+  /* The raw constructor initializes streams for the ordinary path. Loop
+   * lowering accumulates its own root stream journal. */
+  dep_subgraph_streams_t streams;
   /* A complete source may exhaust the lexical range table before lowering.
    * Recover only for a leading loop, whose span collector validates the
    * complete source independently of that table. */
@@ -21983,6 +21989,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   bool loop = opening != cmd_len;
   shell_dep_error_t status;
   if (loop) {
+    memset(&streams, 0, sizeof(streams));
     status = dep_standalone_loop_graph(cmd, cmd_len, opening, initial_cwd,
                                        limits, out, &streams, ir);
     if (range_limit && status == SHELL_DEP_OK && ir) {
