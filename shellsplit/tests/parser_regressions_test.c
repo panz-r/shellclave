@@ -10829,11 +10829,98 @@ static bool round10_invalid_arithmetic_kind(void) {
   return ok;
 }
 
+static bool word_data_preserves_expansion_diagnostic(void) {
+  static const struct {
+    const char *source;
+    shell_tokenize_status_t expected;
+  } cases[] = {
+      {"echo \"Q${}\"", SHELL_TOKENIZE_EPARSE},
+      {"echo \"\xc3\xa9${}\"", SHELL_TOKENIZE_EPARSE},
+      {"echo \"Q${x!}\"", SHELL_TOKENIZE_EPARSE},
+      {"echo \"\xc3\xa9${x!}\"", SHELL_TOKENIZE_EPARSE},
+      {"echo \"Q${x:}\"", SHELL_TOKENIZE_EPARSE},
+      {"echo \"\xc3\xa9${x:}\"", SHELL_TOKENIZE_EPARSE},
+      {"echo \"Q$[x]\"", SHELL_TOKENIZE_EPARSE},
+      {"echo \"\xc3\xa9$[x]\"", SHELL_TOKENIZE_EPARSE},
+      {"echo \"Q${\xc3\xa9}\"", SHELL_TOKENIZE_EINPUT},
+      {"echo \"\xc3\xa9${x!\xc3\xa9}\"", SHELL_TOKENIZE_EINPUT},
+      {"echo \"\xc3\xa9$[\xc3\xa9]\"", SHELL_TOKENIZE_EINPUT},
+      {"echo \"\xc3\xa9${x[\xc3\xa9]!}\"", SHELL_TOKENIZE_EINPUT},
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_tokenizer_state_t state;
+    bool admitted = shell_tokenizer_init(&state, cases[i].source,
+                                         strlen(cases[i].source), NULL);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        cases[i].source, strlen(cases[i].source), &commands, &count);
+    bool correct = status == cases[i].expected &&
+                   admitted == (cases[i].expected != SHELL_TOKENIZE_EINPUT) &&
+                   (status == SHELL_TOKENIZE_OK ? count == 1 && commands
+                                                : !commands && !count);
+    shell_commands_free(commands, count);
+    if (!correct) {
+      fprintf(stderr, "word data admission: %s (%d, %d)\n", cases[i].source,
+              admitted, status);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+static bool heredoc_literal_prefix_preserves_diagnostic(void) {
+  static const struct {
+    const char *source;
+    shell_tokenize_status_t expected;
+  } cases[] = {
+      {"cat <<Q$(|)", SHELL_TOKENIZE_EPARSE},
+      {"cat <<\xc3\xa9$(|)", SHELL_TOKENIZE_EPARSE},
+      {"cat <<\xc3\xa9$(time)", SHELL_TOKENIZE_EPARSE},
+      {"cat <<\xc3\xa9$(|", SHELL_TOKENIZE_EPARSE},
+      {"cat <<\xc3\xa9<(x |)", SHELL_TOKENIZE_EPARSE},
+      {"cat <<\xc3\xa9$\"E\"", SHELL_TOKENIZE_EPARSE},
+      {"cat <<\"\xc3\xa9${x:-$(|)}\"", SHELL_TOKENIZE_EPARSE},
+      {"echo $(cat <<\xc3\xa9$(|))", SHELL_TOKENIZE_EPARSE},
+      {"cat <<\xc3\xa9$(\xc3\xa9 |)", SHELL_TOKENIZE_EINPUT},
+      {"cat <<\xc3\xa9$(|)\xc3\xa9", SHELL_TOKENIZE_EINPUT},
+      {"cat <<\xc3\xa9$(|)\n((\xc3\xa9))", SHELL_TOKENIZE_EINPUT},
+      {"cat <<\xc3\xa9\nbody\n\xc3\xa9\n", SHELL_TOKENIZE_OK},
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    bool admitted = shell_tokenizer_init(&state, source, length, NULL);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    bool correct = status == cases[i].expected &&
+                   admitted == (status != SHELL_TOKENIZE_EINPUT) &&
+                   (status == SHELL_TOKENIZE_OK ? commands && count == 1
+                                                : !commands && !count);
+    shell_commands_free(commands, count);
+    if (!correct) {
+      fprintf(stderr, "heredoc literal prefix admission: %d (%d): %s\n", status,
+              admitted, source);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"heredoc literal prefix preserves diagnostic",
+       heredoc_literal_prefix_preserves_diagnostic},
+      {"word data preserves expansion diagnostic",
+       word_data_preserves_expansion_diagnostic},
       {"received raw process child grammar",
        received_raw_process_child_grammar},
       {"unsupported conditional open child",

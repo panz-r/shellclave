@@ -749,9 +749,9 @@ static inline bool shell_source_extglob_unfinished(const char *input,
  * before comparing body lines. Unchanged flat unquoted spellings remain
  * zero-copy. */
 static inline shell_source_heredoc_word_status_t
-shell_source_probe_heredoc_delimiter(const char *input, size_t length,
-                                     size_t *position,
-                                     shell_source_pending_heredoc_t *pending) {
+shell_source_probe_heredoc_delimiter_prefix(
+    const char *input, size_t length, size_t *position,
+    shell_source_pending_heredoc_t *pending, size_t *classified_end) {
   size_t cursor =
       shell_source_skip_escaped_line_endings(input, length, *position);
   pending->strip_tabs = false;
@@ -762,6 +762,8 @@ shell_source_probe_heredoc_delimiter(const char *input, size_t length,
   cursor = shell_source_skip_inline_continuations(input, length, cursor);
   pending->word = input + cursor;
   pending->word_length = length - cursor;
+  if (classified_end)
+    *classified_end = cursor;
   if (cursor == length)
     return SHELL_HEREDOC_WORD_INCOMPLETE;
   /* The delimiter is a shell word. A raw hash at its start therefore begins a
@@ -774,6 +776,10 @@ shell_source_probe_heredoc_delimiter(const char *input, size_t length,
   size_t start = cursor;
   char quote = '\0';
   while (cursor < length) {
+    /* Preserve the extent of known literal delimiter spelling before a
+     * fragment fails. Do not advance it through the unclassified fragment. */
+    if (classified_end)
+      *classified_end = cursor;
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       return SHELL_HEREDOC_WORD_INCOMPLETE;
@@ -881,6 +887,14 @@ shell_source_probe_heredoc_delimiter(const char *input, size_t length,
   pending->word_length = cursor - start;
   *position = cursor;
   return SHELL_HEREDOC_WORD_COMPLETE;
+}
+
+static inline shell_source_heredoc_word_status_t
+shell_source_probe_heredoc_delimiter(const char *input, size_t length,
+                                     size_t *position,
+                                     shell_source_pending_heredoc_t *pending) {
+  return shell_source_probe_heredoc_delimiter_prefix(input, length, position,
+                                                     pending, NULL);
 }
 
 static inline bool

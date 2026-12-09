@@ -73,9 +73,15 @@ static SHELL_NONNULL(1) shell_source_status_t
   if (scan.exhausted)
     return SHELL_SOURCE_TRUNCATED;
   if (!valid || scan.has_backtick_escapes ||
-      status == SHELL_SOURCE_SCAN_MALFORMED ||
       status == SHELL_SOURCE_SCAN_UNSUPPORTED)
     return SHELL_SOURCE_UNSUPPORTED;
+  /* A grammar failure does not invalidate already classified literal data.
+   * The scanner has reported code through its failure cursor; only an ASCII
+   * remainder can be left to the grammar consumer without further byte
+   * classification. */
+  if (status == SHELL_SOURCE_SCAN_MALFORMED)
+    return ascii_span(word, scan.position, length) ? SHELL_SOURCE_COMPLETE
+                                                   : SHELL_SOURCE_UNSUPPORTED;
   if (scan.unfinished.body_start)
     return source_byte_islands(word + scan.unfinished.body_start,
                                scan.unfinished.body_length, depth + 1);
@@ -197,18 +203,20 @@ static SHELL_NONNULL(1) shell_source_status_t
         shell_source_match_logical_punctuation(source, length, op, "<<",
                                                &after_operator);
         shell_source_pending_heredoc_t partial;
+        size_t classified_end;
         shell_source_heredoc_word_status_t status =
-            shell_source_probe_heredoc_delimiter(source, length,
-                                                 &after_operator, &partial);
+            shell_source_probe_heredoc_delimiter_prefix(
+                source, length, &after_operator, &partial, &classified_end);
         if (status == SHELL_HEREDOC_WORD_INCOMPLETE)
           return SHELL_SOURCE_COMPLETE;
         if (status == SHELL_HEREDOC_WORD_INVALID) {
-          /* An unframeable delimiter makes later body/code roles unknown.
-           * If all remaining bytes are ASCII there is no byte-domain
-           * question: leave the grammar diagnosis to the parser, just as
-           * in the ASCII-only fast path. */
-          return ascii_span(source, op, length) ? SHELL_SOURCE_COMPLETE
-                                                : SHELL_SOURCE_UNSUPPORTED;
+          /* Previously framed delimiter spelling is literal data. An
+           * unframeable fragment makes subsequent roles unknown, but an
+           * ASCII-only remainder poses no byte-domain question. Leave
+           * that grammar diagnosis to the parser. */
+          return ascii_span(source, classified_end, length)
+                     ? SHELL_SOURCE_COMPLETE
+                     : SHELL_SOURCE_UNSUPPORTED;
         }
         if (status == SHELL_HEREDOC_WORD_MISSING) {
           /* Byte admission does not diagnose this grammar error or invent a
