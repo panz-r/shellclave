@@ -18448,6 +18448,14 @@ TEST(validation_rejects_malformed_scalar_assignments) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   entries[1].name = name;
 
+  /* A genuine assignment after the last stage remains valid. */
+  ASSERT(parse("for x in a; do :; done; for y in b; do "
+               "for z in; do :; done; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(graph.scalar_assignment_count == 2 &&
+         graph.scalar_assignments[1].before_ordinal == 2);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+
   /* Empty decoded scalar values are valid. */
   ASSERT(parse("for x in '' /a; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(graph.scalar_assignment_count == 2 &&
@@ -19171,6 +19179,71 @@ TEST(validation_replay_requires_standard_routes) {
     round5_remove_edge(&graph, edge);
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
+  pass_count++;
+}
+
+static uint32_t replay_file(const shell_dep_graph_t *graph, uint32_t ordinal) {
+  for (uint32_t n = 0; n < graph->node_count; ++n)
+    if (graph->nodes[n].type == SHELL_NODE_DOC &&
+        graph->nodes[n].doc.kind == SHELL_DOC_FILE &&
+        graph->nodes[n].execution_ordinal == ordinal)
+      return n;
+  return UINT32_MAX;
+}
+
+TEST(validation_rejects_stale_replay_path) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in a b; do cat \"p/$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t a = replay_file(&graph, 1), b = replay_file(&graph, 2);
+  ASSERT(a != UINT32_MAX && b != UINT32_MAX);
+  graph.nodes[b].doc.value = graph.nodes[a].doc.value;
+  graph.nodes[b].doc.value_len = graph.nodes[a].doc.value_len;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_requires_replay_path_arguments) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"for x in a b; do cat \"p/$x\"; done",
+                           "for x in a b; do cat p/a; done"};
+  for (size_t k = 0; k < sizeof(sources) / sizeof(*sources); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t doc = replay_file(&graph, 2);
+    ASSERT(doc != UINT32_MAX);
+    round8_remove_node(&graph, doc);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_requires_bound_replay_arguments) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in a b; do echo \"$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 2);
+  shell_dep_scalar_assignment_t assignments[2];
+  memcpy(assignments, graph.scalar_assignments, sizeof(assignments));
+  graph.scalar_assignments = assignments;
+  for (size_t i = 0; i < 2; ++i) {
+    assignments[i].name = "z";
+    assignments[i].name_len = 1;
+  }
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_unresolved_replay_path) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in a b; do cat \"p/$x\"; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t doc = replay_file(&graph, 2);
+  ASSERT(doc != UINT32_MAX);
+  graph.nodes[doc].doc.flags = SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
+  graph.nodes[doc].doc.value = NULL;
+  graph.nodes[doc].doc.value_len = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -20499,6 +20572,10 @@ int main(int argc, char **argv) {
   RUN(validation_replay_combined_pipe);
   RUN(validation_replay_preserves_cwd);
   RUN(validation_replay_requires_standard_routes);
+  RUN(validation_rejects_stale_replay_path);
+  RUN(validation_requires_replay_path_arguments);
+  RUN(validation_requires_bound_replay_arguments);
+  RUN(validation_rejects_unresolved_replay_path);
   RUN(validation_rejects_special_replay_assignments);
   RUN(validation_rejects_cross_occurrence_argument_document);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS

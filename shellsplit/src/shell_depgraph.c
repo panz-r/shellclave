@@ -19232,11 +19232,131 @@ static SHELL_NONNULL(1, 3) const shell_dep_for_binding_t *dep_for_find_binding(
   return NULL;
 }
 
-/* A bounded composition is wholly double-quoted, or unquoted with default
- * IFS and only inert field bytes in every literal gap and bound value.
- * Each active fragment must be a plain parameter with a known binding.
- * Do not interpret substituted bytes as shell source a second time. */
+/* A composition may concatenate ordinary quoted and unquoted fragments.
+ * Every unprotected literal byte and unquoted substituted byte must be
+ * inert under default IFS and pathname expansion. No substituted bytes
+ * are interpreted as source. ANSI-C fragments mixed with parameters and
+ * locale-translated quotes remain outside this subset. */
 enum { DEP_LOOP_WORD_PARAMETER_LIMIT = 16 };
+
+typedef struct {
+  shell_word_fragment_view_t fragments[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  const shell_dep_for_binding_t *bindings[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  size_t identities[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  size_t count, payload;
+} dep_loop_composition_t;
+
+typedef void (*dep_loop_emit_bytes_t)(const char *, size_t, void *);
+
+/* The quote state crosses parameter boundaries. Measuring and emitting use
+ * the same literal projection, including protected empty fragments. */
+static SHELL_NONNULL(1, 4, 5, 6) bool dep_for_composition_gap(
+    const char *word, size_t start, size_t end, char *quote, bool *quoted_word,
+    size_t *length, dep_loop_emit_bytes_t emit, void *context) {
+  while (start < end) {
+    unsigned char byte;
+    bool protected_byte;
+    char prior = *quote;
+    if (shell_word_literal_step(word, end, &start, quote, &byte,
+                                &protected_byte)) {
+      if (!protected_byte && !dep_for_plain_byte(byte))
+        return false;
+      if (*length == SIZE_MAX)
+        return false;
+      ++*length;
+      if (emit) {
+        char literal = (char)byte;
+        emit(&literal, 1, context);
+      }
+    } else if (!prior && *quote) {
+      *quoted_word = true;
+    }
+  }
+  return true;
+}
+
+/* A plan is allocation-free: it can also replay the published scalar state
+ * at the graph validation boundary without trusting cached argument bytes. */
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_for_composition_plan(const dep_token_t *word,
+                             const dep_loop_variable_t *variables,
+                             size_t variable_count, bool default_ifs,
+                             dep_loop_composition_t *plan) {
+  *plan = (dep_loop_composition_t){0};
+  if (!shell_source_work_charge(word->len))
+    return SHELL_DEP_ETRUNC;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t parameter;
+  size_t cursor = 0;
+  char quote = 0;
+  bool quoted_word = false;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &parameter)) {
+    const char *name;
+    size_t name_length;
+    if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        (parameter.quote && parameter.quote != '"') ||
+        !shell_source_word_parameter_name(word->start + parameter.start,
+                                          parameter.after - parameter.start,
+                                          &name, &name_length) ||
+        !dep_for_composition_gap(word->start, cursor, parameter.start, &quote,
+                                 &quoted_word, &plan->payload, NULL, NULL) ||
+        quote != parameter.quote)
+      return SHELL_DEP_EPARSE;
+    if (plan->count == DEP_LOOP_WORD_PARAMETER_LIMIT)
+      return SHELL_DEP_EUNMODELED;
+    const shell_dep_for_binding_t *binding =
+        dep_for_find_binding(variables, variable_count, name, name_length);
+    if (!binding)
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EPARSE;
+    if (!quote && (!default_ifs || !binding->word.loop_plain))
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EPARSE;
+    if (binding->word.first_length > SIZE_MAX - plan->payload)
+      return SHELL_DEP_ETRUNC;
+    plan->payload += binding->word.first_length;
+    size_t i = plan->count++;
+    plan->fragments[i] = parameter;
+    plan->bindings[i] = binding;
+    plan->identities[i] = binding->source_start;
+    cursor = parameter.after;
+  }
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (!plan->count || scan.position != word->len ||
+      !dep_for_composition_gap(word->start, cursor, word->len, &quote,
+                               &quoted_word, &plan->payload, NULL, NULL) ||
+      quote || (!quoted_word && !plan->payload))
+    return SHELL_DEP_EPARSE;
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3) void dep_for_composition_emit(
+    const dep_token_t *word, const dep_loop_composition_t *plan,
+    dep_loop_emit_bytes_t emit, void *context) {
+  size_t cursor = 0, length = 0;
+  char quote = 0;
+  bool quoted_word = false;
+  for (size_t i = 0; i < plan->count; ++i) {
+    const shell_word_fragment_view_t *fragment = &plan->fragments[i];
+    (void)dep_for_composition_gap(word->start, cursor, fragment->start, &quote,
+                                  &quoted_word, &length, emit, context);
+    const shell_dep_word_value_t *binding = &plan->bindings[i]->word;
+    emit(binding->first, binding->first_length, context);
+    cursor = fragment->after;
+  }
+  (void)dep_for_composition_gap(word->start, cursor, word->len, &quote,
+                                &quoted_word, &length, emit, context);
+}
+
+static SHELL_NONNULL(1, 3) void dep_for_composition_copy(const char *bytes,
+                                                         size_t length,
+                                                         void *context) {
+  char **out = context;
+  memcpy(*out, bytes, length);
+  *out += length;
+}
 
 static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     dep_for_composed_argument(const dep_token_t *word,
@@ -19244,77 +19364,16 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
                               size_t variable_count, bool default_ifs,
                               dep_loop_word_cache_t *cache,
                               const shell_dep_word_value_t **value) {
-  bool quoted = word->start[0] == '"';
-  size_t end = word->len;
-  if (quoted) {
-    if (!shell_source_skip_complete_quoted_text(word->start, word->len, 0, '"',
-                                                &end) ||
-        end != word->len)
-      return SHELL_DEP_EPARSE;
-    --end; /* closing quote is not a literal gap */
-  } else if (!default_ifs) {
-    return SHELL_DEP_EPARSE;
-  }
-  if (!shell_source_work_charge(word->len))
-    return SHELL_DEP_ETRUNC;
-  shell_word_fragment_view_t fragments[DEP_LOOP_WORD_PARAMETER_LIMIT];
-  const shell_dep_for_binding_t *bindings[DEP_LOOP_WORD_PARAMETER_LIMIT];
-  size_t identities[DEP_LOOP_WORD_PARAMETER_LIMIT];
-  shell_word_fragment_scan_t scan = {0};
-  shell_word_fragment_view_t parameter;
-  size_t count = 0, payload = 0, cursor = quoted ? 1 : 0;
-  while (shell_source_next_word_fragment(word->start, word->len, &scan,
-                                         &parameter)) {
-    const char *name;
-    size_t name_length;
-    if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        parameter.quote != (quoted ? '"' : 0) ||
-        !shell_source_word_parameter_name(word->start + parameter.start,
-                                          parameter.after - parameter.start,
-                                          &name, &name_length))
-      return SHELL_DEP_EPARSE;
-    if (count == DEP_LOOP_WORD_PARAMETER_LIMIT)
-      return SHELL_DEP_EUNMODELED;
-    const shell_dep_for_binding_t *binding =
-        dep_for_find_binding(variables, variable_count, name, name_length);
-    if (!binding)
-      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                           : SHELL_DEP_EPARSE;
-    size_t gap = parameter.start - cursor;
-    if (quoted)
-      gap = dep_for_quoted_gap(word->start, cursor, parameter.start, NULL);
-    else if (!dep_for_plain_bytes(word->start + cursor, gap) ||
-             !binding->word.loop_plain)
-      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                           : SHELL_DEP_EPARSE;
-    if (gap > SIZE_MAX - payload ||
-        binding->word.first_length > SIZE_MAX - payload - gap)
-      return SHELL_DEP_ETRUNC;
-    payload += gap + binding->word.first_length;
-    fragments[count] = parameter;
-    bindings[count] = binding;
-    identities[count++] = binding->source_start;
-    cursor = parameter.after;
-  }
-  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
-    return SHELL_DEP_ETRUNC;
-  size_t suffix = end - cursor;
-  if (quoted)
-    suffix = dep_for_quoted_gap(word->start, cursor, end, NULL);
-  else if (!dep_for_plain_bytes(word->start + cursor, suffix))
-    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
-  if (suffix > SIZE_MAX - payload)
-    return SHELL_DEP_ETRUNC;
-  payload += suffix;
-  /* A wholly unquoted empty expansion disappears, not one empty argv. */
-  if (!quoted && !payload)
-    return SHELL_DEP_EPARSE;
-
+  dep_loop_composition_t plan;
+  shell_dep_error_t status = dep_for_composition_plan(
+      word, variables, variable_count, default_ifs, &plan);
+  if (status != SHELL_DEP_OK)
+    return status;
   dep_loop_cached_word_t *cached = NULL;
   if (cache) {
     dep_loop_word_lookup_t lookup = {.key = {.source_word = word->start,
-                                             .bindings = identities,
-                                             .binding_count = count}};
+                                             .bindings = plan.identities,
+                                             .binding_count = plan.count}};
     uint32_t candidate = cache->count + 1, match = 0;
     cache->root = shell_avl_insert(
         cache->index, cache->root, candidate, DEP_LOOP_WORD_CACHE_CAPACITY,
@@ -19326,11 +19385,11 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       *value = cached->value;
       return SHELL_DEP_OK;
     }
-    size_t *stored = shell_source_scratch_take_array(count, sizeof(*stored),
-                                                     _Alignof(size_t));
+    size_t *stored = shell_source_scratch_take_array(
+        plan.count, sizeof(*stored), _Alignof(size_t));
     if (!stored)
       return SHELL_DEP_EWORKSPACE;
-    memcpy(stored, identities, count * sizeof(*stored));
+    memcpy(stored, plan.identities, plan.count * sizeof(*stored));
     cached->key = lookup.key;
     cached->key.bindings = stored;
     cache->count++;
@@ -19340,29 +19399,10 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   if (!entry)
     return SHELL_DEP_EWORKSPACE;
   char *bytes;
-  shell_dep_error_t error = dep_for_word_record(payload, entry, &bytes);
+  shell_dep_error_t error = dep_for_word_record(plan.payload, entry, &bytes);
   if (error != SHELL_DEP_OK)
     return error;
-  cursor = quoted ? 1 : 0;
-  size_t used = 0;
-  for (size_t i = 0; i < count; ++i) {
-    if (quoted)
-      used += dep_for_quoted_gap(word->start, cursor, fragments[i].start,
-                                 bytes + used);
-    else {
-      size_t gap = fragments[i].start - cursor;
-      memcpy(bytes + used, word->start + cursor, gap);
-      used += gap;
-    }
-    const shell_dep_word_value_t *binding = &bindings[i]->word;
-    memcpy(bytes + used, binding->first, binding->first_length);
-    used += binding->first_length;
-    cursor = fragments[i].after;
-  }
-  if (quoted)
-    (void)dep_for_quoted_gap(word->start, cursor, end, bytes + used);
-  else
-    memcpy(bytes + used, word->start + cursor, end - cursor);
+  dep_for_composition_emit(word, &plan, dep_for_composition_copy, &bytes);
   dep_for_measure_display(entry, NULL);
   if (cached)
     cached->value = entry;
@@ -19386,13 +19426,21 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   const char *name;
   size_t name_length;
   if (!shell_source_next_word_fragment(word->start, word->len, &scan,
-                                       &parameter) ||
-      parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+                                       &parameter))
+    return SHELL_DEP_EPARSE;
+  if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
       !shell_source_word_parameter_name(word->start + parameter.start,
                                         parameter.after - parameter.start,
                                         &name, &name_length))
-    return SHELL_DEP_EPARSE;
+    return dep_for_composed_argument(word, variables, variable_count,
+                                     default_ifs, cache, value);
+  size_t quoted_end = 0;
+  bool whole_quote = parameter.quote == '"' && word->start[0] == '"' &&
+                     shell_source_skip_complete_quoted_text(
+                         word->start, word->len, 0, '"', &quoted_end) &&
+                     quoted_end == word->len;
   if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra) ||
+      (parameter.quote && !whole_quote) ||
       (!parameter.quote && (parameter.start || parameter.after != word->len)))
     return dep_for_composed_argument(word, variables, variable_count,
                                      default_ifs, cache, value);
@@ -19403,13 +19451,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
 
   bool quoted = parameter.quote == '"';
-  size_t prefix = 0, suffix = 0, end;
+  size_t prefix = 0, suffix = 0, end = quoted_end;
   if (quoted) {
-    if (word->start[0] != '"' ||
-        !shell_source_skip_complete_quoted_text(word->start, word->len, 0, '"',
-                                                &end) ||
-        end != word->len)
-      return SHELL_DEP_EPARSE;
     if (!shell_source_work_charge(word->len))
       return SHELL_DEP_ETRUNC;
     prefix = dep_for_quoted_gap(word->start, 1, parameter.start, NULL);
@@ -25847,129 +25890,38 @@ static bool dep_validation_replay_target(const shell_dep_cmd_t *cmd) {
 }
 
 /* Resolve a retained parameter against the latest replay assignment. */
-static uint32_t dep_validation_replay_binding(
-    const shell_avl_node_t *names, uint32_t root,
-    const shell_dep_scalar_assignment_t *const *by_index, const char *name,
-    size_t length) {
-  const shell_dep_scalar_assignment_t key = {.name = name,
-                                             .name_len = (uint32_t)length};
-  while (root) {
-    int order = dep_validation_scalar_name_compare(by_index, root - 1, &key);
-    if (!order)
-      break;
-    root = order > 0 ? names[root - 1].left : names[root - 1].right;
-  }
-  return root;
-}
-
 /* Compare the decoded composition against its retained pathname without
  * constructing another expanded value or rescanning graph edges. */
 typedef struct {
   const shell_dep_doc_t *doc;
   size_t position;
-  bool path_like;
+  bool path_like, matches;
 } dep_replay_field_t;
 
-static bool dep_replay_field_bytes(dep_replay_field_t *field, const char *bytes,
-                                   size_t length, bool path_like) {
-  field->path_like |= path_like;
-  if (!field->doc)
-    return true;
-  if (length > field->doc->value_len - field->position ||
-      (length && memcmp(field->doc->value + field->position, bytes, length)))
-    return false;
+static SHELL_NONNULL(1, 3) void dep_replay_field_visit(const char *bytes,
+                                                       size_t length,
+                                                       void *context) {
+  dep_replay_field_t *field = context;
+  field->path_like |= dep_bytes_look_like_path(bytes, length);
+  if (field->matches && field->doc &&
+      (field->position > field->doc->value_len ||
+       length > field->doc->value_len - field->position ||
+       memcmp(field->doc->value + field->position, bytes, length)))
+    field->matches = false;
   field->position += length;
-  return true;
-}
-
-static bool dep_replay_field_gap(dep_replay_field_t *field, const char *word,
-                                 size_t start, size_t end, bool quoted) {
-  if (!quoted)
-    return dep_replay_field_bytes(
-        field, word + start, end - start,
-        dep_bytes_look_like_path(word + start, end - start));
-  char quote = '"';
-  while (start < end) {
-    unsigned char byte;
-    bool protected_byte;
-    if (shell_word_literal_step(word, end, &start, &quote, &byte,
-                                &protected_byte)) {
-      char decoded = (char)byte;
-      if (!dep_replay_field_bytes(field, &decoded, 1,
-                                  byte == '.' || byte == '/'))
-        return false;
-    }
-  }
-  return true;
 }
 
 /* The constructor accepts only wholly double-quoted compositions or bare
  * compositions with inert literal gaps and inert bound values. Establish
  * both admission and the exact ARG observation from the same fragment walk.
  * Cache bound-value byte classification per assignment, not per reference. */
-static bool dep_validation_replay_composition(
-    const char *word, size_t length, const shell_avl_node_t *names,
-    uint32_t root, const shell_dep_scalar_assignment_t *const *by_index,
-    const shell_dep_scalar_assignment_t *const *latest, const bool *plain,
-    const bool *path_like, const shell_dep_doc_t *doc) {
-  bool quoted = word[0] == '"';
-  size_t end = length, cursor = quoted ? 1 : 0;
-  if (quoted) {
-    if (!shell_source_skip_complete_quoted_text(word, length, 0, '"', &end) ||
-        end != length)
-      return false;
-    --end;
-  }
-  if (doc && (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) || !doc->value))
-    return false;
-  dep_replay_field_t field = {.doc = doc};
-  shell_word_fragment_scan_t scan = {0};
-  shell_word_fragment_view_t parameter;
-  size_t count = 0;
-  bool nonempty = false;
-  while (shell_source_next_word_fragment(word, length, &scan, &parameter)) {
-    const char *name;
-    size_t name_length;
-    if (++count > DEP_LOOP_WORD_PARAMETER_LIMIT ||
-        parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        parameter.quote != (quoted ? '"' : 0) || parameter.start < cursor ||
-        parameter.after > end ||
-        !shell_source_word_parameter_name(word + parameter.start,
-                                          parameter.after - parameter.start,
-                                          &name, &name_length))
-      return false;
-    uint32_t found =
-        dep_validation_replay_binding(names, root, by_index, name, name_length);
-    if (!found || !latest[found - 1])
-      return false;
-    const shell_dep_scalar_assignment_t *binding = latest[found - 1];
-    size_t gap = parameter.start - cursor;
-    if ((!quoted &&
-         (!plain[found - 1] || !dep_for_plain_bytes(word + cursor, gap))) ||
-        !dep_replay_field_gap(&field, word, cursor, parameter.start, quoted) ||
-        !dep_replay_field_bytes(&field, binding->value, binding->value_len,
-                                path_like[found - 1]))
-      return false;
-    nonempty |= gap != 0 || binding->value_len != 0;
-    cursor = parameter.after;
-  }
-  if (!count || cursor > end ||
-      (!quoted && (!dep_for_plain_bytes(word + cursor, end - cursor) ||
-                   (!nonempty && cursor == end))) ||
-      !dep_replay_field_gap(&field, word, cursor, end, quoted))
-    return false;
-  return field.path_like == (doc != NULL) &&
-         (!doc || field.position == doc->value_len);
-}
-
 /* A complete replay segment has one scalar field for every admitted
  * argument. Verify its pathname observation from the ordered assignments
  * without allocating or copying expanded bytes. Run only after node/edge
  * and assignment-table validation have succeeded. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_validate_replay_arguments(
-    const shell_dep_graph_t *g, const shell_avl_node_t *names, uint32_t root,
-    const shell_dep_scalar_assignment_t *const *by_index,
-    const uint8_t *matched_tokens, shell_dep_graph_validation_t *r) {
+static SHELL_NONNULL(1, 2, 3) void dep_validate_replay_arguments(
+    const shell_dep_graph_t *g, const uint8_t *matched_tokens,
+    shell_dep_graph_validation_t *r) {
   uint32_t head[SHELL_DEP_MAX_NODES] = {0}, next[SHELL_DEP_MAX_EDGES];
   for (uint32_t e = 0; e < g->edge_count; ++e) {
     const shell_dep_edge_t *edge = &g->edges[e];
@@ -25980,8 +25932,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_validate_replay_arguments(
     next[e] = head[owner];
     head[owner] = e + 1;
   }
-  const shell_dep_scalar_assignment_t *latest[SHELL_MAX_GROUPS] = {0};
-  bool path_like[SHELL_MAX_GROUPS], plain[SHELL_MAX_GROUPS];
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
+  shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   uint32_t assignment = 0;
   for (uint32_t i = 0; i < g->node_count && r->valid; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
@@ -25992,11 +25945,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_validate_replay_arguments(
                node->execution_ordinal) {
       const shell_dep_scalar_assignment_t *entry =
           &g->scalar_assignments[assignment++];
-      latest[entry->variable_index] = entry;
-      path_like[entry->variable_index] =
-          dep_bytes_look_like_path(entry->value, entry->value_len);
-      plain[entry->variable_index] =
+      uint32_t index = entry->variable_index;
+      bindings[index].word.first = entry->value;
+      bindings[index].word.first_length = entry->value_len;
+      bindings[index].word.loop_plain =
           dep_for_plain_bytes(entry->value, entry->value_len);
+      variables[index] =
+          (dep_loop_variable_t){entry->name, entry->name_len, &bindings[index]};
     }
     const shell_dep_doc_t *documents[SHELL_DEP_MAX_TOKENS] = {0};
     for (uint32_t link = head[i]; link; link = next[link - 1]) {
@@ -26007,44 +25962,37 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_validate_replay_arguments(
     }
     const shell_dep_cmd_t *cmd = &node->cmd;
     for (uint32_t w = 1; w < cmd->token_count; ++w) {
-      const char *word = cmd->tokens[w], *name;
-      size_t length = cmd->token_lens[w], name_length;
+      const char *word = cmd->tokens[w];
+      size_t length = cmd->token_lens[w];
       const shell_dep_doc_t *doc = documents[w];
       if (!shell_source_argument_has_dynamic_syntax(word, length)) {
         dep_token_t token = {word, (uint32_t)length};
-        if (token_looks_like_path(&token) != (doc != NULL))
+        if (token_looks_like_path(&token) != (doc != NULL) ||
+            (doc && doc->flags != SHELL_DEP_DOC_FLAG_NONE))
           dep_validation_error(
               r, "CMD node %u: inconsistent literal replay argument %u", i, w);
         continue;
       }
-      bool quoted = length >= 2 && word[0] == '"' && word[length - 1] == '"';
-      const char *reference = word + (quoted ? 1 : 0);
-      size_t reference_length = length - (quoted ? 2 : 0);
-      if (!shell_source_word_parameter_name(reference, reference_length, &name,
-                                            &name_length)) {
-        if (!dep_validation_replay_composition(word, length, names, root,
-                                               by_index, latest, plain,
-                                               path_like, doc))
-          dep_validation_error(
-              r, "CMD node %u: inconsistent composed replay argument %u", i, w);
-        continue;
+      dep_token_t token = {word, (uint32_t)length};
+      dep_loop_composition_t plan;
+      if (dep_for_composition_plan(&token, variables, SHELL_MAX_GROUPS, true,
+                                   &plan) != SHELL_DEP_OK ||
+          (doc && doc->flags != SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+        dep_validation_error(r, "CMD node %u: inadmissible replay argument %u",
+                             i, w);
+        break;
       }
-      uint32_t found = dep_validation_replay_binding(names, root, by_index,
-                                                     name, name_length);
-      const shell_dep_scalar_assignment_t *entry =
-          found ? latest[found - 1] : NULL;
-      if (!entry || (!quoted && (!entry->value_len || !plain[found - 1])) ||
-          path_like[found - 1] != (doc != NULL) ||
-          (doc && (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) ||
-                   doc->value_len != entry->value_len ||
-                   (doc->value != entry->value &&
-                    memcmp(doc->value, entry->value, entry->value_len))))) {
+      dep_replay_field_t field = {.doc = doc, .matches = true};
+      dep_for_composition_emit(&token, &plan, dep_replay_field_visit, &field);
+      if (field.path_like != (doc != NULL) || !field.matches ||
+          (doc && field.position != doc->value_len)) {
         dep_validation_error(r, "CMD node %u: inconsistent replay argument %u",
                              i, w);
         break;
       }
     }
   }
+  shell_source_operation_restore(previous);
 }
 
 shell_dep_graph_validation_t
@@ -28357,8 +28305,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   }
 
   if (r.valid && previous_command_ordinal)
-    dep_validate_replay_arguments(g, scalar_names, scalar_root, by_index,
-                                  replay_argument_token, &r);
+    dep_validate_replay_arguments(g, replay_argument_token, &r);
 
   /* A sole, redirect-free command cannot be skipped by an
    * enclosing control construct. A TIME node measures the sole command,

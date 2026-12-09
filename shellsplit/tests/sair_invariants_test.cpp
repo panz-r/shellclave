@@ -273,7 +273,7 @@ bool next_boundaries(arena &workspace) {
       "for x in '*'; do cat p/${x}; done",
       "for x in ''; do cat $x$x; done",
       "for x in a; do cat p/${x}*; done",
-      "for x in a; do cat \"p/\"$x; done",
+      "for x in 'a b'; do cat \"p/\"$x; done",
       "for x in a; do cat p/${x}/${missing}; done",
   };
   for (const char *source : rejected) {
