@@ -172,6 +172,15 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
     shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
     uint8_t *unresolved_paths, shell_analysis_ir_t *ir) SHELL_NONNULL(1, 6);
 
+/* Entry-state graph construction and the corresponding exact IR share one
+ * planner. Optional ir borrows the retained graph arena and is empty on
+ * failure. All public entry-scalar preconditions apply. */
+shell_dep_error_t shell_dep_graph_parse_entry_ir(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir)
+    SHELL_NONNULL(1, 7);
+
 /* Identity rendering from an already decoded static FILE word. The caller
  * supplies its complete, nonempty, NUL-free payload and an unchanged document
  * from graph. This consumes the payload, not the source spelling: no word

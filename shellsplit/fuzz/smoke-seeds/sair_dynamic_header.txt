@@ -1,0 +1,1 @@
+for x in a b; do for x in "p/$x" "$x"; do cat "r/$x"; done; done

@@ -685,19 +685,79 @@ bool branch_boundaries(arena &workspace) {
          fail("validator accepted missing replay read", read);
 }
 
+/* Entry-state consumers must agree on exact output, while source fallback
+ * must retain uncertainty and never expose an exact execution sequence. */
+bool entry_extensions(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  const shell_dep_entry_scalar_t facts[] = {{"MODE", "build", 4, 5},
+                                            {"EMPTY", "", 5, 0},
+                                            {"ABSENT", nullptr, 6, 0},
+                                            {"x", "initial", 1, 7}};
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  const std::string source =
+      "cat \"p/$MODE\"; if test -v EMPTY; then "
+      "for x in new \"$x\" \"$EMPTY\"; do cat \"p/$x\"; done; fi; "
+      "if [ ! -v ABSENT ]; then cat \"p/${UNKNOWN:+}end\"; fi";
+  auto status =
+      shell_dep_graph_parse_entry_ir(source.data(), source.size(), "/workspace",
+                                     &limits, facts, 4, &graph, &ir);
+  projection lowered;
+  size_t stages;
+  const std::vector<std::vector<std::string>> expected = {
+      {"cat", "p/build"}, {"test", "-v", "EMPTY"},
+      {"cat", "p/new"},   {"cat", "p/initial"},
+      {"cat", "p/"},      {"[", "!", "-v", "ABSENT", "]"},
+      {"cat", "p/end"}};
+  const std::vector<std::pair<size_t, std::string>> reads = {{1, "EMPTY"},
+                                                             {5, "ABSENT"}};
+  if (status != SHELL_DEP_OK ||
+      !shellsplit_test_depgraph_invariants(source.data(), source.size(), status,
+                                           &graph, &limits) ||
+      !inspect_ir(source.data(), source.size(), graph, ir, stages) ||
+      !project(graph, &ir, lowered) || lowered.argv != expected ||
+      lowered.reads != reads || stages != expected.size() ||
+      graph.scalar_assignment_count != 3 || graph.entry_scalars != facts ||
+      graph.entry_scalar_count != 4)
+    return fail("entry header snapshot/presence", source);
+  // Changing a presence observation's name while preserving its type, edge,
+  // count and storage must not validate.
+  bool changed = false;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    auto &node = graph.nodes[i];
+    if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_ENVVAR &&
+        node.doc.name_len == 5 && !memcmp(node.doc.name, "EMPTY", 5)) {
+      node.doc.name = "OTHER";
+      changed = true;
+      break;
+    }
+  }
+  if (!changed || shell_dep_graph_validate(&graph).valid)
+    return fail("presence observation validation", source);
+  const std::string unsafe[] = {
+      "for x in $UNKNOWN; do :; done", "for x in $EMPTY; do :; done",
+      "cat ${UNKNOWN+}", "cat \"${UNKNOWN-default}\"", "cat \"$ABSENT\""};
+  for (const auto &script : unsafe) {
+    status = shell_dep_graph_parse_entry_ir(script.data(), script.size(),
+                                            "/workspace", &limits, facts, 4,
+                                            &graph, &ir);
+    if (status == SHELL_DEP_OK || graph.node_count || graph.edge_count ||
+        ir.count)
+      return fail("unsafe entry expansion admitted", script);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
   sair_test::arena workspace;
-  shell_dep_limits_t presence_limits;
-  const std::string presence =
-      "for x in a; do if [ ! -v x ]; then :; else cat p/$x; fi; done";
-  if (!workspace.limits(presence.size() + 256, presence_limits) ||
-      !expect_status(presence, presence_limits, SHELL_DEP_OK, 2))
-    return 1;
   if (!boundaries(workspace) || !admission(workspace) ||
       !extra_words(workspace) || !next_boundaries(workspace) ||
-      !entry_boundaries(workspace) || !branch_boundaries(workspace))
+      !branch_boundaries(workspace) || !entry_boundaries(workspace) ||
+      !entry_extensions(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
@@ -718,7 +778,11 @@ int main() {
     auto branches = sair_test::generate_scalar_branches(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(branches, workspace, true) ||
+    auto headers = sair_test::generate_headers(static_cast<uint8_t>(form),
+                                               static_cast<uint8_t>(form),
+                                               static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(headers, workspace, true) ||
+        !sair_test::generated(branches, workspace, true) ||
         !sair_test::generated(transforms, workspace, true) ||
         !sair_test::generated(parameters, workspace, true) ||
         !sair_test::generated(transfers, workspace, true) ||
@@ -728,6 +792,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (1536 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (1792 generated cases and fixed boundaries)");
   return 0;
 }
