@@ -39,7 +39,7 @@ typedef struct {
   bool negated;
   /* The primary has lexical operands but no supported semantic predicate. */
   bool unsupported;
-  bool extended_pattern;
+  uint32_t pattern_features;
 } shell_conditional_primary_t;
 
 #define SHELL_CONDITIONAL_MAX_NODES 96

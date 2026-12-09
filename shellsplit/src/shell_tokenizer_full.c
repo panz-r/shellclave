@@ -5836,7 +5836,7 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
                       : shell_source_logical_following(text, length, start) + 1;
     if (after > body + 1) {
       uint32_t child =
-          shell_tokenizer_body_features(text + body, after - body - 1);
+          shell_tokenizer_active_body_features(text + body, after - body - 1);
       features->controls |=
           child & (SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_IF |
                    SHELL_FEAT_CASE);
@@ -5887,7 +5887,7 @@ static SHELL_NONNULL(1, 2,
      * indices, comments and executable children. Do not rescan this token as
      * a single word: that would give comments quote and expansion semantics. */
     uint32_t features =
-        shell_tokenizer_body_features(token->start, token->length);
+        shell_tokenizer_active_body_features(token->start, token->length);
     command->has_subshells |= (features & SHELL_FEAT_SUBSHELL) != 0;
     command->has_variables |= (features & SHELL_FEAT_VARS) != 0;
     command->has_arithmetic |= (features & SHELL_FEAT_ARITH) != 0;

@@ -3260,8 +3260,9 @@ static uint32_t prescan_heredocs(const char *cmd, size_t cmd_len,
    * marker without a matching frame cannot qualify a complete graph. */
   shell_heredoc_body_span_t spans[SHELL_MAX_SUBCOMMANDS];
   uint32_t span_count;
-  (void)shell_tokenizer_collect_heredoc_body_spans(
-      cmd, (uint32_t)cmd_len, spans, SHELL_MAX_SUBCOMMANDS, &span_count, false);
+  (void)shell_tokenizer_collect_heredoc_body_spans(cmd, (uint32_t)cmd_len,
+                                                   spans, SHELL_MAX_SUBCOMMANDS,
+                                                   &span_count, false, 0);
   uint32_t next = 0, range = 0;
   for (uint32_t h = 0; h < hcount; h++) {
     heredoc_info_t *hd = &heredocs[h];

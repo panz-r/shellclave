@@ -9980,11 +9980,212 @@ static bool unsupported_unary_retains_grammar(void) {
  * projection must not depend on which executable scope contains a literal
  * conditional operand. Conversely, unsupported comparison semantics must
  * not hide a statically visible active pattern. */
+static bool round7_nested_unary_extglob(void) {
+  return check_case_lexical_features(
+      "echo $([[ -n @(x) ]])",
+      SHELL_FEAT_SUBSHELL | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_nested_lhs_extglob(void) {
+  return check_case_lexical_features(
+      "echo $([[ @(x) == x ]])",
+      SHELL_FEAT_SUBSHELL | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_nested_regex_extglob(void) {
+  return check_case_lexical_features(
+      "echo $([[ x =~ @(x) ]])",
+      SHELL_FEAT_SUBSHELL | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_process_literal_extglob(void) {
+  return check_case_lexical_features(
+      "echo <([[ -n @(x) ]])",
+      SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_backtick_literal_extglob(void) {
+  return check_case_lexical_features(
+      "echo `[[ -n @(x) ]]`",
+      SHELL_FEAT_SUBSHELL | SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_parameter_literal_extglob(void) {
+  return check_case_lexical_features("echo \"${v:-$([[ -n @(x) ]])}\"",
+                                     SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL |
+                                         SHELL_FEAT_CONDITIONALS |
+                                         SHELL_FEAT_EXTGLOB,
+                                     SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_arithmetic_literal_extglob(void) {
+  return check_case_lexical_features("echo $((1 + $([[ -n @(x) ]])))",
+                                     SHELL_FEAT_ARITH | SHELL_FEAT_SUBSHELL |
+                                         SHELL_FEAT_CONDITIONALS |
+                                         SHELL_FEAT_EXTGLOB,
+                                     SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_array_literal_extglob(void) {
+  return check_case_lexical_features("a=($([[ -n @(x) ]]))",
+                                     SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL |
+                                         SHELL_FEAT_CONDITIONALS |
+                                         SHELL_FEAT_EXTGLOB,
+                                     SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_heredoc_literal_extglob(void) {
+  return check_case_lexical_features("cat <<E\n$([[ -n @(x) ]])\nE\n",
+                                     SHELL_FEAT_HEREDOC | SHELL_FEAT_SUBSHELL |
+                                         SHELL_FEAT_CONDITIONALS |
+                                         SHELL_FEAT_EXTGLOB,
+                                     SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_nested_heredoc_literal_extglob(void) {
+  return check_case_lexical_features("echo $(cat <<E\n$([[ -n @(x) ]])\nE\n)",
+                                     SHELL_FEAT_HEREDOC | SHELL_FEAT_SUBSHELL |
+                                         SHELL_FEAT_CONDITIONALS |
+                                         SHELL_FEAT_EXTGLOB,
+                                     SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_herestring_literal_extglob(void) {
+  return check_case_lexical_features(
+      "cat <<<\"$([[ -n @(x) ]])\"",
+      SHELL_FEAT_HERESTRING | SHELL_FEAT_SUBSHELL | SHELL_FEAT_CONDITIONALS |
+          SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round7_unmodeled_rhs(const char *source, uint32_t required,
+                                 uint32_t forbidden) {
+  bool ok = check_case_lexical_features(source, required, forbidden, 1, 0);
+  ok &= shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED;
+  return ok;
+}
+
+static bool round7_conditional_bracket_pattern(void) {
+  return round7_unmodeled_rhs("[[ x == a[xy] ]]",
+                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                              SHELL_FEAT_EXTGLOB);
+}
+
+static bool round7_conditional_question_pattern(void) {
+  return round7_unmodeled_rhs("[[ x != a? ]]",
+                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_GLOBS,
+                              SHELL_FEAT_EXTGLOB);
+}
+
+static bool round7_conditional_dynamic_star(void) {
+  return round7_unmodeled_rhs("[[ x == ${x}* ]]",
+                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS |
+                                  SHELL_FEAT_GLOBS,
+                              SHELL_FEAT_EXTGLOB);
+}
+
+static bool round7_conditional_child_star(void) {
+  return round7_unmodeled_rhs("[[ x == $(echo x)* ]]",
+                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_SUBSHELL |
+                                  SHELL_FEAT_GLOBS,
+                              SHELL_FEAT_EXTGLOB);
+}
+
+static bool round7_conditional_default_glob(void) {
+  return round7_unmodeled_rhs("[[ x == ${x:-*} ]]",
+                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS |
+                                  SHELL_FEAT_GLOBS,
+                              SHELL_FEAT_EXTGLOB);
+}
+
+static bool round7_conditional_default_extglob(void) {
+  return round7_unmodeled_rhs("[[ x == ${x:-@(a)} ]]",
+                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS |
+                                  SHELL_FEAT_EXTGLOB,
+                              SHELL_FEAT_GLOBS);
+}
+
+static bool round7_conditional_nested_dynamic_pattern(void) {
+  return round7_unmodeled_rhs("echo $([[ x != ${x}a? ]])",
+                              SHELL_FEAT_CONDITIONALS | SHELL_FEAT_SUBSHELL |
+                                  SHELL_FEAT_VARS | SHELL_FEAT_GLOBS,
+                              SHELL_FEAT_EXTGLOB);
+}
+
+static bool round7_pattern_controls(void) {
+  bool ok = check_case_lexical_features(
+      "echo $([[ x == @(x) ]])",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_EXTGLOB, 0, 1,
+      0);
+  ok &= check_case_lexical_features("echo $([[ -n @($(echo *)) ]])",
+                                    SHELL_FEAT_CONDITIONALS |
+                                        SHELL_FEAT_SUBSHELL |
+                                        SHELL_FEAT_EXTGLOB | SHELL_FEAT_GLOBS,
+                                    0, 1, 0);
+  ok &= check_case_lexical_features(
+      "echo $([[ -n $(echo @(x)) ]])",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_EXTGLOB, 0, 1,
+      0);
+  ok &=
+      check_case_lexical_features("a=($([[ x == @(x) ]]))",
+                                  SHELL_FEAT_ARRAY | SHELL_FEAT_CONDITIONALS |
+                                      SHELL_FEAT_SUBSHELL | SHELL_FEAT_EXTGLOB,
+                                  0, 1, 0);
+  ok &=
+      check_case_lexical_features("echo $(cat <<E\n$([[ x == @(x) ]])\nE\n)",
+                                  SHELL_FEAT_HEREDOC | SHELL_FEAT_CONDITIONALS |
+                                      SHELL_FEAT_SUBSHELL | SHELL_FEAT_EXTGLOB,
+                                  0, 1, 0);
+  ok &= check_case_lexical_features(
+      "[[ x == \"a[xy]\" ]]", SHELL_FEAT_CONDITIONALS,
+      SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0, 0);
+  ok &= check_case_lexical_features(
+      "[[ x == ${x:-\\*} ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0, 0);
+  ok &= check_case_lexical_features(
+      "[[ x == ${x#*} ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0, 0);
+  ok &=
+      check_case_lexical_features("[[ x =~ a[xy] ]]", SHELL_FEAT_CONDITIONALS,
+                                  SHELL_FEAT_GLOBS | SHELL_FEAT_EXTGLOB, 0, 0);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round7 nested unary extglob", round7_nested_unary_extglob},
+      {"round7 nested lhs extglob", round7_nested_lhs_extglob},
+      {"round7 nested regex extglob", round7_nested_regex_extglob},
+      {"round7 process literal extglob", round7_process_literal_extglob},
+      {"round7 backtick literal extglob", round7_backtick_literal_extglob},
+      {"round7 parameter literal extglob", round7_parameter_literal_extglob},
+      {"round7 arithmetic literal extglob", round7_arithmetic_literal_extglob},
+      {"round7 array literal extglob", round7_array_literal_extglob},
+      {"round7 heredoc literal extglob", round7_heredoc_literal_extglob},
+      {"round7 nested heredoc literal extglob",
+       round7_nested_heredoc_literal_extglob},
+      {"round7 herestring literal extglob", round7_herestring_literal_extglob},
+      {"round7 conditional bracket pattern",
+       round7_conditional_bracket_pattern},
+      {"round7 conditional question pattern",
+       round7_conditional_question_pattern},
+      {"round7 conditional dynamic star", round7_conditional_dynamic_star},
+      {"round7 conditional child star", round7_conditional_child_star},
+      {"round7 conditional default glob", round7_conditional_default_glob},
+      {"round7 conditional default extglob",
+       round7_conditional_default_extglob},
+      {"round7 conditional nested dynamic pattern",
+       round7_conditional_nested_dynamic_pattern},
+      {"round7 pattern controls", round7_pattern_controls},
       {"unsupported unary retains grammar", unsupported_unary_retains_grammar},
       {"conditional angle process operand", conditional_angle_process_operand},
       {"strict control rejects unmatched conditional closer",
