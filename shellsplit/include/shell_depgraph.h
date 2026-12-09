@@ -1472,7 +1472,9 @@ typedef struct {
  * checkpoint state in O(1) and pays only for what it uses; publication visits
  * each owner's own uses. A literal loop repeats analysis of its body up to the
  * fixed iteration and event limits under one source work budget. The
- * analysis is O(n log n) in the source size n.
+ * analysis is O(n log n + m) in the source size n and initial CWD spelling
+ * length m; initial CWD normalization does not consume the source work
+ * budget.
  * The scaling families in shellsplit/tests/depgraph_flow_test.c enforce this
  * per construct.
  */

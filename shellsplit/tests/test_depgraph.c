@@ -12755,6 +12755,24 @@ TEST(initial_cwd_long_spelling_capacity) {
          !strcmp(graph.cwd_buf.data, "/base"));
   uint32_t arg = round4_edge(&graph, SHELL_EDGE_ARG);
   ASSERT(arg != UINT32_MAX && graph.nodes[graph.edges[arg].from].cmd.cwd_known);
+  /* A short source must not exhaust its work budget solely because the
+   * caller's independent initial CWD spelling is long. */
+  ASSERT(shell_dep_graph_parse(":", 1, cwd, &limits, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(!strcmp(graph.cwd_buf.data, "/base"));
+  ASSERT(graph.nodes[find_nth_cmd(&graph, 0)].cmd.cwd_known);
+  static const char loop[] = "for i in a b c d; do :; done";
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(shell_dep_graph_parse(loop, sizeof(loop) - 1, cwd, &limits, &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(!strcmp(graph.cwd_buf.data, "/base"));
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION) < 2 * end);
+#endif
   /* A single oversized component canceled by its parent must also fit. */
   strcpy(cwd, "/base/");
   memset(cwd + 6, 'x', SHELL_DEP_CWD_BUF_SIZE);
@@ -18190,6 +18208,148 @@ TEST(validation_rejects_missing_plain_group_member) {
   pass_count++;
 }
 
+TEST(loop_invalid_cwd_capacity_is_input_error) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.cwd_buf_size = 1;
+  ASSERT(shellsplit_test_dep_limits(&limits, &limits));
+  const char *sources[] = {":", "for x in a; do echo \"$x\"; done",
+                           "while true; do break; done"};
+  const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                 .strict_mode = true};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    ASSERT(parse("cat", &graph) == SHELL_DEP_OK);
+    ASSERT(raw_dep_graph_parse(source, length, ".", &limits, &graph) ==
+           SHELL_DEP_EINPUT);
+    ASSERT(graph.status == SHELL_DEP_STATUS_ERROR && !graph.node_count &&
+           !graph.edge_count && !graph.cwd_buf.len &&
+           !graph.scalar_assignment_count && !graph.scalar_assignments);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    shell_parse_result_t fast = {0};
+    ASSERT(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK);
+    ASSERT(raw_dep_graph_parse_with_fast(source, length, ".", &limits, &fast,
+                                         &graph) == SHELL_DEP_EINPUT);
+    uint8_t unresolved[SHELL_DEP_MAX_NODES];
+    memset(unresolved, 1, sizeof(unresolved));
+    ASSERT(shell_dep_graph_parse_resolved(source, length, ".", &limits, &graph,
+                                          NULL, NULL,
+                                          unresolved) == SHELL_DEP_EINPUT);
+    ASSERT(graph.status == SHELL_DEP_STATUS_ERROR && !graph.node_count &&
+           !graph.edge_count && !graph.cwd_buf.len &&
+           !graph.scalar_assignment_count && !graph.scalar_assignments);
+    for (size_t j = 0; j < sizeof(unresolved); ++j)
+      ASSERT(unresolved[j] == 0);
+  }
+  pass_count++;
+}
+
+static void long_inherited_cwd(char *cwd, size_t length) {
+  cwd[0] = '/';
+  memset(cwd + 1, 'a', length - 1);
+  cwd[length] = '\0';
+}
+
+TEST(child_cwd_initialization_reuses_normalized_identity) {
+  shell_dep_graph_t graph;
+  char cwd[16001];
+  long_inherited_cwd(cwd, sizeof(cwd) - 1);
+  const char *sources[] = {"x=$(:)", "echo $(:) $(:)", "echo $(: $(:))"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse_cwd(sources[i], cwd, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.cwd_buf.len == sizeof(cwd));
+    ASSERT(!strcmp(graph.cwd_buf.data, cwd));
+    for (uint32_t j = 0; j < graph.node_count; ++j)
+      if (graph.nodes[j].type == SHELL_NODE_CMD)
+        ASSERT(graph.nodes[j].cmd.cwd_known &&
+               graph.nodes[j].cmd.cwd_absolute &&
+               graph.nodes[j].cmd.cwd_offset == 0);
+  }
+  pass_count++;
+}
+
+TEST(child_join_maps_inherited_cwd_directly) {
+  shell_dep_graph_t graph;
+  char cwd[SHELL_DEP_CWD_BUF_SIZE - 2];
+  long_inherited_cwd(cwd, sizeof(cwd) - 1);
+  const char *sources[] = {"$(:)", "`:`"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse_cwd(sources[i], cwd, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.cwd_buf.len == sizeof(cwd));
+    ASSERT(!strcmp(graph.cwd_buf.data, cwd));
+  }
+  /* A child may inherit a nonzero offset, and may add new identities. */
+  ASSERT(parse_cwd("cd /a && echo $(cd /b && cat <in)", "/root", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int file = find_file_doc(&graph, "in");
+  ASSERT(file >= 0 && graph.nodes[file].doc.cwd_known);
+  ASSERT_STR_EQ(graph.cwd_buf.data + graph.nodes[file].doc.cwd_offset, "/b");
+  pass_count++;
+}
+
+TEST(nested_loop_join_reuses_root_cwd) {
+  shell_dep_graph_t graph;
+  char cwd[16002];
+  long_inherited_cwd(cwd, sizeof(cwd) - 1);
+  const char *source = "for i in a a a a a a a a; do "
+                       "for j in b b b b b b b b; do :; done; done";
+  ASSERT(parse_cwd(source, cwd, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.cwd_buf.len == sizeof(cwd));
+  ASSERT(!strcmp(graph.cwd_buf.data, cwd));
+  unsigned commands = 0;
+  for (uint32_t j = 0; j < graph.node_count; ++j)
+    if (graph.nodes[j].type == SHELL_NODE_CMD) {
+      ASSERT(graph.nodes[j].execution_ordinal == ++commands);
+      ASSERT(graph.nodes[j].cmd.cwd_known && graph.nodes[j].cmd.cwd_absolute &&
+             graph.nodes[j].cmd.cwd_offset == 0);
+    }
+  ASSERT(commands == 64);
+  pass_count++;
+}
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+TEST(loop_replay_normalizes_initial_cwd_once) {
+  shell_dep_graph_t graph;
+  char cwd[16002];
+  long_inherited_cwd(cwd, sizeof(cwd) - 1);
+  const char *source = "for i in a a a a a a a a; do "
+                       "for j in b b b b b b b b; do :; done; done";
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse_cwd(source, cwd, &graph) == SHELL_DEP_OK);
+  size_t work =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+  if (verbose)
+    printf("CWD normalization visits: %zu; ", work);
+  ASSERT(work <= 2 * strlen(cwd));
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+#endif
+
+TEST(validation_rejects_noncanonical_cwd_pool) {
+  shell_dep_graph_t graph;
+  const char *invalid[] = {"/a/../b", "//base", "/base/.", "/base/", "a/../b"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    const char *initial = invalid[i][0] == '/' ? "/base" : "base";
+    ASSERT(parse_cwd("cat ./x", initial, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    strcpy(graph.cwd_buf.data, invalid[i]);
+    graph.cwd_buf.len = strlen(invalid[i]) + 1;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *valid[] = {"/", ".", "../..", "../../base", "base"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    ASSERT(parse_cwd("cat", valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -18197,6 +18357,14 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  RUN(loop_replay_normalizes_initial_cwd_once);
+#endif
+  RUN(validation_rejects_noncanonical_cwd_pool);
+  RUN(child_cwd_initialization_reuses_normalized_identity);
+  RUN(child_join_maps_inherited_cwd_directly);
+  RUN(nested_loop_join_reuses_root_cwd);
+  RUN(loop_invalid_cwd_capacity_is_input_error);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(resolved_route_publication_work_bound);
 #endif
