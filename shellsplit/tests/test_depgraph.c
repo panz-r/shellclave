@@ -18606,6 +18606,22 @@ TEST(validation_rejects_missing_standalone_async_input) {
   pass_count++;
 }
 
+/* Reuse poisoned caller-owned storage to exercise active, inactive and
+ * nested recursive parses, including a previous populated import table. */
+TEST(recursive_stream_frame_reinitialization) {
+  shell_dep_graph_t graph;
+  memset(shellsplit_test_dep_workspace, 0xa5,
+         sizeof(shellsplit_test_dep_workspace));
+  const char *sources[] = {
+      "exec 3>out; echo $(cat >&3)", "false && echo $(cat <in)",
+      "echo $(echo $(cat <in))", "cat <(cat <in)", "cat < <(cat <in)"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 static void round5_remove_edge(shell_dep_graph_t *graph, uint32_t edge) {
   ASSERT(edge < graph->edge_count);
   --graph->edge_count;
@@ -18729,6 +18745,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(recursive_stream_frame_reinitialization);
   RUN(validation_rejects_truncated_guard_replay);
   RUN(validation_rejects_missing_replay_bridge);
   RUN(validation_rejects_background_replay_stage);
