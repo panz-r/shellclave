@@ -1744,12 +1744,79 @@ static SHELL_NONNULL(1) bool dep_stdin_fd_zero_alias(
   return dep_stdin_dotdot_may_alias(word);
 }
 
+/* Contextual startup replay may inspect the same retained directory for many
+ * operands. Cache the lengths of its ancestor prefixes by pool identity.
+ * Only bounded-head operands can contain unresolved parent components. */
+enum { DEP_STARTUP_PARENT_LIMIT = DEP_WORD_HEAD / 3 };
+typedef struct {
+  const char *cwd;
+  uint16_t lengths[DEP_STARTUP_PARENT_LIMIT + 1];
+  uint8_t prepared;
+} dep_startup_cwd_entry_t;
+typedef struct {
+  dep_startup_cwd_entry_t entries[SHELL_DEP_MAX_NODES];
+  shell_avl_node_t links[SHELL_DEP_MAX_NODES];
+  uint32_t root, count;
+  bool account;
+} dep_startup_cwd_cache_t;
+
+static SHELL_NONNULL(1, 3) int dep_startup_cwd_compare(const void *context,
+                                                       uint32_t index,
+                                                       const void *key) {
+  const dep_startup_cwd_cache_t *cache = context;
+  if (cache->account)
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
+  const char *left = cache->entries[index].cwd;
+  const char *right = key;
+  /* Both keys point into the same immutable CWD pool. */
+  return left == right ? 0 : left < right ? -1 : 1;
+}
+
+static SHELL_NONNULL(1, 2) size_t
+    dep_startup_cwd_parent_length(dep_startup_cwd_cache_t *cache,
+                                  const char *cwd, size_t parents) {
+  uint32_t candidate = cache->count + 1, match = 0;
+  cache->root = shell_avl_insert(cache->links, cache->root, candidate,
+                                 SHELL_DEP_MAX_NODES, dep_startup_cwd_compare,
+                                 cache, cwd, &match);
+  /* Each distinct key belongs to a retained CMD, so the index has room.
+   * Still permit an uncached lookup if the capacity assumption changes. */
+  dep_startup_cwd_entry_t fallback, *entry;
+  if (!match || match == candidate) {
+    entry = match ? &cache->entries[cache->count++] : &fallback;
+    entry->cwd = cwd;
+    entry->prepared = 0;
+    entry->lengths[0] = (uint16_t)strlen(cwd);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    for (size_t i = 0; i < entry->lengths[0]; ++i)
+      shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+#endif
+  } else {
+    entry = &cache->entries[match - 1];
+  }
+  while (entry->prepared < parents) {
+    size_t length = entry->lengths[entry->prepared];
+    while (length > 1 && cwd[length - 1] != '/') {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+      /* Retained pool bytes are not additional submitted source work. */
+      shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+#endif
+      --length;
+    }
+    if (length > 1)
+      --length;
+    entry->lengths[++entry->prepared] = (uint16_t)length;
+  }
+  return entry->lengths[parents];
+}
+
 /* A relative spelling may name part of a conventional descriptor path
  * under the execution CWD. Normalize only to establish a may fact. A known
  * CWD is already normalized; remove any remaining leading parent components
  * from it before comparing path components. NULL denotes an unknown CWD. */
-static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(const dep_static_word_t *word,
-                                                 const char *cwd) {
+static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(
+    const dep_static_word_t *word, const char *cwd,
+    dep_startup_cwd_cache_t *cache) {
   /* Every conventional alias ends in stdin or 0. No other terminal
    * component can become one of those names by lexical normalization. */
   if (!word->length || word->head[0] == '/' ||
@@ -1803,15 +1870,8 @@ static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(const dep_static_word_t *word,
         return true;
       continue;
     }
-    if (cwd_len == SIZE_MAX) {
-      cwd_len = strlen(cwd);
-      for (size_t j = 0; j < parents; ++j) {
-        while (cwd_len > 1 && cwd[cwd_len - 1] != '/')
-          --cwd_len;
-        if (cwd_len > 1)
-          --cwd_len;
-      }
-    }
+    if (cwd_len == SIZE_MAX)
+      cwd_len = dep_startup_cwd_parent_length(cache, cwd, parents);
     if (prefix == 0 ? cwd_len == 1 && cwd[0] == '/'
                     : cwd_len == prefix && memcmp(cwd, alias, prefix) == 0)
       return true;
@@ -1827,7 +1887,7 @@ static SHELL_NONNULL(1) bool dep_stdin_cwd_alias(const dep_static_word_t *word,
 static SHELL_NONNULL(1) bool dep_startup_filename_may_fd_zero(
     const dep_static_word_t *word) {
   return word->startup_reexpansion_possible || dep_stdin_fd_zero_alias(word) ||
-         dep_stdin_cwd_alias(word, NULL);
+         dep_stdin_cwd_alias(word, NULL, NULL);
 }
 
 /* Explicit startup-file assignments can supply stdin code even when -c or
@@ -2489,6 +2549,9 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     const shell_dep_graph_t *graph, shell_dep_graph_t *update) {
   /* A source assignment can preserve an inherited export attribute.
    * Start with that possibility, not an assumed ambient startup filename. */
+  dep_startup_cwd_cache_t cwd_cache;
+  cwd_cache.root = cwd_cache.count = 0;
+  cwd_cache.account = update != NULL;
   dep_prior_startup_state_t state = {.bash_env = {.exported = true},
                                      .posix_env = {.exported = true}};
   /* A Bash command's own prefix assignments supersede inherited values.
@@ -2651,8 +2714,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
         if (t <= cmd->effective_command_token ||
             !dep_static_word(&original, &operand))
           continue;
-        bool possible =
-            dep_stdin_cwd_alias(&operand, uncertain_cwd ? NULL : cwd);
+        bool possible = dep_stdin_cwd_alias(
+            &operand, uncertain_cwd ? NULL : cwd, &cwd_cache);
         if (!possible)
           continue;
         static const char fd_zero_path[] = "/dev/stdin";
