@@ -1394,17 +1394,20 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       token->start = state->input + state->position;
       token->length = after - state->position;
       token->position = state->position;
-      token->is_quoted = false;
-      token->is_escaped = word_region_has_escape(
+      /* The array token owns its index and element spellings, including
+       * their quote syntax. Child executable/arithmetic regions and comments
+       * remain opaque, just as they do for escape metadata. */
+      unsigned metadata = word_region_metadata(
           state->input, state->position,
           array == ARRAY_WORD_COMPOUND ? compound_open : after, false, false,
-          false, 0);
-      if (array == ARRAY_WORD_COMPOUND && !token->is_escaped)
-        token->is_escaped =
-            (word_region_metadata(state->input, compound_open + 1, after - 1,
-                                  false, false, false, 0, WORD_REGION_ESCAPED,
-                                  true) &
-             WORD_REGION_ESCAPED) != 0;
+          false, 0, WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);
+      if (array == ARRAY_WORD_COMPOUND &&
+          metadata != (WORD_REGION_ESCAPED | WORD_REGION_QUOTED))
+        metadata |= word_region_metadata(
+            state->input, compound_open + 1, after - 1, false, false, false, 0,
+            (WORD_REGION_ESCAPED | WORD_REGION_QUOTED) & ~metadata, true);
+      token->is_quoted = (metadata & WORD_REGION_QUOTED) != 0;
+      token->is_escaped = (metadata & WORD_REGION_ESCAPED) != 0;
       state->position = after;
       return shell_token_return_current_group_context(state, token);
     }
