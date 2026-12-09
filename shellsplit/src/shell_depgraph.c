@@ -779,9 +779,12 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
 typedef struct {
   shell_avl_node_t links[DEP_CWD_INDEX_CAPACITY];
   uint16_t offsets[DEP_CWD_INDEX_CAPACITY];
+  /* One-based parent offset; zero means not yet computed, UINT16_MAX
+   * means a new parent cannot fit in this pool. */
+  uint16_t parents[DEP_CWD_INDEX_CAPACITY];
   uint32_t root, count;
 } dep_cwd_index_t;
-_Static_assert(SHELL_DEP_CWD_BUF_SIZE <= UINT16_MAX,
+_Static_assert(SHELL_DEP_CWD_BUF_SIZE < UINT16_MAX,
                "CWD entry offsets fit the index and import map");
 
 typedef struct {
@@ -823,11 +826,75 @@ static SHELL_NONNULL(1, 2, 4,
   if (!match)
     return false;
   if (match == candidate) {
+    index->parents[index->count] = 0;
     index->offsets[index->count++] = (uint16_t)pool->len;
     memcpy(pool->data + pool->len, path, bytes);
     pool->len += bytes;
   }
   *offset = index->offsets[match - 1];
+  return true;
+}
+
+/* Offsets are appended in increasing order. The parent of an installed
+ * normalized identity can be found once, rather than charging the same
+ * already-normalized, canceled component for every cd .. alternative.
+ * Across a pool lifetime the component scan costs at most its retained bytes.
+ * Only one parent component is handled here; other operands use the ordinary
+ * normalizer, including a relative identity ending in an uncanceled .. . */
+static SHELL_NONNULL(1, 2, 5, 6, 7) bool dep_cwd_single_parent(
+    shell_dep_cwd_buf_t *pool, dep_cwd_index_t *index, uint32_t current_offset,
+    uint32_t capacity, char *path, uint32_t *status, uint32_t *target) {
+  const char *current = pool->data + current_offset;
+  if (!current[0] || !strcmp(current, "."))
+    return false;
+  uint32_t lo = 0, hi = index->count;
+  while (lo < hi) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (index->offsets[mid] < current_offset)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (lo == index->count || index->offsets[lo] != current_offset)
+    return false;
+  if (index->parents[lo] == UINT16_MAX) {
+    *status |= SHELL_DEP_STATUS_TRUNCATED;
+    *target = current_offset;
+    return true;
+  }
+  if (index->parents[lo]) {
+    *target = index->parents[lo] - 1u;
+    return true;
+  }
+  const char *last = current;
+  for (const char *p = current; *p; ++p) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+#endif
+    if (*p == '/')
+      last = p + 1;
+  }
+  if (!strcmp(last, ".."))
+    return false;
+  if (!*last && current[0] == '/') {
+    *target = current_offset; /* root's parent is root */
+  } else {
+    size_t length = last == current ? 0 : (size_t)(last - current - 1);
+    if (!length) {
+      path[0] = current[0] == '/' ? '/' : '.';
+      length = 1;
+    } else
+      memcpy(path, current, length);
+    path[length] = '\0';
+    if (!dep_cwd_intern(pool, index, capacity, path, length + 1, target)) {
+      index->parents[lo] = UINT16_MAX;
+      *status |= SHELL_DEP_STATUS_TRUNCATED;
+      *target = current_offset;
+      return true;
+    }
+  }
+  index->parents[lo] = (uint16_t)(*target + 1u);
   return true;
 }
 
@@ -840,6 +907,33 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
                       uint32_t effective_size, uint32_t *status) {
   char temp_path[2 * SHELL_DEP_CWD_BUF_SIZE];
   const char *current = rel[0] == '/' ? "" : g->cwd_buf.data + current_offset;
+  /* Dot-only targets preserve an installed nonempty identity. A single
+   * parent component can use a cached prefix. */
+  if (current[0] && rel[0] == '.') {
+    const char *p = rel;
+    unsigned parents = 0;
+    while (*p == '.') {
+      if (p[1] == '.' && (p[2] == '/' || p[2] == '\0')) {
+        if (++parents > 1)
+          break;
+        p += 2;
+      } else if (p[1] == '/' || p[1] == '\0')
+        ++p;
+      else
+        break;
+      while (*p == '/')
+        ++p;
+      if (!*p) {
+        uint32_t target;
+        if (!parents)
+          return current_offset;
+        if (dep_cwd_single_parent(&g->cwd_buf, index, current_offset,
+                                  effective_size, temp_path, status, &target))
+          return target;
+        break;
+      }
+    }
+  }
   size_t cur_len = strlen(current), rel_len = strlen(rel);
   bool separator = cur_len && current[cur_len - 1] != '/';
   size_t prefix_len = cur_len + separator;
@@ -19324,6 +19418,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   out->cwd_buf.len = init_len + 1;
   streams->cwd_index.links[0] = (shell_avl_node_t){.height = 1};
   streams->cwd_index.offsets[0] = 0;
+  streams->cwd_index.parents[0] = 0;
   streams->cwd_index.root = streams->cwd_index.count = 1;
   uint32_t cwd_offset = 0;
   bool cwd_known = initial_cwd_known;
