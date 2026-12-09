@@ -12092,11 +12092,242 @@ static bool received_child_translation_controls(void) {
   return true;
 }
 
+/* COPROC's contextual argument framing is not a new command. Preserve
+ * an existing declaration role and do not invent function declarations.
+ * These tests exercise lexical admission, not coprocess execution. */
+static bool round16_coproc_arrays(const char *source, const char *array,
+                                  unsigned arrays, uint32_t extra,
+                                  uint32_t allowed) {
+  CHECK(round3_admission(source, true));
+  CHECK(lexical_fast_features(source,
+                              SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS | extra,
+                              (SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+                               SHELL_FEAT_HEREDOC | SHELL_FEAT_GROUP) &
+                                  ~allowed));
+  if (array) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    size_t count = 0;
+    bool found = false;
+    const char *expected = strstr(source, array);
+    CHECK(expected != NULL);
+    CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT)
+        continue;
+      ++count;
+      if (token.position == (size_t)(expected - source))
+        found = token.length == strlen(array);
+    }
+    CHECK(found && count == arrays);
+  }
+  return true;
+}
+
+static bool round16_array_plain_bracket(void) {
+  return round16_coproc_arrays("coproc declare a[1] b=(x)", "b=(x)", 1, 0, 0);
+}
+
+static bool round16_array_semicolon(void) {
+  return round16_coproc_arrays("coproc declare a[;] b=(x)", "b=(x)", 1, 0, 0);
+}
+
+static bool round16_array_space(void) {
+  return round16_coproc_arrays("coproc declare a[x y] b=(x)", "b=(x)", 1, 0, 0);
+}
+
+static bool round16_array_pipe(void) {
+  return round16_coproc_arrays("coproc declare a[|] b=(x)", "b=(x)", 1, 0, 0);
+}
+
+static bool round16_array_background(void) {
+  return round16_coproc_arrays("coproc declare a[&] b=(x)", "b=(x)", 1, 0, 0);
+}
+
+static bool round16_array_closing_paren(void) {
+  return round16_coproc_arrays("coproc declare a[)] b=(x)", "b=(x)", 1, 0, 0);
+}
+
+static bool round16_array_heredoc_shaped(void) {
+  return round16_coproc_arrays("coproc declare a[<<] b=(x)", "b=(x)", 1, 0, 0);
+}
+
+static bool round16_array_comment_shaped(void) {
+  return round16_coproc_arrays("coproc declare a[x # y] b=(x)", "b=(x)", 1, 0,
+                               0);
+}
+
+static bool round16_array_quoted_member(void) {
+  return round16_coproc_arrays("coproc declare a[\"x\"] b=(x)", "b=(x)", 1, 0,
+                               0);
+}
+
+static bool round16_array_logical_keyword(void) {
+  return round16_coproc_arrays("coproc de\\\nclare a[;] b=(x)", "b=(x)", 1, 0,
+                               0);
+}
+
+static bool round16_array_word_suffix(void) {
+  return round16_coproc_arrays("coproc declare a[;]suffix b=(x)", "b=(x)", 1, 0,
+                               0);
+}
+
+static bool round16_array_indexed_compound(void) {
+  return round16_coproc_arrays("coproc readonly a[;] b[0]=(x)", "b[0]=(x)", 1,
+                               0, 0);
+}
+
+static bool round16_array_multiple_arrays(void) {
+  return round16_coproc_arrays("coproc typeset a[;] b=(x) c=(y)", "b=(x)", 2, 0,
+                               0);
+}
+
+static bool round16_array_append_array(void) {
+  return round16_coproc_arrays("coproc local a[;] b+=(x)", "b+=(x)", 1, 0, 0);
+}
+
+static bool round16_array_explicit_array_index(void) {
+  return round16_coproc_arrays("coproc export a[;] b=([0]=*)", "b=([0]=*)", 1,
+                               0, 0);
+}
+
+static bool round16_array_array_bracket_member(void) {
+  return round16_coproc_arrays("coproc declare a[;] b=([a ) ] x)",
+                               "b=([a ) ] x)", 1, 0, 0);
+}
+
+static bool round16_array_parameter_member(void) {
+  return round16_coproc_arrays("coproc declare a[${x:-'}'}] b=(x)", "b=(x)", 1,
+                               SHELL_FEAT_VARS, 0);
+}
+
+static bool round16_array_nested_child_member(void) {
+  return round16_coproc_arrays("coproc declare a[$(echo *)] b=(x)", "b=(x)", 1,
+                               SHELL_FEAT_SUBSHELL, 0);
+}
+
+static bool round16_array_after_timing(void) {
+  return round16_coproc_arrays("time -p coproc declare a[;] b=(x)", "b=(x)", 1,
+                               0, 0);
+}
+
+static bool round16_array_after_negation(void) {
+  return round16_coproc_arrays("! coproc declare a[;] b=(x)", "b=(x)", 1, 0, 0);
+}
+
+static bool round16_array_inside_loop(void) {
+  return round16_coproc_arrays("while :; do coproc declare a[;] b=(x); done",
+                               "b=(x)", 1, SHELL_FEAT_LOOPS, 0);
+}
+
+static bool round16_array_inside_branch(void) {
+  return round16_coproc_arrays("if :; then coproc declare a[;] b=(x); fi",
+                               "b=(x)", 1, SHELL_FEAT_IF, SHELL_FEAT_GROUP);
+}
+
+static bool round16_array_inside_case_arm(void) {
+  return round16_coproc_arrays("case x in x) coproc declare a[;] b=(x);; esac",
+                               "b=(x)", 1, SHELL_FEAT_CASE, SHELL_FEAT_GROUP);
+}
+
+static bool round16_array_inside_function(void) {
+  return round16_coproc_arrays("f() { coproc declare a[;] b=(x); }", "b=(x)", 1,
+                               0, SHELL_FEAT_GROUP);
+}
+
+static bool round16_array_child(void) {
+  return round16_coproc_arrays("echo $(coproc declare a[)] b=(x))", NULL, 0,
+                               SHELL_FEAT_SUBSHELL, 0);
+}
+
+static bool round16_array_process_child(void) {
+  return round16_coproc_arrays("echo <(coproc declare a[|] b=(x))", NULL, 0,
+                               SHELL_FEAT_PROCESS_SUB, 0);
+}
+
+static bool round16_array_quoted_child(void) {
+  return round16_coproc_arrays("echo \"$(coproc declare a[;] b=(x))\"", NULL, 0,
+                               SHELL_FEAT_SUBSHELL, 0);
+}
+
+static bool round16_array_parameter_child(void) {
+  return round16_coproc_arrays("echo ${v:-$(coproc declare a[;] b=(x))}", NULL,
+                               0, SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL, 0);
+}
+
+static bool round16_array_arithmetic_child(void) {
+  return round16_coproc_arrays("echo $((1+$(coproc declare a[;] b=(x))))", NULL,
+                               0, SHELL_FEAT_SUBSHELL | SHELL_FEAT_ARITH, 0);
+}
+
+static bool round16_array_backtick_child(void) {
+  return round16_coproc_arrays("echo `coproc declare a[;] b=(x)`", NULL, 0,
+                               SHELL_FEAT_SUBSHELL, 0);
+}
+
+static bool round16_array_heredoc_child(void) {
+  return round16_coproc_arrays(
+      "cat <<E\n$(coproc declare a[;] b=(x))\nE\n", NULL, 0,
+      SHELL_FEAT_SUBSHELL | SHELL_FEAT_HEREDOC, SHELL_FEAT_HEREDOC);
+}
+
+static bool round16_array_pending_heredoc(void) {
+  return round16_coproc_arrays("cat <<E; coproc declare a[<<] b=(x)\nbody\nE\n",
+                               "b=(x)", 1, SHELL_FEAT_HEREDOC,
+                               SHELL_FEAT_HEREDOC);
+}
+
+static bool coprocess_array_controls(void) {
+  CHECK(round3_admission("coproc W declare a=(x)", true));
+  CHECK(round3_admission("coproc W a[;] b=(x)", false));
+  CHECK(round3_admission("coproc declare a[;] b[;]=(x)", false));
+  CHECK(round3_admission("coproc declare a[;] >f b=(x)", false));
+  CHECK(round3_admission("coproc declare a[i]=x b[;]=(x)", true));
+  CHECK(round15_pathname_roles("coproc W a[0]=(x) b[0]=*", false, 0));
+  CHECK(round15_pathname_roles("coproc W a[i]=*", true, 0));
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round16 array plain bracket", round16_array_plain_bracket},
+      {"round16 array semicolon", round16_array_semicolon},
+      {"round16 array space", round16_array_space},
+      {"round16 array pipe", round16_array_pipe},
+      {"round16 array background", round16_array_background},
+      {"round16 array closing paren", round16_array_closing_paren},
+      {"round16 array heredoc shaped", round16_array_heredoc_shaped},
+      {"round16 array comment shaped", round16_array_comment_shaped},
+      {"round16 array quoted member", round16_array_quoted_member},
+      {"round16 array logical keyword", round16_array_logical_keyword},
+      {"round16 array word suffix", round16_array_word_suffix},
+      {"round16 array indexed compound", round16_array_indexed_compound},
+      {"round16 array multiple arrays", round16_array_multiple_arrays},
+      {"round16 array append array", round16_array_append_array},
+      {"round16 array explicit array index",
+       round16_array_explicit_array_index},
+      {"round16 array array bracket member",
+       round16_array_array_bracket_member},
+      {"round16 array parameter member", round16_array_parameter_member},
+      {"round16 array nested child member", round16_array_nested_child_member},
+      {"round16 array after timing", round16_array_after_timing},
+      {"round16 array after negation", round16_array_after_negation},
+      {"round16 array inside loop", round16_array_inside_loop},
+      {"round16 array inside branch", round16_array_inside_branch},
+      {"round16 array inside case arm", round16_array_inside_case_arm},
+      {"round16 array inside function", round16_array_inside_function},
+      {"round16 array child", round16_array_child},
+      {"round16 array process child", round16_array_process_child},
+      {"round16 array quoted child", round16_array_quoted_child},
+      {"round16 array parameter child", round16_array_parameter_child},
+      {"round16 array arithmetic child", round16_array_arithmetic_child},
+      {"round16 array backtick child", round16_array_backtick_child},
+      {"round16 array heredoc child", round16_array_heredoc_child},
+      {"round16 array pending heredoc", round16_array_pending_heredoc},
+      {"coprocess array controls", coprocess_array_controls},
       {"for header rejects mixed body forms",
        for_header_rejects_mixed_body_forms},
       {"case recovery rejects unmatched parenthesis",
