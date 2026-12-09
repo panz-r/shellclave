@@ -1005,6 +1005,47 @@ inline example generate_transforms(uint8_t form, uint8_t values,
 /* Cross-check shortest/longest prefix and suffix removal, plus counted
  * tests of the transformed bytes. The explicit list is independently built
  * from a candidate-length reference matcher, not the production planner. */
+inline example generate_star_guards(uint8_t form, uint8_t values,
+                                    uint8_t counts) {
+  static const char *const patterns[] = {"*/", "/*", ".*", "a*b",
+                                         "*",  "a*", "*b", "z*z"};
+  static const char *const pool[] = {"",  "a/b/c", "a.b.c", "aababb",
+                                     "b", "a",     "a b",   "a/*/b"};
+  static const char *const ops[] = {"#", "##", "%", "%%"};
+  static const char *const selects[] = {"-", ":-", "+", ":+"};
+  unsigned op = form & 3, sel = (form >> 2) & 3;
+  const char *pattern = patterns[(values / 3 + counts) % 8];
+  bool bracket = form & 16, negate = form & 32;
+  example ex;
+  std::vector<std::string> items;
+  ex.source = "for x in";
+  for (unsigned i = 0; i < 1u + counts % 4; ++i) {
+    items.emplace_back(pool[(values + (form & 128 ? 0 : i)) % 8]);
+    ex.source += " " + quote(items.back());
+  }
+  std::string trim = std::string("${x") + ops[op] + pattern + "}";
+  std::string selection = std::string("${x") + selects[sel] + "word}";
+  ex.source += std::string("; do if ") + (negate ? "! " : "") +
+               (bracket ? "[ " : "test ") + "-n \"" + selection + "\"" +
+               (bracket ? " ]" : "") + "; then cat \"p/" + trim + "\"; " +
+               "else cat \"q/" + trim + "\"; fi; done";
+  for (const auto &v : items) {
+    ex.assign("x", v);
+    std::string selected = sel == 0   ? v
+                           : sel == 1 ? (v.empty() ? "word" : v)
+                           : sel == 2 ? "word"
+                                      : (v.empty() ? "" : "word");
+    ex.reads.emplace_back(ex.argv.size(), "x");
+    std::vector<std::string> argv = {bracket ? "[" : "test", "-n", selected};
+    if (bracket)
+      argv.emplace_back("]");
+    ex.command(argv, false, false, negate);
+    ex.command(
+        {"cat", std::string((!selected.empty() != negate) ? "p/" : "q/") +
+                    trim_reference(v, pattern, op < 2, op & 1)});
+  }
+  return ex;
+}
 
 /* The branch reference enumerator compares its original values, not the
  * lowered state or a production test evaluator. Different visits may reach
