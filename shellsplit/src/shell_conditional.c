@@ -185,6 +185,19 @@ static SHELL_NONNULL(1, 5, 6) bool operand(const char *s, size_t n, size_t p,
     return false;
   }
   r->operand_lengths[index] = *end - p;
+  /* An adjacent descriptor is a redirection token, not a string operand
+   * followed by a comparison. The word scanner alone cannot distinguish
+   * these roles. A process substitution was consumed with the word above;
+   * a received-final possible process opener remains appendable. */
+  if (*end < n && (s[*end] == '<' || s[*end] == '>')) {
+    shell_lex_redirect_t redirect;
+    if (shell_source_redirect_at(s, p, n, &redirect) &&
+        redirect.operator_start == *end &&
+        (redirect.numeric || redirect.named)) {
+      r->frame = SHELL_CONDITIONAL_INVALID;
+      return false;
+    }
+  }
   return true;
 }
 
@@ -317,8 +330,28 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
                                  ? unmodeled[op - supported_count]
                                  : binary_operators[op];
       size_t operator_end;
-      conditional_token_t operator_token =
-          token_at(s, n, p, spelling, &operator_end);
+      /* < and > are punctuation, unlike the word-form binary predicates.
+       * Their right operand need not be separated by whitespace. Do not
+       * split a multi-byte redirection or process-substitution opener. */
+      bool angle = *spelling == '<' || *spelling == '>';
+      conditional_token_t operator_token;
+      if (angle && s[p] == *spelling) {
+        operator_end = p + 1;
+        size_t next =
+            shell_source_skip_escaped_line_endings(s, n, operator_end);
+        SHELL_SOURCE_WORD_SCAN(next - p + (next < n));
+        if (next < n && s[next] == '(') {
+          r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
+          return r;
+        }
+        if (next < n &&
+            (strchr("<>&", s[next]) || (*spelling == '>' && s[next] == '|'))) {
+          r.frame = SHELL_CONDITIONAL_INVALID;
+          return r;
+        }
+        operator_token = CONDITIONAL_TOKEN_COMPLETE;
+      } else
+        operator_token = token_at(s, n, p, spelling, &operator_end);
       if (operator_token == CONDITIONAL_TOKEN_PREFIX)
         return r;
       if (operator_token != CONDITIONAL_TOKEN_COMPLETE)
@@ -327,8 +360,8 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
        * -nt<(...) is one word, not a comparison followed by an operand.
        * Keep prefix recovery above, then apply the shared lexical boundary
        * before assigning an operator role or collecting a right operand. */
-      if (!shell_source_match_plain_word(s, n, p, spelling, strlen(spelling),
-                                         &operator_end)) {
+      if (!angle && !shell_source_match_plain_word(
+                        s, n, p, spelling, strlen(spelling), &operator_end)) {
         r.frame = unmodeled_operator ? SHELL_CONDITIONAL_UNSUPPORTED
                                      : SHELL_CONDITIONAL_INVALID;
         return r;
@@ -336,9 +369,6 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
       if (unmodeled_operator) {
         r.unsupported = true;
         r.predicate = SHELL_CONDITIONAL_PREDICATE_NONE;
-        if ((*spelling == '<' || *spelling == '>') &&
-            shell_source_process_substitution_open(s, n, p, NULL))
-          return r;
       } else {
         shell_numeric_comparison_t numeric =
             shell_numeric_comparison(spelling, strlen(spelling));
@@ -354,6 +384,14 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
         return r;
       if (s[p] == '\n' || s[p] == '#' || operand_closer(s, n, p, &after)) {
         r.frame = SHELL_CONDITIONAL_INVALID;
+        return r;
+      }
+      /* In Bash's regex operand mode these punctuation bytes can start
+       * the word. Ordinary word framing cannot establish their grammar;
+       * leave it unsupported rather than asserting a missing operand. */
+      if (unmodeled_operator && *spelling == '=' &&
+          (s[p] == '(' || s[p] == '|')) {
+        r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
         return r;
       }
       if (!operand(s, n, p, 1, &r, &end))
@@ -581,7 +619,10 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
     return r;
   }
   if (r.root == UINT16_MAX) {
-    if (parser.unsupported && r.frame != SHELL_CONDITIONAL_LIMIT)
+    /* Unsupported value semantics do not erase a later grammar proof. A
+     * primary which cannot be framed still reports UNSUPPORTED itself. */
+    if (parser.unsupported && r.frame != SHELL_CONDITIONAL_LIMIT &&
+        r.frame != SHELL_CONDITIONAL_INVALID)
       r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
     return r;
   }
@@ -592,11 +633,11 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
     return r;
   }
   if (closer != CONDITIONAL_TOKEN_COMPLETE) {
-    r.frame =
-        parser.unsupported ? SHELL_CONDITIONAL_UNSUPPORTED
-        : closer == CONDITIONAL_TOKEN_PREFIX || condition_join_prefix(s, n, p)
-            ? SHELL_CONDITIONAL_INCOMPLETE
-            : SHELL_CONDITIONAL_INVALID;
+    bool incomplete =
+        closer == CONDITIONAL_TOKEN_PREFIX || condition_join_prefix(s, n, p);
+    r.frame = !incomplete          ? SHELL_CONDITIONAL_INVALID
+              : parser.unsupported ? SHELL_CONDITIONAL_UNSUPPORTED
+                                   : SHELL_CONDITIONAL_INCOMPLETE;
     return r;
   }
   r.end = p;
