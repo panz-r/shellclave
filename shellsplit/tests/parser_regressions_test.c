@@ -11813,6 +11813,46 @@ static bool case_recovery_requires_group_content(void) {
          ok;
 }
 
+/* An unframeable conditional owns the remaining diagnostic token span,
+ * not the byte admission of unclassified source beyond the last operand. */
+static bool unframed_conditional_byte_domains(void) {
+  static const struct {
+    const char *source;
+    shell_tokenize_status_t status;
+  } cases[] = {{"[[ x =~ (a) ]] ; echo ${\xc3\xa9}", SHELL_TOKENIZE_EINPUT},
+               {"[[ x =~ (a) ]] ; ((\xc3\xa9))", SHELL_TOKENIZE_EINPUT},
+               {"[[ x =~ ($(echo ${\xc3\xa9})) ]]", SHELL_TOKENIZE_EINPUT},
+               {"[[ x == a ; echo ${\xc3\xa9}", SHELL_TOKENIZE_EINPUT},
+               {"[[ x == -x ) ]] ; echo ${\xc3\xa9}", SHELL_TOKENIZE_EINPUT},
+               {"[[ \xc3\xa9 =~ (a) ]]", SHELL_TOKENIZE_EPARSE},
+               {"[[ \xc3\xa9 == a ) ]]", SHELL_TOKENIZE_EPARSE},
+               {"[[ x && # \xc3\xa9\nx =~ (a) ]]", SHELL_TOKENIZE_EPARSE},
+               {"[[ \xc3\xa9 == a ]]", SHELL_TOKENIZE_OK},
+               {"[[ x == \xc3\xa9", SHELL_TOKENIZE_OK}};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    bool admitted = shell_tokenizer_init(&state, source, length, NULL);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    bool correct = status == cases[i].status &&
+                   admitted == (status != SHELL_TOKENIZE_EINPUT) &&
+                   (status == SHELL_TOKENIZE_OK ? commands && count == 1
+                                                : !commands && !count);
+    shell_commands_free(commands, count);
+    if (!correct) {
+      fprintf(stderr, "conditional byte domains: %d (%d): %s\n", status,
+              admitted, source);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -11826,6 +11866,7 @@ int main(void) {
        case_recovery_requires_pipeline_stage},
       {"case recovery requires group content",
        case_recovery_requires_group_content},
+      {"unframed conditional byte domains", unframed_conditional_byte_domains},
       {"control after compound if marker", control_after_compound_if_marker},
       {"case recovery preserves operator grammar",
        case_recovery_preserves_operator_grammar},

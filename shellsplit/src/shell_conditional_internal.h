@@ -166,6 +166,13 @@ shell_conditional_features(shell_conditional_predicate_t predicate) {
          (shell_conditional_pattern(predicate) ? SHELL_FEAT_GLOBS : 0);
 }
 
+/* Also expose the prefix classified as grammar, trivia or operand regions.
+ * An unframed conditional may own the entire received tail for diagnostics,
+ * without having classified every byte domain in that tail. */
+shell_conditional_t shell_conditional_parse_prefix(const char *source,
+                                                   size_t length, size_t start,
+                                                   size_t *classified_end)
+    SHELL_NONNULL(1);
 shell_conditional_t shell_conditional_parse(const char *source, size_t length,
                                             size_t start) SHELL_NONNULL(1);
 
