@@ -18392,6 +18392,44 @@ TEST(heredoc_logical_header_framing) {
   pass_count++;
 }
 
+static shell_expand_status_t
+oversized_graph_resolution(const shell_expand_word_request_t *request,
+                           const char **netargv, size_t *length,
+                           void *context) {
+  (void)request;
+  unsigned *calls = context;
+  ++*calls;
+  static char payload[2006];
+  memcpy(payload, "2000:", 5);
+  memset(payload + 5, 'a', 2000);
+  payload[2005] = ',';
+  *netargv = payload;
+  *length = sizeof(payload);
+  return SHELL_EXPAND_RESOLVED;
+}
+
+TEST(resolved_graph_preserves_work_limit_status) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  unsigned calls = 0;
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  const char *source = "echo \"$x\"";
+  ASSERT(shell_dep_graph_parse_resolved(source, strlen(source), "/", &limits,
+                                        &graph, oversized_graph_resolution,
+                                        &calls,
+                                        unresolved) == SHELL_DEP_ETRUNC);
+  ASSERT(calls == 1);
+  ASSERT(graph.status ==
+         (SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_WORK_LIMIT));
+  ASSERT(!graph.node_count && !graph.edge_count && !graph.cwd_buf.len);
+  ASSERT(!graph.scalar_assignments && !graph.scalar_assignment_count);
+  for (size_t i = 0; i < sizeof(unresolved); ++i)
+    ASSERT(unresolved[i] == 0);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 static void long_inherited_cwd(char *cwd, size_t length) {
   cwd[0] = '/';
   memset(cwd + 1, 'a', length - 1);
@@ -18796,6 +18834,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_lost_initial_cwd_certainty);
   RUN(validation_rejects_missing_standalone_async_input);
   RUN(heredoc_logical_header_framing);
+  RUN(resolved_graph_preserves_work_limit_status);
   RUN(dot_only_cd_reuses_cwd_identity);
   RUN(child_cwd_initialization_reuses_normalized_identity);
   RUN(child_join_maps_inherited_cwd_directly);
