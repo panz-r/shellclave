@@ -179,7 +179,7 @@ pre-push verification use that same reference.
 
 | Area | Current analysis support |
 |---|---|
-| Composition | Lists, `&&`, `\|\|`, pipelines including `\|&`, `!`, `time`, background execution, bounded `for` loops over literal word lists, statically terminating `while`/`until` loops with literal `true`, `false` or `:` guards, `if`/`elif`/`else` constructs, ordered `case` dispatch (literal patterns or one run of active `*` characters with optional literal text on either side), literal-only `(( expression ))` commands, compound `[[ … ]]` conditions with string, presence and filesystem predicates, and compound `test`/`[` expressions |
+| Composition | Lists, `&&`, `\|\|`, pipelines including `\|&`, `!`, `time`, background execution, bounded `for` loops over word lists that resolve to one field per word, statically terminating `while`/`until` loops with provable guards, `if`/`elif`/`else` constructs, ordered `case` dispatch (literal patterns or one run of active `*` characters with optional literal text on either side), literal-only `(( expression ))` commands, compound `[[ … ]]` conditions with string, presence and filesystem predicates, and compound `test`/`[` expressions |
 | Groups and I/O | Brace and subshell groups, redirects, descriptor copies, moves and closes, named file descriptors, heredocs and here-strings |
 | Expansions | Quoting, parameters, substitutions, globs/extglob, arithmetic restricted to numeric literals and operators with bounded nesting |
 | Unsupported constructs | All other loop forms, `select`, `coproc`, functions, arrays, wider `[[ … ]]` predicates, dynamic or mutating arithmetic, and unsupported builtin forms |
