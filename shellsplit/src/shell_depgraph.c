@@ -20191,19 +20191,33 @@ static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
   return DEP_LOOP_TEST_INVALID;
 }
 
-/* Retained argv of a direct counted test. A static presence operand is a
- * direct shell-state observation, not an ordinary $parameter expansion. */
-static SHELL_NONNULL(1, 2) bool dep_loop_get_presence_test_name(
-    const shell_dep_cmd_t *cmd, dep_token_t *name) {
-  dep_token_t tokens[SHELL_DEP_MAX_TOKENS];
-  for (uint32_t i = 0; i < cmd->token_count; ++i)
-    tokens[i] = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
-  uint32_t left, right;
-  bool negated;
-  if (dep_loop_classify_test_argv(tokens, cmd->token_count, &left, &right,
-                                  &negated) != DEP_LOOP_TEST_PRESENT)
+#define DEP_STATIC_TEST_BYTES 4096u
+#define DEP_STATIC_TEST_SCRATCH 16384u
+
+static SHELL_NONNULL(1, 3) bool dep_static_test_program(
+    const dep_token_t *tokens, uint32_t count, shell_test_program_t *program,
+    bool static_only) {
+  if (!count || count > SHELL_DEP_MAX_TOKENS ||
+      !dep_loop_is_test_command(tokens))
     return false;
-  return dep_loop_parse_presence_operand(&tokens[left], name);
+  size_t bytes = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (tokens[i].len > DEP_STATIC_TEST_BYTES - bytes)
+      return false;
+    bytes += tokens[i].len;
+  }
+  shell_test_value_t *words = shell_source_scratch_take_array(
+      count - 1, sizeof(*words), _Alignof(shell_test_value_t));
+  if (!words && count > 1)
+    return false;
+  for (uint32_t i = 1; i < count; ++i) {
+    if (!shell_test_prepare_value(tokens[i].start, tokens[i].len,
+                                  &words[i - 1]) ||
+        (static_only && !words[i - 1].known))
+      return false;
+  }
+  return shell_test_compile(words, count - 1,
+                            dep_token_static_equals(tokens, "["), program);
 }
 
 typedef enum {
@@ -22077,13 +22091,11 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                  &context);
         shell_test_observe_comparisons(test_source->test,
                                        dep_observe_test_comparison, &context);
-        dep_token_t presence;
-        if (effective_command == 0 && !node->cmd.has_redirections &&
-            node->cmd.token_count == tokens.count &&
-            dep_loop_get_presence_test_name(&node->cmd, &presence)) {
+        if (!(out->status & SHELL_DEP_STATUS_TRUNCATED)) {
           dep_parameter_reads_t reads = {out, cmd_node_idx, max_nodes,
                                          max_edges};
-          dep_parameter_read(presence.start, presence.len, &reads);
+          shell_test_observe_presence(test_source->test, dep_parameter_read,
+                                      &reads);
           if (out->status & SHELL_DEP_STATUS_TRUNCATED)
             return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         }
@@ -26985,6 +26997,47 @@ static void dep_match_parameter_read(const char *name, size_t length,
   }
 }
 
+/* The graph retains lexical argv, with redirects omitted. Recompile bounded
+ * grammar in a private operation; dynamic unresolved grammar cannot prove
+ * the absence of an observation after application-provided resolution. */
+static bool dep_validation_test_program(const dep_token_t *tokens,
+                                        uint32_t count,
+                                        shell_test_presence_observer_t observer,
+                                        void *context) {
+  if (!count || count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  char source[DEP_STATIC_TEST_BYTES + SHELL_DEP_MAX_TOKENS];
+  dep_token_t copy[SHELL_DEP_MAX_TOKENS];
+  size_t length = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!tokens[i].start || !tokens[i].len ||
+        tokens[i].len >= sizeof(source) - length)
+      return false;
+    copy[i] = (dep_token_t){source + length, tokens[i].len};
+    memcpy(source + length, tokens[i].start, tokens[i].len);
+    length += tokens[i].len;
+    source[length++] = ' ';
+  }
+  _Alignas(max_align_t) unsigned char scratch[DEP_STATIC_TEST_SCRATCH];
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(source, length);
+  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
+      source, length, scratch, sizeof(scratch));
+  shell_test_program_t program;
+  bool proved = dep_static_test_program(copy, count, &program, false);
+  proved &= !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
+  if (proved) {
+    if (program.uncertain)
+      proved = false;
+    else
+      shell_test_observe_presence(&program, observer, context);
+  }
+  shell_source_workspace_end(scope);
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return proved;
+}
+
 static int dep_compare_presence_names(const void *left, const void *right) {
   const dep_token_t *a = left, *b = right;
   if (a->len != b->len)
@@ -27062,12 +27115,12 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
   }
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     const shell_dep_node_t *node = &graph->nodes[i];
+    dep_token_t target;
     bool direct_test =
-        node->type == SHELL_NODE_CMD && node->cmd.token_count &&
-        node->cmd.effective_command_known &&
-        node->cmd.effective_command_token == 0 && !node->cmd.has_redirections &&
-        dep_loop_is_test_command(
-            &(dep_token_t){node->cmd.tokens[0], node->cmd.token_lens[0]});
+        node->type == SHELL_NODE_CMD &&
+        node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_EXEC &&
+        dep_validation_effective_token(&node->cmd, &target) &&
+        dep_loop_is_test_command(&target);
     bool lowered_test = direct_test && node->execution_ordinal;
     if (!roots[i] && !lowered_test &&
         (i != entry_command || node->type != SHELL_NODE_CMD ||
@@ -27134,11 +27187,35 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
       shell_source_operation_end();
     }
-    dep_token_t presence;
-    bool presence_known = proved && direct_test &&
-                          dep_loop_get_presence_test_name(cmd, &presence);
-    if (presence_known)
-      dep_match_parameter_read(presence.start, presence.len, &replay);
+    bool presence_known = false;
+    if (proved && direct_test) {
+      dep_token_t argv[SHELL_DEP_MAX_TOKENS];
+      uint32_t first_token = cmd->effective_command_token;
+      if (cmd->token_count > SHELL_DEP_MAX_TOKENS) {
+        proved = false;
+      } else {
+        for (uint32_t j = first_token; j < cmd->token_count; ++j)
+          argv[j - first_token] =
+              (dep_token_t){cmd->tokens[j], cmd->token_lens[j]};
+        uint32_t expected = replay.expected;
+        uint32_t count = cmd->token_count - first_token, left, right;
+        bool negated;
+        dep_loop_test_t form =
+            lowered_test ? dep_loop_classify_test_argv(argv, count, &left,
+                                                       &right, &negated)
+                         : DEP_LOOP_TEST_INVALID;
+        if (form == DEP_LOOP_TEST_PRESENT) {
+          dep_token_t name;
+          proved = dep_loop_parse_presence_operand(&argv[left], &name);
+          if (proved)
+            dep_match_parameter_read(name.start, name.len, &replay);
+        } else if (form == DEP_LOOP_TEST_INVALID) {
+          proved = dep_validation_test_program(
+              argv, count, dep_match_parameter_read, &replay);
+        }
+        presence_known = proved && replay.expected != expected;
+      }
+    }
     shell_source_operation_restore(previous);
     if (proved && replay.matched != index->parameter_env_reads[i])
       dep_validation_error(

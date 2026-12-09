@@ -1215,11 +1215,23 @@ bool fallback_presence(arena &workspace) {
     std::vector<std::string> reads;
   };
   const fixture fixtures[] = {
+      {"command test -v MODE", {"MODE"}},
+      {"builtin [ -v MODE ]", {"MODE"}},
+      {"test -v MODE >p/log", {"MODE"}},
       {"[[ -v 'MODE' ]]", {"MODE"}},
       {"[[ -v MODE && -v OTHER ]]", {"MODE", "OTHER"}},
       {"[[ -v MODE || -v OTHER ]]", {"MODE", "OTHER"}},
       {"[[ a == a || -v MODE ]]", {}},
       {"[[ a != a && -v MODE ]]", {}},
+      {"test -v PATH", {"PATH"}},
+      {"test -v RANDOM", {"RANDOM"}},
+      {"test -v MO\"DE\"", {"MODE"}},
+      {"test -v MODE -a -n yes", {"MODE"}},
+      {"test -v MODE -a -v OTHER", {"MODE", "OTHER"}},
+      {"test -v MODE -o -v OTHER", {"MODE", "OTHER"}},
+      {"test -v MODE -a -v MODE", {"MODE", "MODE"}},
+      {"command test -v MODE -a -v OTHER", {"MODE", "OTHER"}},
+      {"test -v MODE -o -v OTHER >p/log", {"MODE", "OTHER"}},
       {"[[ \"$MODE\" = build ]]", {"MODE"}},
       {"[[ -n \"$MODE\" ]]", {"MODE"}},
       {"[[ \"$MODE\" ]]", {"MODE"}},
@@ -1269,7 +1281,8 @@ bool fallback_presence(arena &workspace) {
   // Remove a read and its document together, so no orphan-node check can
   // accidentally stand in for the bounded observation-completeness proof.
   for (const std::string source :
-       {"[[ \"$MODE\" == \"$OTHER\" ]]", "[[ -e \"$MODE\" ]]"}) {
+       {"test -v MODE -a -v MODE", "[[ \"$MODE\" == \"$OTHER\" ]]",
+        "[[ -e \"$MODE\" ]]"}) {
     if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
                               &limits, &graph) != SHELL_DEP_OK ||
         !shell_dep_graph_validate(&graph).valid)

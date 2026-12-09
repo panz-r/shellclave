@@ -1943,22 +1943,22 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * arithmetic barrier if every potentially reached unresolved expansion is
  * numeric.
  * ENV_READ documents have logical identifiers and one ENV_READ edge.
- * A truncated graph may omit the edge. For conditional commands the
- * observations correspond to expansions, numeric operand references and
- * presence lookups in potentially reached primaries.
- * An isolated compound presence predicate on distinct ordinary scalar
- * names requires its complete read inventory. Case-group observations agree
- * with the retained
- * selector when the bounded direct parameter scanner establishes its reference
- * names. Complete ordinary simple commands with a retained static effective
- * target other than export require literal pathname ARG observations, including
- * wrapper targets, skipped stages and stages with redirects. Bounded static
- * proofs also require filesystem and single-primary numeric or terminal
- * ENV_READ observations for an isolated redirect-free command or the unpiped
- * foreground entry of a flat, substitution-free redirect-free list. A sole
- * redirect-free timed command without substitutions or assignments retains
- * its initial external fd-2 report route. Only the initial CWD
- * identity may have an empty spelling in a complete graph.
+ * A truncated graph may omit the edge. For conditional commands, the
+ * observations correspond to parameter expansions, numeric operand
+ * references and presence lookups in potentially reached primaries.
+ * Recompiling retained test/[ argv identifies its presence lookups within
+ * the verification budget. An isolated compound presence predicate on
+ * distinct ordinary scalar names requires its complete read inventory.
+ * Case-group observations agree with references in the retained selector.
+ * Complete ordinary simple commands whose retained effective target is
+ * known and differs from export require literal pathname ARG observations.
+ * This includes wrapper targets, skipped stages and stages with redirects.
+ * Bounded static proofs also require filesystem and parameter observations
+ * for an isolated redirect-free command or the unpiped foreground entry of a
+ * flat, substitution-free redirect-free list. A sole redirect-free timed
+ * command without substitutions or assignments retains its initial external
+ * fd-2 report route. Only the initial CWD identity may have an empty spelling
+ * in a complete graph.
  * A retained assignment precedes its owner's argv or belongs to a modeled
  * export argument. A retained list predecessor cannot intervene between a
  * prefix assignment and its owner; a prefix cannot overlap or precede
