@@ -10718,6 +10718,82 @@ static bool received_expression_closing_metadata(void) {
   return ok;
 }
 
+/* Unsupported arithmetic still owns its source bytes. No internal punctuation
+ * may appear as an outer command, separator, redirect or pathname pattern. */
+static bool round10_legacy_word(const char *source, size_t extent,
+                                const char *suffix, size_t suffix_position) {
+  bool ok = round9_word_extent(source, true, SHELL_TOKEN_COMMAND, extent,
+                               suffix, suffix_position);
+  ok &= shell_parse_draft(source, strlen(source), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED;
+  return ok;
+}
+
+static bool round10_legacy_glob(void) {
+  return round10_legacy_word("echo $[1+2] tail", 6, "tail", 12);
+}
+static bool round10_legacy_blank(void) {
+  return round10_legacy_word("echo $[1 + 2] tail", 8, "tail", 14);
+}
+static bool round10_legacy_pipe(void) {
+  return round10_legacy_word("echo $[1 | 2]", 8, NULL, 0);
+}
+static bool round10_legacy_background(void) {
+  return round10_legacy_word("echo $[1 & 2]", 8, NULL, 0);
+}
+static bool round10_legacy_redirect(void) {
+  return round10_legacy_word("echo $[1 > 2]", 8, NULL, 0);
+}
+static bool round10_legacy_semicolon(void) {
+  return round10_legacy_word("echo $[1;2]", 6, NULL, 0);
+}
+static bool round10_legacy_group(void) {
+  return round10_legacy_word("echo $[1 + (2)]", 10, NULL, 0);
+}
+static bool round10_legacy_continued_opener(void) {
+  return round10_legacy_word("echo $\\\n[1 | 2]", 10, NULL, 0);
+}
+static bool round10_legacy_parameter_boundary(void) {
+  return round9_word_extent("echo ${x:-$[1+}]} tail", true,
+                            SHELL_TOKEN_VARIABLE, 12, "tail", 18);
+}
+static bool round10_legacy_conditional_boundary(void) {
+  return round6_expression_boundary("[[ -n $[1 + 2] ]]; echo tail", 17,
+                                    SHELL_TOKEN_CONDITIONAL_COMMAND);
+}
+static bool round10_legacy_substitution_boundary(void) {
+  return round9_word_extent("echo $(echo $[1+)])", true, SHELL_TOKEN_SUBSHELL,
+                            14, NULL, 0);
+}
+static bool round10_legacy_process_boundary(void) {
+  return round9_word_extent("echo <(echo $[1+)])", true,
+                            SHELL_TOKEN_PROCESS_SUB, 14, NULL, 0);
+}
+static bool round10_legacy_pending_heredoc(void) {
+  const char source[] = "cat <<E; echo $[1 << 2]\nbody\nE\n";
+  size_t after = 0;
+  bool complete = false;
+  CHECK(shell_source_operation_begin_owned(source, sizeof(source) - 1));
+  bool framed = shell_source_skip_heredoc_sequence(source, sizeof(source) - 1,
+                                                   4, &after, &complete);
+  shell_source_operation_end();
+  CHECK(framed && complete && after == sizeof(source) - 1);
+  return round3_admission(source, false);
+}
+static bool round10_legacy_quoted(void) {
+  return round3_admission("echo \"$[1|2]\"", false);
+}
+static bool round10_legacy_expandable_heredoc(void) {
+  return round3_admission("cat <<E\n$[1|2]\nE\n", false);
+}
+
+static bool round10_legacy_literal_controls(void) {
+  bool ok = round3_admission("echo '$[1|2]'", true);
+  ok &= round3_admission("echo \\$[1+2]", true);
+  ok &= round3_admission("cat <<'E'\n$[1|2]\nE\n", true);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -10731,6 +10807,24 @@ int main(void) {
        received_arithmetic_expansion_features},
       {"received expression closing metadata",
        received_expression_closing_metadata},
+      {"round10 legacy glob", round10_legacy_glob},
+      {"round10 legacy blank", round10_legacy_blank},
+      {"round10 legacy pipe", round10_legacy_pipe},
+      {"round10 legacy background", round10_legacy_background},
+      {"round10 legacy redirect", round10_legacy_redirect},
+      {"round10 legacy semicolon", round10_legacy_semicolon},
+      {"round10 legacy group", round10_legacy_group},
+      {"round10 legacy continued opener", round10_legacy_continued_opener},
+      {"round10 legacy parameter boundary", round10_legacy_parameter_boundary},
+      {"round10 legacy conditional boundary",
+       round10_legacy_conditional_boundary},
+      {"round10 legacy substitution boundary",
+       round10_legacy_substitution_boundary},
+      {"round10 legacy process boundary", round10_legacy_process_boundary},
+      {"round10 legacy pending heredoc", round10_legacy_pending_heredoc},
+      {"round10 legacy quoted", round10_legacy_quoted},
+      {"round10 legacy expandable heredoc", round10_legacy_expandable_heredoc},
+      {"round10 legacy literal controls", round10_legacy_literal_controls},
       {"round9 case close scalar assignment",
        round9_case_close_scalar_assignment},
       {"round9 case close bracket pipe", round9_case_close_bracket_pipe},

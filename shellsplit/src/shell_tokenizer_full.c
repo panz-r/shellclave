@@ -1634,6 +1634,16 @@ ordinary_word:
       if (c == '$') {
         size_t after = 0;
         if (shell_source_logical_next_is(state->input, state->length,
+                                         state->position, '[', NULL)) {
+          if (!shell_source_skip_legacy_arithmetic(state->input, state->length,
+                                                   state->position, &after))
+            after = state->length;
+          word_had_escapes |= expansion_has_escape(
+              state->input, state->position, after, false, 0);
+          state->position = after;
+          continue;
+        }
+        if (shell_source_logical_next_is(state->input, state->length,
                                          state->position, '\'', NULL)) {
           if (!shell_source_skip_complete_ansi_c_quote(
                   state->input, state->length, state->position, &after)) {
@@ -3347,7 +3357,8 @@ static SHELL_NONNULL(1) shell_error_t
     return SHELL_ETRUNC;
   /* An invalid received parameter is not an unfinished word. Keep the
    * diagnostic-only allowance for encoded source needing translation. */
-  if (scan_status == SHELL_SOURCE_SCAN_MALFORMED && scan.malformed_parameter)
+  if (scan_status == SHELL_SOURCE_SCAN_MALFORMED &&
+      (scan.malformed_parameter || scan.legacy_arithmetic))
     return SHELL_EPARSE;
   /* The draft collector already projects open children. Diagnostic lexical
    * parsing must not accept a grammar error just because the child has no
