@@ -619,11 +619,36 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         document_count = 0;
       }
       collector->header = id;
+      /* Bash's grammar permits a word in the name slot, even if execution
+       * would reject its spelling. Inspect its executable children, too. */
+      if (header.name_end > header.name_start) {
+        size_t end;
+        bool unfinished =
+            status == SHELL_SOURCE_INCOMPLETE && header.name_end == length &&
+            (!shell_source_skip_shell_word(source, length, header.name_start,
+                                           &end) ||
+             end != header.name_end);
+        if (!collect_expansions(collector, body, base + header.name_start,
+                                header.name_end - header.name_start,
+                                depth + group_count - 1, SOURCE_EXPANSION_WORD,
+                                unfinished))
+          return false;
+      }
       for (size_t cursor = header.words_start; cursor < header.words_end;) {
         size_t word, word_end;
         if (!shell_tokenizer_for_list_word(source, header.words_end, cursor,
-                                           &word, &word_end) ||
-            word == word_end)
+                                           &word, &word_end)) {
+          /* A received unfinished list word can already contain closed or
+           * open executable children. Inspect that tail just as we do for
+           * unfinished argv and case selector words. */
+          if (status == SHELL_SOURCE_INCOMPLETE && header.words_end == length &&
+              !collect_expansions(collector, body, base + word, length - word,
+                                  depth + group_count - 1,
+                                  SOURCE_EXPANSION_WORD, true))
+            return false;
+          break;
+        }
+        if (word == word_end)
           break;
         if (!collect_expansions(collector, body, base + word, word_end - word,
                                 depth + group_count - 1, SOURCE_EXPANSION_WORD,
