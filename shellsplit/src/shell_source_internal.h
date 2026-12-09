@@ -2444,7 +2444,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
           continue;
         }
       }
-      static const char *const list_closers[] = {"}", "fi", "esac"};
+      static const char *const list_closers[] = {"}", "fi", "esac", "done"};
       size_t closer_after = position;
       for (size_t i = 0; i < sizeof(list_closers) / sizeof(*list_closers);
            ++i) {
@@ -2865,8 +2865,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
           }
         }
         static const char *const list_openers[] = {
-            "{",     "if",    "then", "elif", "else",
-            "while", "until", "do",   "fi",   "}"};
+            "{",     "if", "then", "elif", "else", "while",
+            "until", "do", "fi",   "}",    "done"};
         size_t list_after = position;
         for (size_t i = 0; i < sizeof(list_openers) / sizeof(*list_openers);
              i++) {
