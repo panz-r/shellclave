@@ -8753,6 +8753,37 @@ static bool received_array_fallback_child_grammar(void) {
          rejected;
 }
 
+static bool unsupported_predicate_preserves_grammar_error(void) {
+  static const char *const invalid[] = {
+      "[[ a == $x && ]] ", "[[ a < b && ]] ", "[[ -v \"$x\" && ]] ",
+      "[[ a < b || c ) ]]", "[[ a == $x && b && ]] "};
+  static const char *const unsupported[] = {"[[ a == $x && b ]]",
+                                            "[[ a < b && c ]]", "[[ a < b && c",
+                                            "[[ a < b && x =~ a(b) ]]"};
+  shell_source_result_t draft;
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_source_status_t status =
+        shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft);
+    if (status != SHELL_SOURCE_INVALID || draft.prefix_length ||
+        draft.invalid_at == UINT32_MAX) {
+      fprintf(stderr, "expected invalid conditional, got %d: %s\n", status,
+              invalid[i]);
+      ok = false;
+    }
+  }
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
+    shell_source_status_t status =
+        shell_parse_draft(unsupported[i], strlen(unsupported[i]), NULL, &draft);
+    if (status != SHELL_SOURCE_UNSUPPORTED) {
+      fprintf(stderr, "expected unsupported conditional, got %d: %s\n", status,
+              unsupported[i]);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 static bool comment_bytes_preserve_heredoc_diagnostic(void) {
   static const char *const invalid[] = {"cat <<$(time)", "cat <<$\"E\"",
                                         "| cat <<$\"E\""};
@@ -8798,6 +8829,146 @@ static bool comment_bytes_preserve_heredoc_diagnostic(void) {
   bool cleared = !commands && !count;
   shell_commands_free(commands, count);
   CHECK(status == SHELL_TOKENIZE_EINPUT && cleared);
+  return ok;
+}
+
+/* Regex-mode punctuation does not prove a missing ordinary operand. */
+static bool conditional_regex_punctuation_unclassified(void) {
+  static const char *const unsupported[] = {
+      "[[ x =~ (a) ]]",   "[[ x =~ |a ]]", "[[ x =~ || ]]",
+      "[[ x =~ (a b) ]]", "[[ x =~(a) ]]", "[[ ( x =~ |a ) ]]"};
+  static const char *const invalid[] = {"[[ x =~ ) ]]", "[[ x =~ && ]]",
+                                        "[[ x =~ ]] ", "[[ x == (a) ]]"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
+    shell_source_status_t status =
+        shell_parse_draft(unsupported[i], strlen(unsupported[i]), NULL, &draft);
+    if (status != SHELL_SOURCE_UNSUPPORTED || draft.prefix_length) {
+      fprintf(stderr, "regex punctuation status %d: %s\n", status,
+              unsupported[i]);
+      ok = false;
+    }
+  }
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+  }
+  return ok;
+}
+
+/* The conditional lexer must not split an IO_NUMBER or REDIR_WORD into
+ * an ordinary left operand and a string comparison. */
+static bool conditional_redirector_not_operand(void) {
+  static const char *const invalid[] = {"[[ 2< x ]]",    "[[ 2> x ]]",
+                                        "[[ 02< x ]]",   "[[ 2\\\n< x ]]",
+                                        "[[ {fd}< x ]]", "[[ {fd}> x ]]"};
+  static const char *const valid[] = {"[[ 2 < x ]]",    "[[ 2147483648< x ]]",
+                                      "[[ \"2\"< x ]]", "[[ \\2< x ]]",
+                                      "[[ +2< x ]]",    "[[ 2<(x) ]]"};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t n = strlen(invalid[i]);
+    shell_source_status_t status =
+        shell_parse_draft(invalid[i], n, NULL, &draft);
+    shell_error_t strict = shell_parse_fast(invalid[i], n, &limits, &result);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t diagnostic =
+        shell_tokenize_commands(invalid[i], n, &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    if (status != SHELL_SOURCE_INVALID || draft.prefix_length ||
+        strict != SHELL_EPARSE || result.count ||
+        result.status != SHELL_STATUS_ERROR ||
+        diagnostic != SHELL_TOKENIZE_EPARSE || !cleared) {
+      fprintf(stderr, "conditional redirector accepted: %s (%d %d %d)\n",
+              invalid[i], status, strict, diagnostic);
+      ok = false;
+    }
+  }
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    CHECK(shell_parse_fast(valid[i], strlen(valid[i]), &limits, &result) ==
+          SHELL_OK);
+  }
+  CHECK(shell_parse_draft("[[ 2<", 5, NULL, &draft) == SHELL_SOURCE_INCOMPLETE);
+  return ok;
+}
+
+/* Single angle comparisons are punctuation, not word-form predicates.
+ * Their semantics remain unsupported; only the lexical envelope is framed. */
+static bool conditional_angle_punctuation_boundary(void) {
+  static const char *const valid[] = {"[[ x<y ]]", "[[ x >y ]]",
+                                      "[[ x <\\\ny ]]", "[[ x<y && z ]]",
+                                      "[[ ( x>y ) ]]"};
+  static const char *const invalid[] = {"[[ x << y ]]", "[[ x <> y ]]",
+                                        "[[ x <& y ]]", "[[ x >| y ]]"};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    size_t n = strlen(valid[i]);
+    shell_source_status_t status = shell_parse_draft(valid[i], n, NULL, &draft);
+    shell_error_t strict = shell_parse_fast(valid[i], n, &limits, &result);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t diagnostic =
+        shell_tokenize_commands(valid[i], n, &commands, &count);
+    shell_commands_free(commands, count);
+    if (status != SHELL_SOURCE_UNSUPPORTED || strict != SHELL_OK ||
+        diagnostic != SHELL_TOKENIZE_OK) {
+      fprintf(stderr, "conditional angle comparison rejected: %s (%d %d %d)\n",
+              valid[i], status, strict, diagnostic);
+      ok = false;
+    }
+    commands = NULL;
+    count = 0;
+    shell_tokenize_status_t supported = shell_tokenize_supported_commands(
+        valid[i], n, true, true, &commands, &count, NULL);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    CHECK(supported == SHELL_TOKENIZE_EPARSE && cleared);
+  }
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+    CHECK(shell_parse_fast(invalid[i], strlen(invalid[i]), &limits, &result) ==
+          SHELL_EPARSE);
+  }
+  return ok;
+}
+
+/* EXTGLOB records extended-pattern syntax even in conditional string
+ * operands. GLOBS and the full command's has_globs track active patterns. */
+static bool audit_conditional_literal_unary_extglob(void) {
+  return check_case_lexical_features(
+      "[[ -n @(x) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool audit_conditional_literal_lhs_extglob(void) {
+  bool ok = check_case_lexical_features(
+      "[[ @(x) == x ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+  ok &= check_case_lexical_features(
+      "[[ x == @(a|b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_PIPELINE, 1, 0);
+  return ok;
+}
+
+static bool audit_conditional_literal_extglob_child(void) {
+  bool ok = check_case_lexical_features(
+      "[[ -n @($(echo x)) ]]",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GLOBS, 0, 0);
+  ok &= check_case_lexical_features("[[ -n @($(echo *)) ]]",
+                                    SHELL_FEAT_CONDITIONALS |
+                                        SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS |
+                                        SHELL_FEAT_EXTGLOB,
+                                    0, 1, 0);
   return ok;
 }
 
@@ -9433,6 +9604,12 @@ int main(void) {
       {"round4 function adjacent body", audit_function_adjacent_body},
       {"round4 adjacent body child", audit_adjacent_body_child},
       {"audit arithmetic fallback array", audit_arithmetic_fallback_array},
+      {"audit conditional literal unary extglob",
+       audit_conditional_literal_unary_extglob},
+      {"audit conditional literal lhs extglob",
+       audit_conditional_literal_lhs_extglob},
+      {"audit conditional literal extglob child",
+       audit_conditional_literal_extglob_child},
       {"audit coproc contextual reserved word",
        audit_coproc_contextual_reserved_word},
       {"audit coproc contextual group body",
@@ -9444,12 +9621,20 @@ int main(void) {
        audit_coproc_contextual_case_child_extent},
       {"audit coproc contextual declaration array",
        audit_coproc_contextual_declaration_array},
+      {"conditional regex punctuation unclassified",
+       conditional_regex_punctuation_unclassified},
+      {"conditional redirector not operand",
+       conditional_redirector_not_operand},
+      {"conditional angle punctuation boundary",
+       conditional_angle_punctuation_boundary},
       {"comment bytes preserve heredoc diagnostic",
        comment_bytes_preserve_heredoc_diagnostic},
       {"case recovery rejects later invalid header",
        case_recovery_rejects_later_invalid_header},
       {"received array fallback child grammar",
        received_array_fallback_child_grammar},
+      {"unsupported predicate preserves grammar error",
+       unsupported_predicate_preserves_grammar_error},
       {"received case fallback child grammar",
        received_case_fallback_child_grammar},
       {"case pattern child grammar", case_pattern_child_grammar},
