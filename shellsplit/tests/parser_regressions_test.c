@@ -11878,6 +11878,26 @@ static bool round15_pathname_roles(const char *source, bool globs,
   return true;
 }
 
+/* A translation-sensitive *earlier* backtick must not exempt a distinct
+ * received child from grammar validation. The diagnostic-only cases are
+ * intentionally unfinished outer words; heredoc cases also exercise the
+ * allocating API, whose output must remain empty on rejection. */
+static bool round15_received_child(const char *source, bool document) {
+  size_t length = strlen(source);
+  CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_EPARSE);
+  CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_EPARSE);
+  if (document) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    bool ok = status == SHELL_TOKENIZE_EPARSE && count == 0 && !commands;
+    shell_commands_free(commands, count);
+    CHECK(ok);
+  }
+  return true;
+}
+
 static bool round15_declare_star(void) {
   return round15_pathname_roles("coproc declare a[0]=*", false, 0);
 }
@@ -11978,6 +11998,66 @@ static bool round15_indexed_extglob_suffix(void) {
   return round15_pathname_roles("coproc declare a[;]=@(a)", false, 0);
 }
 
+static bool round15_heredoc_leading_pipe(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(|\nE\n", true);
+}
+
+static bool round15_heredoc_redirect(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(echo >\nE\n", true);
+}
+
+static bool round15_heredoc_semicolon(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(;\nE\n", true);
+}
+
+static bool round15_heredoc_background_chain(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(echo & &\nE\n", true);
+}
+
+static bool round15_heredoc_open_if(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(if ;\nE\n", true);
+}
+
+static bool round15_heredoc_nested_closed_child(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(echo $(|)\nE\n", true);
+}
+
+static bool round15_heredoc_later_backtick(void) {
+  return round15_received_child("cat <<E\n`echo \\$x``|\nE\n", true);
+}
+
+static bool round15_heredoc_invalid_connector(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(echo | |\nE\n", true);
+}
+
+static bool round15_heredoc_invalid_group(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$( ( |\nE\n", true);
+}
+
+static bool round15_heredoc_later_backtick_redirect(void) {
+  return round15_received_child("cat <<E\n`echo \\$x``echo >\nE\n", true);
+}
+
+static bool round15_heredoc_malformed_loop(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(while ;\nE\n", true);
+}
+
+static bool round15_heredoc_malformed_function(void) {
+  return round15_received_child("cat <<E\n`echo \\$x`$(function ;\nE\n", true);
+}
+
+static bool round15_quoted_open_child(void) {
+  return round15_received_child("echo \"`echo \\$x`$(|", false);
+}
+
+static bool round15_parameter_open_child(void) {
+  return round15_received_child("echo ${x:-`echo \\$x`$(|", false);
+}
+
+static bool round15_quoted_backtick(void) {
+  return round15_received_child("echo \"`echo \\$x``|", false);
+}
+
 static bool coprocess_pathname_controls(void) {
   CHECK(round15_pathname_roles("coproc W a[i]=*", true, 0));
   CHECK(round15_pathname_roles("coproc W declare a[i]=*", false, 0));
@@ -11989,6 +12069,26 @@ static bool coprocess_pathname_controls(void) {
                                SHELL_FEAT_SUBSHELL));
   CHECK(round15_pathname_roles("echo $(coproc declare a[;]=* *)", true,
                                SHELL_FEAT_SUBSHELL));
+  return true;
+}
+
+static bool received_child_translation_controls(void) {
+  /* Do not reject an ordinary incomplete but repairable child, or an
+   * unfinished backtick that itself needs translation. */
+  static const char *const tolerated[] = {
+      "cat <<E\n`echo \\$x`$(echo\nE\n", "cat <<E\n`echo \\$x``echo \\$y\nE\n",
+      "cat <<E\n`echo \\$x`$(echo x)\nE\n", "cat <<'E'\n`echo \\$x`$(|\nE\n"};
+  for (size_t i = 0; i < sizeof(tolerated) / sizeof(*tolerated); ++i) {
+    size_t length = strlen(tolerated[i]);
+    CHECK(shell_tokenizer_syntax_status(tolerated[i], length, false) ==
+          SHELL_OK);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(tolerated[i], length, &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_OK);
+  }
   return true;
 }
 
@@ -12030,7 +12130,27 @@ int main(void) {
       {"round15 indexed parenthesis", round15_indexed_parenthesis},
       {"round15 indexed nested child", round15_indexed_nested_child},
       {"round15 indexed extglob suffix", round15_indexed_extglob_suffix},
+      {"round15 heredoc leading pipe", round15_heredoc_leading_pipe},
+      {"round15 heredoc redirect", round15_heredoc_redirect},
+      {"round15 heredoc semicolon", round15_heredoc_semicolon},
+      {"round15 heredoc background chain", round15_heredoc_background_chain},
+      {"round15 heredoc open if", round15_heredoc_open_if},
+      {"round15 heredoc nested closed child",
+       round15_heredoc_nested_closed_child},
+      {"round15 heredoc later backtick", round15_heredoc_later_backtick},
+      {"round15 heredoc invalid connector", round15_heredoc_invalid_connector},
+      {"round15 heredoc invalid group", round15_heredoc_invalid_group},
+      {"round15 heredoc later backtick redirect",
+       round15_heredoc_later_backtick_redirect},
+      {"round15 heredoc malformed loop", round15_heredoc_malformed_loop},
+      {"round15 heredoc malformed function",
+       round15_heredoc_malformed_function},
+      {"round15 quoted open child", round15_quoted_open_child},
+      {"round15 parameter open child", round15_parameter_open_child},
+      {"round15 quoted backtick", round15_quoted_backtick},
       {"coprocess pathname controls", coprocess_pathname_controls},
+      {"received child translation controls",
+       received_child_translation_controls},
       {"control after compound if marker", control_after_compound_if_marker},
       {"case recovery preserves operator grammar",
        case_recovery_preserves_operator_grammar},
