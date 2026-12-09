@@ -19474,6 +19474,28 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                     decimal))
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_ARITHMETIC) {
+      size_t start, length, after;
+      if (!shell_source_arithmetic_content(word->start, word->len,
+                                           parameter.start, &start, &length,
+                                           &after) ||
+          after != parameter.after)
+        return SHELL_DEP_EPARSE;
+      /* Reuse the checked, pure arithmetic proof. No scalar reads, writes,
+       * runtime errors or unproved overflow are admitted by this path. */
+      shell_arithmetic_result_t result =
+          shell_arithmetic_analyze(word->start + start, length);
+      if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+        return SHELL_DEP_ETRUNC;
+      if (!result.supported || !result.known)
+        return SHELL_DEP_EPARSE;
+      bool negative = result.value < 0;
+      uint64_t magnitude = (uint64_t)result.value;
+      selected = dep_for_decimal_value(negative ? 0u - magnitude : magnitude,
+                                       negative, decimal, &selected_length);
+      /* The source word already identifies this constant fragment. It has
+       * no scalar dependency, so reserve a non-source offset as its key. */
+      identity = SIZE_MAX;
     } else {
       return SHELL_DEP_EPARSE;
     }

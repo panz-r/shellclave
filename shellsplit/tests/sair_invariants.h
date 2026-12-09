@@ -779,6 +779,101 @@ inline example generate_parameters(uint8_t form, uint8_t values,
   return ex;
 }
 
+/* Independently enumerate character counts, bounded slices, literal affix
+ * removal and constant arithmetic. The generated inputs exercise cache reuse
+ * across duplicate values and rebinding. Arithmetic expressions come from a
+ * fixed table with separately specified results, not the production proof. */
+inline example generate_transforms(uint8_t form, uint8_t values,
+                                   uint8_t counts) {
+  static const char *const inert[] = {"", "a", "p/a.txt", "p/p/q.txt", "q_z"};
+  static const char *const quoted[] = {
+      "", "p/a.txt", "a b", "*", "$literal", "a'b", "p/p/q.txt", "q_z"};
+  static const char *const parameters[] = {
+      "${#x}",    "${x:1}",    "${x:1:2}",   "${x#p/}",
+      "${x##p/}", "${x%.txt}", "${x%%.txt}", "${x:9:0}"};
+  static const struct {
+    const char *expr, *result;
+  } arithmetic[] = {
+      {"2*3+1", "7"},
+      {"-2*3", "-6"},
+      {"1?2:3", "2"},
+      {"0&&(1/0)", "0"},
+      {"1||(1/0)", "1"},
+      {"(9-4)*2", "10"},
+      {"8#17", "15"},
+      {"16#FF", "255"},
+      {"9223372036854775807", "9223372036854775807"},
+      {"-9223372036854775807-1", "-9223372036854775808"},
+  };
+  unsigned op = form & 7;
+  bool unquoted = form & 8, composed = form & 16, quoted_command = form & 32;
+  bool transfer = form & 64, stop = form & 128;
+  auto number = arithmetic[(values / 3 + counts) %
+                           (sizeof(arithmetic) / sizeof(*arithmetic))];
+  std::vector<std::string> outer;
+  for (unsigned i = 0; i < 1u + counts % 3; ++i) {
+    unsigned j = values + (form & 128 ? 0 : i);
+    outer.emplace_back(unquoted ? inert[j % 5] : quoted[j % 8]);
+  }
+  example ex;
+  ex.transfer = transfer;
+  ex.source = "for x in";
+  for (const auto &v : outer)
+    ex.source += " " + quote(v);
+  ex.source += "; do ";
+  std::string command = quoted_command ? "/bin/cat" : "cat";
+  ex.source += quoted_command ? "/bin/'ca't " : "cat ";
+  std::string word = std::string("p/") + parameters[op];
+  if (composed)
+    word += "-${#x}-$((" + std::string(number.expr) + "))";
+  ex.source += (unquoted ? word : "\"" + word + "\"") + "; ";
+  // Include a pure arithmetic word too, with no scalar binding in its key.
+  ex.source += "echo $((" + std::string(number.expr) + ")); ";
+  if (transfer)
+    ex.source +=
+        stop ? "break '+001'; cat never; " : "continue 0001; cat never; ";
+  ex.source += "done; echo \"$x\"";
+  size_t visits = transfer && stop ? 1 : outer.size();
+  for (size_t i = 0; i < visits; ++i) {
+    const auto &v = outer[i];
+    ex.assign("x", v);
+    std::string selected = v;
+    switch (op) {
+    case 0:
+      selected = std::to_string(v.size());
+      break;
+    case 1:
+      selected = v.empty() ? "" : v.substr(1);
+      break;
+    case 2:
+      selected = v.empty() ? "" : v.substr(1, 2);
+      break;
+    case 3:
+    case 4:
+      if (v.compare(0, 2, "p/") == 0)
+        selected = v.substr(2);
+      break;
+    case 5:
+    case 6:
+      if (v.size() >= 4 && v.compare(v.size() - 4, 4, ".txt") == 0)
+        selected = v.substr(0, v.size() - 4);
+      break;
+    case 7:
+      selected.clear();
+      break;
+    }
+    ex.command({command, "p/" + selected +
+                             (composed ? "-" + std::to_string(v.size()) + "-" +
+                                             number.result
+                                       : "")});
+    ex.command({"echo", number.result});
+    if (transfer)
+      ex.command({stop ? "break" : "continue", stop ? "+001" : "0001"});
+  }
+  ex.command({"echo", outer[visits - 1]});
+  return ex;
+}
+
 /* Test-only normalization. Use ordered command occurrences, literal decoded
  * argv, and the complete multiset of typed edges between command occurrences,
  * canonical file identities and inherited descriptors. Node allocation order,
