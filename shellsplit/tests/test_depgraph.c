@@ -3928,25 +3928,50 @@ TEST(predecoded_compact_file_identity) {
   static const char *const paths[] = {
       "././a//./b/./", "a/././././././b/../c", "/./a//b/.",  "././.",
       "/././",         "./a/.././b//",         "a/././././b"};
-  static const char *const cwds[] = {"", ".", "/", "/workspace"};
+  static const char *const cwds[] = {"",    ".",    "/",    "/workspace",
+                                     "a/b", "../x", "../.."};
+  /* Exhaust all nonempty paths of up to four bytes over dot, separator,
+   * and ordinary-component characters in addition to the longer fixtures.
+   * Keep the fixed cases for longer displacement crossovers. */
+  const size_t fixed_count = sizeof(paths) / sizeof(*paths);
+  const size_t generated_count = 3 + 9 + 27 + 81;
   for (size_t c = 0; c < sizeof(cwds) / sizeof(*cwds); ++c)
-    for (size_t p = 0; p < sizeof(paths) / sizeof(*paths); ++p) {
+    for (size_t p = 0; p < fixed_count + generated_count; ++p) {
+      char generated[5];
+      const char *path;
+      if (p < fixed_count) {
+        path = paths[p];
+      } else {
+        size_t ordinal = p - fixed_count;
+        size_t length = 1, combinations = 3;
+        while (ordinal >= combinations) {
+          ordinal -= combinations;
+          ++length;
+          combinations *= 3;
+        }
+        for (size_t i = 0; i < length; ++i) {
+          generated[i] = "a./"[ordinal % 3];
+          ordinal /= 3;
+        }
+        generated[length] = '\0';
+        path = generated;
+      }
       char source[128];
-      snprintf(source, sizeof(source), "cat <%s", paths[p]);
+      snprintf(source, sizeof(source), "cat <%s", path);
       shell_dep_graph_t graph;
       ASSERT(parse_cwd(source, cwds[c], &graph) == SHELL_DEP_OK);
-      int d = find_file_doc(&graph, paths[p]);
+      int d = find_file_doc(&graph, path);
       ASSERT(d >= 0);
       const shell_dep_doc_t *doc = &graph.nodes[d].doc;
       char expected[128];
       shell_dep_file_identity_t ref, got;
       ASSERT(shell_dep_doc_file_identity_write(&graph, doc, expected,
                                                sizeof(expected), &ref));
-      size_t bytes = strlen(paths[p]);
+      size_t bytes = strlen(path);
       for (size_t offset = 0; offset < 48; ++offset) {
         char buffer[128], before[128];
         memset(buffer, 'x', sizeof(buffer));
-        memcpy(buffer + 24, paths[p], bytes);
+        memcpy(buffer + 24, path, bytes);
         memcpy(before, buffer, sizeof(buffer));
         ASSERT(!shell_dep_doc_file_identity_from_decoded(
             &graph, doc, buffer + 24, bytes, buffer + offset, ref.length,
