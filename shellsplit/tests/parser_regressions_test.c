@@ -11354,6 +11354,72 @@ static bool received_raw_process_unsupported_prefix(void) {
          ok;
 }
 
+/* Diagnostic inspection must retain raw expansions after an opaque ANSI-C
+ * fragment within the same parameter operand. Semantic admission is still
+ * unsupported: these tests neither reconstruct nor evaluate decoded source. */
+static bool round13_opaque_operand_pipe(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'$(|)}\"", false);
+}
+
+static bool round13_opaque_operand_redirect(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'$(echo >)}\"", false);
+}
+
+static bool round13_opaque_operand_backtick(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'`|`}\"", false);
+}
+
+static bool round13_opaque_operand_parameter(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'${z:}}\"", false);
+}
+
+static bool round13_opaque_operand_legacy(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'$[1+2]}\"", false);
+}
+
+static bool round13_opaque_operand_nested(void) {
+  return round3_admission("echo \"${z:-${x:-$'\\x24(foo)'$(|)}}\"", false);
+}
+
+static bool round13_opaque_operand_assignment(void) {
+  return round3_admission("a=\"${x:-$'\\x24(foo)'$(|)}\"", false);
+}
+
+static bool round13_opaque_operand_herestring(void) {
+  return round3_admission("cat <<<\"${x:-$'\\x24(foo)'$(echo >)}\"", false);
+}
+
+static bool round13_opaque_pattern_operand(void) {
+  return round3_admission("echo \"${0#$'\\x24(foo)'$(|)}\"", false);
+}
+
+static bool round13_opaque_operand_subshell(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'$(echo x)}\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
+}
+
+static bool round13_opaque_operand_arithmetic(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'$((1+2))}\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_ARITH);
+}
+
+static bool round13_opaque_operand_glob(void) {
+  return round11_opaque_features("echo \"${x:-$'\\x24(foo)'$(echo *)}\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL |
+                                     SHELL_FEAT_GLOBS);
+}
+
+static bool round13_opaque_operand_if(void) {
+  return round11_opaque_features(
+      "echo \"${x:-$'\\x24(foo)'$(if :; then :; fi)}\"",
+      SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GROUP);
+}
+
+static bool round13_opaque_operand_pattern_subshell(void) {
+  return round11_opaque_features("echo \"${0#$'\\x24(foo)'$(echo x)}\"",
+                                 SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -11364,6 +11430,21 @@ int main(void) {
        case_recovery_preserves_operator_grammar},
       {"received raw process unsupported prefix",
        received_raw_process_unsupported_prefix},
+      {"round13 opaque operand pipe", round13_opaque_operand_pipe},
+      {"round13 opaque operand redirect", round13_opaque_operand_redirect},
+      {"round13 opaque operand backtick", round13_opaque_operand_backtick},
+      {"round13 opaque operand parameter", round13_opaque_operand_parameter},
+      {"round13 opaque operand legacy", round13_opaque_operand_legacy},
+      {"round13 opaque operand nested", round13_opaque_operand_nested},
+      {"round13 opaque operand assignment", round13_opaque_operand_assignment},
+      {"round13 opaque operand herestring", round13_opaque_operand_herestring},
+      {"round13 opaque pattern operand", round13_opaque_pattern_operand},
+      {"round13 opaque operand subshell", round13_opaque_operand_subshell},
+      {"round13 opaque operand arithmetic", round13_opaque_operand_arithmetic},
+      {"round13 opaque operand glob", round13_opaque_operand_glob},
+      {"round13 opaque operand if", round13_opaque_operand_if},
+      {"round13 opaque operand pattern subshell",
+       round13_opaque_operand_pattern_subshell},
       {"round12 compound append subshell", round12_compound_append_subshell},
       {"round12 compound append brace", round12_compound_append_brace},
       {"round12 compound append child", round12_compound_append_child},
