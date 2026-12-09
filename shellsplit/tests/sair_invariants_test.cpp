@@ -1066,6 +1066,146 @@ bool abstract_boundaries(arena &workspace) {
   return true;
 }
 
+bool entry_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const std::string source =
+      "for x in a b; do if test -v MODE; then "
+      "cat \"set/$x/${MODE:+custom}\"; else cat \"unset/$x\"; fi; done";
+  const std::vector<std::vector<std::string>> expected = {
+      {"/workspace/unset/a", "/workspace/unset/b"},
+      {"/workspace/set/a", "/workspace/set/b"},
+      {"/workspace/set/a/custom", "/workspace/set/b/custom"}};
+  auto empty = [&]() {
+    for (const auto &item : cases) {
+      const auto &g = item.graph;
+      if (g.node_count || g.edge_count || g.cwd_buf.len || g.entry_scalars ||
+          g.entry_scalar_count || g.scalar_assignments ||
+          g.scalar_assignment_count)
+        return false;
+    }
+    return true;
+  };
+  auto run = [&](const std::string &script,
+                 const shell_dep_entry_scalar_t *facts, size_t fact_count,
+                 const char *name, const shell_dep_limits_t *caps,
+                 shell_dep_error_t wanted, std::vector<unsigned> selected) {
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    size_t count = SIZE_MAX;
+    auto status = shell_dep_graph_parse_entry_partition(
+        script.data(), script.size(), "/workspace", caps, facts, fact_count,
+        name, strlen(name), cases.data(), &count);
+    if (status != wanted || count != selected.size()) {
+      fprintf(stderr, "partition expected %s/%zu got %s/%zu\n",
+              shell_dep_error_string(wanted), selected.size(),
+              shell_dep_error_string(status), count);
+      return fail("partition publication", script);
+    }
+    if (wanted != SHELL_DEP_OK)
+      return empty() || fail("partial partition published", script);
+    for (size_t i = 0; i < count; ++i) {
+      const auto &item = cases[i];
+      const auto &g = item.graph;
+      if (g.entry_scalars != item.facts || !g.entry_scalar_count ||
+          !shell_dep_graph_validate(&g).valid || g.scalar_assignment_count != 2)
+        return fail("partition borrowed facts or validation", script);
+      const auto &fact = item.facts[g.entry_scalar_count - 1];
+      unsigned category = fact.kind == SHELL_DEP_SCALAR_NONEMPTY ? 2
+                          : !fact.value                          ? 0
+                          : fact.value_len                       ? 2
+                                                                 : 1;
+      if (category != selected[i])
+        return fail("partition refinement", script);
+      std::vector<std::string> paths;
+      size_t commands = 0, reads = 0;
+      for (uint32_t n = 0; n < g.node_count; ++n) {
+        const auto &node = g.nodes[n];
+        if (node.type == SHELL_NODE_CMD) {
+          if (!node.execution_ordinal)
+            return fail("partition invented source fallback", script);
+          ++commands;
+        }
+        if (node.type != SHELL_NODE_DOC)
+          continue;
+        if (node.doc.kind == SHELL_DOC_ENVVAR && node.doc.name_len == 4 &&
+            !memcmp(node.doc.name, "MODE", 4))
+          ++reads;
+        if (node.doc.kind != SHELL_DOC_FILE)
+          continue;
+        char path[512];
+        shell_dep_file_identity_t identity;
+        if (!shell_dep_doc_file_identity_write(&g, &node.doc, path,
+                                               sizeof(path), &identity))
+          return fail("partition path identity", script);
+        paths.emplace_back(path, identity.length);
+      }
+      std::sort(paths.begin(), paths.end());
+      if (paths != expected[category] || commands != 4 || reads != 2)
+        return fail("partition mixed incompatible traces", script);
+    }
+    for (size_t i = count; i < capacity; ++i)
+      if (cases[i].graph.node_count || cases[i].graph.entry_scalars)
+        return fail("unused partition published", script);
+    return true;
+  };
+  if (!run(source, nullptr, 0, "MODE", limits, SHELL_DEP_OK, {0, 1, 2}))
+    return false;
+  const shell_dep_entry_scalar_t entry[] = {
+      {"OTHER", "keep", 5, 4, SHELL_DEP_SCALAR_EXACT},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NULLISH},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY},
+      {"MODE", "known", 4, 5, SHELL_DEP_SCALAR_EXACT},
+      {"MODE", "", 4, 0, SHELL_DEP_SCALAR_EXACT},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_EXACT}};
+  if (!run(source, entry, 2, "MODE", limits, SHELL_DEP_OK, {1, 2}) ||
+      cases[0].facts[0].value != entry[0].value ||
+      !run(source, entry + 2, 1, "MODE", limits, SHELL_DEP_OK, {0, 1}) ||
+      !run(source, entry + 3, 1, "MODE", limits, SHELL_DEP_OK, {2}) ||
+      !run(source, entry + 4, 1, "MODE", limits, SHELL_DEP_OK, {2}) ||
+      cases[0].facts[0].value != entry[4].value ||
+      !run(source, entry + 5, 1, "MODE", limits, SHELL_DEP_OK, {1}) ||
+      !run(source, entry + 6, 1, "MODE", limits, SHELL_DEP_OK, {0}))
+    return false;
+  // Concrete refinements of the nonempty category need not be provided to
+  // the abstract analysis. Check whitespace and glob metacharacters too.
+  for (const char *v : {"private value", "*", "$literal", "é"}) {
+    shell_dep_entry_scalar_t witness = {
+        "MODE", v, 4, static_cast<uint32_t>(strlen(v)), SHELL_DEP_SCALAR_EXACT};
+    if (!run(source, &witness, 1, "MODE", limits, SHELL_DEP_OK, {2}) ||
+        cases[0].facts[0].value != v)
+      return false;
+  }
+  // The absent and empty alternatives are admitted but the nonempty
+  // alternative cannot resolve arbitrary bytes; nothing may be published.
+  const std::string late =
+      "if test -v MODE; then cat \"p/$MODE\"; else cat p/absent; fi";
+  size_t count = 42;
+  auto status = shell_dep_graph_parse_entry_partition(
+      late.data(), late.size(), "/workspace", limits, nullptr, 0, "MODE", 4,
+      cases.data(), &count);
+  if (status == SHELL_DEP_OK || count || !empty())
+    return fail("late partition failure", late);
+  if (!run(source, entry + 1, 2, "MODE", limits, SHELL_DEP_EINPUT, {}) ||
+      !run(source, nullptr, 0, "PATH", limits, SHELL_DEP_EINPUT, {}))
+    return false;
+  auto saved = limits[1];
+  limits[1].max_nodes = 1;
+  if (!run(source, nullptr, 0, "MODE", limits, SHELL_DEP_ETRUNC, {}))
+    return false;
+  limits[1] = saved;
+  shell_source_operation_begin(source.data(), source.size());
+  shell_source_work_limit(0);
+  bool limited = run(source, nullptr, 0, "MODE", limits, SHELL_DEP_ETRUNC, {});
+  shell_source_operation_end();
+  return limited;
+}
+
 } // namespace
 
 int main() {
@@ -1073,7 +1213,8 @@ int main() {
   if (!boundaries(workspace) || !admission(workspace) ||
       !extra_words(workspace) || !next_boundaries(workspace) ||
       !branch_boundaries(workspace) || !entry_boundaries(workspace) ||
-      !entry_extensions(workspace) || !abstract_boundaries(workspace))
+      !entry_extensions(workspace) || !abstract_boundaries(workspace) ||
+      !entry_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
