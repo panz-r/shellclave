@@ -18267,6 +18267,81 @@ static void dep_prepare_partial_groups(shell_parse_result_t *fast) {
   }
 }
 
+/* An exhausted fast range table can retain body ranges without the enclosing
+ * group descriptor. Their lexical depth is still present. Interpreting such
+ * ranges at the outer level invents list/pipeline membership and loses the
+ * compound's isolation and control conditions. No qualified topology can be
+ * published in that case. Count retained group intervals in one sweep. */
+static SHELL_NONNULL(1) bool dep_partial_group_scopes_complete(
+    const shell_parse_result_t *fast) {
+  int32_t depth_delta[SHELL_MAX_SUBCOMMANDS + 1] = {0};
+  for (uint32_t i = 0; i < fast->group_count; ++i) {
+    const shell_group_t *group = &fast->groups[i];
+    if (!group->end || !group->command_count)
+      continue;
+    uint32_t first = group->first_command;
+    uint32_t end = first + group->command_count;
+    ++depth_delta[first];
+    --depth_delta[end];
+  }
+  int32_t depth = 0;
+  for (uint32_t i = 0; i < fast->count; ++i) {
+    depth += depth_delta[i];
+    if (depth != fast->cmds[i].group_depth)
+      return false;
+  }
+  return true;
+}
+
+/* A fast prefix may stop between the fragments of one execution stage.
+ * Ordinary token scanning intentionally skips inline document syntax, since
+ * its payload is supplied by the separate lexical document ranges. A missing
+ * fragment must not leave the preceding redirect or argv prefix effective.
+ * Compound here-strings are scanned from the tail itself. Other compound
+ * redirects require their retained lexical ranges, including heredocs. */
+static SHELL_NONNULL(1, 3) bool dep_partial_stage_complete(
+    const char *source, size_t length, const shell_parse_result_t *fast) {
+  size_t retained_end = 0;
+  if (fast->count) {
+    const shell_range_t *last = &fast->cmds[fast->count - 1];
+    retained_end = (size_t)last->start + last->len;
+  }
+  size_t group_end = 0;
+  for (uint32_t i = 0; i < fast->group_count; ++i)
+    if (fast->groups[i].end > group_end)
+      group_end = fast->groups[i].end;
+  if (group_end) {
+    size_t tail = group_end;
+    bool missing_redirect = false;
+    for (;;) {
+      size_t pos = shell_source_skip_inline_continuations(source, length, tail);
+      shell_lex_redirect_t redirect;
+      if (!shell_source_redirect_at(source, pos, length, &redirect))
+        break;
+      size_t after =
+          shell_source_redirect_extent(source, pos, length, &redirect);
+      if (after <= pos)
+        return false;
+      if (redirect.type != SHELL_TOKEN_HERESTRING && after > retained_end)
+        missing_redirect = true;
+      tail = after;
+    }
+    if (tail >= retained_end)
+      return !missing_redirect;
+  }
+  if (retained_end && retained_end < length &&
+      source[retained_end - 1] == '\\' && source[retained_end] == '\n')
+    --retained_end;
+  size_t next =
+      shell_source_skip_inline_continuations(source, length, retained_end);
+  if (next == length)
+    return true;
+  shell_lex_redirect_t redirect;
+  if (shell_source_redirect_at(source, next, length, &redirect))
+    return false;
+  return strchr(";\n|&#", source[next]) != NULL;
+}
+
 static SHELL_NONNULL(1) uint32_t
     dep_pipeline_range_at_or_after(const shell_parse_result_t *fast,
                                    uint32_t cursor, uint32_t member_limit,
@@ -19597,6 +19672,11 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     return (out->status & SHELL_DEP_STATUS_TRUNCATED) ? SHELL_DEP_ETRUNC
                                                       : SHELL_DEP_OK;
   }
+
+  if ((out->status & SHELL_DEP_STATUS_TRUNCATED) &&
+      (!dep_partial_group_scopes_complete(&fast_result) ||
+       !dep_partial_stage_complete(cmd, cmd_len, &fast_result)))
+    return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
 
   /* The public boundary prepared size/alignment; only construction needs the
    * resource. Syntax and empty-source classification above need no workspace.

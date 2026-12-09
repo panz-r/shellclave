@@ -19606,6 +19606,62 @@ TEST(validation_rejects_missing_list_argument) {
   pass_count++;
 }
 
+/* Do not publish descriptor/CWD/argv conclusions from an incomplete stage.
+ * These tests use genuine strict fast-parser results and caller capacities. */
+static void assert_empty_capacity_stop(const shell_dep_graph_t *graph) {
+  ASSERT(graph->status & SHELL_DEP_STATUS_TRUNCATED);
+  ASSERT(!(graph->status & SHELL_DEP_STATUS_ERROR));
+  ASSERT(graph->node_count == 0 && graph->edge_count == 0 &&
+         graph->cwd_buf.len == 0);
+  ASSERT(shell_dep_graph_validate(graph).valid);
+}
+
+static void check_fast_capacity_stop(const char *source, uint32_t capacity) {
+  shell_dep_graph_t graph;
+  shell_parse_result_t fast = {0};
+  shell_limits_t limits = {.max_subcommands = capacity, .strict_mode = true};
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shell_parse_fast(source, strlen(source), &limits, &fast) ==
+         SHELL_ETRUNC);
+  ASSERT(shell_dep_graph_parse_with_fast(source, strlen(source), "/base", NULL,
+                                         &fast, &graph) == SHELL_DEP_ETRUNC);
+  assert_empty_capacity_stop(&graph);
+}
+
+TEST(truncation_missing_compound_scope) {
+  check_fast_capacity_stop("time cat | if true; then cat; else echo x; fi", 2);
+  check_fast_capacity_stop("time cat | { cat; cat; }", 2);
+  check_fast_capacity_stop("! cat | if true; then cat; fi", 2);
+  /* A complete stage followed by an omitted stage remains a useful prefix. */
+  shell_dep_graph_t graph;
+  shell_parse_result_t fast = {0};
+  shell_limits_t limits = {.max_subcommands = 1, .strict_mode = true};
+  const char *source = "cat; echo value";
+  ASSERT(shell_parse_fast(source, strlen(source), &limits, &fast) ==
+         SHELL_ETRUNC);
+  ASSERT(shell_dep_graph_parse_with_fast(source, strlen(source), "/base", NULL,
+                                         &fast, &graph) == SHELL_DEP_ETRUNC);
+  ASSERT(graph.node_count > 0 && shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(truncation_incomplete_simple_stage) {
+  check_fast_capacity_stop("cat <<<hi", 1);
+  check_fast_capacity_stop("echo <<<x /a", 2);
+  check_fast_capacity_stop("bash <<<x -c :", 1);
+  check_fast_capacity_stop("cat <<<hi <<<second", 2);
+  check_fast_capacity_stop("cat <<EOF\nbody\nEOF\n", 1);
+  pass_count++;
+}
+
+TEST(truncation_missing_compound_redirect) {
+  check_fast_capacity_stop("{ cat; } <<EOF\na\nEOF\n", 1);
+  check_fast_capacity_stop("{ cat; } <in", 1);
+  check_fast_capacity_stop("{ cat; } <<<hi <in", 1);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19739,6 +19795,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_nonselector_group_capture);
   RUN(validation_rejects_list_sibling_capture);
   RUN(supplied_fast_parser_contract);
+  RUN(truncation_missing_compound_scope);
+  RUN(truncation_incomplete_simple_stage);
+  RUN(truncation_missing_compound_redirect);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
   RUN(document_prefix_preserves_conditional_looking_argv);
