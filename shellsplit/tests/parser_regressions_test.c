@@ -11307,12 +11307,31 @@ static bool control_after_compound_if_marker(void) {
          ok;
 }
 
+/* The deliberately tolerated orphan case marker does not authorize an
+ * impossible list operator or a dangling top-level pipeline. */
+static bool case_recovery_preserves_operator_grammar(void) {
+  static const char *const invalid[] = {
+      "case x in x) then && ||", "case x in x) then; |", "case x in x) then |",
+      "case x in x) then;; y) |", "case x in x) then;; y) : && |"};
+  static const char *const retained[] = {
+      "case x in x) :; then :;",       "case x in x) then;; y) :;;",
+      "case x in x) then;; y) : && x", "case x in x|y) :;; esac",
+      "case x in x) ;;& y) ;& esac",   "case x in x) : | x;; esac"};
+  bool ok = diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                    SHELL_TOKENIZE_EPARSE);
+  return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
+                                 SHELL_TOKENIZE_OK) &&
+         ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
       {"control after compound if marker", control_after_compound_if_marker},
+      {"case recovery preserves operator grammar",
+       case_recovery_preserves_operator_grammar},
       {"round12 compound append subshell", round12_compound_append_subshell},
       {"round12 compound append brace", round12_compound_append_brace},
       {"round12 compound append child", round12_compound_append_child},
