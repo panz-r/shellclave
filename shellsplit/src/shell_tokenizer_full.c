@@ -1213,8 +1213,11 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       state->arith_depth = saved_arith_depth + 1;
       state->in_arithmetic = true;
       size_t after = 0;
+      size_t epoch = shell_source_scan_limit_epoch;
       if (shell_source_skip_arithmetic_expansion(state->input, state->length,
-                                                 start, &after)) {
+                                                 start, &after) ||
+          shell_source_recover_arithmetic_frame(state->input, state->length,
+                                                start, epoch, &after)) {
         token->type = SHELL_TOKEN_ARITHMETIC;
         token->start = state->input + start;
         token->length = after - start;

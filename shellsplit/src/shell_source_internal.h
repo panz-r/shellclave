@@ -1659,6 +1659,19 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_frame_dollar_parens(
                                              after);
 }
 
+static inline SHELL_NONNULL(1, 5) bool shell_source_recover_arithmetic_frame(
+    const char *input, size_t length, size_t position, size_t epoch,
+    size_t *after) {
+  size_t open, content, end;
+  return epoch == shell_source_scan_limit_epoch &&
+         !shell_source_work_exhausted() &&
+         shell_source_dollar_parentheses_open(input, length, position, &open) &&
+         shell_source_arithmetic_command(input, length, open, &content, &end,
+                                         after) ==
+             SHELL_ARITHMETIC_FRAME_COMPLETE &&
+         epoch == shell_source_scan_limit_epoch;
+}
+
 /* Delimiter consumers must retain an already framed arithmetic word even
  * when its stricter expansion probe fails. The expansion-event validator
  * checks that probe separately before admitting a complete child. Keep the
@@ -1668,14 +1681,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_framed_dollar_parens(
   size_t epoch = shell_source_scan_limit_epoch;
   if (shell_source_frame_dollar_parens(input, length, position, after, NULL))
     return true;
-  size_t open, content, end;
-  return epoch == shell_source_scan_limit_epoch &&
-         !shell_source_work_exhausted() &&
-         shell_source_dollar_parentheses_open(input, length, position, &open) &&
-         shell_source_arithmetic_command(input, length, open, &content, &end,
-                                         after) ==
-             SHELL_ARITHMETIC_FRAME_COMPLETE &&
-         epoch == shell_source_scan_limit_epoch;
+  return shell_source_recover_arithmetic_frame(input, length, position, epoch,
+                                               after);
 }
 
 static inline SHELL_NONNULL(
