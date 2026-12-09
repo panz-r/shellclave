@@ -11420,6 +11420,65 @@ static bool round13_opaque_operand_pattern_subshell(void) {
                                  SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
 }
 
+static bool round14_translated_body_pipe(void) {
+  return round3_admission("echo \"${0:+$'$(printf ch\\x69ld)'$(|)}\"", false);
+}
+
+static bool round14_translated_body_redirect(void) {
+  return round3_admission("echo \"${0:+$'$(printf ch\\x69ld)'$(echo >)}\"",
+                          false);
+}
+
+static bool round14_translated_body_parameter(void) {
+  return round3_admission("echo \"${0:+$'$(printf ch\\x69ld)'${z:}}\"", false);
+}
+
+static bool round14_translated_body_legacy(void) {
+  return round3_admission("echo \"${0:+$'$(printf ch\\x69ld)'$[1+2]}\"", false);
+}
+
+static bool round14_translated_body_backtick_suffix(void) {
+  return round3_admission("echo \"${0:+$'$(printf ch\\x69ld)'`|`}\"", false);
+}
+
+static bool round14_translated_backtick_body(void) {
+  return round3_admission("echo \"${0:+$'`printf ch\\x69ld`'$(|)}\"", false);
+}
+
+static bool round14_translated_nested_parameter(void) {
+  return round3_admission("echo \"${0:+$'${x:-$(printf ch\\x69ld)}'$(|)}\"",
+                          false);
+}
+
+static bool round14_translated_nested_arithmetic(void) {
+  return round3_admission("echo \"${0:+$'$((1+$(printf ch\\x69ld)))'$(|)}\"",
+                          false);
+}
+
+static bool round14_translated_body_substitution(void) {
+  return round11_opaque_features(
+      "echo \"${0:+$'$(printf ch\\x69ld)'$(echo x)}\"",
+      SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
+}
+
+static bool round14_translated_body_arithmetic(void) {
+  return round11_opaque_features(
+      "echo \"${0:+$'$(printf ch\\x69ld)'$((1+2))}\"",
+      SHELL_FEAT_VARS | SHELL_FEAT_ARITH);
+}
+
+static bool round14_translated_body_glob(void) {
+  return round11_opaque_features(
+      "echo \"${0:+$'$(printf ch\\x69ld)'$(echo *)}\"",
+      SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS);
+}
+
+static bool round14_translated_body_conditional(void) {
+  return round11_opaque_features(
+      "echo \"${0:+$'$(printf ch\\x69ld)'$(if :; then :; fi)}\"",
+      SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_IF | SHELL_FEAT_GROUP);
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -11445,6 +11504,24 @@ int main(void) {
       {"round13 opaque operand if", round13_opaque_operand_if},
       {"round13 opaque operand pattern subshell",
        round13_opaque_operand_pattern_subshell},
+      {"round14 translated body pipe", round14_translated_body_pipe},
+      {"round14 translated body redirect", round14_translated_body_redirect},
+      {"round14 translated body parameter", round14_translated_body_parameter},
+      {"round14 translated body legacy", round14_translated_body_legacy},
+      {"round14 translated body backtick suffix",
+       round14_translated_body_backtick_suffix},
+      {"round14 translated backtick body", round14_translated_backtick_body},
+      {"round14 translated nested parameter",
+       round14_translated_nested_parameter},
+      {"round14 translated nested arithmetic",
+       round14_translated_nested_arithmetic},
+      {"round14 translated body substitution",
+       round14_translated_body_substitution},
+      {"round14 translated body arithmetic",
+       round14_translated_body_arithmetic},
+      {"round14 translated body glob", round14_translated_body_glob},
+      {"round14 translated body conditional",
+       round14_translated_body_conditional},
       {"round12 compound append subshell", round12_compound_append_subshell},
       {"round12 compound append brace", round12_compound_append_brace},
       {"round12 compound append child", round12_compound_append_child},
