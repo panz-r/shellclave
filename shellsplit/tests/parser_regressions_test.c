@@ -9910,6 +9910,21 @@ static bool conditional_angle_process_operand(void) {
   return true;
 }
 
+static bool strict_array_element_requires_bracket_frame(void) {
+  static const char *const invalid[] = {"a=([1)", "a=(1 [2=foo)",
+                                        "declare -a a=([1=x [2]=y)",
+                                        "echo $(a=([x))", "a=( [ )"};
+  static const char *const valid[] = {
+      "a=([ab])", "a=([[ x ]])", "a=([[ x ]]* )", "a=([a b])",
+      "a=(\\[x)", "a=(\"[x\")",  "a=([x]=y)"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    CHECK(strict_tokenizer_status(invalid[i], SHELL_EPARSE));
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
+    CHECK(strict_tokenizer_status(valid[i], SHELL_OK));
+  return true;
+}
+
+/* Unmodeled unary predicates still have a known operand grammar. */
 static bool unsupported_unary_retains_grammar(void) {
   static const char *const invalid[] = {
       "[[ -o $(|) ]]", "[[ -R $(|) ]]", "[[ -o foo && ]] ", "[[ -R name || ]] ",
@@ -9954,6 +9969,8 @@ int main(void) {
   } cases[] = {
       {"unsupported unary retains grammar", unsupported_unary_retains_grammar},
       {"conditional angle process operand", conditional_angle_process_operand},
+      {"strict array element requires bracket frame",
+       strict_array_element_requires_bracket_frame},
       {"round6 empty selector extent", audit_empty_selector_extent},
       {"round6 invalid selector extent", audit_invalid_selector_extent},
       {"round6 invalid selector child", audit_invalid_selector_child},
