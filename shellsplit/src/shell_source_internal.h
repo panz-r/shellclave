@@ -1311,14 +1311,10 @@ static inline bool shell_source_skip_shell_word(const char *input,
                                                 size_t length, size_t position,
                                                 size_t *after);
 
-/* A compound element index is opaque to the surrounding list scanner only
- * when its closing bracket is followed by the assignment operator. */
+/* A framed leading bracket is an explicit index only if its closing
+ * bracket is followed by the assignment operator. */
 static inline SHELL_NONNULL(1, 4) bool shell_source_array_element_assignment(
-    const char *input, size_t length, size_t start, size_t *value) {
-  size_t after;
-  if (start >= length || input[start] != '[' ||
-      !shell_source_skip_array_subscript(input, length, start, &after))
-    return false;
+    const char *input, size_t length, size_t after, size_t *value) {
   after = shell_source_skip_escaped_line_endings(input, length, after);
   if (after < length && input[after] == '+')
     after = shell_source_logical_following(input, length, after);
@@ -2676,13 +2672,16 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
     word_boundary = shell_source_word_separator(c);
     size_t extglob_after = 0, pid_after = 0;
     if (array_depth && starts_word && c == '[') {
-      size_t value;
-      if (shell_source_array_element_assignment(input, length, position,
-                                                &value)) {
-        position = value - 1;
-        word_boundary = false;
-        continue;
-      }
+      /* The compound-assignment lexer frames an element-leading bracket
+       * even if it is not followed by '='. Its interior is never outer
+       * array/list punctuation. */
+      size_t after_bracket;
+      if (!shell_source_skip_array_subscript(input, length, position,
+                                             &after_bracket))
+        return false;
+      position = after_bracket - 1;
+      word_boundary = false;
+      continue;
     }
     if (!pattern && !array_depth) {
       if (c != '\n' && !shell_source_blank((unsigned char)c) &&
@@ -5828,40 +5827,17 @@ static SHELL_NONNULL(1, 4) inline bool shell_source_skip_complete_shell_word(
   return true;
 }
 
-/* A compound assignment contains element words, not a command list. Only
- * an element-leading, unquoted [subscript]= or [subscript]+= owns an index.
- * Keep raw offsets so the index and value can use different lexical scopes.
- * last_index_close is a bounded negative prefilter, computed once per body;
- * ordinary bracket patterns need not build subscript framing facts. */
+/* A compound assignment contains element words, not a command list. Frame
+ * an element-leading bracket before scanning its ordinary word suffix.
+ * Only [subscript]= or [subscript]+= owns an explicit index. */
 typedef struct {
-  size_t position, last_index_close;
+  size_t position;
 } shell_source_array_elements_t;
 
 typedef struct {
   size_t start, value, end;
   bool word;
 } shell_source_array_element_t;
-
-static inline SHELL_NONNULL(1) shell_source_array_elements_t
-    shell_source_array_elements(const char *input, size_t length) {
-  shell_source_array_elements_t elements = {0};
-  for (size_t cursor = length; cursor != 0;) {
-    --cursor;
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
-      break;
-    if (input[cursor] != ']')
-      continue;
-    size_t op = shell_source_logical_following(input, length, cursor);
-    if (op < length && input[op] == '+')
-      op = shell_source_logical_following(input, length, op);
-    if (op < length && input[op] == '=') {
-      elements.last_index_close = cursor;
-      break;
-    }
-  }
-  return elements;
-}
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
     const char *input, size_t length, shell_source_array_elements_t *elements,
@@ -5872,14 +5848,21 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_source_next_array_element(
     return false;
   *element = (shell_source_array_element_t){
       .start = start, .value = start, .word = true};
-  size_t after;
-  if (start < elements->last_index_close)
-    (void)shell_source_array_element_assignment(input, length, start,
-                                                &element->value);
-  if (element->value == length) {
+  size_t after, tail = start;
+  if (input[start] == '[') {
+    if (!shell_source_skip_array_subscript(input, length, start, &tail)) {
+      element->word = false;
+      elements->position = element->end = length;
+      return true;
+    }
+    if (shell_source_array_element_assignment(input, length, tail,
+                                              &element->value))
+      tail = element->value;
+  }
+  if (tail == length) {
     after = length;
-  } else if (!shell_source_skip_complete_shell_word(input, length,
-                                                    element->value, &after)) {
+  } else if (!shell_source_skip_complete_shell_word(input, length, tail,
+                                                    &after)) {
     /* Preserve diagnostic recovery for unframed elements; the lexical
      * projection does not establish compound-array semantic support. */
     after = length;
@@ -6481,7 +6464,8 @@ enum { SHELL_SOURCE_GLOB_PLAIN = 1, SHELL_SOURCE_GLOB_EXTENDED = 2 };
  * Bracket candidates share a bounded forward state, including literal members
  * supplied by quoted/escaped fragments. The span is scanned once. */
 static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds_impl(
-    const char *input, size_t length, bool parameter_value) {
+    const char *input, size_t length, bool parameter_value,
+    bool array_element) {
   shell_source_glob_scan_t brackets = {0};
   unsigned kinds = 0;
   char quote = 0;
@@ -6490,9 +6474,13 @@ static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds_impl(
    * span they are bracket members, not word ends. Parameter values are
    * already framed data, not assignment-eligible command words. */
   size_t member_open = 0, member_after = 0;
-  if (parameter_value || !shell_source_word_subscript_with_separators(
-                             input, length, 0, &member_open, &member_after))
+  if (array_element && length && input[0] == '[') {
+    (void)shell_source_skip_array_subscript(input, length, 0, &member_after);
+  } else if (parameter_value ||
+             !shell_source_word_subscript_with_separators(
+                 input, length, 0, &member_open, &member_after)) {
     member_open = member_after = 0;
+  }
   for (size_t position = 0; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
     unsigned char byte = (unsigned char)input[position];
@@ -6529,7 +6517,7 @@ static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds_impl(
 
 static SHELL_NONNULL(1) inline unsigned shell_source_word_glob_kinds(
     const char *input, size_t length) {
-  return shell_source_word_glob_kinds_impl(input, length, false);
+  return shell_source_word_glob_kinds_impl(input, length, false, false);
 }
 
 static SHELL_NONNULL(1) inline bool shell_source_word_has_glob(
@@ -6644,8 +6632,8 @@ static SHELL_NONNULL(1) inline unsigned shell_source_parameter_value_glob_kinds(
   }
   if (operand >= end)
     return 0;
-  return shell_source_word_glob_kinds_impl(input + operand, end - operand,
-                                           true) |
+  return shell_source_word_glob_kinds_impl(input + operand, end - operand, true,
+                                           false) |
          shell_source_word_parameter_glob_impl(input + operand, end - operand,
                                                depth + 1);
 }

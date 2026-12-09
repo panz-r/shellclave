@@ -310,6 +310,22 @@ static void status_strict_unsupported_control_completeness(void) {
   for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); ++i)
     CHECK(shell_tokenizer_control_syntax(functions[i], strlen(functions[i])) ==
           SHELL_CONTROL_SYNTAX_COMPLETE);
+
+  static const struct {
+    const char *source;
+    shell_tokenize_status_t status;
+  } arrays[] = {
+      {"a=([0]=x [1]+=y)", SHELL_TOKENIZE_OK},
+      {"a=([0=x)", SHELL_TOKENIZE_EPARSE},
+  };
+  for (size_t i = 0; i < sizeof(arrays) / sizeof(*arrays); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        arrays[i].source, strlen(arrays[i].source), &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == arrays[i].status);
+  }
 }
 
 static void case_static_patterns(void) {
@@ -1048,6 +1064,7 @@ static int run_status(int argc, char **argv) {
       {">out {; { :; }", SHELL_SOURCE_COMPLETE},
       {"builtin declare a=(x)", SHELL_SOURCE_INVALID},
       {"a=(x)", SHELL_SOURCE_UNSUPPORTED},
+      {"a=([0]=x [1]+=y)", SHELL_SOURCE_UNSUPPORTED},
       {"a[0]=x a=(x)", SHELL_SOURCE_UNSUPPORTED},
       {"a[0]=\"x\" a=(x)", SHELL_SOURCE_UNSUPPORTED},
       {"a[0]+=x a=(x)", SHELL_SOURCE_UNSUPPORTED},

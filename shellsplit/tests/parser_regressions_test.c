@@ -8717,6 +8717,22 @@ static bool case_recovery_rejects_later_invalid_header(void) {
          rejected;
 }
 
+/* Draft projection stops at the unsupported case pattern. The fallback
+ * must inspect received array elements without treating comments as words. */
+static bool received_array_fallback_child_grammar(void) {
+  static const char *const invalid[] = {
+      "echo $(case x in ?) :;; esac; a=( $(|)",
+      "echo $(case x in ?) :;; esac; a=( $(|"};
+  static const char *const retained[] = {
+      "echo $(case x in ?) :;; esac; a=( $(echo x)",
+      "echo $(case x in ?) :;; esac; a=( # $(|)\nx"};
+  bool rejected = diagnostic_status_cases(
+      invalid, sizeof(invalid) / sizeof(*invalid), SHELL_TOKENIZE_EPARSE);
+  return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
+                                 SHELL_TOKENIZE_OK) &&
+         rejected;
+}
+
 static bool comment_bytes_preserve_heredoc_diagnostic(void) {
   static const char *const invalid[] = {"cat <<$(time)", "cat <<$\"E\"",
                                         "| cat <<$\"E\""};
@@ -8765,15 +8781,141 @@ static bool comment_bytes_preserve_heredoc_diagnostic(void) {
   return ok;
 }
 
+/* The complete-source and diagnostic allocation APIs agree on the
+ * structural grammar of these closed sources. */
+static bool round3_admission(const char *source, bool valid) {
+  size_t length = strlen(source);
+  shell_error_t expected = valid ? SHELL_OK : SHELL_EPARSE;
+  bool ok = shell_tokenizer_syntax_status(source, length, false) == expected;
+  ok &= shell_tokenizer_syntax_status(source, length, true) == expected;
+  ok &= strict_tokenizer_status(source, expected);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status =
+      shell_tokenize_commands(source, length, &commands, &count);
+  ok &= status == (valid ? SHELL_TOKENIZE_OK : SHELL_TOKENIZE_EPARSE);
+  ok &= valid ? count > 0 && commands != NULL : count == 0 && commands == NULL;
+  shell_commands_free(commands, count);
+  if (!ok)
+    fprintf(stderr, "inconsistent admission: %s\n", source);
+  return ok;
+}
+
+/* Closed compound assignments frame an initial bracket before deciding
+ * whether it is an explicit index or an ordinary pattern word. */
+static bool audit_array_unclosed_bracket(void) {
+  bool all_passed = round3_admission("a=([a)", false);
+  all_passed &= round3_admission("a=(\\\n[a)", false);
+  all_passed &= round3_admission("a=(\"[a\")", true);
+  all_passed &= round3_admission("a=(\\[a)", true);
+  return all_passed;
+}
+
+static bool audit_array_protected_bracket_closer(void) {
+  bool all_passed = round3_admission("a=([a\\]=x)", false);
+  all_passed &= round3_admission("a=([a[]=x)", false);
+  all_passed &= round3_admission("a=([a\\]]=x)", true);
+  return all_passed;
+}
+
+static bool audit_array_malformed_substitution_child(void) {
+  bool all_passed = round3_admission("echo $(a=([a\\]=x))", false);
+  all_passed &= round3_admission("echo <(a=([a\\]=x))", false);
+  return all_passed;
+}
+
+static bool round4_array_word(const char *source, bool escaped) {
+  size_t length = strlen(source);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, length, NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT && token.position == 0 &&
+        token.length == length && token.is_escaped == escaped);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  bool all_passed = round3_admission(source, true);
+  all_passed &= check_case_lexical_features(
+      source, SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_HEREDOC | SHELL_FEAT_PIPELINE |
+          SHELL_FEAT_BACKGROUND,
+      1, 0);
+  return all_passed;
+}
+
+static bool audit_array_bracket_parenthesis(void) {
+  return round4_array_word("a=([a ) ] x)", false);
+}
+
+static bool audit_array_bracket_semicolon(void) {
+  bool all_passed = round4_array_word("a=([a;])", false);
+  all_passed &= round4_array_word("a=(\\\n[a;])", true);
+  return all_passed;
+}
+
+static bool audit_array_bracket_document_punctuation(void) {
+  return round4_array_word("a=([<<])", false);
+}
+
+static bool audit_array_bracket_blank_glob(void) {
+  return round4_array_word("a=([a b])", false);
+}
+
+static bool audit_array_bracket_hash_boundary(void) {
+  bool all_passed = round4_array_word("a=([x # y])", false);
+  all_passed &= round4_array_word("a=([x # b\\ c])", true);
+  all_passed &= check_case_lexical_features(
+      "a=([x # $v])", SHELL_FEAT_ARRAY | SHELL_FEAT_GLOBS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP, 1, 0);
+  return all_passed;
+}
+
+static bool round4_child_extent(const char *source, shell_token_type_t kind,
+                                uint32_t features) {
+  size_t length = strlen(source);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, length, NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == kind && token.position == 5 &&
+        token.length == length - 5);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  bool all_passed = round3_admission(source, true);
+  all_passed &= check_case_lexical_features(
+      source, features,
+      SHELL_FEAT_HEREDOC | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND, -1, 0);
+  return all_passed;
+}
+
+static bool audit_array_bracket_child_extent(void) {
+  return round4_child_extent("echo $(a=([a ) ] x))", SHELL_TOKEN_SUBSHELL,
+                             SHELL_FEAT_SUBSHELL | SHELL_FEAT_ARRAY |
+                                 SHELL_FEAT_GLOBS);
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round4 array unclosed bracket", audit_array_unclosed_bracket},
+      {"round4 array protected bracket closer",
+       audit_array_protected_bracket_closer},
+      {"round4 array malformed substitution child",
+       audit_array_malformed_substitution_child},
+      {"round4 array bracket parenthesis", audit_array_bracket_parenthesis},
+      {"round4 array bracket semicolon", audit_array_bracket_semicolon},
+      {"round4 array bracket document punctuation",
+       audit_array_bracket_document_punctuation},
+      {"round4 array bracket blank glob", audit_array_bracket_blank_glob},
+      {"round4 array bracket hash boundary", audit_array_bracket_hash_boundary},
+      {"round4 array bracket child extent", audit_array_bracket_child_extent},
       {"comment bytes preserve heredoc diagnostic",
        comment_bytes_preserve_heredoc_diagnostic},
       {"case recovery rejects later invalid header",
        case_recovery_rejects_later_invalid_header},
+      {"received array fallback child grammar",
+       received_array_fallback_child_grammar},
       {"received case fallback child grammar",
        received_case_fallback_child_grammar},
       {"case pattern child grammar", case_pattern_child_grammar},

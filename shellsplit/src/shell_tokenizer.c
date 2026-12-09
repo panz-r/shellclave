@@ -748,15 +748,14 @@ static SHELL_NONNULL(1,
                      3) void detect_array_value_features(const char *input,
                                                          size_t length,
                                                          uint32_t *features) {
-  shell_source_array_elements_t elements =
-      shell_source_array_elements(input, length);
+  shell_source_array_elements_t elements = {0};
   shell_source_array_element_t element;
   while (shell_source_next_array_element(input, length, &elements, &element)) {
     const char *word = input + element.start;
     size_t word_length = element.end - element.start;
     if (element.start == element.value && element.word) {
       unsigned glob =
-          shell_source_word_glob_kinds(word, word_length) |
+          shell_source_word_glob_kinds_impl(word, word_length, false, true) |
           shell_source_word_parameter_value_glob_kinds(word, word_length);
       if (glob & SHELL_SOURCE_GLOB_PLAIN)
         *features |= SHELL_FEAT_GLOBS;
