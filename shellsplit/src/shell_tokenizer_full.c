@@ -1074,9 +1074,23 @@ static bool consume_quoted_expansion(shell_tokenizer_state_t *state,
   return true;
 }
 
+/* The case grammar already framed this special-parameter spelling as word
+ * data. Its extglob-shaped tail is not a separate command list, even though
+ * the parameter owns the pattern operator byte. Ordinary command words
+ * retain the existing unsupported special-parameter-tail admission policy. */
+static bool case_special_parameter_tail(const shell_tokenizer_state_t *state,
+                                        size_t position, size_t *after) {
+  size_t end = state->lexical_case_data_end;
+  if (position >= end || state->input[position] != '$')
+    return false;
+  size_t sigil = shell_source_logical_following(state->input, end, position);
+  return sigil < end && strchr("@*?!", state->input[sigil]) &&
+         shell_source_skip_extglob(state->input, end, sigil, after);
+}
+
 static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     shell_tokenizer_state_t *state, shell_token_t *token,
-    bool public_diagnostics, bool coproc_operand) {
+    bool public_diagnostics, bool coproc_operand, bool case_data) {
   memset(token, 0, sizeof(*token));
   token->type = SHELL_TOKEN_END;
   if ((state->input == NULL) || (state->position >= state->length)) {
@@ -1247,6 +1261,10 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 
   // Parse arithmetic expansion: `$((...))` first.
   if (current_char == '$' && !state->in_quotes) {
+    size_t pattern_after;
+    if (case_data &&
+        case_special_parameter_tail(state, state->position, &pattern_after))
+      goto ordinary_word;
     size_t dollar_next = shell_source_logical_following(
         state->input, state->length, state->position);
     if (dollar_next < state->length && state->input[dollar_next] == '{') {
@@ -1694,6 +1712,16 @@ ordinary_word:
       }
       if (c == '$') {
         size_t after = 0;
+        if (case_data &&
+            case_special_parameter_tail(state, state->position, &after)) {
+          unsigned metadata = word_region_metadata(
+              state->input, state->position, after, false, false, false, 0,
+              WORD_REGION_ESCAPED | WORD_REGION_QUOTED, false);
+          word_had_escapes |= (metadata & WORD_REGION_ESCAPED) != 0;
+          word_had_quotes |= (metadata & WORD_REGION_QUOTED) != 0;
+          state->position = after;
+          continue;
+        }
         if (shell_source_logical_next_is(state->input, state->length,
                                          state->position, '[', NULL)) {
           if (!shell_source_skip_legacy_arithmetic(state->input, state->length,
@@ -1948,7 +1976,8 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
     state->lexical_redirect_operand = false;
     state->lexical_prefix = 0;
   }
-  if (!shell_tokenizer_next_raw(state, token, frame_cases, coproc_operand))
+  if (!shell_tokenizer_next_raw(state, token, frame_cases, coproc_operand,
+                                case_data))
     return false;
   /* A diagnostic continuation token may precede the pending command. Keep
    * the role until its actual source byte has been consumed. */
