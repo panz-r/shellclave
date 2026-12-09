@@ -166,6 +166,8 @@ static bool shellsplit_test_replay_chain(const shell_dep_graph_t *graph) {
     return graph->scalar_assignment_count == 0;
   if (replay != commands || replay > 64 || graph->status != SHELL_DEP_STATUS_OK)
     return false;
+  /* Independent edge-kind bitset: sequence, stdout pipe, stderr pipe.
+   * |& is a single control link even though it carries two byte routes. */
   uint32_t incoming[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
@@ -175,13 +177,26 @@ static bool shellsplit_test_replay_chain(const shell_dep_graph_t *graph) {
         order[edge->to] != order[edge->from] + 1 ||
         (edge->type == SHELL_EDGE_PIPE &&
          graph->nodes[edge->from].execution_ordinal !=
-             graph->nodes[edge->to].execution_ordinal) ||
-        ++incoming[edge->to] != 1)
+             graph->nodes[edge->to].execution_ordinal))
+      return false;
+    unsigned bit = edge->type == SHELL_EDGE_SEQ ? 1u
+                   : edge->target_fd != 0       ? 0u
+                   : edge->source_fd == 1       ? 2u
+                   : edge->source_fd == 2       ? 4u
+                                                : 0u;
+    if (!bit || (incoming[edge->to] & bit))
+      return false;
+    incoming[edge->to] |= bit;
+  }
+  for (uint32_t n = 0; n < graph->node_count; ++n) {
+    if (!order[n])
+      continue;
+    unsigned links = incoming[n];
+    if (order[n] == 1 ? links != 0 : links != 1 && links != 2 && links != 6)
+      return false;
+    if (!graph->nodes[n].cmd.cwd_known || graph->nodes[n].cmd.cwd_offset != 0)
       return false;
   }
-  for (uint32_t n = 0; n < graph->node_count; ++n)
-    if (order[n] && incoming[n] != (order[n] != 1 ? 1u : 0u))
-      return false;
   return true;
 }
 
