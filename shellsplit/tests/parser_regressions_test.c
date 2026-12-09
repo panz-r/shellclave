@@ -8345,6 +8345,40 @@ static bool supported_tokenizer_work_error_classification(void) {
   return true;
 }
 
+/* The range preceding a compound's trailing here-string must not be
+ * discarded just because the here-string itself needs no new range. */
+static bool compound_herestring_range_capacity(void) {
+  static const char source[] = "{ :; } >out <<<x";
+  shell_parse_result_t result;
+  for (unsigned strict = 0; strict <= 1; ++strict) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = strict;
+    CHECK(shell_parse_fast(source, sizeof(source) - 1, &limits, &result) ==
+              SHELL_OK &&
+          result.count == 2);
+    limits.max_subcommands = 1;
+    CHECK(shell_parse_fast(source, sizeof(source) - 1, &limits, &result) ==
+              SHELL_ETRUNC &&
+          result.count == 1);
+    CHECK(shell_parse_fast("{ :; } <<<x", 11, &limits, &result) == SHELL_OK &&
+          result.count == 1);
+  }
+  return true;
+}
+
+static bool draft_compound_herestring_range_capacity(void) {
+  static const char source[] = "{ :; } >out <<<x";
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  CHECK(shell_parse_draft(source, sizeof(source) - 1, &limits, &draft) ==
+            SHELL_SOURCE_COMPLETE &&
+        draft.prefix.count == 2);
+  limits.max_subcommands = 1;
+  CHECK(shell_parse_draft(source, sizeof(source) - 1, &limits, &draft) ==
+        SHELL_SOURCE_TRUNCATED);
+  CHECK(!draft.prefix_length && !draft.prefix.count && !draft.tail_start);
+  return true;
+}
+
 static bool unfinished_heredoc_child_grammar(void) {
   static const char *const invalid[] = {
       "cat <<EOF\n$(|)", "cat <<EOF\n$(echo hi; |", "cat <<A <<B\nok\nA\n$(|)"};
@@ -8432,6 +8466,10 @@ int main(void) {
       {"comment bytes preserve heredoc diagnostic",
        comment_bytes_preserve_heredoc_diagnostic},
       {"unfinished heredoc child grammar", unfinished_heredoc_child_grammar},
+      {"compound here-string range capacity",
+       compound_herestring_range_capacity},
+      {"draft compound here-string range capacity",
+       draft_compound_herestring_range_capacity},
       {"heredoc draft delimiter replay exhaustion",
        heredoc_draft_delimiter_replay_exhaustion},
       {"heredoc unprepared body not confirmed",
