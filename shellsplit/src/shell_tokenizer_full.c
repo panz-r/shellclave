@@ -4872,10 +4872,14 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
             control_token_is_word(&token) &&
             shell_source_pending_list_keyword(
                 input, input_length, token.position,
-                groups[group_count - 1].case_phase == LIST_CASE_BODY
+                groups[group_count - 1].loop
+                    ? (groups[group_count - 1].loop_body
+                           ? SHELL_RANGE_ROLE_NONE
+                           : SHELL_RANGE_ROLE_CONDITION)
+                : groups[group_count - 1].case_phase == LIST_CASE_BODY
                     ? SHELL_RANGE_ROLE_CASE
                     : groups[group_count - 1].if_role,
-                &keyword_escape)) {
+                groups[group_count - 1].loop, &keyword_escape)) {
           draft->need = keyword_escape ? SHELL_SOURCE_NEEDS_ESCAPE
                                        : SHELL_SOURCE_NEEDS_GROUP;
           draft->incomplete_at =

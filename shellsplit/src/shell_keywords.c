@@ -62,12 +62,15 @@ const shell_keyword_t *shell_source_keyword(const char *input, size_t end,
 }
 
 bool shell_source_pending_list_keyword(const char *input, size_t end,
-                                       size_t position, uint8_t role,
+                                       size_t position, uint8_t role, bool loop,
                                        bool *escape) {
   *escape = false;
   for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
     shell_keyword_kind_t kind = keywords[i].facts.kind;
-    if (!(role == SHELL_RANGE_ROLE_CONDITION ? kind == SHELL_KEYWORD_THEN
+    if (!(loop ? kind == (role == SHELL_RANGE_ROLE_CONDITION
+                              ? SHELL_KEYWORD_DO
+                              : SHELL_KEYWORD_DONE)
+          : role == SHELL_RANGE_ROLE_CONDITION ? kind == SHELL_KEYWORD_THEN
           : role == SHELL_RANGE_ROLE_THEN
               ? kind == SHELL_KEYWORD_ELIF || kind == SHELL_KEYWORD_ELSE ||
                     kind == SHELL_KEYWORD_FI
@@ -90,7 +93,8 @@ bool shell_source_pending_list_keyword(const char *input, size_t end,
     }
     if (matched && cursor == end &&
         (matched < keywords[i].length ||
-         (kind != SHELL_KEYWORD_FI && kind != SHELL_KEYWORD_ESAC)))
+         (kind != SHELL_KEYWORD_FI && kind != SHELL_KEYWORD_ESAC &&
+          kind != SHELL_KEYWORD_DONE)))
       return true;
   }
   return false;
