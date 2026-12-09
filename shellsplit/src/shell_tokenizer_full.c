@@ -529,8 +529,13 @@ static unsigned word_region_metadata(const char *input, size_t start,
       pos = after;
       continue;
     }
+    /* Metadata follows lexical ownership, including a complete parameter
+     * frame whose grammar is unsupported. Do not lose later quotes or
+     * escapes in this word merely because admission will reject it. */
     if (!heredoc && c == '$' &&
-        shell_source_skip_variable_expansion(input, end, pos, &after)) {
+        (shell_source_logical_next_is(input, end, pos, '{', NULL)
+             ? shell_source_skip_framed_parameter(input, end, pos, &after)
+             : shell_source_skip_variable_expansion(input, end, pos, &after))) {
       if ((requested & WORD_REGION_ESCAPED) &&
           expansion_has_escape(input, pos, after, in_double, depth))
         flags |= WORD_REGION_ESCAPED;
