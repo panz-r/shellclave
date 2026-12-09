@@ -2305,6 +2305,27 @@ static SHELL_NONNULL(1, 2) unsigned dep_startup_operand_name(
   return 0;
 }
 
+/* Decode the identifier once. This shares the public ENVVAR decoder, but
+ * avoids checking the entire assignment separately for each tracked name. */
+static bool dep_startup_name_byte(unsigned char byte, void *context) {
+  dep_startup_export_operand_t *operand = context;
+  if (operand->name_length < sizeof(operand->name))
+    operand->name[operand->name_length] = (char)byte;
+  operand->name_length++;
+  return true;
+}
+
+static SHELL_NONNULL(1) unsigned dep_startup_doc_name(
+    const shell_dep_doc_t *doc) {
+  dep_startup_export_operand_t operand = {0};
+  shell_source_decoded_assignment_t assignment;
+  if (!dep_doc_env_assignment(doc, dep_startup_name_byte, &operand,
+                              &assignment))
+    return 0;
+  bool append;
+  return dep_startup_operand_name(&operand, &append);
+}
+
 static SHELL_NONNULL(1, 2) void dep_stdin_note_export_word(
     const dep_token_t *token, dep_prior_startup_state_t *state, bool exports,
     bool unexports, bool lowercases, bool global_or_export,
@@ -2472,15 +2493,10 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
     const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
     if (doc->kind != SHELL_DOC_ENVVAR || !doc->value)
       continue;
-    unsigned var;
-    if (shell_dep_doc_env_name_equals(doc, "BASH_ENV", 8))
-      var = 0;
-    else if (shell_dep_doc_env_name_equals(doc, "ENV", 3))
-      var = 1;
-    else if (shell_dep_doc_env_name_equals(doc, "PATH", 4))
-      var = 2;
-    else
+    unsigned name = dep_startup_doc_name(doc);
+    if (!name)
       continue;
+    unsigned var = name - 1;
     const shell_dep_cmd_t *owner = &graph->nodes[edge->to].cmd;
     if (!owner->token_count) {
       if (!owner->effective_command_known)
