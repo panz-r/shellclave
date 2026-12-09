@@ -15677,6 +15677,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     }
   }
 
+  /* A single-producer process-input redirect has a compact direct SUBST
+   * edge instead of a pipe node. Each such child producer belongs to a fresh
+   * recursive join, so its node indexes at most one local direct route.
+   * Remember removed routes until their final byte uses have been published. */
+  uint32_t direct_process_input[SHELL_DEP_MAX_NODES] = {0};
+  bool has_direct_process_input = false;
   uint32_t kept = 0;
   for (uint32_t edge = 0; edge < original_edge_count; edge++) {
     uint32_t owner = UINT32_MAX;
@@ -15709,6 +15715,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                    (local_owner[original->to] &&
                     control_execution[original->to] == DEP_EXECUTION_NEVER)))
       continue;
+    if (dynamic_route_edges[edge] && original->type == SHELL_EDGE_SUBST &&
+        original->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+        original->source_fd != SHELL_DEP_FD_NONE &&
+        original->target_fd != SHELL_DEP_FD_NONE &&
+        !local_owner[original->from] && local_owner[original->to]) {
+      direct_process_input[original->from] = edge + 1;
+      has_direct_process_input = true;
+    }
     if ((original_edges[edge].type == SHELL_EDGE_PIPE &&
          original_edges[edge].from < graph->node_count &&
          original_edges[edge].to < graph->node_count &&
@@ -16097,6 +16111,45 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       if (!complete && graph->nodes[sources[out].owner].type == SHELL_NODE_TIME)
         graph->nodes[sources[out].owner].time.report_route_flags |=
             SHELL_TIME_REPORT_ROUTE_UNKNOWN;
+    }
+  }
+
+  if (has_direct_process_input) {
+    /* A copy to another descriptor, an imported child use or a persistent
+     * setup can keep the compact route alive. One census of the published
+     * edges identifies those cases; do not search all edges per producer. */
+    for (uint32_t edge = 0; edge < graph->edge_count; ++edge) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
+      const shell_dep_edge_t *item = &graph->edges[edge];
+      uint32_t candidate = direct_process_input[item->from];
+      if (candidate && item->target_fd != SHELL_DEP_FD_NONE &&
+          item->from != item->to &&
+          (item->type == SHELL_EDGE_SUBST ||
+           item->type == SHELL_EDGE_FD_OPEN) &&
+          item->flags == SHELL_DEP_EDGE_FLAG_NONE &&
+          item->source_fd == original_edges[candidate - 1].source_fd)
+        direct_process_input[item->from] = 0;
+    }
+    /* The child was constructed when its expansion was reached. Removing
+     * the parent binding cannot erase the child's captured write. Restore
+     * it as a one-sided process pipe, without a stale parent consumer. */
+    uint32_t owners = graph->node_count;
+    for (uint32_t owner = 0; owner < owners; ++owner) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION);
+      uint32_t candidate = direct_process_input[owner];
+      if (!candidate)
+        continue;
+      if (graph->node_count == max_nodes || graph->edge_count == max_edges)
+        return SHELL_DEP_ETRUNC;
+      uint32_t endpoint = graph->node_count++;
+      graph->nodes[endpoint] = (shell_dep_node_t){
+          .type = SHELL_NODE_ENDPOINT,
+          .endpoint = {.reserved = DEP_ENDPOINT_PROCESS_PIPE}};
+      streams->unresolved_paths[endpoint] = 0;
+      dep_add_resolved_edge_refs(
+          graph, max_edges, owner, endpoint, SHELL_EDGE_WRITE,
+          dep_fd_numeric(original_edges[candidate - 1].source_fd),
+          dep_fd_numeric(SHELL_DEP_FD_NONE), SHELL_DEP_EDGE_FLAG_NONE);
     }
   }
 

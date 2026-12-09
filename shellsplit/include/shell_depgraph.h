@@ -1168,7 +1168,7 @@ typedef struct {
  * inherited stream, its internal ENDPOINT retains the FD_OPEN setup without
  * inventing byte flow; a later exact `$name` descriptor use materializes the
  * actual SUBST or WRITE edge. If a replacement redirect removes the last
- * consumer of a process-input collector, its remaining producers retain a
+ * consumer of a process-input pipe, its remaining producers retain a
  * one-sided process-pipe ENDPOINT, not a transfer to the replaced descriptor.
  * Composite operands such as `prefix<(producer)` retain a dynamic FILE document
  * and the nested commands, without inventing a stream route or treating their
