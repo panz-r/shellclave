@@ -5590,7 +5590,11 @@ static SHELL_NONNULL(1) dep_recursive_parse_t *dep_recursive_parse_prepare(
     const shell_dep_limits_t *limits, uint32_t depth) {
   dep_route_workspace_t *workspace = limits->workspace;
   dep_recursive_parse_t *frame = &workspace->recursive[depth];
-  memset(frame, 0, sizeof(*frame));
+  /* The raw constructor initializes the stream journals before use.
+   * Only the import table is prepared by callers before that constructor;
+   * clearing every stream array here would write the same storage twice. */
+  memset(&frame->graph, 0, sizeof(frame->graph));
+  memset(&frame->streams.fd_imports, 0, sizeof(frame->streams.fd_imports));
   return frame;
 }
 
