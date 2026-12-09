@@ -678,6 +678,15 @@ if(BUILD_TESTING)
   target_sources(shellsplit_sair_invariants_test PRIVATE
     shellsplit/tests/sair_test_render.c)
   target_compile_features(shellsplit_sair_invariants_test PRIVATE cxx_std_14)
+  # Entry-state SAIR has paths that the source-only suites cannot exercise.
+  if(SHELLCLAVE_ENABLE_COVERAGE AND SHELLCLAVE_COVERAGE_VARIANT STREQUAL "tests")
+    shellclave_add_standalone_test(shellsplit_sair_invariants_coverage_test
+      shellsplit/tests/sair_invariants_test.cpp shellsplit_test)
+    target_sources(shellsplit_sair_invariants_coverage_test PRIVATE
+      shellsplit/tests/sair_test_render.c)
+    target_compile_features(shellsplit_sair_invariants_coverage_test PRIVATE cxx_std_14)
+    set_property(TEST shellsplit_sair_invariants_coverage_test APPEND PROPERTY LABELS shellsplit)
+  endif()
   add_library(shellsplit_graph_fixture STATIC shellsplit/tests/graph_fixture.c)
   shellclave_project_target(shellsplit_graph_fixture)
   target_include_directories(shellsplit_graph_fixture PRIVATE shellsplit/include)
