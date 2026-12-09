@@ -8224,8 +8224,11 @@ TEST(command_token_capacity) {
     bool fits = counts[c] <= SHELL_DEP_MAX_TOKENS;
     ASSERT(parse(source, graph) == (fits ? SHELL_DEP_OK : SHELL_DEP_ETRUNC));
     ASSERT(shell_dep_graph_validate(graph).valid);
-    ASSERT(graph->nodes[0].cmd.token_count ==
-           (fits ? counts[c] : SHELL_DEP_MAX_TOKENS));
+    if (fits)
+      ASSERT(graph->nodes[0].cmd.token_count == counts[c]);
+    else
+      ASSERT(graph->node_count == 0 && graph->edge_count == 0 &&
+             graph->cwd_buf.len == 0);
     ASSERT(shell_parse_draft(source, length, NULL, draft) ==
            (fits ? SHELL_SOURCE_COMPLETE : SHELL_SOURCE_TRUNCATED));
     if (fits)
@@ -19684,6 +19687,17 @@ TEST(truncation_heredoc_inventory) {
   pass_count++;
 }
 
+TEST(truncation_internal_token_inventory) {
+  shell_dep_graph_t graph;
+  char source[256] = "cat <a";
+  for (unsigned i = 0; i < SHELL_DEP_MAX_TOKENS; ++i)
+    strcat(source, " a");
+  strcat(source, " <b");
+  ASSERT(parse(source, &graph) == SHELL_DEP_ETRUNC);
+  assert_empty_capacity_stop(&graph);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19821,6 +19835,7 @@ int main(int argc, char **argv) {
   RUN(truncation_incomplete_simple_stage);
   RUN(truncation_missing_compound_redirect);
   RUN(truncation_heredoc_inventory);
+  RUN(truncation_internal_token_inventory);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
   RUN(document_prefix_preserves_conditional_looking_argv);
