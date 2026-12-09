@@ -2377,6 +2377,55 @@ static void check_loop_anomaly_amplified_values(void) {
   shell_netstring_buffer_free(&typed);
 }
 
+static void check_sair_compound_spans(void) {
+  static const char source[] =
+      "for i in a; do if false; then for x in b; do :; done; "
+      "else if true; then :; fi; fi; :; done";
+  shell_loop_span_t spans[4];
+  size_t count = 0;
+  bool heredoc = true;
+  CHECK(shell_tokenizer_analysis_spans(source, sizeof(source) - 1, spans, 4,
+                                       &count, &heredoc) == SHELL_OK);
+  CHECK(count == 4 && !heredoc);
+  if (count == 4) {
+    CHECK(spans[0].kind == SHELL_LOOP_FOR_LIST);
+    CHECK(spans[1].kind == SHELL_LOOP_IF && !spans[1].has_elif);
+    CHECK(spans[1].guard_start == (size_t)(strstr(source, " false") - source));
+    CHECK(spans[1].guard_end == (size_t)(strstr(source, "then") - source));
+    CHECK(spans[1].body_end == (size_t)(strstr(source, "else") - source));
+    CHECK(spans[1].else_start == spans[1].body_end + 4);
+    CHECK(spans[1].else_end == (size_t)(strstr(source, "fi; fi") - source) + 4);
+    CHECK(spans[2].kind == SHELL_LOOP_FOR_LIST);
+    CHECK(spans[3].kind == SHELL_LOOP_IF && !spans[3].else_start);
+  }
+  CHECK(shell_tokenizer_analysis_spans(source, sizeof(source) - 1, spans, 3,
+                                       &count, &heredoc) == SHELL_ETRUNC);
+  CHECK(!count && !heredoc);
+  CHECK(shell_tokenizer_loop_spans(source, sizeof(source) - 1, spans, 4,
+                                   &count) == SHELL_OK);
+  CHECK(count == 2);
+
+  shell_dep_limits_t limits;
+  if (!shellsplit_test_dep_limits(NULL, &limits)) {
+    CHECK(false);
+    return;
+  }
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  CHECK(shell_dep_graph_parse_with_fast_resolver(
+            source, sizeof(source) - 1, "/tmp", &limits, NULL, &graph, NULL,
+            NULL, &ir) == SHELL_DEP_OK);
+  CHECK(ir.count == 4 && graph.scalar_assignment_count == 1 &&
+        shell_dep_graph_validate(&graph).valid);
+  static const char document[] =
+      "for i in a; do if false; then cat <<EOF; fi;\n"
+      "cat document\nEOF\ncat reached; done";
+  CHECK(shell_dep_graph_parse_with_fast_resolver(
+            document, sizeof(document) - 1, "/tmp", &limits, NULL, &graph, NULL,
+            NULL, &ir) == SHELL_DEP_EUNMODELED);
+  CHECK(!ir.count && !graph.node_count && !graph.edge_count);
+}
+
 static void check_sair_composed_values(void) {
   static const char source[] =
       "for a in '' 'a b' '$literal'; do for b in '*' z; do "
@@ -2456,6 +2505,7 @@ int main(int argc, char **argv) {
   check_loop_recovery_and_workspace();
   check_loop_admission_effects_and_capacity();
   check_loop_anomaly_amplified_values();
+  check_sair_compound_spans();
   check_sair_composed_values();
   status |= run_flow(argc, argv);
   status |= run_scaling(argc, argv);

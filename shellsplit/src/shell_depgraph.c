@@ -19308,13 +19308,16 @@ static SHELL_NONNULL(1) bool dep_for_stable_command(const dep_token_t *word) {
          shell_source_word_static_equals(word->start, word->len, "false");
 }
 
-static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
-    dep_loop_body_arguments(const char *source,
-                            const shell_dep_for_plan_t *plan,
-                            const dep_loop_variable_t *variables,
-                            size_t variable_count, bool default_ifs,
-                            bool terminal_break, dep_loop_word_cache_t *cache,
-                            shell_dep_for_arguments_t *arguments) {
+typedef enum {
+  DEP_LOOP_TRANSFER_NONE,
+  DEP_LOOP_TRANSFER_BREAK,
+} dep_loop_transfer_t;
+
+static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t dep_loop_body_arguments(
+    const char *source, const shell_dep_for_plan_t *plan,
+    const dep_loop_variable_t *variables, size_t variable_count,
+    bool default_ifs, dep_loop_transfer_t transfer,
+    dep_loop_word_cache_t *cache, shell_dep_for_arguments_t *arguments) {
   *arguments = (shell_dep_for_arguments_t){0};
   if (plan->body.group_count)
     return SHELL_DEP_EPARSE;
@@ -19344,7 +19347,7 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
       error = SHELL_DEP_ETRUNC;
       goto failed;
     }
-    if (terminal_break && i + 1 == plan->body.count) {
+    if (transfer != DEP_LOOP_TRANSFER_NONE && i + 1 == plan->body.count) {
       if (range->type == SHELL_TYPE_PIPELINE || tokens.count != 1 ||
           !dep_token_static_equals(&tokens.tokens[0], "break")) {
         error = SHELL_DEP_EUNMODELED;
@@ -19404,8 +19407,8 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
   }
   dep_loop_variable_t variable = {plan->name, plan->name_length,
                                   &plan->bindings[iteration]};
-  return dep_loop_body_arguments(source, plan, &variable, 1, default_ifs, false,
-                                 NULL, arguments);
+  return dep_loop_body_arguments(source, plan, &variable, 1, default_ifs,
+                                 DEP_LOOP_TRANSFER_NONE, NULL, arguments);
 }
 
 static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
@@ -21766,15 +21769,16 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
   return status;
 }
 
-/* Each loop encloses its body's items in this source-ordered table. There
- * are at most two command segments per loop plus one entry per loop. */
+/* Each for loop encloses its body's items in this source-ordered table.
+ * Selected if lists contribute a guard and their reached items, without a
+ * replay-time branch. Every insertion checks the fixed table capacity. */
 typedef struct {
   size_t start, length;
   size_t after;
   size_t variable;
   size_t bindings;
   const shell_dep_for_binding_t *values;
-  bool terminal_break;
+  dep_loop_transfer_t transfer;
 } dep_loop_item_t;
 
 typedef struct {
@@ -21790,10 +21794,12 @@ typedef struct {
 
 static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_compile_segment(dep_loop_script_t *script, size_t start,
-                             size_t end, size_t repeats, bool terminal_break) {
+                             size_t end, size_t repeats,
+                             dep_loop_transfer_t transfer) {
   start = shell_source_skip_list_trivia(script->source, end, start);
   if (start == end)
-    return terminal_break ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
+    return transfer != DEP_LOOP_TRANSFER_NONE ? SHELL_DEP_EUNMODELED
+                                              : SHELL_DEP_OK;
   shell_dep_for_plan_t plan;
   shell_dep_error_t status =
       dep_loop_prepare_body(script->source, start, end - start, &plan);
@@ -21804,57 +21810,65 @@ static SHELL_NONNULL(1) shell_dep_error_t
   status = dep_loop_charge_body(repeats, &plan, &script->remaining);
   if (status != SHELL_DEP_OK)
     return status;
+  if (script->item_count == sizeof(script->items) / sizeof(*script->items))
+    return SHELL_DEP_EUNMODELED;
   script->items[script->item_count++] = (dep_loop_item_t){
-      .start = start, .length = end - start, .terminal_break = terminal_break};
+      .start = start, .length = end - start, .transfer = transfer};
   return SHELL_DEP_OK;
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_compile(dep_loop_script_t *script, size_t repeats);
 
-static SHELL_NONNULL(1, 2) shell_dep_error_t
-    dep_loop_compile_body(dep_loop_script_t *script,
-                          const shell_loop_span_t *span, size_t repeats,
-                          bool terminal_break) {
+/* Discard already syntax-qualified compound spans in an unreachable list. */
+static SHELL_NONNULL(1) void dep_loop_skip_list(dep_loop_script_t *script,
+                                                size_t end) {
+  while (script->next_span < script->span_count &&
+         script->spans[script->next_span].start < end)
+    script->next_span++;
+}
+
+static SHELL_NONNULL(1) shell_dep_error_t
+    dep_loop_compile_list(dep_loop_script_t *script, size_t start, size_t end,
+                          size_t repeats, dep_loop_transfer_t transfer) {
   const char *source = script->source;
-  size_t cursor = span->body_start;
+  size_t cursor = start;
   while (script->next_span < script->span_count) {
     const shell_loop_span_t *child = &script->spans[script->next_span];
-    if (child->start >= span->body_end)
+    if (child->start >= end)
       break;
-    if (child->start < cursor || child->end > span->body_end)
+    if (child->start < cursor || child->end > end)
       return SHELL_DEP_EPARSE;
-    shell_dep_error_t status =
-        dep_loop_compile_segment(script, cursor, child->start, repeats, false);
+    shell_dep_error_t status = dep_loop_compile_segment(
+        script, cursor, child->start, repeats, DEP_LOOP_TRANSFER_NONE);
     if (status != SHELL_DEP_OK)
       return status;
     status = dep_loop_compile(script, repeats);
     if (status != SHELL_DEP_OK)
       return status;
-    cursor = shell_source_skip_inline_continuations(source, span->body_end,
-                                                    child->end);
-    if (cursor < span->body_end && source[cursor] == ';')
+    cursor = shell_source_skip_inline_continuations(source, end, child->end);
+    if (cursor < end && source[cursor] == ';')
       cursor++;
   }
-  return dep_loop_compile_segment(script, cursor, span->body_end, repeats,
-                                  terminal_break);
+  return dep_loop_compile_segment(script, cursor, end, repeats, transfer);
 }
 
-/* A literal status builtin evaluates once. If it enters the body, a bare
- * terminal break must leave the loop before another guard can execute. */
-static SHELL_NONNULL(1, 2) shell_dep_error_t
-    dep_compile_guarded_loop(dep_loop_script_t *script,
-                             const shell_loop_span_t *span, size_t repeats) {
+/* A literal status builtin evaluates once. Retain the guard as a real
+ * command occurrence even when the body is not entered. */
+static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
+    dep_compile_literal_guard(dep_loop_script_t *script,
+                              const shell_loop_span_t *span, size_t repeats,
+                              bool *success) {
   const char *source = script->source;
   if (!span->body_start)
     return SHELL_DEP_EPARSE;
   size_t guard =
       shell_source_skip_list_trivia(source, span->guard_end, span->guard_start);
   size_t after;
-  bool success = shell_source_match_plain_word(source, span->guard_end, guard,
-                                               "true", 4, &after);
-  if (!success && !shell_source_match_plain_word(source, span->guard_end, guard,
-                                                 "false", 5, &after))
+  *success = shell_source_match_plain_word(source, span->guard_end, guard,
+                                           "true", 4, &after);
+  if (!*success && !shell_source_match_plain_word(source, span->guard_end,
+                                                  guard, "false", 5, &after))
     return SHELL_DEP_EUNMODELED;
   after =
       shell_source_skip_inline_continuations(source, span->guard_end, after);
@@ -21863,27 +21877,61 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (shell_source_skip_list_trivia(source, span->guard_end, after) !=
       span->guard_end)
     return SHELL_DEP_EUNMODELED;
+  return dep_loop_compile_segment(script, guard, span->guard_end, repeats,
+                                  DEP_LOOP_TRANSFER_NONE);
+}
+
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_compile_guarded_loop(dep_loop_script_t *script,
+                             const shell_loop_span_t *span, size_t repeats) {
+  bool success;
   shell_dep_error_t status =
-      dep_loop_compile_segment(script, guard, span->guard_end, repeats, false);
+      dep_compile_literal_guard(script, span, repeats, &success);
   if (status != SHELL_DEP_OK)
     return status;
   if (success == (span->kind == SHELL_LOOP_WHILE))
-    return dep_loop_compile_body(script, span, repeats, true);
-
-  /* The complete source was validated before lowering. No nested loop in
-   * this unreachable body contributes assignments or command stages. */
-  while (script->next_span < script->span_count &&
-         script->spans[script->next_span].start < span->body_end)
-    script->next_span++;
+    return dep_loop_compile_list(script, span->body_start, span->body_end,
+                                 repeats, DEP_LOOP_TRANSFER_BREAK);
+  dep_loop_skip_list(script, span->body_end);
   return SHELL_DEP_OK;
 }
 
-/* Source framing already collected valid loop spans in opening order. Split
- * only at complete child loops. A connector or redirect that couples a loop
- * to a neighboring segment fails ordinary segment admission. */
+/* Only a single literal true/false condition is admitted. Compound status
+ * is not projected: connectors that consume it remain outside this subset. */
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_compile_if(dep_loop_script_t *script, const shell_loop_span_t *span,
+                   size_t repeats) {
+  if (span->has_elif)
+    return SHELL_DEP_EUNMODELED;
+  bool success;
+  shell_dep_error_t status =
+      dep_compile_literal_guard(script, span, repeats, &success);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (success) {
+    status = dep_loop_compile_list(script, span->body_start, span->body_end,
+                                   repeats, DEP_LOOP_TRANSFER_NONE);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (span->else_start)
+      dep_loop_skip_list(script, span->else_end);
+  } else {
+    dep_loop_skip_list(script, span->body_end);
+    if (span->else_start)
+      return dep_loop_compile_list(script, span->else_start, span->else_end,
+                                   repeats, DEP_LOOP_TRANSFER_NONE);
+  }
+  return SHELL_DEP_OK;
+}
+
+/* Source framing already collected valid compound spans in opening order.
+ * Split only at complete child compounds. A connector or redirect that couples
+ * a loop to a neighboring segment fails ordinary segment admission. */
 static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_compile(dep_loop_script_t *script, size_t repeats) {
   const shell_loop_span_t *span = &script->spans[script->next_span++];
+  if (span->kind == SHELL_LOOP_IF)
+    return dep_compile_if(script, span, repeats);
   if (span->kind != SHELL_LOOP_FOR_LIST)
     return dep_compile_guarded_loop(script, span, repeats);
   const char *source = script->source;
@@ -21921,13 +21969,17 @@ static SHELL_NONNULL(1) shell_dep_error_t
     script->variable_count++;
   }
 
+  if (script->item_count == sizeof(script->items) / sizeof(*script->items))
+    return SHELL_DEP_EUNMODELED;
   dep_loop_item_t *item = &script->items[script->item_count++];
-  status = dep_loop_compile_body(script, span, repeats, false);
-  if (status == SHELL_DEP_OK)
+  status = dep_loop_compile_list(script, span->body_start, span->body_end,
+                                 repeats, DEP_LOOP_TRANSFER_NONE);
+  if (status == SHELL_DEP_OK) {
     *item = (dep_loop_item_t){.after = script->item_count,
                               .variable = variable,
                               .bindings = span->literal_word_count,
                               .values = list.values};
+  }
   return status;
 }
 
@@ -21958,9 +22010,9 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     return status;
   dep_route_workspace_t *workspace = replay->limits->workspace;
   shell_dep_for_arguments_t arguments;
-  status = dep_loop_body_arguments(
-      source, &plan, script->variables, script->variable_count, true,
-      item->terminal_break, &workspace->loop_words, &arguments);
+  status = dep_loop_body_arguments(source, &plan, script->variables,
+                                   script->variable_count, true, item->transfer,
+                                   &workspace->loop_words, &arguments);
   if (status != SHELL_DEP_OK)
     return status;
   const shell_analysis_segment_t segment = {.source = body_source,
@@ -22074,7 +22126,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-/* A list of loops starts with the executor's IFS, CWD and descriptors.
+/* A bounded script starts with the executor's IFS, CWD and descriptors.
  * Private loop items apply assignments. Publish the ordered scalar effects
  * alongside command segments and their dependencies. */
 static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t dep_standalone_loop_graph(
@@ -22085,13 +22137,19 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t dep_standalone_loop_graph(
   out->cwd_buf.len = 0;
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
   size_t count;
-  shell_error_t parsed =
-      shell_tokenizer_loop_spans(cmd, length, spans, SHELL_MAX_GROUPS, &count);
+  bool has_heredoc;
+  shell_error_t parsed = shell_tokenizer_analysis_spans(
+      cmd, length, spans, SHELL_MAX_GROUPS, &count, &has_heredoc);
   if (parsed != SHELL_OK)
     return dep_stop_graph_construction(
         out, parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE);
   if (!count || spans[0].start != opening)
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+  /* A declaration can own body bytes beyond a skipped list or compound.
+   * Until SAIR carries those deferred spans, never reinterpret them as
+   * an executable segment (especially a bare continue). */
+  if (has_heredoc)
+    return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
   if (!limits->workspace)
     return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
 
