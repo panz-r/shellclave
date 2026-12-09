@@ -1206,7 +1206,7 @@ if(SHELLCLAVE_BUILD_FUZZERS)
   endforeach()
 
   add_executable(fuzz_shellsplit shellsplit/fuzz/tokenizer_fuzzer.cpp
-    shellsplit/fuzz/source_word_probe.c)
+    shellsplit/fuzz/source_word_probe.c shellsplit/tests/sair_test_render.c)
   shellclave_project_target(fuzz_shellsplit)
   target_compile_features(fuzz_shellsplit PRIVATE cxx_std_14)
   target_include_directories(fuzz_shellsplit PRIVATE shellsplit/tests)

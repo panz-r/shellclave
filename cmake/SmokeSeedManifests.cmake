@@ -57,7 +57,6 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   loop_redirection.txt
   malformed.txt
   malformed_quotes.txt
-  mixed_composition.txt
   nested_arithmetic_substitution.txt
   nested_command_quotes.txt
   nested_dataflow.txt
@@ -74,11 +73,12 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   quoted_operators.txt
   quoting_and_paths.txt
   redirection_variants.txt
-  redirections.txt
+  sair_nested_replay.txt
+  sair_replay_failure.txt
+  sair_replay_stage_limit.txt
   select_loop.txt
   special_variables.txt
   tab_heredoc.txt
-  trailing_separator.txt
   unclosed_arithmetic.txt
   unclosed_backtick.txt)
 

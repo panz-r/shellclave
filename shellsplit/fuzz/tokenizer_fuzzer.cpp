@@ -19,6 +19,7 @@
 #include "../tests/conditional_cases.h"
 #include "../tests/depgraph_compare.h"
 #include "../tests/malformed_source_cases.h"
+#include "../tests/sair_invariants.h"
 #include "../tests/source_compare.h"
 #include "../tests/word_byte_cases.h"
 #include "../tests/word_expansion_cases.h"
@@ -11063,6 +11064,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   run_check("draft document",
             test_draft_source(draft_document.data(), draft_document.size()));
   run_check("dependency graph", test_depgraph(span, cmd.size(), cwd));
+  /* Inspect the retained IR of arbitrary loop-led input once, not for each
+   * of the generic graph capacity variants above. */
+  if (shell_analysis_loop_start(span, cmd.size()) < cmd.size()) {
+    shell_dep_limits_t limits;
+    run_check("SAIR occurrence, scalar and anomaly invariants",
+              !fuzz_dep_limits(nullptr, cmd.size(), &limits) ||
+                  !sair_test::arbitrary(cmd, cwd, limits));
+  }
   run_check("resolved dependency graph",
             test_resolved_depgraph(span, cmd.size(), cwd,
                                    size ? data[size - 1] : 0,
@@ -11085,7 +11094,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   /* Startup exhaustively checks each generated matrix. On fuzzed payloads,
    * choose one without consuming input bytes, so structural coverage does not
    * multiply the cost of every arbitrary-parser iteration. */
-  switch (size == 0 ? 0 : data[0] % 8) {
+  switch (size == 0 ? 0 : data[0] % 9) {
   case 0:
     run_check("generated brace case",
               test_generated_brace_case(data, size, cwd));
@@ -11115,11 +11124,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         "generated descriptor move",
         test_generated_descriptor_move(descriptor_move_selector(data, size)));
     break;
-  default:
+  case 7:
     run_check(
         "generated resolved graph",
         test_generated_resolved_depgraph(data[0], size > 1 && (data[1] & 1)));
     break;
+  default: {
+    // Use independent selector bytes where available; do not consume parser
+    // input. The deterministic CTest suite sweeps all 256 structural forms.
+    static sair_test::arena workspace;
+    auto example = sair_test::generate(size > 1 ? data[1] : data[0],
+                                       size > 2 ? data[2] : data[0],
+                                       size > 3 ? data[3] : data[0]);
+    run_check("generated SAIR dependency projection",
+              !sair_test::generated(example, workspace, true));
+    break;
+  }
   }
   free(span);
   free(input);

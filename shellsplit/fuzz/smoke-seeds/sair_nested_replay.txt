@@ -1,0 +1,8 @@
+for x in 'a b' '$literal'; do
+    for y in '' '*' x; do
+        if false; then cat never; else cat "p/${x}/${y}-${x}" | cat; fi
+        continue
+        cat skipped
+    done
+    echo "after:$x"
+done

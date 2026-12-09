@@ -1,0 +1,2 @@
+for x in a b; do cat "p/$x"; done
+for y in c; do echo "$unbound"; done
