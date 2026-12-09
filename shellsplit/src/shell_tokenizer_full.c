@@ -7049,6 +7049,26 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         token.type == SHELL_TOKEN_GROUP_END) {
       loop_header_pending = false;
       group_tail_active = token.type == SHELL_TOKEN_GROUP_END;
+      /* A trailing empty compound can leave a prospective slot after a
+       * real body record. Close the enclosing compound on its last retained
+       * record, not on that slot. The opening index prevents an empty
+       * compound from acquiring a record outside its own body. */
+      if (structure_case && group_tail_active && modifier_group_depth != 0 &&
+          current_cmd->token_count == 0 &&
+          current_command >
+              modifier_group_stack[modifier_group_depth - 1].first_record) {
+        free(tokens);
+        memset(current_cmd, 0, sizeof(*current_cmd));
+        current_cmd = &(*commands)[--current_command];
+        tokens = current_cmd->tokens;
+        /* Record buffers start at 16 tokens and grow geometrically. Recover
+         * a lower bound on the retained buffer's capacity without shrinking
+         * it or forcing an allocation for every reattached tail. */
+        token_capacity = 16;
+        while (token_capacity < current_cmd->token_count)
+          token_capacity *= 2;
+        record_redirect_end = 0;
+      }
       detached_tail_active =
           cases.closed_case || (structure_case && group_tail_active &&
                                 current_cmd->token_count == 0);
