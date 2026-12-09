@@ -1002,6 +1002,10 @@ inline example generate_transforms(uint8_t form, uint8_t values,
   return ex;
 }
 
+/* Cross-check shortest/longest prefix and suffix removal, plus counted
+ * tests of the transformed bytes. The explicit list is independently built
+ * from a candidate-length reference matcher, not the production planner. */
+
 /* The branch reference enumerator compares its original values, not the
  * lowered state or a production test evaluator. Different visits may reach
  * different numbers of stages or end the enclosing loop. */
@@ -1090,6 +1094,62 @@ inline example generate_scalar_branches(uint8_t form, uint8_t values,
     ex.command({"echo", "p/tail-" + v});
   }
   ex.command({"echo", "p/final-" + last});
+  return ex;
+}
+
+/* Independent fixed decimal witnesses and ordinary C++ slices. No use of
+ * the production numeric evaluator or signed-index composition planner. */
+inline example generate_signed_numeric(uint8_t form, uint8_t values,
+                                       uint8_t counts) {
+  static const char *const spellings[] = {"101", "010", "000",
+                                          "123", "-12", "+01"};
+  static const int numbers[] = {101, 10, 0, 123, -12, 1};
+  static const char *const ops[] = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge"};
+  unsigned op = form % 6, rhs = (values / 6) % 6;
+  bool bracket = form & 8, negate = form & 16;
+  bool skip = form & 32, stop = form & 64;
+  example ex;
+  ex.transfer = skip || stop;
+  ex.source = "for x in";
+  std::vector<unsigned> selected;
+  for (unsigned i = 0; i < 1u + counts % 4; ++i) {
+    selected.push_back((values + i) % 6);
+    ex.source += " " + quote(spellings[selected.back()]);
+  }
+  ex.source += std::string("; do if ") + (negate ? "! " : "") +
+               (bracket ? "[ " : "test ") + "\"$x\" " + ops[op] + " " +
+               quote(spellings[rhs]) + (bracket ? " ]" : "") +
+               "; then cat \"p/${x: -2}\"; ";
+  if (stop)
+    ex.source += "break; ";
+  else if (skip)
+    ex.source += "continue; ";
+  ex.source += "else cat \"q/${x:0:-1}\"; fi; cat \"r/${x: +1:+1}\"; done";
+  for (unsigned i : selected) {
+    std::string value = spellings[i];
+    int a = numbers[i], b = numbers[rhs];
+    const bool outcomes[] = {a == b, a != b, a<b, a <= b, a> b, a >= b};
+    ex.assign("x", value);
+    ex.reads.emplace_back(ex.argv.size(), "x");
+    std::vector<std::string> argv = {bracket ? "[" : "test", value, ops[op],
+                                     spellings[rhs]};
+    if (bracket)
+      argv.emplace_back("]");
+    ex.command(argv, false, false, negate);
+    if (outcomes[op] != negate) {
+      ex.command({"cat", "p/" + value.substr(1)});
+      if (stop) {
+        ex.command({"break"});
+        break;
+      }
+      if (skip) {
+        ex.command({"continue"});
+        continue;
+      }
+    } else
+      ex.command({"cat", "q/" + value.substr(0, 2)});
+    ex.command({"cat", "r/" + value.substr(1, 1)});
+  }
   return ex;
 }
 
@@ -1463,6 +1523,140 @@ inline bool abstract_entry_case(uint8_t form, uint8_t values,
         observed.reads != refined.reads ||
         observed.negations != refined.negations || !abstract_seq.same(concrete))
       return fail("abstract result differs from concrete refinement", source);
+  }
+  return true;
+}
+
+/* Independent truth tables for the additional source-static test grammar.
+ * An unknown presence has two possible truths, not a synthetic string.
+ * Test both concrete refinements when a Boolean expression is decisive. */
+inline bool static_predicate_case(uint8_t form, uint8_t values,
+                                  arena &workspace) {
+  // Each entry fact is absent or present (possibly with unknown contents).
+  bool a = values & 1, b = values & 2;
+  shell_dep_entry_scalar_t facts[] = {
+      {"A", nullptr, 1, 0,
+       a ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT},
+      {"B", nullptr, 1, 0,
+       b ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_EXACT}};
+  std::string name = form & 16 ? "A\"\"" : "A";
+  std::string guard;
+  std::vector<std::string> argv, reads;
+  bool selected = false, unknown_b = false;
+  switch (form & 7) {
+  case 0:
+    guard = "test '(' yes ')'";
+    argv = {"test", "(", "yes", ")"};
+    selected = true;
+    break;
+  case 1:
+    guard = "test '(' 3 -gt 2 ')'";
+    argv = {"test", "(", "3", "-gt", "2", ")"};
+    selected = true;
+    break;
+  case 2:
+    guard = "test ! '(' '' ')'";
+    argv = {"test", "!", "(", "", ")"};
+    selected = true;
+    break;
+  case 3:
+    guard = "test -v " + name + " -a -v B";
+    argv = {"test", "-v", "A", "-a", "-v", "B"};
+    reads = {"A", "B"};
+    selected = a && b;
+    break;
+  case 4:
+    guard = "test -v " + name + " -o -v B";
+    argv = {"test", "-v", "A", "-o", "-v", "B"};
+    reads = {"A", "B"};
+    selected = a || b;
+    break;
+  case 5:
+    if (form & 32) {
+      guard = "test -v A\"\"";
+      argv = {"test", "-v", "A"};
+      reads = {"A"};
+      selected = a;
+    } else {
+      guard = "[ -v " + name + " -o yes ]";
+      argv = {"[", "-v", "A", "-o", "yes", "]"};
+      reads = {"A"};
+      selected = true;
+    }
+    break;
+  case 6:
+    guard = "test -v B -a ''";
+    argv = {"test", "-v", "B", "-a", ""};
+    reads = {"B"};
+    selected = false;
+    unknown_b = true;
+    break;
+  default:
+    guard = "test -v B -o yes";
+    argv = {"test", "-v", "B", "-o", "yes"};
+    reads = {"B"};
+    selected = true;
+    unknown_b = true;
+    break;
+  }
+  // Omit B whenever the independent truth table proves the result does not
+  // depend on its presence. This includes eager AND/OR with a literal term.
+  unknown_b |= ((form & 7) == 3 && !a) || ((form & 7) == 4 && a);
+  unsigned negate = !!(form & 8);
+  if (negate)
+    selected = !selected;
+  example ex;
+  ex.source = "for x in a b; do if " + std::string(negate ? "! " : "") + guard +
+              "; then cat \"yes/$x\"; else cat \"no/$x\"; fi; done";
+  for (const std::string x : {"a", "b"}) {
+    ex.assign("x", x);
+    for (const auto &name : reads)
+      ex.reads.emplace_back(ex.argv.size(), name);
+    ex.command(argv, false, false, negate);
+    ex.command({"cat", std::string(selected ? "yes/" : "no/") + x});
+  }
+  std::sort(ex.reads.begin(), ex.reads.end());
+  shell_dep_limits_t limits;
+  if (!workspace.limits(ex.source.size(), limits))
+    return false;
+  auto check = [&](size_t fact_count, projection &out, sequences &seq) {
+    shell_dep_graph_t graph;
+    shell_analysis_ir_t ir;
+    size_t stages;
+    if (shell_dep_graph_parse_entry_ir(ex.source.data(), ex.source.size(),
+                                       "/workspace", &limits, facts, fact_count,
+                                       &graph, &ir) != SHELL_DEP_OK ||
+        !shellsplit_test_depgraph_invariants(ex.source.data(), ex.source.size(),
+                                             SHELL_DEP_OK, &graph, &limits) ||
+        !inspect_ir(ex.source.data(), ex.source.size(), graph, ir, stages) ||
+        !project(graph, &ir, out) || out.argv != ex.argv ||
+        out.reads != ex.reads || out.negations != ex.negations ||
+        !assignment_log(ex, graph, out))
+      return fail("recursive scalar predicate truth table", ex.source);
+    sequences derived;
+    return (from_ir(ex.source.data(), ex.source.size(), ir, nullptr, derived) ==
+                SHELL_PROCESS_OK &&
+            shell_build_anomaly_netseqs_with_entry_scalars(
+                ex.source.data(), ex.source.size(), nullptr, facts, fact_count,
+                &seq.raw, &seq.typed, &seq.count) == SHELL_PROCESS_OK &&
+            derived.same(seq) && seq.matches_argv(ex.argv)) ||
+           fail("recursive predicate anomaly agreement", ex.source);
+  };
+  projection original;
+  sequences seq;
+  if (!check(unknown_b ? 1 : 2, original, seq))
+    return false;
+  if (unknown_b) {
+    for (const char *v : {static_cast<const char *>(nullptr), "", "a b", "*"}) {
+      facts[1] = {"B", v, 1, static_cast<uint32_t>(v ? strlen(v) : 0),
+                  SHELL_DEP_SCALAR_EXACT};
+      projection refined;
+      sequences concrete;
+      if (!check(2, refined, concrete) || original.edges != refined.edges ||
+          !seq.same(concrete))
+        return fail("decisive predicate changes under concrete refinement",
+                    ex.source);
+    }
   }
   return true;
 }

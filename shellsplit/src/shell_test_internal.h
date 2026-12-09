@@ -105,6 +105,13 @@ void shell_test_set_condition_result(shell_test_program_t *program,
  * leaves in this conditional program before any further state lookup. */
 void shell_test_forget_condition_presence(shell_test_program_t *program)
     SHELL_NONNULL(1);
+/* True only for a certain, error-free grammar containing scalar/string/
+ * decimal predicates and Boolean operators, with plain scalar names for
+ * presence queries. This excludes opaque, file, descriptor and array tests.
+ * Operator-looking data operands are excluded from this additional slice.
+ * Argument errors (e.g. invalid numeric values) are still evaluated. */
+bool shell_test_is_pure_scalar(const shell_test_program_t *program)
+    SHELL_NONNULL(1);
 unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context)
     SHELL_NONNULL(1, 2, 3);

@@ -632,6 +632,54 @@ void shell_test_forget_condition_presence(shell_test_program_t *program) {
       program->nodes[i].operation = TEST_OPAQUE;
 }
 
+/* A counted shortcut inside a general group can interpret a connector or
+ * parenthesis-looking data word differently from the outer grammar. Do not
+ * use such an ambiguous parse to prove exact SAIR reachability. This is a
+ * conservative restriction on the new static slice, not source admission. */
+static bool pure_scalar_data(const shell_test_value_t *word) {
+  return word->known &&
+         !shell_test_static_roles(word->value, word->value_length);
+}
+
+bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
+  if (program->uncertain || program->proven_error)
+    return false;
+  for (uint16_t i = 0; i < program->count; ++i) {
+    shell_test_node_t n = program->nodes[i];
+    switch (n.operation) {
+    case TEST_PRESENT:
+      if (!program->words[n.left].known ||
+          !shell_word_scalar_name(program->words[n.left].value,
+                                  program->words[n.left].value_length))
+        return false;
+      break;
+    case TEST_NONEMPTY:
+    case TEST_EMPTY:
+      if (!pure_scalar_data(&program->words[n.left]))
+        return false;
+      break;
+    case TEST_EQUAL:
+    case TEST_NOT_EQUAL:
+#define SCALAR_NUMERIC(kind, spelling) case TEST_NUMERIC_##kind:
+      SHELL_NUMERIC_COMPARISONS(SCALAR_NUMERIC)
+#undef SCALAR_NUMERIC
+      if (!pure_scalar_data(&program->words[n.left]) ||
+          !pure_scalar_data(&program->words[n.right]))
+        return false;
+      break;
+    case TEST_FALSE:
+    case TEST_TRUE:
+    case TEST_NOT:
+    case TEST_AND:
+    case TEST_OR:
+      break;
+    default:
+      return false;
+    }
+  }
+  return true;
+}
+
 unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
