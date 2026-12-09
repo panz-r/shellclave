@@ -22719,6 +22719,7 @@ typedef struct {
   unsigned predicates;
   bool matched;
   uint32_t matched_token;
+  uint64_t expected_files, expected_comparisons;
 } dep_test_observation_match_t;
 
 static bool
@@ -22732,6 +22733,8 @@ dep_test_observation_word_matches(const dep_test_observation_match_t *match,
 static void dep_match_test_file(const shell_test_value_t *word, unsigned tests,
                                 void *context) {
   dep_test_observation_match_t *match = context;
+  if (word->value_length)
+    match->expected_files |= UINT64_C(1) << word->token;
   if (tests == match->predicates &&
       dep_test_observation_word_matches(match, word, match->left)) {
     match->matched = true;
@@ -22743,6 +22746,7 @@ static void dep_match_test_comparison(const shell_test_value_t *left,
                                       const shell_test_value_t *right,
                                       unsigned predicates, void *context) {
   dep_test_observation_match_t *match = context;
+  match->expected_comparisons |= UINT64_C(1) << left->token;
   if (predicates == match->predicates &&
       dep_test_observation_word_matches(match, left, match->left) &&
       dep_test_observation_word_matches(match, right, match->right)) {
@@ -22751,12 +22755,11 @@ static void dep_match_test_comparison(const shell_test_value_t *left,
   }
 }
 
-static bool dep_static_test_observation_valid(const shell_dep_graph_t *graph,
-                                              const shell_dep_cmd_t *owner,
-                                              const shell_dep_doc_t *left,
-                                              const shell_dep_doc_t *right,
-                                              unsigned predicates,
-                                              uint64_t *used_operands) {
+static bool dep_static_test_observation_valid(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *owner,
+    const shell_dep_doc_t *left, const shell_dep_doc_t *right,
+    unsigned predicates, uint64_t *used_operands,
+    const uint64_t *used_comparisons) {
   if (owner->kind != SHELL_COMMAND_SIMPLE ||
       (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
       !owner->effective_command_known ||
@@ -22803,20 +22806,26 @@ static bool dep_static_test_observation_valid(const shell_dep_graph_t *graph,
   dep_test_observation_match_t match = {
       .owner = owner, .left = left, .right = right, .predicates = predicates};
   if (prepared && shell_test_compile(words, count, bracket, &program)) {
-    if (right)
+    if (right || !left)
       shell_test_observe_comparisons(&program, dep_match_test_comparison,
                                      &match);
-    else
+    if (!right)
       shell_test_observe_files(&program, dep_match_test_file, &match);
   } else {
     prepared = false;
   }
-  prepared &= !shell_source_scratch_exhausted();
+  prepared &=
+      !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
   shell_source_workspace_end(scope);
   shell_source_operation_end();
   shell_source_operation_restore(previous);
   if (!prepared)
     return true;
+  /* A null left operand requests a completeness proof: compare the
+   * grammar's observed occurrences against the already validated edges. */
+  if (!left)
+    return !(match.expected_files & ~*used_operands) &&
+           !(match.expected_comparisons & ~*used_comparisons);
   if (!match.matched)
     return false;
   /* A fully static test grammar visits each operand occurrence only once
@@ -23443,6 +23452,64 @@ static SHELL_NONNULL(1, 2, 5) bool dep_compound_file_observation_valid(
     }
   }
   return false;
+}
+
+/* Only literal filesystem primaries are admitted here. Their truth is
+ * either statically determined by empty operands or runtime-dependent;
+ * neither an expansion failure nor a prefix assignment can change which
+ * operands the bounded source replay establishes as potentially reached. */
+static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
+                                               const uint64_t *used) {
+  shell_conditional_t condition;
+  if (!dep_conditional_replay(cmd, &condition) ||
+      condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition.after != cmd->conditional_expression_length + 6)
+    return true;
+  bool required[SHELL_CONDITIONAL_MAX_NODES] = {false};
+  for (unsigned i = 0; i < condition.count; ++i) {
+    const shell_condition_node_t *node = &condition.nodes[i];
+    if (node->operation != SHELL_CONDITION_PRIMARY)
+      continue;
+    const shell_conditional_primary_t *primary = &node->primary;
+    bool unary = shell_conditional_file(primary->predicate);
+    bool binary = primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+                  primary->predicate <= SHELL_CONDITIONAL_FILE_SAME;
+    if ((!unary && !binary) || primary->operand_count != (unary ? 1u : 2u))
+      return true;
+    required[i] = binary;
+    for (unsigned side = 0; side < primary->operand_count; ++side) {
+      if (primary->operands[side] < 3 ||
+          primary->operands[side] - 3 > cmd->conditional_expression_length ||
+          primary->operand_lengths[side] > cmd->conditional_expression_length -
+                                               (primary->operands[side] - 3))
+        return true;
+      bool empty;
+      if (!shell_conditional_static_empty(
+              cmd->conditional_expression + primary->operands[side] - 3,
+              primary->operand_lengths[side], &empty))
+        return true;
+      if (unary)
+        required[i] = !empty;
+    }
+  }
+  bool reachable[SHELL_CONDITIONAL_MAX_NODES] = {false};
+  bool truth = false, total = false;
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(cmd->conditional_expression,
+                               cmd->conditional_expression_length);
+  (void)dep_compound_reach_walk(cmd, &condition, condition.root, reachable,
+                                &truth, &total);
+  bool proved =
+      !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  if (!proved)
+    return true;
+  for (unsigned i = 0; i < condition.count; ++i)
+    if (required[i] && reachable[i] &&
+        !(used[i / 64] & (UINT64_C(1) << (i % 64))))
+      return false;
+  return true;
 }
 
 /* Check the boundary spellings of a nonempty group span. */
@@ -25086,7 +25153,7 @@ typedef struct {
   const shell_dep_graph_t *graph;
   shell_avl_node_t *names;
   uint16_t *remaining;
-  uint32_t root, matched;
+  uint32_t root, matched, expected;
 } dep_parameter_read_replay_t;
 
 static void dep_match_parameter_read(const char *name, size_t length,
@@ -25094,6 +25161,7 @@ static void dep_match_parameter_read(const char *name, size_t length,
   dep_parameter_read_replay_t *replay = context;
   if (length > UINT32_MAX)
     return;
+  ++replay->expected;
   dep_token_t key = {name, (uint32_t)length};
   uint32_t match = 0;
   /* An out-of-capacity candidate performs a read-only lookup. */
@@ -25111,6 +25179,7 @@ static void dep_match_parameter_read(const char *name, size_t length,
  * retained observation document has exactly one ENV_READ edge. */
 static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                                          const dep_validation_index_t *index,
+                                         uint32_t isolated_command,
                                          shell_dep_graph_validation_t *result) {
   shell_avl_node_t names[SHELL_DEP_MAX_NODES];
   uint32_t roots[SHELL_DEP_MAX_NODES] = {0};
@@ -25129,9 +25198,10 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
     ++remaining[match - 1];
   }
   for (uint32_t i = 0; i < graph->node_count; ++i) {
-    if (!roots[i])
-      continue;
     const shell_dep_node_t *node = &graph->nodes[i];
+    if (!roots[i] && (i != isolated_command || node->type != SHELL_NODE_CMD ||
+                      node->cmd.kind != SHELL_COMMAND_CONDITIONAL))
+      continue;
     const shell_dep_cmd_t *cmd = &node->cmd;
     bool group = node->type == SHELL_NODE_GROUP;
     bool numeric = !group && cmd->kind == SHELL_COMMAND_CONDITIONAL &&
@@ -25148,7 +25218,8 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
       continue;
     uint32_t first = simple ? cmd->effective_command_token + 1 : 0;
     uint32_t count = simple ? cmd->token_count : numeric ? 2 : 1;
-    dep_parameter_read_replay_t replay = {graph, names, remaining, roots[i], 0};
+    dep_parameter_read_replay_t replay = {graph,    names, remaining,
+                                          roots[i], 0,     0};
     shell_source_operation_t previous = shell_source_operation_suspend();
     bool proved = true;
     for (uint32_t w = first; w < count && proved; ++w) {
@@ -25183,6 +25254,10 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
       dep_validation_error(
           result, "%s node %u: parameter reads exceed matching references",
           group ? "GROUP" : "CMD", i);
+    if (proved && i == isolated_command && (numeric || terminal) &&
+        !cmd->has_redirections && !cmd->group_depth &&
+        replay.expected != index->parameter_env_reads[i])
+      dep_validation_error(result, "CMD node %u: missing parameter read", i);
   }
 }
 
@@ -27203,7 +27278,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                  &physical_test_file_operands[e->from]) &&
              dep_static_test_observation_valid(
                  g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL,
-                 e->flags, &used_test_file_operands[e->from]);
+                 e->flags, &used_test_file_operands[e->from], NULL);
       if (ok) {
         /* An empty pathname is false without observing the filesystem.
          * Keep unresolved dynamic names conservative. */
@@ -27280,7 +27355,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                    g, &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
                    &g->nodes[right - 1].doc,
                    g->nodes[e->to].file_comparison.predicates,
-                   &used_test_compare_operands[e->from]);
+                   &used_test_compare_operands[e->from], NULL);
       }
       break;
     case SHELL_EDGE_FILE_LEFT:
@@ -27427,13 +27502,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     }
   }
 
-  if (r.valid)
-    dep_validate_parameter_reads(g, &index, &r);
-
-  /* A sole, redirect-free, static conditional cannot be skipped by an
-   * enclosing control construct or expansion. Its nonempty literal file
-   * operands therefore require the corresponding observation, not just
-   * agreement of any observation that happens to be retained. */
+  /* A sole, redirect-free command cannot be skipped by an
+   * enclosing control construct. For the narrowly proved static cases,
+   * require observations, not just agreement of edges that are retained. */
+  uint32_t isolated_command = UINT32_MAX;
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
     uint32_t sole = UINT32_MAX;
     bool isolated = true;
@@ -27448,7 +27520,45 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         isolated = false;
     }
     if (isolated && sole != UINT32_MAX) {
+      isolated_command = sole;
       const shell_dep_cmd_t *cmd = &g->nodes[sole].cmd;
+      if (cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->has_redirections &&
+          !cmd->group_depth && !index.command_assignment[sole]) {
+        if (dep_file_observer_valid(cmd, false) &&
+            !dep_static_test_observation_valid(
+                g, cmd, NULL, NULL, 0, &used_test_file_operands[sole],
+                &used_test_compare_operands[sole]))
+          dep_validation_error(
+              &r, "CMD node %u: missing test filesystem observation", sole);
+        /* Static literal argv words after the command produce ARG records
+         * regardless of builtin behavior. Export assignments are a separate
+         * document kind, so exclude export from this narrow proof. */
+        if (cmd->effective_command_known &&
+            cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            cmd->effective_command_token == 0 && cmd->token_count &&
+            shell_source_static_builtin_kind(cmd->tokens[0],
+                                             cmd->token_lens[0]) !=
+                SHELL_SOURCE_BUILTIN_EXPORT) {
+          for (uint32_t w = 1; w < cmd->token_count; ++w) {
+            dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
+            if (!shell_source_argument_has_dynamic_syntax(word.start,
+                                                          word.len) &&
+                token_looks_like_path(&word) &&
+                !((used_argument_tokens[sole] |
+                   resolved_argument_tokens[sole]) &
+                  (UINT64_C(1) << w)))
+              dep_validation_error(
+                  &r, "CMD node %u: missing literal ARG observation", sole);
+          }
+        }
+      }
+      if (cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->has_redirections &&
+          !cmd->group_depth && !cmd->conditional_unresolved &&
+          !cmd->conditional_operand_count &&
+          !dep_compound_static_files_complete(
+              cmd, used_conditional_observations[sole]))
+        dep_validation_error(
+            &r, "CMD node %u: missing compound filesystem observation", sole);
       bool unary = cmd->conditional_operand_count == 1 &&
                    shell_conditional_file(cmd->conditional_predicate);
       bool binary =
@@ -27458,21 +27568,28 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       if (cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->has_redirections &&
           !cmd->group_depth && !cmd->conditional_unresolved &&
           (unary || binary) && !index.conditional_observations[sole]) {
-        bool nonempty = true;
+        bool static_observation = true;
         for (uint32_t operand = 0; operand < cmd->conditional_operand_count;
              ++operand) {
           bool empty;
-          nonempty &= shell_conditional_static_empty(
-                          cmd->conditional_operands[operand],
-                          cmd->conditional_operand_lengths[operand], &empty) &&
-                      !empty;
+          /* Binary comparisons retain both operand facts even when one
+           * pathname is empty. In particular a -nt '' and '' -ot b can
+           * still observe the nonempty pathname. */
+          static_observation &=
+              shell_conditional_static_empty(
+                  cmd->conditional_operands[operand],
+                  cmd->conditional_operand_lengths[operand], &empty) &&
+              (binary || !empty);
         }
-        if (nonempty)
+        if (static_observation)
           dep_validation_error(
               &r, "CMD node %u: missing filesystem observation", sole);
       }
     }
   }
+
+  if (r.valid)
+    dep_validate_parameter_reads(g, &index, isolated_command, &r);
 
   /* In a complete flat graph with one brace/subshell group, static argv
    * and no expansion sites or descriptor operands, an execution span

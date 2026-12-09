@@ -18974,6 +18974,121 @@ TEST(nonalias_operands_skip_path_normalization) {
 
 /* Remove a node and its edges from the isolated fixtures below. These
  * fixtures have no group, time, or pipe endpoint indices to remap. */
+static void round8_remove_node(shell_dep_graph_t *graph, uint32_t node) {
+  ASSERT(node < graph->node_count);
+  for (uint32_t i = 0; i < graph->edge_count;) {
+    shell_dep_edge_t *edge = &graph->edges[i];
+    if (edge->from == node || edge->to == node) {
+      round5_remove_edge(graph, i);
+      continue;
+    }
+    if (edge->from > node)
+      --edge->from;
+    if (edge->to > node)
+      --edge->to;
+    ++i;
+  }
+  --graph->node_count;
+  memmove(graph->nodes + node, graph->nodes + node + 1,
+          (graph->node_count - node) * sizeof(graph->nodes[0]));
+}
+
+TEST(validation_rejects_missing_builtin_file_observation) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"test -f a", "[ -f a ]", "test -f a -a -f b"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    round5_remove_edge(&graph, round4_edge(&graph, SHELL_EDGE_FILE_TEST));
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("test a -nt b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  ASSERT(edge != UINT32_MAX);
+  round8_remove_node(&graph, graph.edges[edge].to);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("test -f ''", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_compound_file_observation) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ -f a && -f b ]]", "[[ -f a || -f b ]]",
+                           "[[ a -nt b && -f c ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    round5_remove_edge(&graph, round4_edge(&graph, SHELL_EDGE_FILE_TEST));
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *controls[] = {"[[ -f '' && -f b ]]", "[[ '' -nt b && -f c ]]",
+                            "[[ -f $x && -f b ]]",
+                            "false && [[ -f a && -f b ]]"};
+  for (size_t i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+    ASSERT(parse(controls[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_numeric_read) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x -eq 1 ]]", "[[ x+x -eq 1 ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX);
+    round8_remove_node(&graph, graph.edges[edge].from);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_terminal_read) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ -t \"$fd\" ]]", "[[ -t \"${fd}${fd}\" ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX);
+    round8_remove_node(&graph, graph.edges[edge].from);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_literal_argument) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat /a", "cat /a /a", "cat './a'"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    round5_remove_edge(&graph, round4_edge(&graph, SHELL_EDGE_ARG));
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("export X=/a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_empty_operand_comparison) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"[[ a -nt '' ]]", "[[ '' -ot b ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.nodes[0].cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN);
+    graph.node_count = 1;
+    graph.edge_count = 0;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -18994,6 +19109,12 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_plain_cwd_absolute_disagreement);
   RUN(validation_rejects_missing_static_file_observation);
   RUN(validation_rejects_missing_plain_standard_routes);
+  RUN(validation_rejects_missing_builtin_file_observation);
+  RUN(validation_rejects_missing_compound_file_observation);
+  RUN(validation_rejects_missing_numeric_read);
+  RUN(validation_rejects_missing_terminal_read);
+  RUN(validation_rejects_missing_literal_argument);
+  RUN(validation_rejects_missing_empty_operand_comparison);
   RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(loop_replay_normalizes_initial_cwd_once);
