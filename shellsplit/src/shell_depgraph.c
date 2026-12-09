@@ -27386,6 +27386,50 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
   if (r.valid)
     dep_validate_parameter_reads(g, &index, &r);
 
+  /* A sole, redirect-free, static conditional cannot be skipped by an
+   * enclosing control construct or expansion. Its nonempty literal file
+   * operands therefore require the corresponding observation, not just
+   * agreement of any observation that happens to be retained. */
+  if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+    uint32_t sole = UINT32_MAX;
+    bool isolated = true;
+    for (uint32_t i = 0; i < g->node_count && isolated; ++i) {
+      const shell_dep_node_t *node = &g->nodes[i];
+      if (node->type == SHELL_NODE_CMD) {
+        isolated = sole == UINT32_MAX;
+        sole = i;
+      } else if (node->type == SHELL_NODE_GROUP ||
+                 node->type == SHELL_NODE_ENDPOINT ||
+                 node->type == SHELL_NODE_TIME)
+        isolated = false;
+    }
+    if (isolated && sole != UINT32_MAX) {
+      const shell_dep_cmd_t *cmd = &g->nodes[sole].cmd;
+      bool unary = cmd->conditional_operand_count == 1 &&
+                   shell_conditional_file(cmd->conditional_predicate);
+      bool binary =
+          cmd->conditional_operand_count == 2 &&
+          cmd->conditional_predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+          cmd->conditional_predicate <= SHELL_CONDITIONAL_FILE_SAME;
+      if (cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->has_redirections &&
+          !cmd->group_depth && !cmd->conditional_unresolved &&
+          (unary || binary) && !index.conditional_observations[sole]) {
+        bool nonempty = true;
+        for (uint32_t operand = 0; operand < cmd->conditional_operand_count;
+             ++operand) {
+          bool empty;
+          nonempty &= shell_conditional_static_empty(
+                          cmd->conditional_operands[operand],
+                          cmd->conditional_operand_lengths[operand], &empty) &&
+                      !empty;
+        }
+        if (nonempty)
+          dep_validation_error(
+              &r, "CMD node %u: missing filesystem observation", sole);
+      }
+    }
+  }
+
   /* In a complete flat graph with one brace/subshell group, static argv
    * and no expansion sites or descriptor operands, an execution span
    * inside the group must be one of its direct members. */
