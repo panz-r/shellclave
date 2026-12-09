@@ -25646,6 +25646,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
 
   uint32_t previous_command_ordinal = 0;
   uint32_t previous_command_node = UINT32_MAX;
+  uint32_t replay_command_count = 0;
   bool command_seen = false;
   for (uint32_t i = 0;
        i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
@@ -25685,14 +25686,28 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            !dep_validation_replay_target(&n->cmd)))
         dep_validation_error(&r, "CMD node %u: inadmissible replay metadata",
                              i);
-      /* Every published replay segment is joined from the final command of
-       * the preceding segment to its first command by exactly one SEQ. */
-      if (ordinal > 1 && previous_command_ordinal != ordinal &&
-          (previous_command_node == UINT32_MAX ||
-           index.list_predecessor_node[i] != previous_command_node + 1 ||
-           !(index.list_successors[previous_command_node] & 1u)))
-        dep_validation_error(&r, "CMD node %u: missing replay segment bridge",
-                             i);
+      if (ordinal && ++replay_command_count > DEP_SCRIPT_UNROLL_LIMIT)
+        dep_validation_error(&r, "CMD node %u: replay stage limit exceeded", i);
+      /* Replay is a complete linear chain of commands, not just a chain
+       * between segments. Within a segment only SEQ and PIPE are admitted;
+       * across segment boundaries only SEQ is admitted. No redirect can
+       * erase a pipe's effective byte edge in the admitted subset. */
+      if (ordinal) {
+        bool linked = !command_seen;
+        if (command_seen)
+          for (uint32_t edge = index.control_head[previous_command_node];
+               edge != UINT32_MAX; edge = index.control_next[edge]) {
+            DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
+            const shell_dep_edge_t *relation = &g->edges[edge];
+            linked |=
+                relation->to == i && (relation->type == SHELL_EDGE_SEQ ||
+                                      (ordinal == previous_command_ordinal &&
+                                       relation->type == SHELL_EDGE_PIPE));
+          }
+        if (!linked || index.control_indegree[i] != (command_seen ? 1u : 0u))
+          dep_validation_error(
+              &r, "CMD node %u: missing or invalid replay link", i);
+      }
       previous_command_ordinal = ordinal;
       previous_command_node = i;
       command_seen = true;
@@ -25981,6 +25996,31 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                 n->cmd.tokens[j], n->cmd.token_lens[j],
                 j == 0 && n->cmd.kind == SHELL_COMMAND_SIMPLE, true))
           dep_validation_error(&r, "CMD node %u: invalid argv word span", i);
+      }
+      if (ordinal) {
+        const shell_dep_cmd_t *cmd = &n->cmd;
+        bool admitted = false;
+        if (cmd->token_count && cmd->tokens[0] && cmd->token_lens[0]) {
+          dep_token_t word = {cmd->tokens[0], cmd->token_lens[0]};
+          if (dep_token_static_equals(&word, "break")) {
+            admitted = cmd->token_count == 1 &&
+                       !index.pipe_predecessor_node[i] &&
+                       !index.pipe_successor_node[i];
+            for (uint32_t edge = index.control_head[i]; edge != UINT32_MAX;
+                 edge = index.control_next[edge]) {
+              DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
+              if (g->nodes[g->edges[edge].to].execution_ordinal == ordinal)
+                admitted = false;
+            }
+          } else {
+            admitted = dep_for_stable_command(&word);
+          }
+        }
+        if (!admitted || !cmd->effective_command_known ||
+            cmd->effective_command_token != 0 ||
+            cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+          dep_validation_error(&r, "CMD node %u: inadmissible replay command",
+                               i);
       }
       const char *occurrence = dep_execution_occurrence(n);
       if (occurrence) {
@@ -26883,6 +26923,20 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     }
   }
 
+  if (replay_command_count)
+    for (uint32_t i = 0;
+         i < g->node_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
+         ++i) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
+      const shell_dep_node_t *node = &g->nodes[i];
+      if (node->type != SHELL_NODE_CMD &&
+          !(node->type == SHELL_NODE_FD && !node->execution_ordinal &&
+            node->fd.number <= 2) &&
+          !(node->type == SHELL_NODE_DOC && node->execution_ordinal &&
+            node->doc.kind == SHELL_DOC_FILE))
+        dep_validation_error(&r, "node %u: resource outside replay subset", i);
+    }
+
   /* Replay assigns at the next segment ordinal, including a possible
    * assignment at script exit. A later ordinal cannot be published. */
   if (g->scalar_assignment_count &&
@@ -26924,6 +26978,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     if (e->type > SHELL_EDGE_FILE_RIGHT || e->dir > SHELL_DIR_UNDIR) {
       dep_validation_edge_error(&r, i, "invalid edge type %u or direction %u",
                                 e->type, e->dir);
+      continue;
+    }
+
+    if (replay_command_count && e->type != SHELL_EDGE_SEQ &&
+        e->type != SHELL_EDGE_PIPE && e->type != SHELL_EDGE_ARG &&
+        e->type != SHELL_EDGE_READ && e->type != SHELL_EDGE_WRITE) {
+      dep_validation_edge_error(&r, i, "edge outside replay subset");
       continue;
     }
 

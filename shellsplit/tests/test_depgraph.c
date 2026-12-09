@@ -18994,6 +18994,99 @@ static void round8_remove_node(shell_dep_graph_t *graph, uint32_t node) {
           (graph->node_count - node) * sizeof(graph->nodes[0]));
 }
 
+/* A replay ordinal is a promise of the bounded-lowering subset, not an
+ * arbitrary label that makes ordinary shell topology into replay. Start from
+ * genuine graphs and alter only the externally supplied ordinal metadata. */
+TEST(validation_rejects_ordinary_topology_as_replay) {
+  static const char *const sources[] = {
+      "cd /tmp",        "read x",           "$x foo",           "x=1",
+      "echo $(true)",   "false && echo ok", "false || echo ok", "break 2",
+      "break; echo ok", "X=y echo ok",
+  };
+  shell_dep_graph_t graph;
+  for (size_t k = 0; k < sizeof(sources) / sizeof(*sources); ++k) {
+    ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type == SHELL_NODE_CMD ||
+          (node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE))
+        node->execution_ordinal = 1;
+    }
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_replay_links) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    shell_dep_edge_type_t edge;
+  } cases[] = {{"for i in a; do echo a; echo b; done", SHELL_EDGE_SEQ},
+               {"for i in a; do : | true; done", SHELL_EDGE_PIPE}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, cases[i].edge);
+    ASSERT(edge != UINT32_MAX);
+    round5_remove_edge(&graph, edge);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+/* Several stages can share an ordinal; the ordinal bound alone cannot
+ * establish the global replay stage bound. */
+TEST(validation_rejects_excess_replay_stages) {
+  char source[512];
+  char *cursor = source;
+  cursor += sprintf(cursor, "for i in a; do :");
+  for (unsigned k = 1; k < DEP_SCRIPT_UNROLL_LIMIT - 1; ++k)
+    cursor += sprintf(cursor, " | :");
+  cursor += sprintf(cursor, "; done; while false; do ");
+  const char *extra = cursor;
+  sprintf(cursor, ":; done");
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int last = find_nth_cmd(&graph, DEP_SCRIPT_UNROLL_LIMIT - 1);
+  ASSERT(last >= 0);
+  ASSERT(find_nth_cmd(&graph, DEP_SCRIPT_UNROLL_LIMIT) < 0);
+  uint32_t bridge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_SEQ &&
+        graph.edges[i].to == (uint32_t)last)
+      bridge = i;
+  ASSERT(bridge != UINT32_MAX);
+  ASSERT(graph.node_count < SHELL_DEP_MAX_NODES);
+  uint32_t next = graph.node_count++;
+  graph.nodes[next] = graph.nodes[last];
+  graph.nodes[next].cmd.tokens[0] = extra;
+  graph.nodes[next].cmd.token_lens[0] = 1;
+  uint32_t edges = graph.edge_count;
+  for (uint32_t i = 0; i < edges; ++i) {
+    shell_dep_edge_t edge = graph.edges[i];
+    if (edge.from == (uint32_t)last && edge.type == SHELL_EDGE_WRITE)
+      edge.from = next;
+    else if (edge.to == (uint32_t)last && edge.type == SHELL_EDGE_READ)
+      edge.to = next;
+    else
+      continue;
+    ASSERT(graph.edge_count < SHELL_DEP_MAX_EDGES);
+    graph.edges[graph.edge_count++] = edge;
+  }
+  shell_dep_edge_t seq = graph.edges[bridge];
+  seq.from = (uint32_t)last;
+  seq.to = next;
+  ASSERT(graph.edge_count < SHELL_DEP_MAX_EDGES);
+  graph.edges[graph.edge_count++] = seq;
+  ASSERT(graph.nodes[next].execution_ordinal ==
+         graph.nodes[last].execution_ordinal);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_special_replay_assignments) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in a; do echo \"$i\"; done", &graph) == SHELL_DEP_OK);
@@ -19381,6 +19474,9 @@ int main(int argc, char **argv) {
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
   RUN(cwd_index_lengths_survive_child_joins);
+  RUN(validation_rejects_ordinary_topology_as_replay);
+  RUN(validation_rejects_missing_replay_links);
+  RUN(validation_rejects_excess_replay_stages);
   RUN(validation_rejects_special_replay_assignments);
   RUN(resolved_identity_preserves_layout);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -19432,6 +19528,9 @@ int main(int argc, char **argv) {
   RUN(document_constructors_reset_execution_ordinal);
   RUN(loop_invalid_cwd_capacity_is_input_error);
   RUN(validation_rejects_malformed_scalar_assignments);
+  RUN(validation_rejects_ordinary_topology_as_replay);
+  RUN(validation_rejects_missing_replay_links);
+  RUN(validation_rejects_excess_replay_stages);
   RUN(validation_rejects_special_replay_assignments);
   RUN(validation_rejects_cross_occurrence_argument_document);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
