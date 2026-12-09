@@ -6371,6 +6371,14 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     if (compound_body && (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
                           token.type == SHELL_TOKEN_CONDITIONAL_COMMAND))
       expect_command = true;
+    /* A loop's do following a completed compound starts a new list even
+     * without a separator token. Do not retain it in the condition record. */
+    if (after_compound && full_loop_introducer(&temp_state, &token)) {
+      expect_command = true;
+      loop_header_pending = false;
+      pipeline_start = true;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(true);
+    }
     if ((expect_command || after_compound || compound_body) &&
         full_if_keyword_syntax(input, input_length, &token, &temp_state,
                                &if_context)) {
@@ -6606,6 +6614,17 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     if (compound_body && (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
                           token.type == SHELL_TOKEN_CONDITIONAL_COMMAND))
       expect_command = true;
+    if (after_compound && full_loop_introducer(&state, &token)) {
+      expect_command = true;
+      loop_header_pending = false;
+      pipeline_start = true;
+      pipeline_prefix = shell_pipeline_prefix_state_initial(true);
+      pipeline_scope_time_mode = SHELL_PIPE_TIME_NONE;
+      pipeline_scope_negation_count = 0;
+      pipeline_modifier_token_count = 0;
+      group_tail_active = false;
+      detached_tail_active = false;
+    }
     const expansion_features_t *heredoc_body = NULL;
     if (token.type == SHELL_TOKEN_HEREDOC) {
       /* The first declaration of a line frames every body of that line. */

@@ -11420,6 +11420,164 @@ static bool round13_opaque_operand_pattern_subshell(void) {
                                  SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL);
 }
 
+/* A received do at a compound boundary belongs to the new loop-body
+ * record, not the condition. Check source ownership as well as metadata. */
+static bool round14_loop_record(const char *source, const char *body,
+                                size_t count_expected,
+                                shell_command_kind_t condition_kind,
+                                uint8_t condition_group, bool condition_closes,
+                                shell_command_kind_t body_kind,
+                                shell_pipeline_time_mode_t time_mode,
+                                unsigned negations, shell_pipe_mode_t pipe,
+                                bool variables, bool globs, bool background,
+                                shell_token_type_t body_token) {
+  CHECK(round3_admission(source, true));
+  const char *body_start = strstr(source, body);
+  CHECK(body_start != NULL);
+  size_t position = (size_t)(body_start - source);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  bool ok = shell_tokenize_commands(source, strlen(source), &commands,
+                                    &count) == SHELL_TOKENIZE_OK;
+  bool found = false;
+  ok &= count == count_expected;
+  for (size_t i = 1; i < count; ++i) {
+    const shell_command_t *b = &commands[i], *c = &commands[i - 1];
+    if (!b->token_count || b->tokens[0].position != position)
+      continue;
+    found = true;
+    ok &= c->end_pos <= position && b->start_pos == position;
+    ok &= b->tokens[0].length == 2 && memcmp(b->tokens[0].start, "do", 2) == 0;
+    ok &= c->kind == condition_kind && c->group_kinds == condition_group &&
+          c->group_depth == (condition_group ? 1u : 0u) &&
+          c->ends_group == condition_closes;
+    ok &= c->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+          c->pipeline_negation_count == 0 && !c->pipeline_negated &&
+          c->pipe_output_mode == SHELL_PIPE_MODE_NONE && !c->has_background;
+    if (condition_group == SHELL_GROUP_SUBSHELL)
+      ok &= !c->has_variables && !c->has_globs;
+    ok &= b->kind == body_kind && b->group_depth == 0 && b->group_kinds == 0;
+    ok &= b->pipeline_time_mode == time_mode &&
+          b->pipeline_negation_count == negations &&
+          b->pipeline_negated == (negations % 2 != 0) &&
+          b->pipe_output_mode == pipe;
+    ok &= b->has_variables == variables && b->has_globs == globs &&
+          b->has_background == background;
+    bool owns_body_token = false;
+    for (size_t j = 0; j < b->token_count; ++j) {
+      const shell_token_t *t = &b->tokens[j];
+      ok &= t->position >= position && t->group_depth == 0;
+      if (j != 0 && t->type == body_token)
+        owns_body_token = true;
+    }
+    ok &= owns_body_token;
+    break;
+  }
+  shell_commands_free(commands, count);
+  CHECK(ok && found);
+  return true;
+}
+
+static bool round14_loop_subshell_glob(void) {
+  return round14_loop_record(
+      "while (:) do a[|]; done", "do a[", 4, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, false, true, false, SHELL_TOKEN_GLOB);
+}
+
+static bool round14_until_subshell_boundary(void) {
+  return round14_loop_record(
+      "until (:) do :; done", "do :;", 4, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, false, false, false, SHELL_TOKEN_COMMAND);
+}
+
+static bool round14_loop_condition_kind(void) {
+  return round14_loop_record("while (:) do [[ x ]]; done", "do [[", 4,
+                             SHELL_COMMAND_SIMPLE, SHELL_GROUP_SUBSHELL, true,
+                             SHELL_COMMAND_CONDITIONAL, SHELL_PIPE_TIME_NONE, 0,
+                             SHELL_PIPE_MODE_NONE, false, false, false,
+                             SHELL_TOKEN_CONDITIONAL_COMMAND);
+}
+
+static bool round14_loop_arithmetic_condition(void) {
+  return round14_loop_record(
+      "while ((x)) do :; done", "do :;", 3, SHELL_COMMAND_ARITHMETIC,
+      SHELL_GROUP_NONE, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, false, false, false, SHELL_TOKEN_COMMAND);
+}
+
+static bool round14_loop_conditional_then_arithmetic(void) {
+  return round14_loop_record(
+      "while [[ x ]] do ((y)); done", "do ((", 3, SHELL_COMMAND_CONDITIONAL,
+      SHELL_GROUP_NONE, true, SHELL_COMMAND_ARITHMETIC, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, true, false, false, SHELL_TOKEN_ARITHMETIC_COMMAND);
+}
+
+static bool round14_arithmetic_for_boundary(void) {
+  return round14_loop_record(
+      "for ((i=0;i<1;i++)) do :; done", "do :;", 3, SHELL_COMMAND_ARITHMETIC,
+      SHELL_GROUP_NONE, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, false, false, false, SHELL_TOKEN_COMMAND);
+}
+
+static bool round14_nested_loop_boundary(void) {
+  return round14_loop_record("while while :; do :; done do echo body; done",
+                             "do echo body", 5, SHELL_COMMAND_SIMPLE,
+                             SHELL_GROUP_NONE, false, SHELL_COMMAND_SIMPLE,
+                             SHELL_PIPE_TIME_NONE, 0, SHELL_PIPE_MODE_NONE,
+                             false, false, false, SHELL_TOKEN_COMMAND);
+}
+
+static bool round14_loop_body_timing(void) {
+  return round14_loop_record(
+      "while (:) do time -p :; done", "do time", 4, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_POSIX,
+      0, SHELL_PIPE_MODE_NONE, false, false, false, SHELL_TOKEN_PIPE_TIME);
+}
+
+static bool round14_loop_body_negation(void) {
+  return round14_loop_record(
+      "while (:) do ! :; done", "do !", 4, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 1,
+      SHELL_PIPE_MODE_NONE, false, false, false, SHELL_TOKEN_PIPE_NEGATE);
+}
+
+static bool round14_loop_body_variables(void) {
+  return round14_loop_record(
+      "while (:) do a=$x; done", "do a=", 4, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, true, false, false, SHELL_TOKEN_COMMAND);
+}
+
+static bool round14_loop_body_redirect(void) {
+  return round14_loop_record(
+      "while (:) do >f; done", "do >", 4, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, false, false, false, SHELL_TOKEN_REDIRECT_OUT);
+}
+
+static bool round14_loop_body_heredoc(void) {
+  return round14_loop_record(
+      "while (:) do cat <<E\nhi\nE\ndone", "do cat", 4, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, false, false, false, SHELL_TOKEN_HEREDOC);
+}
+
+static bool round14_loop_body_pipeline(void) {
+  return round14_loop_record(
+      "while (:) do : | :; done", "do : |", 5, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_STDOUT, false, false, false, SHELL_TOKEN_PIPE);
+}
+
+static bool round14_loop_body_background(void) {
+  return round14_loop_record(
+      "while (:) do : & done", "do : &", 4, SHELL_COMMAND_SIMPLE,
+      SHELL_GROUP_SUBSHELL, true, SHELL_COMMAND_SIMPLE, SHELL_PIPE_TIME_NONE, 0,
+      SHELL_PIPE_MODE_NONE, false, false, true, SHELL_TOKEN_BACKGROUND);
+}
+
 static bool round14_translated_body_pipe(void) {
   return round3_admission("echo \"${0:+$'$(printf ch\\x69ld)'$(|)}\"", false);
 }
@@ -11504,6 +11662,21 @@ int main(void) {
       {"round13 opaque operand if", round13_opaque_operand_if},
       {"round13 opaque operand pattern subshell",
        round13_opaque_operand_pattern_subshell},
+      {"round14 loop subshell glob", round14_loop_subshell_glob},
+      {"round14 until subshell boundary", round14_until_subshell_boundary},
+      {"round14 loop condition kind", round14_loop_condition_kind},
+      {"round14 loop arithmetic condition", round14_loop_arithmetic_condition},
+      {"round14 loop conditional then arithmetic",
+       round14_loop_conditional_then_arithmetic},
+      {"round14 arithmetic for boundary", round14_arithmetic_for_boundary},
+      {"round14 nested loop boundary", round14_nested_loop_boundary},
+      {"round14 loop body timing", round14_loop_body_timing},
+      {"round14 loop body negation", round14_loop_body_negation},
+      {"round14 loop body variables", round14_loop_body_variables},
+      {"round14 loop body redirect", round14_loop_body_redirect},
+      {"round14 loop body heredoc", round14_loop_body_heredoc},
+      {"round14 loop body pipeline", round14_loop_body_pipeline},
+      {"round14 loop body background", round14_loop_body_background},
       {"round14 translated body pipe", round14_translated_body_pipe},
       {"round14 translated body redirect", round14_translated_body_redirect},
       {"round14 translated body parameter", round14_translated_body_parameter},
