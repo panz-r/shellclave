@@ -290,6 +290,21 @@ bool next_boundaries(arena &workspace) {
       !expect_status(exact + "; :", limits, SHELL_DEP_EUNMODELED))
     return false;
 
+  example parameters;
+  parameters.source = "for x in '' a; do cat \"${x:-p/a}\" \"${x-p/a}\" "
+                      "\"${x:+p/b}\" \"${x+p/b}\" \"${x:-}\" \"${x+}\"; done";
+  parameters.assign("x", "");
+  parameters.command({"cat", "p/a", "", "", "p/b", "", ""});
+  parameters.assign("x", "a");
+  parameters.command({"cat", "a", "a", "p/b", "p/b", "a", ""});
+  if (!generated(parameters, workspace, true))
+    return false;
+  example selected_operand;
+  selected_operand.source = "for x in 'a b'; do cat ${x:+p/a}; done";
+  selected_operand.assign("x", "a b");
+  selected_operand.command({"cat", "p/a"});
+  if (!generated(selected_operand, workspace, true))
+    return false;
   example negated;
   negated.source = "for x in a b; do if true; ! true; then cat never; "
                    "else ! ! cat \"$x\"; fi; done";
@@ -325,6 +340,24 @@ bool next_boundaries(arena &workspace) {
     return false;
 
   const char *rejected[] = {
+      "for x in a; do \"cd\" /tmp; done",
+      "for x in a; do \"read\" x; done",
+      "for x in cat; do \"$x\" file; done",
+      "for x in a; do '' file; done",
+      "for x in a; do 'cat file'; done",
+      "for x in a; do break +0; done",
+      "for x in a; do continue 02; done",
+      "for x in a; do continue 1x; done",
+      "for x in a; do break 01 1; done",
+      "for x in a; do cat \"${unknown:-p/a}\"; done",
+      "for x in a; do cat \"${x:=p/a}\"; done",
+      "for x in a; do cat \"${x:?p/a}\"; done",
+      "for x in a; do cat \"${x:-$(echo a)}\"; done",
+      "for x in a; do cat \"${x:-$x}\"; done",
+      "for x in a; do cat \"${x:-a b}\"; done",
+      "for x in a; do cat ${x:+*}; done",
+      "for x in ''; do cat ${x:+p/a}; done",
+      "for x in a; do cat ${x:+}; done",
       "for x in a; do \"break\" 0; done",
       "for x in 1; do continue \"$x\"; done",
       "for x in a; do ! break; done",
@@ -335,15 +368,6 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do if : & true; then :; fi; done",
       "for x in a; do if read x; true; then :; fi; done",
       "while ! false; do :; done",
-      "for x in a; do \"cd\" /tmp; done",
-      "for x in a; do \"read\" x; done",
-      "for x in cat; do \"$x\" file; done",
-      "for x in a; do '' file; done",
-      "for x in a; do 'cat file'; done",
-      "for x in a; do break +0; done",
-      "for x in a; do continue 02; done",
-      "for x in a; do continue 1x; done",
-      "for x in a; do break 01 1; done",
       "for x in a; do :; done && cat yes",
       "for x in a; do :; done | cat",
       "for x in a; do :; done >file",
@@ -404,13 +428,17 @@ int main() {
     auto transfers = sair_test::generate_transfers(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(transfers, workspace, true) ||
+    auto parameters = sair_test::generate_parameters(
+        static_cast<uint8_t>(form), static_cast<uint8_t>(form),
+        static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(parameters, workspace, true) ||
+        !sair_test::generated(transfers, workspace, true) ||
         !sair_test::generated(ex, workspace, true) ||
         !sair_test::generated(next, workspace, true)) {
       fprintf(stderr, "generated selector %u\n", form);
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (768 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (1024 generated cases and fixed boundaries)");
   return 0;
 }
