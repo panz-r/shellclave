@@ -10233,6 +10233,109 @@ static bool round8_loop_arithmetic_for(void) {
 
 /* The pending body starts a new record before its first executable word.
  * Reserved-word tokens remain structural, not argv entries. */
+static bool round8_pending_if_records(const char *source) {
+  CHECK(round3_admission(source, true));
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = count == 3;
+  if (ok) {
+    ok &= commands[0].group_depth == 0 && commands[0].group_kinds == 0 &&
+          commands[0].end_pos == (size_t)(strstr(source, "if :") - source);
+    for (size_t i = 1; i < count; ++i) {
+      shell_command_t *cmd = &commands[i];
+      ok &= cmd->group_depth == 1 && cmd->group_kinds == SHELL_GROUP_IF &&
+            cmd->has_groups && cmd->ends_group == (i == 2) &&
+            cmd->token_count == 2;
+      if (cmd->token_count == 2)
+        ok &= cmd->tokens[0].type == SHELL_TOKEN_COMMAND &&
+              cmd->tokens[0].length == 1 && cmd->tokens[0].start[0] == ':' &&
+              cmd->tokens[0].group_depth == 1 &&
+              cmd->tokens[0].group_kinds == SHELL_GROUP_IF &&
+              cmd->tokens[1].type == SHELL_TOKEN_SEMICOLON;
+    }
+  }
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
+static bool round8_named_coproc_if(void) {
+  return round8_pending_if_records("coproc W if :; then :; fi");
+}
+
+static bool round8_unnamed_coproc_if(void) {
+  return round8_pending_if_records("coproc if :; then :; fi");
+}
+
+static bool round8_keyword_function_if(void) {
+  return round8_pending_if_records("function f if :; then :; fi");
+}
+
+/* Diagnostic allocation may retain an unfinished case, but must never
+ * reinterpret its comments as source tokens. */
+static bool round8_case_comment(const char *source,
+                                shell_token_type_t terminator) {
+  size_t length = strlen(source);
+  size_t comment = (size_t)(strchr(source, '#') - source);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, length, NULL));
+  bool raw_terminator = false;
+  while (shell_tokenizer_next(&state, &token)) {
+    CHECK(token.position + token.length <= comment);
+    raw_terminator |= token.type == terminator;
+  }
+  CHECK(raw_terminator);
+  CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_EPARSE);
+  CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_OK);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = count > 0, found = false;
+  for (size_t i = 0; i < count; ++i)
+    for (size_t j = 0; j < commands[i].token_count; ++j) {
+      const shell_token_t *t = &commands[i].tokens[j];
+      ok &= t->position + t->length <= comment;
+      found |= t->type == terminator;
+    }
+  shell_commands_free(commands, count);
+  CHECK(ok && found);
+  return true;
+}
+
+static bool round8_case_terminate_comment(void) {
+  return round8_case_comment("case x in x) :;;# esac",
+                             SHELL_TOKEN_CASE_TERMINATE);
+}
+
+static bool round8_case_fallthrough_comment(void) {
+  return round8_case_comment("case x in x) :;&# ignored",
+                             SHELL_TOKEN_CASE_FALLTHROUGH);
+}
+
+static bool round8_case_test_next_comment(void) {
+  return round8_case_comment("case x in x) :;;&# ignored",
+                             SHELL_TOKEN_CASE_TEST_NEXT);
+}
+
+static bool round8_case_comment_heredoc(void) {
+  return round8_case_comment("case x in x) :;;# <<E",
+                             SHELL_TOKEN_CASE_TERMINATE);
+}
+
+static bool round8_case_comment_invalid_child(void) {
+  return round8_case_comment("case x in x) :;;&# $(|)",
+                             SHELL_TOKEN_CASE_TEST_NEXT);
+}
+
+static bool round8_case_comment_continuation(void) {
+  return round8_case_comment("case x in x) :;;&\\\n# esac",
+                             SHELL_TOKEN_CASE_TEST_NEXT);
+}
+
 static bool round9_case_close_scalar_assignment(void) {
   return check_case_lexical_features(
       "echo $(if case x in x) :;; esac then a=*; fi)",
@@ -10332,6 +10435,39 @@ static bool round9_case_close_loop_body(void) {
       SHELL_FEAT_GLOBS, 0, 0);
 }
 
+static bool round9_case_close_then_loop(void) {
+  return round3_admission(
+      "if case x in x) :;; esac then while :; do :; done; fi", true);
+}
+
+static bool round9_case_close_then_function(void) {
+  return round3_admission("if case x in x) :;; esac then f() { :; }; fi", true);
+}
+
+static bool round9_brace_close_then_loop(void) {
+  return round3_admission("if { :; } then while :; do :; done; fi", true);
+}
+
+static bool round9_brace_close_then_function(void) {
+  return round3_admission("if { :; } then f() { :; }; fi", true);
+}
+
+static bool round9_group_close_then_function(void) {
+  return round3_admission("if ( : ) then f() { :; }; fi", true);
+}
+
+static bool round9_arithmetic_close_then_loop(void) {
+  return round3_admission("if ((x)) then while :; do :; done; fi", true);
+}
+
+static bool round9_conditional_close_then_loop(void) {
+  return round3_admission("if [[ x ]] then while :; do :; done; fi", true);
+}
+
+static bool round9_if_close_then_function(void) {
+  return round3_admission("if if :; then :; fi then f() { :; }; fi", true);
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -10357,6 +10493,15 @@ int main(void) {
       {"round9 case close else", round9_case_close_else},
       {"round9 case close elif", round9_case_close_elif},
       {"round9 case close loop body", round9_case_close_loop_body},
+      {"round9 case close then loop", round9_case_close_then_loop},
+      {"round9 case close then function", round9_case_close_then_function},
+      {"round9 brace close then loop", round9_brace_close_then_loop},
+      {"round9 brace close then function", round9_brace_close_then_function},
+      {"round9 group close then function", round9_group_close_then_function},
+      {"round9 arithmetic close then loop", round9_arithmetic_close_then_loop},
+      {"round9 conditional close then loop",
+       round9_conditional_close_then_loop},
+      {"round9 if close then function", round9_if_close_then_function},
       {"round8 loop conditional", round8_loop_conditional},
       {"round8 loop arithmetic", round8_loop_arithmetic},
       {"round8 loop array", round8_loop_array},
@@ -10369,6 +10514,15 @@ int main(void) {
       {"round8 loop array index value", round8_loop_array_index_value},
       {"round8 loop parameter assignment", round8_loop_parameter_assignment},
       {"round8 loop arithmetic for", round8_loop_arithmetic_for},
+      {"round8 named coproc if", round8_named_coproc_if},
+      {"round8 unnamed coproc if", round8_unnamed_coproc_if},
+      {"round8 keyword function if", round8_keyword_function_if},
+      {"round8 case terminate comment", round8_case_terminate_comment},
+      {"round8 case fallthrough comment", round8_case_fallthrough_comment},
+      {"round8 case test next comment", round8_case_test_next_comment},
+      {"round8 case comment heredoc", round8_case_comment_heredoc},
+      {"round8 case comment invalid child", round8_case_comment_invalid_child},
+      {"round8 case comment continuation", round8_case_comment_continuation},
       {"round7 nested unary extglob", round7_nested_unary_extglob},
       {"round7 nested lhs extglob", round7_nested_lhs_extglob},
       {"round7 nested regex extglob", round7_nested_regex_extglob},

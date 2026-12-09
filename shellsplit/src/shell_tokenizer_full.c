@@ -1960,6 +1960,12 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   case SHELL_TOKEN_AND:
   case SHELL_TOKEN_OR:
   case SHELL_TOKEN_BACKGROUND:
+  /* Even an unstructured/received case walk must recognize the word
+   * boundary after a clause terminator. Otherwise an adjacent comment
+   * becomes an ordinary word (and may introduce a fabricated redirect). */
+  case SHELL_TOKEN_CASE_TERMINATE:
+  case SHELL_TOKEN_CASE_FALLTHROUGH:
+  case SHELL_TOKEN_CASE_TEST_NEXT:
   case SHELL_TOKEN_GROUP_END:
     state->lexical_command_position = true;
     state->lexical_compound_end = token->type == SHELL_TOKEN_GROUP_END;
@@ -2614,13 +2620,15 @@ static SHELL_NONNULL(1) shell_control_syntax_t
     /* `if` is modeled: its words are command-list structure checked by the
      * list grammar, not control syntax. The introducers leave the next word
      * at command position, and `fi` ends the compound. */
-    if (command_start &&
-        (keyword == SHELL_KEYWORD_IF || keyword == SHELL_KEYWORD_THEN ||
-         keyword == SHELL_KEYWORD_ELIF || keyword == SHELL_KEYWORD_ELSE)) {
+    if ((command_start && keyword == SHELL_KEYWORD_IF) ||
+        ((command_start || after_compound) &&
+         (keyword == SHELL_KEYWORD_THEN || keyword == SHELL_KEYWORD_ELIF ||
+          keyword == SHELL_KEYWORD_ELSE))) {
+      command_start = true;
       pipeline_prefix = semantic_pipeline_prefix_initial();
       continue;
     }
-    if (command_start && keyword == SHELL_KEYWORD_FI) {
+    if ((command_start || after_compound) && keyword == SHELL_KEYWORD_FI) {
       command_start = false;
       continue;
     }
@@ -6317,7 +6325,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     if (compound_body && (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND ||
                           token.type == SHELL_TOKEN_CONDITIONAL_COMMAND))
       expect_command = true;
-    if ((expect_command || after_compound) &&
+    if ((expect_command || after_compound || compound_body) &&
         full_if_keyword_syntax(input, input_length, &token, &temp_state,
                                &if_context)) {
       expect_command = true;
@@ -6623,7 +6631,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       if (pipeline_prefix.time_mode == SHELL_PIPE_TIME_NONE)
         continue;
     }
-    if ((expect_command || after_compound) &&
+    if ((expect_command || after_compound || compound_body) &&
         full_if_keyword_syntax(input, input_length, &token, &state,
                                &if_context)) {
       /* List-introducing keywords are implicit separators after compound
