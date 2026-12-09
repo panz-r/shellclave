@@ -25342,6 +25342,18 @@ static int dep_validation_scalar_name_compare(const void *context,
   return memcmp(a->name, b->name, a->name_len);
 }
 
+/* Loop lowering accepts only stable commands and the bare terminal break
+ * of a guarded loop. Reuse its target predicate rather than maintaining a
+ * second list of admitted builtin names. */
+static bool dep_validation_replay_target(const shell_dep_cmd_t *cmd) {
+  dep_token_t target;
+  return cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         cmd->effective_command_token == 0 &&
+         dep_validation_effective_token(cmd, &target) &&
+         (dep_for_stable_command(&target) ||
+          (cmd->token_count == 1 && dep_token_static_equals(&target, "break")));
+}
+
 shell_dep_graph_validation_t
 shell_dep_graph_validate(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -25403,6 +25415,10 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         break;
       }
     } else {
+      if (!dep_for_name_supported(assignment->name, assignment->name_len)) {
+        dep_validation_error(&r, "inadmissible scalar name at index %u", i);
+        break;
+      }
       by_index[variable] = assignment;
       uint32_t match = 0;
       scalar_root = shell_avl_insert(
@@ -25509,7 +25525,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           (n->cmd.backgrounded || n->cmd.has_redirections ||
            n->cmd.group_depth || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
            n->cmd.pipeline_negation_count ||
-           n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE))
+           n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+           !dep_validation_replay_target(&n->cmd)))
         dep_validation_error(&r, "CMD node %u: inadmissible replay metadata",
                              i);
       /* Every published replay segment is joined from the final command of
@@ -27006,6 +27023,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
+           (!dep_execution_ordinal(&g->nodes[e->from]) ||
+            e->type == SHELL_EDGE_SEQ) &&
            index.list_predecessors[e->to] == 1 &&
            ((dep_execution_ordinal(&g->nodes[e->from]) ==
                  dep_execution_ordinal(&g->nodes[e->to]) &&

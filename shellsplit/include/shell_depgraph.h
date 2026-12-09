@@ -1677,7 +1677,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * retained argument occurrences; an unresolved ARG cannot duplicate a retained
  * physical argv occurrence, even if a different word has equal spelling.
  * An ARG pathname cannot partially overlap a retained argv word, including
- * under truncation. A resolved dynamic word may supply multiple pathname
+ * under truncation.
+ *
+ * Bounded replay command targets, scalar names and list connectors must
+ * belong to the admitted loop subset.
+ *
+ * A resolved dynamic word may supply multiple pathname
  * fields, but cannot also retain an unresolved ARG for that same physical
  * occurrence. Resolved ARG values satisfy the same decoded pathname heuristic
  * as retained unresolved argument spellings. Ordinary FILE

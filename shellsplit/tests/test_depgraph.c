@@ -19106,6 +19106,55 @@ TEST(validation_rejects_empty_noninitial_cwd) {
   pass_count++;
 }
 
+TEST(validation_rejects_forbidden_scalar_assignment_names) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in a; do :; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_scalar_assignment_t assignment = *graph.scalar_assignments;
+  graph.scalar_assignments = &assignment;
+  const char *names[] = {"IFS", "PATH", "ENV", "BASH_ENV", "RANDOM", "UID"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+    assignment.name = names[i];
+    assignment.name_len = (uint32_t)strlen(names[i]);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  assignment.name = "ordinary";
+  assignment.name_len = 8;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_inadmissible_replay_builtin) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cd .", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD ||
+        graph.nodes[i].type == SHELL_NODE_DOC)
+      graph.nodes[i].execution_ordinal = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("while true; do :; break; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_conditional_replay_connectors) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in a; do cat; cat; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_SEQ);
+  ASSERT(edge != UINT32_MAX);
+  ASSERT(graph.nodes[graph.edges[edge].from].execution_ordinal ==
+         graph.nodes[graph.edges[edge].to].execution_ordinal);
+  graph.edges[edge].type = SHELL_EDGE_AND;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[edge].type = SHELL_EDGE_OR;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[edge].type = SHELL_EDGE_SEQ;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19133,6 +19182,9 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_literal_argument);
   RUN(validation_rejects_missing_empty_operand_comparison);
   RUN(validation_rejects_empty_noninitial_cwd);
+  RUN(validation_rejects_forbidden_scalar_assignment_names);
+  RUN(validation_rejects_inadmissible_replay_builtin);
+  RUN(validation_rejects_conditional_replay_connectors);
 
   RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
