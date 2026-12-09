@@ -5993,11 +5993,11 @@ typedef struct {
 } expansion_features_t;
 
 /* Scan the quote-aware expansions of text[0..length) in the given scope and
- * collect their features. Executable command and backtick substitutions are
- * reported as found; variables and arithmetic only when the scan completes: an
- * unterminated expansion is tolerated lexically but establishes no such
- * feature, matching an unclosed command substitution. Returns whether the
- * scan completed. text spans length bytes; features starts zeroed. */
+ * collect their features. Report executable child features as found. For
+ * heredoc bodies, retain variables and arithmetic already scanned before an
+ * incomplete expansion. For ordinary words, require a complete scan before
+ * reporting those flags. Returns whether the scan completed. text spans length
+ * bytes; features starts zeroed. */
 static SHELL_NONNULL(1, 3) bool scan_expansion_features(
     const char *text, size_t length, expansion_features_t *features,
     shell_source_expansion_scope_t scope) {
@@ -6028,11 +6028,12 @@ static SHELL_NONNULL(1, 3) bool scan_expansion_features(
       features->groups |= (child & SHELL_FEAT_GROUP) != 0;
     }
   }
-  if (status != SHELL_SOURCE_SCAN_DONE)
-    return false;
-  features->variables |= scan.has_variables || scan.has_arithmetic_variables;
-  features->arithmetic |= scan.has_arithmetic;
-  return true;
+  if (status == SHELL_SOURCE_SCAN_DONE ||
+      (scope.heredoc && status == SHELL_SOURCE_SCAN_INCOMPLETE)) {
+    features->variables |= scan.has_variables || scan.has_arithmetic_variables;
+    features->arithmetic |= scan.has_arithmetic;
+  }
+  return status == SHELL_SOURCE_SCAN_DONE;
 }
 
 /* Record the quote-aware expansions inside one word token. An arithmetic

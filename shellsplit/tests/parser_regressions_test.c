@@ -12377,6 +12377,60 @@ static bool coprocess_array_controls(void) {
   return true;
 }
 
+/* A complete document may contain a received, unfinished child. A later
+ * incomplete scan cannot erase the earlier recognized expansion facts. */
+static bool check_test_received_heredoc_expansion_features(const char *source,
+                                                           bool variables,
+                                                           bool arithmetic) {
+  size_t length = strlen(source);
+  CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_EPARSE);
+  CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_OK);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = count != 0 && commands[0].has_variables == variables &&
+            commands[0].has_arithmetic == arithmetic;
+  for (size_t i = 1; i < count; ++i)
+    ok &= !commands[i].has_variables && !commands[i].has_arithmetic;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
+static bool test_received_heredoc_expansion_features(void) {
+  static const struct {
+    const char *source;
+    bool variables, arithmetic;
+  } cases[] = {
+      {"cat <<E\n$x $(echo\nE\n", true, false},
+      {"cat <<E\n$((1+2)) $(echo\nE\n", false, true},
+      {"cat <<E\n$((x+1)) $(echo\nE\n", true, true},
+      {"cat <<E\n${x:-a} `echo\nE\n", true, false},
+      {"cat <<E\n${a[0]} $(echo\nE\n", true, false},
+      {"cat <<E\n$1 $(echo\nE\n", true, false},
+      {"cat <<E\n${x:-$((2))} $(echo\nE\n", true, true},
+      {"cat <<E\n$x $(echo $(echo x)\nE\n", true, false},
+      {"cat <<E\n$x `echo\nE\n", true, false},
+      {"cat <<-E\n\t$x $(echo\n\tE\n", true, false},
+      {"cat <<E\n$(echo a) $x $(echo\nE\n", true, false},
+      {"cat <<A; cat <<B\n$x $(echo\nA\nliteral\nB\n", true, false},
+      {"cat <<E\n$((x+1)) `echo\nE\necho later\n", true, true},
+      {"cat <<E\n\\$x $(echo\nE\n", false, false},
+      {"cat <<E\n$(echo\nE\n", false, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    if (!check_test_received_heredoc_expansion_features(
+            source, cases[i].variables, cases[i].arithmetic)) {
+      fprintf(stderr, "failed case: %s\n", source);
+      return false;
+    }
+  }
+  CHECK(round3_admission("cat <<E\n$x $(|\nE\n", false));
+  return true;
+}
+
 /* The public array token owns its raw spelling. Its quotes and escapes do
  * not include syntax from comments or from a separately framed child. */
 static bool check_test_array_assignment_quote_metadata(const char *source,
@@ -12463,6 +12517,8 @@ int main(void) {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"received heredoc expansion features",
+       test_received_heredoc_expansion_features},
       {"array assignment quote metadata", test_array_assignment_quote_metadata},
       {"round16 array plain bracket", round16_array_plain_bracket},
       {"round16 array semicolon", round16_array_semicolon},
