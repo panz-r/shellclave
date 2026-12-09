@@ -20809,6 +20809,53 @@ TEST(validation_rejects_nonadjacent_pipe_list_escape) {
   pass_count++;
 }
 
+TEST(loop_scalar_binding_lookup_scaling) {
+  const unsigned variables = 32, references = 40;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t work[2];
+#endif
+  for (unsigned variant = 0; variant < 2; ++variant) {
+    char source[4096];
+    size_t used = 0;
+    for (unsigned i = 0; i < variables; ++i) {
+      int n = snprintf(source + used, sizeof(source) - used,
+                       "for v%02u in value; do :; done; ", i);
+      ASSERT(n > 0 && (size_t)n < sizeof(source) - used);
+      used += (size_t)n;
+    }
+    memcpy(source + used, "echo", 5);
+    used += 4;
+    for (unsigned i = 0; i < references; ++i) {
+      int n = snprintf(source + used, sizeof(source) - used, " $v%02u",
+                       variant ? variables - 1 : 0);
+      ASSERT(n > 0 && (size_t)n < sizeof(source) - used);
+      used += (size_t)n;
+    }
+    shell_dep_graph_t graph;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    work[variant] =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+#endif
+    ASSERT(graph.scalar_assignment_count == variables);
+    for (unsigned i = 0; i < variables; ++i) {
+      ASSERT(graph.scalar_assignments[i].variable_index == i);
+      ASSERT_STRN_EQ(graph.scalar_assignments[i].value,
+                     graph.scalar_assignments[i].value_len, "value");
+    }
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t delta = work[0] > work[1] ? work[0] - work[1] : work[1] - work[0];
+  /* A generous allowance for the difference between AVL lookup depths. */
+  ASSERT(delta <= 7 * references);
+#endif
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -20826,6 +20873,7 @@ int main(int argc, char **argv) {
   RUN(validation_preserves_ambient_source_work);
   RUN(file_identity_preserves_ambient_source_work);
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
+  RUN(loop_scalar_binding_lookup_scaling);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
