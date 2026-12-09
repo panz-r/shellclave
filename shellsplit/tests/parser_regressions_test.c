@@ -10967,11 +10967,65 @@ static bool empty_heredoc_delimiter_controls(void) {
              SHELL_SOURCE_INCOMPLETE;
 }
 
+static bool round11_legacy_command_kind(void) {
+  return round6_expression_boundary("(( $[1)] )); echo tail", 11,
+                                    SHELL_TOKEN_ARITHMETIC_COMMAND);
+}
+
+static bool round11_legacy_expansion_kind(void) {
+  return round9_word_extent("echo $(( $[1)] )) tail", true,
+                            SHELL_TOKEN_ARITHMETIC, 12, "tail", 18);
+}
+
+static bool round11_legacy_command_extent(void) {
+  return round6_expression_boundary("(( $[1))] )); echo tail", 12,
+                                    SHELL_TOKEN_ARITHMETIC_COMMAND);
+}
+
+static bool round11_legacy_expansion_extent(void) {
+  return round9_word_extent("echo $(( $[1))] )) tail", true,
+                            SHELL_TOKEN_ARITHMETIC, 13, "tail", 19);
+}
+
+static bool round11_legacy_nested_substitution_extent(void) {
+  return round9_word_extent("echo $(echo $(( $[1))] ))) tail", true,
+                            SHELL_TOKEN_SUBSHELL, 21, "tail", 27);
+}
+
+static bool round11_legacy_conditional_extent(void) {
+  const char source[] = "[[ -n $(( $[1))] )) ]]; echo tail";
+  return round6_expression_boundary(source, 22,
+                                    SHELL_TOKEN_CONDITIONAL_COMMAND) &&
+         shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
+             SHELL_SOURCE_UNSUPPORTED;
+}
+
+static bool round11_legacy_array_extent(void) {
+  return round9_word_extent("a=($(( $[1))] )))", false,
+                            SHELL_TOKEN_ARRAY_ASSIGNMENT, 17, NULL, 0);
+}
+
+static bool modern_arithmetic_controls(void) {
+  bool ok = round3_admission("echo $(( : ) )", true);
+  ok &= round3_admission("(( 1 + (2) )); echo tail", true);
+  ok &= round3_admission("echo $((1+2)) tail", true);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round11 legacy command kind", round11_legacy_command_kind},
+      {"round11 legacy expansion kind", round11_legacy_expansion_kind},
+      {"round11 legacy command extent", round11_legacy_command_extent},
+      {"round11 legacy expansion extent", round11_legacy_expansion_extent},
+      {"round11 legacy nested substitution extent",
+       round11_legacy_nested_substitution_extent},
+      {"round11 legacy conditional extent", round11_legacy_conditional_extent},
+      {"round11 legacy array extent", round11_legacy_array_extent},
+      {"modern arithmetic controls", modern_arithmetic_controls},
       {"received heredoc expansion features",
        received_heredoc_expansion_features},
       {"empty heredoc delimiter controls", empty_heredoc_delimiter_controls},
