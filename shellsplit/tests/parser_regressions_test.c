@@ -12124,6 +12124,27 @@ static bool round16_coproc_arrays(const char *source, const char *array,
   return true;
 }
 
+static bool round16_coproc_not_function(const char *source, bool direct) {
+  CHECK(round3_admission(source, false));
+  if (direct) {
+    /* The rejected empty group must not acquire declarator punctuation's
+     * zero group depth in the public diagnostic token stream. */
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+    bool found = false;
+    while (shell_tokenizer_next(&state, &token)) {
+      if (token.type == SHELL_TOKEN_GROUP_START && token.start[0] == '(') {
+        CHECK(token.group_depth == 1);
+        found = true;
+        break;
+      }
+    }
+    CHECK(found);
+  }
+  return true;
+}
+
 static bool round16_array_plain_bracket(void) {
   return round16_coproc_arrays("coproc declare a[1] b=(x)", "b=(x)", 1, 0, 0);
 }
@@ -12277,6 +12298,74 @@ static bool round16_array_pending_heredoc(void) {
                                SHELL_FEAT_HEREDOC);
 }
 
+static bool round16_invalid_declaration_name(void) {
+  return round16_coproc_not_function("coproc W declare() { :; }", true);
+}
+
+static bool round16_invalid_bracket_name(void) {
+  return round16_coproc_not_function("coproc W a[&]() { :; }", true);
+}
+
+static bool round16_invalid_bracket_closing_paren(void) {
+  return round16_coproc_not_function("coproc W a[)]() { :; }", true);
+}
+
+static bool round16_invalid_heredoc_shaped_name(void) {
+  return round16_coproc_not_function("coproc W a[<<]() { :; }", true);
+}
+
+static bool round16_invalid_declaration_prefix(void) {
+  return round16_coproc_not_function("coproc declare a[|]() { :; }", true);
+}
+
+static bool round16_invalid_keyword_name(void) {
+  return round16_coproc_not_function("coproc W readonly() (:)", true);
+}
+
+static bool round16_invalid_separated_declarator(void) {
+  return round16_coproc_not_function("coproc W typeset ( ) { :; }", true);
+}
+
+static bool round16_invalid_continued_declarator(void) {
+  return round16_coproc_not_function("coproc W de\\\nclare() { :; }", true);
+}
+
+static bool round16_invalid_quoted_name(void) {
+  return round16_coproc_not_function("coproc W a[\"x\"]() { :; }", true);
+}
+
+static bool round16_invalid_nested_command_child(void) {
+  return round16_coproc_not_function("echo $(coproc W declare() { :; })",
+                                     false);
+}
+
+static bool round16_invalid_nested_process_child(void) {
+  return round16_coproc_not_function("echo <(coproc W a[&]() { :; })", false);
+}
+
+static bool round16_invalid_conditional_branch(void) {
+  return round16_coproc_not_function("if :; then coproc W a[)]() { :; }; fi",
+                                     false);
+}
+
+static bool round16_invalid_loop_body(void) {
+  return round16_coproc_not_function(
+      "while :; do coproc declare declare() { :; }; done", false);
+}
+
+static bool round16_invalid_pending_document(void) {
+  return round16_coproc_not_function(
+      "cat <<E; coproc W a[|]() { :; }\nbody\nE\n", false);
+}
+
+static bool coprocess_function_controls(void) {
+  CHECK(round3_admission("coproc W(:)", true));
+  CHECK(round3_admission("coproc W { f() { :; }; }", true));
+  CHECK(round3_admission("declare() { :; }", true));
+  CHECK(round3_admission("a[&]() { :; }", true));
+  return true;
+}
+
 static bool coprocess_array_controls(void) {
   CHECK(round3_admission("coproc W declare a=(x)", true));
   CHECK(round3_admission("coproc W a[;] b=(x)", false));
@@ -12327,6 +12416,29 @@ int main(void) {
       {"round16 array backtick child", round16_array_backtick_child},
       {"round16 array heredoc child", round16_array_heredoc_child},
       {"round16 array pending heredoc", round16_array_pending_heredoc},
+      {"round16 invalid declaration name", round16_invalid_declaration_name},
+      {"round16 invalid bracket name", round16_invalid_bracket_name},
+      {"round16 invalid bracket closing paren",
+       round16_invalid_bracket_closing_paren},
+      {"round16 invalid heredoc shaped name",
+       round16_invalid_heredoc_shaped_name},
+      {"round16 invalid declaration prefix",
+       round16_invalid_declaration_prefix},
+      {"round16 invalid keyword name", round16_invalid_keyword_name},
+      {"round16 invalid separated declarator",
+       round16_invalid_separated_declarator},
+      {"round16 invalid continued declarator",
+       round16_invalid_continued_declarator},
+      {"round16 invalid quoted name", round16_invalid_quoted_name},
+      {"round16 invalid nested command child",
+       round16_invalid_nested_command_child},
+      {"round16 invalid nested process child",
+       round16_invalid_nested_process_child},
+      {"round16 invalid conditional branch",
+       round16_invalid_conditional_branch},
+      {"round16 invalid loop body", round16_invalid_loop_body},
+      {"round16 invalid pending document", round16_invalid_pending_document},
+      {"coprocess function controls", coprocess_function_controls},
       {"coprocess array controls", coprocess_array_controls},
       {"for header rejects mixed body forms",
        for_header_rejects_mixed_body_forms},

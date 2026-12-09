@@ -1871,6 +1871,9 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
   bool pending = shell_tokenizer_pending_command(state);
   bool coproc_operand = pending && state->lexical_case_phase ==
                                        LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT;
+  bool coproc_pending =
+      coproc_operand ||
+      (pending && state->lexical_case_phase == LEXICAL_PENDING_COPROC_BODY);
   bool coproc_declaration_operand =
       coproc_operand && (state->lexical_prefix & LEXICAL_DECLARATION_OPERANDS);
   if (pending) {
@@ -2225,7 +2228,7 @@ static bool shell_tokenizer_next_body(shell_tokenizer_state_t *state,
                           &end) == ARRAY_WORD_INDEXED;
   }
   /* A shorthand declarator requires a word in the function-name role. */
-  if (at_command && !assignment_word &&
+  if (at_command && !assignment_word && !coproc_pending &&
       state->lexical_case_phase == LEXICAL_CASE_NONE &&
       control_token_starts_function_definition(token, state->input,
                                                state->length)) {
@@ -3907,6 +3910,11 @@ static shell_error_t shell_list_validate_substitutions(
     int prior_brace_depth = tokenizer.brace_group_depth;
     size_t prior_case_depth = cases.depth;
     bool pending_command = shell_tokenizer_pending_command(&tokenizer);
+    bool pending_coproc =
+        pending_command &&
+        (tokenizer.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY ||
+         tokenizer.lexical_case_phase ==
+             LEXICAL_PENDING_COPROC_INDEXED_ARGUMENT);
     bool prior_command = tokenizer.lexical_command_position || pending_command;
     bool prior_compound = tokenizer.lexical_compound_end;
     int prior_paren_depth = tokenizer.paren_depth;
@@ -4163,6 +4171,12 @@ static shell_error_t shell_list_validate_substitutions(
            reserved == SHELL_KEYWORD_FUNCTION)) {
         size_t header_end = control_function_header_end(
             input, input_length, &token, reserved == SHELL_KEYWORD_FUNCTION);
+        /* The contextual word following COPROC WORD can have declaration
+         * or subscript framing, but cannot introduce a function definition.
+         * COPROC accepts a simple command or a compound command, not a
+         * function declarator in either body position. */
+        if (pending_coproc && header_end)
+          return SHELL_EPARSE;
         if (validate_received_structure) {
           if (!header_end && reserved == SHELL_KEYWORD_NONE &&
               control_pending_function_declarator(input, input_length, &token))
