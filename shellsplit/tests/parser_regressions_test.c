@@ -10912,11 +10912,69 @@ static bool heredoc_literal_prefix_preserves_diagnostic(void) {
   return ok;
 }
 
+static bool received_heredoc_expansion_features(void) {
+  static const struct {
+    const char *source;
+    bool subshells, variables, arithmetic, loops;
+  } cases[] = {
+      {"cat <<EOF\n$(echo hi)\n", true, false, false, false},
+      {"cat <<EOF\n$var\n", false, true, false, false},
+      {"cat <<EOF\n$((1))\n", false, false, true, false},
+      {"cat <<EOF\n$(while :; do :; done)\n", true, false, false, true},
+      {"cat <<A <<B\n$(echo hi)\nA\n$(while :; do :; done)\n", true, false,
+       false, true},
+      {"cat <<EOF\n$(echo hi)\nEO", true, false, false, false},
+      {"cat <<'EOF'\n$(echo hi)\n$var\n$((1))\n", false, false, false, false},
+      {"cat <<EOF\nEOF\n", false, false, false, false},
+      {"cat <<$var\n$va", false, false, false, false},
+      {"cat <<$var\n$va\n", false, true, false, false},
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        cases[i].source, strlen(cases[i].source), &commands, &count);
+    bool correct = status == SHELL_TOKENIZE_OK && count == 1 &&
+                   commands[0].has_subshells == cases[i].subshells &&
+                   commands[0].has_variables == cases[i].variables &&
+                   commands[0].has_arithmetic == cases[i].arithmetic &&
+                   commands[0].has_loops == cases[i].loops;
+    shell_commands_free(commands, count);
+    if (!correct) {
+      fprintf(stderr, "received heredoc features: %s (%d)\n", cases[i].source,
+              status);
+      ok = false;
+    }
+  }
+  static const char siblings[] = "cat <<A; cat <<B\n$var\nA\n$(echo hi)\n";
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status = shell_tokenize_commands(
+      siblings, sizeof(siblings) - 1, &commands, &count);
+  bool correct = status == SHELL_TOKENIZE_OK && count == 2 &&
+                 commands[0].has_variables && !commands[0].has_subshells &&
+                 !commands[1].has_variables && commands[1].has_subshells;
+  shell_commands_free(commands, count);
+  CHECK(correct);
+  return ok;
+}
+
+static bool empty_heredoc_delimiter_controls(void) {
+  static const char unfinished[] = "cat <<''\n";
+  return round3_admission("cat <<''\n\n", true) &&
+         shell_parse_draft(unfinished, sizeof(unfinished) - 1, NULL, &draft) ==
+             SHELL_SOURCE_INCOMPLETE;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"received heredoc expansion features",
+       received_heredoc_expansion_features},
+      {"empty heredoc delimiter controls", empty_heredoc_delimiter_controls},
       {"heredoc literal prefix preserves diagnostic",
        heredoc_literal_prefix_preserves_diagnostic},
       {"word data preserves expansion diagnostic",
