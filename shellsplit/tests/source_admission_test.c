@@ -5523,6 +5523,54 @@ static void source_indexed_prefix_uncertainty(void) {
         CHECK(!source_draft.prefix_length && !source_draft.prefix.count);
     }
   }
+  /* An unfinished contextual subscript owns apparent separators, redirects
+   * and closers. None of the proper prefixes can prove a grammar error. */
+  static const char *const punctuation[] = {"a[; )]=x",
+                                            "a[<< ;]=x",
+                                            "a[\n )]=x",
+                                            "a[& )]=x",
+                                            "a[|| )]=x",
+                                            "x=1 a[; )]=x",
+                                            ">f a[; )]=x",
+                                            "echo before; a[; )]=x",
+                                            "( a[) )]=x )",
+                                            "{ a[) )]=x; }",
+                                            "if :; then a[) )]=x; fi"};
+  for (size_t c = 0; c < sizeof(punctuation) / sizeof(punctuation[0]); ++c) {
+    size_t length = strlen(punctuation[c]);
+    CHECK(shell_parse_draft(punctuation[c], length, NULL, &source_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    for (size_t end = 0; end < length; ++end) {
+      shell_source_status_t status =
+          shell_parse_draft(punctuation[c], end, NULL, &source_draft);
+      CHECK(status != SHELL_SOURCE_INVALID && status != SHELL_SOURCE_TRUNCATED);
+      if (status == SHELL_SOURCE_UNSUPPORTED)
+        CHECK(!source_draft.prefix_length && !source_draft.prefix.count);
+    }
+  }
+  static const char *const unclassified[] = {"a[; )", "a[<< ;", ">f a[; )",
+                                             "echo before; a[; )"};
+  for (size_t c = 0; c < sizeof(unclassified) / sizeof(unclassified[0]); ++c) {
+    size_t length = strlen(unclassified[c]);
+    CHECK(shell_parse_draft(unclassified[c], length, NULL, &source_draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+    CHECK(!source_draft.prefix_length && !source_draft.prefix.count &&
+          source_draft.invalid_at == UINT32_MAX);
+    CHECK(source_draft.header_count == (c == 3 ? 2 : 1));
+    CHECK(source_draft.redirect_count == (c == 2 ? 1 : 0));
+    CHECK(!source_draft.heredoc_count);
+    const shell_source_header_t *header =
+        &source_draft.headers[source_draft.header_count - 1];
+    CHECK(!header->complete &&
+          header->source.start + header->source.length == length);
+  }
+  /* Do not recover ordinary arguments or a redirect-blocked assignment
+   * position as contextual indexed words. An earlier error also stands. */
+  static const char *const committed[] = {"echo a[)", "cat >a[)", "x=1 >f a[)",
+                                          "x=1 {fd}>f a[)", "; a[; )"};
+  for (size_t c = 0; c < sizeof(committed) / sizeof(committed[0]); ++c)
+    CHECK(shell_parse_draft(committed[c], strlen(committed[c]), NULL,
+                            &source_draft) == SHELL_SOURCE_INVALID);
   static const char *const unresolved[] = {
       "a[1 + (",           "a[1 + (2",  "a[1 + (2)",         "a[1 + (2)]",
       "a[$(printf 1) + (", "a=(x\\ y)", "declare a=(x\\ y)", "a[\\(]=(x\\ y)",

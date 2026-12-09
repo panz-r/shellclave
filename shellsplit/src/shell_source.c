@@ -6,6 +6,7 @@
 #include "shell_source_admission_internal.h"
 #include "shell_source_draft_internal.h"
 #include "shell_source_internal.h"
+#include "shell_token_context_internal.h"
 #include "shell_token_regions_internal.h"
 #include "shell_token_traits_internal.h"
 #include "shell_tokenizer_full_internal.h"
@@ -516,6 +517,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         continue;
       }
     }
+    /* Save the forward lexical role before next() consumes the word. A
+     * command-position subscript may own punctuation which the diagnostic
+     * iterator emits as separate tokens when its closing bracket is absent. */
+    bool pending_command = shell_tokenizer_pending_command(&lexer);
+    bool contextual_subscript =
+        pending_command || shell_tokenizer_contextual_prefix(&lexer);
+    bool redirect_operand = !pending_command && lexer.lexical_redirect_operand;
+    size_t previous_word = pending_command ? 0 : lexer.lexical_operand_end;
     if (!shell_tokenizer_next_unstructured(&lexer, &token))
       break;
     size_t start = token.position, end = start + token.length;
@@ -570,22 +579,6 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);
       if (!group_count) {
-        /* An unresolved leading indexed candidate can own this apparent
-         * closer. Let the list grammar classify it instead of overriding its
-         * conservative recovery with an unmatched-parenthesis diagnostic. */
-        if (current != UINT32_MAX) {
-          const shell_source_header_t *header = &collector->headers[current];
-          for (uint32_t w = 0;
-               w <= header->assignment_count && w < header->word_count; w++) {
-            size_t ignored;
-            if (shell_tokenizer_array_assignment_probe(
-                    source, length, header->words[w].start - base, true,
-                    &ignored) == ARRAY_WORD_UNCLASSIFIED) {
-              collector->failure = SHELL_SOURCE_UNSUPPORTED;
-              return false;
-            }
-          }
-        }
         collector->failure = SHELL_SOURCE_INVALID;
         invalid(collector, base + start);
         return false;
@@ -1171,6 +1164,26 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       collector->header = current;
     }
     shell_source_header_t *header = &collector->headers[current];
+    /* Stop before projecting an unresolved contextual subscript as ordinary
+     * list syntax. In particular a separator may reset the current header,
+     * or an apparent heredoc may fail before the list grammar sees the
+     * indexed candidate. Preserve the received extent, but leave the
+     * unclassified word and its punctuation to the existing grammar pass.
+     * Ordinary arguments, redirect operands and blocked assignment positions
+     * must still be diagnosed using their ordinary boundaries. */
+    if (word_complete && word_end < length && !header->compound &&
+        contextual_subscript && control_token_is_word(&token) &&
+        (!previous_word ||
+         !shell_tokenizer_token_continues_word(&token, previous_word)) &&
+        !(redirect_operand && !previous_word)) {
+      size_t ignored;
+      if (shell_tokenizer_array_assignment_probe(source, length, start, true,
+                                                 &ignored) ==
+          ARRAY_WORD_UNCLASSIFIED) {
+        header->complete = false;
+        break;
+      }
+    }
     if (!word_complete) {
       header->complete = false;
       /* Retain the received spelling before inspecting children: a malformed
