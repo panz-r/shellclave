@@ -9886,6 +9886,30 @@ static bool audit_malformed_heredoc_expansion_admission(void) {
   return all_passed;
 }
 
+/* A comparison can immediately precede an input process substitution;
+ * >< is not a two-byte redirection operator. */
+static bool conditional_angle_process_operand(void) {
+  static const char *const valid[] = {"[[ a><(x) ]]", "[[ a ><(x) ]]",
+                                      "[[ a><\\\n(x) ]]"};
+  static const char *const invalid[] = {"[[ a>< ]]", "[[ a<<(x) ]]",
+                                        "[[ a<>(x) ]]", "[[ a>>(x) ]]",
+                                        "[[ a><(|) ]]"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    CHECK(shell_parse_draft(valid[i], strlen(valid[i]), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED);
+    CHECK(strict_tokenizer_status(valid[i], SHELL_OK));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(valid[i], strlen(valid[i]), &commands, &count);
+    shell_commands_free(commands, count);
+    CHECK(status == SHELL_TOKENIZE_OK);
+  }
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    CHECK(strict_tokenizer_status(invalid[i], SHELL_EPARSE));
+  return true;
+}
+
 static bool unsupported_unary_retains_grammar(void) {
   static const char *const invalid[] = {
       "[[ -o $(|) ]]", "[[ -R $(|) ]]", "[[ -o foo && ]] ", "[[ -R name || ]] ",
@@ -9928,6 +9952,7 @@ int main(void) {
     bool (*run)(void);
   } cases[] = {
       {"unsupported unary retains grammar", unsupported_unary_retains_grammar},
+      {"conditional angle process operand", conditional_angle_process_operand},
       {"round6 empty selector extent", audit_empty_selector_extent},
       {"round6 invalid selector extent", audit_invalid_selector_extent},
       {"round6 invalid selector child", audit_invalid_selector_child},

@@ -344,7 +344,14 @@ static SHELL_NONNULL(1) shell_conditional_primary_t
           r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
           return r;
         }
-        if (next < n &&
+        /* Unlike >> or <>, >< is not a redirection operator: > may
+         * compare against a word starting with an input process substitution.
+         */
+        bool process_rhs =
+            *spelling == '>' && next < n && s[next] == '<' &&
+            (shell_source_process_substitution_open(s, n, next, NULL) ||
+             shell_source_pending_process_opener(s, n, next));
+        if (!process_rhs && next < n &&
             (strchr("<>&", s[next]) || (*spelling == '>' && s[next] == '|'))) {
           r.frame = SHELL_CONDITIONAL_INVALID;
           return r;
