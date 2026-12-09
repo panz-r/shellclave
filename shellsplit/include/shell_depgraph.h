@@ -1898,8 +1898,11 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * numeric or terminal operands when validation can establish those names from
  * retained operands. Case group ENV_READ observations agree with their retained
  * selector when the bounded direct parameter scanner establishes its reference
- * names. For an isolated, complete, redirect-free command, bounded static
- * proofs also require the corresponding ARG, filesystem and single-primary
+ * names. Complete ordinary simple commands with a retained static effective
+ * target other than export require literal pathname ARG observations, including
+ * wrapper targets, skipped stages and stages with redirects.
+ * For an isolated, complete, redirect-free command, bounded static
+ * proofs also require the corresponding filesystem and single-primary
  * numeric or terminal ENV_READ observations, including when a TIME node
  * measures that sole command. These narrow checks are not a general
  * completeness proof for arbitrary retained graphs. Only the initial CWD
@@ -2088,9 +2091,7 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * when fallback is excluded within the word-verification bound. Static direct
  * external stages retain their list/pipeline connectivity. Unconditional
  * external foreground pipelines retain the standard stream routes; reached
- * unpiped asynchronous stages retain both modeled input alternatives. The same
- * narrow proof requires literal pathname ARG observations independently of byte
- * flow and does not rely on every FILE document already having an ARG edge.
+ * unpiped asynchronous stages retain both modeled input alternatives.
  * Validation preserves an enclosing source operation's work budget and scratch.
  */
 shell_dep_graph_validation_t

@@ -29301,6 +29301,38 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   if (r.valid && previous_command_ordinal)
     dep_validate_lowered_argument_paths(g, lowered_token_by_arg_edge, &r);
 
+  /* Literal argv observations are lexical, even when execution is skipped
+   * or a redirect fails. Wrapper targets are arguments of the outer command.
+   * Exclude export (declaration operands can be ENVVAR documents), lowered
+   * commands (verified above), and commands whose effective identity is
+   * unknown. */
+  if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+    for (uint32_t i = 0; i < g->node_count && r.valid; ++i) {
+      const shell_dep_node_t *node = &g->nodes[i];
+      if (node->type != SHELL_NODE_CMD || node->execution_ordinal ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE)
+        continue;
+      const shell_dep_cmd_t *cmd = &node->cmd;
+      dep_token_t target;
+      if (!dep_validation_effective_token(cmd, &target) ||
+          shell_source_static_builtin_kind(target.start, target.len) ==
+              SHELL_SOURCE_BUILTIN_EXPORT ||
+          shell_source_static_builtin_kind(cmd->tokens[0],
+                                           cmd->token_lens[0]) ==
+              SHELL_SOURCE_BUILTIN_EXPORT)
+        continue;
+      for (uint32_t w = 1; w < cmd->token_count; ++w) {
+        dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
+        if (!((used_argument_tokens[i] | resolved_argument_tokens[i]) &
+              (UINT64_C(1) << w)) &&
+            !shell_source_argument_has_dynamic_syntax(word.start, word.len) &&
+            token_looks_like_path(&word))
+          dep_validation_error(
+              &r, "CMD node %u: missing literal ARG observation", i);
+      }
+    }
+  }
+
   /* A sole, redirect-free command cannot be skipped by an
    * enclosing control construct. A TIME node measures the sole command,
    * not a separate execution stage. For the narrowly proved static cases,
@@ -29329,27 +29361,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 &used_test_compare_operands[sole]))
           dep_validation_error(
               &r, "CMD node %u: missing test filesystem observation", sole);
-        /* Static literal argv words after the command produce ARG records
-         * regardless of builtin behavior. Export assignments are a separate
-         * document kind, so exclude export from this narrow proof. */
-        if (cmd->effective_command_known &&
-            cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-            cmd->effective_command_token == 0 && cmd->token_count &&
-            shell_source_static_builtin_kind(cmd->tokens[0],
-                                             cmd->token_lens[0]) !=
-                SHELL_SOURCE_BUILTIN_EXPORT) {
-          for (uint32_t w = 1; w < cmd->token_count; ++w) {
-            dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
-            if (!shell_source_argument_has_dynamic_syntax(word.start,
-                                                          word.len) &&
-                token_looks_like_path(&word) &&
-                !((used_argument_tokens[sole] |
-                   resolved_argument_tokens[sole]) &
-                  (UINT64_C(1) << w)))
-              dep_validation_error(
-                  &r, "CMD node %u: missing literal ARG observation", sole);
-          }
-        }
       }
       if (cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->has_redirections &&
           !cmd->group_depth && !cmd->conditional_unresolved &&
@@ -29741,17 +29752,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               (!inherited_input[i] || !async_input[i]))
             dep_validation_error(&r, "CMD node %u: missing asynchronous input",
                                  i);
-          /* Static pathname arguments are independent of byte flow. This
-           * covers reached external stages in a list as well as a sole CMD. */
-          for (uint32_t w = 1; i != isolated_command && w < cmd->token_count;
-               ++w) {
-            dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
-            if (token_looks_like_path(&word) &&
-                !((used_argument_tokens[i] | resolved_argument_tokens[i]) &
-                  (UINT64_C(1) << w)))
-              dep_validation_error(
-                  &r, "CMD node %u: missing literal ARG observation", i);
-          }
         }
         if (node->type == SHELL_NODE_CMD &&
             (body_flow[i] || external_sequence)) {
