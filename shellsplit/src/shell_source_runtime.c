@@ -269,7 +269,8 @@ shell_source_workspace_begin_retained(const char *source, size_t length,
   return source_workspace_begin(source, length, buffer, size, true);
 }
 
-void shell_source_workspace_end(shell_source_workspace_scope_t previous) {
+static void source_workspace_end(shell_source_workspace_scope_t previous,
+                                 bool propagate_failure) {
   bool failed = source_operation.scratch_exhausted;
   size_t size = source_operation.workspace_size;
   shell_source_array_index_t arrays = source_operation.arrays;
@@ -285,7 +286,15 @@ void shell_source_workspace_end(shell_source_workspace_scope_t previous) {
     memcpy(source_operation.inline_arrays, previous.inline_arrays,
            sizeof(previous.inline_arrays));
   source_operation.scratch_exhausted =
-      previous.exhausted || (previous.inherit && failed);
+      previous.exhausted || (propagate_failure && previous.inherit && failed);
+}
+
+void shell_source_workspace_end(shell_source_workspace_scope_t previous) {
+  source_workspace_end(previous, true);
+}
+
+void shell_source_workspace_discard(shell_source_workspace_scope_t previous) {
+  source_workspace_end(previous, false);
 }
 
 size_t shell_source_scratch_mark(void) { return source_operation.scratch_used; }

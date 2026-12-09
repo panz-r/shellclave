@@ -155,6 +155,11 @@ shell_source_workspace_begin_retained(const char *source, size_t length,
                                       void *buffer, size_t size)
     SHELL_NONNULL(1, 3);
 void shell_source_workspace_end(shell_source_workspace_scope_t previous);
+/* Discard a separately replaced arena after a failed allocation attempt.
+ * No result or scratch pointer from the discarded scope may survive. Restore
+ * its parent's scratch status; work and structural exhaustion stay sticky.
+ * Allocating adapters may use this to retry with more storage. */
+void shell_source_workspace_discard(shell_source_workspace_scope_t previous);
 size_t shell_source_scratch_mark(void);
 void *shell_source_scratch_take(size_t size);
 /* Reserve an aligned array within an active source operation. element_size
