@@ -10025,7 +10025,12 @@ static bool draft_span_inside(shell_source_span_t span, size_t start,
 static bool draft_records_valid(const char *source, size_t length,
                                 shell_source_status_t status,
                                 const shell_source_result_t &draft) {
-  if (draft.header_count > SHELL_SOURCE_MAX_HEADERS ||
+  if (status < SHELL_SOURCE_COMPLETE || status > SHELL_SOURCE_INVALID_INPUT ||
+      draft.need < SHELL_SOURCE_NEEDS_NONE ||
+      draft.need > SHELL_SOURCE_NEEDS_CONDITIONAL ||
+      draft.incomplete_at > length ||
+      (draft.work_limit_exceeded && status != SHELL_SOURCE_TRUNCATED) ||
+      draft.header_count > SHELL_SOURCE_MAX_HEADERS ||
       draft.redirect_count > SHELL_SOURCE_MAX_REDIRECTS ||
       draft.heredoc_count > SHELL_SOURCE_MAX_HEREDOCS ||
       draft.prefix.count > SHELL_MAX_SUBCOMMANDS ||
@@ -10109,6 +10114,7 @@ static bool draft_records_valid(const char *source, size_t length,
   for (uint32_t d = 0; d < draft.heredoc_count; d++) {
     const auto &doc = draft.heredocs[d];
     if (doc.header >= draft.header_count ||
+        doc.content.kind != SHELL_DOC_HEREDOC ||
         doc.confirmed_length > doc.content.value_len ||
         (doc.complete && (!doc.body_started || !doc.header_complete)))
       return false;
@@ -10134,9 +10140,46 @@ static bool draft_records_valid(const char *source, size_t length,
                doc.body_start + doc.content.value_len ||
            !draft_span_inside(doc.closing_delimiter, doc.body_start, length)))
         return false;
-    } else if (doc.content.value_len || doc.confirmed_length) {
+    } else if (doc.content.value || doc.content.value_len ||
+               doc.confirmed_length) {
       return false;
     }
+  }
+  return true;
+}
+
+/* Draft output borrows the caller's source and must not depend on the input
+ * address or previous output contents. Compare only active fields, not
+ * padding or unused capacity. Both products have already passed the bounds
+ * checks above, including the exact owner of each borrowed document body. */
+static bool draft_replay_equal(const char *source,
+                               const shell_source_result_t &first,
+                               const shell_source_result_t &replayed) {
+  if (first.prefix_length != replayed.prefix_length ||
+      first.tail_start != replayed.tail_start ||
+      first.incomplete_at != replayed.incomplete_at ||
+      first.invalid_at != replayed.invalid_at || first.need != replayed.need ||
+      first.work_limit_exceeded != replayed.work_limit_exceeded ||
+      first.header_count != replayed.header_count ||
+      first.redirect_count != replayed.redirect_count ||
+      first.heredoc_count != replayed.heredoc_count ||
+      !shellsplit_test_parse_equal(&first.prefix, &replayed.prefix))
+    return false;
+  for (uint32_t h = 0; h < first.header_count; ++h)
+    if (!shellsplit_test_header_equal(&first.headers[h], &replayed.headers[h]))
+      return false;
+  for (uint32_t r = 0; r < first.redirect_count; ++r)
+    if (!shellsplit_test_redirect_equal(&first.redirects[r],
+                                        &replayed.redirects[r]))
+      return false;
+  for (uint32_t d = 0; d < first.heredoc_count; ++d) {
+    shell_source_heredoc_t doc = replayed.heredocs[d];
+    /* The shared comparator expects both products to borrow the same source.
+     * Translate the already-validated body pointer for comparison only. */
+    if (doc.body_started)
+      doc.content.value = source + doc.body_start;
+    if (!shellsplit_test_heredoc_equal(&first.heredocs[d], &doc))
+      return false;
   }
   return true;
 }
@@ -10146,8 +10189,27 @@ static int test_draft_source(const char *source, size_t length) {
       malloc(sizeof(shell_source_result_t)));
   if (!draft)
     return 0;
+  /* Use exact-sized separate input storage, including for rejected drafts.
+   * A different allocation catches stale source pointers that same-address
+   * replay would miss; dirty output tests the uninitialized-output contract. */
+  std::unique_ptr<char[]> copy(new char[length ? length : 1]);
+  memcpy(copy.get(), source, length);
   shell_source_status_t status = shell_parse_draft(source, length, NULL, draft);
-  bool valid = draft_records_valid(source, length, status, *draft);
+  bool valid = draft_records_valid(source, length, status, *draft) &&
+               (status == SHELL_SOURCE_INVALID_INPUT) ==
+                   (memchr(copy.get(), '\0', length) != nullptr);
+  if (valid) {
+    std::unique_ptr<shell_source_result_t> replayed(new shell_source_result_t);
+    memset(replayed.get(), 0xa5, sizeof(*replayed));
+    shell_source_status_t replay_status =
+        shell_parse_draft(copy.get(), length, NULL, replayed.get());
+    valid = status == replay_status && !memcmp(source, copy.get(), length) &&
+            draft_records_valid(copy.get(), length, replay_status, *replayed) &&
+            draft_replay_equal(source, *draft, *replayed);
+    if (!valid)
+      fprintf(stderr, "draft replay invariant: status=%d/%d length=%zu\n",
+              status, replay_status, length);
+  }
   if (valid && draft->prefix_length) {
     shell_parse_result_t strict = {};
     shell_limits_t limits = SHELL_LIMITS_DEFAULT;
@@ -10172,6 +10234,7 @@ static int test_draft_source(const char *source, size_t length) {
       shell_source_status_t received_status =
           shell_parse_draft(received.get(), cut, NULL, draft);
       if (received_status == SHELL_SOURCE_INVALID ||
+          received_status == SHELL_SOURCE_INVALID_INPUT ||
           !draft_records_valid(received.get(), cut, received_status, *draft)) {
         fprintf(stderr, "complete-source prefix invariant: %zu/%zu status=%d\n",
                 cut, length, received_status);
