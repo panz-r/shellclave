@@ -2211,6 +2211,21 @@ static inline SHELL_NONNULL(1) bool shell_source_compound_command_start(
   return false;
 }
 
+/* The first word after COPROC is scanned in assignment position, including
+ * a contextual NAME[...] whose subscript can own blanks and punctuation.
+ * All lookaheads must use that same boundary before testing for a second
+ * reserved word. An assignment itself is never an optional coprocess name. */
+static inline SHELL_NONNULL(1, 4) bool shell_source_coproc_name_word(
+    const char *input, size_t length, size_t start, size_t *end) {
+  bool assignment;
+  shell_source_prefix_word_status_t status =
+      shell_source_frame_prefix_word(input, length, start, end, &assignment);
+  if (status != SHELL_SOURCE_PREFIX_WORD_NONE)
+    return status == SHELL_SOURCE_PREFIX_WORD_COMPLETE && !assignment;
+  return shell_source_skip_shell_word(input, length, start, end) &&
+         *end > start;
+}
+
 static inline SHELL_NONNULL(1) size_t
     shell_source_coproc_body_start(const char *input, size_t length,
                                    size_t start) {
@@ -2222,22 +2237,7 @@ static inline SHELL_NONNULL(1) size_t
   if (shell_source_compound_command_start(input, length, start))
     return start;
   size_t end;
-  /* An ASSIGNMENT_WORD is part of the simple body, not the optional WORD
-   * name of a compound coprocess. Do not frame its following '(' as a
-   * compound body, or give its later arguments reserved-word roles. */
-  size_t identifier = shell_source_prefix_identifier_end(input, length, start);
-  if (identifier != start) {
-    size_t suffix = identifier;
-    if (suffix < length && input[suffix] == '[' &&
-        !shell_source_skip_array_subscript(input, length, suffix, &suffix))
-      return start;
-    suffix = shell_source_skip_escaped_line_endings(input, length, suffix);
-    if (suffix < length && input[suffix] == '+')
-      suffix = shell_source_logical_following(input, length, suffix);
-    if (suffix < length && input[suffix] == '=')
-      return start;
-  }
-  if (shell_source_skip_shell_word(input, length, start, &end) && end > start) {
+  if (shell_source_coproc_name_word(input, length, start, &end)) {
     size_t body = shell_source_skip_inline_continuations(input, length, end);
     /* Bash permits reserved and declaration-command recognition after
      * COPROC WORD. Even when that WORD ultimately becomes the simple
@@ -2247,6 +2247,27 @@ static inline SHELL_NONNULL(1) size_t
     if (shell_source_compound_command_start(input, length, body) ||
         shell_source_plain_declaration_command(input, length, body, NULL))
       return body;
+    /* COPROC WORD also gives the next word contextual array framing.
+     * Retain indexed words independently of their argument pathname role;
+     * compound arrays have their own lexical token. */
+    size_t prefix_end = shell_source_prefix_identifier_end(input, length, body);
+    if (prefix_end > body && prefix_end < length) {
+      bool indexed = input[prefix_end] == '[';
+      if (indexed && !shell_source_skip_array_subscript(
+                         input, length, prefix_end, &prefix_end))
+        return start;
+      prefix_end =
+          shell_source_skip_escaped_line_endings(input, length, prefix_end);
+      if (prefix_end < length && input[prefix_end] == '+')
+        prefix_end = shell_source_logical_following(input, length, prefix_end);
+      if (indexed)
+        return body;
+      if (prefix_end < length && input[prefix_end] == '=') {
+        size_t open = shell_source_logical_following(input, length, prefix_end);
+        if (open < length && input[open] == '(')
+          return body;
+      }
+    }
   }
   return start;
 }

@@ -8801,6 +8801,97 @@ static bool comment_bytes_preserve_heredoc_diagnostic(void) {
   return ok;
 }
 
+static bool audit_coproc_contextual_reserved_word(void) {
+  static const char *const invalid[] = {"coproc a[x y] done;",
+                                        "coproc a[;] done;", "coproc a[;] ! :"};
+  static const char *const valid[] = {"coproc a[x y] 'done';",
+                                      "coproc a[;] 'done';", "coproc a=1 !"};
+  bool ok = strict_lexical_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                 SHELL_EPARSE);
+  ok &= strict_lexical_cases(valid, sizeof(valid) / sizeof(*valid), SHELL_OK);
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        invalid[i], strlen(invalid[i]), &commands, &count);
+    ok &= status == SHELL_TOKENIZE_EPARSE && commands == NULL && count == 0;
+    shell_commands_free(commands, count);
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool audit_coproc_contextual_group_body(void) {
+  static const char *const sources[] = {"coproc a[x y] { :; }",
+                                        "coproc a[;] { :; }"};
+  bool ok = strict_lexical_cases(sources, sizeof(sources) / sizeof(*sources),
+                                 SHELL_OK);
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, sources[i], strlen(sources[i]), NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    ok &= token.position == 7 && token.length == (i == 0 ? 6 : 4);
+    CHECK(shell_tokenizer_next(&state, &token));
+    ok &= token.type == SHELL_TOKEN_GROUP_START && token.group_depth == 1;
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool audit_coproc_contextual_if_body(void) {
+  return check_case_lexical_features("coproc a[x y] if :; then :; fi",
+                                     SHELL_FEAT_IF, 0, 1, 0);
+}
+
+static bool audit_coproc_contextual_conditional_body(void) {
+  return check_case_lexical_features("coproc a[;] [[ x ]]",
+                                     SHELL_FEAT_CONDITIONALS, 0, 1, 0);
+}
+
+static bool audit_coproc_contextual_case_child_extent(void) {
+  static const char *const sources[] = {
+      "echo $(coproc a[)] case x in x) :;; esac)",
+      "echo <(coproc a[)] case x in x) :;; esac)"};
+  bool ok = strict_lexical_cases(sources, sizeof(sources) / sizeof(*sources),
+                                 SHELL_OK);
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, sources[i], strlen(sources[i]), NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    ok &= token.type ==
+              (i == 0 ? SHELL_TOKEN_SUBSHELL : SHELL_TOKEN_PROCESS_SUB) &&
+          token.position == 5 && token.length == strlen(sources[i]) - 5;
+    ok &= !shell_tokenizer_next(&state, &token);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    ok &= shell_tokenize_commands(sources[i], strlen(sources[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK;
+    ok &= count == 1 && commands && commands[0].has_case;
+    shell_commands_free(commands, count);
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool audit_coproc_contextual_declaration_array(void) {
+  const char *source = "coproc a[x y] declare a=(x)";
+  bool ok = check_case_lexical_features(source, SHELL_FEAT_ARRAY,
+                                        SHELL_FEAT_GROUP, 1, 0);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  for (unsigned i = 0; i < 4; ++i)
+    CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT && token.length == 5);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  CHECK(ok);
+  return true;
+}
+
 /* The complete-source and diagnostic allocation APIs agree on the
  * structural grammar of these closed sources. */
 static bool round3_admission(const char *source, bool valid) {
@@ -8977,11 +9068,143 @@ static bool audit_array_bracket_child_extent(void) {
                                  SHELL_FEAT_GLOBS);
 }
 
+/* The word after COPROC WORD can have contextual array boundaries,
+ * without turning the whole coprocess into executable semantic support. */
+static bool round4_coproc_word(const char *source, uint32_t features,
+                               bool globs) {
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = count == 1 && commands[0].has_globs == globs &&
+            !commands[0].has_background && !commands[0].has_groups;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  bool all_passed = round3_admission(source, true);
+  all_passed &= check_case_lexical_features(
+      source, features,
+      SHELL_FEAT_GROUP | SHELL_FEAT_HEREDOC | SHELL_FEAT_PIPELINE |
+          SHELL_FEAT_BACKGROUND,
+      globs, 0);
+  return all_passed;
+}
+
+static bool audit_coproc_compound_array_operand(void) {
+  bool all_passed =
+      round4_coproc_word("coproc W a=(x)", SHELL_FEAT_ARRAY, false);
+  all_passed &=
+      round4_coproc_word("coproc W a=(x) b[;]=x", SHELL_FEAT_ARRAY, false);
+  all_passed &= round3_admission("coproc W echo a=(x)", false);
+  all_passed &= round4_coproc_word("coproc W a[i]=*", SHELL_FEAT_GLOBS, true);
+  return all_passed;
+}
+
+static bool audit_coproc_pattern_operand_boundary(void) {
+  bool all_passed = round4_coproc_word("coproc W a[;]", SHELL_FEAT_GLOBS, true);
+  all_passed &= round4_coproc_word("coproc W a[|]", SHELL_FEAT_GLOBS, true);
+  all_passed &= round4_coproc_word("coproc W a[&]", SHELL_FEAT_GLOBS, true);
+  return all_passed;
+}
+
+static bool audit_coproc_array_child_extent(void) {
+  bool all_passed =
+      round4_child_extent("echo $(coproc W a[)])", SHELL_TOKEN_SUBSHELL,
+                          SHELL_FEAT_GLOBS | SHELL_FEAT_SUBSHELL);
+  all_passed &=
+      round4_child_extent("echo <(coproc W a[)])", SHELL_TOKEN_PROCESS_SUB,
+                          SHELL_FEAT_GLOBS | SHELL_FEAT_PROCESS_SUB);
+  return all_passed;
+}
+
+static bool audit_coproc_pattern_document_boundary(void) {
+  const char source[] = "cat <<E; coproc W a[<<]\nhello\nE";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, sizeof(source) - 1, NULL));
+  size_t documents = 0;
+  while (shell_tokenizer_next(&state, &token))
+    documents += token.type == SHELL_TOKEN_HEREDOC;
+  CHECK(documents == 1);
+  return round3_admission(source, true);
+}
+
+/* Indexed arguments after COPROC WORD need contextual word framing without
+ * the assignment-prefix token or pathname suppression. */
+static bool round5_coproc_index(const char *source) {
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_GLOB && token.position == 9 &&
+        token.length == strlen(source) - 9);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  return round4_coproc_word(source, SHELL_FEAT_GLOBS, true);
+}
+
+static bool audit_coproc_index_semicolon(void) {
+  return round5_coproc_index("coproc W a[;]=x");
+}
+
+static bool audit_coproc_index_pipeline(void) {
+  return round5_coproc_index("coproc W a[|]=x");
+}
+
+static bool audit_coproc_index_background(void) {
+  return round5_coproc_index("coproc W a[&]=x");
+}
+
+static bool audit_coproc_index_blank(void) {
+  bool all_passed = round5_coproc_index("coproc W a[x y]=x");
+  all_passed &= round5_coproc_index("coproc W a[i]=*");
+  return all_passed;
+}
+
+static bool audit_coproc_index_then_array(void) {
+  bool all_passed = round4_coproc_word(
+      "coproc W a[i]=x b=(x)", SHELL_FEAT_GLOBS | SHELL_FEAT_ARRAY, true);
+  all_passed &= round4_coproc_word("coproc W a[\"i\"]=x b=(x)",
+                                   SHELL_FEAT_GLOBS | SHELL_FEAT_ARRAY, true);
+  all_passed &= round4_coproc_word("coproc a[i]=x", SHELL_FEAT_ARRAY, false);
+  return all_passed;
+}
+
+static bool audit_coproc_index_command_child(void) {
+  return round4_child_extent("echo $(coproc W a[)]=x)", SHELL_TOKEN_SUBSHELL,
+                             SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS);
+}
+
+static bool audit_coproc_index_process_child(void) {
+  return round4_child_extent("echo <(coproc W a[)]=x)", SHELL_TOKEN_PROCESS_SUB,
+                             SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_GLOBS);
+}
+
+static bool audit_coproc_index_heredoc(void) {
+  const char source[] = "cat <<E; coproc W a[<<]=x\nhello\nE";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, sizeof(source) - 1, NULL));
+  size_t documents = 0;
+  while (shell_tokenizer_next(&state, &token))
+    documents += token.type == SHELL_TOKEN_HEREDOC;
+  CHECK(documents == 1);
+  return round3_admission(source, true);
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round5 coproc index semicolon", audit_coproc_index_semicolon},
+      {"round5 coproc index pipeline", audit_coproc_index_pipeline},
+      {"round5 coproc index background", audit_coproc_index_background},
+      {"round5 coproc index blank", audit_coproc_index_blank},
+      {"round5 coproc index then array", audit_coproc_index_then_array},
+      {"round5 coproc index command child", audit_coproc_index_command_child},
+      {"round5 coproc index process child", audit_coproc_index_process_child},
+      {"round5 coproc index heredoc", audit_coproc_index_heredoc},
       {"audit reserved function closer", audit_reserved_function_closer},
       {"audit reserved function closer child",
        audit_reserved_function_closer_child},
@@ -9005,6 +9228,24 @@ int main(void) {
       {"round4 array bracket blank glob", audit_array_bracket_blank_glob},
       {"round4 array bracket hash boundary", audit_array_bracket_hash_boundary},
       {"round4 array bracket child extent", audit_array_bracket_child_extent},
+      {"round4 coproc compound array operand",
+       audit_coproc_compound_array_operand},
+      {"round4 coproc pattern operand boundary",
+       audit_coproc_pattern_operand_boundary},
+      {"round4 coproc array child extent", audit_coproc_array_child_extent},
+      {"round4 coproc pattern document boundary",
+       audit_coproc_pattern_document_boundary},
+      {"audit coproc contextual reserved word",
+       audit_coproc_contextual_reserved_word},
+      {"audit coproc contextual group body",
+       audit_coproc_contextual_group_body},
+      {"audit coproc contextual if body", audit_coproc_contextual_if_body},
+      {"audit coproc contextual conditional body",
+       audit_coproc_contextual_conditional_body},
+      {"audit coproc contextual case child extent",
+       audit_coproc_contextual_case_child_extent},
+      {"audit coproc contextual declaration array",
+       audit_coproc_contextual_declaration_array},
       {"comment bytes preserve heredoc diagnostic",
        comment_bytes_preserve_heredoc_diagnostic},
       {"case recovery rejects later invalid header",
