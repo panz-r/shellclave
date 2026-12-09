@@ -18671,6 +18671,27 @@ TEST(validation_rejects_plain_cwd_absolute_disagreement) {
   pass_count++;
 }
 
+TEST(validation_rejects_missing_static_file_observation) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("[[ -f a ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  round5_remove_edge(&graph, round4_edge(&graph, SHELL_EDGE_FILE_TEST));
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ a -nt b ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.nodes[0].type == SHELL_NODE_CMD);
+  graph.node_count = 1;
+  graph.edge_count = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  const char *controls[] = {"[[ -f '' ]]", "[[ -f $x ]]", "false && [[ -f a ]]",
+                            "[[ '' -nt b ]]"};
+  for (size_t i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+    ASSERT(parse(controls[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_plain_standard_routes) {
   shell_dep_graph_t graph;
   for (uint32_t fd = 0; fd < 3; ++fd) {
@@ -18712,6 +18733,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_replay_bridge);
   RUN(validation_rejects_background_replay_stage);
   RUN(validation_rejects_plain_cwd_absolute_disagreement);
+  RUN(validation_rejects_missing_static_file_observation);
   RUN(validation_rejects_missing_plain_standard_routes);
   RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
