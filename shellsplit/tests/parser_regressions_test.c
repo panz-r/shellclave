@@ -13034,6 +13034,78 @@ static bool round18_operand_nested_parameter(void) {
       0, 0);
 }
 
+static bool round18_operand_selector_pipe(void) {
+  return check_case_lexical_features(
+      "case $@(a|b) in x) :;; esac",
+      SHELL_FEAT_CASE | SHELL_FEAT_VARS | SHELL_FEAT_GROUP,
+      SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND | SHELL_FEAT_HEREDOC |
+          SHELL_FEAT_HERESTRING | SHELL_FEAT_COMBINED_REDIRECT |
+          SHELL_FEAT_NAMED_FD,
+      -1, -1);
+}
+
+static bool round18_operand_selector_background(void) {
+  return check_case_lexical_features(
+      "case $@(a&b) in x) :;; esac",
+      SHELL_FEAT_CASE | SHELL_FEAT_VARS | SHELL_FEAT_GROUP,
+      SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND | SHELL_FEAT_HEREDOC |
+          SHELL_FEAT_HERESTRING | SHELL_FEAT_COMBINED_REDIRECT |
+          SHELL_FEAT_NAMED_FD,
+      -1, -1);
+}
+
+static bool round18_operand_selector_document(void) {
+  return check_case_lexical_features(
+      "case $@(a<<b) in x) :;; esac",
+      SHELL_FEAT_CASE | SHELL_FEAT_VARS | SHELL_FEAT_GROUP,
+      SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND | SHELL_FEAT_HEREDOC |
+          SHELL_FEAT_HERESTRING | SHELL_FEAT_COMBINED_REDIRECT |
+          SHELL_FEAT_NAMED_FD,
+      -1, -1);
+}
+
+static bool round18_operand_selector_here_string(void) {
+  return check_case_lexical_features(
+      "case $@(a<<<b) in x) :;; esac",
+      SHELL_FEAT_CASE | SHELL_FEAT_VARS | SHELL_FEAT_GROUP,
+      SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND | SHELL_FEAT_HEREDOC |
+          SHELL_FEAT_HERESTRING | SHELL_FEAT_COMBINED_REDIRECT |
+          SHELL_FEAT_NAMED_FD,
+      -1, -1);
+}
+
+static bool round18_operand_selector_combined(void) {
+  return check_case_lexical_features(
+      "case $@(a&>b) in x) :;; esac",
+      SHELL_FEAT_CASE | SHELL_FEAT_VARS | SHELL_FEAT_GROUP,
+      SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND | SHELL_FEAT_HEREDOC |
+          SHELL_FEAT_HERESTRING | SHELL_FEAT_COMBINED_REDIRECT |
+          SHELL_FEAT_NAMED_FD,
+      -1, -1);
+}
+
+static bool round18_operand_controls(void) {
+  CHECK(round18_conditional_metadata("[[ -n $(echo \"q\") ]]", false, false));
+  CHECK(round18_conditional_metadata("[[ -n $(echo x\\ y) ]]", false, false));
+  CHECK(round18_conditional_metadata("[[ -n x && # \" \\\n -n y ]]", false,
+                                     false));
+  CHECK(check_case_lexical_features(
+      "[[ -n @($(echo x|cat)) ]]",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_SUBSHELL | SHELL_FEAT_PIPELINE,
+      SHELL_FEAT_GROUP | SHELL_FEAT_BACKGROUND, 0, 0));
+  CHECK(check_case_lexical_features(
+      "[[ -n @($((x+1))) ]]",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND, 0, 0));
+  CHECK(check_case_lexical_features(
+      "[[ -n @(a|b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE, 0, 0));
+  CHECK(check_case_lexical_features(
+      "[[ x == @(a|b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_EXTGLOB,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE, 1, 0));
+  return true;
+}
+
 /* The public iterator exposes case words that the allocating tokenizer
  * intentionally omits. Word-owned punctuation must not create operators or
  * mutate the deferred-document queue, even when the word is semantically
@@ -13134,6 +13206,24 @@ static bool round19_controls(void) {
   return true;
 }
 
+static bool round19_case_after_document(void) {
+  /* A genuine deferred document must still be skipped before a following case.
+   */
+  const char *document =
+      "cat <<E\nbody\nE\ncase $@(a<<b) in x) :;; esac\necho tail";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, document, strlen(document), NULL));
+  unsigned docs = 0;
+  bool saw_tail = false;
+  while (shell_tokenizer_next(&state, &token)) {
+    docs += token.type == SHELL_TOKEN_HEREDOC;
+    saw_tail |= token.length == 4 && memcmp(token.start, "tail", 4) == 0;
+  }
+  CHECK(docs == 1 && saw_tail && !state.heredoc_error);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -13161,6 +13251,7 @@ int main(void) {
        round19_condition_negated_orphan_closer},
       {"round19 condition numeric_extra_word",
        round19_condition_numeric_extra_word},
+      {"round19 case after document", round19_case_after_document},
       {"round19 controls", round19_controls},
       {"received heredoc expansion features",
        test_received_heredoc_expansion_features},
@@ -14250,6 +14341,14 @@ int main(void) {
       {"round18 operand nested process", round18_operand_nested_process},
       {"round18 operand nested quoted", round18_operand_nested_quoted},
       {"round18 operand nested parameter", round18_operand_nested_parameter},
+      {"round18 operand selector pipe", round18_operand_selector_pipe},
+      {"round18 operand selector background",
+       round18_operand_selector_background},
+      {"round18 operand selector document", round18_operand_selector_document},
+      {"round18 operand selector here string",
+       round18_operand_selector_here_string},
+      {"round18 operand selector combined", round18_operand_selector_combined},
+      {"round18 operand controls", round18_operand_controls},
   };
   unsigned failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

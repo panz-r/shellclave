@@ -1772,6 +1772,77 @@ static void heredocs(void) {
  * and `$*`, whose punctuation is also an extglob operator. The lexer splits
  * such a word at the `(`, so it cannot model it; that is not a grammar error.
  * Anything else with a parenthesis after a parameter stays invalid. */
+static void check_case_special_parameter_word(const char *source,
+                                              const char *word) {
+  size_t length = strlen(source), word_length = strlen(word);
+  const char *start = strstr(source, word);
+  const char *tail = strstr(source, "\necho tail");
+  CHECK(start && tail);
+  CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_OK);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, length, NULL));
+  bool found = false, tail_found = false;
+  while (shell_tokenizer_next(&state, &token)) {
+    CHECK(state.pending_heredoc_count == 0 && !state.heredoc_error);
+    if (token.start >= start && token.start < start + word_length) {
+      CHECK(!found && token.start == start && token.length == word_length);
+      CHECK(token.type == SHELL_TOKEN_COMMAND ||
+            token.type == SHELL_TOKEN_GLOB);
+      CHECK(token.group_kinds & SHELL_GROUP_CASE);
+      found = true;
+    }
+    if (token.start == tail + 1) {
+      CHECK(token.type == SHELL_TOKEN_COMMAND && token.length == 4 &&
+            token.group_depth == 0);
+      tail_found = true;
+    }
+  }
+  CHECK(found && tail_found && !state.heredoc_error &&
+        state.pending_heredoc_count == 0);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool retained_tail = count && commands[count - 1].token_count == 2 &&
+                       commands[count - 1].tokens[0].start == tail + 1;
+  shell_commands_free(commands, count);
+  CHECK(retained_tail);
+}
+
+static void case_special_parameter_words(void) {
+  static const struct {
+    const char *source, *word;
+  } cases[] = {
+      {"case $@(a|b) in x) :;; esac\necho tail", "$@(a|b)"},
+      {"case $@(a&b) in x) :;; esac\necho tail", "$@(a&b)"},
+      {"case $@(a; b) in x) :;; esac\necho tail", "$@(a; b)"},
+      {"case $@(a<<b) in x) :;; esac\necho tail", "$@(a<<b)"},
+      {"case $@(a<<<b) in x) :;; esac\necho tail", "$@(a<<<b)"},
+      {"case $@(a&>b) in x) :;; esac\necho tail", "$@(a&>b)"},
+      {"case $*(a|b) in x) :;; esac\necho tail", "$*(a|b)"},
+      {"case $?(a|b) in x) :;; esac\necho tail", "$?(a|b)"},
+      {"case $!(a|b) in x) :;; esac\necho tail", "$!(a|b)"},
+      {"case p$@(a|b)s in x) :;; esac\necho tail", "p$@(a|b)s"},
+      {"case $\\\n@(a|b) in x) :;; esac\necho tail", "$\\\n@(a|b)"},
+      {"case $@\\\n(a|b) in x) :;; esac\necho tail", "$@\\\n(a|b)"},
+      {"case x in $@(a|b)) :;; esac\necho tail", "$@(a|b)"},
+      {"case x in $@(a<<b)) :;; esac\necho tail", "$@(a<<b)"},
+      {"case x in $?(a&b)) :;; esac\necho tail", "$?(a&b)"},
+      {"case x in ($!(a; b)) :;; esac\necho tail", "$!(a; b)"},
+      {"case x in $*(a<<<b)) :;; esac\necho tail", "$*(a<<<b)"},
+      {"case x in $@(a&>>b)|y) :;; esac\necho tail", "$@(a&>>b)"},
+      {"case $@(a$(echo x|cat)) in x) :;; esac\necho tail",
+       "$@(a$(echo x|cat))"},
+      {"case $@(a\"q\"\\ b) in x) :;; esac\necho tail", "$@(a\"q\"\\ b)"},
+      {"case \"$x\"$@(a<<b) in x) :;; esac\necho tail", "$@(a<<b)"},
+      {"case x in x) case y in $@(a<<b)) :;; esac;; esac\necho tail",
+       "$@(a<<b)"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i)
+    check_case_special_parameter_word(cases[i].source, cases[i].word);
+}
+
 static void source_special_parameter_extglob_tail(void) {
   static const char *const unsupported[] = {
       "echo $!(foo)",      "echo $?(foo)",         "echo $@(foo)",
@@ -7430,6 +7501,7 @@ static int run_source(int argc, char **argv) {
 #endif
   heredocs();
   source_special_parameter_extglob_tail();
+  case_special_parameter_words();
   source_conditional_opener_needs_a_word_boundary();
   source_command_word_subscript();
   source_boundary_regressions();
