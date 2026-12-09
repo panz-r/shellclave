@@ -7048,7 +7048,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
       break;
     case SHELL_TOKEN_CONDITIONAL_COMMAND: {
       current_cmd->kind = SHELL_COMMAND_CONDITIONAL;
-      current_cmd->ends_group = true;
+      current_cmd->ends_group = !state.in_conditional;
       shell_conditional_t condition =
           shell_conditional_parse(token.start, token.length, 0);
       current_cmd->has_globs |=
@@ -7064,7 +7064,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
     }
     case SHELL_TOKEN_ARITHMETIC_COMMAND:
       current_cmd->kind = SHELL_COMMAND_ARITHMETIC;
-      current_cmd->ends_group = true;
+      current_cmd->ends_group = !state.in_arithmetic;
       /* The body between the parentheses is an arithmetic expression. */
       if (!state.in_arithmetic) {
         const char *content;
