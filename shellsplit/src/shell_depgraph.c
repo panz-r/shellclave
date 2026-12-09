@@ -20729,8 +20729,11 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       if (!add_document_read(out, max_nodes, max_edges, cmd_node_idx, kind,
                              name, name_len, value, value_len, fd, flags,
                              &out->status, &stage_document[fragment],
-                             active && assignment_stop == UINT32_MAX))
+                             active && assignment_stop == UINT32_MAX)) {
+        if (active && assignment_stop == UINT32_MAX)
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         continue;
+      }
       if (active && fd == SHELL_DEP_FD_NAMED && assignment_stop == UINT32_MAX) {
         const char *fd_name = NULL;
         uint32_t fd_name_len = 0;
@@ -21023,32 +21026,27 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                 cmd_node_idx, etype, SHELL_DIR_FORWARD, redir, fd, &out->status,
                 &document);
           }
-          if (document_added)
-            dep_file_doc_set_cwd(out, document, node->cmd.cwd_offset,
-                                 node->cmd.cwd_known, node->cmd.cwd_absolute);
-          shell_dep_error_t resolution_error =
-              document_added
-                  ? dep_resolve_word(
-                        out, &parse_context, target,
-                        out->cwd_buf.data + *range_cwd_offset, cmd_node_idx,
-                        SHELL_EXPAND_WORD_REDIRECT_PATH,
-                        dep_owner_phase_active(&parse_context, cmd_node_idx,
-                                               DEP_SNAPSHOT_REDIRECT_OPERAND,
-                                               (uint32_t)(tok->start - cmd)),
-                        document, NULL)
-                  : SHELL_DEP_OK;
+          if (!document_added)
+            return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+          dep_file_doc_set_cwd(out, document, node->cmd.cwd_offset,
+                               node->cmd.cwd_known, node->cmd.cwd_absolute);
+          shell_dep_error_t resolution_error = dep_resolve_word(
+              out, &parse_context, target,
+              out->cwd_buf.data + *range_cwd_offset, cmd_node_idx,
+              SHELL_EXPAND_WORD_REDIRECT_PATH,
+              dep_owner_phase_active(&parse_context, cmd_node_idx,
+                                     DEP_SNAPSHOT_REDIRECT_OPERAND,
+                                     (uint32_t)(tok->start - cmd)),
+              document, NULL);
           if (resolution_error != SHELL_DEP_OK)
             return dep_stop_graph_construction(out, resolution_error);
           shell_dep_error_t expansion_error =
-              document_added
-                  ? dep_connect_word_substitutions_kind(
-                        out, max_nodes, max_edges, effective_cwd_buf_size,
-                        streams, target, out->cwd_buf.data + *range_cwd_offset,
-                        limits, depth, &parse_context, cmd_node_idx,
-                        (uint32_t)(tok->start - cmd),
-                        DEP_SNAPSHOT_REDIRECT_OPERAND, document,
-                        DEP_SUBST_DYNAMIC_NAME)
-                  : SHELL_DEP_OK;
+              dep_connect_word_substitutions_kind(
+                  out, max_nodes, max_edges, effective_cwd_buf_size, streams,
+                  target, out->cwd_buf.data + *range_cwd_offset, limits, depth,
+                  &parse_context, cmd_node_idx, (uint32_t)(tok->start - cmd),
+                  DEP_SNAPSHOT_REDIRECT_OPERAND, document,
+                  DEP_SUBST_DYNAMIC_NAME);
           if (expansion_error != SHELL_DEP_OK)
             return dep_stop_graph_construction(out, expansion_error);
         }
@@ -21063,12 +21061,15 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         shell_source_assignment_word_t assignment;
         (void)shell_source_parse_scalar_assignment_word(tok->start, tok->len,
                                                         &assignment);
-        add_doc_envvar(out, max_nodes, max_edges, tok->start,
-                       assignment.name_end, tok->start + assignment.equals + 1,
-                       tok->len - assignment.equals - 1, assignment.append,
-                       active && ti < assignment_stop &&
-                           !(rejected_assignments & (UINT64_C(1) << ti)),
-                       cmd_node_idx, &out->status);
+        bool assignment_active = active && ti < assignment_stop &&
+                                 !(rejected_assignments & (UINT64_C(1) << ti));
+        if (!add_doc_envvar(out, max_nodes, max_edges, tok->start,
+                            assignment.name_end,
+                            tok->start + assignment.equals + 1,
+                            tok->len - assignment.equals - 1, assignment.append,
+                            assignment_active, cmd_node_idx, &out->status) &&
+            assignment_active)
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         /* Temporary readonly prefixes are rejected before expanding their
          * RHS. Assignment-only rejection instead follows RHS expansion and
          * aborts later assignments; declaration operands expand as argv. */
@@ -21118,12 +21119,16 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           shell_source_scan_decoded_assignment(tok->start, tok->len, NULL, NULL,
                                                &export_assignment) &&
           export_assignment.source_delimiter) {
-        add_doc_envvar(
-            out, max_nodes, max_edges, tok->start, export_assignment.name_end,
-            tok->start + export_assignment.equals + 1,
-            tok->len - export_assignment.equals - 1, export_assignment.append,
-            active && (export_roles & SHELL_BUILTIN_ROLE_WRITE), cmd_node_idx,
-            &out->status);
+        bool export_active =
+            active && (export_roles & SHELL_BUILTIN_ROLE_WRITE);
+        if (!add_doc_envvar(out, max_nodes, max_edges, tok->start,
+                            export_assignment.name_end,
+                            tok->start + export_assignment.equals + 1,
+                            tok->len - export_assignment.equals - 1,
+                            export_assignment.append, export_active,
+                            cmd_node_idx, &out->status) &&
+            export_active)
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         if (node->cmd.token_count < max_tokens) {
           uint32_t idx = node->cmd.token_count++;
           node->cmd.tokens[idx] = tok->start;

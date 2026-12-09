@@ -6320,7 +6320,7 @@ TEST(limit_matrix) {
        3,
        2,
        0},
-      {"echo hi > out.txt", {8, 0, 8, 0, NULL, 0}, SHELL_DEP_ETRUNC, 1, 0, 2},
+      {"echo hi > out.txt", {8, 0, 8, 0, NULL, 0}, SHELL_DEP_ETRUNC, 0, 0, 0},
       {"echo hello", {8, 8, 1, 0, NULL, 0}, SHELL_DEP_ETRUNC, 1, 0, 1},
       {"cd /tmp && ls", {8, 8, 8, 4, NULL, 0}, SHELL_DEP_ETRUNC, 3, 3, 2},
       {"echo $(cat /etc/hosts)",
@@ -19687,6 +19687,40 @@ TEST(truncation_heredoc_inventory) {
   pass_count++;
 }
 
+static void check_document_capacity_stop(const char *source, uint32_t nodes,
+                                         uint32_t edges) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  limits.max_nodes = nodes;
+  limits.max_edges = edges;
+  ASSERT(shell_dep_graph_parse(source, strlen(source), "/base", &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
+  assert_empty_capacity_stop(&graph);
+}
+
+TEST(truncation_inline_document_allocation) {
+  check_document_capacity_stop("cat <<<hi <<<second", 2, SHELL_DEP_MAX_EDGES);
+  check_document_capacity_stop("cat <<<hi <<<second", SHELL_DEP_MAX_NODES, 1);
+  pass_count++;
+}
+
+TEST(truncation_redirect_document_allocation) {
+  check_document_capacity_stop("cat <a <b", 2, SHELL_DEP_MAX_EDGES);
+  check_document_capacity_stop("cat >a >b", SHELL_DEP_MAX_NODES, 1);
+  check_document_capacity_stop("cat <<<hi <b", 2, SHELL_DEP_MAX_EDGES);
+  pass_count++;
+}
+
+TEST(truncation_assignment_document_allocation) {
+  check_document_capacity_stop(
+      "BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_MAX_NODES, 0);
+  check_document_capacity_stop(
+      "export BASH_ENV=/dev/stdin; bash -c :", SHELL_DEP_MAX_NODES, 0);
+  pass_count++;
+}
+
 TEST(truncation_internal_token_inventory) {
   shell_dep_graph_t graph;
   char source[256] = "cat <a";
@@ -19835,6 +19869,9 @@ int main(int argc, char **argv) {
   RUN(truncation_incomplete_simple_stage);
   RUN(truncation_missing_compound_redirect);
   RUN(truncation_heredoc_inventory);
+  RUN(truncation_inline_document_allocation);
+  RUN(truncation_redirect_document_allocation);
+  RUN(truncation_assignment_document_allocation);
   RUN(truncation_internal_token_inventory);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
