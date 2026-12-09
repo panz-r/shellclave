@@ -963,7 +963,10 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
             !collect_expansions(
                 collector, body, base + (size_t)(region->text - source),
                 region->length, depth + group_count, SOURCE_EXPANSION_WORD,
-                condition.frame == SHELL_CONDITIONAL_INCOMPLETE)) {
+                condition.frame == SHELL_CONDITIONAL_INCOMPLETE ||
+                    (condition.frame == SHELL_CONDITIONAL_UNSUPPORTED &&
+                     condition.pending.frame ==
+                         SHELL_CONDITIONAL_INCOMPLETE))) {
           header_finish(collector, current, base + condition.after);
           if (condition.frame == SHELL_CONDITIONAL_INVALID &&
               collector->failure != SHELL_SOURCE_TRUNCATED &&

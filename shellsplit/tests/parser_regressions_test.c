@@ -10640,6 +10640,28 @@ static bool received_raw_process_child_grammar(void) {
   return ok;
 }
 
+/* The unsupported result describes value projection, not whether the
+ * pending operand's executable child received invalid grammar. */
+static bool unsupported_conditional_open_child(void) {
+  static const char *const invalid[] = {
+      "[[ -R $(|",       "[[ -o $(|",         "[[ a == $x && $(|",
+      "[[ a < b && $(|", "[[ -R x || -n $(|", "echo $( [[ -R $(|"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    shell_source_status_t status =
+        shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft);
+    if (status != SHELL_SOURCE_INVALID || draft.prefix_length) {
+      fprintf(stderr, "unsupported conditional open child: %s (%d)\n",
+              invalid[i], status);
+      ok = false;
+    }
+  }
+  static const char valid[] = "[[ -R $(echo hi";
+  CHECK(shell_parse_draft(valid, sizeof(valid) - 1, NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -10647,6 +10669,8 @@ int main(void) {
   } cases[] = {
       {"received raw process child grammar",
        received_raw_process_child_grammar},
+      {"unsupported conditional open child",
+       unsupported_conditional_open_child},
       {"round9 case close scalar assignment",
        round9_case_close_scalar_assignment},
       {"round9 case close bracket pipe", round9_case_close_bracket_pipe},
