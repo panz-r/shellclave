@@ -4896,6 +4896,11 @@ typedef struct {
    * Distinguish invalid received parameter syntax from those lexical-only
    * cases so diagnostic admission need not discard established errors. */
   bool malformed_parameter;
+  /* Grammar callers also inspect raw process-substitution syntax in
+   * parameter operands whose expansion semantics suppress that process.
+   * Such an event is validation-only; resume the ordinary semantic walk
+   * inside its spelling so nested active expansions are not lost. */
+  bool inspect_raw_process, raw_process_only;
   shell_source_expansion_scope_t scopes[SHELL_MAX_SUBCOMMANDS];
   /* Semantic features are independent of which non-overlapping diagnostic
    * element owns the word. Command/process substitution interiors stay opaque.
@@ -5592,13 +5597,23 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       scan->position = substitution_after;
       return SHELL_SOURCE_SCAN_FOUND;
     }
-    if (process_enabled && (c == '<' || c == '>') &&
+    bool raw_process = scan->inspect_raw_process && !process_enabled && !ansi &&
+                       !scan->arithmetic_depth && !scope->in_double_quote &&
+                       !scope->delimiter_quote &&
+                       (scope->closer == ']' || scope->closer == '}');
+    if ((process_enabled || raw_process) && (c == '<' || c == '>') &&
         shell_source_process_substitution_open(input, length, position,
                                                &open)) {
       size_t substitution_after = 0;
       shell_source_report_word_code(input, scan, position);
       if (!shell_source_find_balanced_parentheses(input, length, open,
                                                   &substitution_after)) {
+        if (raw_process) {
+          /* No complete raw child yet. The ordinary expansion walk owns
+           * the received bytes and its unfinished-scope diagnostics. */
+          scan->position++;
+          continue;
+        }
         scan->unfinished.kind = c == '<' ? SHELL_SOURCE_SUBST_PROCESS_INPUT
                                          : SHELL_SOURCE_SUBST_PROCESS_OUTPUT;
         scan->unfinished.body_start = open + 1;
@@ -5616,7 +5631,8 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       *after = substitution_after;
       *kind = c == '<' ? SHELL_SOURCE_SUBST_PROCESS_INPUT
                        : SHELL_SOURCE_SUBST_PROCESS_OUTPUT;
-      scan->position = substitution_after;
+      scan->raw_process_only = raw_process;
+      scan->position = raw_process ? position + 1 : substitution_after;
       return SHELL_SOURCE_SCAN_FOUND;
     }
     if (c == '$') {
@@ -5723,6 +5739,7 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
    * contract visible, so callers' outputs are written exactly when read. */
   size_t event_start = 0, event_after = 0;
   shell_source_substitution_kind_t event_kind = SHELL_SOURCE_SUBST_COMMAND;
+  scan->raw_process_only = false;
   for (;;) {
     size_t limit_epoch = shell_source_scan_limit_epoch;
     scan->malformed_parameter = false;

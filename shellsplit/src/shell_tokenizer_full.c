@@ -3257,6 +3257,14 @@ static shell_error_t shell_list_validate_substitution_content(
       recursion_depth + 1, true, NULL, NULL);
 }
 
+shell_error_t
+shell_tokenizer_closed_process_syntax_status(const char *input, size_t length,
+                                             size_t recursion_depth) {
+  return shell_tokenizer_list_syntax_status_impl(
+      input, length, SHELL_LIST_END_PARENTHESIZED, recursion_depth, true, NULL,
+      NULL);
+}
+
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_expansion_span(const char *input, size_t input_length,
                                        size_t recursion_depth,
@@ -3268,7 +3276,8 @@ static SHELL_NONNULL(1) shell_error_t
   shell_source_substitution_scan_t scan = {
       .scope = {.heredoc = heredoc,
                 .suppress_process = heredoc || arithmetic,
-                .arithmetic_scope = arithmetic}};
+                .arithmetic_scope = arithmetic},
+      .inspect_raw_process = !heredoc && !arithmetic};
   size_t start = 0;
   size_t after = 0;
   shell_source_substitution_kind_t kind;

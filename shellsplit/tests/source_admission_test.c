@@ -58,6 +58,73 @@ static void status_check(const char *source, size_t length,
   }
 }
 
+/* Raw parameter grammar can contain a process substitution even when that
+ * operand's expansion rules suppress process execution. Validate the child
+ * without publishing it as an executable dependency. */
+static void suppressed_process_child_grammar(void) {
+  static const char *const invalid[] = {"echo ${x[<(|)]}",
+                                        "echo ${x[>(|)]}",
+                                        "echo ${x:<(|)}",
+                                        "echo \"${x:-<(|)}\"",
+                                        "echo \"${x:-${y:-<(|)}}\"",
+                                        "[[ ${x[<(|)]} ]]",
+                                        "echo $(echo ${x[<(|)]})",
+                                        "echo ${x[<\\\n(|)]}",
+                                        "echo \"${x:>(|)}\""};
+  static const char *const valid[] = {"echo ${x[<(echo x)]}",
+                                      "echo \"${x:-<(echo x)}\"",
+                                      "echo ${x[\"<(|)\"]}",
+                                      "echo ${x['<(|)']}",
+                                      "echo \"${x:-'<(|)'}\"",
+                                      "echo \"${x:-\\<(|)}\"",
+                                      "echo \"<(|)\"",
+                                      "echo $((<(|)))",
+                                      "echo \"${x:-<(case x in ?) :;; esac)}\"",
+                                      "echo \"${x:-<(f() { :; })}\"",
+                                      "echo \"${x:-<(a=(x))}\"",
+                                      "echo $(( ${x[<(|)]} ))",
+                                      "cat <<E\n${x[<(|)]}\nE\n"};
+  bool ok = true;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t result;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    size_t n = strlen(invalid[i]);
+    shell_source_status_t source =
+        shell_parse_draft(invalid[i], n, NULL, &status_draft);
+    shell_error_t fast = shell_parse_fast(invalid[i], n, &strict, &result);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t lexical =
+        shell_tokenize_commands(invalid[i], n, &commands, &count);
+    bool cleared = !commands && !count;
+    shell_commands_free(commands, count);
+    if (source != SHELL_SOURCE_INVALID || status_draft.prefix_length ||
+        fast != SHELL_EPARSE || result.count ||
+        lexical != SHELL_TOKENIZE_EPARSE || !cleared) {
+      fprintf(stderr, "raw parameter child accepted: %s (%d %d %d)\n",
+              invalid[i], source, fast, lexical);
+      ok = false;
+    }
+  }
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    size_t n = strlen(valid[i]);
+    CHECK(shell_parse_draft(valid[i], n, NULL, &status_draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(status_draft.header_count == 1);
+    CHECK(shell_parse_fast(valid[i], n, &strict, &result) == SHELL_OK);
+  }
+  /* A grammar-only process spelling can still contain an active command
+   * substitution in the surrounding word's expansion rules. */
+  static const char nested[] = "echo \"${x:-<(echo $(echo hi))}\"";
+  CHECK(shell_parse_draft(nested, sizeof(nested) - 1, NULL, &status_draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(status_draft.header_count == 2);
+  CHECK(status_draft.headers[1].source.start ==
+        (size_t)(strstr(nested, "echo hi") - nested));
+  CHECK(ok);
+}
+
 static void status_heredoc_failure_domains(void) {
   const char *const bodies[] = {"ascii", "é", "日本"};
   const char *const delimiters[] = {"END", "éEOF"};
@@ -902,6 +969,7 @@ static int run_status(int argc, char **argv) {
   case_draft_projection();
   case_append_completion();
   case_resolver_scalar_contract();
+  suppressed_process_child_grammar();
   status_heredoc_failure_domains();
   status_case_heredoc_separator_prefix();
   status_heredoc_cache_view_end();
