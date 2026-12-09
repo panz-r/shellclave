@@ -19553,9 +19553,6 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   uint32_t max_edges = limits->max_edges;
   if (max_edges > SHELL_DEP_MAX_EDGES)
     max_edges = SHELL_DEP_MAX_EDGES;
-  uint32_t max_tokens = limits->max_tokens_per_cmd;
-  if (max_tokens > SHELL_DEP_MAX_TOKENS)
-    max_tokens = SHELL_DEP_MAX_TOKENS;
   uint32_t effective_cwd_buf_size =
       limits->cwd_buf_size > 0 ? limits->cwd_buf_size : SHELL_DEP_CWD_BUF_SIZE;
   if (effective_cwd_buf_size > SHELL_DEP_CWD_BUF_SIZE)
@@ -20772,8 +20769,6 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     }
     bool command_word_active = dep_owner_phase_active(
         &parse_context, cmd_node_idx, DEP_SNAPSHOT_COMMAND_WORD, range->start);
-    if (tokens.count > max_tokens)
-      out->status |= SHELL_DEP_STATUS_TRUNCATED;
 
     /* A reached command whose name is statically empty fails its lookup
      * ("command not found", or exec's "not found"): a certain shell-level
@@ -21129,7 +21124,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                             cmd_node_idx, &out->status) &&
             export_active)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-        if (node->cmd.token_count < max_tokens) {
+        if (node->cmd.token_count < SHELL_DEP_MAX_TOKENS) {
           uint32_t idx = node->cmd.token_count++;
           node->cmd.tokens[idx] = tok->start;
           node->cmd.token_lens[idx] = tok->len;
@@ -21140,7 +21135,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
 
       bool had_subshell = argument_substitutions[ti];
 
-      if (node->cmd.token_count < max_tokens) {
+      if (node->cmd.token_count < SHELL_DEP_MAX_TOKENS) {
         uint32_t idx = node->cmd.token_count++;
         node->cmd.tokens[idx] = tok->start;
         node->cmd.token_lens[idx] = tok->len;
@@ -21770,6 +21765,26 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     dep_publish_external_routes(graph, streams, limits, timers, timer_count);
   if (streams->has_bash_candidate)
     (void)dep_stdin_code_prior_exports(graph, graph);
+  /* The internal argv inventory is complete. Only trim the public view
+   * after descriptor routing and contextual startup analysis have finished.
+   * A storage cap must not turn a command into a null command internally. */
+  if (limits->max_tokens_per_cmd < SHELL_DEP_MAX_TOKENS) {
+    for (uint32_t i = 0; i < graph->node_count; ++i) {
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PUBLICATION_CENSUS);
+      shell_dep_node_t *node = &graph->nodes[i];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.token_count <= limits->max_tokens_per_cmd)
+        continue;
+      node->cmd.token_count = limits->max_tokens_per_cmd;
+      if (node->cmd.effective_command_known &&
+          node->cmd.effective_command_token >= node->cmd.token_count) {
+        node->cmd.effective_command_known = false;
+        node->cmd.effective_command_token = 0;
+        node->cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
+      }
+      graph->status |= SHELL_DEP_STATUS_TRUNCATED;
+    }
+  }
   if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
     status = SHELL_DEP_ETRUNC;
   if (timer_count) {
