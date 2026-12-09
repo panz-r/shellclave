@@ -8379,6 +8379,77 @@ static bool draft_compound_herestring_range_capacity(void) {
   return true;
 }
 
+static bool draft_for_process_word_prefix(void) {
+  static const struct {
+    const char *prefix, *suffix;
+  } cases[] = {{"for x in <", "(:); do :; done"},
+               {"for x in <(echo hi", "); do :; done"},
+               {"for x in a<", "(:); do :; done"},
+               {"for x in 2<(", ":); do :; done"},
+               {"for x in {fd}<", "(:); do :; done"},
+               {"for x in <\\\n", "(:); do :; done"},
+               {"for x in <\\", "\n(:); do :; done"},
+               {"for <", "(:); do :; done"},
+               {"for a<(", ":); do :; done"}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    char complete[128];
+    int n = snprintf(complete, sizeof(complete), "%s%s", cases[i].prefix,
+                     cases[i].suffix);
+    CHECK(n > 0 && (size_t)n < sizeof(complete));
+    CHECK(shell_parse_draft(complete, (size_t)n, NULL, &draft) ==
+          SHELL_SOURCE_COMPLETE);
+    CHECK(shell_parse_draft(cases[i].prefix, strlen(cases[i].prefix), NULL,
+                            &draft) == SHELL_SOURCE_INCOMPLETE);
+    CHECK(!draft.prefix_length);
+  }
+  static const char *const invalid[] = {"for x in >file", "for x in > ",
+                                        "echo $(for x in <)", "for x in <(|",
+                                        "for <(|"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+  return true;
+}
+
+/* A word need not be complete for its nested executable sources to be
+ * inspectable. Cover both open and already closed children. */
+static bool draft_for_unfinished_word_retains_children(void) {
+  static const char *const sources[] = {
+      "for x in $(echo hi", "for x in \"$(echo hi)", "for x in $(echo hi)\""};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    CHECK(shell_parse_draft(sources[i], strlen(sources[i]), NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    const char *child = strstr(sources[i], "echo hi");
+    CHECK(draft.header_count == 2 && draft.headers[0].compound &&
+          draft.headers[1].source.start == (size_t)(child - sources[i]) &&
+          draft.headers[1].source.length == 7 &&
+          draft.headers[1].group_depth == 1 &&
+          draft.headers[1].word_count == 2);
+    if (i)
+      CHECK(draft.headers[1].complete);
+  }
+  return true;
+}
+
+static bool draft_for_unfinished_word_rejects_child(void) {
+  static const char *const sources[] = {"for x in $(echo hi; |",
+                                        "for x in \"$(echo &&)\"'",
+                                        "echo $(for x in $(echo hi; |"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    CHECK(shell_parse_draft(sources[i], strlen(sources[i]), NULL, &draft) ==
+              SHELL_SOURCE_INVALID &&
+          !draft.prefix_length);
+  }
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t status = shell_tokenize_commands(
+      sources[2], strlen(sources[2]), &commands, &count);
+  bool cleared = !commands && !count;
+  shell_commands_free(commands, count);
+  CHECK(status == SHELL_TOKENIZE_EPARSE && cleared);
+  return true;
+}
+
 static bool draft_loop_pending_markers(void) {
   static const struct {
     const char *prefix, *suffix;
@@ -8403,6 +8474,29 @@ static bool draft_loop_pending_markers(void) {
         SHELL_SOURCE_INVALID);
   CHECK(shell_parse_draft("echo $(while (:) d)", 19, NULL, &draft) ==
         SHELL_SOURCE_INVALID);
+  return true;
+}
+
+/* The syntactic name slot is a word, not an identifier-validation API. Its
+ * children receive the same grammar checks as explicit list words. */
+static bool draft_for_name_children(void) {
+  static const char *const invalid[] = {"for $(echo hi; |",
+                                        "for $(echo hi; |); do :; done"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
+              SHELL_SOURCE_INVALID &&
+          !draft.prefix_length);
+  }
+  static const char source[] = "for $(echo hi); do :; done";
+  CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.header_count == 3 && draft.headers[1].source.start == 6 &&
+        draft.headers[1].source.length == 7 && draft.headers[1].complete &&
+        draft.headers[1].group_depth == 1);
+  static const char open[] = "for $(echo hi";
+  CHECK(shell_parse_draft(open, sizeof(open) - 1, NULL, &draft) ==
+            SHELL_SOURCE_INCOMPLETE &&
+        draft.header_count == 2);
   return true;
 }
 
@@ -8497,7 +8591,13 @@ int main(void) {
        compound_herestring_range_capacity},
       {"draft compound here-string range capacity",
        draft_compound_herestring_range_capacity},
+      {"draft for process word prefix", draft_for_process_word_prefix},
+      {"draft for unfinished word retains children",
+       draft_for_unfinished_word_retains_children},
+      {"draft for unfinished word rejects child",
+       draft_for_unfinished_word_rejects_child},
       {"draft loop pending markers", draft_loop_pending_markers},
+      {"draft for name children", draft_for_name_children},
       {"heredoc draft delimiter replay exhaustion",
        heredoc_draft_delimiter_replay_exhaustion},
       {"heredoc unprepared body not confirmed",

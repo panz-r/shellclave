@@ -3608,11 +3608,44 @@ shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
       if (list_for_word(token.type) &&
           list_for_pending_keyword(input, length, token.position, prior))
         return SHELL_SOURCE_INCOMPLETE;
+      /* The unstructured iterator may provisionally return a redirect for
+       * a received process-substitution opener. In a for-word role the
+       * punctuation can still form a word, including after an I/O prefix.
+       * Preserve the entire received word for child grammar inspection. */
+      shell_lex_redirect_t redirect;
+      bool name_tail = prior == LIST_FOR_AFTER_NAME && word_end &&
+                       shell_source_skip_escaped_line_endings(
+                           input, length, word_end) == token.position;
+      if ((prior == LIST_FOR_NAME || name_tail || prior == LIST_FOR_WORDS) &&
+          shell_source_redirect_at(input, token.position, end, &redirect) &&
+          !redirect.duplicate &&
+          (redirect.type == SHELL_TOKEN_REDIRECT_IN ||
+           redirect.type == SHELL_TOKEN_REDIRECT_OUT) &&
+          (shell_source_pending_process_opener(input, length,
+                                               redirect.operator_start) ||
+           shell_source_process_substitution_open(
+               input, length, redirect.operator_start, NULL))) {
+        if (prior == LIST_FOR_WORDS) {
+          header->words_end = length;
+        } else {
+          if (prior == LIST_FOR_NAME)
+            header->name_start = token.position;
+          header->name_end = length;
+        }
+        return SHELL_SOURCE_INCOMPLETE;
+      }
       return SHELL_SOURCE_INVALID;
     }
     if (phase == LIST_FOR_NONE) {
       header->body_start = end;
       return SHELL_SOURCE_COMPLETE;
+    }
+    if (prior == LIST_FOR_NAME && phase == LIST_FOR_AFTER_NAME) {
+      header->name_start = token.position;
+      header->name_end = end;
+    } else if (prior == LIST_FOR_AFTER_NAME && continues &&
+               phase == LIST_FOR_AFTER_NAME) {
+      header->name_end = end;
     }
     if (phase == LIST_FOR_WORDS) {
       if (prior != LIST_FOR_WORDS)
