@@ -19695,6 +19695,67 @@ TEST(validation_rejects_missing_pipeline_stage_flow) {
   pass_count++;
 }
 
+/* Pathname argument observations are not descriptor opens. They must not
+ * suppress the flat static stream proofs for an otherwise identical graph. */
+TEST(validation_static_streams_with_argument_documents) {
+  shell_dep_graph_t graph;
+  const char *source = "cat /a | cat /b; cat /c";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t removed = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    shell_dep_edge_type_t type = graph.edges[i].type;
+    if (type != SHELL_EDGE_SEQ && type != SHELL_EDGE_PIPE &&
+        type != SHELL_EDGE_READ && type != SHELL_EDGE_WRITE)
+      continue;
+    round5_remove_edge(&graph, i);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    ++removed;
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  }
+  ASSERT(removed == 9);
+
+  ASSERT(parse("cat /a |& cat /b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    if (graph.edges[i].type == SHELL_EDGE_PIPE &&
+        graph.edges[i].source_fd == 2) {
+      edge = i;
+      break;
+    }
+  }
+  ASSERT(edge != UINT32_MAX);
+  round5_remove_edge(&graph, edge);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  ASSERT(parse("cat /a & cat /b &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  edge = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *candidate = &graph.edges[i];
+    const shell_dep_node_t *from = &graph.nodes[candidate->from];
+    if (candidate->type == SHELL_EDGE_READ && from->type == SHELL_NODE_DOC &&
+        (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
+      edge = i;
+      break;
+    }
+  }
+  ASSERT(edge != UINT32_MAX);
+  round5_remove_edge(&graph, edge);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+
+  const char *controls[] = {
+      "cat /a | cat /b | cat /c", "false && cat /a | cat /b",
+      "cat /a | cat /b & cat /c", "time cat /a | cat /b",
+      "cat /a | read value",      "cd /a | cat /b"};
+  for (size_t i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+    ASSERT(parse(controls[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_multi_async_input) {
   shell_dep_graph_t graph;
   ASSERT(parse("cat & cat &", &graph) == SHELL_DEP_OK);
@@ -19730,6 +19791,116 @@ TEST(validation_rejects_missing_list_argument) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("cat; cat /a", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_orphaned_static_argument) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat /a; cat /b", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  round5_remove_edge(&graph, round4_edge(&graph, SHELL_EDGE_ARG));
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_timed_observation) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"time test -e /a", "time [[ -f a ]]",
+                           "time [[ -e a && -e b ]]"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    round5_remove_edge(&graph, round4_edge(&graph, SHELL_EDGE_FILE_TEST));
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_async_entry_read) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat &", "cat & cat &"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t first = (uint32_t)find_nth_cmd(&graph, 0);
+    uint32_t removed = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph.edges[e];
+      if (edge->type == SHELL_EDGE_READ && edge->to == first &&
+          edge->target_fd == 0 &&
+          graph.nodes[edge->from].type == SHELL_NODE_FD) {
+        removed = e;
+        break;
+      }
+    }
+    ASSERT(removed != UINT32_MAX);
+    round5_remove_edge(&graph, removed);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("cat & cat &", &graph) == SHELL_DEP_OK);
+  uint32_t first = (uint32_t)find_nth_cmd(&graph, 0);
+  unsigned removed = 0;
+  for (uint32_t e = graph.edge_count; e--;) {
+    const shell_dep_edge_t *edge = &graph.edges[e];
+    if (edge->type == SHELL_EDGE_READ && edge->to == first &&
+        edge->target_fd == 0) {
+      round5_remove_edge(&graph, e);
+      ++removed;
+    }
+  }
+  ASSERT(removed == 2);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_group_member_with_argument) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"{ cat /a; }", "( cat /a )"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_GROUP);
+    uint32_t cmd = graph.edges[edge].to;
+    round5_remove_edge(&graph, edge);
+    graph.nodes[cmd].cmd.group_depth = 0;
+    graph.nodes[cmd].cmd.group_kinds = 0;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_group_closer_word_suffix) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"{ cat; }", "if true; then cat; fi",
+                           "case a in a) cat;; esac"};
+  const char *invalid[] = {"{ cat; x}", "if true; then cat; xfi",
+                           "case a in a) cat;; xesac"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    /* Preserve all source-relative spans; only the closer is changed. */
+    for (uint32_t n = 0; n < graph.node_count; ++n) {
+      shell_dep_node_t *node = &graph.nodes[n];
+      if (node->type == SHELL_NODE_GROUP) {
+        node->group.start = invalid[i];
+        node->group.length = strlen(invalid[i]);
+        if (node->group.case_selector)
+          node->group.case_selector =
+              invalid[i] + (node->group.case_selector - sources[i]);
+      } else if (node->type == SHELL_NODE_CMD) {
+        for (uint32_t w = 0; w < node->cmd.token_count; ++w)
+          node->cmd.tokens[w] = invalid[i] + (node->cmd.tokens[w] - sources[i]);
+      }
+    }
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *valid[] = {"{ cat;}", "{ cat; #comment\n}",
+                         "if true; then cat; f\\\ni", "case a in a) cat;;esac",
+                         "{ cat; \\\n}"};
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    ASSERT(parse(valid[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
   pass_count++;
 }
 
@@ -20169,6 +20340,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_disconnected_static_list);
   RUN(validation_rejects_missing_pipeline_stderr);
   RUN(validation_rejects_missing_pipeline_stage_flow);
+  RUN(validation_static_streams_with_argument_documents);
   RUN(validation_rejects_missing_multi_async_input);
   RUN(validation_rejects_missing_list_argument);
   RUN(resolved_identity_preserves_layout);
@@ -20195,6 +20367,11 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_empty_noninitial_cwd);
   RUN(validation_rejects_cwd_certainty_after_cd_failure);
   RUN(validation_rejects_all_missing_plain_standard_routes);
+  RUN(validation_rejects_orphaned_static_argument);
+  RUN(validation_rejects_missing_timed_observation);
+  RUN(validation_rejects_missing_async_entry_read);
+  RUN(validation_rejects_missing_group_member_with_argument);
+  RUN(validation_rejects_group_closer_word_suffix);
   RUN(validation_rejects_incorrect_replay_argument_value);
   RUN(validation_rejects_duplicate_single_field_replay_argument);
   RUN(validation_rejects_missing_replay_argument);
