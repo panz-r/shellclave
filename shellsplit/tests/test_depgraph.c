@@ -18305,6 +18305,52 @@ TEST(child_join_maps_inherited_cwd_directly) {
   pass_count++;
 }
 
+typedef struct {
+  unsigned calls;
+  bool known, absolute;
+  const char *expected_cwd;
+  shell_expand_word_purpose_t purpose;
+} group_cwd_request_expectation_t;
+
+static shell_expand_status_t
+check_group_cwd_request(const shell_expand_word_request_t *request,
+                        const char **netargv, size_t *length, void *context) {
+  (void)netargv;
+  (void)length;
+  group_cwd_request_expectation_t *expected = context;
+  expected->calls++;
+  ASSERT(request->purpose == expected->purpose);
+  ASSERT(request->cwd_known == expected->known);
+  ASSERT(request->cwd_absolute == expected->absolute);
+  ASSERT((request->cwd != NULL) == expected->known);
+  if (expected->known)
+    ASSERT_STR_EQ(request->cwd, expected->expected_cwd);
+  return SHELL_EXPAND_UNRESOLVED;
+}
+
+TEST(group_resolution_qualifies_absolute_cwd) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *sources[] = {"cd foo && { :; } >\"$p\"",
+                           "cd foo && case \"$x\" in x) :;; esac",
+                           "cd /a && { :; } >\"$p\""};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    group_cwd_request_expectation_t expected = {
+        .known = i == 2,
+        .absolute = i == 2,
+        .expected_cwd = "/a",
+        .purpose = i == 1 ? SHELL_EXPAND_WORD_CASE_SUBJECT
+                          : SHELL_EXPAND_WORD_REDIRECT_PATH};
+    ASSERT(shell_dep_graph_parse_resolved(
+               sources[i], strlen(sources[i]), "/", &limits, &graph,
+               check_group_cwd_request, &expected, NULL) == SHELL_DEP_OK);
+    ASSERT(expected.calls == 1);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(nested_loop_join_reuses_root_cwd) {
   shell_dep_graph_t graph;
   char cwd[16002];
@@ -18386,6 +18432,31 @@ TEST(validation_rejects_noncanonical_cwd_pool) {
   pass_count++;
 }
 
+TEST(validation_rejects_lost_initial_cwd_certainty) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_nth_cmd(&graph, 0);
+  ASSERT(command >= 0 && graph.nodes[command].cmd.cwd_known);
+  graph.nodes[command].cmd.cwd_known = false;
+  graph.nodes[command].cmd.cwd_absolute = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_plain_cwd_absolute_disagreement) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cat; cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_nth_cmd(&graph, 1);
+  ASSERT(command >= 0 && graph.nodes[command].cmd.cwd_absolute);
+  graph.nodes[command].cmd.cwd_absolute = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse_cwd("cat; cat", "base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -18393,14 +18464,17 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_rejects_plain_cwd_absolute_disagreement);
   RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(loop_replay_normalizes_initial_cwd_once);
 #endif
   RUN(validation_rejects_noncanonical_cwd_pool);
+  RUN(validation_rejects_lost_initial_cwd_certainty);
   RUN(dot_only_cd_reuses_cwd_identity);
   RUN(child_cwd_initialization_reuses_normalized_identity);
   RUN(child_join_maps_inherited_cwd_directly);
+  RUN(group_resolution_qualifies_absolute_cwd);
   RUN(nested_loop_join_reuses_root_cwd);
   RUN(loop_invalid_cwd_capacity_is_input_error);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
