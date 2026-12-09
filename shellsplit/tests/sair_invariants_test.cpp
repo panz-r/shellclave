@@ -109,6 +109,7 @@ bool admission(arena &workspace) {
       {"BASH_ENV", false},
       {"ENV", false},
       {"EXECIGNORE", false},
+      {"GLOBIGNORE", false},
       {"HISTFILESIZE", false},
       {"BASH_ARGV0", false},
       {"RANDOM", false},
@@ -480,10 +481,11 @@ bool entry_boundaries(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
     return false;
-  const shell_dep_entry_scalar_t facts[] = {{"MODE", "build", 4, 5},
-                                            {"EMPTY", "", 5, 0},
-                                            {"ABSENT", nullptr, 6, 0},
-                                            {"x", "initial", 1, 7}};
+  const shell_dep_entry_scalar_t facts[] = {
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT},
+      {"EMPTY", "", 5, 0, SHELL_DEP_SCALAR_EXACT},
+      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT},
+      {"x", "initial", 1, 7, SHELL_DEP_SCALAR_EXACT}};
   shell_dep_graph_t graph;
   auto parse = [&](const std::string &source,
                    const shell_dep_entry_scalar_t *entry, size_t count,
@@ -587,14 +589,19 @@ bool entry_boundaries(arena &workspace) {
              nullptr, 0, SHELL_DEP_OK, {"/workspace/p/a"}, limits))
     return false;
   const shell_dep_entry_scalar_t bad[] = {
-      {"1x", "a", 2, 1},     {"PATH", "a", 4, 1},  {"IFS", "a", 3, 1},
-      {"RANDOM", "1", 6, 1}, {"x", nullptr, 1, 1}, {"x", "a\0b", 1, 3},
-      {nullptr, "a", 1, 1}};
+      {"1x", "a", 2, 1, SHELL_DEP_SCALAR_EXACT},
+      {"PATH", "a", 4, 1, SHELL_DEP_SCALAR_EXACT},
+      {"IFS", "a", 3, 1, SHELL_DEP_SCALAR_EXACT},
+      {"RANDOM", "1", 6, 1, SHELL_DEP_SCALAR_EXACT},
+      {"x", nullptr, 1, 1, SHELL_DEP_SCALAR_EXACT},
+      {"x", "a\0b", 1, 3, SHELL_DEP_SCALAR_EXACT},
+      {nullptr, "a", 1, 1, SHELL_DEP_SCALAR_EXACT}};
   for (const auto &fact : bad)
     if (!parse(choice, &fact, 1, SHELL_DEP_EINPUT, {}, limits))
       return false;
-  const shell_dep_entry_scalar_t duplicate[] = {{"x", "a", 1, 1},
-                                                {"x", "b", 1, 1}};
+  const shell_dep_entry_scalar_t duplicate[] = {
+      {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT},
+      {"x", "b", 1, 1, SHELL_DEP_SCALAR_EXACT}};
   if (!parse(choice, duplicate, 2, SHELL_DEP_EINPUT, {}, limits) ||
       !parse(choice, facts, 0, SHELL_DEP_EINPUT, {}, limits) ||
       !parse(choice, nullptr, 1, SHELL_DEP_EINPUT, {}, limits) ||
@@ -691,10 +698,11 @@ bool entry_extensions(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
     return false;
-  const shell_dep_entry_scalar_t facts[] = {{"MODE", "build", 4, 5},
-                                            {"EMPTY", "", 5, 0},
-                                            {"ABSENT", nullptr, 6, 0},
-                                            {"x", "initial", 1, 7}};
+  const shell_dep_entry_scalar_t facts[] = {
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT},
+      {"EMPTY", "", 5, 0, SHELL_DEP_SCALAR_EXACT},
+      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT},
+      {"x", "initial", 1, 7, SHELL_DEP_SCALAR_EXACT}};
   shell_dep_graph_t graph;
   shell_analysis_ir_t ir;
   const std::string source =
@@ -808,7 +816,8 @@ bool entry_extensions(arena &workspace) {
       !fallback(choice, facts + 1, 3, tiny, SHELL_DEP_ETRUNC,
                 SHELL_DEP_ENTRY_NONE))
     return false;
-  const shell_dep_entry_scalar_t bad = {"IFS", "x", 3, 1};
+  const shell_dep_entry_scalar_t bad = {"IFS", "x", 3, 1,
+                                        SHELL_DEP_SCALAR_EXACT};
   if (!fallback(choice, &bad, 1, limits, SHELL_DEP_EINPUT,
                 SHELL_DEP_ENTRY_NONE) ||
       !fallback("for x in a; do if test -v UNKNOWN; then :; fi; done", nullptr,
@@ -844,6 +853,216 @@ bool entry_extensions(arena &workspace) {
   return true;
 }
 
+bool abstract_boundaries(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  const shell_dep_entry_scalar_t facts[] = {
+      {"P", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT},
+      {"N", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY},
+      {"Z", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH}};
+  auto exact = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *entry, size_t count,
+                   const std::vector<std::vector<std::string>> &expected) {
+    size_t stages;
+    projection observed;
+    return (shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                           "/workspace", &limits, entry, count,
+                                           &graph, &ir) == SHELL_DEP_OK &&
+            shellsplit_test_depgraph_invariants(
+                source.data(), source.size(), SHELL_DEP_OK, &graph, &limits) &&
+            inspect_ir(source.data(), source.size(), graph, ir, stages) &&
+            project(graph, &ir, observed) && observed.argv == expected &&
+            stages == expected.size()) ||
+           fail("abstract exact selection", source);
+  };
+  const std::string composed =
+      "cat p/${P+present}/${N:+nonempty}/${Z:-fallback} \"${Z:+never}\" "
+      "\"${Z-}\" \"${P:4294967295:0}\" \"${N:0:0}\" \"${P:+}\"";
+  if (!exact(composed, facts, 3,
+             {{"cat", "p/present/nonempty/fallback", "", "", "", "", ""}}))
+    return false;
+  // The graph validator must re-prove the selected bytes under the retained
+  // fact kind; a null pointer is not interchangeable with exact absence.
+  shell_dep_entry_scalar_t changed[3];
+  memcpy(changed, facts, sizeof(changed));
+  changed[1].kind = SHELL_DEP_SCALAR_PRESENT;
+  graph.entry_scalars = changed;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("validator accepted weakened nonempty fact", composed);
+  changed[1] = facts[1];
+  changed[0].kind = SHELL_DEP_SCALAR_EXACT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("validator accepted absent instead of present fact", composed);
+  changed[0] = facts[0];
+  changed[2].value = "";
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("validator accepted abstract fact with concrete bytes",
+                composed);
+  // The abstract kind is replaced by a reached assignment and survives an
+  // empty list without creating a fictitious assignment to the entry name.
+  if (!exact("for P in; do :; done; if [ -v 'P' ]; then cat p/${P+yes}; fi; "
+             "for P in concrete; do cat \"p/$P\"; done; cat \"p/$P\"",
+             facts, 3,
+             {{"[", "-v", "P", "]"},
+              {"cat", "p/yes"},
+              {"cat", "p/concrete"},
+              {"cat", "p/concrete"}}) ||
+      graph.scalar_assignment_count != 1 ||
+      graph.scalar_assignments[0].variable_index != 0)
+    return false;
+  // Abstract information must never be rendered as fake argv, and a
+  // possibly empty unquoted word must not be forced into one empty field.
+  const std::string unsafe[] = {
+      "cat \"$P\"",
+      "cat \"$N\"",
+      "cat \"$Z\"",
+      "cat \"${P:+yes}\"",
+      "cat \"${P:-fallback}\"",
+      "cat \"${Z-default}\"",
+      "cat \"${Z+yes}\"",
+      "cat \"${#N}\"",
+      "cat \"${Z:0:0}\"",
+      "cat ${Z:+never}",
+      "cat ${P:0:0}",
+      "if test -n \"$N\"; then cat p/yes; fi",
+      "for x in \"$P\"; do :; done",
+      "for x in a; do if test -v Z; then :; fi; done"};
+  for (const auto &source : unsafe) {
+    memset(&graph, 0xa5, sizeof(graph));
+    memset(&ir, 0xa5, sizeof(ir));
+    uint8_t unused[SHELL_DEP_MAX_NODES] = {};
+    auto status = shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                                 "/workspace", &limits, facts,
+                                                 3, &graph, &ir);
+    if (status == SHELL_DEP_OK || !empty_failure(graph, ir, unused))
+      return fail("abstract unknown rendered as exact", source);
+    sequences failed;
+    if (shell_build_anomaly_netseqs_with_entry_scalars(
+            source.data(), source.size(), nullptr, facts, 3, &failed.raw,
+            &failed.typed, &failed.count) != SHELL_PROCESS_EPARSE ||
+        !failed.empty())
+      return fail("abstract anomaly published uncertain sequence", source);
+  }
+  // The fallback discards the facts. An unknown presence guard retains
+  // both branches and no invented replay order, not a chosen absence branch.
+  const std::string choice =
+      "if test -v Z; then cat p/set; else cat p/unset; fi";
+  shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;
+  if (shell_dep_graph_parse_entry_or_source(
+          choice.data(), choice.size(), "/workspace", &limits, facts, 3, &graph,
+          &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.entry_scalar_count ||
+      graph.entry_scalars || !shell_dep_graph_validate(&graph).valid)
+    return fail("nullish presence fallback classification", choice);
+  std::vector<std::string> paths;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const auto &node = graph.nodes[i];
+    if (node.execution_ordinal)
+      return fail("fallback fabricated replay", choice);
+    if (node.type != SHELL_NODE_DOC || node.doc.kind != SHELL_DOC_FILE)
+      continue;
+    char path[512];
+    shell_dep_file_identity_t identity;
+    if (!shell_dep_doc_file_identity_write(&graph, &node.doc, path,
+                                           sizeof(path), &identity))
+      return fail("abstract fallback path", choice);
+    paths.emplace_back(path, identity.length);
+  }
+  std::sort(paths.begin(), paths.end());
+  if (paths !=
+      std::vector<std::string>{"/workspace/p/set", "/workspace/p/unset"})
+    return fail("abstract fallback omitted possible branch", choice);
+  // Ordinary fallback must retain the literal presence observation as
+  // well as both possible branches. No replay-only synthetic read is needed.
+  size_t presence_reads = 0;
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    const auto &edge = graph.edges[e];
+    if (edge.type != SHELL_EDGE_ENV ||
+        edge.flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+      continue;
+    const auto &doc = graph.nodes[edge.from].doc;
+    if (doc.kind != SHELL_DOC_ENVVAR || doc.name_len != 1 || doc.name[0] != 'Z')
+      return fail("wrong fallback presence observation", choice);
+    ++presence_reads;
+  }
+  if (presence_reads != 1)
+    return fail("missing fallback presence observation", choice);
+  // Direct counted tests also require an exact matching observation at the
+  // validation boundary. Do not confuse a binary comparison with -v lookup.
+  for (const std::string &read :
+       {std::string("test -v MODE"), std::string("[ ! -v 'MODE' ]"),
+        std::string("test -v = MODE")}) {
+    if (shell_dep_graph_parse(read.data(), read.size(), "/workspace", &limits,
+                              &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("source presence fixture", read);
+    uint32_t removed = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const auto &edge = graph.edges[e];
+      if (edge.type == SHELL_EDGE_ENV &&
+          edge.flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+        if (removed != UINT32_MAX)
+          return fail("duplicate presence observation", read);
+        removed = edge.from;
+      }
+    }
+    if (read == "test -v = MODE") {
+      if (removed != UINT32_MAX)
+        return fail("binary test mistaken for presence", read);
+      continue;
+    }
+    if (removed == UINT32_MAX)
+      return fail("source presence not observed", read);
+    auto &doc = graph.nodes[removed].doc;
+    if (doc.name_len != 4 || memcmp(doc.name, "MODE", 4))
+      return fail("incorrect decoded presence name", read);
+    const char *name = doc.name;
+    doc.name = "NOPE";
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("validator accepted wrong source presence name", read);
+    doc.name = name;
+    for (uint32_t e = 0; e < graph.edge_count;) {
+      auto &edge = graph.edges[e];
+      if (edge.from == removed || edge.to == removed) {
+        graph.edges[e] = graph.edges[--graph.edge_count];
+        continue;
+      }
+      if (edge.from > removed)
+        --edge.from;
+      if (edge.to > removed)
+        --edge.to;
+      ++e;
+    }
+    for (uint32_t n = removed; n + 1 < graph.node_count; ++n)
+      graph.nodes[n] = graph.nodes[n + 1];
+    --graph.node_count;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("validator accepted missing source presence", read);
+  }
+  // Invalid abstract facts and frozen/special names must not fall back.
+  const shell_dep_entry_scalar_t bad[] = {
+      {"P", "", 1, 0, SHELL_DEP_SCALAR_PRESENT},
+      {"N", nullptr, 1, 1, SHELL_DEP_SCALAR_NONEMPTY},
+      {"Z", "a", 1, 1, SHELL_DEP_SCALAR_NULLISH},
+      {"GLOBIGNORE", nullptr, 10, 0, SHELL_DEP_SCALAR_PRESENT}};
+  for (const auto &fact : bad) {
+    memset(&graph, 0xa5, sizeof(graph));
+    analysis = SHELL_DEP_ENTRY_EXACT;
+    if (shell_dep_graph_parse_entry_or_source(
+            choice.data(), choice.size(), "/workspace", &limits, &fact, 1,
+            &graph, &analysis) != SHELL_DEP_EINPUT ||
+        analysis != SHELL_DEP_ENTRY_NONE || graph.node_count ||
+        graph.edge_count || graph.entry_scalars || graph.entry_scalar_count ||
+        graph.scalar_assignments || graph.scalar_assignment_count ||
+        graph.cwd_buf.len)
+      return fail("invalid abstract fact fell back", choice);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -851,7 +1070,7 @@ int main() {
   if (!boundaries(workspace) || !admission(workspace) ||
       !extra_words(workspace) || !next_boundaries(workspace) ||
       !branch_boundaries(workspace) || !entry_boundaries(workspace) ||
-      !entry_extensions(workspace))
+      !entry_extensions(workspace) || !abstract_boundaries(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
@@ -875,7 +1094,10 @@ int main() {
     auto headers = sair_test::generate_headers(static_cast<uint8_t>(form),
                                                static_cast<uint8_t>(form),
                                                static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(headers, workspace, true) ||
+    if (!sair_test::abstract_entry_case(static_cast<uint8_t>(form),
+                                        static_cast<uint8_t>(form),
+                                        workspace) ||
+        !sair_test::generated(headers, workspace, true) ||
         !sair_test::generated(branches, workspace, true) ||
         !sair_test::generated(transforms, workspace, true) ||
         !sair_test::generated(parameters, workspace, true) ||
@@ -886,6 +1108,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (1792 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (2048 generated cases and fixed boundaries)");
   return 0;
 }

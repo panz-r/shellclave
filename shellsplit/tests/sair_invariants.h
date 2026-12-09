@@ -94,6 +94,7 @@ inline bool value_record(const shell_dep_word_value_t &value) {
  * so repeated large values do not require another expanded allocation. */
 inline int scalar_word(const char *word, size_t length,
                        const shell_dep_scalar_assignment_t *const *state,
+                       const shell_dep_scalar_fact_kind_t *kinds,
                        const shell_dep_word_value_t *value) {
   auto initial = [](unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
@@ -209,10 +210,12 @@ inline int scalar_word(const char *word, size_t length,
       }
       parameter = true;
       const shell_dep_scalar_assignment_t *binding = nullptr;
+      auto kind = SHELL_DEP_SCALAR_EXACT;
       for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
         if (state[i] && state[i]->name_len == name_length &&
             !memcmp(state[i]->name, word + start, name_length)) {
           binding = state[i];
+          kind = kinds[i];
           break;
         }
       if (!binding) {
@@ -220,6 +223,43 @@ inline int scalar_word(const char *word, size_t length,
           consume("", 0);
         else
           equal = false;
+      } else if (kind != SHELL_DEP_SCALAR_EXACT) {
+        // Independent three-way semantics: absent, empty, nonempty. For
+        // each possible category compute the literal result, or flag it as
+        // value-dependent. All categories must agree, not just a witness.
+        unsigned possibilities = kind == SHELL_DEP_SCALAR_PRESENT    ? 6u
+                                 : kind == SHELL_DEP_SCALAR_NONEMPTY ? 4u
+                                 : kind == SHELL_DEP_SCALAR_NULLISH  ? 3u
+                                                                     : 0u;
+        std::string unanimous;
+        bool first = true;
+        for (unsigned category = 0; category < 3; ++category) {
+          if (!(possibilities & (1u << category)))
+            continue;
+          bool set = category != 0, nonempty = category == 2;
+          bool condition = colon ? nonempty : set;
+          std::string selected;
+          if (op == '+' || (op == '-' && !condition)) {
+            if ((op == '+' && condition) || op == '-')
+              selected.assign(word + operand_start, operand_length);
+          } else if (op == '-' && !nonempty) {
+            // A selected original value is known empty in this category.
+          } else if (op == 'S' && set && bounded && !slice_length) {
+            // Every character sequence has an empty zero-length slice.
+          } else {
+            equal = false;
+            break;
+          }
+          if (!first && selected != unanimous)
+            equal = false;
+          unanimous = selected;
+          first = false;
+        }
+        if (first)
+          equal = false;
+        if (!quoting && !std::all_of(unanimous.begin(), unanimous.end(), plain))
+          return 0;
+        consume(unanimous.data(), unanimous.size());
       } else if (!binding->value) {
         if (op == '-')
           consume(word + operand_start, operand_length);
@@ -301,6 +341,7 @@ inline bool inspect_ir(const char *source, size_t length,
   size_t seen[64] = {}, entries[64] = {};
   const shell_dep_scalar_assignment_t *state[SHELL_MAX_GROUPS] = {};
   shell_dep_scalar_assignment_t entry[SHELL_MAX_GROUPS] = {};
+  shell_dep_scalar_fact_kind_t kinds[SHELL_MAX_GROUPS] = {};
   if (graph.entry_scalar_count > SHELL_MAX_GROUPS)
     return false;
   for (size_t i = 0; i < graph.entry_scalar_count; ++i) {
@@ -310,6 +351,7 @@ inline bool inspect_ir(const char *source, size_t length,
     entry[i].value = fact.value;
     entry[i].value_len = fact.value_len;
     state[i] = &entry[i];
+    kinds[i] = fact.kind;
   }
   size_t next_assignment = 0;
   for (size_t s = 0; s < ir.count; ++s) {
@@ -334,6 +376,7 @@ inline bool inspect_ir(const char *source, size_t length,
                node.execution_ordinal) {
       const auto &assignment = graph.scalar_assignments[next_assignment++];
       state[assignment.variable_index] = &assignment;
+      kinds[assignment.variable_index] = SHELL_DEP_SCALAR_EXACT;
     }
     ++seen[s];
     const auto &seg = ir.segments[s];
@@ -350,7 +393,7 @@ inline bool inspect_ir(const char *source, size_t length,
         ++entries[s];
       }
       if (t && scalar_word(node.cmd.tokens[t], node.cmd.token_lens[t], state,
-                           value) < 0)
+                           kinds, value) < 0)
         return false;
     }
   }
@@ -1257,6 +1300,107 @@ inline bool generated(const example &ex, arena &workspace,
       if (status != SHELL_DEP_ETRUNC || !empty_failure(graph, ir, unresolved))
         return fail("graph capacity failure is not atomic", ex.source);
     }
+  }
+  return true;
+}
+
+/* An abstract exact result must be the same as all concrete refinements.
+ * Generate presence/nullness choices, varying quote spellings, header
+ * snapshots, repeated expansions, rebinding and guard positions. The
+ * independently enumerated argv is checked for abstract AND concrete facts;
+ * neither the shell nor production lowering supplies the expected result. */
+inline bool abstract_entry_case(uint8_t form, uint8_t values,
+                                arena &workspace) {
+  auto kind = form % 3 == 0   ? SHELL_DEP_SCALAR_PRESENT
+              : form % 3 == 1 ? SHELL_DEP_SCALAR_NONEMPTY
+                              : SHELL_DEP_SCALAR_NULLISH;
+  bool nullish = kind == SHELL_DEP_SCALAR_NULLISH;
+  bool nonempty = kind == SHELL_DEP_SCALAR_NONEMPTY;
+  std::string name = form & 4 ? "'X'" : form & 8 ? "\"X\"" : "X";
+  std::string prefix = values & 1 ? "p/a" : "p/b";
+  std::string selected = nullish ? "${X:-fallback}" : "${X+present}";
+  std::string selected_value = nullish ? "fallback" : "present";
+  std::string second = nullish    ? "${X:+never}"
+                       : nonempty ? "${X:+nonempty}"
+                                  : "${X:17:0}";
+  std::string second_value = nonempty ? "nonempty" : "";
+  std::string source;
+  std::vector<std::vector<std::string>> expected;
+  if (!nullish) {
+    source = "if test -v " + name + "; then ";
+    expected.push_back({"test", "-v", "X"});
+  }
+  std::string word = prefix + "/" + selected + "-" + second;
+  std::string value = prefix + "/" + selected_value + "-" + second_value;
+  if (form & 16) {
+    source +=
+        "for Y in \"" + word + "\" \"" + selected + "\"; do cat \"$Y\"; done";
+    expected.push_back({"cat", value});
+    expected.push_back({"cat", selected_value});
+  } else {
+    source += "cat \"" + word + "\" \"${X:+}\"";
+    expected.push_back({"cat", value, ""});
+  }
+  if (!nullish)
+    source += "; else cat never; fi";
+  if (form & 32) {
+    source += "; for X in rebound ''; do cat \"p/${X:-empty}\"; done";
+    expected.push_back({"cat", "p/rebound"});
+    expected.push_back({"cat", "p/empty"});
+  }
+  if (form & 64) {
+    source += "; cat \"p/${X+}end\"";
+    expected.push_back({"cat", "p/end"});
+  }
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  projection observed;
+  sequences abstract_seq;
+  auto check = [&](const shell_dep_entry_scalar_t &fact, projection &out,
+                   sequences &seq) {
+    size_t stages;
+    if (shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                       "/workspace", &limits, &fact, 1, &graph,
+                                       &ir) != SHELL_DEP_OK ||
+        !shellsplit_test_depgraph_invariants(source.data(), source.size(),
+                                             SHELL_DEP_OK, &graph, &limits) ||
+        !inspect_ir(source.data(), source.size(), graph, ir, stages) ||
+        !project(graph, &ir, out) || out.argv != expected ||
+        stages != expected.size() || graph.entry_scalars != &fact ||
+        graph.entry_scalar_count != 1)
+      return fail("abstract/refined argv and graph", source);
+    sequences derived;
+    return (from_ir(source.data(), source.size(), ir, nullptr, derived) ==
+                SHELL_PROCESS_OK &&
+            shell_build_anomaly_netseqs_with_entry_scalars(
+                source.data(), source.size(), nullptr, &fact, 1, &seq.raw,
+                &seq.typed, &seq.count) == SHELL_PROCESS_OK &&
+            derived.same(seq) && seq.matches_argv(expected)) ||
+           fail("abstract/refined anomaly agreement", source);
+  };
+  const shell_dep_entry_scalar_t abstract = {"X", nullptr, 1, 0, kind};
+  if (!check(abstract, observed, abstract_seq))
+    return false;
+  // Include non-inert bytes to ensure that no refinement's contents are
+  // accidentally substituted into a result proved independent of them.
+  const char *witnesses[] = {nullptr, "",         "a",       "a b",
+                             "*",     "$literal", "\xc3\xa9"};
+  for (const char *bytes : witnesses) {
+    if ((!bytes && !nullish) || (bytes && !*bytes && nonempty) ||
+        (bytes && *bytes && nullish))
+      continue;
+    shell_dep_entry_scalar_t fact = {
+        "X", bytes, 1, static_cast<uint32_t>(bytes ? strlen(bytes) : 0),
+        SHELL_DEP_SCALAR_EXACT};
+    projection refined;
+    sequences concrete;
+    if (!check(fact, refined, concrete) || observed.edges != refined.edges ||
+        observed.reads != refined.reads ||
+        observed.negations != refined.negations || !abstract_seq.same(concrete))
+      return fail("abstract result differs from concrete refinement", source);
   }
   return true;
 }

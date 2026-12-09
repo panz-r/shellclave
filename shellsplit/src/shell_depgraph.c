@@ -19137,6 +19137,7 @@ typedef struct {
   const char *name;
   size_t name_length;
   const shell_dep_for_binding_t *value;
+  shell_dep_scalar_fact_kind_t kind;
 } dep_loop_variable_t;
 
 static SHELL_NONNULL(1) bool dep_for_name_supported(const char *name,
@@ -19154,6 +19155,8 @@ static SHELL_NONNULL(1) bool dep_for_name_supported(const char *name,
       DEP_LOOP_SPECIAL("EXECIGNORE"),
       DEP_LOOP_SPECIAL("HISTFILESIZE"),
       DEP_LOOP_SPECIAL("BASH_ARGV0"),
+      /* Setting a nonempty GLOBIGNORE implicitly enables dotglob. */
+      DEP_LOOP_SPECIAL("GLOBIGNORE"),
 #undef DEP_LOOP_SPECIAL
   };
   if (shell_builtin_name_index(name, length))
@@ -19177,6 +19180,18 @@ static bool dep_entry_scalars_valid(const shell_dep_entry_scalar_t *entry,
           fact->name[0] == '_') ||
         (!fact->value && fact->value_len))
       return false;
+    switch (fact->kind) {
+    case SHELL_DEP_SCALAR_EXACT:
+      break;
+    case SHELL_DEP_SCALAR_PRESENT:
+    case SHELL_DEP_SCALAR_NONEMPTY:
+    case SHELL_DEP_SCALAR_NULLISH:
+      if (fact->value || fact->value_len)
+        return false;
+      break;
+    default:
+      return false;
+    }
     if (charge && (!shell_source_work_charge(fact->name_len) ||
                    !shell_source_work_charge(fact->value_len)))
       return false;
@@ -19266,7 +19281,7 @@ static SHELL_NONNULL(1, 3) int dep_loop_word_compare(const void *context,
       value->first + value->first_length - left->suffix);
 }
 
-static SHELL_NONNULL(1, 3) const shell_dep_for_binding_t *dep_for_find_binding(
+static SHELL_NONNULL(1, 3) const dep_loop_variable_t *dep_for_find_variable(
     const dep_loop_variable_t *variables, size_t variable_count,
     const char *name, size_t name_length) {
   for (size_t i = 0; i < variable_count; ++i) {
@@ -19276,7 +19291,7 @@ static SHELL_NONNULL(1, 3) const shell_dep_for_binding_t *dep_for_find_binding(
     if (!shell_source_work_charge(name_length))
       return NULL;
     if (memcmp(name, variables[i].name, name_length) == 0)
-      return variables[i].value;
+      return variables[i].value ? &variables[i] : NULL;
   }
   return NULL;
 }
@@ -19469,7 +19484,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_parameter_select(
   if (op == '+' || (op == 'A' && *length) || (op == 'D' && !*length)) {
     *value = parameter->operand;
     *length = parameter->operand_length;
-  } else if (op == 'A') {
+  } else if (op == 'A' ||
+             (op == 'S' && parameter->bounded && !parameter->limit)) {
     *length = 0;
   } else if (op == 'L' || op == 'S' || op == '#' || op == '%') {
     if (!dep_for_ascii_value(*value, *length))
@@ -19493,6 +19509,34 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_parameter_select(
     }
   }
   return true;
+}
+
+/* Project an abstract fact only if every represented concrete state yields
+ * identical bytes. In particular PRESENT is not the empty string, and
+ * NULLISH is not a proof of absence. Empty selections still pass through
+ * the ordinary field-preservation and quote checks in the caller. */
+static SHELL_NONNULL(1, 3, 4) bool dep_for_abstract_select(
+    const dep_loop_parameter_t *parameter, shell_dep_scalar_fact_kind_t kind,
+    const char **value, size_t *length) {
+  char op = parameter->op;
+  bool present =
+      kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
+  if ((present && op == '+') ||
+      (kind == SHELL_DEP_SCALAR_NONEMPTY && op == 'A') ||
+      (kind == SHELL_DEP_SCALAR_NULLISH && op == 'D')) {
+    *value = parameter->operand;
+    *length = parameter->operand_length;
+    return true;
+  }
+  if (((op == '+' || op == 'A') && !parameter->operand_length) ||
+      (kind == SHELL_DEP_SCALAR_NULLISH &&
+       (op == 'A' || (op == '-' && !parameter->operand_length))) ||
+      (present && op == 'S' && parameter->bounded && !parameter->limit)) {
+    *value = "";
+    *length = 0;
+    return true;
+  }
+  return false;
 }
 
 /* A plan is allocation-free: it can also replay the published scalar state
@@ -19530,9 +19574,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                      &selection))
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;
-      const shell_dep_for_binding_t *binding = dep_for_find_binding(
+      const dep_loop_variable_t *variable = dep_for_find_variable(
           variables, variable_count, selection.name, selection.name_length);
-      if (!binding) {
+      if (!variable) {
         /* Both possible selections of an empty alternate operand are empty,
          * independently of presence, nullness, or nounset. Do not invent a
          * binding or infer absence. Special/array names are not ordinary
@@ -19547,11 +19591,17 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         selected_length = 0;
         identity = 0;
       } else {
+        const shell_dep_for_binding_t *binding = variable->value;
         selected = binding->word.first;
         selected_length = binding->word.first_length;
         identity = (uintptr_t)binding;
-        if (!dep_for_parameter_select(&selection, &selected, &selected_length,
-                                      decimal))
+        bool proved =
+            variable->kind == SHELL_DEP_SCALAR_EXACT
+                ? dep_for_parameter_select(&selection, &selected,
+                                           &selected_length, decimal)
+                : dep_for_abstract_select(&selection, variable->kind, &selected,
+                                          &selected_length);
+        if (!proved)
           return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                                : SHELL_DEP_EPARSE;
       }
@@ -19716,8 +19766,9 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
     return dep_for_composed_argument(word, variables, variable_count,
                                      default_ifs, cache, value);
 
-  const shell_dep_for_binding_t *binding =
-      dep_for_find_binding(variables, variable_count, name, name_length);
+  const dep_loop_variable_t *variable =
+      dep_for_find_variable(variables, variable_count, name, name_length);
+  const shell_dep_for_binding_t *binding = variable ? variable->value : NULL;
   if (!binding || !binding->word.first)
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
 
@@ -19824,6 +19875,20 @@ static SHELL_NONNULL(1) bool dep_loop_test_command(const dep_token_t *word) {
          dep_token_static_equals(word, "[");
 }
 
+/* A literal identifier may be wholly quoted. Retain the logical name span
+ * (not its quote bytes) for both the scalar lookup and ENV_READ document. */
+static SHELL_NONNULL(1, 2) bool dep_loop_presence_identifier(
+    const dep_token_t *word, dep_token_t *name) {
+  *name = *word;
+  if (name->len >= 2 && (name->start[0] == '\'' || name->start[0] == '"') &&
+      name->start[name->len - 1] == name->start[0]) {
+    ++name->start;
+    name->len -= 2;
+  }
+  return dep_logical_env_name_valid(name->start, name->len) &&
+         dep_for_name_supported(name->start, name->len);
+}
+
 /* The operator positions must be source-static. Bash's three-argument
  * binary shortcut precedes leading !; never reinterpret an unknown middle
  * operand as a Boolean operator. Only the counted pure subset is admitted. */
@@ -19887,16 +19952,17 @@ static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
       return DEP_LOOP_TEST_NONEMPTY;
     if (dep_token_static_equals(&tokens[first], "-z"))
       return DEP_LOOP_TEST_EMPTY;
-    if (dep_token_static_equals(&tokens[first], "-v") &&
-        dep_logical_env_name_valid(tokens[*left].start, tokens[*left].len) &&
-        dep_for_name_supported(tokens[*left].start, tokens[*left].len))
-      return DEP_LOOP_TEST_PRESENT;
+    if (dep_token_static_equals(&tokens[first], "-v")) {
+      dep_token_t name;
+      if (dep_loop_presence_identifier(&tokens[*left], &name))
+        return DEP_LOOP_TEST_PRESENT;
+    }
     break;
   }
   return DEP_LOOP_TEST_INVALID;
 }
 
-/* Retained argv of an admitted replay test. A static presence operand is a
+/* Retained argv of a direct counted test. A static presence operand is a
  * direct shell-state observation, not an ordinary $parameter expansion. */
 static SHELL_NONNULL(1, 2) bool dep_loop_test_presence_name(
     const shell_dep_cmd_t *cmd, dep_token_t *name) {
@@ -19908,8 +19974,7 @@ static SHELL_NONNULL(1, 2) bool dep_loop_test_presence_name(
   if (dep_loop_test_form(tokens, cmd->token_count, &left, &right, &negated) !=
       DEP_LOOP_TEST_PRESENT)
     return false;
-  *name = tokens[left];
-  return true;
+  return dep_loop_presence_identifier(&tokens[left], name);
 }
 
 typedef enum {
@@ -20034,7 +20099,8 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
     return SHELL_DEP_EPARSE;
   }
   dep_loop_variable_t variable = {plan->name, plan->name_length,
-                                  &plan->bindings[iteration]};
+                                  &plan->bindings[iteration],
+                                  SHELL_DEP_SCALAR_EXACT};
   return dep_loop_body_arguments(source, plan, &variable, 1, default_ifs,
                                  DEP_LOOP_TRANSFER_NONE, NULL, arguments);
 }
@@ -21776,6 +21842,16 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                  &context);
         shell_test_observe_comparisons(test_source->test,
                                        dep_observe_test_comparison, &context);
+        dep_token_t presence;
+        if (effective_command == 0 && !node->cmd.has_redirections &&
+            node->cmd.token_count == tokens.count &&
+            dep_loop_test_presence_name(&node->cmd, &presence)) {
+          dep_parameter_reads_t reads = {out, cmd_node_idx, max_nodes,
+                                         max_edges};
+          dep_parameter_read(presence.start, presence.len, &reads);
+          if (out->status & SHELL_DEP_STATUS_TRUNCATED)
+            return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+        }
       }
       if (conditional_command)
         node->cmd.conditional_truth =
@@ -22469,8 +22545,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
       memcpy(bytes, fact->value, fact->value_len);
       dep_for_measure_display(&values[i].word, &values[i].word.loop_plain);
     }
-    script->variables[i] =
-        (dep_loop_variable_t){fact->name, fact->name_len, &values[i]};
+    script->variables[i] = (dep_loop_variable_t){fact->name, fact->name_len,
+                                                 &values[i], fact->kind};
   }
   script->variable_count = script->entry_count = count;
   script->entry_values = values;
@@ -22607,13 +22683,17 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     return SHELL_DEP_OK;
   }
   if (form == DEP_LOOP_TEST_PRESENT) {
-    const dep_token_t *name = &tokens->tokens[left];
-    const shell_dep_for_binding_t *binding = dep_for_find_binding(
-        script->variables, script->variable_count, name->start, name->len);
-    if (!binding)
+    dep_token_t name;
+    if (!dep_loop_presence_identifier(&tokens->tokens[left], &name))
+      return SHELL_DEP_EUNMODELED;
+    const dep_loop_variable_t *variable = dep_for_find_variable(
+        script->variables, script->variable_count, name.start, name.len);
+    if (!variable || variable->kind == SHELL_DEP_SCALAR_NULLISH)
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EUNMODELED;
-    *success = (binding->word.first != NULL) ^ negated;
+    bool present =
+        variable->kind != SHELL_DEP_SCALAR_EXACT || variable->value->word.first;
+    *success = present ^ negated;
     return SHELL_DEP_OK;
   }
   size_t mark = shell_source_scratch_mark();
@@ -22893,6 +22973,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     if (value->word.first_length > UINT32_MAX)
       return SHELL_DEP_ETRUNC;
     binding->value = value;
+    binding->kind = SHELL_DEP_SCALAR_EXACT;
     size_t a = script->assignment_count++;
     script->assignments[a] = (shell_dep_scalar_assignment_t){
         .name = list->name,
@@ -22963,19 +23044,6 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (status != SHELL_DEP_OK)
     return status;
 
-  uint32_t retained = body->graph.node_count;
-  for (uint32_t n = 0; n < retained; ++n) {
-    const shell_dep_node_t *node = &body->graph.nodes[n];
-    dep_token_t name;
-    if (node->type != SHELL_NODE_CMD ||
-        !dep_loop_test_presence_name(&node->cmd, &name))
-      continue;
-    dep_parameter_reads_t reads = {&body->graph, n, replay->max_nodes,
-                                   replay->max_edges};
-    dep_parameter_read(name.start, name.len, &reads);
-    if (body->graph.status & SHELL_DEP_STATUS_TRUNCATED)
-      return SHELL_DEP_ETRUNC;
-  }
   uint32_t ordinal = replay->ordinal + 1;
   uint32_t members = 0;
   uint32_t first = UINT32_MAX, last = UINT32_MAX;
@@ -23042,6 +23110,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
       uint32_t variable = script->assignments[assignment].variable_index;
       script->variables[variable].value =
           script->assignment_values[assignment++];
+      script->variables[variable].kind = SHELL_DEP_SCALAR_EXACT;
     }
     shell_dep_error_t status =
         dep_loop_append_segment(replay, &script->items[i]);
@@ -23100,9 +23169,12 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t dep_standalone_loop_graph(
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
   /* Planning updated scalar state. Replay starts again at the entry state,
    * applying exactly the published events at each reached segment. */
-  for (size_t i = 0; i < script.variable_count; ++i)
+  for (size_t i = 0; i < script.variable_count; ++i) {
     script.variables[i].value =
-        i < script.entry_count ? &script.entry_values[i] : NULL;
+        i < entry_count ? &script.entry_values[i] : NULL;
+    script.variables[i].kind =
+        i < entry_count ? entry[i].kind : SHELL_DEP_SCALAR_EXACT;
+  }
   /* All admitted loop segments preserve CWD. Normalize the external spelling
    * once rather than replaying its potentially unbounded length per segment. */
   char normalized_cwd[SHELL_DEP_CWD_BUF_SIZE];
@@ -23398,10 +23470,26 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
     fputs("  ", fp);
     dep_dump_escaped_span(fp, fact->name, fact->name_len);
     /* Entry values can be credentials. Report presence and size, not bytes. */
-    if (!fact->value)
-      fputs(" = <unset>\n", fp);
-    else
-      fprintf(fp, " = <set, %u bytes>\n", fact->value_len);
+    switch (fact->kind) {
+    case SHELL_DEP_SCALAR_PRESENT:
+      fputs(" = <set, unknown bytes>\n", fp);
+      break;
+    case SHELL_DEP_SCALAR_NONEMPTY:
+      fputs(" = <nonempty, unknown bytes>\n", fp);
+      break;
+    case SHELL_DEP_SCALAR_NULLISH:
+      fputs(" = <unset or empty>\n", fp);
+      break;
+    case SHELL_DEP_SCALAR_EXACT:
+      if (!fact->value)
+        fputs(" = <unset>\n", fp);
+      else
+        fprintf(fp, " = <set, %u bytes>\n", fact->value_len);
+      break;
+    default:
+      fputs(" = <invalid fact>\n", fp);
+      break;
+    }
   }
   if (g->scalar_assignment_count)
     fputs("Scalar assignments:\n", fp);
@@ -26486,13 +26574,16 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
   }
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     const shell_dep_node_t *node = &graph->nodes[i];
-    bool replay_test = node->type == SHELL_NODE_CMD &&
-                       node->execution_ordinal && node->cmd.token_count &&
-                       dep_loop_test_command(&(dep_token_t){
-                           node->cmd.tokens[0], node->cmd.token_lens[0]});
+    bool direct_test =
+        node->type == SHELL_NODE_CMD && node->cmd.token_count &&
+        node->cmd.effective_command_known &&
+        node->cmd.effective_command_token == 0 && !node->cmd.has_redirections &&
+        dep_loop_test_command(
+            &(dep_token_t){node->cmd.tokens[0], node->cmd.token_lens[0]});
+    bool replay_test = direct_test && node->execution_ordinal;
     if (!roots[i] && !replay_test &&
         (i != isolated_command || node->type != SHELL_NODE_CMD ||
-         node->cmd.kind != SHELL_COMMAND_CONDITIONAL))
+         (node->cmd.kind != SHELL_COMMAND_CONDITIONAL && !direct_test)))
       continue;
     const shell_dep_cmd_t *cmd = &node->cmd;
     bool group = node->type == SHELL_NODE_GROUP;
@@ -26542,7 +26633,9 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
       shell_source_operation_end();
     }
     dep_token_t presence;
-    if (proved && replay_test && dep_loop_test_presence_name(cmd, &presence))
+    bool presence_known =
+        proved && direct_test && dep_loop_test_presence_name(cmd, &presence);
+    if (presence_known)
       dep_match_parameter_read(presence.start, presence.len, &replay);
     shell_source_operation_restore(previous);
     if (proved && replay.matched != index->parameter_env_reads[i])
@@ -26550,7 +26643,8 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           result, "%s node %u: parameter reads exceed matching references",
           group ? "GROUP" : "CMD", i);
     if (proved &&
-        (replay_test || (i == isolated_command && (numeric || terminal))) &&
+        (replay_test ||
+         (i == isolated_command && (numeric || terminal || presence_known))) &&
         !cmd->has_redirections && !cmd->group_depth &&
         replay.expected != index->parameter_env_reads[i])
       dep_validation_error(result, "CMD node %u: missing parameter read", i);
@@ -26678,10 +26772,6 @@ static SHELL_NONNULL(1, 3) void dep_replay_field_visit(const char *bytes,
   field->position += length;
 }
 
-/* The constructor accepts only wholly double-quoted compositions or bare
- * compositions with inert literal gaps and inert bound values. Establish
- * both admission and the exact ARG observation from the same fragment walk.
- * Cache bound-value byte classification per assignment, not per reference. */
 /* A complete replay segment has one scalar field for every admitted
  * argument. Verify its pathname observation from the ordered assignments
  * without allocating or copying expanded bytes. Run only after node/edge
@@ -26706,8 +26796,10 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_replay_arguments(
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
     bindings[i].word.first = fact->value;
     bindings[i].word.first_length = fact->value_len;
-    variables[i] =
-        (dep_loop_variable_t){fact->name, fact->name_len, &bindings[i]};
+    bindings[i].word.loop_plain =
+        fact->value && dep_for_plain_bytes(fact->value, fact->value_len);
+    variables[i] = (dep_loop_variable_t){fact->name, fact->name_len,
+                                         &bindings[i], fact->kind};
   }
   uint32_t assignment = 0;
   for (uint32_t i = 0; i < g->node_count && r->valid; ++i) {
@@ -26725,7 +26817,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_replay_arguments(
       bindings[index].word.loop_plain =
           dep_for_plain_bytes(entry->value, entry->value_len);
       variables[index] =
-          (dep_loop_variable_t){entry->name, entry->name_len, &bindings[index]};
+          (dep_loop_variable_t){entry->name, entry->name_len, &bindings[index],
+                                SHELL_DEP_SCALAR_EXACT};
     }
     const shell_dep_doc_t *documents[SHELL_DEP_MAX_TOKENS] = {0};
     for (uint32_t link = head[i]; link; link = next[link - 1]) {
