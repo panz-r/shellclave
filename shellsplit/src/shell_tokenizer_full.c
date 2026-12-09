@@ -4019,6 +4019,31 @@ static shell_error_t shell_list_validate_substitutions(
       bool separator = shell_token_type_is_separator(token.type);
       bool for_header = for_phase != LIST_FOR_NONE;
       list_for_phase_t previous_for_phase = for_phase;
+      /* Record the earliest direct transfer only in its owning explicit
+       * for body. Do not cut at a command in an if, group, case, pipeline
+       * or nested loop, or at an argv word. The full walk still validates
+       * the omitted source; lowering checks the reached prefix separately. */
+      if (loops && loops->analysis && loop_count && !for_header && at_command &&
+          !pending_connector && !prefix_only &&
+          loops->open_indices[loop_count - 1] != SIZE_MAX &&
+          loop_scope_equal(
+              loop_scopes[loop_count - 1],
+              (loop_lexical_scope_t){prior_paren_depth, prior_brace_depth,
+                                     prior_if_depth, prior_case_depth})) {
+        shell_loop_span_t *span =
+            &loops->spans[loops->open_indices[loop_count - 1]];
+        size_t after;
+        if (span->kind == SHELL_LOOP_FOR_LIST && !span->continue_end &&
+            shell_source_match_plain_word(input, input_length, token.position,
+                                          "continue", 8, &after)) {
+          size_t separator = shell_source_skip_inline_continuations(
+              input, input_length, after);
+          if (separator < input_length &&
+              (input[separator] == ';' || input[separator] == '\n' ||
+               input[separator] == '#'))
+            span->continue_end = after;
+        }
+      }
       if (end_context == SHELL_LIST_END_RECEIVED_CHILD && !for_header &&
           !prior_redirect && !continues && control_token_is_word(&token) &&
           (prior_prefix &

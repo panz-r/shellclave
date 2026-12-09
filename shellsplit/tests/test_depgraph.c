@@ -18999,9 +18999,20 @@ static void round8_remove_node(shell_dep_graph_t *graph, uint32_t node) {
  * genuine graphs and alter only the externally supplied ordinal metadata. */
 TEST(validation_rejects_ordinary_topology_as_replay) {
   static const char *const sources[] = {
-      "cd /tmp",        "read x",           "$x foo",           "x=1",
-      "echo $(true)",   "false && echo ok", "false || echo ok", "break 2",
-      "break; echo ok", "X=y echo ok",
+      "cd /tmp",
+      "read x",
+      "$x foo",
+      "x=1",
+      "echo $(true)",
+      "false && echo ok",
+      "false || echo ok",
+      "break 2",
+      "break; echo ok",
+      "X=y echo ok",
+      "continue 2",
+      "continue; echo ok",
+      "echo a | continue",
+      "continue | echo a",
   };
   shell_dep_graph_t graph;
   for (size_t k = 0; k < sizeof(sources) / sizeof(*sources); ++k) {

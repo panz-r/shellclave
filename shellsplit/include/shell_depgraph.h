@@ -1458,15 +1458,16 @@ typedef struct {
  * requires a final unconditional `break` without arguments. Reached bodies may
  * contain supported loops, `if` lists with one literal `true` or `false` guard
  * and optional `else` (no `elif`), and simple commands that preserve the parent
- * shell state. A wholly double-quoted argument may compose literal text
- * and up to 16 known plain scalar references. Skipped lists remain
- * subject to strict source syntax validation. Heredoc declarations in
- * the script's outer lexical list can own deferred bytes across segment
- * cuts and are outside the subset. Analysis starts with Bash's default
- * IFS and inherited standard descriptors. SEQ edges join the lowered
- * segments, including executed guards and breaks. Compound exit-status
- * consumers remain outside the lowered subset. A script requiring more
- * than 16 iterations per loop or more
+ * shell state. A bare direct `continue` in a `for` body ends that iteration;
+ * conditional, numeric and piped transfers are outside the subset. A wholly
+ * double-quoted argument may compose literal text and up to 16 known plain
+ * scalar references. Skipped lists remain subject to strict source syntax
+ * validation. Heredoc declarations in the script's outer lexical list are not
+ * admitted, even in a skipped body, since deferred document bytes can cross
+ * segment cuts. Analysis starts with Bash's default IFS and inherited standard
+ * descriptors. SEQ edges join the lowered command segments, including executed
+ * guards and loop transfers. Compound exit-status consumers remain outside the
+ * lowered subset. A script requiring more than 16 iterations per loop or more
  * than 64 lowered command stages across all depths returns
  * SHELL_DEP_EUNMODELED.
  * The shared compound span inventory, work and graph limits still apply

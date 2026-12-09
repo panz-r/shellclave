@@ -2426,6 +2426,149 @@ static void check_sair_compound_spans(void) {
   CHECK(!ir.count && !graph.node_count && !graph.edge_count);
 }
 
+static void check_sair_continue_cut(void) {
+  static const char source[] =
+      "for i in a; do if false; then continue; fi; "
+      "for x in b; do :; done; echo continue; continue; :; done";
+  shell_loop_span_t spans[3];
+  size_t count = 0;
+  bool heredoc;
+  CHECK(shell_tokenizer_analysis_spans(source, sizeof(source) - 1, spans, 3,
+                                       &count, &heredoc) == SHELL_OK);
+  CHECK(count == 3 && !heredoc);
+  if (count == 3) {
+    CHECK(spans[0].continue_end ==
+          (size_t)(strstr(source, "continue; :; done") - source) + 8);
+    CHECK(!spans[2].continue_end);
+  }
+  CHECK(shell_tokenizer_loop_spans(source, sizeof(source) - 1, spans, 3,
+                                   &count) == SHELL_OK);
+  CHECK(count == 2 && !spans[0].continue_end);
+}
+
+/* Compare the occurrence-local values and the actual graph/anomaly projection
+ * with a hand-enumerated sequence of reached stages. Never execute the input.
+ */
+static void check_sair_increment_projection(void) {
+  static const char source[] =
+      "for base in src tests; do if false; then for never in bad; do "
+      "cat never; done; else for stem in main util; do cat \"$base/$stem.c\"; "
+      "done; fi; continue; cat unreachable; done";
+  static const char *const paths[] = {"src/main.c", "src/util.c",
+                                      "tests/main.c", "tests/util.c"};
+  static const char raw_expected[] =
+      "5:false,3:cat,3:cat,8:continue,5:false,3:cat,3:cat,8:continue,";
+  static const char projection[] =
+      "false; cat src/main.c; cat src/util.c; continue; "
+      "false; cat tests/main.c; cat tests/util.c; continue";
+  shell_dep_limits_t limits;
+  if (!shellsplit_test_dep_limits(NULL, &limits)) {
+    CHECK(false);
+    return;
+  }
+  shell_parse_result_t fast;
+  const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                 .strict_mode = true};
+  CHECK(shell_parse_fast(source, sizeof(source) - 1, &strict, &fast) ==
+        SHELL_OK);
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  shell_dep_error_t status = shell_dep_graph_parse_with_fast_resolver(
+      source, sizeof(source) - 1, "/tmp", &limits, &fast, &graph, NULL, NULL,
+      &ir);
+  CHECK(status == SHELL_DEP_OK);
+  if (status != SHELL_DEP_OK)
+    return;
+  CHECK(ir.count == 8 && graph.scalar_assignment_count == 6);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  size_t commands = 0, args = 0, files = 0, seq = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    commands++;
+    if (!node->execution_ordinal || node->execution_ordinal > ir.count) {
+      CHECK(false);
+      continue;
+    }
+    const shell_analysis_segment_t *segment =
+        &ir.segments[node->execution_ordinal - 1];
+    CHECK(node->cmd.tokens[0] >= segment->source &&
+          node->cmd.tokens[0] < segment->source + segment->length);
+    if (node->cmd.token_count == 2) {
+      const shell_dep_word_value_t *value = shell_analysis_argument_lookup(
+          &segment->arguments, node->cmd.tokens[1]);
+      CHECK(value && args < 4);
+      if (value && args < 4) {
+        CHECK(value->resolved && value->dynamic && value->count == 1);
+        CHECK(value->first_length == strlen(paths[args]) &&
+              !memcmp(value->first, paths[args], value->first_length));
+      }
+      args++;
+    }
+  }
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    const shell_dep_node_t *from = &graph.nodes[edge->from];
+    const shell_dep_node_t *to = &graph.nodes[edge->to];
+    seq += edge->type == SHELL_EDGE_SEQ;
+    if (edge->type == SHELL_EDGE_ARG && from->type == SHELL_NODE_CMD &&
+        to->type == SHELL_NODE_DOC &&
+        (to->doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+      CHECK(files < 4);
+      if (files < 4)
+        CHECK(to->doc.value_len == strlen(paths[files]) &&
+              !memcmp(to->doc.value, paths[files], to->doc.value_len));
+      CHECK(from->execution_ordinal == to->execution_ordinal);
+      files++;
+    }
+  }
+  CHECK(commands == 8 && args == 4 && files == 4 && seq == 7);
+  for (uint32_t i = 0; i < graph.scalar_assignment_count; ++i) {
+    const shell_dep_scalar_assignment_t *assignment =
+        &graph.scalar_assignments[i];
+    CHECK(assignment->name_len == 4 && (!memcmp(assignment->name, "base", 4) ||
+                                        !memcmp(assignment->name, "stem", 4)));
+  }
+  shell_netstring_buffer_t raw = {0}, typed = {0}, direct = {0}, types = {0};
+  size_t count = 0, direct_count = 0;
+  shell_source_operation_begin(source, sizeof(source) - 1);
+  CHECK(shell_build_anomaly_netseqs_from_ir(&ir, NULL, NULL, &raw, &typed,
+                                            &count) == SHELL_PROCESS_OK);
+  shell_source_operation_end();
+  CHECK(count == 8 && raw.length == sizeof(raw_expected) - 1 &&
+        !memcmp(raw.data, raw_expected, raw.length));
+  CHECK(shell_build_anomaly_netseqs_buffer(source, sizeof(source) - 1, NULL,
+                                           &direct, &types,
+                                           &direct_count) == SHELL_PROCESS_OK);
+  CHECK(count == 8 && count == direct_count && raw.data && direct.data &&
+        typed.data && types.data && raw.length == direct.length &&
+        typed.length == types.length &&
+        !memcmp(raw.data, direct.data, raw.length) &&
+        !memcmp(typed.data, types.data, typed.length));
+  shell_netstring_buffer_free(&direct);
+  shell_netstring_buffer_free(&types);
+  CHECK(shell_build_anomaly_netseqs_buffer(projection, sizeof(projection) - 1,
+                                           NULL, &direct, &types,
+                                           &direct_count) == SHELL_PROCESS_OK);
+  CHECK(count == 8 && count == direct_count && raw.data && direct.data &&
+        typed.data && types.data && raw.length == direct.length &&
+        typed.length == types.length &&
+        !memcmp(raw.data, direct.data, raw.length) &&
+        !memcmp(typed.data, types.data, typed.length));
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
+  shell_netstring_buffer_free(&direct);
+  shell_netstring_buffer_free(&types);
+
+  limits.max_nodes = 1;
+  CHECK(shell_dep_graph_parse_with_fast_resolver(
+            source, sizeof(source) - 1, "/tmp", &limits, &fast, &graph, NULL,
+            NULL, &ir) == SHELL_DEP_ETRUNC);
+  CHECK(!graph.node_count && !graph.edge_count && !graph.scalar_assignments &&
+        !ir.count);
+}
+
 static void check_sair_composed_values(void) {
   static const char source[] =
       "for a in '' 'a b' '$literal'; do for b in '*' z; do "
@@ -2486,6 +2629,119 @@ static void check_sair_composed_values(void) {
   CHECK(!graph.node_count && !graph.edge_count && !graph.scalar_assignments);
 }
 
+static void check_sair_control_boundaries(void) {
+  static const struct {
+    const char *source;
+    size_t commands, assignments;
+  } ok[] = {
+      {"for i in a b; do echo \"$i\"; continue; cat no; done", 4, 2},
+      {"for i in a; do continue; for z in b; do cat no; done; done", 1, 1},
+      {"for i in a; do continue; { cat no; }; done", 1, 1},
+      {"for i in a; do continue # comment\n cat no; done", 1, 1},
+      {"for i in a; do conti\\\nnue; cat no; done", 1, 1},
+      {"for i in a; do if false; then cat no; fi; cat yes; done", 2, 1},
+      {"for i in a; do if true; then if false; then cat no; else cat yes; "
+       "fi; else for z in b; do :; done; fi; done",
+       3, 1},
+      {"for i in a b; do for z in c d; do echo \"$i$z\"; continue; cat no; "
+       "done; echo \"$i/$z\"; done",
+       10, 6},
+      {"for i in a; do if true; then :; fi; done; if false; then :; else :; fi",
+       4, 1},
+      {"for i in a; do if false; then for PATH in never; do :; done; "
+       "else :; fi; done",
+       2, 1},
+      {"for i in a b c d e f g h i j k l m n o p; do "
+       "if true; then :; fi; :; continue; :; done",
+       64, 16},
+  };
+  static const char *const rejected[] = {
+      "for i in a; do if test -e path; then :; fi; done",
+      "for i in a; do if true extra; then :; fi; done",
+      "for i in a; do if true; then :; elif false; then :; fi; done",
+      "for i in a; do if true; then :; fi >out; done",
+      "for i in a; do if true; then :; fi | cat; done",
+      "for i in a; do if false; then :; fi && cat yes; done",
+      "for i in a; do if true; then :; fi & cat yes; done",
+      "for i in a; do if true; then :; else ( ); fi; done",
+      "for i in a; do if true; then continue; fi; cat no; done",
+      "for i in a; do continue 2; done",
+      "for i in a; do continue >out; done",
+      "for i in a; do continue & cat yes; done",
+      "for i in a; do continue | cat; done",
+      "for i in a; do cat | continue; done",
+      "for i in a; do false || continue; done",
+      "for i in a; do continue && cat yes; done",
+      "for i in a; do { continue; }; cat yes; done",
+      "for i in a; do continue; echo x && ; done",
+      "for i in a; do echo \"$i$unknown\"; done",
+      "for i in a; do echo $i$i; done",
+      "for i in a; do echo \"$i\"\"$i\"; done",
+      "for i in a; do echo \"$i${i:-other}\"; done",
+      "for i in a; do echo \"$i$(true)\"; done",
+      /* The apparent continue is opaque here-document data, not a transfer. */
+      "for i in a; do if false; then cat <<EOF; fi;\ncontinue\nEOF\ncat "
+      "reached; done",
+      "for i in a; do while false; do cat <<EOF; done;\ncontinue\nEOF\ncat "
+      "reached; done",
+      "for i in a b c d e f g h i j k l m n o p; do "
+      "if true; then :; fi; :; continue; :; done; while false; do :; done",
+  };
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  if (!shellsplit_test_dep_limits(NULL, &limits)) {
+    CHECK(false);
+    return;
+  }
+  shell_analysis_ir_t ir;
+  for (size_t i = 0; i < sizeof(ok) / sizeof(*ok); ++i) {
+    shell_dep_error_t status = shell_dep_graph_parse(
+        ok[i].source, strlen(ok[i].source), "/tmp", &limits, &graph);
+    if (status != SHELL_DEP_OK)
+      fprintf(stderr, "SAIR accepted case %zu: %s (%s)\n", i, ok[i].source,
+              shell_dep_error_string(status));
+    CHECK(status == SHELL_DEP_OK);
+    if (status != SHELL_DEP_OK)
+      continue;
+    size_t commands = 0;
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      commands += graph.nodes[n].type == SHELL_NODE_CMD;
+    CHECK(commands == ok[i].commands &&
+          graph.scalar_assignment_count == ok[i].assignments &&
+          shell_dep_graph_validate(&graph).valid);
+  }
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i) {
+    shell_dep_error_t status = shell_dep_graph_parse_with_fast_resolver(
+        rejected[i], strlen(rejected[i]), "/tmp", &limits, NULL, &graph, NULL,
+        NULL, &ir);
+    if (status == SHELL_DEP_OK)
+      fprintf(stderr, "SAIR rejected case %zu accepted: %s\n", i, rejected[i]);
+    CHECK(status != SHELL_DEP_OK && !graph.node_count && !graph.edge_count &&
+          !graph.scalar_assignments && !ir.count);
+  }
+  /* A skipped suffix may exhaust the fast lexical range table, but it does
+   * not consume replay stages. Whole-source features still reach policy. */
+  char source[1024] = "for i in a; do continue; ";
+  size_t end = strlen(source);
+  for (size_t i = 0; i < SHELL_MAX_SUBCOMMANDS + 2; ++i) {
+    memcpy(source + end, ":; ", 3);
+    end += 3;
+  }
+  static const char suffix[] = "if false; then :; fi; done";
+  memcpy(source + end, suffix, sizeof(suffix));
+  end += sizeof(suffix) - 1;
+  shell_parse_result_t fast;
+  const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                 .strict_mode = true};
+  CHECK(shell_parse_fast(source, end, &strict, &fast) == SHELL_ETRUNC);
+  CHECK(shell_dep_graph_parse_with_fast_resolver(source, end, "/tmp", &limits,
+                                                 &fast, &graph, NULL, NULL,
+                                                 &ir) == SHELL_DEP_OK);
+  CHECK(ir.count == 1 && (ir.source_features & SHELL_FEAT_IF) &&
+        (ir.source_features & SHELL_FEAT_LOOPS) &&
+        shell_dep_graph_validate(&graph).valid);
+}
+
 #undef CHECK
 
 int main(int argc, char **argv) {
@@ -2506,7 +2762,10 @@ int main(int argc, char **argv) {
   check_loop_admission_effects_and_capacity();
   check_loop_anomaly_amplified_values();
   check_sair_compound_spans();
+  check_sair_continue_cut();
+  check_sair_increment_projection();
   check_sair_composed_values();
+  check_sair_control_boundaries();
   status |= run_flow(argc, argv);
   status |= run_scaling(argc, argv);
   return status != 0;
