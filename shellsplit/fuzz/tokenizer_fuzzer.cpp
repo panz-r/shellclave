@@ -1531,6 +1531,21 @@ static int test_fixed_oracles(void) {
       fprintf(stderr, "loop list newline oracle failed: %s\n", source);
       return fixed_oracle_failure(__LINE__);
     }
+  /* Body introducers and case-arm comments must not change the ordered
+   * projection of retained lexical words. Include ordinary argv controls. */
+  static const char *const body_projection[] = {"while if",
+                                                "for i in x; do\n :\ndone",
+                                                "coproc W { \n:; }",
+                                                "coproc W if :; then :; fi",
+                                                "coproc if :; then :; fi",
+                                                "function f if :; then :; fi",
+                                                "echo if do while",
+                                                "case x in x) :;;# <<E",
+                                                "case x in x) :;&# ignored",
+                                                "case x in x) :;;&# $(|)"};
+  for (const char *source : body_projection)
+    if (test_tokenizer_state(source, strlen(source)))
+      return fixed_oracle_failure(__LINE__);
   /* Deferred control-flow classification only checks framing. The allocating
    * tokenizer can still reject a malformed local pipeline in such a body. */
   static const char *const malformed_control_pipelines[] = {
@@ -6128,12 +6143,14 @@ static int test_tokenizer_state(const char *input, size_t length) {
     shell_token_t token = {};
     int case_depth_before = state.case_depth;
     const int if_depth_before = state.if_depth;
-    const bool function_body_command =
-        state.lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY;
+    const bool compound_body_command =
+        (state.lexical_case_phase == LEXICAL_PENDING_FUNCTION_BODY ||
+         state.lexical_case_phase == LEXICAL_PENDING_COPROC_BODY) &&
+        shell_tokenizer_pending_command(&state);
     const bool at_command = state.lexical_command_position ||
                             shell_tokenizer_pending_command(&state);
     const bool group_command_position =
-        (state.lexical_command_position || function_body_command) &&
+        (state.lexical_command_position || compound_body_command) &&
         !state.lexical_redirect_operand;
     const bool after_compound = state.lexical_compound_end;
     bool produced = shell_tokenizer_next(&state, &token);
@@ -6228,7 +6245,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
      * even if the diagnostic stage above still contains header tokens. */
     bool case_body_command = group_command_position && state.case_depth > 0;
     if (!(expect_command || after_compound || modifier_only ||
-          case_body_command))
+          case_body_command || compound_body_command))
       keyword = SHELL_KEYWORD_NONE;
     if (keyword == SHELL_KEYWORD_IF)
       token.type = SHELL_TOKEN_GROUP_START;
@@ -6249,7 +6266,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
        * rescanning all preceding lexical tokens at each opener. */
       if (group_command_position &&
           (expect_command || modifier_only || case_body_command ||
-           function_body_command)) {
+           compound_body_command)) {
         prefix_allowed = true;
         expect_command = true;
         stage_token = iterated.size();
