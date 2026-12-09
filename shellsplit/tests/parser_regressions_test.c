@@ -10157,6 +10157,82 @@ static bool round7_pattern_controls(void) {
   return ok;
 }
 
+static bool round8_loop_conditional(void) {
+  return check_case_lexical_features(
+      "while while :; do :; done do [[ -n x ]]; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_CONDITIONALS, 0, 0, 0);
+}
+
+static bool round8_loop_arithmetic(void) {
+  return check_case_lexical_features("while while :; do :; done do ((x)); done",
+                                     SHELL_FEAT_LOOPS | SHELL_FEAT_ARITH |
+                                         SHELL_FEAT_VARS,
+                                     SHELL_FEAT_GROUP, 0, 0);
+}
+
+static bool round8_loop_array(void) {
+  return check_case_lexical_features("while while :; do :; done do a=(x); done",
+                                     SHELL_FEAT_LOOPS | SHELL_FEAT_ARRAY,
+                                     SHELL_FEAT_GROUP, 0, 0);
+}
+
+static bool round8_loop_scalar_assignment(void) {
+  return check_case_lexical_features("while while :; do :; done do a=*; done",
+                                     SHELL_FEAT_LOOPS, SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round8_loop_index_assignment(void) {
+  return check_case_lexical_features(
+      "while while :; do :; done do a[i]=*; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_ARRAY, SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round8_loop_blank_bracket(void) {
+  return check_case_lexical_features("while while :; do :; done do a[ ]; done",
+                                     SHELL_FEAT_LOOPS | SHELL_FEAT_GLOBS, 0, 1,
+                                     0);
+}
+
+static bool round8_loop_bracket_pipe(void) {
+  return check_case_lexical_features("while while :; do :; done do a[|]; done",
+                                     SHELL_FEAT_LOOPS | SHELL_FEAT_GLOBS,
+                                     SHELL_FEAT_PIPELINE, 1, 0);
+}
+
+static bool round8_loop_bracket_ampersand(void) {
+  return check_case_lexical_features(
+      "while while :; do :; done do a[1&2]; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_GLOBS, SHELL_FEAT_BACKGROUND, 1, 0);
+}
+
+static bool round8_loop_bracket_hash(void) {
+  return check_case_lexical_features(
+      "while while :; do :; done do a[x # y]; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_GLOBS, 0, 1, 0);
+}
+
+static bool round8_loop_array_index_value(void) {
+  return check_case_lexical_features(
+      "while while :; do :; done do a=([0]=*); done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_ARRAY, SHELL_FEAT_GROUP | SHELL_FEAT_GLOBS,
+      0, 0);
+}
+
+static bool round8_loop_parameter_assignment(void) {
+  return check_case_lexical_features(
+      "while while :; do :; done do a=${x:-*}; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_VARS, SHELL_FEAT_GLOBS, 0, 0);
+}
+
+static bool round8_loop_arithmetic_for(void) {
+  return check_case_lexical_features(
+      "while while :; do :; done do for ((i=0;i<1;i++)); do :; done; done",
+      SHELL_FEAT_LOOPS | SHELL_FEAT_ARITH | SHELL_FEAT_VARS, SHELL_FEAT_GROUP,
+      0, 0);
+}
+
+/* The pending body starts a new record before its first executable word.
+ * Reserved-word tokens remain structural, not argv entries. */
 static bool round9_case_close_scalar_assignment(void) {
   return check_case_lexical_features(
       "echo $(if case x in x) :;; esac then a=*; fi)",
@@ -10281,6 +10357,18 @@ int main(void) {
       {"round9 case close else", round9_case_close_else},
       {"round9 case close elif", round9_case_close_elif},
       {"round9 case close loop body", round9_case_close_loop_body},
+      {"round8 loop conditional", round8_loop_conditional},
+      {"round8 loop arithmetic", round8_loop_arithmetic},
+      {"round8 loop array", round8_loop_array},
+      {"round8 loop scalar assignment", round8_loop_scalar_assignment},
+      {"round8 loop index assignment", round8_loop_index_assignment},
+      {"round8 loop blank bracket", round8_loop_blank_bracket},
+      {"round8 loop bracket pipe", round8_loop_bracket_pipe},
+      {"round8 loop bracket ampersand", round8_loop_bracket_ampersand},
+      {"round8 loop bracket hash", round8_loop_bracket_hash},
+      {"round8 loop array index value", round8_loop_array_index_value},
+      {"round8 loop parameter assignment", round8_loop_parameter_assignment},
+      {"round8 loop arithmetic for", round8_loop_arithmetic_for},
       {"round7 nested unary extglob", round7_nested_unary_extglob},
       {"round7 nested lhs extglob", round7_nested_lhs_extglob},
       {"round7 nested regex extglob", round7_nested_regex_extglob},

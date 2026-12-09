@@ -839,9 +839,19 @@ static SHELL_NONNULL(1, 4) void detect_range_features(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
     uint8_t tail_prefix, uint32_t loop_body_start) {
-  if (context == FAST_FEATURE_COMMAND_BODY && start == loop_body_start) {
-    size_t after;
-    if (shell_source_match_plain_word(cmd, start + len, start, "do", 2,
+  if (context == FAST_FEATURE_COMMAND_BODY && loop_body_start >= start &&
+      loop_body_start - start < len) {
+    /* A flattened condition may end in one or more loop closers directly
+     * before the enclosing `do`. Those closers carry no word features, but
+     * a fresh lexer on this slice cannot infer the enclosing loop depth. */
+    size_t opener = start, after;
+    while (opener < loop_body_start &&
+           shell_source_match_plain_word(cmd, loop_body_start, opener, "done",
+                                         4, &after))
+      opener =
+          shell_source_skip_inline_continuations(cmd, loop_body_start, after);
+    if (opener == loop_body_start &&
+        shell_source_match_plain_word(cmd, start + len, opener, "do", 2,
                                       &after)) {
       *features |= SHELL_FEAT_LOOPS;
       len -= (uint32_t)(after - start);
