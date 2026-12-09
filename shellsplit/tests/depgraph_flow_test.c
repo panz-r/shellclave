@@ -2322,6 +2322,61 @@ static void check_loop_admission_effects_and_capacity(void) {
   shell_netstring_buffer_free(&typed);
 }
 
+/* Distinct affixes defeat the value cache's deduplication: the long binding
+ * must be retained for each argument. The allocating anomaly adapter must
+ * grow its ordinary source arena rather than lose an admissible script. */
+static void check_loop_anomaly_amplified_values(void) {
+  enum { stages = 24, payload = 20000 };
+  char source[payload + stages * 1024 + 100];
+  char *cursor = source;
+  cursor += sprintf(cursor, "for v in '");
+  memset(cursor, 'a', payload);
+  cursor += payload;
+  cursor += sprintf(cursor, "'; do ");
+  for (unsigned c = 0; c < stages; ++c) {
+    cursor += sprintf(cursor, "echo");
+    for (unsigned a = 0; a < SHELL_DEP_MAX_TOKENS - 1; ++a)
+      cursor += sprintf(cursor, " \"p%u_%u$v\"", c, a);
+    cursor += sprintf(cursor, "; ");
+  }
+  cursor += sprintf(cursor, "done");
+  size_t length = (size_t)(cursor - source);
+  shell_dep_limits_t limits;
+  CHECK(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+  size_t graph_size, source_size;
+  CHECK(shell_dep_workspace_size(&limits, &graph_size));
+  CHECK(shell_source_workspace_size(length, &source_size));
+  shell_dep_limits_t small = limits;
+  small.workspace_size = graph_size + source_size;
+  CHECK(shell_dep_graph_parse(source, length, "/tmp", &small, &graph) ==
+        SHELL_DEP_EWORKSPACE);
+  CHECK(!graph.node_count && !graph.edge_count && !graph.scalar_assignments);
+  CHECK(shell_dep_graph_parse(source, length, "/tmp", &limits, &graph) ==
+        SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+
+  shell_netstring_buffer_t raw = {0}, typed = {0};
+  size_t count = 0;
+  CHECK(shell_build_anomaly_netseqs_buffer(source, length, NULL, &raw, &typed,
+                                           &count) == SHELL_PROCESS_OK);
+  CHECK(count == stages && raw.length == stages * 7 &&
+        typed.length == stages * 294);
+  if (count == stages && raw.length == stages * 7 &&
+      typed.length == stages * 294) {
+    for (unsigned c = 0; c < stages; ++c) {
+      CHECK(!memcmp(raw.data + c * 7, "4:echo,", 7));
+      const unsigned char *record = typed.data + c * 294;
+      CHECK(!memcmp(record, "289:4:echo,", 11));
+      for (unsigned a = 0; a < SHELL_DEP_MAX_TOKENS - 1; ++a)
+        CHECK(!memcmp(record + 11 + a * 6, "3:STR,", 6));
+      CHECK(record[293] == ',');
+    }
+  }
+  shell_netstring_buffer_free(&raw);
+  shell_netstring_buffer_free(&typed);
+}
+
 #undef CHECK
 
 int main(int argc, char **argv) {
@@ -2340,6 +2395,7 @@ int main(int argc, char **argv) {
   check_for_anomaly_stages();
   check_loop_recovery_and_workspace();
   check_loop_admission_effects_and_capacity();
+  check_loop_anomaly_amplified_values();
   status |= run_flow(argc, argv);
   status |= run_scaling(argc, argv);
   return status != 0;

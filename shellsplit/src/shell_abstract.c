@@ -2735,14 +2735,36 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
       !shell_source_workspace_size(length, &source_size) ||
       source_size > SIZE_MAX - graph_size)
     return SHELL_PROCESS_EOVERFLOW;
-  graph_limits.workspace_size = graph_size + source_size;
-  graph_limits.workspace = malloc(graph_limits.workspace_size);
-  if (!graph_limits.workspace)
-    return SHELL_PROCESS_ENOMEM;
   shell_dep_graph_t graph;
   shell_analysis_ir_t ir;
-  shell_dep_error_t error = shell_dep_graph_parse_with_fast_resolver(
-      source, length, NULL, &graph_limits, NULL, &graph, NULL, NULL, &ir);
+  shell_dep_error_t error;
+  /* The ordinary source arena hint does not include amplified loop values.
+   * Grow only when the graph actually exhausts its arena. At most four
+   * doublings keep allocation bounded, and every attempt shares the outer
+   * source work budget. A discarded graph publishes no borrowed values. */
+  for (unsigned attempt = 0;; ++attempt) {
+    graph_limits.workspace_size = graph_size + source_size;
+    graph_limits.workspace = malloc(graph_limits.workspace_size);
+    if (!graph_limits.workspace)
+      return SHELL_PROCESS_ENOMEM;
+    shell_source_workspace_scope_t scope =
+        shell_source_workspace_begin_retained(
+            source, length,
+            (unsigned char *)graph_limits.workspace + graph_size, source_size);
+    error = shell_dep_graph_parse_with_fast_resolver(
+        source, length, NULL, &graph_limits, NULL, &graph, NULL, NULL, &ir);
+    bool retry = error == SHELL_DEP_EWORKSPACE && attempt < 4 &&
+                 source_size <= (SIZE_MAX - graph_size) / 2 &&
+                 !shell_source_work_exhausted() &&
+                 !shell_source_structural_exhausted();
+    if (!retry) {
+      shell_source_workspace_end(scope);
+      break;
+    }
+    shell_source_workspace_discard(scope);
+    free(graph_limits.workspace);
+    source_size *= 2;
+  }
   shell_process_status_t status;
   if (error == SHELL_DEP_OK)
     status = shell_build_anomaly_netseqs_from_ir(&ir, NULL, limits, command,
