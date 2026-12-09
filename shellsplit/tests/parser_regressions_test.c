@@ -10662,6 +10662,33 @@ static bool unsupported_conditional_open_child(void) {
   return ok;
 }
 
+/* The tolerant tokenizer still owns already-framed expansion children in a
+ * received arithmetic command, just like the conditional operand path. */
+static bool received_arithmetic_expansion_features(void) {
+  static const char *const sources[] = {
+      "(( $(echo hi)", "(( $(while :; do :; done)", "(( $x", "(( x"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        sources[i], strlen(sources[i]), &commands, &count);
+    bool correct = status == SHELL_TOKENIZE_OK && count == 1 &&
+                   commands[0].has_arithmetic &&
+                   commands[0].kind == SHELL_COMMAND_ARITHMETIC &&
+                   commands[0].has_subshells == (i < 2) &&
+                   commands[0].has_variables == (i >= 2) &&
+                   commands[0].has_loops == (i == 1);
+    shell_commands_free(commands, count);
+    if (!correct) {
+      fprintf(stderr, "received arithmetic features: %s (%d)\n", sources[i],
+              status);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 /* A compound command token can represent a received, unfinished expression;
  * its lexical kind alone does not establish a closing delimiter. */
 static bool received_expression_closing_metadata(void) {
@@ -10700,6 +10727,8 @@ int main(void) {
        received_raw_process_child_grammar},
       {"unsupported conditional open child",
        unsupported_conditional_open_child},
+      {"received arithmetic expansion features",
+       received_arithmetic_expansion_features},
       {"received expression closing metadata",
        received_expression_closing_metadata},
       {"round9 case close scalar assignment",
