@@ -229,6 +229,18 @@ static SHELL_NONNULL(1, 2) bool collect_expansions(
     collector->heredoc_count = heredocs;
     collector->header = header;
     collector->redirect_word = redirect_word;
+    if (status == SHELL_SOURCE_UNSUPPORTED) {
+      /* Unsupported projection may have stopped before a malformed list.
+       * Preserve a conservative rejection when grammar-only inspection also
+       * fails, instead of hiding it behind the parent's incomplete word. */
+      shell_error_t syntax = shell_tokenizer_received_child_fallback(
+          word + body, length - body, depth + 1);
+      if (syntax != SHELL_OK) {
+        collector->failure = syntax == SHELL_ETRUNC ? SHELL_SOURCE_TRUNCATED
+                                                    : SHELL_SOURCE_UNSUPPORTED;
+        return false;
+      }
+    }
     if (status == SHELL_SOURCE_INVALID || status == SHELL_SOURCE_TRUNCATED) {
       collector->failure = status;
       if (status == SHELL_SOURCE_INVALID && child.grammar.invalid_located)
