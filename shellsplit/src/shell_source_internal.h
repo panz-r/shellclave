@@ -1305,6 +1305,17 @@ static inline SHELL_NONNULL(4) shell_source_parameter_frame_t
 static inline SHELL_NONNULL(4) bool shell_source_skip_parameter_expansion(
     const char *input, size_t length, size_t position, size_t *after);
 
+/* Delimiter walks need only the lexical extent. A complete unsupported
+ * parameter is still opaque to the surrounding shell grammar. Callers that
+ * admit expansion syntax must use the supported-only query or the expansion
+ * event validator instead. */
+static inline SHELL_NONNULL(4) bool shell_source_skip_framed_parameter(
+    const char *input, size_t length, size_t position, size_t *after) {
+  return shell_source_frame_parameter_expansion(input, length, position,
+                                                after) !=
+         SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+}
+
 static inline SHELL_NONNULL(4) bool shell_source_skip_array_subscript(
     const char *input, size_t length, size_t position, size_t *after);
 static inline bool shell_source_skip_shell_word(const char *input,
@@ -1863,8 +1874,7 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
         continue;
       }
       if (shell_source_logical_next_is(input, length, position, '{', NULL)) {
-        if (!shell_source_skip_parameter_expansion(input, length, position,
-                                                   &next))
+        if (!shell_source_skip_framed_parameter(input, length, position, &next))
           break;
         shell_source_arithmetic_note_height(heights, depth);
         position = next;
@@ -2657,8 +2667,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
       continue;
     if (c == '$' &&
         shell_source_logical_next_is(input, length, position, '{', NULL)) {
-      if (!shell_source_skip_parameter_expansion(input, length, position,
-                                                 cursor))
+      if (!shell_source_skip_framed_parameter(input, length, position, cursor))
         return SHELL_SOURCE_DECL_MALFORMED;
       continue;
     }
@@ -3054,8 +3063,11 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
                                                         '{', NULL)) {
       size_t parameter_after = 0;
-      if (!shell_source_skip_parameter_expansion(input, length, position,
-                                                 &parameter_after))
+      /* A framed but unsupported parameter word still owns its delimiters.
+       * The closed child must reach strict grammar admission, not be mistaken
+       * for an unfinished command substitution. */
+      if (!shell_source_skip_framed_parameter(input, length, position,
+                                              &parameter_after))
         return false;
       position = parameter_after - 1;
     } else if ((c == '$' || c == '<' || c == '>')) {
@@ -3307,8 +3319,8 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
                                                         '{', NULL)) {
       size_t parameter_after = 0;
-      if (!shell_source_skip_parameter_expansion(input, length, position,
-                                                 &parameter_after))
+      if (!shell_source_skip_framed_parameter(input, length, position,
+                                              &parameter_after))
         goto unfinished;
       position = parameter_after - 1;
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
@@ -3638,21 +3650,22 @@ static SHELL_NONNULL(1, 4, 5, 6) inline shell_source_parameter_status_t
 /* input supplies length immutable bytes (NULL only for length zero),
  * position <= length, and after is required distinct writable storage.
  * No match leaves after unchanged. */
-static inline SHELL_NONNULL(4) bool shell_source_skip_parameter_selector(
-    const char *input, size_t length, size_t position, size_t *after) {
+static inline SHELL_NONNULL(4) shell_source_parameter_status_t
+    shell_source_frame_parameter_selector(const char *input, size_t length,
+                                          size_t position, size_t *after) {
   if (position >= length)
-    return false;
+    return SHELL_SOURCE_PARAMETER_INCOMPLETE;
   bool indirect, length_operator;
-  if (shell_source_skip_parameter_head(input, length, position, &position,
-                                       &indirect, &length_operator) !=
-      SHELL_SOURCE_PARAMETER_COMPLETE)
-    return false;
+  shell_source_parameter_status_t status = shell_source_skip_parameter_head(
+      input, length, position, &position, &indirect, &length_operator);
+  if (status != SHELL_SOURCE_PARAMETER_COMPLETE)
+    return status;
   position = shell_source_skip_escaped_line_endings(input, length, position);
   if (position < length && input[position] == '[') {
     size_t subscript_after = 0;
     if (!shell_source_skip_array_subscript(input, length, position,
                                            &subscript_after))
-      return false;
+      return SHELL_SOURCE_PARAMETER_INCOMPLETE;
     position = subscript_after;
   }
 
@@ -3669,7 +3682,13 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_parameter_selector(
   }
 
   *after = position;
-  return true;
+  return SHELL_SOURCE_PARAMETER_COMPLETE;
+}
+
+static inline SHELL_NONNULL(4) bool shell_source_skip_parameter_selector(
+    const char *input, size_t length, size_t position, size_t *after) {
+  return shell_source_frame_parameter_selector(
+             input, length, position, after) == SHELL_SOURCE_PARAMETER_COMPLETE;
 }
 
 /* Recognize the structural operators that introduce a parameter word. The
@@ -3777,27 +3796,37 @@ static inline SHELL_NONNULL(1, 4) shell_source_parameter_frame_t
     return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
   size_t selector =
       shell_source_skip_escaped_line_endings(input, length, brace + 1);
-  if (selector >= length || input[selector] == '}')
+  position = selector;
+  shell_source_parameter_status_t head =
+      shell_source_frame_parameter_selector(input, length, selector, &position);
+  if (head == SHELL_SOURCE_PARAMETER_INCOMPLETE)
     return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-
-  if (!shell_source_skip_parameter_selector(input, length, selector, &position))
-    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+  /* Malformed selectors are not admitted, but the braced word still owns
+   * its delimiters. A missing subscript close, by contrast, is incomplete. */
+  bool unsupported = head == SHELL_SOURCE_PARAMETER_MALFORMED;
   position = shell_source_skip_escaped_line_endings(input, length, position);
-  if (position < length && input[position] == '}') {
-    *after = position + 1;
-    return SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
-  }
   if (position == length)
     return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-  shell_source_parameter_operand_t operand =
-      shell_source_parameter_operand(input, length, position);
-  if (!shell_source_parameter_word_operator(input, length, position, &position))
-    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+  if (input[position] == '}') {
+    *after = position + 1;
+    return unsupported ? SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED
+                       : SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
+  }
+  shell_source_parameter_operand_t operand = SHELL_SOURCE_PARAMETER_WORD;
+  if (!unsupported) {
+    operand = shell_source_parameter_operand(input, length, position);
+    /* An unrecognized operator cannot establish a supported parameter word,
+     * but its received bytes still belong to the braced expansion. Keep
+     * scanning for its lexical close, respecting nested expansions/quotes. */
+    unsupported = !shell_source_parameter_word_operator(input, length, position,
+                                                        &position);
+  }
   size_t word_start = position;
   if (operand == SHELL_SOURCE_PARAMETER_SUBSTRING && position < length &&
-      input[position] == '}')
-    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-  bool unsupported = false;
+      input[position] == '}') {
+    *after = position + 1;
+    return SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED;
+  }
 
   while (position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
@@ -3991,10 +4020,17 @@ static inline SHELL_NONNULL(
       cursor = nested_after;
       continue;
     }
-    if ((c == '$' || c == '`') &&
-        !shell_source_skip_double_quote_expansion(input, length, cursor,
-                                                  &recognized, &nested_after))
+    if (c == '$' &&
+        shell_source_logical_next_is(input, length, cursor, '{', NULL)) {
+      recognized = true;
+      if (!shell_source_skip_framed_parameter(input, length, cursor,
+                                              &nested_after))
+        return false;
+    } else if ((c == '$' || c == '`') &&
+               !shell_source_skip_double_quote_expansion(
+                   input, length, cursor, &recognized, &nested_after)) {
       return false;
+    }
     if (recognized) {
       cursor = nested_after;
       continue;
@@ -4856,6 +4892,10 @@ typedef struct {
   shell_source_expansion_scope_t scope;
   unsigned scope_count;
   bool exhausted; /* Bounded expansion-scope storage, not malformed syntax. */
+  /* MALFORMED also covers unsupported translations and legacy expansions.
+   * Distinguish invalid received parameter syntax from those lexical-only
+   * cases so diagnostic admission need not discard established errors. */
+  bool malformed_parameter;
   shell_source_expansion_scope_t scopes[SHELL_MAX_SUBCOMMANDS];
   /* Semantic features are independent of which non-overlapping diagnostic
    * element owns the word. Command/process substitution interiors stay opaque.
@@ -5139,8 +5179,10 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       size_t word_start = position;
       bool has_word = input[position] != '}';
       if (has_word && !shell_source_parameter_word_operator(
-                          input, length, position, &word_start))
+                          input, length, position, &word_start)) {
+        scan->malformed_parameter = ansi == NULL;
         return SHELL_SOURCE_SCAN_MALFORMED;
+      }
       shell_source_parameter_operand_t operand =
           has_word ? shell_source_parameter_operand(input, length, position)
                    : SHELL_SOURCE_PARAMETER_WORD;
@@ -5157,14 +5199,18 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
         static const char transforms[] = "akuAEKLPQU";
         if (shell_source_parameter_at_eof(input, length, word_start))
           return SHELL_SOURCE_SCAN_INCOMPLETE;
-        if (!memchr(transforms, input[word_start], sizeof(transforms) - 1))
+        if (!memchr(transforms, input[word_start], sizeof(transforms) - 1)) {
+          scan->malformed_parameter = ansi == NULL;
           return SHELL_SOURCE_SCAN_MALFORMED;
+        }
         size_t closer =
             shell_source_logical_following(input, length, word_start);
         if (shell_source_parameter_at_eof(input, length, closer))
           return SHELL_SOURCE_SCAN_INCOMPLETE;
-        if (input[closer] != '}')
+        if (input[closer] != '}') {
+          scan->malformed_parameter = ansi == NULL;
           return SHELL_SOURCE_SCAN_MALFORMED;
+        }
       }
       bool conditional =
           has_word &&
@@ -5203,8 +5249,10 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
         scope->ordinary_word = true;
       }
       if (operand == SHELL_SOURCE_PARAMETER_SUBSTRING) {
-        if (word_start < length && input[word_start] == '}')
+        if (word_start < length && input[word_start] == '}') {
+          scan->malformed_parameter = ansi == NULL;
           return SHELL_SOURCE_SCAN_MALFORMED;
+        }
         scope->substring_scope = true;
         scope->arithmetic_scope = true;
         scope->data_domain = false;
@@ -5442,6 +5490,8 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
           input, length, selector, &head_after, &indirect, &length_operator);
       if (head != SHELL_SOURCE_PARAMETER_COMPLETE) {
         scan->position = head_after;
+        scan->malformed_parameter =
+            head == SHELL_SOURCE_PARAMETER_MALFORMED && ansi == NULL;
         return head == SHELL_SOURCE_PARAMETER_INCOMPLETE
                    ? SHELL_SOURCE_SCAN_INCOMPLETE
                    : SHELL_SOURCE_SCAN_MALFORMED;
@@ -5675,6 +5725,7 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
   shell_source_substitution_kind_t event_kind = SHELL_SOURCE_SUBST_COMMAND;
   for (;;) {
     size_t limit_epoch = shell_source_scan_limit_epoch;
+    scan->malformed_parameter = false;
     shell_source_scan_status_t status = shell_source_next_word_expansion_body(
         input, length, scan, &event_start, &event_after, &event_kind);
     if (limit_epoch != shell_source_scan_limit_epoch) {
@@ -5826,8 +5877,8 @@ static inline bool shell_source_skip_shell_word_impl(const char *input,
     if (c == '$' &&
         shell_source_logical_next_is(input, length, position, '{', NULL)) {
       size_t parameter_after = 0;
-      if (!shell_source_skip_parameter_expansion(input, length, position,
-                                                 &parameter_after))
+      if (!shell_source_skip_framed_parameter(input, length, position,
+                                              &parameter_after))
         return false;
       position = parameter_after;
       continue;

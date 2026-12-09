@@ -982,9 +982,9 @@ static void tokenizer_test_source_scanner_boundaries(void) {
           shell_source_skip_array_subscript(
               array_subscript, sizeof(array_subscript) - 1, 0, &after) &&
           after == sizeof(array_subscript) - 1;
-  /* Subscripts may nest quoted delimiters and physical continuations. A
-   * malformed inner expansion must not make a later `]` look like a valid
-   * outer terminator. */
+  /* Subscripts may nest quoted delimiters and physical continuations.
+   * An incomplete inner expansion cannot expose an outer terminator.
+   * A closed but malformed parameter retains its extent for validation. */
   static const char *const valid_subscripts[] = {
       "[a\\\nb]",
       "[a\\\nb]",
@@ -1016,10 +1016,8 @@ static void tokenizer_test_source_scanner_boundaries(void) {
             after == length;
   }
   static const char *const invalid_subscripts[] = {
-      "[$'unterminated]", "['unterminated]", "[$((1 + 2]",
-      "[$(printf x]",     "[${v:-]",         "[${v:-[}",
-      "[<(printf ]",      "[>(printf [",     "[${}]",
-      "[${v!}]",
+      "[$'unterminated]", "['unterminated]", "[$((1 + 2]",  "[$(printf x]",
+      "[${v:-]",          "[${v:-[}",        "[<(printf ]", "[>(printf [",
   };
   for (size_t i = 0;
        valid && i < sizeof(invalid_subscripts) / sizeof(invalid_subscripts[0]);
@@ -1027,6 +1025,17 @@ static void tokenizer_test_source_scanner_boundaries(void) {
     size_t length = strlen(invalid_subscripts[i]);
     valid = !shell_source_skip_array_subscript(invalid_subscripts[i], length, 0,
                                                &after);
+  }
+  static const char *const malformed_parameters[] = {"[${}]", "[${v!}]"};
+  for (size_t i = 0; valid && i < sizeof(malformed_parameters) /
+                                      sizeof(*malformed_parameters);
+       ++i) {
+    const char *subscript = malformed_parameters[i];
+    size_t length = strlen(subscript);
+    valid = shell_source_skip_array_subscript(subscript, length, 0, &after) &&
+            after == length &&
+            !shell_source_skip_parameter_expansion(subscript, length - 1, 1,
+                                                   &after);
   }
   valid = valid &&
           shell_source_skip_array_subscript(
