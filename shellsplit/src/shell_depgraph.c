@@ -19373,18 +19373,39 @@ static SHELL_NONNULL(1, 3) int dep_loop_compare_word_cache_keys(
       value->first + value->first_length - left->suffix);
 }
 
-static SHELL_NONNULL(1, 3) const dep_loop_variable_t
-    *dep_for_find_bound_variable(const dep_loop_variable_t *variables,
-                                 size_t variable_count, const char *name,
-                                 size_t name_length) {
-  for (size_t i = 0; i < variable_count; ++i) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
-    if (variables[i].name_length != name_length)
-      continue;
-    if (!shell_source_work_charge(name_length))
+typedef struct {
+  const dep_loop_variable_t *values;
+  const shell_avl_node_t *links;
+  uint32_t root;
+} dep_loop_variable_view_t;
+
+static int dep_compare_loop_variable_names(const void *context, uint32_t index,
+                                           const void *pending) {
+  const dep_loop_variable_t *variables = context;
+  const dep_loop_variable_t *left = &variables[index], *right = pending;
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+  if (left->name_length != right->name_length)
+    return left->name_length < right->name_length ? -1 : 1;
+  if (!shell_source_work_charge(right->name_length))
+    return 0;
+  return memcmp(left->name, right->name, right->name_length);
+}
+
+static SHELL_NONNULL(1, 2) const dep_loop_variable_t
+    *dep_for_find_bound_variable(const dep_loop_variable_view_t *variables,
+                                 const char *name, size_t name_length) {
+  const dep_loop_variable_t key = {.name = name, .name_length = name_length};
+  uint32_t root = variables->root;
+  while (root) {
+    int order =
+        dep_compare_loop_variable_names(variables->values, root - 1, &key);
+    if (shell_source_work_exhausted())
       return NULL;
-    if (memcmp(name, variables[i].name, name_length) == 0)
-      return variables[i].value ? &variables[i] : NULL;
+    if (!order)
+      return variables->values[root - 1].value ? &variables->values[root - 1]
+                                               : NULL;
+    root = order > 0 ? variables->links[root - 1].left
+                     : variables->links[root - 1].right;
   }
   return NULL;
 }
@@ -19636,10 +19657,10 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
 
 /* A plan is allocation-free: it can also use the published scalar assignments
  * at the graph validation boundary without trusting cached argument bytes. */
-static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     dep_for_plan_argument_composition(const dep_token_t *word,
-                                      const dep_loop_variable_t *variables,
-                                      size_t variable_count, bool default_ifs,
+                                      const dep_loop_variable_view_t *variables,
+                                      bool default_ifs,
                                       dep_loop_composition_t *plan) {
   *plan = (dep_loop_composition_t){0};
   if (!shell_source_work_charge(word->len))
@@ -19671,7 +19692,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;
       const dep_loop_variable_t *variable = dep_for_find_bound_variable(
-          variables, variable_count, selection.name, selection.name_length);
+          variables, selection.name, selection.name_length);
       if (!variable) {
         /* Both possible selections of an empty alternate operand are empty,
          * independently of presence, nullness, or nounset. Do not invent a
@@ -19779,15 +19800,15 @@ static SHELL_NONNULL(1, 3) void dep_for_copy_composed_field_bytes(
   *out += length;
 }
 
-static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_resolve_composed_argument(const dep_token_t *word,
-                                      const dep_loop_variable_t *variables,
-                                      size_t variable_count, bool default_ifs,
+                                      const dep_loop_variable_view_t *variables,
+                                      bool default_ifs,
                                       dep_loop_word_cache_t *cache,
                                       const shell_dep_word_value_t **value) {
   dep_loop_composition_t plan;
-  shell_dep_error_t status = dep_for_plan_argument_composition(
-      word, variables, variable_count, default_ifs, &plan);
+  shell_dep_error_t status =
+      dep_for_plan_argument_composition(word, variables, default_ifs, &plan);
   if (status != SHELL_DEP_OK)
     return status;
   dep_loop_cached_word_t *cached = NULL;
@@ -19839,10 +19860,10 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
  * The caller finishes a new entry before graph construction proceeds or aborts
  * lowering on failure. Standalone iteration preparation can pass NULL for the
  * cache. */
-static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_resolve_argument_field(const dep_token_t *word,
-                                   const dep_loop_variable_t *variables,
-                                   size_t variable_count, bool default_ifs,
+                                   const dep_loop_variable_view_t *variables,
+                                   bool default_ifs,
                                    dep_loop_word_cache_t *cache,
                                    const shell_dep_word_value_t **value) {
   shell_word_fragment_scan_t scan = {0};
@@ -19856,8 +19877,8 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       !shell_source_word_parameter_name(word->start + parameter.start,
                                         parameter.after - parameter.start,
                                         &name, &name_length))
-    return dep_for_resolve_composed_argument(word, variables, variable_count,
-                                             default_ifs, cache, value);
+    return dep_for_resolve_composed_argument(word, variables, default_ifs,
+                                             cache, value);
   size_t quoted_end = 0;
   bool whole_quote = parameter.quote == '"' && word->start[0] == '"' &&
                      shell_source_skip_complete_quoted_text(
@@ -19866,11 +19887,11 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
   if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra) ||
       (parameter.quote && !whole_quote) ||
       (!parameter.quote && (parameter.start || parameter.after != word->len)))
-    return dep_for_resolve_composed_argument(word, variables, variable_count,
-                                             default_ifs, cache, value);
+    return dep_for_resolve_composed_argument(word, variables, default_ifs,
+                                             cache, value);
 
   const dep_loop_variable_t *variable =
-      dep_for_find_bound_variable(variables, variable_count, name, name_length);
+      dep_for_find_bound_variable(variables, name, name_length);
   const shell_dep_for_binding_t *binding = variable ? variable->value : NULL;
   if (!binding || !binding->word.first)
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
@@ -20092,14 +20113,12 @@ typedef enum {
   DEP_LOOP_TRANSFER_CONTINUE,
 } dep_loop_transfer_t;
 
-static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
-    dep_loop_resolve_segment_arguments(const char *source,
-                                       const shell_dep_for_plan_t *plan,
-                                       const dep_loop_variable_t *variables,
-                                       size_t variable_count, bool default_ifs,
-                                       dep_loop_transfer_t transfer,
-                                       dep_loop_word_cache_t *cache,
-                                       shell_dep_for_arguments_t *arguments) {
+static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
+    dep_loop_resolve_segment_arguments(
+        const char *source, const shell_dep_for_plan_t *plan,
+        const dep_loop_variable_view_t *variables, bool default_ifs,
+        dep_loop_transfer_t transfer, dep_loop_word_cache_t *cache,
+        shell_dep_for_arguments_t *arguments) {
   *arguments = (shell_dep_for_arguments_t){0};
   if (plan->body.group_count)
     return SHELL_DEP_EPARSE;
@@ -20179,9 +20198,8 @@ static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
       goto failed;
     }
     for (size_t i = 0; i < count; ++i) {
-      shell_dep_error_t resolved =
-          dep_for_resolve_argument_field(&dynamic[i], variables, variable_count,
-                                         default_ifs, cache, &entries[i].value);
+      shell_dep_error_t resolved = dep_for_resolve_argument_field(
+          &dynamic[i], variables, default_ifs, cache, &entries[i].value);
       if (resolved != SHELL_DEP_OK) {
         error = resolved;
         goto failed;
@@ -20214,7 +20232,9 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
   dep_loop_variable_t variable = {plan->name, plan->name_length,
                                   &plan->bindings[iteration],
                                   SHELL_DEP_SCALAR_EXACT};
-  return dep_loop_resolve_segment_arguments(source, plan, &variable, 1,
+  const shell_avl_node_t link = {.height = 1};
+  const dep_loop_variable_view_t variables = {&variable, &link, 1};
+  return dep_loop_resolve_segment_arguments(source, plan, &variables,
                                             default_ifs, DEP_LOOP_TRANSFER_NONE,
                                             NULL, arguments);
 }
@@ -22627,7 +22647,8 @@ typedef struct {
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
   size_t segment_count, remaining_stages;
   dep_loop_variable_t variables[SHELL_MAX_GROUPS];
-  size_t variable_count;
+  shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
+  uint32_t variable_root, variable_count;
   dep_for_list_t lists[SHELL_MAX_GROUPS];
   uint32_t visits[SHELL_MAX_GROUPS];
   shell_dep_scalar_assignment_t *assignments;
@@ -22636,6 +22657,12 @@ typedef struct {
   shell_dep_for_binding_t *entry_bindings;
   size_t entry_count;
 } dep_loop_lowering_t;
+
+static SHELL_NONNULL(1) dep_loop_variable_view_t
+    dep_loop_variable_view(const dep_loop_lowering_t *script) {
+  return (dep_loop_variable_view_t){script->variables, script->variable_links,
+                                    script->variable_root};
+}
 
 static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_initialize_entry_bindings(dep_loop_lowering_t *script,
@@ -22664,7 +22691,18 @@ static SHELL_NONNULL(1) shell_dep_error_t
     script->variables[i] = (dep_loop_variable_t){fact->name, fact->name_len,
                                                  &values[i], fact->kind};
   }
-  script->variable_count = script->entry_count = count;
+  /* The entry table has already established unique variable names. */
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t match = 0;
+    script->variable_root =
+        shell_avl_insert(script->variable_links, script->variable_root, i + 1,
+                         SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
+                         script->variables, &script->variables[i], &match);
+    if (shell_source_work_exhausted())
+      return SHELL_DEP_ETRUNC;
+  }
+  script->variable_count = (uint32_t)count;
+  script->entry_count = count;
   script->entry_bindings = values;
   return SHELL_DEP_OK;
 }
@@ -22772,8 +22810,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
                                    size_t *length) {
   if (shell_source_argument_has_dynamic_syntax(word->start, word->len)) {
     const shell_dep_word_value_t *value;
-    shell_dep_error_t status = dep_for_resolve_argument_field(
-        word, script->variables, script->variable_count, true, NULL, &value);
+    const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+    shell_dep_error_t status =
+        dep_for_resolve_argument_field(word, &variables, true, NULL, &value);
     if (status != SHELL_DEP_OK)
       return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
     *bytes = value->first;
@@ -22808,8 +22847,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     dep_token_t name;
     if (!dep_loop_parse_presence_operand(&tokens->tokens[left], &name))
       return SHELL_DEP_EUNMODELED;
-    const dep_loop_variable_t *variable = dep_for_find_bound_variable(
-        script->variables, script->variable_count, name.start, name.len);
+    const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+    const dep_loop_variable_t *variable =
+        dep_for_find_bound_variable(&variables, name.start, name.len);
     if (!variable || variable->kind == SHELL_DEP_SCALAR_NULLISH)
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EUNMODELED;
@@ -22999,8 +23039,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
             source + start, end - start, SHELL_SOURCE_WORD_FOR_LIST)) {
       dep_token_t word = {source + start, (uint32_t)(end - start)};
       const shell_dep_word_value_t *value;
-      shell_dep_error_t status = dep_for_resolve_argument_field(
-          &word, script->variables, script->variable_count, true, NULL, &value);
+      const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+      shell_dep_error_t status =
+          dep_for_resolve_argument_field(&word, &variables, true, NULL, &value);
       if (status != SHELL_DEP_OK)
         return status;
       binding->word = *value;
@@ -23070,23 +23111,21 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   }
   if (!dep_loop_scalar_name_allowed(list->name, list->name_length))
     return SHELL_DEP_EPARSE;
-  size_t variable = 0;
-  for (; variable < script->variable_count; ++variable) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
-    const dep_loop_variable_t *candidate = &script->variables[variable];
-    if (candidate->name_length != list->name_length)
-      continue;
-    if (!shell_source_work_charge(list->name_length))
-      return SHELL_DEP_ETRUNC;
-    if (memcmp(candidate->name, list->name, list->name_length) == 0)
-      break;
-  }
-  if (variable == script->variable_count) {
-    if (variable == SHELL_MAX_GROUPS)
-      return SHELL_DEP_EUNMODELED;
-    script->variables[variable] = (dep_loop_variable_t){
-        .name = list->name, .name_length = list->name_length};
-    script->variable_count++;
+  const dep_loop_variable_t key = {.name = list->name,
+                                   .name_length = list->name_length};
+  uint32_t candidate = script->variable_count + 1, match = 0;
+  script->variable_root =
+      shell_avl_insert(script->variable_links, script->variable_root, candidate,
+                       SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
+                       script->variables, &key, &match);
+  if (shell_source_work_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (!match)
+    return SHELL_DEP_EUNMODELED;
+  uint32_t variable = match - 1;
+  if (match == candidate) {
+    script->variables[variable] = key;
+    ++script->variable_count;
   }
   const size_t body_index = script->next_span;
   for (size_t j = 0; j < count; ++j) {
@@ -23149,9 +23188,10 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     return status;
   dep_route_workspace_t *workspace = build->limits->workspace;
   shell_dep_for_arguments_t arguments;
+  const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
   status = dep_loop_resolve_segment_arguments(
-      source, &plan, script->variables, script->variable_count, true,
-      span->transfer, &workspace->loop_words, &arguments);
+      source, &plan, &variables, true, span->transfer, &workspace->loop_words,
+      &arguments);
   if (status != SHELL_DEP_OK)
     return status;
   const shell_analysis_segment_t segment = {.source = segment_source,
@@ -26955,6 +26995,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   }
   shell_source_operation_t previous = shell_source_operation_suspend();
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
+  shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
+  dep_loop_variable_view_t variable_view = {variables, variable_links, 0};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -26965,6 +27007,12 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
         dep_for_bytes_are_inert_unquoted(fact->value, fact->value_len);
     variables[i] = (dep_loop_variable_t){fact->name, fact->name_len,
                                          &bindings[i], fact->kind};
+  }
+  for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
+    uint32_t match = 0;
+    variable_view.root = shell_avl_insert(
+        variable_links, variable_view.root, i + 1, SHELL_MAX_GROUPS,
+        dep_compare_loop_variable_names, variables, &variables[i], &match);
   }
   uint32_t next_assignment = 0;
   for (uint32_t i = 0; i < g->node_count && r->valid; ++i) {
@@ -26981,9 +27029,17 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       bindings[index].word.first_length = entry->value_len;
       bindings[index].word.loop_plain =
           dep_for_bytes_are_inert_unquoted(entry->value, entry->value_len);
+      bool new_variable = !variables[index].value;
       variables[index] =
           (dep_loop_variable_t){entry->name, entry->name_len, &bindings[index],
                                 SHELL_DEP_SCALAR_EXACT};
+      if (new_variable) {
+        uint32_t match = 0;
+        variable_view.root =
+            shell_avl_insert(variable_links, variable_view.root, index + 1,
+                             SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
+                             variables, &variables[index], &match);
+      }
     }
     const shell_dep_doc_t *path_by_token[SHELL_DEP_MAX_TOKENS] = {0};
     for (uint32_t link = first_arg_edge[i]; link;
@@ -27010,8 +27066,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       }
       dep_token_t token = {word, (uint32_t)length};
       dep_loop_composition_t plan;
-      if (dep_for_plan_argument_composition(&token, variables, SHELL_MAX_GROUPS,
-                                            true, &plan) != SHELL_DEP_OK ||
+      if (dep_for_plan_argument_composition(&token, &variable_view, true,
+                                            &plan) != SHELL_DEP_OK ||
           (doc && doc->flags != SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
         dep_validation_error(r, "CMD node %u: inadmissible lowered argument %u",
                              i, w);
