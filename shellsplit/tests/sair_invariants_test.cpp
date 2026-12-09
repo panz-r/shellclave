@@ -722,6 +722,14 @@ bool entry_extensions(arena &workspace) {
       graph.scalar_assignment_count != 3 || graph.entry_scalars != facts ||
       graph.entry_scalar_count != 4)
     return fail("entry header snapshot/presence", source);
+  sequences a, b;
+  if (from_ir(source.data(), source.size(), ir, nullptr, a) !=
+          SHELL_PROCESS_OK ||
+      shell_build_anomaly_netseqs_with_entry_scalars(
+          source.data(), source.size(), nullptr, facts, 4, &b.raw, &b.typed,
+          &b.count) != SHELL_PROCESS_OK ||
+      !a.matches_argv(expected) || !a.same(b))
+    return fail("entry anomaly agreement", source);
   // Changing a presence observation's name while preserving its type, edge,
   // count and storage must not validate.
   bool changed = false;
@@ -736,6 +744,25 @@ bool entry_extensions(arena &workspace) {
   }
   if (!changed || shell_dep_graph_validate(&graph).valid)
     return fail("presence observation validation", source);
+  const std::string choice =
+      "if test \"$MODE\" = build; then cat p/build; else cat p/test; fi";
+  const shell_dep_entry_scalar_t bad = {"IFS", "x", 3, 1};
+  sequences failed;
+  if (shell_build_anomaly_netseqs_with_entry_scalars(
+          choice.data(), choice.size(), nullptr, nullptr, 0, &failed.raw,
+          &failed.typed, &failed.count) != SHELL_PROCESS_EPARSE ||
+      !failed.empty() ||
+      shell_build_anomaly_netseqs_with_entry_scalars(
+          choice.data(), choice.size(), nullptr, &bad, 1, &failed.raw,
+          &failed.typed, &failed.count) != SHELL_PROCESS_EINPUT ||
+      !failed.empty())
+    return fail("entry anomaly failure", choice);
+  shell_process_limits_t output = {1, 1, SIZE_MAX};
+  if (shell_build_anomaly_netseqs_with_entry_scalars(
+          choice.data(), choice.size(), &output, facts, 4, &failed.raw,
+          &failed.typed, &failed.count) != SHELL_PROCESS_EOUTPUT_LIMIT ||
+      !failed.empty())
+    return fail("entry anomaly capacity failure", choice);
   const std::string unsafe[] = {
       "for x in $UNKNOWN; do :; done", "for x in $EMPTY; do :; done",
       "cat ${UNKNOWN+}", "cat \"${UNKNOWN-default}\"", "cat \"$ABSENT\""};

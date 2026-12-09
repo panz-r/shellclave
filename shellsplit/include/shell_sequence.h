@@ -3,6 +3,7 @@
 
 #include "shell_contract.h"
 
+#include "shell_depgraph.h"
 #include "shell_processor.h"
 
 #ifdef __cplusplus
@@ -125,6 +126,22 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
     const shell_process_limits_t *limits, shell_netstring_buffer_t *command,
     shell_netstring_buffer_t *type, size_t *subcommand_count)
     SHELL_NONNULL(1, 4, 5, 6);
+
+/* Build the paired anomaly signatures for exact entry-state SAIR replay.
+ * Facts, including explicit absence and omitted (unknown) names, follow
+ * shell_dep_graph_parse_with_entry_scalars(). This never falls back to a
+ * source-order signature containing mutually exclusive branches. If an exact
+ * replay cannot be established, both buffers and the stage count remain
+ * empty. Invalid facts return EINPUT; unmodeled source returns EPARSE;
+ * exhausted graph/word/output capacity returns EOUTPUT_LIMIT. Facts need
+ * remain immutable only for this call. The same distinct empty-buffer and
+ * output-limit preconditions as the paired source-only builder apply. */
+shell_process_status_t shell_build_anomaly_netseqs_with_entry_scalars(
+    const char *command_line, size_t command_length,
+    const shell_process_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_netstring_buffer_t *command,
+    shell_netstring_buffer_t *type, size_t *subcommand_count)
+    SHELL_NONNULL(1, 6, 7, 8);
 
 #ifdef __cplusplus
 }
