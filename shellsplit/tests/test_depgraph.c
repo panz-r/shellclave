@@ -19089,6 +19089,23 @@ TEST(validation_rejects_missing_empty_operand_comparison) {
   pass_count++;
 }
 
+TEST(validation_rejects_empty_noninitial_cwd) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cd /a && cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_nth_cmd(&graph, 1);
+  ASSERT(command >= 0);
+  shell_dep_cmd_t *cmd = &graph.nodes[command].cmd;
+  ASSERT(cmd->cwd_known && cmd->cwd_offset > 0);
+  graph.cwd_buf.data[cmd->cwd_offset] = 0;
+  graph.cwd_buf.len = cmd->cwd_offset + 1;
+  cmd->cwd_absolute = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse_cwd("cat", "", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19115,6 +19132,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_terminal_read);
   RUN(validation_rejects_missing_literal_argument);
   RUN(validation_rejects_missing_empty_operand_comparison);
+  RUN(validation_rejects_empty_noninitial_cwd);
+
   RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(loop_replay_normalizes_initial_cwd_once);
