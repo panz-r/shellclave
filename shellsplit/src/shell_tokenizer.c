@@ -481,6 +481,7 @@ static SHELL_NONNULL(1) bool fast_array_context_next(
         context->word_end = 0;
         return true;
       case SHELL_KEYWORD_FI:
+      case SHELL_KEYWORD_DONE:
       case SHELL_KEYWORD_ESAC:
         context->token_keyword = keyword->kind;
         context->command_start = false;

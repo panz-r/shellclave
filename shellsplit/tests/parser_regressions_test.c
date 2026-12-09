@@ -8976,6 +8976,62 @@ static bool audit_contextual_function_name_child(void) {
   return all_passed;
 }
 
+static bool audit_loop_closer_case_boundary(void) {
+  return check_case_lexical_features("case x in x) while :; do :; done esac",
+                                     SHELL_FEAT_LOOPS | SHELL_FEAT_CASE, 0, 0,
+                                     0);
+}
+
+static bool audit_loop_closer_if_boundary(void) {
+  return check_case_lexical_features("if while :; do :; done then :; fi",
+                                     SHELL_FEAT_LOOPS | SHELL_FEAT_IF, 0, 0, 0);
+}
+
+static bool audit_loop_closer_brace_boundary(void) {
+  return check_case_lexical_features(
+      "{ while :; do :; done }", SHELL_FEAT_LOOPS | SHELL_FEAT_GROUP, 0, 0, 0);
+}
+
+/* A pending document's declaration walk must not interpret a contextual
+ * subscript in the next list as a second heredoc operator. */
+static bool audit_loop_closer_heredoc_boundary(void) {
+  const char source[] =
+      "cat <<E; if while :; do :; done then a[<<]; fi\nhello\nE";
+  size_t after;
+  bool complete;
+  CHECK(shell_source_operation_begin_owned(source, sizeof(source) - 1));
+  bool framed = shell_source_skip_heredoc_sequence(source, sizeof(source) - 1,
+                                                   4, &after, &complete);
+  shell_source_operation_end();
+  CHECK(framed && complete && after == sizeof(source) - 1);
+  CHECK(round3_admission(source, true));
+  CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.heredoc_count == 1 && draft.heredocs[0].complete);
+  return true;
+}
+
+static bool audit_loop_closer_child_extent(void) {
+  const char *sources[] = {"echo $(case x in x) while :; do :; done esac)",
+                           "echo <(case x in x) for i in a; do :; done esac)"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    ok &= round3_admission(source, true);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(shell_tokenizer_next(&state, &token));
+    ok &= token.type == (i ? SHELL_TOKEN_PROCESS_SUB : SHELL_TOKEN_SUBSHELL) &&
+          token.position == 5 && token.length == length - 5;
+    ok &= !shell_tokenizer_next(&state, &token);
+  }
+  CHECK(ok);
+  return true;
+}
+
 /* Closed compound assignments frame an initial bracket before deciding
  * whether it is an explicit index or an ordinary pattern word. */
 static bool audit_array_unclosed_bracket(void) {
@@ -9242,6 +9298,12 @@ int main(void) {
        audit_contextual_function_name_punctuation},
       {"audit contextual function name child",
        audit_contextual_function_name_child},
+      {"audit loop closer case boundary", audit_loop_closer_case_boundary},
+      {"audit loop closer if boundary", audit_loop_closer_if_boundary},
+      {"audit loop closer brace boundary", audit_loop_closer_brace_boundary},
+      {"audit loop closer child extent", audit_loop_closer_child_extent},
+      {"audit loop closer heredoc boundary",
+       audit_loop_closer_heredoc_boundary},
       {"round4 array unclosed bracket", audit_array_unclosed_bracket},
       {"round4 array protected bracket closer",
        audit_array_protected_bracket_closer},
