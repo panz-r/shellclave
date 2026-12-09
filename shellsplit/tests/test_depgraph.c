@@ -19108,6 +19108,55 @@ TEST(nonalias_operands_skip_path_normalization) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
+
+/* Ancestor-prefix scans depend on unique retained CWD bytes, not on how
+ * many Bash operands refer to the same directory. Count both the initial
+ * length scan and the backward traversal so hidden work is not ignored. */
+TEST(startup_parent_alias_scaling) {
+  shell_dep_graph_t graph;
+  char cwd[12006] = "/dev/", source[512] = "";
+  memset(cwd + 5, 'a', sizeof(cwd) - 6);
+  cwd[sizeof(cwd) - 1] = '\0';
+  size_t previous = 0;
+  for (unsigned count = 1; count <= 32; count *= 2) {
+    source[0] = '\0';
+    for (unsigned i = 0; i < count; ++i)
+      strcat(source, "bash ../fd/0; ");
+    shellsplit_test_source_scan_reset();
+    ASSERT(parse_cwd(source, cwd, &graph) == SHELL_DEP_OK);
+    size_t work =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+    if (verbose)
+      printf("%u commands: %zu path visits; ", count, work);
+    ASSERT(work >= 2 * (sizeof(cwd) - 1));
+    ASSERT(work <= 3 * (sizeof(cwd) - 1) + strlen(source));
+    if (previous)
+      ASSERT(work <= previous + strlen(source));
+    previous = work;
+    ASSERT(count_type(&graph, SHELL_NODE_CMD) == count);
+    for (unsigned i = 0; i < count; ++i) {
+      int node = find_nth_cmd(&graph, i);
+      ASSERT(node >= 0);
+      ASSERT(graph.nodes[node].cmd.stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+    }
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  /* A second parent query extends an entry lazily; changing CWD creates a
+   * different key. Returning to the original CWD reuses the first entry. */
+  ASSERT(parse_cwd("bash ../fd/0 && bash ../../fd/0 && cd /tmp/a && "
+                   "bash ../fd/0 && cd /dev/a/b && bash ../../fd/0",
+                   "/dev/a/b", &graph) == SHELL_DEP_OK);
+  const unsigned ordinals[] = {0, 1, 3, 5};
+  for (unsigned i = 0; i < sizeof(ordinals) / sizeof(*ordinals); ++i) {
+    int node = find_nth_cmd(&graph, ordinals[i]);
+    ASSERT(node >= 0 && graph.nodes[node].cmd.cwd_known);
+    ASSERT(graph.nodes[node].cmd.stdin_code ==
+           (i % 2 ? SHELL_DEP_STDIN_CODE_UNKNOWN : SHELL_DEP_STDIN_CODE_NONE));
+  }
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 #endif
 
 /* Remove a node and its edges from the isolated fixtures below. These
@@ -20777,6 +20826,7 @@ int main(int argc, char **argv) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(startup_replay_skipped_without_candidates);
   RUN(nonalias_operands_skip_path_normalization);
+  RUN(startup_parent_alias_scaling);
 #endif
   RUN(validation_rejects_truncated_lowered_guard);
   RUN(validation_rejects_missing_lowered_bridge);
