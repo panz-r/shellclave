@@ -19463,6 +19463,40 @@ TEST(resolved_identity_preserves_layout) {
   pass_count++;
 }
 
+TEST(validation_rejects_wrong_initial_cwd_absoluteness) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  graph.nodes[0].cmd.cwd_absolute = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  const char *bases[] = {".", "relative/base", "", "/", "/base"};
+  for (size_t i = 0; i < sizeof(bases) / sizeof(*bases); ++i) {
+    ASSERT(parse_cwd("cat", bases[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_wrong_successful_cd_identity) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cd /a && cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_nth_cmd(&graph, 1);
+  ASSERT(command >= 0 && graph.nodes[command].cmd.cwd_offset != 0);
+  shell_dep_cmd_t *cmd = &graph.nodes[command].cmd;
+  cmd->cwd_offset = 0;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  cmd->cwd_known = cmd->cwd_absolute = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  const char *controls[] = {"cd /a//./ && cat", "cd /a/../b && cat",
+                            "cd /a || cat", "cd /a; cat", "cd / && cat"};
+  for (size_t i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+    ASSERT(parse_cwd(controls[i], "/base", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19478,6 +19512,8 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_replay_links);
   RUN(validation_rejects_excess_replay_stages);
   RUN(validation_rejects_special_replay_assignments);
+  RUN(validation_rejects_wrong_initial_cwd_absoluteness);
+  RUN(validation_rejects_wrong_successful_cd_identity);
   RUN(resolved_identity_preserves_layout);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(cwd_index_skips_unequal_length_prefix);

@@ -27934,11 +27934,13 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       uint32_t command_count = 0, known_cwd = UINT32_MAX;
       bool cwd_changes = false, known_absolute = false;
       bool external_sequence = !complex_streams;
-      uint32_t previous = UINT32_MAX;
+      uint32_t first = UINT32_MAX, previous = UINT32_MAX;
       for (uint32_t i = 0; i < g->node_count; ++i) {
         if (g->nodes[i].type != SHELL_NODE_CMD)
           continue;
         ++command_count;
+        if (first == UINT32_MAX)
+          first = i;
         cwd_changes |= index.cwd_transitions[i] != 0;
         const shell_dep_cmd_t *cmd = &g->nodes[i].cmd;
         dep_token_t target;
@@ -27954,15 +27956,23 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             (previous == UINT32_MAX || index.list_successors[previous] == 1u);
         previous = i;
       }
+      if (first != UINT32_MAX) {
+        const shell_dep_cmd_t *entry = &g->nodes[first].cmd;
+        if (!entry->cwd_known || entry->cwd_offset != 0 ||
+            entry->cwd_absolute != (g->cwd_buf.data[0] == '/'))
+          dep_validation_error(&r, "CMD node %u: inconsistent initial CWD",
+                               first);
+      }
       for (uint32_t i = 0; i < g->edge_count; ++i) {
         const shell_dep_edge_t *edge = &g->edges[i];
         if (edge->type == SHELL_EDGE_AND || edge->type == SHELL_EDGE_OR)
           external_sequence = false;
         /* A direct, unnegated cd with one absolute operand may fail without
-         * changing CWD. A sequence joins both outcomes, while OR selects
-         * failure. Neither may establish a different definite identity. */
+         * changing CWD. A sequence joins both outcomes, OR selects failure,
+         * and AND selects success. */
         if (!complex_streams && command_count == 2 &&
-            (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_OR) &&
+            (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_OR ||
+             edge->type == SHELL_EDGE_AND) &&
             g->nodes[edge->from].type == SHELL_NODE_CMD &&
             g->nodes[edge->to].type == SHELL_NODE_CMD &&
             index.cwd_transitions[edge->from] &&
@@ -27974,10 +27984,34 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               !a->pipeline_negation_count &&
               a->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
               dep_validation_effective_token(a, &target) &&
-              dep_token_static_equals(&target, "cd") && a->cwd_known &&
-              b->cwd_known && a->cwd_offset != b->cwd_offset)
-            dep_validation_error(&r, "CMD node %u: CWD contradicts cd failure",
-                                 edge->to);
+              dep_token_static_equals(&target, "cd") && a->cwd_known) {
+            if (edge->type != SHELL_EDGE_AND && b->cwd_known &&
+                a->cwd_offset != b->cwd_offset)
+              dep_validation_error(
+                  &r, "CMD node %u: CWD contradicts cd failure", edge->to);
+            if (edge->type == SHELL_EDGE_AND && a->token_lens[1] <= 4096) {
+              /* Decode only within the existing word-verification bound.
+               * A fallback through a symlink can select a different path;
+               * the constructor deliberately leaves that case unknown. */
+              char path[4097];
+              dep_token_t operand = {a->tokens[1], a->token_lens[1]};
+              size_t length;
+              if (shell_process_write_word_value(operand.start, operand.len,
+                                                 path, sizeof(path) - 1,
+                                                 &length) == SHELL_PROCESS_OK &&
+                  length && path[0] == '/') {
+                path[length] = '\0';
+                if (!cwd_operand_may_fallback(path)) {
+                  dep_normalize_path(path, (uint32_t)length, true);
+                  if (!b->cwd_known || !b->cwd_absolute ||
+                      strcmp(path, g->cwd_buf.data + b->cwd_offset))
+                    dep_validation_error(
+                        &r, "CMD node %u: CWD contradicts cd success",
+                        edge->to);
+                }
+              }
+            }
+          }
         }
         if ((edge->type != SHELL_EDGE_AND && edge->type != SHELL_EDGE_OR) ||
             g->nodes[edge->from].type != SHELL_NODE_CMD ||
