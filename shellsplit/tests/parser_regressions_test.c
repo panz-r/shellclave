@@ -11770,6 +11770,49 @@ static bool for_header_rejects_mixed_body_forms(void) {
          ok;
 }
 
+static bool case_recovery_rejects_unmatched_parenthesis(void) {
+  static const char *const invalid[] = {"case x in x) then;; y) )",
+                                        "case x in x) then; )",
+                                        "case x in x) then;; y) :; )"};
+  static const char *const retained[] = {"case x in x) then;; y) (:)",
+                                         "case x in x) then;; y) a=()",
+                                         "case x in x) then;; (y) :"};
+  bool ok = diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                    SHELL_TOKENIZE_EPARSE);
+  return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
+                                 SHELL_TOKENIZE_OK) &&
+         ok;
+}
+
+static bool case_recovery_requires_pipeline_stage(void) {
+  static const char *const invalid[] = {"case x in x) then;; y) ! | x",
+                                        "case x in x) then;; y) time | x",
+                                        "case x in x) then;; y) time -p && x"};
+  static const char *const retained[] = {
+      "case x in x) then;; y) echo ! | x", "case x in x) then;; y) ! x | x",
+      "case x in x) then;; y) time echo x | x",
+      "case x in x) then;; y) time ; :"};
+  bool ok = diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                    SHELL_TOKENIZE_EPARSE);
+  return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
+                                 SHELL_TOKENIZE_OK) &&
+         ok;
+}
+
+static bool case_recovery_requires_group_content(void) {
+  static const char *const invalid[] = {
+      "case x in x) then;; y) ()", "case x in x) then;; y) { }",
+      "case x in x) then;; y) ( # comment\n)"};
+  static const char *const retained[] = {
+      "case x in x) then;; y) ( # comment", "case x in x) then;; y) (:)",
+      "case x in x) then;; y) a=()", "case x in x) then;; y) f() { :; }"};
+  bool ok = diagnostic_status_cases(invalid, sizeof(invalid) / sizeof(*invalid),
+                                    SHELL_TOKENIZE_EPARSE);
+  return diagnostic_status_cases(retained, sizeof(retained) / sizeof(*retained),
+                                 SHELL_TOKENIZE_OK) &&
+         ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -11777,6 +11820,12 @@ int main(void) {
   } cases[] = {
       {"for header rejects mixed body forms",
        for_header_rejects_mixed_body_forms},
+      {"case recovery rejects unmatched parenthesis",
+       case_recovery_rejects_unmatched_parenthesis},
+      {"case recovery requires pipeline stage",
+       case_recovery_requires_pipeline_stage},
+      {"case recovery requires group content",
+       case_recovery_requires_group_content},
       {"control after compound if marker", control_after_compound_if_marker},
       {"case recovery preserves operator grammar",
        case_recovery_preserves_operator_grammar},

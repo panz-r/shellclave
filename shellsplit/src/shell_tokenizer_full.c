@@ -3507,8 +3507,8 @@ static SHELL_NONNULL(1) shell_error_t
 /* Adjacent list operators cannot manufacture a missing pipeline stage.
  * Diagnostic iteration may retain open words/groups, but not an impossible
  * operator chain. A continuation LF is transparent only after a connector.
- * Case-pattern separators are deliberately excluded by the structured cursor
- * (or by the unstructured diagnostic case-depth guard). */
+ * Case-pattern separators are deliberately excluded by the structured cursor.
+ */
 static bool list_binary_connector(shell_token_type_t type) {
   return type == SHELL_TOKEN_PIPE || type == SHELL_TOKEN_PIPE_BOTH ||
          type == SHELL_TOKEN_AND || type == SHELL_TOKEN_OR;
@@ -3941,6 +3941,38 @@ static shell_error_t shell_list_validate_substitutions(
     bool continuation_token = shell_source_is_escaped_line_ending(
         input, token.position, token.position + token.length);
     bool list_introducer = false, pipeline_prefix_word = false;
+    /* Preliminary validation can recover an unmatched case marker later.
+     * Preserve the lexically established modifier role even on that path:
+     * a bare ! or time prefix cannot supply the left side of a connector. */
+    if (!validate_structure && !continuation_token && prior_command &&
+        !prior_redirect &&
+        (!prior_word_end ||
+         !shell_tokenizer_token_continues_word(&token, prior_word_end))) {
+      pipeline_prefix_word =
+          token.type == SHELL_TOKEN_PIPE_NEGATE ||
+          ((prior_prefix & LEXICAL_TIME_ALLOWED) &&
+           token_is_plain_word(input, input_length, &token, "time")) ||
+          ((prior_prefix & LEXICAL_TIME_P_ALLOWED) &&
+           token_is_plain_word(input, input_length, &token, "-p")) ||
+          ((prior_prefix & LEXICAL_TIME_DASH_ALLOWED) &&
+           token_is_plain_word(input, input_length, &token, "--"));
+    }
+    /* A real command-position group opener requires some list content.
+     * Function declarator parentheses and array assignment fragments are
+     * not command-position groups. Check the preliminary walk as well,
+     * since case-marker recovery may skip the full structural validator. */
+    if (!validate_structure && !continuation_token) {
+      if (group_needs_content && !shell_list_token_is_newline(&token)) {
+        if (token.type == SHELL_TOKEN_GROUP_END ||
+            shell_token_type_is_separator(token.type))
+          return SHELL_EPARSE;
+        group_needs_content = false;
+      }
+      if (prior_command && !prior_redirect &&
+          token.type == SHELL_TOKEN_GROUP_START &&
+          (token.start[0] == '(' || token.start[0] == '{'))
+        group_needs_content = true;
+    }
     bool loop_body_opener = false;
     shell_loop_kind_t guard_kind = SHELL_LOOP_FOR_LIST;
     if (validate_structure && !continuation_token) {
@@ -4349,12 +4381,11 @@ static shell_error_t shell_list_validate_substitutions(
      * cannot make an unmatched lexical closer or a bare clause terminator
      * valid. The structured case iterator has already consumed arm headers
      * and converted owned clause terminators to ordinary list separators. */
-    if ((validate_structure || tokenizer.case_depth == 0) &&
-        ((token.type == SHELL_TOKEN_GROUP_END && token.start[0] == ')' &&
-          prior_paren_depth == 0) ||
-         token.type == SHELL_TOKEN_CASE_TERMINATE ||
-         token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
-         token.type == SHELL_TOKEN_CASE_TEST_NEXT))
+    if ((token.type == SHELL_TOKEN_GROUP_END && token.start[0] == ')' &&
+         prior_paren_depth == 0) ||
+        token.type == SHELL_TOKEN_CASE_TERMINATE ||
+        token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
+        token.type == SHELL_TOKEN_CASE_TEST_NEXT)
       return SHELL_EPARSE;
     /* A leading NAME[ can own structural punctuation only when the
      * forward lexer authorizes that role. A failed subscript frame must
