@@ -27503,6 +27503,9 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             (edge->type == SHELL_EDGE_OR && status == DEP_STATUS_MAY_SUCCEED);
       }
       bool body_flow[SHELL_DEP_MAX_NODES] = {false};
+      bool inherited_input[SHELL_DEP_MAX_NODES] = {false};
+      bool inherited_output[SHELL_DEP_MAX_NODES] = {false};
+      bool async_input[SHELL_DEP_MAX_NODES] = {false};
       bool stdout_pipe[SHELL_DEP_MAX_NODES] = {false};
       bool piped_stderr[SHELL_DEP_MAX_NODES] = {false};
       bool external_stderr[SHELL_DEP_MAX_NODES] = {false};
@@ -27521,6 +27524,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             edge->target_fd != 0)
           dep_validation_edge_error(&r, i,
                                     "plain asynchronous input is not fd 0");
+        if (edge->type == SHELL_EDGE_READ && edge->target_fd == 0 &&
+            to->type == SHELL_NODE_CMD) {
+          inherited_input[edge->to] |= from->type == SHELL_NODE_FD;
+          async_input[edge->to] |=
+              from->type == SHELL_NODE_DOC &&
+              (from->doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT);
+        }
+        if (edge->type == SHELL_EDGE_WRITE && edge->source_fd == 1 &&
+            from->type == SHELL_NODE_CMD && to->type == SHELL_NODE_FD)
+          inherited_output[edge->from] = true;
         if ((edge->type == SHELL_EDGE_READ && skipped[edge->to]) ||
             (edge->type == SHELL_EDGE_WRITE && skipped[edge->from]) ||
             (edge->type == SHELL_EDGE_PIPE &&
@@ -27606,6 +27619,28 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           if (!cwd_changes && (!cmd->cwd_known || cmd->cwd_offset != 0))
             dep_validation_error(
                 &r, "CMD node %u: plain CWD lost without transition", i);
+          /* A reached direct external command in an unpiped foreground list
+           * retains all three standard boundary routes in the fixed entry-FD
+           * model. Do not infer this for builtins, wrappers, or pipelines. */
+          dep_token_t external;
+          if (!complex_streams && !cwd_changes &&
+              cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+              dep_validation_effective_token(cmd, &external) &&
+              !shell_source_word_is_builtin(external.start, external.len) &&
+              (!inherited_input[i] || !inherited_output[i] ||
+               !external_stderr[i]))
+            dep_validation_error(&r, "CMD node %u: missing standard byte route",
+                                 i);
+          /* A reached redirect-free standalone external async command with
+           * inherited stdin also has the implicit /dev/null alternative.
+           * Do not infer this for builtins, pipeline members or nested scopes.
+           */
+          dep_token_t target;
+          if (command_count == 1 && cmd->backgrounded && inherited_input[i] &&
+              !async_input[i] && dep_validation_effective_token(cmd, &target) &&
+              !shell_source_word_is_builtin(target.start, target.len))
+            dep_validation_error(&r, "CMD node %u: missing asynchronous input",
+                                 i);
         }
         if (!cwd_changes && node->type == SHELL_NODE_CMD &&
             node->cmd.cwd_known) {
