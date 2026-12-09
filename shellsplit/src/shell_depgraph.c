@@ -26930,6 +26930,93 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   shell_source_operation_restore(previous);
 }
 
+typedef struct {
+  uintptr_t start;
+  uint32_t node;
+} dep_containment_occurrence_t;
+
+static int dep_containment_compare(const void *a, const void *b) {
+  const dep_containment_occurrence_t *left = a, *right = b;
+  return left->start < right->start ? -1 : left->start != right->start;
+}
+
+static void dep_validate_static_containment(const shell_dep_graph_t *g,
+                                            const dep_validation_index_t *index,
+                                            shell_dep_graph_validation_t *r) {
+  if (index->expansion_substitution)
+    return;
+  dep_containment_occurrence_t occurrences[SHELL_DEP_MAX_NODES];
+  uint32_t count = 0;
+  bool has_group = false;
+  for (uint32_t i = 0; i < g->node_count; ++i)
+    has_group |= g->nodes[i].type == SHELL_NODE_GROUP;
+  if (!has_group)
+    return;
+  for (uint32_t i = 0; i < g->node_count; ++i) {
+    const shell_dep_node_t *node = &g->nodes[i];
+    const char *start;
+    if (node->type == SHELL_NODE_GROUP) {
+      if (node->group.kind != SHELL_GROUP_BRACE &&
+          node->group.kind != SHELL_GROUP_SUBSHELL)
+        return;
+      start = node->group.start;
+    } else if (node->type == SHELL_NODE_CMD) {
+      const shell_dep_cmd_t *cmd = &node->cmd;
+      if (node->execution_ordinal || cmd->kind != SHELL_COMMAND_SIMPLE ||
+          !cmd->token_count || cmd->has_redirections ||
+          index->command_assignment[i])
+        return;
+      for (uint32_t w = 0; w < cmd->token_count; ++w) {
+        dep_static_word_t decoded;
+        dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
+        if (!dep_static_word(&word, &decoded))
+          return;
+      }
+      start = cmd->tokens[0];
+    } else {
+      if (node->type == SHELL_NODE_ENDPOINT ||
+          (node->type == SHELL_NODE_DOC && !(node->doc.kind == SHELL_DOC_FILE &&
+                                             index->argument_owner_count[i])))
+        return;
+      continue;
+    }
+    occurrences[count++] = (dep_containment_occurrence_t){(uintptr_t)start, i};
+  }
+  shell_sort_inplace(occurrences, count, sizeof(occurrences[0]),
+                     dep_containment_compare);
+  uint32_t stack[SHELL_DEP_MAX_NODES], depth = 0;
+  for (uint32_t i = 0; i < count && r->valid; ++i) {
+    uint32_t id = occurrences[i].node;
+    const shell_dep_node_t *node = &g->nodes[id];
+    const char *start = (const char *)occurrences[i].start;
+    while (depth) {
+      const shell_dep_group_t *parent = &g->nodes[stack[depth - 1]].group;
+      if (dep_validation_span_contains(parent->start, parent->length, start, 1))
+        break;
+      --depth;
+    }
+    uint32_t expected = depth ? stack[depth - 1] + 1 : 0;
+    uint32_t retained = node->type == SHELL_NODE_GROUP
+                            ? node->group.parent + 1u
+                            : index->command_group[id];
+    if (expected != retained) {
+      dep_validation_error(r, "node %u: inconsistent source containment", id);
+      return;
+    }
+    if (node->type == SHELL_NODE_GROUP) {
+      if (depth) {
+        const shell_dep_group_t *parent = &g->nodes[stack[depth - 1]].group;
+        if (!dep_validation_span_contains(parent->start, parent->length, start,
+                                          node->group.length)) {
+          dep_validation_error(r, "GROUP node %u: overlapping scope", id);
+          return;
+        }
+      }
+      stack[depth++] = id;
+    }
+  }
+}
+
 static shell_dep_graph_validation_t
 dep_validate_graph(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -29426,58 +29513,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
 
   if (r.valid)
     dep_validate_parameter_reads(g, &index, entry_command, &r);
-
-  /* In a complete flat graph with one brace/subshell group, static argv
-   * and no expansion sites or descriptor operands, an execution span
-   * inside the group must be one of its direct members. Argument-only FILE
-   * observations do not interfere with that proof. */
-  if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
-    uint32_t group_id = UINT32_MAX;
-    bool plain_group = true;
-    for (uint32_t i = 0; i < g->node_count && plain_group; ++i) {
-      const shell_dep_node_t *node = &g->nodes[i];
-      if (node->type == SHELL_NODE_GROUP) {
-        plain_group = group_id == UINT32_MAX &&
-                      (node->group.kind == SHELL_GROUP_BRACE ||
-                       node->group.kind == SHELL_GROUP_SUBSHELL);
-        group_id = i;
-      } else if (node->type == SHELL_NODE_ENDPOINT ||
-                 (node->type == SHELL_NODE_DOC &&
-                  !(node->doc.kind == SHELL_DOC_FILE &&
-                    index.argument_owner_count[i]))) {
-        plain_group = false;
-      } else if (node->type == SHELL_NODE_CMD) {
-        const shell_dep_cmd_t *cmd = &node->cmd;
-        plain_group = cmd->kind == SHELL_COMMAND_SIMPLE && cmd->token_count &&
-                      !cmd->has_redirections && !index.command_assignment[i];
-      }
-    }
-    if (plain_group && group_id != UINT32_MAX) {
-      for (uint32_t i = 0; i < g->node_count && plain_group; ++i) {
-        if (g->nodes[i].type != SHELL_NODE_CMD)
-          continue;
-        const shell_dep_cmd_t *cmd = &g->nodes[i].cmd;
-        for (uint32_t w = 0; w < cmd->token_count && plain_group; ++w) {
-          dep_static_word_t decoded;
-          dep_token_t word = {cmd->tokens[w], cmd->token_lens[w]};
-          plain_group =
-              word.start && word.len && dep_static_word(&word, &decoded);
-        }
-      }
-      const shell_dep_group_t *group = &g->nodes[group_id].group;
-      for (uint32_t i = 0; i < g->node_count && plain_group && r.valid; ++i) {
-        const shell_dep_node_t *node = &g->nodes[i];
-        if (node->type == SHELL_NODE_CMD &&
-            dep_validation_span_contains(group->start, group->length,
-                                         node->cmd.tokens[0],
-                                         node->cmd.token_lens[0]) &&
-            index.command_group[i] != group_id + 1)
-          dep_validation_error(
-              &r, "CMD node %u: missing retained group containment", i);
-      }
-    }
-  }
-
+  /* In the substitution-free static brace/subshell subset, source spans
+   * establish immediate containment even if a GROUP edge is absent. Sort
+   * occurrences once and sweep the nested intervals; never search every
+   * group for every command. */
+  if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED))
+    dep_validate_static_containment(g, &index, &r);
   if (r.valid && lowered_command_count) {
     for (uint32_t i = 0; i < g->node_count; ++i) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);
