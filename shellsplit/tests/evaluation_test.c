@@ -3802,9 +3802,18 @@ static int run_conditional(int argc, char **argv) {
     strcpy(source + end, " ]]");
     conditional_current = source;
     shellsplit_test_source_scan_reset();
-    conditional_parse(source);
-    CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
-          SHELL_CONDITIONAL_UNKNOWN);
+    /* Each resolved source reference occupies an ENV_READ node. Keep the
+     * larger inputs in the work check and verify their capacity result. */
+    shell_dep_error_t status = shell_dep_graph_parse(
+        source, strlen(source), "/workspace", &limits, graph);
+    if (terms + 1 <= SHELL_DEP_MAX_NODES) {
+      CHECK(status == SHELL_DEP_OK);
+      CHECK(graph->nodes[conditional_condition_node()].cmd.conditional_truth ==
+            SHELL_CONDITIONAL_UNKNOWN);
+    } else {
+      CHECK(status == SHELL_DEP_ETRUNC);
+    }
+    CHECK(shell_dep_graph_validate(graph).valid);
     size_t work = shellsplit_test_source_scan_work();
     CHECK(!previous_work || work <= previous_work * 3);
     previous_work = work;

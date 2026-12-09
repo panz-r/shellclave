@@ -24271,17 +24271,6 @@ static bool dep_file_observer_valid(const shell_dep_cmd_t *cmd,
          kind == SHELL_SOURCE_BUILTIN_BRACKET;
 }
 
-/* Conditional ENV_READ records are emitted for numeric and terminal
- * operands. Compound summaries do not retain all primary predicates. */
-static bool dep_env_observer_valid(const shell_dep_cmd_t *cmd, bool truncated) {
-  if (!dep_file_observer_valid(cmd, truncated))
-    return false;
-  return cmd->kind != SHELL_COMMAND_CONDITIONAL ||
-         !cmd->conditional_operand_count ||
-         shell_conditional_numeric(cmd->conditional_predicate) ||
-         cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL;
-}
-
 /* The retained argv omits prefixes, redirects and elided words, just as the
  * wrapper scanner does. A known command/builtin target must agree with the
  * wrapper steps that actually reach it. Exec has a separate option grammar. */
@@ -24667,19 +24656,6 @@ static SHELL_NONNULL(1, 2, 3) bool dep_static_test_operand_occurrence_valid(
 /* The numeric conditional adapter records direct scalar reads. With only
  * literal arithmetic operands, callback-derived names and opaque expansions
  * cannot justify a reference to a different variable. */
-typedef struct {
-  const shell_dep_doc_t *doc;
-  bool matched;
-} dep_arithmetic_read_match_t;
-
-static void dep_match_arithmetic_read(const char *name, size_t length,
-                                      void *context) {
-  dep_arithmetic_read_match_t *match = context;
-  if (length == match->doc->name_len &&
-      memcmp(name, match->doc->name, length) == 0)
-    match->matched = true;
-}
-
 /* Return the last retained source span of an execution endpoint. */
 static const char *dep_execution_last_span(const shell_dep_node_t *node,
                                            uint32_t *length) {
@@ -25130,24 +25106,32 @@ static SHELL_NONNULL(1) bool dep_compound_truth_valid(
                                                     : SHELL_CONDITIONAL_FALSE);
 }
 
-/* Compound conditionals retain the full grammar even though they omit the
- * single-primary summary. Only potentially reached numeric and terminal
- * operands emit ENV_READ records. Reuse the construction source visitors; a
- * limited replay or unresolved arithmetic operand remains conservative. */
-static SHELL_NONNULL(1, 2) bool dep_compound_env_read_valid(
-    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc) {
-  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
-      cmd->conditional_operand_count || !doc->name)
-    return true;
+/* A conditional -v operand is a static identifier, not an expansion.
+ * Decode the name as shell_test_compile_conditional does. */
+static bool
+dep_visit_conditional_presence(const char *word, size_t length,
+                               shell_test_presence_observer_t observer,
+                               void *context) {
+  shell_test_value_t value;
+  if (!shell_test_prepare_value(word, length, &value))
+    return false;
+  if (!value.known || !shell_word_scalar_name(value.value, value.value_length))
+    return false;
+  observer(value.value, value.value_length, context);
+  return true;
+}
+
+/* Visit the parameter reads of potentially reached primary operands. */
+static bool dep_visit_compound_reads(const shell_dep_cmd_t *cmd,
+                                     shell_test_presence_observer_t observer,
+                                     void *context) {
   shell_conditional_t condition;
-  if (!dep_reparse_retained_conditional(cmd, &condition))
-    return true;
-  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+  if (!dep_reparse_retained_conditional(cmd, &condition) ||
+      condition.frame != SHELL_CONDITIONAL_COMPLETE ||
       condition.after != cmd->conditional_expression_length + 6)
     return false;
   bool reachable[SHELL_CONDITIONAL_MAX_NODES];
   dep_mark_potentially_reached_condition_nodes(cmd, &condition, reachable);
-  dep_arithmetic_read_match_t match = {doc, false};
   bool proved = true;
   shell_source_operation_t previous = shell_source_operation_suspend();
   for (unsigned i = 0; i < condition.count; ++i) {
@@ -25156,8 +25140,7 @@ static SHELL_NONNULL(1, 2) bool dep_compound_env_read_valid(
       continue;
     const shell_conditional_primary_t *primary = &node->primary;
     bool numeric = shell_conditional_numeric(primary->predicate);
-    if (!numeric && primary->predicate != SHELL_CONDITIONAL_TERMINAL)
-      continue;
+    bool presence = primary->predicate == SHELL_CONDITIONAL_VARIABLE_SET;
     for (unsigned side = 0; side < primary->operand_count; ++side) {
       if (primary->operands[side] < 3 ||
           primary->operands[side] - 3 > cmd->conditional_expression_length ||
@@ -25170,21 +25153,24 @@ static SHELL_NONNULL(1, 2) bool dep_compound_env_read_valid(
           cmd->conditional_expression + (primary->operands[side] - 3);
       size_t length = primary->operand_lengths[side];
       shell_source_operation_begin(word, length);
-      proved &= shell_conditional_visit_parameters(
-          word, length, dep_match_arithmetic_read, &match);
+      proved &=
+          presence
+              ? dep_visit_conditional_presence(word, length, observer, context)
+              : shell_conditional_visit_parameters(word, length, observer,
+                                                   context);
       if (numeric) {
         shell_arithmetic_scalar_result_t facts =
             shell_conditional_arithmetic_operand(word, length, NULL, 0, false,
-                                                 dep_match_arithmetic_read,
-                                                 &match);
+                                                 observer, context);
         proved &= facts.result.supported && !facts.unresolved;
       }
-      proved &= !shell_source_scratch_exhausted();
+      proved &=
+          !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
       shell_source_operation_end();
     }
   }
   shell_source_operation_restore(previous);
-  return !proved || match.matched;
+  return proved;
 }
 
 /* A forged summary can have ordered, readable operand spans while still
@@ -26999,6 +26985,58 @@ static void dep_match_parameter_read(const char *name, size_t length,
   }
 }
 
+static int dep_compare_presence_names(const void *left, const void *right) {
+  const dep_token_t *a = left, *b = right;
+  if (a->len != b->len)
+    return a->len < b->len ? -1 : 1;
+  return memcmp(a->start, b->start, a->len);
+}
+
+/* Only isolated, literal compound conditions with ordinary scalar
+ * presence queries have the same possible-reach inventory independently of
+ * entry facts or a word resolver. Do not require source-only may-reads in a
+ * dynamically resolved expression or across a coverage barrier. */
+static bool dep_compound_reads_complete(const shell_dep_cmd_t *cmd) {
+  if (cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved)
+    return false;
+  shell_conditional_t condition;
+  if (!dep_reparse_retained_conditional(cmd, &condition) ||
+      condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition.after != cmd->conditional_expression_length + 6)
+    return false;
+  dep_token_t names[SHELL_CONDITIONAL_MAX_NODES];
+  size_t count = 0;
+  for (unsigned i = 0; i < condition.count; ++i) {
+    const shell_condition_node_t *node = &condition.nodes[i];
+    if (node->operation != SHELL_CONDITION_PRIMARY)
+      continue;
+    const shell_conditional_primary_t *p = &node->primary;
+    /* Restrict completeness to distinct ordinary scalar presence queries.
+     * Repeated names can correlate outcomes and prune later operands; the
+     * bounded literal reachability walk deliberately ignores correlations. */
+    if (p->predicate != SHELL_CONDITIONAL_VARIABLE_SET ||
+        p->operand_count != 1 || p->operands[0] < 3 ||
+        p->operands[0] - 3 > cmd->conditional_expression_length ||
+        p->operand_lengths[0] >
+            cmd->conditional_expression_length - (p->operands[0] - 3))
+      return false;
+    const char *name = cmd->conditional_expression + (p->operands[0] - 3);
+    size_t length = p->operand_lengths[0];
+    if (!dep_logical_env_name_valid(name, length) ||
+        !dep_loop_scalar_name_allowed(name, length) ||
+        (length == 3 && !memcmp(name, "PWD", 3)) ||
+        (length == 6 && !memcmp(name, "OLDPWD", 6)))
+      return false;
+    names[count++] = (dep_token_t){name, (uint32_t)length};
+  }
+  shell_sort_inplace(names, count, sizeof(names[0]),
+                     dep_compare_presence_names);
+  for (size_t i = 1; i < count; ++i)
+    if (!dep_compare_presence_names(&names[i - 1], &names[i]))
+      return false;
+  return true;
+}
+
 /* Called only after endpoint, name and operand metadata have been checked.
  * Separate roots allow the same logical name at different owners. Each
  * retained observation document has exactly one ENV_READ edge. */
@@ -27040,21 +27078,32 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
     bool numeric = !group && cmd->kind == SHELL_COMMAND_CONDITIONAL &&
                    cmd->conditional_operand_count == 2 &&
                    shell_conditional_numeric(cmd->conditional_predicate);
-    bool terminal = !group && cmd->kind == SHELL_COMMAND_CONDITIONAL &&
-                    cmd->conditional_operand_count == 1 &&
-                    cmd->conditional_predicate == SHELL_CONDITIONAL_TERMINAL;
+    bool primary = !group && cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+                   cmd->conditional_operand_count > 0;
+    bool compound = !group && cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+                    !cmd->conditional_operand_count;
+    bool conditional_presence =
+        !group && cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+        cmd->conditional_operand_count == 1 &&
+        cmd->conditional_predicate == SHELL_CONDITIONAL_VARIABLE_SET;
     bool simple = !group && cmd->kind == SHELL_COMMAND_SIMPLE &&
                   !(graph->status & SHELL_DEP_STATUS_TRUNCATED) &&
                   cmd->effective_command_known &&
                   cmd->effective_command_token < cmd->token_count;
-    if (!group && !numeric && !terminal && !simple)
+    if (!group && !primary && !simple && !compound)
       continue;
     uint32_t first = simple ? cmd->effective_command_token + 1 : 0;
-    uint32_t count = simple ? cmd->token_count : numeric ? 2 : 1;
+    uint32_t count = simple    ? cmd->token_count
+                     : primary ? cmd->conditional_operand_count
+                               : 1;
     dep_parameter_read_replay_t replay = {graph,    names, remaining,
                                           roots[i], 0,     0};
     shell_source_operation_t previous = shell_source_operation_suspend();
     bool proved = true;
+    if (compound) {
+      proved = dep_visit_compound_reads(cmd, dep_match_parameter_read, &replay);
+      count = 0;
+    }
     for (uint32_t w = first; w < count && proved; ++w) {
       const char *word = group    ? node->group.case_selector
                          : simple ? cmd->tokens[w]
@@ -27074,6 +27123,9 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                                                  dep_match_parameter_read,
                                                  &replay);
         proved = facts.result.supported && !facts.unresolved;
+      } else if (conditional_presence) {
+        proved = dep_visit_conditional_presence(
+            word, length, dep_match_parameter_read, &replay);
       } else {
         proved = shell_conditional_visit_parameters(
             word, length, dep_match_parameter_read, &replay);
@@ -27093,8 +27145,9 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           result, "%s node %u: parameter reads exceed matching references",
           group ? "GROUP" : "CMD", i);
     if (proved &&
-        (lowered_test ||
-         (i == entry_command && (numeric || terminal || presence_known))) &&
+        (lowered_test || (i == entry_command &&
+                          (primary || presence_known ||
+                           (compound && dep_compound_reads_complete(cmd))))) &&
         !cmd->has_redirections && !cmd->group_depth &&
         replay.expected != index->parameter_env_reads[i])
       dep_validation_error(result, "CMD node %u: missing parameter read", i);
@@ -29476,13 +29529,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            e->source_fd == SHELL_DEP_FD_NONE &&
            e->target_fd == SHELL_DEP_FD_NONE &&
            (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-                ? dep_env_observer_valid(
+                ? dep_file_observer_valid(
                       &g->nodes[e->to].cmd,
                       (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0) &&
                       g->nodes[e->from].doc.value == NULL &&
-                      g->nodes[e->from].doc.flags == 0 &&
-                      dep_compound_env_read_valid(&g->nodes[e->to].cmd,
-                                                  &g->nodes[e->from].doc)
+                      g->nodes[e->from].doc.flags == 0
                 : e->flags == 0 && g->nodes[e->from].doc.value != NULL &&
                       g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
                       dep_assignment_owner_span_valid(

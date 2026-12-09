@@ -1942,17 +1942,13 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * In a complete compound expression, unresolved expansion requires an
  * arithmetic barrier if every potentially reached unresolved expansion is
  * numeric.
- * ENV_READ documents have logical
- * identifiers and one ENV_READ edge (a truncated graph may lack it). A
- * single-primary conditional ENV_READ owner has a numeric or terminal
- * predicate. Direct scalar reads of fully static numeric operands agree with
- * those operands when the bounded analyzer establishes their reference names.
- * Complete retained test/[ arguments and single terminal operands establish
- * direct parameter reads within the bounded verification budget. Retained
- * terminal operands remain subject to this check under truncation. Compound
- * conditional ENV_READ observations match references in potentially reached
- * numeric or terminal operands when validation can establish those names from
- * retained operands. Case group ENV_READ observations agree with their retained
+ * ENV_READ documents have logical identifiers and one ENV_READ edge.
+ * A truncated graph may omit the edge. For conditional commands the
+ * observations correspond to expansions, numeric operand references and
+ * presence lookups in potentially reached primaries.
+ * An isolated compound presence predicate on distinct ordinary scalar
+ * names requires its complete read inventory. Case-group observations agree
+ * with the retained
  * selector when the bounded direct parameter scanner establishes its reference
  * names. Complete ordinary simple commands with a retained static effective
  * target other than export require literal pathname ARG observations, including

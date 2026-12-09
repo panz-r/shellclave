@@ -157,13 +157,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         if (!shell_conditional_numeric(primary->predicate) &&
             (!value || !value->resolved) && operands[i].dynamic)
           ctx->graph->nodes[ctx->owner].cmd.conditional_unresolved = true;
-        if (shell_conditional_numeric(primary->predicate) ||
-            primary->predicate == SHELL_CONDITIONAL_TERMINAL) {
-          if (!shell_conditional_visit_parameters(operands[i].source.start,
-                                                  operands[i].source.len,
-                                                  dep_condition_reference, ctx))
-            return SHELL_DEP_ETRUNC;
-        }
+        if (!shell_conditional_visit_parameters(operands[i].source.start,
+                                                operands[i].source.len,
+                                                dep_condition_reference, ctx))
+          return SHELL_DEP_ETRUNC;
         if (shell_conditional_numeric(primary->predicate)) {
           shell_arithmetic_scalar_result_t source_facts =
               shell_conditional_arithmetic_operand(
@@ -229,9 +226,16 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
     shell_test_set_condition_result(ctx->program, index, known, truth);
     if (shell_source_scratch_exhausted())
       return SHELL_DEP_ETRUNC;
-    if (primary->predicate == SHELL_CONDITIONAL_VARIABLE_SET && qualified)
+    if (primary->predicate == SHELL_CONDITIONAL_VARIABLE_SET && qualified) {
+      const shell_test_value_t *name = &ctx->program->words[index];
+      if (name->known &&
+          shell_word_scalar_name(name->value, name->value_length))
+        dep_condition_reference(name->value, name->value_length, ctx);
+      if (ctx->graph->status & SHELL_DEP_STATUS_TRUNCATED)
+        return SHELL_DEP_ETRUNC;
       return dep_test_body_status_at(ctx->graph, ctx->streams, ctx->context,
                                      ctx->owner, index, true, &result->status);
+    }
     result->status = known
                          ? truth ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_MAY_FAIL
                          : DEP_STATUS_EITHER;

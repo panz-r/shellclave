@@ -1206,6 +1206,154 @@ bool entry_partitions() {
   return limited;
 }
 
+bool fallback_presence(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  struct fixture {
+    const char *guard;
+    std::vector<std::string> reads;
+  };
+  const fixture fixtures[] = {
+      {"[[ -v 'MODE' ]]", {"MODE"}},
+      {"[[ -v MODE && -v OTHER ]]", {"MODE", "OTHER"}},
+      {"[[ -v MODE || -v OTHER ]]", {"MODE", "OTHER"}},
+      {"[[ a == a || -v MODE ]]", {}},
+      {"[[ a != a && -v MODE ]]", {}},
+      {"[[ \"$MODE\" = build ]]", {"MODE"}},
+      {"[[ -n \"$MODE\" ]]", {"MODE"}},
+      {"[[ \"$MODE\" ]]", {"MODE"}},
+      {"[[ \"$MODE\" == \"$OTHER\" ]]", {"MODE", "OTHER"}},
+      {"[[ \"$MODE\" == prod* ]]", {"MODE"}},
+      {"[[ -e \"$MODE\" ]]", {"MODE"}},
+      {"[[ \"$MODE\" -nt \"$OTHER\" ]]", {"MODE", "OTHER"}},
+      {"[[ \"$MODE\" == build && -v OTHER ]]", {"MODE", "OTHER"}},
+      {"[[ a == a || -n \"$MODE\" ]]", {}},
+      {"[[ a != a && -e \"$MODE\" ]]", {}},
+      {"[[ \"$MODE\" == '$OTHER' ]]", {"MODE"}}};
+  shell_dep_graph_t graph;
+  for (const auto &fixture : fixtures) {
+    std::string source = std::string("if ") + fixture.guard +
+                         "; then cat p/yes; else cat p/no; fi";
+    shell_dep_entry_analysis_t analysis;
+    if (shell_dep_graph_parse_entry_or_source(
+            source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+            &graph, &analysis) != SHELL_DEP_OK ||
+        analysis != SHELL_DEP_ENTRY_SOURCE_ONLY ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("presence fallback fixture", source);
+    std::vector<std::string> reads;
+    uint32_t document = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const auto &edge = graph.edges[e];
+      if (edge.type == SHELL_EDGE_ENV &&
+          edge.flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+        document = edge.from;
+        const auto &doc = graph.nodes[document].doc;
+        reads.emplace_back(doc.name, doc.name_len);
+      }
+    }
+    auto expected = fixture.reads;
+    std::sort(expected.begin(), expected.end());
+    std::sort(reads.begin(), reads.end());
+    if (reads != expected)
+      return fail("fallback presence omitted or invented", source);
+    if (document != UINT32_MAX) {
+      auto &doc = graph.nodes[document].doc;
+      doc.name = "INVALID_WITNESS";
+      doc.name_len = 15;
+      if (shell_dep_graph_validate(&graph).valid)
+        return fail("validator accepted forged fallback presence read", source);
+    }
+  }
+  // Remove a read and its document together, so no orphan-node check can
+  // accidentally stand in for the bounded observation-completeness proof.
+  for (const std::string source :
+       {"[[ \"$MODE\" == \"$OTHER\" ]]", "[[ -e \"$MODE\" ]]"}) {
+    if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
+                              &limits, &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("isolated read fixture", source);
+    uint32_t removed = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      if (graph.edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+        removed = graph.edges[e].from;
+        for (uint32_t k = e; k + 1 < graph.edge_count; ++k)
+          graph.edges[k] = graph.edges[k + 1];
+        --graph.edge_count;
+        break;
+      }
+    if (removed == UINT32_MAX)
+      return fail("missing read fixture", source);
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      if (graph.edges[e].from > removed)
+        --graph.edges[e].from;
+      if (graph.edges[e].to > removed)
+        --graph.edges[e].to;
+    }
+    for (uint32_t n = removed; n + 1 < graph.node_count; ++n)
+      graph.nodes[n] = graph.nodes[n + 1];
+    --graph.node_count;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("validator accepted missing isolated read", source);
+  }
+  return true;
+}
+
+bool compound_read_mutations(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const std::string source = "[[ -v MODE && -v REGION ]]";
+  auto parse = [&]() {
+    return shell_dep_graph_parse(source.data(), source.size(), "/workspace",
+                                 &limits, &graph) == SHELL_DEP_OK &&
+           shell_dep_graph_validate(&graph).valid;
+  };
+  if (!parse())
+    return fail("compound read fixture", source);
+  uint32_t removed = UINT32_MAX;
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    if (graph.edges[e].flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+      continue;
+    removed = graph.edges[e].from;
+    memmove(graph.edges + e, graph.edges + e + 1,
+            (--graph.edge_count - e) * sizeof(graph.edges[0]));
+    break;
+  }
+  if (removed == UINT32_MAX)
+    return fail("compound read missing fixture", source);
+  memmove(graph.nodes + removed, graph.nodes + removed + 1,
+          (--graph.node_count - removed) * sizeof(graph.nodes[0]));
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    if (graph.edges[e].from > removed)
+      --graph.edges[e].from;
+    if (graph.edges[e].to > removed)
+      --graph.edges[e].to;
+  }
+  if (shell_dep_graph_validate(&graph).valid || !parse())
+    return fail("missing compound presence read", source);
+  for (uint32_t e = 0; e < graph.edge_count; ++e)
+    if (graph.edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+      auto &doc = graph.nodes[graph.edges[e].from].doc;
+      doc.name = "MODE";
+      doc.name_len = 4;
+    }
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("duplicate compound presence read", source);
+  // Correlated presence and fixed special-variable presence can prune the
+  // potential source reads. Do not require the independent-name inventory.
+  for (const std::string script :
+       {"[[ -v X && ! -v X && -v Y ]]", "[[ -v UID || -v Y ]]",
+        "[[ a == a || -v Y ]]"})
+    if (shell_dep_graph_parse(script.data(), script.size(), "/workspace",
+                              &limits, &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("correlated compound read reachability", script);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -1214,7 +1362,8 @@ int main() {
       !extra_words(workspace) || !next_boundaries(workspace) ||
       !branch_boundaries(workspace) || !entry_boundaries(workspace) ||
       !entry_extensions(workspace) || !abstract_boundaries(workspace) ||
-      !entry_partitions())
+      !entry_partitions() || !fallback_presence(workspace) ||
+      !compound_read_mutations(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
