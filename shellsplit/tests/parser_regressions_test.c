@@ -9128,6 +9128,32 @@ static bool audit_coproc_pattern_document_boundary(void) {
   return round3_admission(source, true);
 }
 
+static bool audit_coproc_adjacent_body(void) {
+  bool all_passed = round3_admission("coproc W(:)", true);
+  all_passed &= round3_admission("coproc \"W\"(:)", true);
+  all_passed &= round3_admission("coproc a\\ (:)", true);
+  all_passed &= round3_admission("coproc W() { :; }", false);
+  all_passed &= round3_admission("echo W(:)", false);
+  return all_passed;
+}
+
+static bool audit_function_adjacent_body(void) {
+  bool all_passed = round3_admission("function f(:)", true);
+  all_passed &= round3_admission("function \"f\"(:)", true);
+  all_passed &= round3_admission("function f() { :; }", true);
+  return all_passed;
+}
+
+static bool audit_adjacent_body_child(void) {
+  bool all_passed =
+      round4_child_extent("echo $(coproc W(:))", SHELL_TOKEN_SUBSHELL,
+                          SHELL_FEAT_SUBSHELL | SHELL_FEAT_GROUP);
+  all_passed &=
+      round4_child_extent("echo $(function f(:))", SHELL_TOKEN_SUBSHELL,
+                          SHELL_FEAT_SUBSHELL | SHELL_FEAT_GROUP);
+  return all_passed;
+}
+
 /* Indexed arguments after COPROC WORD need contextual word framing without
  * the assignment-prefix token or pathname suppression. */
 static bool round5_coproc_index(const char *source) {
@@ -9235,6 +9261,9 @@ int main(void) {
       {"round4 coproc array child extent", audit_coproc_array_child_extent},
       {"round4 coproc pattern document boundary",
        audit_coproc_pattern_document_boundary},
+      {"round4 coproc adjacent body", audit_coproc_adjacent_body},
+      {"round4 function adjacent body", audit_function_adjacent_body},
+      {"round4 adjacent body child", audit_adjacent_body_child},
       {"audit coproc contextual reserved word",
        audit_coproc_contextual_reserved_word},
       {"audit coproc contextual group body",
