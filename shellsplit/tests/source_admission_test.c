@@ -198,6 +198,17 @@ static void status_redirect_operator_boundaries(void) {
   }
   status_check("cat <<'Q'\né\nQ\n: <<<<x", strlen("cat <<'Q'\né\nQ\n: <<<<x"),
                SHELL_SOURCE_INVALID);
+  static const struct {
+    const char *source;
+    shell_source_status_t status;
+  } combined_append[] = {
+      {">f &>>a=\"x\"", SHELL_SOURCE_INVALID},
+      {">f &>>\"a=x\"", SHELL_SOURCE_COMPLETE},
+  };
+  for (size_t i = 0; i < sizeof(combined_append) / sizeof(*combined_append);
+       ++i)
+    status_check(combined_append[i].source, strlen(combined_append[i].source),
+                 combined_append[i].status);
 }
 
 static void status_appendable_pipeline_and_descriptor_words(void) {
