@@ -1740,6 +1740,13 @@ static inline SHELL_NONNULL(
                                                   &quoted))
         return false;
       position = quoted - 1;
+    } else if (c == '$' && shell_source_logical_next_is(input, length, position,
+                                                        '[', NULL)) {
+      size_t nested_after = 0;
+      if (!shell_source_skip_legacy_arithmetic(input, length, position,
+                                               &nested_after))
+        return false;
+      position = nested_after - 1;
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
       size_t nested_after = 0;
@@ -1895,6 +1902,14 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
       shell_source_scan_returned_height = 0;
       if (!shell_source_skip_complete_quoted_text(input, length, position, c,
                                                   &next))
+        break;
+      shell_source_arithmetic_note_height(heights, depth);
+      position = next;
+      continue;
+    }
+    if (c == '$' &&
+        shell_source_logical_next_is(input, length, position, '[', NULL)) {
+      if (!shell_source_skip_legacy_arithmetic(input, length, position, &next))
         break;
       shell_source_arithmetic_note_height(heights, depth);
       position = next;
