@@ -143,6 +143,48 @@ shellsplit_test_substitution_ancestry_valid(const shell_dep_graph_t *graph) {
   return true;
 }
 
+/* Independent replay-chain oracle. The documented limit is on commands,
+ * not on segment ordinals. Count actual occurrences and check every control
+ * edge against their order, rather than reusing the validator's edge index. */
+static bool shellsplit_test_replay_chain(const shell_dep_graph_t *graph) {
+  uint32_t commands = 0, replay = 0, ordinal = 0;
+  uint32_t order[SHELL_DEP_MAX_NODES] = {0};
+  for (uint32_t n = 0; n < graph->node_count; ++n) {
+    const shell_dep_node_t *node = &graph->nodes[n];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    order[n] = ++commands;
+    if (node->execution_ordinal) {
+      ++replay;
+      if (node->execution_ordinal < ordinal ||
+          node->execution_ordinal > ordinal + 1)
+        return false;
+      ordinal = node->execution_ordinal;
+    }
+  }
+  if (!replay)
+    return graph->scalar_assignment_count == 0;
+  if (replay != commands || replay > 64 || graph->status != SHELL_DEP_STATUS_OK)
+    return false;
+  uint32_t incoming[SHELL_DEP_MAX_NODES] = {0};
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (!order[edge->from] || !order[edge->to])
+      continue;
+    if ((edge->type != SHELL_EDGE_SEQ && edge->type != SHELL_EDGE_PIPE) ||
+        order[edge->to] != order[edge->from] + 1 ||
+        (edge->type == SHELL_EDGE_PIPE &&
+         graph->nodes[edge->from].execution_ordinal !=
+             graph->nodes[edge->to].execution_ordinal) ||
+        ++incoming[edge->to] != 1)
+      return false;
+  }
+  for (uint32_t n = 0; n < graph->node_count; ++n)
+    if (order[n] && incoming[n] != (order[n] != 1 ? 1u : 0u))
+      return false;
+  return true;
+}
+
 static bool shellsplit_test_depgraph_invariants(
     const char *input, size_t length, shell_dep_error_t error,
     const shell_dep_graph_t *graph, const shell_dep_limits_t *limits) {
@@ -185,7 +227,9 @@ static bool shellsplit_test_depgraph_invariants(
   if (error == SHELL_DEP_EINPUT || error == SHELL_DEP_EPARSE ||
       error == SHELL_DEP_EWORKSPACE || error == SHELL_DEP_EEXPAND ||
       error == SHELL_DEP_EUNMODELED)
-    return graph->node_count == 0 && graph->edge_count == 0;
+    return graph->node_count == 0 && graph->edge_count == 0 &&
+           graph->cwd_buf.len == 0 && !graph->scalar_assignments &&
+           graph->scalar_assignment_count == 0;
   if (!shell_dep_graph_validate(graph).valid)
     return false;
 
@@ -484,7 +528,7 @@ static bool shellsplit_test_depgraph_invariants(
       return false;
     }
   }
-  return true;
+  return shellsplit_test_replay_chain(graph);
 }
 
 #endif
