@@ -1918,8 +1918,9 @@ int main(void) {
   CHECK(shellsplit_test_domain_word_query_contract(limits.workspace));
   CHECK(shellsplit_test_open_cause_index_contract(limits.workspace, graph));
   shellsplit_test_source_scan_reset();
-  CHECK(shell_dep_graph_parse(":; :; :", 7, "/", &limits, graph) ==
-        SHELL_DEP_OK);
+  const char replay_source[] = ":; :; bash script";
+  CHECK(shell_dep_graph_parse(replay_source, sizeof(replay_source) - 1, "/",
+                              &limits, graph) == SHELL_DEP_OK);
   CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY) >=
         graph->node_count + graph->edge_count);
 

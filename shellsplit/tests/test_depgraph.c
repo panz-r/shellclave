@@ -18915,6 +18915,52 @@ TEST(graph_initialization_without_bulk_clear) {
 
 /* Contextual stdin facts must still be replayed through every kind of
  * graph join, even when no other command in the root needs that replay. */
+TEST(startup_candidate_join_propagation) {
+  const char *sources[] = {"export BASH_ENV=/dev/stdin; echo $(bash -c :)",
+                           "export BASH_ENV=/dev/stdin; cat <(bash -c :)",
+                           "echo $(bash stdin)",
+                           "for i in a b; do bash stdin; done"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse_cwd(sources[i], "/dev", &graph) == SHELL_DEP_OK);
+    unsigned count = 0;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      const shell_dep_node_t *node = &graph.nodes[j];
+      if (node->type == SHELL_NODE_CMD && node->cmd.token_count &&
+          node->cmd.token_lens[0] == 4 &&
+          !memcmp(node->cmd.tokens[0], "bash", 4)) {
+        ASSERT(node->cmd.stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
+        ++count;
+      }
+    }
+    ASSERT(count == (i == 3 ? 2u : 1u));
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+TEST(startup_replay_skipped_without_candidates) {
+  const char *sources[] = {"export X=y; cat <in; echo $(cat)",
+                           "for i in a b; do cat; done", "bash -s"};
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shellsplit_test_source_scan_reset();
+    ASSERT(parse_cwd(sources[i], "/base", &graph) == SHELL_DEP_OK);
+    size_t work =
+        shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
+    if (verbose)
+      printf("startup replay visits: %zu; ", work);
+    ASSERT(work == 0);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+#endif
+
+/* Remove a node and its edges from the isolated fixtures below. These
+ * fixtures have no group, time, or pipe endpoint indices to remap. */
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -18924,6 +18970,10 @@ int main(int argc, char **argv) {
   printf("Basic Commands:\n");
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
+  RUN(startup_candidate_join_propagation);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  RUN(startup_replay_skipped_without_candidates);
+#endif
   RUN(validation_rejects_truncated_guard_replay);
   RUN(validation_rejects_missing_replay_bridge);
   RUN(validation_rejects_background_replay_stage);

@@ -2107,10 +2107,11 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
 }
 
 /* The stdin-code fact for a simple command whose executed target is
- * tokens[command] (UINT32_MAX for none), or dynamic. */
+ * tokens[command] (UINT32_MAX for none), or dynamic. The optional flag
+ * accumulates whether contextual replay can refine a Bash invocation. */
 static SHELL_NONNULL(1) shell_dep_stdin_code_t
     dep_stdin_code(const dep_token_list_t *tokens, uint32_t command,
-                   bool dynamic) {
+                   bool dynamic, bool *has_bash_candidate) {
   if (dynamic)
     return SHELL_DEP_STDIN_CODE_UNKNOWN;
   if (command == UINT32_MAX)
@@ -2119,9 +2120,13 @@ static SHELL_NONNULL(1) shell_dep_stdin_code_t
   if (!dep_static_word(&tokens->tokens[command], &name))
     return SHELL_DEP_STDIN_CODE_UNKNOWN;
   if (dep_static_word_names(&name, "bash") ||
-      dep_static_word_names(&name, "rbash"))
-    return dep_bash_stdin_code(tokens, command, (dep_bash_startup_env_t){0},
-                               false, NULL, NULL);
+      dep_static_word_names(&name, "rbash")) {
+    shell_dep_stdin_code_t mode = dep_bash_stdin_code(
+        tokens, command, (dep_bash_startup_env_t){0}, false, NULL, NULL);
+    if (has_bash_candidate && mode == SHELL_DEP_STDIN_CODE_NONE)
+      *has_bash_candidate = true;
+    return mode;
+  }
   /* Other shell interpreters are not modeled. */
   static const char *const shells[] = {
       "sh",  "dash", "ash",  "ksh",  "ksh93", "rksh93", "mksh",
@@ -3934,6 +3939,8 @@ typedef struct {
    * backticks execute an empty child and return success in reference Bash. */
   uint8_t empty_kind;
   bool has_time_nodes;
+  /* Contextual startup replay only refines initially NONE Bash nodes. */
+  bool has_bash_candidate;
   /* Private join metadata: public graph edges remain the sole externally
    * visible representation of inherited descriptor byte flow. */
   dep_fd_imports_t fd_imports;
@@ -16348,6 +16355,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
                           subgraph_streams->initial_cwd_bytes))
     return false;
   out_streams->has_time_nodes |= subgraph_streams->has_time_nodes;
+  out_streams->has_bash_candidate |= subgraph_streams->has_bash_candidate;
   out_streams->may_have_prunable_endpoints |=
       subgraph_streams->may_have_prunable_endpoints;
   for (uint32_t i = 0; i < subgraph->node_count; i++) {
@@ -20962,7 +20970,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         }
       node->cmd.stdin_code = dep_stdin_code(
           &tokens, target,
-          dynamic_command || exec_analysis.kind == DEP_EXEC_RUNTIME);
+          dynamic_command || exec_analysis.kind == DEP_EXEC_RUNTIME,
+          &streams->has_bash_candidate);
     }
 
     /* Status proof is construction metadata, not a reason to rescan graph
@@ -21450,7 +21459,8 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     }
   if (streams->external_use_count)
     dep_publish_external_routes(graph, streams, limits, timers, timer_count);
-  (void)dep_stdin_code_prior_exports(graph, graph);
+  if (streams->has_bash_candidate)
+    (void)dep_stdin_code_prior_exports(graph, graph);
   if (graph->status & SHELL_DEP_STATUS_TRUNCATED)
     status = SHELL_DEP_ETRUNC;
   if (timer_count) {
@@ -22580,7 +22590,7 @@ static bool dep_validation_truncated_stdin_code(const shell_dep_cmd_t *cmd) {
   }
   /* The classification of a static non-Bash target does not depend on
    * its remaining arguments (other shells stay UNKNOWN). */
-  return dep_stdin_code(&argv, effective, false) == cmd->stdin_code;
+  return dep_stdin_code(&argv, effective, false, NULL) == cmd->stdin_code;
 }
 
 /* A complete descriptor-only exec invocation retains the open directions
@@ -25920,8 +25930,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
            * modeled. */
           if ((dynamic || (known && effective < argv.count)) &&
               (unsigned)n->cmd.stdin_code < SHELL_DEP_STDIN_CODE_UNKNOWN &&
-              dep_stdin_code(&argv, known ? effective : UINT32_MAX, dynamic) !=
-                  n->cmd.stdin_code)
+              dep_stdin_code(&argv, known ? effective : UINT32_MAX, dynamic,
+                             NULL) != n->cmd.stdin_code)
             dep_validation_error(&r, "CMD node %u: inconsistent stdin code", i);
         }
       }
