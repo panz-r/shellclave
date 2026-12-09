@@ -104,8 +104,9 @@ inline int scalar_word(const char *word, size_t length,
       std::search(word, word + length, continuation,
                   continuation + sizeof(continuation)) != word + length)
     return 0;
-  bool quoted = length >= 2 && word[0] == '"' && word[length - 1] == '"';
-  size_t p = quoted ? 1 : 0, end = quoted ? length - 1 : length;
+  char quoting = 0;
+  bool quoted_word = false;
+  size_t p = 0, end = length;
   auto plain = [subsequent](unsigned char c) {
     return subsequent(c) || c == '-' || c == '.' || c == '/';
   };
@@ -120,8 +121,24 @@ inline int scalar_word(const char *word, size_t length,
   };
   while (p < end) {
     char c = word[p++];
-    if (quoted && c == '\\' && p < end) {
-      if (strchr("$`\"\\", word[p]))
+    if (quoting == '\'') {
+      if (c == '\'')
+        quoting = 0;
+      else
+        consume(word + p - 1, 1);
+      continue;
+    }
+    if ((!quoting && (c == '\'' || c == '"')) || (quoting == '"' && c == '"')) {
+      if (quoting)
+        quoting = 0;
+      else {
+        quoting = c;
+        quoted_word = true;
+      }
+      continue;
+    }
+    if (c == '\\' && p < end) {
+      if (!quoting || strchr("$`\"\\", word[p]))
         consume(word + p++, 1);
       else
         consume(word + p - 1, 1);
@@ -149,20 +166,22 @@ inline int scalar_word(const char *word, size_t length,
       if (!binding)
         equal = false;
       else {
-        if (!quoted && !std::all_of(binding->value,
-                                    binding->value + binding->value_len, plain))
+        if (!quoting &&
+            !std::all_of(binding->value, binding->value + binding->value_len,
+                         plain))
           return 0;
         consume(binding->value, binding->value_len);
       }
     } else {
-      if ((!quoted && !plain(c)) || c == '"' || c == '`' ||
+      if ((!quoting && !plain(c)) || c == '`' ||
           (c == '$' && p < end && strchr("0123456789@*#?$!-([", word[p])))
         return 0;
       consume(word + p - 1, 1);
     }
   }
-  return !parameter ? 0
-         : equal && (quoted || offset != 0) && offset == value->first_length
+  return !parameter || quoting ? 0
+         : equal && (quoted_word || offset != 0) &&
+                 offset == value->first_length
              ? 1
              : -1;
 }

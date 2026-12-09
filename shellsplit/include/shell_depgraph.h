@@ -1460,11 +1460,11 @@ typedef struct {
  * In a `for` body, a bare direct `break` ends the loop after its first
  * iteration, and a bare direct `continue` ends each iteration. Conditional,
  * numeric and piped transfers are outside the subset. Reached simple
- * commands must preserve parent shell state. A wholly double-quoted word
- * may compose literal text and up to 16 known plain scalar references.
- * Unquoted composition admits ASCII alphanumerics, underscore, hyphen,
- * period and slash in literal text and substitutions. The result must be
- * nonempty. Skipped lists remain subject to strict syntax validation.
+ * commands must preserve parent shell state. A word can concatenate literal
+ * text and up to 16 known scalar references under ordinary quoting.
+ * Unprotected bytes must be inert under default IFS and pathname expansion.
+ * An unquoted result must contain at least one byte. Skipped lists remain
+ * subject to strict syntax validation.
  * Outer-list heredocs are outside the subset because deferred body bytes can
  * cross segment cuts. Analysis starts with Bash's default IFS and inherited
  * standard descriptors. SEQ edges join the lowered command segments, including
@@ -1973,6 +1973,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * graph itself must address valid shell_dep_graph_t storage. It does not prove
  * that retained source pointers address readable spans: source-storage sizes
  * and lifetimes remain caller preconditions for graph consumers.
+ * In bounded replay, every ARG document identifies its actual retained token
+ * occurrence, and every path-like argument has exactly one such document.
+ * Resolved path bytes must agree with the ordered scalar assignment table;
+ * all dynamic replay arguments must belong to the supported scalar grammar.
+ * This does not independently reconstruct the original source or prove that
+ * the published assignment table itself is faithful to that source.
  * This public validator checks graph topology. Exact membership of every
  * later pipeline stage is source grammar, not recoverable from PIPE edges
  * after descriptor routing. A retained local pipe pair cannot be the
