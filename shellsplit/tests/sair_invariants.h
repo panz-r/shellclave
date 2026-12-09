@@ -1,0 +1,642 @@
+/* Independent, bounded SAIR test oracles shared by CTest and libFuzzer.
+ * These compare observations, not the implementation's lowering plan or cache.
+ * The literal counterpart is test input only; neither script is executed. */
+#ifndef SHELLSPLIT_TEST_SAIR_INVARIANTS_H
+#define SHELLSPLIT_TEST_SAIR_INVARIANTS_H
+
+#include "shell_depgraph.h"
+#include "shell_netstring.h"
+#include "shell_sequence.h"
+extern "C" {
+#include "../src/shell_depgraph_internal.h"
+#include "../src/shell_source_runtime_internal.h"
+#include "sair_test_render.h"
+}
+#include "depgraph_invariants.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace sair_test {
+
+inline bool fail(const char *reason, const std::string &source) {
+  fprintf(stderr, "SAIR invariant: %s (source %zu bytes)\n", reason,
+          source.size());
+  fwrite(source.data(), 1, source.size(), stderr);
+  fputc('\n', stderr);
+  return false;
+}
+
+/* The caller can reuse this arena only after all borrowed graph/IR payloads
+ * have been inspected or copied. Use a larger independent arena in tests
+ * than the source-only hint; repeated values can amplify the required space. */
+struct arena {
+  std::vector<std::max_align_t> storage;
+
+  bool limits(size_t length, shell_dep_limits_t &out) {
+    out = SHELL_DEP_LIMITS_DEFAULT;
+    size_t graph_bytes, source_bytes;
+    if (!shell_dep_workspace_size(&out, &graph_bytes) ||
+        !shell_source_workspace_size(length, &source_bytes) ||
+        !shell_dep_workspace_alignment() ||
+        shell_dep_workspace_alignment() > alignof(std::max_align_t) ||
+        graph_bytes > SIZE_MAX - sizeof(std::max_align_t) ||
+        source_bytes > (SIZE_MAX - graph_bytes - sizeof(std::max_align_t)) / 2)
+      return false;
+    size_t required = graph_bytes + 2 * source_bytes;
+    storage.resize((required + sizeof(std::max_align_t) - 1) /
+                   sizeof(std::max_align_t));
+    out.workspace = storage.data();
+    out.workspace_size = storage.size() * sizeof(std::max_align_t);
+    return true;
+  }
+};
+
+inline bool empty_failure(const shell_dep_graph_t &graph,
+                          const shell_analysis_ir_t &ir,
+                          const uint8_t *unresolved) {
+  return graph.node_count == 0 && graph.edge_count == 0 &&
+         graph.cwd_buf.len == 0 && !graph.scalar_assignments &&
+         graph.scalar_assignment_count == 0 && ir.count == 0 &&
+         ir.source_features == 0 &&
+         std::all_of(unresolved, unresolved + SHELL_DEP_MAX_NODES,
+                     [](uint8_t b) { return b == 0; });
+}
+
+inline bool value_record(const shell_dep_word_value_t &value) {
+  if (!value.resolved || !value.dynamic || value.count != 1 || !value.first ||
+      !value.netargv || memchr(value.first, '\0', value.first_length))
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_view_t field;
+  return shell_netstring_iter_init(&iter, value.netargv, value.length) ==
+             SHELL_NETSTRING_OK &&
+         shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK &&
+         field.payload_length == value.first_length &&
+         !memcmp(field.payload, value.first, value.first_length) &&
+         shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_DONE;
+}
+
+/* Small independent reference evaluator for the admitted plain-reference
+ * grammar. It has no production lexer/cache dependency. Return zero for
+ * forms outside this test oracle (notably physical line continuations and
+ * special parameter syntax), -1 for a recognized word with wrong/missing
+ * bytes, and 1 for agreement. Compare directly against the retained payload
+ * so repeated large values do not require another expanded allocation. */
+inline int scalar_word(const char *word, size_t length,
+                       const shell_dep_scalar_assignment_t *const *state,
+                       const shell_dep_word_value_t *value) {
+  auto initial = [](unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  };
+  auto subsequent = [initial](unsigned char c) {
+    return initial(c) || (c >= '0' && c <= '9');
+  };
+  const char continuation[] = {'\\', '\n'};
+  if (!length ||
+      std::search(word, word + length, continuation,
+                  continuation + sizeof(continuation)) != word + length)
+    return 0;
+  bool quoted = length >= 2 && word[0] == '"' && word[length - 1] == '"';
+  size_t p = quoted ? 1 : 0, end = quoted ? length - 1 : length;
+  if (!quoted && word[0] != '$')
+    return 0;
+  bool parameter = false, equal = value != nullptr;
+  size_t offset = 0;
+  auto consume = [&](const char *bytes, size_t n) {
+    if (!equal || n > value->first_length - offset ||
+        memcmp(value->first + offset, bytes, n))
+      equal = false;
+    else
+      offset += n;
+  };
+  while (p < end) {
+    char c = word[p++];
+    if (quoted && c == '\\' && p < end) {
+      if (strchr("$`\"\\", word[p]))
+        consume(word + p++, 1);
+      else
+        consume(word + p - 1, 1);
+      continue;
+    }
+    if (c == '$' && p < end && (word[p] == '{' || initial(word[p]))) {
+      bool braced = word[p] == '{';
+      p += braced;
+      if (p == end || !initial(word[p]))
+        return 0;
+      size_t start = p++;
+      while (p < end && subsequent(word[p]))
+        ++p;
+      size_t name_length = p - start;
+      if (braced && (p == end || word[p++] != '}'))
+        return 0;
+      if (!quoted && p != end)
+        return 0;
+      parameter = true;
+      const shell_dep_scalar_assignment_t *binding = nullptr;
+      for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
+        if (state[i] && state[i]->name_len == name_length &&
+            !memcmp(state[i]->name, word + start, name_length)) {
+          binding = state[i];
+          break;
+        }
+      if (!binding)
+        equal = false;
+      else
+        consume(binding->value, binding->value_len);
+    } else {
+      if (!quoted || c == '"' || c == '`' ||
+          (c == '$' && p < end && strchr("0123456789@*#?$!-([", word[p])))
+        return 0;
+      consume(word + p - 1, 1);
+    }
+  }
+  return !parameter ? 0 : equal && offset == value->first_length ? 1 : -1;
+}
+
+/* Counts are checked by the existing independent graph invariant before this
+ * runs. Every segment is used, every retained token belongs to its segment,
+ * and every entry of its argument map is witnessed by an actual argv token.
+ * For FILE arguments, the occurrence-local value must be the graph's value,
+ * not a previous iteration's cache entry. */
+inline bool inspect_ir(const char *source, size_t length,
+                       const shell_dep_graph_t &graph,
+                       const shell_analysis_ir_t &ir, size_t &stages) {
+  stages = 0;
+  if (!ir.count || ir.count > 64)
+    return false;
+  size_t seen[64] = {}, entries[64] = {};
+  const shell_dep_scalar_assignment_t *state[SHELL_MAX_GROUPS] = {};
+  size_t next_assignment = 0;
+  for (size_t s = 0; s < ir.count; ++s) {
+    const auto &seg = ir.segments[s];
+    if (!seg.source || !seg.length || seg.length > length ||
+        !shellsplit_test_span_in_input(source, length, seg.source,
+                                       static_cast<uint32_t>(seg.length)) ||
+        seg.arguments.count > 64 * (SHELL_DEP_MAX_TOKENS - 1) ||
+        (seg.arguments.count && !seg.arguments.entries))
+      return false;
+  }
+  for (uint32_t n = 0; n < graph.node_count; ++n) {
+    const auto &node = graph.nodes[n];
+    if (node.type != SHELL_NODE_CMD)
+      continue;
+    if (!node.execution_ordinal || node.execution_ordinal > ir.count ||
+        ++stages > 64)
+      return false;
+    size_t s = node.execution_ordinal - 1;
+    while (next_assignment < graph.scalar_assignment_count &&
+           graph.scalar_assignments[next_assignment].before_ordinal <=
+               node.execution_ordinal) {
+      const auto &assignment = graph.scalar_assignments[next_assignment++];
+      state[assignment.variable_index] = &assignment;
+    }
+    ++seen[s];
+    const auto &seg = ir.segments[s];
+    for (uint32_t t = 0; t < node.cmd.token_count; ++t) {
+      if (!shellsplit_test_span_in_input(seg.source, seg.length,
+                                         node.cmd.tokens[t],
+                                         node.cmd.token_lens[t]))
+        return false;
+      const auto *value =
+          shell_analysis_argument_lookup(&seg.arguments, node.cmd.tokens[t]);
+      if (value) {
+        if (!t || !value_record(*value))
+          return false;
+        ++entries[s];
+      }
+      if (t && scalar_word(node.cmd.tokens[t], node.cmd.token_lens[t], state,
+                           value) < 0)
+        return false;
+    }
+  }
+  for (size_t s = 0; s < ir.count; ++s)
+    if (!seen[s] || entries[s] != ir.segments[s].arguments.count)
+      return false;
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    const auto &edge = graph.edges[e];
+    const auto &from = graph.nodes[edge.from];
+    const auto &to = graph.nodes[edge.to];
+    if (edge.type != SHELL_EDGE_ARG || from.type != SHELL_NODE_CMD ||
+        to.type != SHELL_NODE_DOC || to.doc.kind != SHELL_DOC_FILE ||
+        !(to.doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
+      continue;
+    const auto &view = ir.segments[from.execution_ordinal - 1].arguments;
+    const auto *value = shell_analysis_argument_lookup(&view, to.doc.path);
+    if (to.execution_ordinal != from.execution_ordinal || !value ||
+        value->first_length != to.doc.value_len ||
+        memcmp(value->first, to.doc.value, value->first_length))
+      return false;
+  }
+  return true;
+}
+
+struct sequences {
+  shell_netstring_buffer_t raw = {}, typed = {};
+  size_t count = 0;
+  ~sequences() {
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
+  }
+  bool empty() const {
+    return !count && !raw.data && !raw.length && !typed.data && !typed.length;
+  }
+  bool valid(size_t stages) const {
+    size_t r = 0, t = 0;
+    return count == stages && raw.data && typed.data &&
+           shell_netstring_validate(raw.data, raw.length, &r) ==
+               SHELL_NETSTRING_OK &&
+           shell_netstring_validate(typed.data, typed.length, &t) ==
+               SHELL_NETSTRING_OK &&
+           r == count && t == count;
+  }
+  bool matches_argv(const std::vector<std::vector<std::string>> &argv) const {
+    if (!valid(argv.size()))
+      return false;
+    shell_netstring_iter_t commands, types;
+    shell_netstring_iter_init(&commands, raw.data, raw.length);
+    shell_netstring_iter_init(&types, typed.data, typed.length);
+    for (const auto &args : argv) {
+      shell_netstring_view_t command, type, first;
+      if (shell_netstring_iter_next(&commands, &command) !=
+              SHELL_NETSTRING_OK ||
+          shell_netstring_iter_next(&types, &type) != SHELL_NETSTRING_OK ||
+          args.empty() || command.payload_length != args[0].size() ||
+          memcmp(command.payload, args[0].data(), args[0].size()))
+        return false;
+      size_t fields;
+      shell_netstring_iter_t inner;
+      if (shell_netstring_validate(type.payload, type.payload_length,
+                                   &fields) != SHELL_NETSTRING_OK ||
+          fields != args.size() ||
+          shell_netstring_iter_init(&inner, type.payload,
+                                    type.payload_length) !=
+              SHELL_NETSTRING_OK ||
+          shell_netstring_iter_next(&inner, &first) != SHELL_NETSTRING_OK ||
+          first.payload_length != command.payload_length ||
+          memcmp(first.payload, command.payload, command.payload_length))
+        return false;
+    }
+    return true;
+  }
+  bool same(const sequences &other) const {
+    return count == other.count && raw.length == other.raw.length &&
+           typed.length == other.typed.length &&
+           !memcmp(raw.data, other.raw.data, raw.length) &&
+           !memcmp(typed.data, other.typed.data, typed.length);
+  }
+};
+
+inline shell_process_status_t from_ir(const char *source, size_t length,
+                                      const shell_analysis_ir_t &ir,
+                                      const shell_process_limits_t *limits,
+                                      sequences &result) {
+  return shellsplit_test_render_sair(source, length, &ir, limits, &result.raw,
+                                     &result.typed, &result.count);
+}
+
+inline shell_process_status_t standalone(const std::string &source,
+                                         const shell_process_limits_t *limits,
+                                         sequences &result) {
+  return shell_build_anomaly_netseqs_buffer(source.data(), source.size(),
+                                            limits, &result.raw, &result.typed,
+                                            &result.count);
+}
+
+/* Allocating renderers have independent source and workspace budgets. In the
+ * arbitrary-source path allow explicit resource exhaustion (never partial
+ * publication); generated small scripts must succeed in both paths. */
+inline bool anomaly_agreement(const std::string &source,
+                              const shell_analysis_ir_t &ir, size_t stages,
+                              bool require_success, sequences &derived) {
+  sequences direct;
+  auto a = from_ir(source.data(), source.size(), ir, nullptr, derived);
+  auto b = standalone(source, nullptr, direct);
+  auto valid = [stages, require_success](shell_process_status_t status,
+                                         const sequences &result) {
+    if (status == SHELL_PROCESS_OK)
+      return result.valid(stages);
+    return !require_success && result.empty() &&
+           (status == SHELL_PROCESS_EOUTPUT_LIMIT ||
+            status == SHELL_PROCESS_ENOMEM);
+  };
+  return valid(a, derived) && valid(b, direct) &&
+         (a != SHELL_PROCESS_OK || b != SHELL_PROCESS_OK ||
+          derived.same(direct));
+}
+
+/* Run once for arbitrary leading-loop inputs, not for every graph capacity
+ * variant. A failed lowering has no prefix semantics even on ETRUNC. */
+inline bool arbitrary(const std::string &source, const char *cwd,
+                      const shell_dep_limits_t &limits) {
+  if (shell_analysis_loop_start(source.data(), source.size()) == source.size())
+    return true;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  uint8_t unresolved[SHELL_DEP_MAX_NODES];
+  memset(&graph, 0xa5, sizeof(graph));
+  memset(&ir, 0xa5, sizeof(ir));
+  memset(unresolved, 0xa5, sizeof(unresolved));
+  auto status = shell_dep_graph_parse_with_fast_resolver(
+      source.data(), source.size(), cwd, &limits, nullptr, &graph, nullptr,
+      unresolved, &ir);
+  if (!shellsplit_test_depgraph_invariants(source.data(), source.size(), status,
+                                           &graph, &limits))
+    return fail("arbitrary graph invariants", source);
+  if (status != SHELL_DEP_OK)
+    return empty_failure(graph, ir, unresolved) ||
+           fail("failed lowering published output", source);
+  size_t stages;
+  if (!inspect_ir(source.data(), source.size(), graph, ir, stages))
+    return fail("IR occurrence/argument consistency", source);
+  sequences derived;
+  return anomaly_agreement(source, ir, stages, false, derived) ||
+         fail("IR versus standalone anomaly output", source);
+}
+
+/* Source generation deliberately uses only single-quoted literal values and
+ * ordinary known scalar references. The reference enumerator uses the original
+ * C++ values, never parsed source, assignment metadata, or the SAIR resolver.
+ */
+inline std::string quote(const std::string &bytes) {
+  std::string out = "'";
+  for (char c : bytes)
+    out += c == '\'' ? "'\\''" : std::string(1, c);
+  return out + "'";
+}
+
+struct assignment {
+  std::string name, value;
+  size_t before_stage;
+};
+struct example {
+  std::string source, literal;
+  std::vector<std::vector<std::string>> argv;
+  std::vector<assignment> assignments;
+  bool transfer = false;
+
+  void assign(const std::string &name, const std::string &value) {
+    assignments.push_back({name, value, argv.size()});
+  }
+  void command(std::vector<std::string> args, bool pipe = false) {
+    if (!literal.empty())
+      literal += pipe ? " | " : "; ";
+    literal += args[0];
+    for (size_t i = 1; i < args.size(); ++i)
+      literal += " " + quote(args[i]);
+    argv.push_back(std::move(args));
+  }
+};
+
+inline example generate(uint8_t form, uint8_t values, uint8_t counts) {
+  static const char *const pool[] = {
+      "a", "b", "", "a b", "$literal", "*", "a'b", "q\\z", "\"quoted\""};
+  constexpr size_t nvalues = sizeof(pool) / sizeof(*pool);
+  std::vector<std::string> outer, inner;
+  for (unsigned i = 0; i < 1u + counts % 3; ++i)
+    outer.emplace_back(pool[(values + (form & 1 ? 0 : i)) % nvalues]);
+  for (unsigned i = 0; i < 1u + (counts / 3) % 3; ++i)
+    inner.emplace_back(pool[(values / 9 + i + 1) % nvalues]);
+  bool nested = form & 2, shadow = nested && (form & 4);
+  bool branch = form & 8, truth = form & 16, pipeline = form & 32;
+  bool repeat = form & 64, transfer = form & 128;
+  // Keep the entire fixture comfortably below the 64-stage graph budget.
+  if (nested && outer.size() * inner.size() > 6)
+    inner.pop_back();
+  const std::string name = shadow ? "x" : "y";
+  example ex;
+  ex.transfer = transfer;
+  ex.source = "for x in";
+  for (const auto &v : outer)
+    ex.source += " " + quote(v);
+  ex.source += "; do ";
+  if (nested) {
+    ex.source += "for " + name + " in";
+    for (const auto &v : inner)
+      ex.source += " " + quote(v);
+    ex.source += "; do ";
+  }
+  std::string word =
+      nested && !shadow ? "\"p/${x}/${y}-${x}\"" : "\"p/${x}-${x}\"";
+  std::string body = "cat " + word;
+  if (repeat)
+    body += " " + word;
+  if (pipeline)
+    body += " | cat";
+  body += "; ";
+  if (branch)
+    ex.source += truth ? "if true; then " + body + "else cat never; fi; "
+                       : "if false; then cat never; else " + body + "fi; ";
+  else
+    ex.source += body;
+  if (transfer)
+    ex.source += "continue; cat skipped; ";
+  if (nested)
+    ex.source += "done; echo \"after:${x}\"; ";
+  ex.source += "done";
+
+  for (const auto &x : outer) {
+    ex.assign("x", x);
+    for (const auto &y : nested ? inner : std::vector<std::string>{x}) {
+      if (nested)
+        ex.assign(name, y);
+      if (branch)
+        ex.command({truth ? "true" : "false"});
+      std::string current = shadow ? y : x;
+      std::string path = nested && !shadow ? "p/" + x + "/" + y + "-" + x
+                                           : "p/" + current + "-" + current;
+      std::vector<std::string> args = {"cat", path};
+      if (repeat)
+        args.push_back(path);
+      ex.command(std::move(args));
+      if (pipeline)
+        ex.command({"cat"}, true);
+      if (transfer)
+        ex.command({"continue"});
+    }
+    if (nested)
+      ex.command({"echo", "after:" + (shadow ? inner.back() : x)});
+  }
+  return ex;
+}
+
+/* Test-only normalization. Use ordered command occurrences, literal decoded
+ * argv, and the complete multiset of typed edges between command occurrences,
+ * canonical file identities and inherited descriptors. Node allocation order,
+ * source spelling, and dynamic-versus-resolved provenance are not identities.
+ * No unsupported node/edge is silently dropped. */
+using relation = std::tuple<std::string, std::string, unsigned, unsigned,
+                            uint32_t, uint32_t, uint32_t>;
+struct projection {
+  std::vector<std::vector<std::string>> argv;
+  std::vector<relation> edges;
+  std::vector<uint32_t> ordinals;
+};
+
+inline bool project(const shell_dep_graph_t &graph,
+                    const shell_analysis_ir_t *ir, projection &out) {
+  std::string keys[SHELL_DEP_MAX_NODES];
+  for (uint32_t n = 0; n < graph.node_count; ++n) {
+    const auto &node = graph.nodes[n];
+    if (node.type == SHELL_NODE_CMD) {
+      keys[n] = "cmd:" + std::to_string(out.argv.size());
+      std::vector<std::string> args;
+      for (uint32_t t = 0; t < node.cmd.token_count; ++t) {
+        const auto *value =
+            ir ? shell_analysis_argument_lookup(
+                     &ir->segments[node.execution_ordinal - 1].arguments,
+                     node.cmd.tokens[t])
+               : nullptr;
+        if (value) {
+          args.emplace_back(value->first, value->first_length);
+        } else {
+          std::string bytes(node.cmd.token_lens[t] + 1, '\0');
+          size_t written;
+          if (shell_write_decoded_word(
+                  node.cmd.tokens[t], node.cmd.token_lens[t], &bytes[0],
+                  bytes.size(), &written) != SHELL_PROCESS_OK)
+            return false;
+          bytes.resize(written);
+          args.push_back(std::move(bytes));
+        }
+      }
+      out.argv.push_back(std::move(args));
+      out.ordinals.push_back(node.execution_ordinal);
+    } else if (node.type == SHELL_NODE_FD) {
+      keys[n] = "fd:" + std::to_string(node.fd.number);
+    } else if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_FILE) {
+      char path[512];
+      shell_dep_file_identity_t identity;
+      if (!shell_dep_doc_file_identity_write(&graph, &node.doc, path,
+                                             sizeof(path), &identity))
+        return false;
+      keys[n] = std::string(identity.absolute ? "absolute:" : "relative:") +
+                (identity.requires_directory ? "dir:" : "file:") +
+                std::string(path, identity.length);
+    } else {
+      return false;
+    }
+  }
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    const auto &edge = graph.edges[e];
+    if (edge.source_fd_name_len || edge.target_fd_name_len)
+      return false;
+    out.edges.emplace_back(keys[edge.from], keys[edge.to], edge.type, edge.dir,
+                           edge.flags, edge.source_fd, edge.target_fd);
+  }
+  std::sort(out.edges.begin(), out.edges.end());
+  return true;
+}
+
+inline bool assignment_log(const example &ex, const shell_dep_graph_t &graph,
+                           const projection &observed) {
+  if (graph.scalar_assignment_count != ex.assignments.size())
+    return false;
+  for (size_t i = 0; i < ex.assignments.size(); ++i) {
+    const auto &actual = graph.scalar_assignments[i];
+    const auto &expected = ex.assignments[i];
+    uint32_t ordinal = expected.before_stage < observed.ordinals.size()
+                           ? observed.ordinals[expected.before_stage]
+                           : observed.ordinals.back() + 1;
+    if (std::string(actual.name, actual.name_len) != expected.name ||
+        std::string(actual.value, actual.value_len) != expected.value ||
+        actual.before_ordinal != ordinal)
+      return false;
+    for (size_t j = 0; j < i; ++j)
+      if ((ex.assignments[j].name == expected.name) !=
+          (graph.scalar_assignments[j].variable_index == actual.variable_index))
+        return false;
+  }
+  return true;
+}
+
+/* The generated inputs are small enough that resource failures are failures
+ * of the oracle. With continue, compare exact reached argv and assignments,
+ * but never pretend an out-of-loop continue is an equivalent shell program. */
+inline bool generated(const example &ex, arena &workspace,
+                      bool check_limits = false) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(std::max(ex.source.size(), ex.literal.size()), limits))
+    return fail("workspace sizing", ex.source);
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  auto status = shell_dep_graph_parse_with_fast_resolver(
+      ex.source.data(), ex.source.size(), "/workspace", &limits, nullptr,
+      &graph, nullptr, nullptr, &ir);
+  size_t stages;
+  projection lowered;
+  if (status != SHELL_DEP_OK ||
+      !shellsplit_test_depgraph_invariants(ex.source.data(), ex.source.size(),
+                                           status, &graph, &limits) ||
+      !inspect_ir(ex.source.data(), ex.source.size(), graph, ir, stages) ||
+      !project(graph, &ir, lowered) || lowered.argv != ex.argv ||
+      !assignment_log(ex, graph, lowered))
+    return fail("generated argv or assignment log", ex.source);
+  const uint32_t nodes_required = graph.node_count;
+  const uint32_t edges_required = graph.edge_count;
+  sequences derived;
+  if (!anomaly_agreement(ex.source, ir, stages, true, derived) ||
+      !derived.matches_argv(ex.argv))
+    return fail("generated anomaly agreement", ex.source);
+  if (check_limits) {
+    shell_process_limits_t tiny = {1, 1, SIZE_MAX};
+    sequences a, b;
+    if (from_ir(ex.source.data(), ex.source.size(), ir, &tiny, a) !=
+            SHELL_PROCESS_EOUTPUT_LIMIT ||
+        standalone(ex.source, &tiny, b) != SHELL_PROCESS_EOUTPUT_LIMIT ||
+        !a.empty() || !b.empty())
+      return fail("anomaly capacity failure is not atomic", ex.source);
+  }
+  // Copy observations before reusing graph scratch.
+  if (!ex.transfer) {
+    status = shell_dep_graph_parse(ex.literal.data(), ex.literal.size(),
+                                   "/workspace", &limits, &graph);
+    projection literal;
+    if (status != SHELL_DEP_OK ||
+        !shellsplit_test_depgraph_invariants(
+            ex.literal.data(), ex.literal.size(), status, &graph, &limits) ||
+        !project(graph, nullptr, literal) || literal.argv != ex.argv ||
+        literal.edges != lowered.edges)
+      return fail("literal dependency projection differs", ex.source);
+    // The typed anomaly signature is source-sensitive for literal quoted
+    // words (STR) but classifies resolved values as data (e.g. RP). Only
+    // compare executable sequence here; paired typed equality is required
+    // for the two renderers of the *same* source above.
+    sequences flat;
+    if (standalone(ex.literal, nullptr, flat) != SHELL_PROCESS_OK ||
+        !flat.valid(stages) || derived.raw.length != flat.raw.length ||
+        memcmp(derived.raw.data, flat.raw.data, flat.raw.length))
+      return fail("literal anomaly projection differs", ex.source);
+  }
+  if (check_limits) {
+    // Tighten actual successful capacities by one, exercising late failure
+    // (including after earlier segments have been appended).
+    for (bool nodes : {true, false}) {
+      auto limited = limits;
+      if (nodes)
+        limited.max_nodes = nodes_required - 1;
+      else
+        limited.max_edges = edges_required - 1;
+      uint8_t unresolved[SHELL_DEP_MAX_NODES];
+      memset(&ir, 0xa5, sizeof(ir));
+      memset(&graph, 0xa5, sizeof(graph));
+      memset(unresolved, 0xa5, sizeof(unresolved));
+      status = shell_dep_graph_parse_with_fast_resolver(
+          ex.source.data(), ex.source.size(), "/workspace", &limited, nullptr,
+          &graph, nullptr, unresolved, &ir);
+      if (status != SHELL_DEP_ETRUNC || !empty_failure(graph, ir, unresolved))
+        return fail("graph capacity failure is not atomic", ex.source);
+    }
+  }
+  return true;
+}
+
+} // namespace sair_test
+#endif

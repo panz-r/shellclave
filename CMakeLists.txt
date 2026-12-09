@@ -671,6 +671,13 @@ if(BUILD_TESTING)
     SHELLSPLIT_TEST_SOURCE_SCANS)
   target_include_directories(shellsplit_depgraph_flow_test PRIVATE shellsplit/tests)
   set_property(TEST shellsplit_depgraph_flow_test APPEND PROPERTY LABELS shellsplit)
+  # SAIR's metamorphic oracle is shared with libFuzzer and runs against the
+  # shipping parser, independently of fault-injection test seams.
+  shellclave_add_production_test(shellsplit_sair_invariants_test
+    shellsplit/tests/sair_invariants_test.cpp shellsplit STANDALONE)
+  target_sources(shellsplit_sair_invariants_test PRIVATE
+    shellsplit/tests/sair_test_render.c)
+  target_compile_features(shellsplit_sair_invariants_test PRIVATE cxx_std_14)
   add_library(shellsplit_graph_fixture STATIC shellsplit/tests/graph_fixture.c)
   shellclave_project_target(shellsplit_graph_fixture)
   target_include_directories(shellsplit_graph_fixture PRIVATE shellsplit/include)
