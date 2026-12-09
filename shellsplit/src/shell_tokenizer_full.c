@@ -4320,11 +4320,21 @@ static shell_error_t shell_list_validate_substitutions(
         }
         if (loops && loops->analysis) {
           shell_loop_span_t *span = &loops->spans[loops->if_indices[current]];
-          if (reserved == SHELL_KEYWORD_THEN && !span->has_elif) {
+          if (reserved == SHELL_KEYWORD_THEN) {
             span->guard_end = token.position;
             span->body_start = token.position + token.length;
           } else if (reserved == SHELL_KEYWORD_ELIF) {
+            if (loops->count == loops->capacity)
+              return SHELL_ETRUNC;
             span->has_elif = true;
+            span->body_end = span->else_start = token.position;
+            size_t parent = loops->if_indices[current];
+            loops->if_indices[current] = loops->count;
+            loops->spans[loops->count++] = (shell_loop_span_t){
+                .start = token.position,
+                .kind = SHELL_LOOP_IF,
+                .guard_start = token.position + token.length,
+                .elif_parent = parent + 1};
           } else if (reserved == SHELL_KEYWORD_ELSE) {
             span->body_end = token.position;
             span->else_start = token.position + token.length;
@@ -4334,6 +4344,12 @@ static shell_error_t shell_list_validate_substitutions(
             else
               span->else_end = token.position;
             span->end = token.position + token.length;
+            /* An elif is a nested alternative with the same closing fi.
+             * Complete every parent without rescanning the clause list. */
+            while (span->elif_parent) {
+              span = &loops->spans[span->elif_parent - 1];
+              span->end = span->else_end = token.position + token.length;
+            }
           }
         }
         if_list_content[current] = false;

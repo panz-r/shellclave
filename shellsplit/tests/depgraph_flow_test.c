@@ -2636,6 +2636,9 @@ static void check_sair_control_boundaries(void) {
       {"for i in; do cat never; done; cat reached", 1, 0},
       {"for i in a b; do echo break; cat reached; done", 4, 2},
       {"for i in a b; do cat reached; break; cat never; done", 2, 1},
+      {"for i in a; do if false; then cat never; elif :; then cat reached; "
+       "else cat never; fi; done",
+       3, 1},
       {"for i in a b; do cat p/${i}/${i}.c; done", 2, 2},
       {"for i in a b; do echo \"$i\"; continue; cat no; done", 4, 2},
       {"for i in a; do continue; for z in b; do cat no; done; done", 1, 1},
@@ -2661,7 +2664,7 @@ static void check_sair_control_boundaries(void) {
   static const char *const rejected[] = {
       "for i in a; do if test -e path; then :; fi; done",
       "for i in a; do if true extra; then :; fi; done",
-      "for i in a; do if true; then :; elif false; then :; fi; done",
+      "for i in a; do if false; then :; elif test -e path; then :; fi; done",
       "for i in a; do if true; then :; fi >out; done",
       "for i in a; do if true; then :; fi | cat; done",
       "for i in a; do if false; then :; fi && cat yes; done",
