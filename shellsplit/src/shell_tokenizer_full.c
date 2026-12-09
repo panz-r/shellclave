@@ -3298,6 +3298,10 @@ static SHELL_NONNULL(1) shell_error_t
   /* Diagnostic iteration deliberately tolerates unfinished source words. */
   if (scan.exhausted)
     return SHELL_ETRUNC;
+  /* An invalid received parameter is not an unfinished word. Keep the
+   * diagnostic-only allowance for encoded source needing translation. */
+  if (scan_status == SHELL_SOURCE_SCAN_MALFORMED && scan.malformed_parameter)
+    return SHELL_EPARSE;
   /* The draft collector already projects open children. Diagnostic lexical
    * parsing must not accept a grammar error just because the child has no
    * closing delimiter yet. A truncated projection has not inspected the

@@ -9591,6 +9591,72 @@ static bool audit_coproc_index_heredoc(void) {
   return round3_admission(source, true);
 }
 
+/* A complete but unsupported parameter word is not an unfinished child.
+ * Check lexical extent as well as the strict closed-child contract. */
+static bool round5_rejected_parameter_child(const char *source,
+                                            shell_token_type_t kind) {
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == kind && token.position == 5 &&
+        token.length == strlen(source) - 5);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  return round3_admission(source, false);
+}
+
+static bool audit_unsupported_parameter_command_child(void) {
+  return round5_rejected_parameter_child("echo $(echo ${x:-$'\\x24(foo)'})",
+                                         SHELL_TOKEN_SUBSHELL);
+}
+
+static bool audit_unsupported_parameter_process_child(void) {
+  return round5_rejected_parameter_child("echo <(echo ${x:-$'\\x24(foo)'})",
+                                         SHELL_TOKEN_PROCESS_SUB);
+}
+
+static bool audit_unsupported_parameter_child_pipe(void) {
+  return round5_rejected_parameter_child("echo $(echo ${x:-$'\\x24(foo)'}; |)",
+                                         SHELL_TOKEN_SUBSHELL);
+}
+
+static bool audit_empty_substring_word_boundary(void) {
+  const char source[] = "echo ${x:} tail";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, sizeof(source) - 1, NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_VARIABLE && token.position == 5 &&
+        token.length == 5 && state.brace_depth == 0);
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.position == 11 && token.length == 4);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  CHECK(shell_parse_draft(source, sizeof(source) - 1, NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  CHECK(strict_tokenizer_status(source, SHELL_EPARSE));
+  return round3_admission("echo ${x:-} tail", true);
+}
+
+static bool audit_empty_substring_command_child(void) {
+  return round5_rejected_parameter_child("echo $(echo ${x:})",
+                                         SHELL_TOKEN_SUBSHELL);
+}
+
+static bool audit_empty_substring_process_child(void) {
+  return round5_rejected_parameter_child("echo <(echo ${x:})",
+                                         SHELL_TOKEN_PROCESS_SUB);
+}
+
+static bool audit_empty_substring_child_redirect(void) {
+  bool all_passed = round5_rejected_parameter_child("echo $(echo ${x:}; >)",
+                                                    SHELL_TOKEN_SUBSHELL);
+  all_passed &= round5_rejected_parameter_child("echo $(echo ${x:}; |)",
+                                                SHELL_TOKEN_SUBSHELL);
+  return all_passed;
+}
+
 static bool round5_nested_arithmetic(const char *source, uint32_t features) {
   bool all_passed = round3_admission(source, true);
   all_passed &= check_case_lexical_features(
@@ -9635,11 +9701,230 @@ static bool audit_nested_arithmetic_fallback_parameter(void) {
                                   SHELL_FEAT_VARS);
 }
 
+/* Closed unsupported words must retain their lexical boundary without
+ * acquiring diagnostic admission. Exercise both the raw token stream and
+ * the public syntax/allocating paths. */
+static bool round6_parameter_word_boundary(const char *source, size_t length) {
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_VARIABLE && token.position == 5 &&
+        token.length == length && state.brace_depth == 0);
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.position == 6 + length && token.length == 4);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  return round3_admission(source, false);
+}
+
+static bool audit_empty_selector_extent(void) {
+  bool all_passed = round6_parameter_word_boundary("echo ${} tail", 3);
+  all_passed &= round3_admission("echo ${#} tail", true);
+  return all_passed;
+}
+
+static bool audit_invalid_selector_extent(void) {
+  bool all_passed = round6_parameter_word_boundary("echo ${.} tail", 4);
+  all_passed &= round6_parameter_word_boundary("echo ${\"x\"} tail", 6);
+  all_passed &= round3_admission("echo ${x} tail", true);
+  return all_passed;
+}
+
+static bool audit_invalid_selector_child(void) {
+  bool all_passed =
+      round5_rejected_parameter_child("echo $(echo ${})", SHELL_TOKEN_SUBSHELL);
+  all_passed &= round5_rejected_parameter_child("echo $(echo ${.}; |)",
+                                                SHELL_TOKEN_SUBSHELL);
+  all_passed &= round5_rejected_parameter_child("echo <(echo ${\"x\"})",
+                                                SHELL_TOKEN_PROCESS_SUB);
+  return all_passed;
+}
+
+static bool audit_unknown_parameter_operator_extent(void) {
+  bool all_passed = round6_parameter_word_boundary("echo ${x!} tail", 5);
+  all_passed &= round6_parameter_word_boundary("echo ${x.foo} tail", 8);
+  all_passed &= round3_admission("echo ${!x} tail", true);
+  return all_passed;
+}
+
+static bool audit_unknown_parameter_operator_child(void) {
+  bool all_passed = round5_rejected_parameter_child("echo $(echo ${x!})",
+                                                    SHELL_TOKEN_SUBSHELL);
+  all_passed &= round5_rejected_parameter_child("echo <(echo ${x.foo})",
+                                                SHELL_TOKEN_PROCESS_SUB);
+  return all_passed;
+}
+
+static bool audit_unknown_parameter_operator_array(void) {
+  const char source[] = "a=(${x!})";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, sizeof(source) - 1, NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT && token.position == 0 &&
+        token.length == sizeof(source) - 1);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  bool all_passed = round3_admission(source, false);
+  all_passed &= round3_admission("a=(${x:-x})", true);
+  return all_passed;
+}
+
+static bool audit_parameter_assignment_index_child(void) {
+  bool all_passed = round5_rejected_parameter_child("echo $(a[${x:}]=x)",
+                                                    SHELL_TOKEN_SUBSHELL);
+  all_passed &= round3_admission("echo $(a[${x:-0}]=x)", true);
+  return all_passed;
+}
+
+static bool audit_parameter_array_index_child(void) {
+  bool all_passed = round5_rejected_parameter_child("echo $(a=([${x:}]=x))",
+                                                    SHELL_TOKEN_SUBSHELL);
+  all_passed &= round3_admission("echo $(a=([${x:-0}]=x))", true);
+  return all_passed;
+}
+
+static bool audit_parameter_selector_index_child(void) {
+  bool all_passed = round5_rejected_parameter_child("echo $(echo ${a[${x:}]})",
+                                                    SHELL_TOKEN_SUBSHELL);
+  all_passed &= round3_admission("echo $(echo ${a[${x:-0}]})", true);
+  return all_passed;
+}
+
+static bool audit_parameter_double_quote_child(void) {
+  bool all_passed = round5_rejected_parameter_child("echo $(echo \"${x:}\")",
+                                                    SHELL_TOKEN_SUBSHELL);
+  all_passed &= round3_admission("echo $(echo \"${x:-}\")", true);
+  return all_passed;
+}
+
+static bool audit_parameter_nested_quote_extent(void) {
+  bool all_passed =
+      round6_parameter_word_boundary("echo ${x:-\"${y:}\"} tail", 13);
+  all_passed &= round3_admission("echo ${x:-\"${y:-}\"} tail", true);
+  return all_passed;
+}
+
+static bool audit_parameter_nested_quote_child(void) {
+  bool all_passed = round5_rejected_parameter_child(
+      "echo $(echo ${x:-\"${y:}\"})", SHELL_TOKEN_SUBSHELL);
+  all_passed &= round3_admission("echo $(echo ${x:-\"${y:-}\"})", true);
+  return all_passed;
+}
+
+static bool audit_parameter_case_selector_child(void) {
+  bool all_passed = round5_rejected_parameter_child(
+      "echo $(case ${x:} in x) :;; esac)", SHELL_TOKEN_SUBSHELL);
+  all_passed &= round3_admission("echo $(case ${x:-x} in x) :;; esac)", true);
+  return all_passed;
+}
+
+static bool audit_parameter_case_pattern_child(void) {
+  bool all_passed = round5_rejected_parameter_child(
+      "echo $(case x in ${x:}) :;; esac)", SHELL_TOKEN_SUBSHELL);
+  all_passed &= round3_admission("echo $(case x in ${x:-x}) :;; esac)", true);
+  return all_passed;
+}
+
+static bool round6_expression_boundary(const char *source, size_t extent,
+                                       shell_token_type_t kind) {
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == kind && token.position == 0 && token.length == extent);
+  CHECK(!state.in_arithmetic && !state.in_conditional);
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_SEMICOLON && token.position == extent);
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.position == extent + 2 && token.length == 4);
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.position == extent + 7 && token.length == 4);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  return round3_admission(source, false);
+}
+
+static bool audit_parameter_arithmetic_command_extent(void) {
+  bool all_passed = round6_expression_boundary("(( ${x:} )); echo tail", 11,
+                                               SHELL_TOKEN_ARITHMETIC_COMMAND);
+  all_passed &= round3_admission("(( ${x:-0} )); echo tail", true);
+  return all_passed;
+}
+
+static bool audit_parameter_conditional_extent(void) {
+  bool all_passed = round6_expression_boundary("[[ -n ${x:} ]]; echo tail", 14,
+                                               SHELL_TOKEN_CONDITIONAL_COMMAND);
+  all_passed &= round3_admission("[[ -n ${x:-} ]]; echo tail", true);
+  return all_passed;
+}
+
+static bool audit_parameter_pending_heredoc_extent(void) {
+  const char source[] = "cat <<E; echo ${x:}\nhello\nE\n";
+  size_t after = 0;
+  bool complete = false;
+  CHECK(shell_source_operation_begin_owned(source, sizeof(source) - 1));
+  bool framed = shell_source_skip_heredoc_sequence(source, sizeof(source) - 1,
+                                                   4, &after, &complete);
+  shell_source_operation_end();
+  CHECK(framed && complete && after == sizeof(source) - 1);
+  bool all_passed = round3_admission(source, false);
+  all_passed &= round3_admission("cat <<E; echo ${x:-}\nhello\nE\n", true);
+  return all_passed;
+}
+
+static bool audit_malformed_quoted_expansion_admission(void) {
+  bool all_passed = round3_admission("echo \"${x:}\" tail", false);
+  all_passed &= round3_admission("echo \"${x@z}\"", false);
+  all_passed &= round3_admission("echo \"${x@Q}\"", true);
+  return all_passed;
+}
+
+static bool audit_malformed_heredoc_expansion_admission(void) {
+  bool all_passed = round3_admission("cat <<E\n${x:}\nE\n", false);
+  all_passed &= round3_admission("cat <<E\n${x!}\nE\n", false);
+  all_passed &= round3_admission("cat <<'E'\n${x:}\nE\n", true);
+  return all_passed;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round6 empty selector extent", audit_empty_selector_extent},
+      {"round6 invalid selector extent", audit_invalid_selector_extent},
+      {"round6 invalid selector child", audit_invalid_selector_child},
+      {"round6 unknown parameter operator extent",
+       audit_unknown_parameter_operator_extent},
+      {"round6 unknown parameter operator child",
+       audit_unknown_parameter_operator_child},
+      {"round6 unknown parameter operator array",
+       audit_unknown_parameter_operator_array},
+      {"round6 parameter assignment index child",
+       audit_parameter_assignment_index_child},
+      {"round6 parameter array index child", audit_parameter_array_index_child},
+      {"round6 parameter selector index child",
+       audit_parameter_selector_index_child},
+      {"round6 parameter double quote child",
+       audit_parameter_double_quote_child},
+      {"round6 parameter nested quote extent",
+       audit_parameter_nested_quote_extent},
+      {"round6 parameter nested quote child",
+       audit_parameter_nested_quote_child},
+      {"round6 parameter case selector child",
+       audit_parameter_case_selector_child},
+      {"round6 parameter case pattern child",
+       audit_parameter_case_pattern_child},
+      {"round6 parameter arithmetic command extent",
+       audit_parameter_arithmetic_command_extent},
+      {"round6 parameter conditional extent",
+       audit_parameter_conditional_extent},
+      {"round6 parameter pending heredoc extent",
+       audit_parameter_pending_heredoc_extent},
+      {"round6 malformed quoted expansion admission",
+       audit_malformed_quoted_expansion_admission},
+      {"round6 malformed heredoc expansion admission",
+       audit_malformed_heredoc_expansion_admission},
       {"round5 coproc index semicolon", audit_coproc_index_semicolon},
       {"round5 coproc index pipeline", audit_coproc_index_pipeline},
       {"round5 coproc index background", audit_coproc_index_background},
@@ -9648,6 +9933,20 @@ int main(void) {
       {"round5 coproc index command child", audit_coproc_index_command_child},
       {"round5 coproc index process child", audit_coproc_index_process_child},
       {"round5 coproc index heredoc", audit_coproc_index_heredoc},
+      {"round5 unsupported parameter command child",
+       audit_unsupported_parameter_command_child},
+      {"round5 unsupported parameter process child",
+       audit_unsupported_parameter_process_child},
+      {"round5 unsupported parameter child pipe",
+       audit_unsupported_parameter_child_pipe},
+      {"round5 empty substring word boundary",
+       audit_empty_substring_word_boundary},
+      {"round5 empty substring command child",
+       audit_empty_substring_command_child},
+      {"round5 empty substring process child",
+       audit_empty_substring_process_child},
+      {"round5 empty substring child redirect",
+       audit_empty_substring_child_redirect},
       {"round5 nested arithmetic fallback token",
        audit_nested_arithmetic_fallback_token},
       {"round5 nested arithmetic fallback quoted",
