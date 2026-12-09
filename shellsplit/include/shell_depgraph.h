@@ -1495,10 +1495,12 @@ typedef struct {
  * Reached commands must preserve parent shell state. A word may concatenate
  * literal text and up to 16 expansion fragments under ordinary quoting. Known
  * scalars support literal default and alternate operands, ASCII length and
- * substring operations, and literal prefix and suffix removal.
- * Substring indices are signed decimal literals with magnitude at most
- * UINT32_MAX. A signed offset requires whitespace after the colon. A
- * negative length marks an endpoint relative to the end of the value.
+ * substring operations, and shortest or longest prefix and suffix removal.
+ * A trim pattern is literal or contains one active star with at most 64
+ * literal flank bytes in total. Substring indices are signed decimal
+ * literals with magnitude at most UINT32_MAX. A signed offset requires
+ * whitespace after the colon. A negative length marks an endpoint relative
+ * to the end of the original value.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
  * reads or writes. Unprotected bytes must be inert under default IFS and
  * pathname expansion. An unquoted result must contain at least one byte.
@@ -1552,7 +1554,8 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * bytes and field count for every represented scalar state: PRESENT selects
  * ${name+word}; NONEMPTY also selects ${name:+word}; NULLISH selects
  * ${name:-word}, ${name:+word} (empty), or ${name-} (empty). A known-present
- * zero-length substring is empty regardless of its contents. Presence guards
+ * zero-length substring or longest bare-star trim yields empty regardless
+ * of its contents. Presence guards
  * can use PRESENT and NONEMPTY; NULLISH alone does not determine presence. No
  * abstract value is rendered as argv, and unknown status or argument bytes fail
  * closed. An EXACT result determines the reached commands and their argument

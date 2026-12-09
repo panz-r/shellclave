@@ -19464,7 +19464,7 @@ typedef struct {
   const char *name, *operand;
   size_t name_length, operand_length, offset, limit;
   char op;
-  bool bounded, negative_offset, negative_limit;
+  bool bounded, negative_offset, negative_limit, longest;
 } dep_loop_parameter_t;
 
 static SHELL_NONNULL(1, 3, 4) bool dep_for_parse_decimal_substring_index(
@@ -19552,15 +19552,30 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   if (op == '-' || op == '+') {
     parameter->op = op == '-' ? (colon ? 'D' : '-') : (colon ? 'A' : '+');
   } else if (!colon && (op == '#' || op == '%')) {
-    /* For a literal pattern, shortest and longest removal coincide. */
     parameter->op = op;
-    if (at < end && text[at] == op)
+    if (at < end && text[at] == op) {
+      parameter->longest = true;
       ++at;
+    }
   } else {
     return false;
   }
   parameter->operand = text + at;
   parameter->operand_length = end - at;
+  if (op == '#' || op == '%') {
+    /* A single unescaped star, with bounded literal flanks. Keep literal
+     * matching independent of locale and forbid all other pattern syntax.
+     * Long literal-only patterns retain their previous admission. */
+    const char *star =
+        memchr(parameter->operand, '*', parameter->operand_length);
+    if (star) {
+      size_t prefix = (size_t)(star - parameter->operand);
+      return parameter->operand_length <= 65 &&
+             dep_for_bytes_are_inert_unquoted(parameter->operand, prefix) &&
+             dep_for_bytes_are_inert_unquoted(
+                 star + 1, parameter->operand_length - prefix - 1);
+    }
+  }
   return dep_for_bytes_are_inert_unquoted(parameter->operand,
                                           parameter->operand_length);
 }
@@ -19595,6 +19610,56 @@ static SHELL_NONNULL(3, 4) const
   return digits;
 }
 
+/* Single-star pattern L*R: for prefix removal L is anchored, and the
+ * first/last occurrence of R selects the shortest/longest matching prefix.
+ * For suffix removal R is anchored and the scan direction is reversed.
+ * Literal flanks are capped at 64 bytes, and comparisons are charged.
+ * No host fnmatch(), locale-dependent case folding, or glob expansion. */
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_trim_single_star_pattern(
+    const dep_loop_parameter_t *parameter, const char *star, const char **value,
+    size_t *length) {
+  const char *pattern = parameter->operand;
+  size_t left = (size_t)(star - pattern);
+  size_t right = parameter->operand_length - left - 1;
+  size_t n = *length;
+  if (left + right > n)
+    return true;
+  bool prefix = parameter->op == '#';
+  size_t anchored = prefix ? left : right;
+  const char *anchor = prefix ? pattern : star + 1;
+  if (memcmp(*value + (prefix ? 0 : n - anchored), anchor, anchored))
+    return true;
+  size_t moving = prefix ? right : left;
+  const char *literal = prefix ? star + 1 : pattern;
+  size_t low = prefix ? left : 0;
+  size_t high = prefix ? n - right : n - right - left;
+  bool forward = prefix != parameter->longest;
+  size_t pos = forward ? low : high;
+  for (;;) {
+    if (!shell_source_work_charge(moving + 1))
+      return false;
+    if (!memcmp(*value + pos, literal, moving)) {
+      if (prefix) {
+        size_t removed = pos + right;
+        *value += removed;
+        *length -= removed;
+      } else {
+        *length = pos;
+      }
+      return true;
+    }
+    if (forward ? pos == high : pos == low)
+      return true;
+    pos = forward ? pos + 1 : pos - 1;
+  }
+}
+
+static SHELL_NONNULL(1) bool dep_for_pattern_trims_entire_value(
+    const dep_loop_parameter_t *parameter) {
+  return (parameter->op == '#' || parameter->op == '%') && parameter->longest &&
+         parameter->operand_length == 1 && parameter->operand[0] == '*';
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     const dep_loop_parameter_t *parameter, const char **value, size_t *length,
     char *decimal) {
@@ -19617,7 +19682,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     *value = parameter->operand;
     *length = parameter->operand_length;
   } else if (op == 'A' ||
-             (op == 'S' && parameter->bounded && !parameter->limit)) {
+             (op == 'S' && parameter->bounded && !parameter->limit) ||
+             dep_for_pattern_trims_entire_value(parameter)) {
     *length = 0;
   } else if (op == 'L' || op == 'S' || op == '#' || op == '%') {
     if (!dep_for_value_is_ascii(*value, *length))
@@ -19645,6 +19711,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
       *length = remaining;
     } else {
       size_t n = parameter->operand_length;
+      const char *star = memchr(parameter->operand, '*', n);
+      if (star)
+        return dep_for_trim_single_star_pattern(parameter, star, value, length);
       if (n <= *length && !memcmp(*value + (op == '%' ? *length - n : 0),
                                   parameter->operand, n)) {
         if (op == '#')
@@ -19676,7 +19745,8 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
   if (((op == '+' || op == 'A') && !parameter->operand_length) ||
       (kind == SHELL_DEP_SCALAR_NULLISH &&
        (op == 'A' || (op == '-' && !parameter->operand_length))) ||
-      (present && ((op == 'S' && parameter->bounded && !parameter->limit)))) {
+      (present && ((op == 'S' && parameter->bounded && !parameter->limit) ||
+                   dep_for_pattern_trims_entire_value(parameter)))) {
     *value = "";
     *length = 0;
     return true;

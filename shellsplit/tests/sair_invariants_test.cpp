@@ -393,7 +393,7 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do cat \"${x:1:-1}\"; done",
       "for x in a; do cat \"${x:0:1+1}\"; done",
       "for x in a; do cat \"${x:x=1}\"; done",
-      "for x in a; do cat \"${x##*}\"; done",
+      "for x in a; do cat \"${x##**}\"; done",
       "for x in a; do cat \"${x%?}\"; done",
       "for x in a; do cat \"${x#${x}}\"; done",
       "for x in a; do cat ${x:1}; done",
