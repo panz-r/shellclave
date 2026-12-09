@@ -4920,6 +4920,9 @@ typedef struct {
    * Such an event is validation-only; resume the ordinary semantic walk
    * inside its spelling so nested active expansions are not lost. */
   bool inspect_raw_process, raw_process_only;
+  /* First unclosed raw process child. The semantic walk still owns the
+   * enclosing parameter word; grammar callers validate this received tail. */
+  size_t raw_open_body_start;
   shell_source_expansion_scope_t scopes[SHELL_MAX_SUBCOMMANDS];
   /* Semantic features are independent of which non-overlapping diagnostic
    * element owns the word. Command/process substitution interiors stay opaque.
@@ -5628,8 +5631,10 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       if (!shell_source_find_balanced_parentheses(input, length, open,
                                                   &substitution_after)) {
         if (raw_process) {
-          /* No complete raw child yet. The ordinary expansion walk owns
-           * the received bytes and its unfinished-scope diagnostics. */
+          /* Preserve the received grammar-only child independently of
+           * the ordinary expansion walk and its unfinished diagnostics. */
+          if (!scan->raw_open_body_start)
+            scan->raw_open_body_start = open + 1;
           scan->position++;
           continue;
         }

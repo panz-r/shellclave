@@ -3274,6 +3274,36 @@ shell_tokenizer_closed_process_syntax_status(const char *input, size_t length,
 }
 
 static SHELL_NONNULL(1) shell_error_t
+    shell_list_validate_received_child(const char *body, size_t length,
+                                       size_t recursion_depth) {
+  shell_source_status_t child =
+      shell_source_received_child_status(body, length, recursion_depth + 1);
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted())
+    return SHELL_ETRUNC;
+  if (child == SHELL_SOURCE_TRUNCATED)
+    return SHELL_ETRUNC;
+  if (child == SHELL_SOURCE_INVALID)
+    return SHELL_EPARSE;
+  if (child == SHELL_SOURCE_UNSUPPORTED) {
+    /* The draft may stop before a malformed control header or body.
+     * Validate received structural roles, without requiring the open
+     * child to finish its last command or compound. */
+    shell_source_scope_t previous = shell_source_scope_begin(body, length);
+    shell_error_t error = shell_list_validate_substitutions(
+        body, length, recursion_depth + 1, false, true,
+        SHELL_LIST_END_RECEIVED_CHILD, NULL);
+    if (error == SHELL_OK &&
+        !full_redirect_operands_have_inline_boundaries(body, length, true))
+      error = SHELL_EPARSE;
+    shell_source_scope_end(previous);
+    if (error != SHELL_OK)
+      return error;
+  }
+  return SHELL_OK;
+}
+
+static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_expansion_span(const char *input, size_t input_length,
                                        size_t recursion_depth,
                                        bool require_complete, bool heredoc,
@@ -3324,35 +3354,23 @@ static SHELL_NONNULL(1) shell_error_t
    * closing delimiter yet. A truncated projection has not inspected the
    * whole received child; do not turn that resource failure into success. */
   if (!require_complete && inspect_open_child &&
+      (scan_status == SHELL_SOURCE_SCAN_INCOMPLETE ||
+       scan_status == SHELL_SOURCE_SCAN_DONE) &&
+      scan.raw_open_body_start && !scan.has_backtick_escapes) {
+    shell_error_t error = shell_list_validate_received_child(
+        input + scan.raw_open_body_start,
+        input_length - scan.raw_open_body_start, recursion_depth);
+    if (error != SHELL_OK)
+      return error;
+  }
+  if (!require_complete && inspect_open_child &&
       scan_status == SHELL_SOURCE_SCAN_INCOMPLETE &&
       scan.unfinished.body_start && !scan.has_backtick_escapes) {
-    shell_source_status_t child = shell_source_received_child_status(
+    shell_error_t error = shell_list_validate_received_child(
         input + scan.unfinished.body_start, scan.unfinished.body_length,
-        recursion_depth + 1);
-    if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-        shell_source_structural_exhausted())
-      return SHELL_ETRUNC;
-    if (child == SHELL_SOURCE_TRUNCATED)
-      return SHELL_ETRUNC;
-    if (child == SHELL_SOURCE_INVALID)
-      return SHELL_EPARSE;
-    if (child == SHELL_SOURCE_UNSUPPORTED) {
-      /* The draft may stop before a malformed control header or body.
-       * Validate received structural roles, without requiring the open
-       * child to finish its last command or compound. */
-      const char *body = input + scan.unfinished.body_start;
-      size_t length = scan.unfinished.body_length;
-      shell_source_scope_t previous = shell_source_scope_begin(body, length);
-      shell_error_t error = shell_list_validate_substitutions(
-          body, length, recursion_depth + 1, false, true,
-          SHELL_LIST_END_RECEIVED_CHILD, NULL);
-      if (error == SHELL_OK &&
-          !full_redirect_operands_have_inline_boundaries(body, length, true))
-        error = SHELL_EPARSE;
-      shell_source_scope_end(previous);
-      if (error != SHELL_OK)
-        return error;
-    }
+        recursion_depth);
+    if (error != SHELL_OK)
+      return error;
   }
   return !require_complete || scan_status == SHELL_SOURCE_SCAN_DONE
              ? SHELL_OK
