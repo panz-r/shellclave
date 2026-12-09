@@ -3440,6 +3440,21 @@ TEST(round6_dynamic_startup_write_through) {
   pass_count++;
 }
 
+TEST(round6_automatic_noexec) {
+  static const startup_filename_case_t cases[] = {
+      {"bash -n", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -n -s -- x", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -i -n +i", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -D", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --dump-po-strings", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -i -n", "/", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash --dump-strings -i", "/", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -n +n", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
 TEST(round6_cwd_alias_matching) {
   static const startup_filename_case_t cases[] = {
       {"bash script alpha beta gamma", "/dev", SHELL_DEP_STDIN_CODE_NONE},
@@ -3449,6 +3464,26 @@ TEST(round6_cwd_alias_matching) {
       {"bash ../../fd/0", "/dev/a/b", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash fd/0", "/dev", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash dev/stdin", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
+  };
+  check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
+  pass_count++;
+}
+
+/* Bash's maybe_execute_file expands a leading tilde in a startup filename,
+ * independently of quote removal by the invoking shell. */
+TEST(round6_rcfile_tilde) {
+  static const startup_filename_case_t cases[] = {
+      {"HOME=/dev bash --rcfile '~/stdin' -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"HOME=/dev/fd bash --init-file '~/0' -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"HOME=/dev bash --rcfile '~/stdin' -c :", "/",
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --rcfile '~/stdin' --norc -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile '~/stdin' --rcfile /dev/null -i -c :", "/",
+       SHELL_DEP_STDIN_CODE_NONE},
+      {"bash --rcfile '~/stdin/' -i -c :", "/", SHELL_DEP_STDIN_CODE_NONE},
   };
   check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
   pass_count++;
@@ -3493,9 +3528,9 @@ TEST(bash_stdin_code_pretty_print_execution) {
       {"bash --pretty-print +i", "/", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --pretty-print -i", "/", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"BASH_ENV=/dev/stdin bash --pretty-print -n", "/",
-       SHELL_DEP_STDIN_CODE_PARSES},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"BASH_ENV=/dev/stdin bash --pretty-print -D", "/",
-       SHELL_DEP_STDIN_CODE_PARSES},
+       SHELL_DEP_STDIN_CODE_UNKNOWN},
   };
   check_startup_filename_cases(cases, sizeof(cases) / sizeof(*cases));
   shell_dep_graph_t graph;
@@ -3543,19 +3578,19 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"bash -n +o noexec", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash +o noexec", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash -o noexec +o noexec", SHELL_DEP_STDIN_CODE_EXECUTES},
-      {"bash -n", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash -o noexec", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash +n -o noexec", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash -o noexec -n", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash -D", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash +D", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -n", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -o noexec", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash +n -o noexec", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -o noexec -n", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -D", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash +D", SHELL_DEP_STDIN_CODE_UNKNOWN},
       /* `s` reads stdin whatever its sign; a lone `+` is an empty bundle, and
        * does not end options as a lone `-` does. */
       {"bash +s /dev/null", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash +", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash + -s /dev/null", SHELL_DEP_STDIN_CODE_EXECUTES},
-      {"bash + -n", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash -n +", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash + -n", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash -n +", SHELL_DEP_STDIN_CODE_UNKNOWN},
       /* Long options take one hyphen as well as two. */
       {"bash -norc", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash -noprofile", SHELL_DEP_STDIN_CODE_EXECUTES},
@@ -3563,7 +3598,7 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"bash -rcfile", SHELL_DEP_STDIN_CODE_NONE},
       {"bash --nosuch", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -nosuch", SHELL_DEP_STDIN_CODE_NONE},
-      {"bash -dump-strings", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -dump-strings", SHELL_DEP_STDIN_CODE_UNKNOWN},
       /* A dynamic operand may be no argument or several. */
       {"bash --rcfile $x /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --init-file $x /dev/null", SHELL_DEP_STDIN_CODE_UNKNOWN},
@@ -3573,12 +3608,12 @@ TEST(bash_stdin_code_invocation_grammar) {
       {"bash --pretty-print -i -n", SHELL_DEP_STDIN_CODE_PARSES},
       {"bash --pretty-print -i +i", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --dump-strings -i", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash -D +n", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -D +n", SHELL_DEP_STDIN_CODE_UNKNOWN},
       /* Without a name, -o and -O list the options, then read stdin. */
       {"bash -o", SHELL_DEP_STDIN_CODE_EXECUTES},
       {"bash +O", SHELL_DEP_STDIN_CODE_EXECUTES},
-      {"bash -n -o", SHELL_DEP_STDIN_CODE_PARSES},
-      {"bash --dump-strings", SHELL_DEP_STDIN_CODE_PARSES},
+      {"bash -n -o", SHELL_DEP_STDIN_CODE_UNKNOWN},
+      {"bash --dump-strings", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash --pretty-print", SHELL_DEP_STDIN_CODE_UNKNOWN},
       {"bash -c 'echo hello'", SHELL_DEP_STDIN_CODE_NONE},
       {"bash -ic 'echo C'", SHELL_DEP_STDIN_CODE_NONE},
@@ -11795,7 +11830,7 @@ TEST(validation_rejects_bash_invocation_truth_mismatch) {
   } cases[] = {
       {"bash -c 'echo x'", SHELL_DEP_STDIN_CODE_NONE,
        SHELL_DEP_STDIN_CODE_EXECUTES},
-      {"bash -n", SHELL_DEP_STDIN_CODE_PARSES, SHELL_DEP_STDIN_CODE_EXECUTES},
+      {"bash -in", SHELL_DEP_STDIN_CODE_PARSES, SHELL_DEP_STDIN_CODE_EXECUTES},
       {"exec bash -s", SHELL_DEP_STDIN_CODE_EXECUTES,
        SHELL_DEP_STDIN_CODE_NONE},
       {"command bash $opts", SHELL_DEP_STDIN_CODE_UNKNOWN,
@@ -16621,7 +16656,7 @@ TEST(validation_rejects_expression_body_as_setup_operand) {
 
 TEST(validation_rejects_required_bash_stdin_absence) {
   shell_dep_graph_t graph;
-  static const char *const sources[] = {"bash -s --", "bash -ns --",
+  static const char *const sources[] = {"bash -s --", "bash -ins --",
                                         "command bash -s argument",
                                         "exec bash -s --"};
   for (unsigned k = 0; k < sizeof(sources) / sizeof(sources[0]); ++k) {
@@ -16635,8 +16670,8 @@ TEST(validation_rejects_required_bash_stdin_absence) {
     ASSERT(shell_dep_graph_validate(&graph).valid);
     cmd->stdin_code = SHELL_DEP_STDIN_CODE_NONE;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
-    cmd->stdin_code = strstr(sources[k], "-ns") ? SHELL_DEP_STDIN_CODE_EXECUTES
-                                                : SHELL_DEP_STDIN_CODE_PARSES;
+    cmd->stdin_code = strstr(sources[k], "-ins") ? SHELL_DEP_STDIN_CODE_EXECUTES
+                                                 : SHELL_DEP_STDIN_CODE_PARSES;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
   /* Without -s a missing script operand can change stdin consumption. */
@@ -16840,8 +16875,8 @@ TEST(validation_rejects_duplicate_static_file_comparison) {
 TEST(validation_rejects_fixed_bash_stdin_mode_conflict) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {
-      "bash -ns --", "command bash -n -s --", "exec bash -s --",
-      "bash -s -o noexec argument", "bash -s -n +n --"};
+      "bash -ins --", "command bash -i -n -s --", "exec bash -s --",
+      "bash -is -o noexec argument", "bash -s -n +n --"};
   static const shell_dep_stdin_code_t modes[] = {
       SHELL_DEP_STDIN_CODE_PARSES, SHELL_DEP_STDIN_CODE_PARSES,
       SHELL_DEP_STDIN_CODE_EXECUTES, SHELL_DEP_STDIN_CODE_PARSES,
@@ -16964,7 +16999,7 @@ TEST(validation_rejects_retained_command_string_stdin) {
   pass_count++;
 }
 
-TEST(validation_rejects_retained_dump_executes) {
+TEST(validation_accepts_automatic_interactivity_after_dump_prefix) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {
       "bash -D -s --",
@@ -16975,10 +17010,9 @@ TEST(validation_rejects_retained_dump_executes) {
   };
   for (unsigned k = 0; k < sizeof(sources) / sizeof(*sources); ++k) {
     shell_dep_cmd_t *cmd = truncated_stdin_command(&graph, sources[k], 2);
-    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_PARSES);
+    ASSERT(cmd->stdin_code == SHELL_DEP_STDIN_CODE_UNKNOWN);
     cmd->stdin_code = SHELL_DEP_STDIN_CODE_EXECUTES;
-    ASSERT(!shell_dep_graph_validate(&graph).valid);
-    /* An omitted command string or script operand can still rule out stdin. */
+    ASSERT(shell_dep_graph_validate(&graph).valid);
     cmd->stdin_code = SHELL_DEP_STDIN_CODE_NONE;
     ASSERT(shell_dep_graph_validate(&graph).valid);
   }
@@ -18993,6 +19027,8 @@ int main(int argc, char **argv) {
   RUN(bash_stdin_code_startup_regressions);
   RUN(bash_stdin_code_invocation_grammar);
   RUN(round6_cwd_alias_matching);
+  RUN(round6_rcfile_tilde);
+  RUN(round6_automatic_noexec);
   RUN(round6_dynamic_startup_write_through);
   RUN(bash_stdin_code_remote_rcfile);
   RUN(bash_stdin_code_pretty_print_execution);
@@ -19390,7 +19426,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_retained_exec_option_error);
   RUN(validation_rejects_retained_exec_error_implicit_dup);
   RUN(validation_rejects_retained_command_string_stdin);
-  RUN(validation_rejects_retained_dump_executes);
+  RUN(validation_accepts_automatic_interactivity_after_dump_prefix);
   RUN(validation_rejects_retained_alias_mode_conflict);
   RUN(validation_rejects_foreign_file_setup_operand);
   RUN(validation_rejects_argv_as_file_setup_operand);
