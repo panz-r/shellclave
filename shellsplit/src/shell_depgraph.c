@@ -4119,7 +4119,9 @@ static SHELL_NONNULL(1, 2) bool dep_expansion_cwd_absolute(
     uint32_t owner) {
   if (graph->nodes[owner].type == SHELL_NODE_CMD)
     return graph->nodes[owner].cmd.cwd_absolute;
-  return context->group_exec[context->node_group[owner]].entry_cwd_absolute;
+  const dep_group_exec_t *group =
+      &context->group_exec[context->node_group[owner]];
+  return group->entry_cwd_known && group->entry_cwd_absolute;
 }
 
 enum {
@@ -27390,7 +27392,7 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
     if (plain_streams && !(argument_docs && complex_streams)) {
       bool skipped[SHELL_DEP_MAX_NODES] = {false};
       uint32_t command_count = 0, known_cwd = UINT32_MAX;
-      bool cwd_changes = false;
+      bool cwd_changes = false, known_absolute = false;
       for (uint32_t i = 0; i < g->node_count; ++i) {
         if (g->nodes[i].type != SHELL_NODE_CMD)
           continue;
@@ -27475,7 +27477,6 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           external_stderr[edge->from] = true;
         }
       }
-      bool cwd_known_seen = false, cwd_unknown_seen = false;
       for (uint32_t i = 0; i < g->node_count && r.valid; ++i) {
         /* A background pipeline can retain entry-descriptor routes as
          * alternatives to its private pipeline routes. */
@@ -27522,21 +27523,19 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               !shell_source_word_is_builtin(b.start, b.len))
             dep_validation_error(
                 &r, "CMD node %u: reached plain pipe lacks stdout flow", i);
-          if (!cwd_changes) {
-            cwd_known_seen |= cmd->cwd_known;
-            cwd_unknown_seen |= !cmd->cwd_known;
-            if (cwd_known_seen && cwd_unknown_seen)
-              dep_validation_error(
-                  &r, "CMD node %u: CWD certainty changed without transition",
-                  i);
-          }
+          if (!cwd_changes && (!cmd->cwd_known || cmd->cwd_offset != 0))
+            dep_validation_error(
+                &r, "CMD node %u: plain CWD lost without transition", i);
         }
         if (!cwd_changes && node->type == SHELL_NODE_CMD &&
             node->cmd.cwd_known) {
-          if (known_cwd != UINT32_MAX && known_cwd != node->cmd.cwd_offset)
+          if (known_cwd != UINT32_MAX &&
+              (known_cwd != node->cmd.cwd_offset ||
+               known_absolute != node->cmd.cwd_absolute))
             dep_validation_error(
                 &r, "CMD node %u: CWD changed without transition", i);
           known_cwd = node->cmd.cwd_offset;
+          known_absolute = node->cmd.cwd_absolute;
         }
       }
     }
