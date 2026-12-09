@@ -10662,6 +10662,35 @@ static bool unsupported_conditional_open_child(void) {
   return ok;
 }
 
+/* A compound command token can represent a received, unfinished expression;
+ * its lexical kind alone does not establish a closing delimiter. */
+static bool received_expression_closing_metadata(void) {
+  static const char *const sources[] = {"((",
+                                        "(( $x",
+                                        "[[ x",
+                                        "[[ $(echo hi)",
+                                        "((1))",
+                                        "[[ x ]]",
+                                        "(( $(echo hi) ))",
+                                        "[[ $(echo hi) ]]"};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status = shell_tokenize_commands(
+        sources[i], strlen(sources[i]), &commands, &count);
+    bool correct = status == SHELL_TOKENIZE_OK && count == 1 &&
+                   commands[0].ends_group == (i >= 4);
+    shell_commands_free(commands, count);
+    if (!correct) {
+      fprintf(stderr, "received expression closer: %s (%d)\n", sources[i],
+              status);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -10671,6 +10700,8 @@ int main(void) {
        received_raw_process_child_grammar},
       {"unsupported conditional open child",
        unsupported_conditional_open_child},
+      {"received expression closing metadata",
+       received_expression_closing_metadata},
       {"round9 case close scalar assignment",
        round9_case_close_scalar_assignment},
       {"round9 case close bracket pipe", round9_case_close_bracket_pipe},
