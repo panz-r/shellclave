@@ -3925,19 +3925,20 @@ static shell_error_t shell_list_validate_substitutions(
         bool blocked = (prior_prefix & LEXICAL_SUBSCRIPT_BLOCKED) != 0;
         if (array_assignment_in_role(input, input_length, token.position,
                                      leading, blocked,
-                                     &open) == ARRAY_WORD_COMPOUND &&
-            !shell_source_find_balanced_parentheses(input, input_length, open,
-                                                    &after)) {
-          shell_error_t error = shell_list_validate_substitution_span(
-              input + token.position, open - token.position, recursion_depth,
-              false);
-          if (error == SHELL_OK)
-            error = shell_list_validate_array_body(
-                input + open + 1, input_length - open - 1, recursion_depth,
-                false, false);
-          if (error != SHELL_OK)
-            return error;
-          break;
+                                     &open) == ARRAY_WORD_COMPOUND) {
+          if (!shell_source_find_balanced_parentheses(input, input_length, open,
+                                                      &after)) {
+            shell_error_t error = shell_list_validate_substitution_span(
+                input + token.position, open - token.position, recursion_depth,
+                false);
+            if (error == SHELL_OK)
+              error = shell_list_validate_array_body(
+                  input + open + 1, input_length - open - 1, recursion_depth,
+                  false, false);
+            if (error != SHELL_OK)
+              return error;
+            break;
+          }
         }
       }
       if (for_header && for_phase == LIST_FOR_NAME && arithmetic_for &&

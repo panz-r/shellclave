@@ -82,6 +82,34 @@ static SHELL_NONNULL(1) shell_source_status_t
   return SHELL_SOURCE_COMPLETE;
 }
 
+/* A received compound-array body has the same element/index byte domains
+ * whether or not its closing parenthesis has arrived. */
+static SHELL_NONNULL(1) shell_source_status_t
+    array_body_byte_islands(const char *body, size_t body_length, size_t depth,
+                            bool received) {
+  shell_source_status_t status;
+  shell_source_array_elements_t elements = {0};
+  shell_source_array_element_t element;
+  while (
+      shell_source_next_array_element(body, body_length, &elements, &element)) {
+    if (element.value != element.start) {
+      status =
+          word_byte_islands(body + element.start, element.value - element.start,
+                            depth, false, false, false);
+      if (status != SHELL_SOURCE_COMPLETE)
+        return status;
+    }
+    bool word_data = element.word || (received && element.end == body_length);
+    status =
+        word_byte_islands(body + element.value, element.end - element.value,
+                          depth, false, word_data, false);
+    if (status != SHELL_SOURCE_COMPLETE)
+      return status;
+  }
+  return shell_source_work_exhausted() ? SHELL_SOURCE_TRUNCATED
+                                       : SHELL_SOURCE_COMPLETE;
+}
+
 /* A compound-array token frames both an assignment prefix and element data.
  * Qualify explicit indices as code, but ordinary element values as words.
  * Comments belong to neither island. */
@@ -103,25 +131,7 @@ static SHELL_NONNULL(1) shell_source_status_t
   /* A compound-array token has a complete closing parenthesis. */
   const char *body = word + open + 1;
   size_t body_length = length - open - 2;
-  shell_source_array_elements_t elements = {0};
-  shell_source_array_element_t element;
-  while (
-      shell_source_next_array_element(body, body_length, &elements, &element)) {
-    if (element.value != element.start) {
-      status =
-          word_byte_islands(body + element.start, element.value - element.start,
-                            depth, false, false, false);
-      if (status != SHELL_SOURCE_COMPLETE)
-        return status;
-    }
-    status =
-        word_byte_islands(body + element.value, element.end - element.value,
-                          depth, false, element.word, false);
-    if (status != SHELL_SOURCE_COMPLETE)
-      return status;
-  }
-  return shell_source_work_exhausted() ? SHELL_SOURCE_TRUNCATED
-                                       : SHELL_SOURCE_COMPLETE;
+  return array_body_byte_islands(body, body_length, depth, false);
 }
 
 static SHELL_NONNULL(1) shell_source_status_t
@@ -138,8 +148,45 @@ static SHELL_NONNULL(1) shell_source_status_t
    * their scoped code checks. Deferred bodies are qualified separately below.
    * The root boundary already checked NUL and prohibited control/DEL bytes
    * everywhere, including skipped data. */
-  while (shell_tokenizer_next(&lexer, &token)) {
+  for (;;) {
+    bool pending_command = shell_tokenizer_pending_command(&lexer);
+    uint8_t prefix =
+        pending_command ? LEXICAL_ASSIGNMENT_ALLOWED : lexer.lexical_prefix;
+    bool redirect = lexer.lexical_redirect_operand && !pending_command;
+    size_t previous_word = pending_command ? 0 : lexer.lexical_operand_end;
+    if (!shell_tokenizer_next(&lexer, &token))
+      break;
     size_t end = token.position + token.length;
+    /* The lexer emits ordinary tokens when a compound assignment has no
+     * closing parenthesis. They are not independent shell commands: an
+     * explicit index is still restricted code, and element comments/data
+     * still belong to the received array body. Use the same assignment-role
+     * probe as the lexer before those provisional tokens lose their roles. */
+    if (token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT &&
+        !(redirect && (!previous_word ||
+                       shell_source_skip_escaped_line_endings(
+                           source, length, previous_word) == token.position)) &&
+        (!previous_word ||
+         !shell_tokenizer_token_continues_word(&token, previous_word)) &&
+        (prefix &
+         (LEXICAL_ASSIGNMENT_ALLOWED | LEXICAL_DECLARATION_OPERANDS)) &&
+        !(prefix & LEXICAL_SUBSCRIPT_BLOCKED)) {
+      size_t open, after;
+      if (shell_tokenizer_array_assignment_probe(
+              source, length, token.position,
+              (prefix & LEXICAL_ASSIGNMENT_ALLOWED) != 0,
+              &open) == ARRAY_WORD_COMPOUND &&
+          !shell_source_find_balanced_parentheses(source, length, open,
+                                                  &after)) {
+        shell_source_status_t status =
+            word_byte_islands(source + token.position, open - token.position,
+                              depth, false, false, false);
+        if (status != SHELL_SOURCE_COMPLETE)
+          return status;
+        return array_body_byte_islands(source + open + 1, length - open - 1,
+                                       depth, true);
+      }
+    }
     if (token.type == SHELL_TOKEN_HEREDOC) {
       if (lexer.heredoc_error) {
         size_t op = token.position, after_operator;
