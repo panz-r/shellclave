@@ -7567,6 +7567,34 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_static_argument(
       word, word_length, visitor, context, SHELL_SOURCE_WORD_ARGUMENT);
 }
 
+/* A static decimal loop count equal to one. Bash's transfer builtins use
+ * decimal numbers (not arithmetic expressions), including a leading plus
+ * and leading zeroes. Restrict spelling to [+]0*1, with no trailing bytes.
+ * The same decoded-word predicate is used by span collection, lowering and
+ * public graph validation. */
+typedef struct {
+  bool first, one, valid;
+} shell_source_level_one_t;
+
+static inline SHELL_NONNULL(2) bool shell_source_level_one_byte(
+    unsigned char byte, void *context) {
+  shell_source_level_one_t *state = context;
+  if (state->one ||
+      (byte != '0' && byte != '1' && !(state->first && byte == '+')))
+    state->valid = false;
+  state->first = false;
+  state->one |= byte == '1';
+  return true;
+}
+
+static inline SHELL_NONNULL(1) bool shell_source_word_loop_level_one(
+    const char *word, size_t length) {
+  shell_source_level_one_t state = {true, false, true};
+  return shell_source_visit_static_argument(
+             word, length, shell_source_level_one_byte, &state) &&
+         state.valid && state.one;
+}
+
 /* Declaration builtins recognize assignment operands after quote removal and
  * empty process-fragment elision, unlike lexical command-prefix assignments.
  * Inspect only the name: expansion in the value does not make a literal write

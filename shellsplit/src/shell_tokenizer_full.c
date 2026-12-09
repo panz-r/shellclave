@@ -4117,37 +4117,68 @@ static shell_error_t shell_list_validate_substitutions(
       bool separator = shell_token_type_is_separator(token.type);
       bool for_header = for_phase != LIST_FOR_NONE;
       list_for_phase_t previous_for_phase = for_phase;
-      /* Record the earliest direct transfer only in its owning loop
-       * body. Do not cut at a command in an if, group, case, pipeline
-       * or nested loop, or at an argv word. The full walk still validates
-       * the omitted source; lowering checks the reached prefix separately. */
+      /* Record the first direct transfer in its owning loop or if list.
+       * Do not cut across an intervening group, case, pipeline or guard. */
       if (loops && loops->analysis && loop_count && !for_header && at_command &&
           !pending_connector && !prefix_only &&
-          loops->open_indices[loop_count - 1] != SIZE_MAX &&
-          loop_scope_equal(
-              loop_scopes[loop_count - 1],
-              (loop_lexical_scope_t){prior_paren_depth, prior_brace_depth,
-                                     prior_if_depth, prior_case_depth})) {
-        shell_loop_span_t *span =
+          loops->open_indices[loop_count - 1] != SIZE_MAX) {
+        loop_lexical_scope_t scope = {prior_paren_depth, prior_brace_depth,
+                                      prior_if_depth, prior_case_depth};
+        shell_loop_span_t *owner =
             &loops->spans[loops->open_indices[loop_count - 1]];
-        size_t after;
-        if (span->body_start && !span->continue_end && !span->break_end) {
-          bool is_break = shell_source_match_plain_word(
-              input, input_length, token.position, "break", 5, &after);
+        size_t *break_end = NULL, *continue_end = NULL;
+        if (owner->body_start &&
+            loop_scope_equal(loop_scopes[loop_count - 1], scope)) {
+          break_end = &owner->break_end;
+          continue_end = &owner->continue_end;
+        } else if (owner->body_start && if_count &&
+                   if_loop_depths[if_count - 1] == prior_loop_depth &&
+                   loop_scope_equal(if_scopes[if_count - 1], scope) &&
+                   if_phase[if_count - 1] != IF_CONDITION) {
+          shell_loop_span_t *branch =
+              &loops->spans[loops->if_indices[if_count - 1]];
+          bool otherwise = if_phase[if_count - 1] == IF_ELSE_BODY;
+          break_end = otherwise ? &branch->else_break_end : &branch->break_end;
+          continue_end =
+              otherwise ? &branch->else_continue_end : &branch->continue_end;
+        }
+        if (break_end && !*break_end && !*continue_end) {
+          size_t after;
+          bool word = control_token_is_word(&token) &&
+                      shell_source_skip_shell_word(input, input_length,
+                                                   token.position, &after) &&
+                      after > token.position;
+          bool is_break = word && shell_source_word_static_equals(
+                                      input + token.position,
+                                      after - token.position, "break");
           bool is_continue =
-              !is_break && span->kind == SHELL_LOOP_FOR_LIST &&
-              shell_source_match_plain_word(input, input_length, token.position,
-                                            "continue", 8, &after);
+              word && !is_break &&
+              shell_source_word_static_equals(
+                  input + token.position, after - token.position, "continue");
           if (is_break || is_continue) {
             size_t separator = shell_source_skip_inline_continuations(
                 input, input_length, after);
+            /* An explicitly written level one targets the same loop. Only
+             * a complete static decimal word equal to one is admitted. */
+            size_t level_end;
+            if (separator < input_length && input[separator] != ';' &&
+                input[separator] != '\n' && input[separator] != '#' &&
+                shell_source_skip_shell_word(input, input_length, separator,
+                                             &level_end) &&
+                level_end > separator &&
+                shell_source_word_loop_level_one(input + separator,
+                                                 level_end - separator)) {
+              after = level_end;
+              separator = shell_source_skip_inline_continuations(
+                  input, input_length, after);
+            }
             if (separator < input_length &&
                 (input[separator] == ';' || input[separator] == '\n' ||
                  input[separator] == '#')) {
               if (is_break)
-                span->break_end = after;
+                *break_end = after;
               else
-                span->continue_end = after;
+                *continue_end = after;
             }
           }
         }

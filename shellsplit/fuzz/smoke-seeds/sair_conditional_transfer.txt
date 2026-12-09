@@ -1,0 +1,1 @@
+for x in a b; do if false; then break; elif true; then if :; then continue; fi; fi; cat never; done; echo "$x"
