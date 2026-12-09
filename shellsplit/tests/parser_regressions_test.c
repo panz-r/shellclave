@@ -9032,6 +9032,50 @@ static bool audit_loop_closer_child_extent(void) {
   return true;
 }
 
+static bool round3_fallback_features(const char *source) {
+  bool ok = round3_admission(source, true);
+  ok &= check_case_lexical_features(
+      source, SHELL_FEAT_SUBSHELL | SHELL_FEAT_GROUP, SHELL_FEAT_ARITH, 0, 0);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, strlen(source), &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  ok &= count == 1 && commands[0].has_subshells && commands[0].has_groups &&
+        !commands[0].has_arithmetic;
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
+static bool audit_arithmetic_fallback_admission(void) {
+  bool all_passed = round3_fallback_features("echo $(( :) )");
+  all_passed &= round3_fallback_features("echo $(( : ); ( : ))");
+  return all_passed;
+}
+
+static bool audit_arithmetic_fallback_invalid_child(void) {
+  bool all_passed = round3_admission("echo $(( : ) |)", false);
+  all_passed &= round3_admission("echo $(( : | ) )", false);
+  all_passed &= round3_admission("echo \"$(( : ) |)\"", false);
+  return all_passed;
+}
+
+static bool audit_arithmetic_fallback_quoted(void) {
+  return round3_fallback_features("echo \"$(( :) )\"");
+}
+
+static bool audit_arithmetic_fallback_nested(void) {
+  return round3_fallback_features("echo $(echo $(( :) ))");
+}
+
+static bool audit_arithmetic_fallback_parameter(void) {
+  return round3_fallback_features("echo ${x:-$(( :) )}");
+}
+
+static bool audit_arithmetic_fallback_array(void) {
+  return round3_fallback_features("a=($(( :) ))");
+}
+
 /* Closed compound assignments frame an initial bracket before deciding
  * whether it is an explicit index or an ordinary pattern word. */
 static bool audit_array_unclosed_bracket(void) {
@@ -9274,6 +9318,50 @@ static bool audit_coproc_index_heredoc(void) {
   return round3_admission(source, true);
 }
 
+static bool round5_nested_arithmetic(const char *source, uint32_t features) {
+  bool all_passed = round3_admission(source, true);
+  all_passed &= check_case_lexical_features(
+      source,
+      features | SHELL_FEAT_ARITH | SHELL_FEAT_SUBSHELL | SHELL_FEAT_GROUP,
+      SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND, 0, 0);
+  return all_passed;
+}
+
+static bool audit_nested_arithmetic_fallback_token(void) {
+  const char source[] = "echo $(( 1 + $(( : ) ) ))";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, sizeof(source) - 1, NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_ARITHMETIC && token.position == 5 &&
+        token.length == sizeof(source) - 6);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  bool all_passed = round5_nested_arithmetic(source, 0);
+  all_passed &= round3_admission("echo $(( 1 + $(( 2 )) ))", true);
+  all_passed &= round3_admission("echo $(( 1 + $(( : | ) ) ))", false);
+  return all_passed;
+}
+
+static bool audit_nested_arithmetic_fallback_quoted(void) {
+  return round5_nested_arithmetic("echo \"$(( 1 + $(( : ) ) ))\"", 0);
+}
+
+static bool audit_nested_arithmetic_fallback_child(void) {
+  return round4_child_extent(
+      "echo $(echo $((1 + $(( : ) ))))", SHELL_TOKEN_SUBSHELL,
+      SHELL_FEAT_SUBSHELL | SHELL_FEAT_ARITH | SHELL_FEAT_GROUP);
+}
+
+static bool audit_nested_arithmetic_fallback_array(void) {
+  return round5_nested_arithmetic("a=($((1 + $(( : ) ))))", SHELL_FEAT_ARRAY);
+}
+
+static bool audit_nested_arithmetic_fallback_parameter(void) {
+  return round5_nested_arithmetic("echo ${v:-$((1 + $(( : ) )))}",
+                                  SHELL_FEAT_VARS);
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -9287,6 +9375,16 @@ int main(void) {
       {"round5 coproc index command child", audit_coproc_index_command_child},
       {"round5 coproc index process child", audit_coproc_index_process_child},
       {"round5 coproc index heredoc", audit_coproc_index_heredoc},
+      {"round5 nested arithmetic fallback token",
+       audit_nested_arithmetic_fallback_token},
+      {"round5 nested arithmetic fallback quoted",
+       audit_nested_arithmetic_fallback_quoted},
+      {"round5 nested arithmetic fallback child",
+       audit_nested_arithmetic_fallback_child},
+      {"round5 nested arithmetic fallback array",
+       audit_nested_arithmetic_fallback_array},
+      {"round5 nested arithmetic fallback parameter",
+       audit_nested_arithmetic_fallback_parameter},
       {"audit reserved function closer", audit_reserved_function_closer},
       {"audit reserved function closer child",
        audit_reserved_function_closer_child},
@@ -9304,6 +9402,14 @@ int main(void) {
       {"audit loop closer child extent", audit_loop_closer_child_extent},
       {"audit loop closer heredoc boundary",
        audit_loop_closer_heredoc_boundary},
+      {"audit arithmetic fallback admission",
+       audit_arithmetic_fallback_admission},
+      {"audit arithmetic fallback invalid child",
+       audit_arithmetic_fallback_invalid_child},
+      {"audit arithmetic fallback quoted", audit_arithmetic_fallback_quoted},
+      {"audit arithmetic fallback nested", audit_arithmetic_fallback_nested},
+      {"audit arithmetic fallback parameter",
+       audit_arithmetic_fallback_parameter},
       {"round4 array unclosed bracket", audit_array_unclosed_bracket},
       {"round4 array protected bracket closer",
        audit_array_protected_bracket_closer},
@@ -9326,6 +9432,7 @@ int main(void) {
       {"round4 coproc adjacent body", audit_coproc_adjacent_body},
       {"round4 function adjacent body", audit_function_adjacent_body},
       {"round4 adjacent body child", audit_adjacent_body_child},
+      {"audit arithmetic fallback array", audit_arithmetic_fallback_array},
       {"audit coproc contextual reserved word",
        audit_coproc_contextual_reserved_word},
       {"audit coproc contextual group body",
