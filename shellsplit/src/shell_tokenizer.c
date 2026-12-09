@@ -3012,14 +3012,18 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         trailing_group_redirect = shell_source_redirect_list_before_group(
             cmd, subcmd_start, redirect_prefix_start);
       // End current subcommand if it has content (trim whitespace)
-      if (!modified_document_stage && subcmd_idx < max_cmds &&
-          subcmd_start < pos) {
+      if (!modified_document_stage && subcmd_start < pos) {
         uint32_t s = subcmd_start;
         uint32_t e =
             redirect_prefix_start >= subcmd_start ? redirect_prefix_start : pos;
         s = fast_range_trim_start(cmd, s, e);
         e = fast_range_trim_end(cmd, s, e);
         if (s < e) {
+          /* A trailing compound here-string consumes no range itself, but
+           * the preceding ordinary redirect still does. Do not silently
+           * discard that range when the caller's table is full. */
+          if (subcmd_idx >= max_cmds)
+            goto truncated;
           result->cmds[subcmd_idx].start = s;
           result->cmds[subcmd_idx].len = e - s;
           result->cmds[subcmd_idx].type = current_type;
