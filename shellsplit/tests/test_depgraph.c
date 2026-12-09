@@ -20609,6 +20609,29 @@ TEST(validation_rejects_missing_entry_observation) {
   pass_count++;
 }
 
+TEST(validation_rejects_impossible_timed_test_route) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("time test -e /a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t timer = graph.edges[round4_edge(&graph, SHELL_EDGE_TIME)].from;
+  shell_dep_time_t *time = &graph.nodes[timer].time;
+  time->report_route = SHELL_TIME_REPORT_CLOSED;
+  time->report_route_flags = SHELL_TIME_REPORT_ROUTE_CLOSED;
+  time->report_target_fd = SHELL_DEP_FD_NONE;
+  time->report_external_fd_count = 0;
+  uint32_t removed = UINT32_MAX;
+  for (uint32_t e = 0; e < graph.edge_count; ++e)
+    if (graph.edges[e].from == timer &&
+        graph.edges[e].type == SHELL_EDGE_WRITE) {
+      removed = e;
+      break;
+    }
+  ASSERT(removed != UINT32_MAX);
+  round5_remove_edge(&graph, removed);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_preserves_ambient_source_work) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in /a; do cat $x; done", &graph) == SHELL_DEP_OK);
@@ -20633,6 +20656,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_redirected_argument);
   RUN(validation_rejects_missing_wrapper_argument);
   RUN(validation_rejects_missing_entry_observation);
+  RUN(validation_rejects_impossible_timed_test_route);
   RUN(validation_preserves_ambient_source_work);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
