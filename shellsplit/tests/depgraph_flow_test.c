@@ -2268,6 +2268,33 @@ static void check_for_argument_boundaries(void) {
   }
 }
 
+/* Executed loop bindings may change shell state outside the replay model. */
+static void check_loop_admission_effects_and_capacity(void) {
+  static const char *const unsupported[] = {
+      "for HISTFILESIZE in 1; do :; done",
+      "for EXECIGNORE in /bin/cat; do cat; done",
+      "for BASH_ARGV0 in changed; do :; done",
+  };
+  shell_dep_limits_t limits;
+  CHECK(shellsplit_test_dep_limits(NULL, &limits));
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
+    const char *source = unsupported[i];
+    CHECK(shell_dep_graph_parse_with_fast_resolver(
+              source, strlen(source), "/tmp", &limits, NULL, &graph, NULL, NULL,
+              &ir) == SHELL_DEP_EPARSE);
+    CHECK(!graph.node_count && !graph.edge_count && !ir.count &&
+          !graph.scalar_assignment_count && !graph.scalar_assignments);
+  }
+  /* An unreachable special assignment has no shell-side effect. */
+  const char dead[] = "while false; do for HISTFILESIZE in 1; do :; done; done";
+  CHECK(shell_dep_graph_parse(dead, sizeof(dead) - 1, "/tmp", &limits,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(!graph.scalar_assignment_count &&
+        shell_dep_graph_validate(&graph).valid);
+}
+
 #undef CHECK
 
 int main(int argc, char **argv) {
@@ -2285,6 +2312,7 @@ int main(int argc, char **argv) {
   check_loop_scalar_assignments();
   check_for_anomaly_stages();
   check_loop_recovery_and_workspace();
+  check_loop_admission_effects_and_capacity();
   status |= run_flow(argc, argv);
   status |= run_scaling(argc, argv);
   return status != 0;

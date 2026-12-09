@@ -18992,7 +18992,12 @@ static SHELL_NONNULL(1) bool dep_for_name_supported(const char *name,
          !shell_source_word_static_equals(name, length, "IFS") &&
          !shell_source_word_static_equals(name, length, "PATH") &&
          !shell_source_word_static_equals(name, length, "BASH_ENV") &&
-         !shell_source_word_static_equals(name, length, "ENV");
+         !shell_source_word_static_equals(name, length, "ENV") &&
+         /* These assignments do more than install an ordinary scalar:
+          * change command lookup, truncate a history file, or change $0. */
+         !shell_source_word_static_equals(name, length, "EXECIGNORE") &&
+         !shell_source_word_static_equals(name, length, "HISTFILESIZE") &&
+         !shell_source_word_static_equals(name, length, "BASH_ARGV0");
 }
 
 typedef struct {
