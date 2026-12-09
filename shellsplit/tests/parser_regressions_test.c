@@ -11256,11 +11256,39 @@ static bool parameter_metadata_controls(void) {
   return ok;
 }
 
+static bool round12_compound_append_subshell(void) {
+  return round3_admission("( : ) >f &>>a=x", true);
+}
+
+static bool round12_compound_append_brace(void) {
+  return round3_admission("{ :; } >f &>>a=\"x\"", true);
+}
+
+static bool round12_compound_append_child(void) {
+  return round3_admission("echo $({ :; } >f &>>a=x)", true);
+}
+
+static bool round12_compound_append_function(void) {
+  return round3_admission("echo $(f() { :; } >f &>>a=x)", true);
+}
+
+static bool combined_append_prefix_controls(void) {
+  bool ok = true;
+  ok &= round3_admission(">f &>>a=x", false);
+  ok &= round3_admission("echo $(>f &>>a=x)", false);
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round12 compound append subshell", round12_compound_append_subshell},
+      {"round12 compound append brace", round12_compound_append_brace},
+      {"round12 compound append child", round12_compound_append_child},
+      {"round12 compound append function", round12_compound_append_function},
+      {"combined append prefix controls", combined_append_prefix_controls},
       {"round12 extglob escape", round12_extglob_escape},
       {"round12 extglob quote", round12_extglob_quote},
       {"round12 parameter escape", round12_parameter_escape},
