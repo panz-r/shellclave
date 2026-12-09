@@ -6117,9 +6117,10 @@ static SHELL_NONNULL(1, 3, 4, 5) bool full_if_keyword_syntax(
 }
 
 /* The expansion features of each expandable heredoc body of one declaration
- * line, in declaration order. A quoted delimiter or an unterminated document
- * leaves its entry empty. The bodies are data for the list grammar, so their
- * features reach the command that declared them. */
+ * line, in declaration order. A quoted delimiter leaves its entry empty.
+ * An unfinished document contributes only confirmed body bytes. The bodies
+ * are data for the list grammar, so their features reach the command that
+ * declared them. */
 typedef struct {
   expansion_features_t features[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
   size_t count;
@@ -6606,7 +6607,7 @@ shell_tokenize_status_t shell_tokenize_prevalidated_commands(
         if (shell_source_visit_heredoc_sequence(
                 input, input_length, operator_position,
                 shell_tokenizer_contextual_prefix(&state),
-                note_heredoc_body_features, &heredoc_notes, false, &after,
+                note_heredoc_body_features, &heredoc_notes, true, &after,
                 &complete))
           heredoc_notes_after = after;
       }
