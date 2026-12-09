@@ -163,7 +163,8 @@ static bool shellsplit_test_replay_chain(const shell_dep_graph_t *graph) {
     }
   }
   if (!replay)
-    return graph->scalar_assignment_count == 0;
+    return graph->scalar_assignment_count == 0 &&
+           graph->entry_scalar_count == 0 && !graph->entry_scalars;
   if (replay != commands || replay > 64 || graph->status != SHELL_DEP_STATUS_OK)
     return false;
   /* Independent edge-kind bitset: sequence, stdout pipe, stderr pipe.
@@ -244,7 +245,8 @@ static bool shellsplit_test_depgraph_invariants(
       error == SHELL_DEP_EUNMODELED)
     return graph->node_count == 0 && graph->edge_count == 0 &&
            graph->cwd_buf.len == 0 && !graph->scalar_assignments &&
-           graph->scalar_assignment_count == 0;
+           graph->scalar_assignment_count == 0 &&
+           graph->entry_scalar_count == 0 && !graph->entry_scalars;
   if (!shell_dep_graph_validate(graph).valid)
     return false;
 
