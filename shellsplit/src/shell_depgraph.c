@@ -26856,6 +26856,29 @@ static uint32_t dep_find_list_component_root(uint32_t *parent, uint32_t node) {
   return node;
 }
 
+/* The endpoints of a private pipe can retain effective bindings inside a
+ * nested execution scope. But another list stage in the same scope cannot
+ * inherit that pipe, even if it is not an immediate list neighbor. */
+static bool dep_validation_pipe_list_escape(const shell_dep_graph_t *g,
+                                            const dep_validation_index_t *index,
+                                            uint32_t *list_component_parent,
+                                            uint32_t owner, uint32_t from,
+                                            uint32_t to) {
+  /* The node-level check has already established the pair's bounds and
+   * shared syntactic scope. An absent pair has no route to verify. */
+  if (from == UINT32_MAX || owner == from || owner == to)
+    return false;
+  const shell_dep_node_t *source = &g->nodes[from];
+  uint32_t scope = source->type == SHELL_NODE_GROUP
+                       ? source->group.parent + 1
+                       : index->command_group[from];
+  if (index->command_group[owner] != scope)
+    return false;
+  uint32_t root = dep_find_list_component_root(list_component_parent, owner);
+  return root == dep_find_list_component_root(list_component_parent, from) ||
+         root == dep_find_list_component_root(list_component_parent, to);
+}
+
 /* Index only distinct logical scalar names; repeated assignments to the
  * same variable use a direct lookup rather than traversing the name tree. */
 static int dep_compare_assignment_names(const void *context, uint32_t index,
@@ -30000,6 +30023,21 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             ++list_component_rank[stage_root];
         }
       }
+    if (!(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+      for (uint32_t i = 0; i < g->node_count && r.valid; ++i) {
+        if (g->nodes[i].type != SHELL_NODE_CMD)
+          continue;
+        const shell_dep_cmd_t *cmd = &g->nodes[i].cmd;
+        if (dep_validation_pipe_list_escape(g, &index, list_component_parent, i,
+                                            cmd->pipe_stdin_source,
+                                            cmd->pipe_stdin_target) ||
+            dep_validation_pipe_list_escape(g, &index, list_component_parent, i,
+                                            cmd->pipe_stdout_source,
+                                            cmd->pipe_stdout_target))
+          dep_validation_error(
+              &r, "CMD node %u: pipe binding escapes list stage", i);
+      }
+    }
     for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
       const shell_dep_edge_t *edge = &g->edges[i];
       if ((edge->type == SHELL_EDGE_FD_OPEN ||

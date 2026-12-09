@@ -20786,6 +20786,29 @@ TEST(file_identity_preserves_ambient_source_work) {
   pass_count++;
 }
 
+TEST(validation_rejects_nonadjacent_pipe_list_escape) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat; cat; cat >a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int a = find_nth_cmd(&graph, 0), b = find_nth_cmd(&graph, 1);
+  int owner = find_nth_cmd(&graph, 3);
+  ASSERT(a >= 0 && b >= 0 && owner >= 0);
+  graph.nodes[owner].cmd.pipe_stdin_source = (uint32_t)a;
+  graph.nodes[owner].cmd.pipe_stdin_target = (uint32_t)b;
+  uint32_t removed = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    if (graph.edges[i].type == SHELL_EDGE_READ &&
+        graph.edges[i].to == (uint32_t)owner && graph.edges[i].target_fd == 0) {
+      removed = i;
+      break;
+    }
+  }
+  ASSERT(removed != UINT32_MAX);
+  round5_remove_edge(&graph, removed);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -20802,6 +20825,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_nested_containment);
   RUN(validation_preserves_ambient_source_work);
   RUN(file_identity_preserves_ambient_source_work);
+  RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
