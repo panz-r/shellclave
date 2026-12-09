@@ -19213,6 +19213,32 @@ TEST(validation_rejects_missing_replay_argument) {
   pass_count++;
 }
 
+TEST(validation_rejects_all_missing_plain_standard_routes) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t cmd = graph.edges[round4_edge(&graph, SHELL_EDGE_SEQ)].to;
+  unsigned removed = 0;
+  for (uint32_t i = graph.edge_count; i--;) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if ((edge->type == SHELL_EDGE_READ && edge->to == cmd) ||
+        (edge->type == SHELL_EDGE_WRITE && edge->from == cmd)) {
+      round5_remove_edge(&graph, i);
+      ++removed;
+    }
+  }
+  ASSERT(removed == 3);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* Do not infer this proof across a conditional connector or exit. */
+  ASSERT(parse("false && cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("cat && cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("exit; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19240,6 +19266,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_literal_argument);
   RUN(validation_rejects_missing_empty_operand_comparison);
   RUN(validation_rejects_empty_noninitial_cwd);
+  RUN(validation_rejects_all_missing_plain_standard_routes);
   RUN(validation_rejects_incorrect_replay_argument_value);
   RUN(validation_rejects_duplicate_single_field_replay_argument);
   RUN(validation_rejects_missing_replay_argument);

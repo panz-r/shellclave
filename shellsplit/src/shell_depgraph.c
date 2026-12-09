@@ -27798,14 +27798,31 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       bool skipped[SHELL_DEP_MAX_NODES] = {false};
       uint32_t command_count = 0, known_cwd = UINT32_MAX;
       bool cwd_changes = false, known_absolute = false;
+      bool external_sequence = !complex_streams;
+      uint32_t previous = UINT32_MAX;
       for (uint32_t i = 0; i < g->node_count; ++i) {
         if (g->nodes[i].type != SHELL_NODE_CMD)
           continue;
         ++command_count;
         cwd_changes |= index.cwd_transitions[i] != 0;
+        const shell_dep_cmd_t *cmd = &g->nodes[i].cmd;
+        dep_token_t target;
+        /* An unconditional chain of direct external commands cannot skip a
+         * later stage or modify the shell's inherited descriptors. Establish
+         * reachability independently of the byte routes being validated. */
+        external_sequence =
+            external_sequence &&
+            cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            dep_validation_effective_token(cmd, &target) &&
+            !shell_source_word_is_builtin(target.start, target.len) &&
+            index.list_predecessor_node[i] == previous + 1 &&
+            (previous == UINT32_MAX || index.list_successors[previous] == 1u);
+        previous = i;
       }
       for (uint32_t i = 0; i < g->edge_count; ++i) {
         const shell_dep_edge_t *edge = &g->edges[i];
+        if (edge->type == SHELL_EDGE_AND || edge->type == SHELL_EDGE_OR)
+          external_sequence = false;
         if ((edge->type != SHELL_EDGE_AND && edge->type != SHELL_EDGE_OR) ||
             g->nodes[edge->from].type != SHELL_NODE_CMD ||
             index.list_predecessors[edge->from] ||
@@ -27923,7 +27940,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
             dep_validation_error(
                 &r, "TIME node %u: impossible plain report route", i);
         }
-        if (node->type == SHELL_NODE_CMD && body_flow[i]) {
+        if (node->type == SHELL_NODE_CMD &&
+            (body_flow[i] || external_sequence)) {
           const shell_dep_cmd_t *cmd = &node->cmd;
           uint32_t peer = cmd->pipe_stdout_target;
           dep_token_t a, b;
@@ -27941,7 +27959,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
               !shell_source_word_is_builtin(b.start, b.len))
             dep_validation_error(
                 &r, "CMD node %u: reached plain pipe lacks stdout flow", i);
-          if (!cwd_changes && (!cmd->cwd_known || cmd->cwd_offset != 0))
+          if (body_flow[i] && !cwd_changes &&
+              (!cmd->cwd_known || cmd->cwd_offset != 0))
             dep_validation_error(
                 &r, "CMD node %u: plain CWD lost without transition", i);
           /* A reached direct external command in an unpiped foreground list
