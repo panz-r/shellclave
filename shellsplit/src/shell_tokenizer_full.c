@@ -610,6 +610,53 @@ static bool parameter_operand_has_quote(const char *input, size_t start,
           WORD_REGION_QUOTED) != 0;
 }
 
+/* Between established operands the conditional grammar owns punctuation and
+ * trivia. Continuations there belong to the token, but comment bytes do not. */
+static bool conditional_gap_has_escape(const char *input, size_t start,
+                                       size_t end) {
+  if (!shell_source_find_byte(input + start, '\\', end - start))
+    return false;
+  for (size_t pos = start; pos < end;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
+    if (input[pos] == '#')
+      pos = shell_source_line_end(input, end, pos);
+    else if (input[pos] == '\\' && pos + 1 < end && input[pos + 1] == '\n')
+      return true;
+    else
+      ++pos;
+  }
+  return false;
+}
+
+/* The conditional token owns its operand spellings, just as a compound
+ * array token owns its elements. Use the already parsed primary spans rather
+ * than treating the entire expression (including comments) as one word. */
+static unsigned
+conditional_word_metadata(const char *input,
+                          const shell_conditional_t *condition) {
+  const unsigned requested = WORD_REGION_ESCAPED | WORD_REGION_QUOTED;
+  unsigned flags = 0;
+  size_t previous = condition->content;
+  shell_token_regions_t regions = shell_conditional_regions(input, condition);
+  for (unsigned i = 0; i < regions.count && flags != requested; ++i) {
+    const shell_token_region_t *region = &regions.regions[i];
+    size_t start = (size_t)(region->text - input);
+    if (!(flags & WORD_REGION_ESCAPED) && previous < start &&
+        conditional_gap_has_escape(input, previous, start))
+      flags |= WORD_REGION_ESCAPED;
+    flags |= word_region_metadata(input, start, start + region->length, false,
+                                  false, false, 0, requested & ~flags, false);
+    previous = start + region->length;
+  }
+  if (!(flags & WORD_REGION_ESCAPED) && condition->end < condition->after &&
+      previous < condition->end &&
+      conditional_gap_has_escape(input, previous, condition->end))
+    flags |= WORD_REGION_ESCAPED;
+  return flags;
+}
+
 static bool parse_variable(shell_tokenizer_state_t *state, shell_token_t *token,
                            bool public_diagnostics) {
   if (state->position >= state->length)
@@ -1271,13 +1318,16 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       return false;
     }
     if (condition.frame != SHELL_CONDITIONAL_NONE) {
-      *token = (shell_token_t){.type = SHELL_TOKEN_CONDITIONAL_COMMAND,
-                               .start = state->input + state->position,
-                               .position = state->position,
-                               .length = condition.after - state->position,
-                               .is_escaped =
-                                   condition.content != state->position + 2 ||
-                                   condition.after - condition.end > 2};
+      unsigned metadata = conditional_word_metadata(state->input, &condition);
+      *token = (shell_token_t){
+          .type = SHELL_TOKEN_CONDITIONAL_COMMAND,
+          .start = state->input + state->position,
+          .position = state->position,
+          .length = condition.after - state->position,
+          .is_quoted = (metadata & WORD_REGION_QUOTED) != 0,
+          .is_escaped = (metadata & WORD_REGION_ESCAPED) != 0 ||
+                        condition.content != state->position + 2 ||
+                        condition.after - condition.end > 2};
       state->position = condition.after;
       state->in_conditional = condition.frame == SHELL_CONDITIONAL_INCOMPLETE;
       state->conditional_invalid = condition.frame == SHELL_CONDITIONAL_INVALID;

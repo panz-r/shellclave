@@ -12715,11 +12715,453 @@ static bool empty_compound_pipeline_background(void) {
   return true;
 }
 
+/* Conditional operands own lexical quoting and escapes, including their
+ * grammar continuations but not comments or executable-child source. */
+static bool round18_conditional_metadata(const char *source, bool quoted,
+                                         bool escaped) {
+  size_t length = strlen(source);
+  CHECK(round3_admission(source, true));
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, length, NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_CONDITIONAL_COMMAND && token.position == 0 &&
+        token.length == length && token.is_quoted == quoted &&
+        token.is_escaped == escaped);
+  CHECK(!shell_tokenizer_next(&state, &token));
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = count == 1 && commands[0].kind == SHELL_COMMAND_CONDITIONAL &&
+            commands[0].token_count == 1;
+  if (ok) {
+    const shell_token_t *retained = &commands[0].tokens[0];
+    ok = retained->type == SHELL_TOKEN_CONDITIONAL_COMMAND &&
+         retained->position == 0 && retained->length == length &&
+         retained->is_quoted == quoted && retained->is_escaped == escaped;
+  }
+  shell_commands_free(commands, count);
+  CHECK(ok);
+  return true;
+}
+
+static bool round18_conditional_single_quote(void) {
+  return round18_conditional_metadata("[[ 'x' ]]", true, false);
+}
+
+static bool round18_conditional_unary_double_quote(void) {
+  return round18_conditional_metadata("[[ -n \"x\" ]]", true, false);
+}
+
+static bool round18_conditional_ansi_quote(void) {
+  return round18_conditional_metadata("[[ -z $'x\\n' ]]", true, true);
+}
+
+static bool round18_conditional_file_operand(void) {
+  return round18_conditional_metadata("[[ -e 'f' ]]", true, false);
+}
+
+static bool round18_conditional_variable_name(void) {
+  return round18_conditional_metadata("[[ -v \"var\" ]]", true, false);
+}
+
+static bool round18_conditional_terminal_operand(void) {
+  return round18_conditional_metadata("[[ -t \"1\" ]]", true, false);
+}
+
+static bool round18_conditional_left_comparison(void) {
+  return round18_conditional_metadata("[[ \"x\" == y ]]", true, false);
+}
+
+static bool round18_conditional_right_comparison(void) {
+  return round18_conditional_metadata("[[ x != 'y' ]]", true, false);
+}
+
+static bool round18_conditional_numeric_operand(void) {
+  return round18_conditional_metadata("[[ \"1\" -eq 1 ]]", true, false);
+}
+
+static bool round18_conditional_file_comparison(void) {
+  return round18_conditional_metadata("[[ a -nt \"b\" ]]", true, false);
+}
+
+static bool round18_conditional_quoted_pattern_member(void) {
+  return round18_conditional_metadata("[[ x == a\"b\"* ]]", true, false);
+}
+
+static bool round18_conditional_extglob_member(void) {
+  return round18_conditional_metadata("[[ x == @(a|\"b\") ]]", true, false);
+}
+
+static bool round18_conditional_regex_operand(void) {
+  return round18_conditional_metadata("[[ x =~ \"a\" ]]", true, false);
+}
+
+static bool round18_conditional_parameter_operand(void) {
+  return round18_conditional_metadata("[[ -n ${x:-\"q\"} ]]", true, false);
+}
+
+static bool round18_conditional_parameter_escape(void) {
+  return round18_conditional_metadata("[[ -n ${x:-x\\ y} ]]", false, true);
+}
+
+static bool round18_conditional_escaped_space(void) {
+  return round18_conditional_metadata("[[ -n x\\ y ]]", false, true);
+}
+
+static bool round18_conditional_escaped_pattern(void) {
+  return round18_conditional_metadata("[[ x == \\* ]]", false, true);
+}
+
+static bool round18_conditional_quoted_escape(void) {
+  return round18_conditional_metadata("[[ -n \"x\\$y\" ]]", true, true);
+}
+
+static bool round18_conditional_boolean_group(void) {
+  return round18_conditional_metadata("[[ ! ( -n x && -z \"y\" ) ]]", true,
+                                      false);
+}
+
+static bool round18_conditional_boolean_group_escape(void) {
+  return round18_conditional_metadata("[[ -n x || ( -n y && -n \\*) ]]", false,
+                                      true);
+}
+
+static bool round18_conditional_literal_backslash(void) {
+  return round18_conditional_metadata("[[ -n 'a\\b' ]]", true, false);
+}
+
+static bool round18_conditional_trailing_continuation(void) {
+  return round18_conditional_metadata("[[ -n x \\\n ]]", false, true);
+}
+
+static bool round18_conditional_unary_continuation(void) {
+  return round18_conditional_metadata("[[ -\\\nn x ]]", false, true);
+}
+
+static bool round18_conditional_comparison_continuation(void) {
+  return round18_conditional_metadata("[[ x =\\\n= y ]]", false, true);
+}
+
+static bool round18_conditional_boolean_continuation(void) {
+  return round18_conditional_metadata("[[ x &\\\n& y ]]", false, true);
+}
+
+static bool round18_conditional_boolean_trivia(void) {
+  return round18_conditional_metadata("[[ x || \\\n y ]]", false, true);
+}
+
+static bool round18_conditional_leading_trivia(void) {
+  return round18_conditional_metadata("[[ \\\n -n x ]]", false, true);
+}
+
+static bool round18_operand_group(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_pipeline(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a|b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_background(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a&b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_heredoc(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a<<b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_herestring(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a<<<b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_combined_redirect(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a&>b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_combined_append(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a&>>b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_star_parameter(void) {
+  return check_case_lexical_features(
+      "[[ -n $*(a|b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_status_parameter(void) {
+  return check_case_lexical_features(
+      "[[ -n $?(a&b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_pid_parameter(void) {
+  return check_case_lexical_features(
+      "[[ -n $!(a|b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_continued_parameter(void) {
+  return check_case_lexical_features(
+      "[[ -n $\\\n@(a|b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_quoted_child(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a$(echo \"q\")) ]]",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_nested_glob(void) {
+  return check_case_lexical_features(
+      "[[ -n $@(a$(echo *)) ]]",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL |
+          SHELL_FEAT_GLOBS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      1, 0);
+}
+
+static bool round18_operand_equality(void) {
+  return check_case_lexical_features(
+      "[[ x == $@(a|b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      -1, 0);
+}
+
+static bool round18_operand_inequality(void) {
+  return check_case_lexical_features(
+      "[[ x != $@(a&b) ]]", SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      -1, 0);
+}
+
+static bool round18_operand_nested_command(void) {
+  return check_case_lexical_features(
+      "echo $([[ -n $@(a|b) ]])",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_nested_process(void) {
+  return check_case_lexical_features(
+      "echo <([[ -n $@(a&b) ]])",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS | SHELL_FEAT_PROCESS_SUB,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_nested_quoted(void) {
+  return check_case_lexical_features(
+      "echo \"$([[ -n $@(a<<b) ]])\"",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+static bool round18_operand_nested_parameter(void) {
+  return check_case_lexical_features(
+      "echo ${x:-$([[ -n $@(a&>b) ]])}",
+      SHELL_FEAT_CONDITIONALS | SHELL_FEAT_VARS | SHELL_FEAT_SUBSHELL,
+      SHELL_FEAT_GROUP | SHELL_FEAT_PIPELINE | SHELL_FEAT_BACKGROUND |
+          SHELL_FEAT_HEREDOC | SHELL_FEAT_HERESTRING |
+          SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_NAMED_FD,
+      0, 0);
+}
+
+/* The public iterator exposes case words that the allocating tokenizer
+ * intentionally omits. Word-owned punctuation must not create operators or
+ * mutate the deferred-document queue, even when the word is semantically
+ * unsupported by draft analysis. */
+/* A complete earlier primary may be semantically unsupported while still
+ * establishing its lexical operand boundary. It cannot conceal an actual
+ * grammar error established by a later primary or closing token. */
+static bool round19_invalid_conditional(const char *source) {
+  size_t length = strlen(source);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, length, NULL));
+  CHECK(shell_tokenizer_next(&state, &token));
+  CHECK(token.type == SHELL_TOKEN_CONDITIONAL_COMMAND &&
+        state.conditional_invalid && !state.in_conditional);
+  CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+        SHELL_SOURCE_INVALID);
+  CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_EPARSE);
+  CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_EPARSE);
+  return true;
+}
+
+static bool round19_condition_extra_word(void) {
+  return round19_invalid_conditional("[[ x == a? && x y ]]");
+}
+
+static bool round19_condition_semicolon(void) {
+  return round19_invalid_conditional("[[ x == a? && x ; ]]");
+}
+
+static bool round19_condition_ampersand(void) {
+  return round19_invalid_conditional("[[ x == a? && x & ]]");
+}
+
+static bool round19_condition_extra_closer(void) {
+  return round19_invalid_conditional("[[ x == a? && x ) ]]");
+}
+
+static bool round19_condition_missing_group_closer(void) {
+  return round19_invalid_conditional("[[ x == a? && ( x ]]");
+}
+
+static bool round19_condition_group_extra_word(void) {
+  return round19_invalid_conditional("[[ x == a? && ( x y ) ]]");
+}
+
+static bool round19_condition_group_boolean_closer(void) {
+  return round19_invalid_conditional("[[ x == a? && ( x || y ]]");
+}
+
+static bool round19_condition_orphan_pipe(void) {
+  return round19_invalid_conditional("[[ x == a? && | ]]");
+}
+
+static bool round19_condition_orphan_semicolon(void) {
+  return round19_invalid_conditional("[[ x == a? && x && ; ]]");
+}
+
+static bool round19_condition_comparison_extra_word(void) {
+  return round19_invalid_conditional("[[ x == a? && x == y z ]]");
+}
+
+static bool round19_condition_nested_group_closer(void) {
+  return round19_invalid_conditional("[[ x == a? && x && ( y ]]");
+}
+
+static bool round19_condition_orphan_closer(void) {
+  return round19_invalid_conditional("[[ x == a? && x || ) ]]");
+}
+
+static bool round19_condition_negated_orphan_closer(void) {
+  return round19_invalid_conditional("[[ x == a? && x && ! ) ]]");
+}
+
+static bool round19_condition_numeric_extra_word(void) {
+  return round19_invalid_conditional("[[ x == a? && x && x -eq y z ]]");
+}
+
+static bool round19_controls(void) {
+  /* Do not expand the semantic support boundary of ordinary command words. */
+  const char *ordinary = "echo $@(a|b)";
+  CHECK(shell_parse_draft(ordinary, strlen(ordinary), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  const char *valid = "[[ x == a? && -n y ]]";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, valid, strlen(valid), NULL));
+  CHECK(shell_tokenizer_next(&state, &token) && !state.conditional_invalid);
+  CHECK(shell_tokenizer_syntax_status(valid, strlen(valid), true) == SHELL_OK);
+  CHECK(shell_parse_draft(valid, strlen(valid), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  const char *incomplete = "[[ x == a? &&";
+  CHECK(shell_parse_draft(incomplete, strlen(incomplete), NULL, &draft) ==
+        SHELL_SOURCE_UNSUPPORTED);
+  const char *child = "case $@(a$(|)) in x) :;; esac";
+  CHECK(shell_tokenizer_syntax_status(child, strlen(child), true) ==
+        SHELL_EPARSE);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"round19 condition extra_word", round19_condition_extra_word},
+      {"round19 condition semicolon", round19_condition_semicolon},
+      {"round19 condition ampersand", round19_condition_ampersand},
+      {"round19 condition extra_closer", round19_condition_extra_closer},
+      {"round19 condition missing_group_closer",
+       round19_condition_missing_group_closer},
+      {"round19 condition group_extra_word",
+       round19_condition_group_extra_word},
+      {"round19 condition group_boolean_closer",
+       round19_condition_group_boolean_closer},
+      {"round19 condition orphan_pipe", round19_condition_orphan_pipe},
+      {"round19 condition orphan_semicolon",
+       round19_condition_orphan_semicolon},
+      {"round19 condition comparison_extra_word",
+       round19_condition_comparison_extra_word},
+      {"round19 condition nested_group_closer",
+       round19_condition_nested_group_closer},
+      {"round19 condition orphan_closer", round19_condition_orphan_closer},
+      {"round19 condition negated_orphan_closer",
+       round19_condition_negated_orphan_closer},
+      {"round19 condition numeric_extra_word",
+       round19_condition_numeric_extra_word},
+      {"round19 controls", round19_controls},
       {"received heredoc expansion features",
        test_received_heredoc_expansion_features},
       {"array assignment quote metadata", test_array_assignment_quote_metadata},
@@ -13742,6 +14184,72 @@ int main(void) {
       {"loop pathname word roles", loop_pathname_word_roles},
       {"empty compound pipeline background",
        empty_compound_pipeline_background},
+      {"round18 conditional single quote", round18_conditional_single_quote},
+      {"round18 conditional unary double quote",
+       round18_conditional_unary_double_quote},
+      {"round18 conditional ansi quote", round18_conditional_ansi_quote},
+      {"round18 conditional file operand", round18_conditional_file_operand},
+      {"round18 conditional variable name", round18_conditional_variable_name},
+      {"round18 conditional terminal operand",
+       round18_conditional_terminal_operand},
+      {"round18 conditional left comparison",
+       round18_conditional_left_comparison},
+      {"round18 conditional right comparison",
+       round18_conditional_right_comparison},
+      {"round18 conditional numeric operand",
+       round18_conditional_numeric_operand},
+      {"round18 conditional file comparison",
+       round18_conditional_file_comparison},
+      {"round18 conditional quoted pattern member",
+       round18_conditional_quoted_pattern_member},
+      {"round18 conditional extglob member",
+       round18_conditional_extglob_member},
+      {"round18 conditional regex operand", round18_conditional_regex_operand},
+      {"round18 conditional parameter operand",
+       round18_conditional_parameter_operand},
+      {"round18 conditional parameter escape",
+       round18_conditional_parameter_escape},
+      {"round18 conditional escaped space", round18_conditional_escaped_space},
+      {"round18 conditional escaped pattern",
+       round18_conditional_escaped_pattern},
+      {"round18 conditional quoted escape", round18_conditional_quoted_escape},
+      {"round18 conditional boolean group", round18_conditional_boolean_group},
+      {"round18 conditional boolean group escape",
+       round18_conditional_boolean_group_escape},
+      {"round18 conditional literal backslash",
+       round18_conditional_literal_backslash},
+      {"round18 conditional trailing continuation",
+       round18_conditional_trailing_continuation},
+      {"round18 conditional unary continuation",
+       round18_conditional_unary_continuation},
+      {"round18 conditional comparison continuation",
+       round18_conditional_comparison_continuation},
+      {"round18 conditional boolean continuation",
+       round18_conditional_boolean_continuation},
+      {"round18 conditional boolean trivia",
+       round18_conditional_boolean_trivia},
+      {"round18 conditional leading trivia",
+       round18_conditional_leading_trivia},
+      {"round18 operand group", round18_operand_group},
+      {"round18 operand pipeline", round18_operand_pipeline},
+      {"round18 operand background", round18_operand_background},
+      {"round18 operand heredoc", round18_operand_heredoc},
+      {"round18 operand herestring", round18_operand_herestring},
+      {"round18 operand combined redirect", round18_operand_combined_redirect},
+      {"round18 operand combined append", round18_operand_combined_append},
+      {"round18 operand star parameter", round18_operand_star_parameter},
+      {"round18 operand status parameter", round18_operand_status_parameter},
+      {"round18 operand pid parameter", round18_operand_pid_parameter},
+      {"round18 operand continued parameter",
+       round18_operand_continued_parameter},
+      {"round18 operand quoted child", round18_operand_quoted_child},
+      {"round18 operand nested glob", round18_operand_nested_glob},
+      {"round18 operand equality", round18_operand_equality},
+      {"round18 operand inequality", round18_operand_inequality},
+      {"round18 operand nested command", round18_operand_nested_command},
+      {"round18 operand nested process", round18_operand_nested_process},
+      {"round18 operand nested quoted", round18_operand_nested_quoted},
+      {"round18 operand nested parameter", round18_operand_nested_parameter},
   };
   unsigned failures = 0;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

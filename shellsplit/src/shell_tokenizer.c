@@ -894,15 +894,18 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
   size_t pathname_suppressed_until = 0;
   bool in_single_quotes = false;
   bool in_double_quotes = false;
+  const bool command_context = context == FAST_FEATURE_COMMAND_BODY ||
+                               context == FAST_FEATURE_COMMAND_TAIL;
   /* Nested command bodies are shell source with deferred documents, not a
    * single word. Preserve each body's own quoting rules and keep its raw
    * bytes out of the surrounding command-feature walk. */
   shell_heredoc_body_span_t bodies[SHELL_MAX_SUBCOMMANDS];
   uint32_t body_count = 0, next_body = 0;
   /* A later incomplete frame does not invalidate earlier complete bodies. */
-  (void)shell_tokenizer_collect_heredoc_body_spans(
-      p, len, bodies, SHELL_MAX_SUBCOMMANDS, &body_count, true,
-      *features & FAST_FEATURE_ACTIVE_PATTERNS_ONLY);
+  if (command_context)
+    (void)shell_tokenizer_collect_heredoc_body_spans(
+        p, len, bodies, SHELL_MAX_SUBCOMMANDS, &body_count, true,
+        *features & FAST_FEATURE_ACTIVE_PATTERNS_ONLY);
   fast_array_context_t array_context;
   fast_array_context_init(&array_context, p, len, allow_initial_time);
   bool suppress_word_patterns = context == FAST_FEATURE_CONDITIONAL_WORD ||
@@ -968,7 +971,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
            after >= array_context.token.position + array_context.token.length))
         pathname_suppressed_until = after;
     }
-    if (!in_single_quotes && !in_double_quotes && c == '[' &&
+    if (command_context && !in_single_quotes && !in_double_quotes && c == '[' &&
         fast_lexical_token_at(&array_context, i) &&
         array_context.token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       shell_conditional_t condition = shell_conditional_parse(p, len, i);
@@ -984,7 +987,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       i = (uint32_t)condition.after;
       continue;
     }
-    if (!in_single_quotes && !in_double_quotes && c == '(' &&
+    if (command_context && !in_single_quotes && !in_double_quotes && c == '(' &&
         fast_lexical_token_at(&array_context, i) &&
         array_context.token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
       *features |= SHELL_FEAT_ARITH;
@@ -998,12 +1001,12 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       continue;
     }
 
-    if (!in_single_quotes && !in_double_quotes && c == '#' &&
+    if (command_context && !in_single_quotes && !in_double_quotes && c == '#' &&
         !fast_lexical_token_contains(&array_context, i)) {
       i = (uint32_t)shell_source_line_end(p, len, i);
       continue;
     }
-    if (!in_single_quotes && !in_double_quotes && c == '<') {
+    if (command_context && !in_single_quotes && !in_double_quotes && c == '<') {
       size_t after = 0;
       if (shell_source_match_logical_punctuation(p, len, i, "<<<", &after)) {
         *features |= SHELL_FEAT_HERESTRING;
@@ -1034,7 +1037,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     }
     /* Case-clause terminators own their ampersand. In a nested body the
      * feature walk sees the raw punctuation, not a separate list operator. */
-    if (!in_single_quotes && !in_double_quotes && c == ';') {
+    if (command_context && !in_single_quotes && !in_double_quotes && c == ';') {
       size_t after;
       if (shell_source_match_logical_punctuation(p, len, i, ";;&", &after) ||
           shell_source_match_logical_punctuation(p, len, i, ";&", &after)) {
@@ -1042,7 +1045,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         continue;
       }
     }
-    if (!in_single_quotes && !in_double_quotes && c == '|') {
+    if (command_context && !in_single_quotes && !in_double_quotes && c == '|') {
       size_t after = shell_source_logical_following(p, len, i);
       if (after == len || p[after] != '|')
         *features |= SHELL_FEAT_PIPELINE;
@@ -1200,7 +1203,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       /* Probe assignment syntax only at a lexical assignment start, never at
        * every suffix of a long identifier. The context advances monotonically.
        */
-      if (fast_array_assignment_at(&array_context, i) &&
+      if (command_context && fast_array_assignment_at(&array_context, i) &&
           skip_array_assignment(p, len, i, &after, &subscript_start,
                                 &subscript_after, &value_start, &value_after)) {
         *features |= SHELL_FEAT_ARRAY;
@@ -1249,7 +1252,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     /* Duplication and clobber redirects own their second punctuation byte,
      * including across escaped line endings. Neither is a list operator. */
     size_t duplication = 0;
-    if (!in_double_quotes && (c == '<' || c == '>') &&
+    if (command_context && !in_double_quotes && (c == '<' || c == '>') &&
         (shell_source_logical_next_is(p, len, i, '&', &duplication) ||
          (c == '>' &&
           shell_source_logical_next_is(p, len, i, '|', &duplication)))) {
@@ -1257,7 +1260,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       continue;
     }
     size_t combined_redirect = 0;
-    if (!in_double_quotes && c == '&' &&
+    if (command_context && !in_double_quotes && c == '&' &&
         shell_source_logical_next_is(p, len, i, '>', &combined_redirect)) {
       *features |= SHELL_FEAT_COMBINED_REDIRECT;
       size_t after = combined_redirect + 1;
@@ -1305,7 +1308,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
         break;
       }
     }
-    if (!in_double_quotes && c == '{') {
+    if (command_context && !in_double_quotes && c == '{') {
       size_t operator_position = 0;
       if (fast_lexical_token_at(&array_context, i) &&
           fast_token_is_redirection(&array_context.token) &&
@@ -1335,7 +1338,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     }
     bool arithmetic_paren =
         i > 1 && p[i - 1] == '(' && (p[i - 2] == '$' || p[i - 2] == '(');
-    if (!in_double_quotes && c == '(' && !arithmetic_paren &&
+    if (command_context && !in_double_quotes && c == '(' && !arithmetic_paren &&
         !(i > 0 && (p[i - 1] == '$' || p[i - 1] == '<' || p[i - 1] == '>')) &&
         !(fast_lexical_token_at(&array_context, i) &&
           array_context.token_noncommand_paren))
@@ -1412,7 +1415,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
       }
       break;
     case '&':
-      if (!in_double_quotes) {
+      if (command_context && !in_double_quotes) {
         // `&&` is one operator, including across escaped line endings, so
         // neither of its bytes is a background operator.
         size_t after = 0;
