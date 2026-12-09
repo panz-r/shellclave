@@ -21961,6 +21961,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
     cursor = shell_source_skip_inline_continuations(source, end, child->end);
     if (cursor < end && source[cursor] == ';')
       cursor++;
+    else if (cursor < end && source[cursor] != '\n' && source[cursor] != '#')
+      return SHELL_DEP_EPARSE;
   }
   return dep_loop_compile_segment(script, cursor, end, repeats, transfer);
 }
@@ -22273,20 +22275,11 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t dep_standalone_loop_graph(
                               .spans = spans,
                               .span_count = count,
                               .remaining = DEP_SCRIPT_UNROLL_LIMIT};
-  size_t next = opening;
-  while (script.next_span < count) {
-    const shell_loop_span_t *span = &spans[script.next_span];
-    if (span->start != next)
-      return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
-    shell_dep_error_t status = dep_loop_compile(&script, 1);
-    if (status != SHELL_DEP_OK)
-      return dep_stop_graph_construction(out, status);
-    next = shell_source_skip_inline_continuations(cmd, length, span->end);
-    if (next < length && cmd[next] == ';')
-      next++;
-    next = shell_source_skip_list_trivia(cmd, length, next);
-  }
-  if (next != length || script.remaining == DEP_SCRIPT_UNROLL_LIMIT)
+  shell_dep_error_t compiled = dep_loop_compile_list(&script, opening, length,
+                                                     1, DEP_LOOP_TRANSFER_NONE);
+  if (compiled != SHELL_DEP_OK)
+    return dep_stop_graph_construction(out, compiled);
+  if (script.next_span != count || script.remaining == DEP_SCRIPT_UNROLL_LIMIT)
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
   shell_dep_scalar_assignment_t *assignments = NULL;
   if (script.assignment_count) {
