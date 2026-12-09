@@ -8231,11 +8231,108 @@ static bool audit_static_value_nul_search_work(void) {
   return true;
 }
 
+/* Resource failures must not turn a known redirect operand into the entire
+ * remaining input, even when the draft retains diagnostic records. */
+static bool heredoc_draft_delimiter_replay_exhaustion(void) {
+  static const char source[] = "cat <<EOF\nx\nEOF\nnext";
+  size_t length = sizeof(source) - 1;
+  for (size_t budget = 1; budget <= 300; ++budget) {
+    CHECK(shell_source_operation_begin_owned(source, length));
+    shell_source_work_limit(budget);
+    shell_source_status_t status =
+        shell_parse_draft(source, length, NULL, &draft);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    if (!exhausted)
+      continue;
+    CHECK(status == SHELL_SOURCE_TRUNCATED && !draft.prefix_length);
+    for (uint32_t i = 0; i < draft.heredoc_count; ++i) {
+      const shell_source_heredoc_t *doc = &draft.heredocs[i];
+      if (doc->redirect != UINT32_MAX) {
+        CHECK(doc->delimiter_word.start == 6);
+        CHECK(doc->delimiter_word.length == 3);
+      }
+    }
+  }
+  CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+        SHELL_SOURCE_COMPLETE);
+  CHECK(draft.heredoc_count == 1 && draft.heredocs[0].complete &&
+        draft.heredocs[0].confirmed_length == 2);
+  return true;
+}
+
+static bool heredoc_unprepared_body_not_confirmed(void) {
+  static const char source[] = "'EOF'\nx\nEOF\nnext";
+  size_t length = sizeof(source) - 1;
+  shell_source_pending_heredoc_t pending = {.word = source, .word_length = 5};
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, length));
+    shell_source_work_limit(enough ? 32000 : 1);
+    shell_source_heredoc_frame_t frame =
+        shell_source_frame_heredoc(source, length, 6, &pending);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(frame.complete && frame.confirmed_end == 8 && frame.body_end == 8);
+    else
+      CHECK(!frame.complete && frame.confirmed_end == 6 &&
+            frame.body_end == length);
+  }
+  return true;
+}
+
+/* More extglob boundaries than the bounded operation index can retain.
+ * A work stop during the fill can change the quote classification on a
+ * cache miss, leaving part of the measured allocation unwritten. */
+static bool heredoc_decode_fill_exhaustion(void) {
+  enum { repetitions = 5000, length = 7 * repetitions + 2 };
+  char *source = malloc(length);
+  unsigned char *workspace = malloc(3 * length + 100);
+  if (!source || !workspace) {
+    free(source);
+    free(workspace);
+    return false;
+  }
+  for (size_t i = 0; i < repetitions; ++i)
+    memcpy(source + 7 * i, "@('ab')", 7);
+  source[length - 2] = '\\';
+  source[length - 1] = '\n';
+  shell_source_pending_heredoc_t pending = {.word = source,
+                                            .word_length = length};
+  bool valid = true;
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    memset(workspace, 0xcc, 3 * length + 100);
+    shell_source_operation_begin(source, length);
+    shell_source_workspace_scope_t previous = shell_source_workspace_begin(
+        source, length, workspace, 3 * length + 100);
+    shell_source_work_limit(enough ? 2000000 : 133038);
+    shell_source_heredoc_delimiter_t delimiter = {0};
+    bool ok = shell_source_prepare_heredoc(&pending, &delimiter);
+    bool exhausted = shell_source_work_exhausted();
+    valid = valid && exhausted == !enough && ok == !!enough;
+    if (ok && enough)
+      valid = valid && !delimiter.quoted && delimiter.length == length - 2 &&
+              !memcmp(source, delimiter.bytes, length - 2);
+    shell_source_workspace_end(previous);
+    shell_source_operation_end();
+  }
+  free(workspace);
+  free(source);
+  CHECK(valid);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"heredoc draft delimiter replay exhaustion",
+       heredoc_draft_delimiter_replay_exhaustion},
+      {"heredoc unprepared body not confirmed",
+       heredoc_unprepared_body_not_confirmed},
+      {"heredoc decode fill exhaustion", heredoc_decode_fill_exhaustion},
       {"audit unfinished word range", audit_unfinished_word_range},
       {"audit heredoc delimiter frame work",
        audit_heredoc_delimiter_frame_work},
