@@ -27823,6 +27823,27 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         const shell_dep_edge_t *edge = &g->edges[i];
         if (edge->type == SHELL_EDGE_AND || edge->type == SHELL_EDGE_OR)
           external_sequence = false;
+        /* A direct, unnegated cd with one absolute operand may fail without
+         * changing CWD. A sequence joins both outcomes, while OR selects
+         * failure. Neither may establish a different definite identity. */
+        if (!complex_streams && command_count == 2 &&
+            (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_OR) &&
+            g->nodes[edge->from].type == SHELL_NODE_CMD &&
+            g->nodes[edge->to].type == SHELL_NODE_CMD &&
+            index.cwd_transitions[edge->from] &&
+            !index.list_predecessors[edge->from]) {
+          const shell_dep_cmd_t *a = &g->nodes[edge->from].cmd;
+          const shell_dep_cmd_t *b = &g->nodes[edge->to].cmd;
+          dep_token_t target;
+          if (a->token_count == 2 && a->tokens[1][0] == '/' &&
+              !a->pipeline_negation_count &&
+              a->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+              dep_validation_effective_token(a, &target) &&
+              dep_token_static_equals(&target, "cd") && a->cwd_known &&
+              b->cwd_known && a->cwd_offset != b->cwd_offset)
+            dep_validation_error(&r, "CMD node %u: CWD contradicts cd failure",
+                                 edge->to);
+        }
         if ((edge->type != SHELL_EDGE_AND && edge->type != SHELL_EDGE_OR) ||
             g->nodes[edge->from].type != SHELL_NODE_CMD ||
             index.list_predecessors[edge->from] ||

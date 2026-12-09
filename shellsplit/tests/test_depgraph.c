@@ -19239,6 +19239,23 @@ TEST(validation_rejects_all_missing_plain_standard_routes) {
   pass_count++;
 }
 
+TEST(validation_rejects_cwd_certainty_after_cd_failure) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("cd /a && cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_AND);
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge].type = SHELL_EDGE_SEQ;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  graph.edges[edge].type = SHELL_EDGE_OR;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse_cwd("cd /a; cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse_cwd("cd /a || cat", "/base", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19266,6 +19283,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_literal_argument);
   RUN(validation_rejects_missing_empty_operand_comparison);
   RUN(validation_rejects_empty_noninitial_cwd);
+  RUN(validation_rejects_cwd_certainty_after_cd_failure);
   RUN(validation_rejects_all_missing_plain_standard_routes);
   RUN(validation_rejects_incorrect_replay_argument_value);
   RUN(validation_rejects_duplicate_single_field_replay_argument);
