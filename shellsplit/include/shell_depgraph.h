@@ -888,17 +888,29 @@ typedef struct {
   uint32_t before_ordinal;
 } shell_dep_scalar_assignment_t;
 
+/* Abstract entry facts constrain the same ordinary scalar domain. EXACT
+ * retains the original byte-span convention; the other kinds require NULL
+ * value and zero length. No abstract fact supplies a substitute byte string. */
+typedef enum {
+  SHELL_DEP_SCALAR_EXACT = 0, /* Known bytes, or explicitly absent. */
+  SHELL_DEP_SCALAR_PRESENT,   /* Set, contents (including empty) unknown. */
+  SHELL_DEP_SCALAR_NONEMPTY,  /* Set and nonempty, contents unknown. */
+  SHELL_DEP_SCALAR_NULLISH,   /* Either absent or set to the empty string. */
+} shell_dep_scalar_fact_kind_t;
+
 /* An application-proved scalar fact at the shell entry boundary (after
  * shell startup), not a script assignment. name and value are byte spans.
- * A NULL value with value_len == 0 explicitly establishes absence; a non-NULL
- * zero-length value establishes a set but empty scalar. Omitted names are
- * UNKNOWN, never implicitly unset. Only ordinary scalar identifiers are
- * admitted; variable attributes and shell startup effects are not inferred. */
+ * For EXACT, NULL with value_len == 0 explicitly establishes absence; a
+ * non-NULL zero-length value establishes a set but empty scalar. For other
+ * kinds, value must be NULL and value_len zero. Omitted names are UNKNOWN,
+ * never implicitly unset. Only ordinary scalar identifiers are admitted;
+ * variable attributes and shell startup effects are not inferred. */
 typedef struct {
   const char *name;
   const char *value;
   uint32_t name_len;
   uint32_t value_len;
+  shell_dep_scalar_fact_kind_t kind; /* Zero preserves exact fact semantics. */
 } shell_dep_entry_scalar_t;
 
 typedef struct {
@@ -1472,16 +1484,18 @@ typedef struct {
  * workspace.
  * The graph entry points admit bounded scripts beginning with a loop. Stable
  * simple lists can follow or separate compounds. Explicit `for NAME in`
- * lists must be literal. An empty list skips the body without assigning NAME.
+ * lists may include words proved to yield one field from the pre-loop state.
+ * An empty list skips the body without assigning NAME.
  * A script must reach at least one command. Guards in `while`, `until`,
- * `if` and `elif` are sequential lists ending in `true`, `false` or `:`.
- * The guard may negate its final command. An entering `while` or `until`
- * body must reach a `break`. Reached branches can transfer control to their
- * nearest loop with `break` or `continue`, optionally with a static decimal
- * level equal to one. Reached commands must preserve parent shell state. A word
- * may concatenate literal text and up to 16 expansion fragments under ordinary
- * quoting. Known scalars support literal default and alternate operands, ASCII
- * length and substring operations, and literal prefix and suffix removal.
+ * `if` and `elif` are sequential lists ending in `true`, `false`, `:` or
+ * a supported `test` or `[` expression with a provable result. The guard may
+ * negate its final command. An entering `while` or `until` body must reach a
+ * `break`. Reached branches can transfer control to their nearest loop with
+ * `break` or `continue`, optionally with a static decimal level equal to one.
+ * Reached commands must preserve parent shell state. A word may concatenate
+ * literal text and up to 16 expansion fragments under ordinary quoting. Known
+ * scalars support literal default and alternate operands, ASCII length and
+ * substring operations, and literal prefix and suffix removal.
  * Substring indices are nonnegative decimal integers bounded by UINT32_MAX.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
  * reads or writes. Unprotected bytes must be inert under default IFS and
@@ -1491,8 +1505,9 @@ typedef struct {
  * starts with Bash's default IFS and inherited standard descriptors. SEQ edges
  * join the lowered command segments, including executed guards and loop
  * transfers. Compound exit-status consumers remain outside the lowered subset.
- * A script requiring more than 16 iterations per loop or more than 64 lowered
- * command stages across all depths returns SHELL_DEP_EUNMODELED. The shared
+ * A script requiring more than 16 iterations for one loop entry, more than 64
+ * visits to one lexical loop across enclosing iterations, or more than 64
+ * lowered command stages returns SHELL_DEP_EUNMODELED. The shared
  * compound span inventory, work and graph limits still apply and can return
  * SHELL_DEP_ETRUNC. A loop graph is published only on success. Resolved path
  * arguments may borrow bytes from the workspace. Keep the workspace alive and
@@ -1530,15 +1545,23 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * facts do not override it. Unknown reached guard operands return EUNMODELED
  * with no graph; unknown ordinary expansions also fail closed, except
  * value-independent selections such as an empty alternate operand (${name+} or
- * ${name:+}). Explicitly absent variables may be used with the supported
- * default/alternate operators, not direct expansion or substring/length/trim
- * operators. A loop assignment replaces the fact. The combined number of entry
- * names and reached assigned names is bounded by SHELL_MAX_GROUPS. An explicit
- * for list may contain words proved to yield one field, evaluated against the
- * state before any iteration assignment. Values, work and output remain
- * workspace/budget limited. Only complete successful graphs borrow
- * entry_scalars; on failure the pointer and count are cleared. Do not use a
- * graph with entry assumptions for a different entry state. Existing
+ * ${name:+}). Abstract facts permit only expressions proved to have the same
+ * bytes and field count for every represented scalar state: PRESENT selects
+ * ${name+word}; NONEMPTY also selects ${name:+word}; NULLISH selects
+ * ${name:-word}, ${name:+word} (empty), or ${name-} (empty). A known-present
+ * zero-length substring is empty regardless of its contents. Presence guards
+ * can use PRESENT and NONEMPTY; NULLISH alone does not determine presence. No
+ * abstract value is rendered as argv, and unknown status or argument bytes fail
+ * closed. An EXACT replay describes reached commands and argument bytes, not a
+ * fully concrete entry environment. Explicitly absent variables may be used
+ * with the supported default/alternate operators, not direct expansion or
+ * substring/length/trim operators. A loop assignment replaces the fact. The
+ * combined number of entry names and reached assigned names is bounded by
+ * SHELL_MAX_GROUPS. An explicit for list may contain words proved to yield one
+ * field, evaluated against the state before any iteration assignment. Values,
+ * work and output remain workspace/budget limited. Only complete successful
+ * graphs borrow entry_scalars; on failure the pointer and count are cleared. Do
+ * not use a graph with entry assumptions for a different entry state. Existing
  * source-only entry points do not consume these facts; they retain their
  * unknown-entry behavior. All other graph storage, source, and executor
  * preconditions apply. */

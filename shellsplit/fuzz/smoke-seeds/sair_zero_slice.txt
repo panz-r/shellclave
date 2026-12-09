@@ -1,0 +1,1 @@
+for x in a b; do cat "p/${x:4294967295:0}file"; done

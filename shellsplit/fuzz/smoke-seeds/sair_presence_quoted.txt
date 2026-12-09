@@ -1,0 +1,1 @@
+for x in a b; do if [ -v "x" ]; then cat "p/$x"; fi; done

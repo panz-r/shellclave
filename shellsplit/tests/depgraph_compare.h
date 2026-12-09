@@ -212,7 +212,8 @@ static inline SHELL_NONNULL(1, 2) bool shellsplit_test_graph_equal(
   for (uint32_t i = 0; i < a->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *x = &a->entry_scalars[i];
     const shell_dep_entry_scalar_t *y = &b->entry_scalars[i];
-    if (x->name_len != y->name_len || x->value_len != y->value_len ||
+    if (x->kind != y->kind || x->name_len != y->name_len ||
+        x->value_len != y->value_len ||
         (x->value != NULL) != (y->value != NULL) ||
         memcmp(x->name, y->name, x->name_len) ||
         (x->value && memcmp(x->value, y->value, x->value_len))) {
