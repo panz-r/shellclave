@@ -5560,6 +5560,8 @@ TEST(descriptor_metadata_scaling) {
        SHELLSPLIT_TEST_WORK_PROCESS_ROUTES, 16},
       {"", "cat < <(printf x) < <(printf ignored >/dev/null); ", "",
        SHELLSPLIT_TEST_WORK_PROCESS_ROUTES, 16},
+      {"", "cat < <(printf x) <a; ", "",
+       SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION, 16},
       {"", "time true; ", "", SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES, 32},
       {"", "time { true; }; ", "", SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES, 32},
       {"", "time exec 2>&1; ", "", SHELLSPLIT_TEST_WORK_TIME_BOUNDARIES, 32},
@@ -11415,6 +11417,47 @@ TEST(overwritten_process_input_retains_raw_pipe) {
   limits.max_edges = 5;
   ASSERT(shell_dep_graph_parse(limited, strlen(limited), ".", &limits,
                                &graph) == SHELL_DEP_ETRUNC);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(replaced_process_redirect_retains_child_pipe) {
+  static const char *const sources[] = {"cat < <(printf x) <a",
+                                        "cat < <(printf x) 0<&-",
+                                        "{ cat; } < <(printf x) <a"};
+  shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); j++) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int endpoint = find_endpoint(&graph);
+    ASSERT(endpoint >= 0 && count_type(&graph, SHELL_NODE_ENDPOINT) == 1 &&
+           graph.nodes[endpoint].endpoint.reserved == 2);
+    int child = find_cmd_tokens(&graph, "printf", "x");
+    ASSERT(child >= 0 &&
+           has_edge_fds(&graph, SHELL_EDGE_WRITE, (uint32_t)child,
+                        (uint32_t)endpoint, 1, SHELL_DEP_FD_NONE));
+    unsigned uses = 0;
+    for (uint32_t i = 0; i < graph.edge_count; i++) {
+      const shell_dep_edge_t *edge = &graph.edges[i];
+      if (edge->from == (uint32_t)endpoint || edge->to == (uint32_t)endpoint)
+        uses++;
+    }
+    ASSERT(uses == 1 && count_edge_type(&graph, SHELL_EDGE_SUBST) == 0);
+  }
+  /* An alias can keep a single direct producer's pipe live. Do not invent a
+   * second raw pipe when the original fd has been replaced. */
+  ASSERT(parse("cat < <(cat) 3<&0 <a", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(count_type(&graph, SHELL_NODE_ENDPOINT) == 0);
+  int parent = find_nth_cmd(&graph, 0), child = find_nth_cmd(&graph, 1);
+  ASSERT(parent >= 0 && child >= 0 &&
+         has_edge_fds(&graph, SHELL_EDGE_SUBST, (uint32_t)child,
+                      (uint32_t)parent, 1, 3));
+  /* A capacity stop must never publish an invalid orphaned collector. */
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.max_nodes = 3;
+  ASSERT(shell_dep_graph_parse(sources[0], strlen(sources[0]), "/workspace",
+                               &limits, &graph) == SHELL_DEP_ETRUNC);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
@@ -20502,6 +20545,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_split_setup_descriptor);
   RUN(validation_rejects_unmarked_transient_input_documents);
   RUN(overwritten_process_input_retains_raw_pipe);
+  RUN(replaced_process_redirect_retains_child_pipe);
   RUN(raw_process_pipe_named_reader_validates);
   RUN(resolved_input_error_clears_previous_status);
   RUN(validation_rejects_duplicate_document_setup_directions);
