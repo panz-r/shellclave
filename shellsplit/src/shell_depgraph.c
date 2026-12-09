@@ -5714,33 +5714,6 @@ static bool dep_expression_command(const shell_dep_graph_t *g, uint32_t node) {
           g->nodes[node].cmd.kind == SHELL_COMMAND_CONDITIONAL);
 }
 
-/* An arithmetic or conditional command has no argv and cannot perform generic
- * READ/WRITE/APPEND or redirected SUBST byte flow; when capacity truncation
- * exits before descriptor routing runs, convert raw syntactic redirect edges
- * on such commands into FD_OPEN setup edges so the partial graph satisfies
- * the public contract. Copied child nodes have no local range and their
- * effective diagnostic routes have already been resolved. */
-static SHELL_NONNULL(1, 2) void dep_convert_expression_io_to_fd_open(
-    shell_dep_graph_t *out, const uint32_t *node_range) {
-  for (uint32_t edge = 0; edge < out->edge_count; edge++) {
-    shell_dep_edge_t *e = &out->edges[edge];
-    if ((e->type == SHELL_EDGE_READ ||
-         (e->type == SHELL_EDGE_SUBST && e->flags == SHELL_DEP_EDGE_FLAG_NONE &&
-          e->target_fd != SHELL_DEP_FD_NONE)) &&
-        node_range[e->to] != UINT32_MAX && dep_expression_command(out, e->to)) {
-      e->type = SHELL_EDGE_FD_OPEN;
-      e->flags = SHELL_DEP_EDGE_FLAG_NONE;
-    } else if ((e->type == SHELL_EDGE_WRITE || e->type == SHELL_EDGE_APPEND) &&
-               node_range[e->from] != UINT32_MAX &&
-               dep_expression_command(out, e->from)) {
-      e->flags = e->type == SHELL_EDGE_APPEND
-                     ? SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND
-                     : SHELL_DEP_EDGE_FLAG_NONE;
-      e->type = SHELL_EDGE_FD_OPEN;
-    }
-  }
-}
-
 static SHELL_NONNULL(1, 3) int dep_fd_import_use_compare(const void *context,
                                                          uint32_t index,
                                                          const void *key) {
@@ -19944,7 +19917,6 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   bool prebuilt_group_tail[SHELL_MAX_SUBCOMMANDS] = {false};
   dep_group_redirect_event_t group_events[SHELL_DEP_MAX_EDGES];
   uint32_t group_event_count = 0;
-  bool prebuilt_group_heredoc = false;
   for (uint32_t si = 0; si < fast_result.count; si++) {
     const shell_range_t *range = &fast_result.cmds[si];
     if ((range->type & (SHELL_TYPE_HEREDOC | SHELL_TYPE_HERESTRING)) != 0)
@@ -20187,7 +20159,6 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                        fd_name_len);
     }
     hd->document_built = true;
-    prebuilt_group_heredoc = true;
     if (!hd->literal && content_length != 0 &&
         !dep_group_event_append(
             group_events, &group_event_count,
@@ -20587,18 +20558,11 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     bool is_export = effective_builtin &&
                      dep_token_static_equals(effective_builtin, "export");
 
-    if (out->node_count >= max_nodes) {
-      /* Earlier substitutions may still have private route markers awaiting
-       * final resolution. Compound redirects have also been prebuilt before
-       * entry evaluation: their provisional edges may represent failed or
-       * unreached setup. Neither is safe to publish before reconciliation. */
-      if (process_routes.private_edges || group_event_count ||
-          prebuilt_group_heredoc)
-        return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-      dep_convert_expression_io_to_fd_open(out, node_range);
-      out->status |= SHELL_DEP_STATUS_TRUNCATED;
-      return SHELL_DEP_ETRUNC;
-    }
+    /* The retained prefix still contains provisional syntactic redirect
+     * edges. Descriptor routing has not reconciled them with later opens,
+     * moves and closures, so they cannot be published as byte dependencies. */
+    if (out->node_count >= max_nodes)
+      return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
 
     uint32_t cmd_node_idx = out->node_count;
     shell_dep_node_t *node = &out->nodes[out->node_count++];

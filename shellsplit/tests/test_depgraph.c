@@ -6312,13 +6312,13 @@ TEST(limit_matrix) {
     uint32_t edge_count;
     uint32_t command_tokens;
   } cases[] = {
-      {"cmd1 ; cmd2", {1, 8, 8, 0, NULL, 0}, SHELL_DEP_ETRUNC, 1, 0, 1},
-      {"((1)) >out; cmd2", {2, 4, 2, 0, NULL, 0}, SHELL_DEP_ETRUNC, 2, 1, 0},
+      {"cmd1 ; cmd2", {1, 8, 8, 0, NULL, 0}, SHELL_DEP_ETRUNC, 0, 0, 0},
+      {"((1)) >out; cmd2", {2, 4, 2, 0, NULL, 0}, SHELL_DEP_ETRUNC, 0, 0, 0},
       {"[[ -n x ]] <in >>out; cmd2",
        {3, 4, 2, 0, NULL, 0},
        SHELL_DEP_ETRUNC,
-       3,
-       2,
+       0,
+       0,
        0},
       {"echo hi > out.txt", {8, 0, 8, 0, NULL, 0}, SHELL_DEP_ETRUNC, 0, 0, 0},
       {"echo hello", {8, 8, 1, 0, NULL, 0}, SHELL_DEP_ETRUNC, 1, 0, 1},
@@ -14786,6 +14786,11 @@ TEST(truncated_recursive_expression_diagnostics_are_flow) {
     ASSERT(shell_dep_graph_parse(cases[i].source, strlen(cases[i].source), ".",
                                  &limits, &graph) == SHELL_DEP_ETRUNC);
     ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(graph.node_count == 0 && graph.edge_count == 0 &&
+           graph.cwd_buf.len == 0);
+    /* The complete graph still distinguishes child diagnostics from setup. */
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
     bool diagnostic = false;
     for (uint32_t j = 0; j < graph.edge_count; ++j) {
       const shell_dep_edge_t *edge = &graph.edges[j];
@@ -19806,6 +19811,13 @@ TEST(truncation_argv_startup_cwd_alias) {
   pass_count++;
 }
 
+TEST(truncation_unreconciled_prefix_routes) {
+  check_document_capacity_stop("cat <a <b; cat", 3, SHELL_DEP_MAX_EDGES);
+  check_document_capacity_stop("cat <a 0<&-; cat", 2, SHELL_DEP_MAX_EDGES);
+  check_document_capacity_stop("cat >a 1>&-; cat", 2, SHELL_DEP_MAX_EDGES);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19951,6 +19963,7 @@ int main(int argc, char **argv) {
   RUN(truncation_zero_argv_named_binding);
   RUN(truncation_argv_startup_replay);
   RUN(truncation_argv_startup_cwd_alias);
+  RUN(truncation_unreconciled_prefix_routes);
   RUN(graph_pipeline_negation_parity);
   RUN(timed_empty_stage_connector_scope);
   RUN(document_prefix_preserves_conditional_looking_argv);
