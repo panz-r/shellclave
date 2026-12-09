@@ -22003,9 +22003,13 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       dep_compile_literal_guard(script, span, repeats, &success);
   if (status != SHELL_DEP_OK)
     return status;
-  if (success == (span->kind == SHELL_LOOP_WHILE))
-    return dep_loop_compile_list(script, span->body_start, span->body_end,
-                                 repeats, DEP_LOOP_TRANSFER_BREAK);
+  if (success == (span->kind == SHELL_LOOP_WHILE)) {
+    size_t body_end = span->break_end ? span->break_end : span->body_end;
+    status = dep_loop_compile_list(script, span->body_start, body_end, repeats,
+                                   DEP_LOOP_TRANSFER_BREAK);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
   dep_loop_skip_list(script, span->body_end);
   return SHELL_DEP_OK;
 }
@@ -22052,11 +22056,14 @@ static SHELL_NONNULL(1) shell_dep_error_t
   shell_dep_error_t status = dep_for_check_list(source, span);
   if (status != SHELL_DEP_OK)
     return status;
-  if (!span->literal_word_count)
-    return SHELL_DEP_EPARSE;
-  if (span->literal_word_count > DEP_SCRIPT_UNROLL_LIMIT / repeats)
+  if (!span->literal_word_count) {
+    dep_loop_skip_list(script, span->body_end);
+    return SHELL_DEP_OK;
+  }
+  size_t visits = span->break_end ? 1 : span->literal_word_count;
+  if (visits > DEP_SCRIPT_UNROLL_LIMIT / repeats)
     return SHELL_DEP_EUNMODELED;
-  repeats *= span->literal_word_count;
+  repeats *= visits;
   /* Each admitted lexical loop contributes at most the replay limit. */
   script->assignment_count += repeats;
 
@@ -22086,16 +22093,20 @@ static SHELL_NONNULL(1) shell_dep_error_t
   if (script->item_count == sizeof(script->items) / sizeof(*script->items))
     return SHELL_DEP_EUNMODELED;
   dep_loop_item_t *item = &script->items[script->item_count++];
-  size_t body_end = span->continue_end ? span->continue_end : span->body_end;
-  dep_loop_transfer_t transfer =
-      span->continue_end ? DEP_LOOP_TRANSFER_CONTINUE : DEP_LOOP_TRANSFER_NONE;
+  size_t body_end = span->break_end      ? span->break_end
+                    : span->continue_end ? span->continue_end
+                                         : span->body_end;
+  dep_loop_transfer_t transfer = span->break_end ? DEP_LOOP_TRANSFER_BREAK
+                                 : span->continue_end
+                                     ? DEP_LOOP_TRANSFER_CONTINUE
+                                     : DEP_LOOP_TRANSFER_NONE;
   status = dep_loop_compile_list(script, span->body_start, body_end, repeats,
                                  transfer);
   if (status == SHELL_DEP_OK) {
     dep_loop_skip_list(script, span->body_end);
     *item = (dep_loop_item_t){.after = script->item_count,
                               .variable = variable,
-                              .bindings = span->literal_word_count,
+                              .bindings = visits,
                               .values = list.values};
   }
   return status;

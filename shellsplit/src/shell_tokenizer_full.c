@@ -4038,8 +4038,8 @@ static shell_error_t shell_list_validate_substitutions(
       bool separator = shell_token_type_is_separator(token.type);
       bool for_header = for_phase != LIST_FOR_NONE;
       list_for_phase_t previous_for_phase = for_phase;
-      /* Record the earliest direct transfer only in its owning explicit
-       * for body. Do not cut at a command in an if, group, case, pipeline
+      /* Record the earliest direct transfer only in its owning loop
+       * body. Do not cut at a command in an if, group, case, pipeline
        * or nested loop, or at an argv word. The full walk still validates
        * the omitted source; lowering checks the reached prefix separately. */
       if (loops && loops->analysis && loop_count && !for_header && at_command &&
@@ -4052,15 +4052,25 @@ static shell_error_t shell_list_validate_substitutions(
         shell_loop_span_t *span =
             &loops->spans[loops->open_indices[loop_count - 1]];
         size_t after;
-        if (span->kind == SHELL_LOOP_FOR_LIST && !span->continue_end &&
-            shell_source_match_plain_word(input, input_length, token.position,
-                                          "continue", 8, &after)) {
-          size_t separator = shell_source_skip_inline_continuations(
-              input, input_length, after);
-          if (separator < input_length &&
-              (input[separator] == ';' || input[separator] == '\n' ||
-               input[separator] == '#'))
-            span->continue_end = after;
+        if (span->body_start && !span->continue_end && !span->break_end) {
+          bool is_break = shell_source_match_plain_word(
+              input, input_length, token.position, "break", 5, &after);
+          bool is_continue =
+              !is_break && span->kind == SHELL_LOOP_FOR_LIST &&
+              shell_source_match_plain_word(input, input_length, token.position,
+                                            "continue", 8, &after);
+          if (is_break || is_continue) {
+            size_t separator = shell_source_skip_inline_continuations(
+                input, input_length, after);
+            if (separator < input_length &&
+                (input[separator] == ';' || input[separator] == '\n' ||
+                 input[separator] == '#')) {
+              if (is_break)
+                span->break_end = after;
+              else
+                span->continue_end = after;
+            }
+          }
         }
       }
       if (end_context == SHELL_LIST_END_RECEIVED_CHILD && !for_header &&

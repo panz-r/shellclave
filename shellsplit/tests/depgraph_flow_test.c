@@ -2633,6 +2633,9 @@ static void check_sair_control_boundaries(void) {
   } ok[] = {
       {"for i in a; do :; done; echo after", 2, 1},
       {"for i in a; do :; done; echo middle; for j in b; do :; done", 3, 2},
+      {"for i in; do cat never; done; cat reached", 1, 0},
+      {"for i in a b; do echo break; cat reached; done", 4, 2},
+      {"for i in a b; do cat reached; break; cat never; done", 2, 1},
       {"for i in a b; do cat p/${i}/${i}.c; done", 2, 2},
       {"for i in a b; do echo \"$i\"; continue; cat no; done", 4, 2},
       {"for i in a; do continue; for z in b; do cat no; done; done", 1, 1},
