@@ -9910,6 +9910,24 @@ static bool conditional_angle_process_operand(void) {
   return true;
 }
 
+static bool strict_control_rejects_unmatched_conditional_closer(void) {
+  static const char *const invalid[] = {
+      "while :; do ]]; done",  "until :; do ]]; done", "for x; do ]]; done",
+      "select x; do ]]; done", "coproc { ]]; }",       "f() { ]]; }"};
+  static const char *const valid[] = {"f() { echo ]]; }",
+                                      "coproc { echo ]]; }",
+                                      "while :; do echo ]]; done",
+                                      "for x in ]]; do :; done",
+                                      "case x in ]]) :;; esac",
+                                      "f() { >]]; }",
+                                      "f() { ']]'; }"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    CHECK(strict_tokenizer_status(invalid[i], SHELL_EPARSE));
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
+    CHECK(strict_tokenizer_status(valid[i], SHELL_OK));
+  return true;
+}
+
 static bool strict_array_element_requires_bracket_frame(void) {
   static const char *const invalid[] = {"a=([1)", "a=(1 [2=foo)",
                                         "declare -a a=([1=x [2]=y)",
@@ -9969,6 +9987,8 @@ int main(void) {
   } cases[] = {
       {"unsupported unary retains grammar", unsupported_unary_retains_grammar},
       {"conditional angle process operand", conditional_angle_process_operand},
+      {"strict control rejects unmatched conditional closer",
+       strict_control_rejects_unmatched_conditional_closer},
       {"strict array element requires bracket frame",
        strict_array_element_requires_bracket_frame},
       {"round6 empty selector extent", audit_empty_selector_extent},
