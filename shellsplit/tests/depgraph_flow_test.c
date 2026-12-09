@@ -2211,7 +2211,7 @@ static void check_for_argument_boundaries(void) {
       {"for f in ''; do echo \"$f\"; done", false, SHELL_DEP_OK},
       {"for f in 'a b'; do echo $f; done", true, SHELL_DEP_EPARSE},
       {"for f in '*'; do echo $f; done", true, SHELL_DEP_EPARSE},
-      {"for f in a; do echo \"${f:-other}\"; done", true, SHELL_DEP_EPARSE},
+      {"for f in a; do echo \"${f:-other}\"; done", true, SHELL_DEP_OK},
       {"for f in a; do echo \"$f$g\"; done", true, SHELL_DEP_EPARSE},
       {"for f in a; do f=b; echo \"$f\"; done", true, SHELL_DEP_EPARSE},
       {"for f in a; do read f; echo \"$f\"; done", true, SHELL_DEP_EPARSE},
@@ -2733,7 +2733,7 @@ static void check_sair_control_boundaries(void) {
       "for i in a; do echo \"$i$unknown\"; done",
       "for i in 'a b'; do echo $i$i; done",
       "for i in 'a b'; do echo \"p/\"$i; done",
-      "for i in a; do echo \"$i${i:-other}\"; done",
+      "for i in a; do echo \"$i${i:=other}\"; done",
       "for i in a; do echo \"$i$(true)\"; done",
       /* The apparent continue is opaque here-document data, not a transfer. */
       "for i in a; do if false; then cat <<EOF; fi;\ncontinue\nEOF\ncat "

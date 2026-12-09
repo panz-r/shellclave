@@ -19237,7 +19237,8 @@ enum { DEP_LOOP_WORD_PARAMETER_LIMIT = 16 };
 
 typedef struct {
   shell_word_fragment_view_t fragments[DEP_LOOP_WORD_PARAMETER_LIMIT];
-  const shell_dep_for_binding_t *bindings[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  const char *values[DEP_LOOP_WORD_PARAMETER_LIMIT];
+  size_t lengths[DEP_LOOP_WORD_PARAMETER_LIMIT];
   size_t identities[DEP_LOOP_WORD_PARAMETER_LIMIT];
   size_t count, payload;
 } dep_loop_composition_t;
@@ -19271,6 +19272,39 @@ static SHELL_NONNULL(1, 4, 5, 6) bool dep_for_composition_gap(
   return true;
 }
 
+/* The only operator operands admitted here are inert ASCII literal bytes.
+ * Unknown entry variables are not assumed unset. With a known-set binding,
+ * '-' tests unsetness, ':' also tests nullness, and '+' selects the alternate
+ * word on the opposite predicate. No operand may execute or modify state. */
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) bool dep_for_parameter_operand(
+    const char *text, size_t length, const char **name, size_t *name_length,
+    char *op, const char **operand, size_t *operand_length) {
+  *op = 0;
+  *operand = text + length;
+  *operand_length = 0;
+  if (shell_source_word_parameter_name(text, length, name, name_length))
+    return true;
+  if (length < 5 || text[0] != '$' || text[1] != '{' ||
+      text[length - 1] != '}' ||
+      !(shell_ascii_alpha((unsigned char)text[2]) || text[2] == '_'))
+    return false;
+  size_t at = 3;
+  while (at < length - 1 &&
+         (shell_ascii_alnum((unsigned char)text[at]) || text[at] == '_'))
+    ++at;
+  *name = text + 2;
+  *name_length = at - 2;
+  bool colon = at < length - 1 && text[at] == ':';
+  at += colon;
+  if (at >= length - 1 || (text[at] != '-' && text[at] != '+'))
+    return false;
+  /* Uppercase-like tags distinguish the two null-testing forms. */
+  *op = text[at++] == '-' ? (colon ? 'D' : '-') : (colon ? 'A' : '+');
+  *operand = text + at;
+  *operand_length = length - 1 - at;
+  return dep_for_plain_bytes(*operand, *operand_length);
+}
+
 /* A plan is allocation-free: it can also replay the published scalar state
  * at the graph validation boundary without trusting cached argument bytes. */
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
@@ -19288,13 +19322,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   bool quoted_word = false;
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &parameter)) {
-    const char *name;
-    size_t name_length;
+    const char *name, *operand;
+    size_t name_length, operand_length;
+    char op;
     if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
         (parameter.quote && parameter.quote != '"') ||
-        !shell_source_word_parameter_name(word->start + parameter.start,
-                                          parameter.after - parameter.start,
-                                          &name, &name_length) ||
+        !dep_for_parameter_operand(
+            word->start + parameter.start, parameter.after - parameter.start,
+            &name, &name_length, &op, &operand, &operand_length) ||
         !dep_for_composition_gap(word->start, cursor, parameter.start, &quote,
                                  &quoted_word, &plan->payload, NULL, NULL) ||
         quote != parameter.quote)
@@ -19306,15 +19341,26 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     if (!binding)
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
-    if (!quote && (!default_ifs || !binding->word.loop_plain))
+    const char *selected = binding->word.first;
+    size_t selected_length = binding->word.first_length;
+    if (op == '+' || (op == 'A' && selected_length) ||
+        (op == 'D' && !selected_length)) {
+      selected = operand;
+      selected_length = operand_length;
+    } else if (op == 'A') {
+      selected_length = 0;
+    }
+    if (!quote && (!default_ifs || (selected == binding->word.first &&
+                                    !binding->word.loop_plain)))
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
-    if (binding->word.first_length > SIZE_MAX - plan->payload)
+    if (selected_length > SIZE_MAX - plan->payload)
       return SHELL_DEP_ETRUNC;
-    plan->payload += binding->word.first_length;
+    plan->payload += selected_length;
     size_t i = plan->count++;
     plan->fragments[i] = parameter;
-    plan->bindings[i] = binding;
+    plan->values[i] = selected;
+    plan->lengths[i] = selected_length;
     plan->identities[i] = binding->source_start;
     cursor = parameter.after;
   }
@@ -19338,8 +19384,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_for_composition_emit(
     const shell_word_fragment_view_t *fragment = &plan->fragments[i];
     (void)dep_for_composition_gap(word->start, cursor, fragment->start, &quote,
                                   &quoted_word, &length, emit, context);
-    const shell_dep_word_value_t *binding = &plan->bindings[i]->word;
-    emit(binding->first, binding->first_length, context);
+    emit(plan->values[i], plan->lengths[i], context);
     cursor = fragment->after;
   }
   (void)dep_for_composition_gap(word->start, cursor, word->len, &quote,

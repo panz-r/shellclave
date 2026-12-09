@@ -1461,6 +1461,7 @@ typedef struct {
  * `continue`, optionally with a static decimal level equal to one. Reached
  * commands must preserve parent shell state. A word can concatenate literal
  * text and up to 16 known scalar references under ordinary quoting.
+ * Known-set parameters admit inert default and alternate operands.
  * Unprotected bytes must be inert under default IFS and pathname expansion.
  * An unquoted result must contain at least one byte. Skipped lists remain
  * subject to strict syntax validation.

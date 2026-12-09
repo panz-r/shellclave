@@ -85,11 +85,12 @@ inline bool value_record(const shell_dep_word_value_t &value) {
 }
 
 /* Small independent reference evaluator for the admitted plain-reference
- * grammar. It has no production lexer/cache dependency. Return zero for
- * forms outside this test oracle (notably physical line continuations and
- * special parameter syntax), -1 for a recognized word with wrong/missing
- * bytes, and 1 for agreement. Compare directly against the retained payload
- * so repeated large values do not require another expanded allocation. */
+ * and literal-operand parameter grammar. It has no production lexer/cache
+ * dependency. Return zero for forms outside this test oracle (notably physical
+ * line continuations and special parameter syntax), -1 for a recognized word
+ * with wrong/missing bytes, and 1 for agreement. Compare directly against the
+ * retained payload so repeated large values do not require another expanded
+ * allocation. */
 inline int scalar_word(const char *word, size_t length,
                        const shell_dep_scalar_assignment_t *const *state,
                        const shell_dep_word_value_t *value) {
@@ -153,8 +154,24 @@ inline int scalar_word(const char *word, size_t length,
       while (p < end && subsequent(word[p]))
         ++p;
       size_t name_length = p - start;
-      if (braced && (p == end || word[p++] != '}'))
-        return 0;
+      bool colon = false;
+      char op = 0;
+      size_t operand_start = p, operand_length = 0;
+      if (braced) {
+        if (p < end && word[p] != '}') {
+          colon = word[p] == ':';
+          p += colon;
+          if (p == end || (word[p] != '-' && word[p] != '+'))
+            return 0;
+          op = word[p++];
+          operand_start = p;
+          while (p < end && plain(word[p]))
+            ++p;
+          operand_length = p - operand_start;
+        }
+        if (p == end || word[p++] != '}')
+          return 0;
+      }
       parameter = true;
       const shell_dep_scalar_assignment_t *binding = nullptr;
       for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
@@ -166,11 +183,19 @@ inline int scalar_word(const char *word, size_t length,
       if (!binding)
         equal = false;
       else {
+        const char *selected = binding->value;
+        size_t selected_length = binding->value_len;
+        const bool present = !colon || binding->value_len != 0;
+        if ((op == '-' && !present) || (op == '+' && present)) {
+          selected = word + operand_start;
+          selected_length = operand_length;
+        } else if (op == '+') {
+          selected_length = 0;
+        }
         if (!quoting &&
-            !std::all_of(binding->value, binding->value + binding->value_len,
-                         plain))
+            !std::all_of(selected, selected + selected_length, plain))
           return 0;
-        consume(binding->value, binding->value_len);
+        consume(selected, selected_length);
       }
     } else {
       if ((!quoting && !plain(c)) || c == '`' ||
@@ -630,6 +655,62 @@ inline example generate_transfers(uint8_t form, uint8_t values,
   }
   if (tail)
     ex.command({"echo", outer[visits - 1]});
+  return ex;
+}
+
+/* The known-set parameter operators have separate null/empty semantics.
+ * Construct the reference from the original values and the selected form,
+ * without consulting the production fragment scanner or composition cache. */
+inline example generate_parameters(uint8_t form, uint8_t values,
+                                   uint8_t counts) {
+  static const char *const ops[] = {":-", "-", ":+", "+"};
+  static const char *const inert[] = {"", "a", "p/b", "q_z"};
+  static const char *const quoted[] = {"",         "a b", "*",
+                                       "$literal", "p/b", "a'b"};
+  unsigned op = form & 3;
+  bool unquoted = form & 4, repeated = form & 8, guard = form & 16;
+  bool negate = form & 32, transfer = form & 64, stop = form & 128;
+  std::vector<std::string> outer;
+  for (unsigned i = 0; i < 1u + counts % 3; ++i)
+    outer.emplace_back(unquoted ? inert[(values + i) % 4]
+                                : quoted[(values + i) % 6]);
+  example ex;
+  ex.transfer = transfer;
+  ex.source = "for x in";
+  for (const auto &v : outer)
+    ex.source += " " + quote(v);
+  ex.source += "; do ";
+  if (guard)
+    ex.source += std::string("if echo \"guard/$x\"; ") +
+                 (negate ? "! false" : "true") + "; then ";
+  std::string parameter = "${x" + std::string(ops[op]) + "p/fallback}";
+  std::string word = "p/" + parameter + (repeated ? "-${x}" : "");
+  ex.source += (!guard && negate ? "! cat " : "cat ") +
+               (unquoted ? word : "\"" + word + "\"") + "; ";
+  if (transfer)
+    ex.source +=
+        stop ? "\"break\" '1'; cat never; " : "'continue' 1; cat never; ";
+  if (guard)
+    ex.source += "else cat never; fi; ";
+  ex.source += "done; echo \"$x\"";
+  size_t visits = transfer && stop ? 1 : outer.size();
+  for (size_t i = 0; i < visits; ++i) {
+    const auto &v = outer[i];
+    ex.assign("x", v);
+    if (guard) {
+      ex.command({"echo", "guard/" + v});
+      ex.command({negate ? "false" : "true"}, false, false, negate ? 1 : 0);
+    }
+    std::string selected = op == 0   ? (v.empty() ? "p/fallback" : v)
+                           : op == 1 ? v
+                           : op == 2 && v.empty() ? ""
+                                                  : "p/fallback";
+    ex.command({"cat", "p/" + selected + (repeated ? "-" + v : "")}, false,
+               false, !guard && negate ? 1 : 0);
+    if (transfer)
+      ex.command({stop ? "break" : "continue", "1"});
+  }
+  ex.command({"echo", outer[visits - 1]});
   return ex;
 }
 
