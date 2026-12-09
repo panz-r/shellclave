@@ -3346,7 +3346,8 @@ static shell_error_t shell_tokenizer_list_syntax_status_impl(
 static shell_error_t shell_list_validate_substitutions(
     const char *input, size_t input_length, size_t recursion_depth,
     bool require_complete, bool validate_received_structure,
-    shell_list_end_context_t end_context, shell_loop_spans_t *loops);
+    shell_list_end_context_t end_context, shell_loop_spans_t *loops,
+    bool *framed_cases);
 
 static shell_error_t shell_list_validate_substitution_content(
     const char *input, size_t input_length, size_t start, size_t after,
@@ -3391,7 +3392,8 @@ shell_error_t shell_tokenizer_received_child_fallback(const char *body,
                                                       size_t depth) {
   shell_source_scope_t previous = shell_source_scope_begin(body, length);
   shell_error_t error = shell_list_validate_substitutions(
-      body, length, depth, false, true, SHELL_LIST_END_RECEIVED_CHILD, NULL);
+      body, length, depth, false, true, SHELL_LIST_END_RECEIVED_CHILD, NULL,
+      NULL);
   if (error == SHELL_OK &&
       !full_redirect_operands_have_inline_boundaries(body, length, true))
     error = SHELL_EPARSE;
@@ -3943,7 +3945,8 @@ static SHELL_NONNULL(1, 3) shell_source_status_t
 static shell_error_t shell_list_validate_substitutions(
     const char *input, size_t input_length, size_t recursion_depth,
     bool require_complete, bool validate_received_structure,
-    shell_list_end_context_t end_context, shell_loop_spans_t *loops) {
+    shell_list_end_context_t end_context, shell_loop_spans_t *loops,
+    bool *framed_cases) {
   if (!input)
     return SHELL_EPARSE;
   if (recursion_depth >= SHELL_MAX_SUBCOMMANDS)
@@ -4721,6 +4724,11 @@ static shell_error_t shell_list_validate_substitutions(
        (for_phase != LIST_FOR_NONE || if_count || group_depth ||
         (prefix_only && end_context == SHELL_LIST_END_PARENTHESIZED))))
     return SHELL_EPARSE;
+  /* The diagnostic collector can preserve structurally closed cases even
+   * when unrelated syntax prevents a complete-source grammar walk. Do not
+   * switch to the structured projection if any case needs recovery. */
+  if (framed_cases)
+    *framed_cases = cases.saw_case && !cases.failed && !cases.depth;
   return !require_complete ||
                  !(cases.failed || tokenizer.in_quotes ||
                    tokenizer.unfinished_pattern || tokenizer.in_subshell ||
@@ -4813,7 +4821,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
   if (!draft) {
     shell_error_t error = shell_list_validate_substitutions(
         input, input_length, recursion_depth, require_complete, false,
-        end_context, loops);
+        end_context, loops, require_complete ? NULL : parsed_case);
     if (error != SHELL_OK)
       return error;
   }
@@ -4828,7 +4836,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
   shell_control_syntax_t control =
       draft ? SHELL_CONTROL_SYNTAX_NONE
             : control_syntax_scan_impl(input, input_length, require_complete,
-                                       parsed_case);
+                                       require_complete ? parsed_case : NULL);
   if (control == SHELL_CONTROL_SYNTAX_INVALID)
     return SHELL_EPARSE;
   if (control != SHELL_CONTROL_SYNTAX_NONE) {
@@ -4842,8 +4850,9 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       return SHELL_ETRUNC;
     if (diagnostic.failure == SHELL_SOURCE_UNSUPPORTED ||
         (error == SHELL_OK && diagnostic.need != SHELL_SOURCE_NEEDS_NONE))
-      return shell_list_validate_substitutions(
-          input, input_length, recursion_depth, false, true, end_context, NULL);
+      return shell_list_validate_substitutions(input, input_length,
+                                               recursion_depth, false, true,
+                                               end_context, NULL, NULL);
     return diagnostic.case_reserved_recovery &&
                    !diagnostic_recovery_case_rejected(input, input_length,
                                                       diagnostic.invalid_at)
@@ -5163,7 +5172,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
             .opening_position = token.position,
             .case_phase = LIST_CASE_ARM,
         };
-        if (parsed_case)
+        if (parsed_case && require_complete)
           *parsed_case = true;
         state = shell_list_state_initial();
         state.may_end = true;
@@ -6075,7 +6084,8 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
                                      NULL);
     if (syntax == SHELL_EPARSE) {
       structure_case = false;
-      syntax = shell_tokenizer_syntax_status(input, input_length, false);
+      syntax = tokenizer_syntax_status(input, input_length, false,
+                                       &structure_case, NULL);
     }
   }
   if (syntax != SHELL_OK) {
