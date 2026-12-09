@@ -12377,11 +12377,93 @@ static bool coprocess_array_controls(void) {
   return true;
 }
 
+/* The public array token owns its raw spelling. Its quotes and escapes do
+ * not include syntax from comments or from a separately framed child. */
+static bool check_test_array_assignment_quote_metadata(const char *source,
+                                                       const char *spelling,
+                                                       bool quoted,
+                                                       bool escaped) {
+  size_t length = strlen(source);
+  CHECK(round3_admission(source, true));
+  const char *expected = strstr(source, spelling);
+  CHECK(expected != NULL);
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, source, length, NULL));
+  size_t found = 0;
+  while (shell_tokenizer_next(&state, &token)) {
+    if (token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT)
+      continue;
+    CHECK(token.position == (size_t)(expected - source) &&
+          token.length == strlen(spelling) && token.is_quoted == quoted &&
+          token.is_escaped == escaped);
+    ++found;
+  }
+  CHECK(found == 1);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+        SHELL_TOKENIZE_OK);
+  bool ok = count == 1;
+  found = 0;
+  for (size_t i = 0; i < count; ++i)
+    for (size_t j = 0; j < commands[i].token_count; ++j) {
+      const shell_token_t *retained = &commands[i].tokens[j];
+      if (retained->type == SHELL_TOKEN_ARRAY_ASSIGNMENT) {
+        ++found;
+        ok &= retained->position == (size_t)(expected - source) &&
+              retained->length == strlen(spelling) &&
+              retained->is_quoted == quoted && retained->is_escaped == escaped;
+      }
+    }
+  shell_commands_free(commands, count);
+  CHECK(ok && found == 1);
+  return true;
+}
+
+static bool test_array_assignment_quote_metadata(void) {
+  static const struct {
+    const char *source, *spelling;
+    bool quoted, escaped;
+  } cases[] = {
+      {"a=('x')", "a=('x')", true, false},
+      {"a=(\"x\")", "a=(\"x\")", true, false},
+      {"a=($'x\\n')", "a=($'x\\n')", true, true},
+      {"a[\"x\"]=y", "a[\"x\"]=", true, false},
+      {"a['x']=y", "a['x']=", true, false},
+      {"a=([\"x\"]=y)", "a=([\"x\"]=y)", true, false},
+      {"a=([0]=\"$y\")", "a=([0]=\"$y\")", true, false},
+      {"a=(${v:-\"q\"})", "a=(${v:-\"q\"})", true, false},
+      {"a[${v:-\"q\"}]=x", "a[${v:-\"q\"}]=", true, false},
+      {"a=(@(\"q\"|x))", "a=(@(\"q\"|x))", true, false},
+      {"a+=(x 'y')", "a+=(x 'y')", true, false},
+      {"declare -A a=([\"x\"]=y)", "a=([\"x\"]=y)", true, false},
+      {"a=(x # comment\n\"y\")", "a=(x # comment\n\"y\")", true, false},
+      {"a=(x\\ y \"z\")", "a=(x\\ y \"z\")", true, true},
+      {"a[\"x\"]=(x\\ y)", "a[\"x\"]=(x\\ y)", true, true},
+      {"a=(x # \"q\"\n y)", "a=(x # \"q\"\n y)", false, false},
+      {"a=($(echo \"q\"))", "a=($(echo \"q\"))", false, false},
+      {"a=(x\\ y)", "a=(x\\ y)", false, true},
+      {"a=(\\\"x)", "a=(\\\"x)", false, true},
+      {"a[0]=x", "a[0]=", false, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    if (!check_test_array_assignment_quote_metadata(
+            source, cases[i].spelling, cases[i].quoted, cases[i].escaped)) {
+      fprintf(stderr, "failed case: %s\n", source);
+      return false;
+    }
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"array assignment quote metadata", test_array_assignment_quote_metadata},
       {"round16 array plain bracket", round16_array_plain_bracket},
       {"round16 array semicolon", round16_array_semicolon},
       {"round16 array space", round16_array_space},

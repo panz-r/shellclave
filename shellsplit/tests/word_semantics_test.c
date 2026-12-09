@@ -5659,8 +5659,8 @@ static void semantics_test_array_region_metadata(void) {
     shell_token_type_t type;
     bool quoted, escaped;
   } cases[] = {
-      {"a=('a\\b')", "a=('a\\b')", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, false},
-      {"a=(\"a\\q\")", "a=(\"a\\q\")", SHELL_TOKEN_ARRAY_ASSIGNMENT, false,
+      {"a=('a\\b')", "a=('a\\b')", SHELL_TOKEN_ARRAY_ASSIGNMENT, true, false},
+      {"a=(\"a\\q\")", "a=(\"a\\q\")", SHELL_TOKEN_ARRAY_ASSIGNMENT, true,
        false},
       {"a=(a\\ b)", "a=(a\\ b)", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true},
       {"a=( # '\n a\\ b\n)", "a=( # '\n a\\ b\n)", SHELL_TOKEN_ARRAY_ASSIGNMENT,
@@ -5670,7 +5670,7 @@ static void semantics_test_array_region_metadata(void) {
       {"a=(x#\\y)", "a=(x#\\y)", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true},
       {"a=($(printf a\\ b))", "a=($(printf a\\ b))",
        SHELL_TOKEN_ARRAY_ASSIGNMENT, false, false},
-      {"a['a\\b']=x", "a['a\\b']=", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, false},
+      {"a['a\\b']=x", "a['a\\b']=", SHELL_TOKEN_ARRAY_ASSIGNMENT, true, false},
       {"a[a\\ b]=x", "a[a\\ b]=", SHELL_TOKEN_ARRAY_ASSIGNMENT, false, true},
       {"a['b'] x", "a['b']", SHELL_TOKEN_GLOB, true, false},
       {"a[\"b\"] x", "a[\"b\"]", SHELL_TOKEN_GLOB, true, false},
