@@ -19464,7 +19464,7 @@ typedef struct {
   const char *name, *operand;
   size_t name_length, operand_length, offset, limit;
   char op;
-  bool bounded;
+  bool bounded, negative_offset, negative_limit;
 } dep_loop_parameter_t;
 
 static SHELL_NONNULL(1, 3, 4) bool dep_for_parse_decimal_substring_index(
@@ -19484,6 +19484,21 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_parse_decimal_substring_index(
   if (*at - start > 1 && text[start] == '0')
     return false;
   *value = n;
+  return true;
+}
+
+/* A sign immediately after the first colon is a selection operator.
+ * Whitespace disambiguates a signed offset; a length can have a direct sign. */
+static SHELL_NONNULL(1, 3, 4, 5) bool dep_for_parse_signed_substring_index(
+    const char *text, size_t end, size_t *at, size_t *value, bool *negative) {
+  while (*at < end && (text[*at] == ' ' || text[*at] == '\t'))
+    ++*at;
+  bool minus = *at < end && text[*at] == '-';
+  if (*at < end && (minus || text[*at] == '+'))
+    ++*at;
+  if (!dep_for_parse_decimal_substring_index(text, end, at, value))
+    return false;
+  *negative = minus && *value != 0;
   return true;
 }
 
@@ -19518,16 +19533,17 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   if (at == end)
     return false;
   char op = text[at];
-  if (colon && shell_ascii_digit((unsigned char)op)) {
+  if (colon &&
+      (shell_ascii_digit((unsigned char)op) || op == ' ' || op == '\t')) {
     parameter->op = 'S';
-    if (!dep_for_parse_decimal_substring_index(text, end, &at,
-                                               &parameter->offset))
+    if (!dep_for_parse_signed_substring_index(
+            text, end, &at, &parameter->offset, &parameter->negative_offset))
       return false;
     if (at < end && text[at] == ':') {
       ++at;
       parameter->bounded = true;
-      if (!dep_for_parse_decimal_substring_index(text, end, &at,
-                                                 &parameter->limit))
+      if (!dep_for_parse_signed_substring_index(
+              text, end, &at, &parameter->limit, &parameter->negative_limit))
         return false;
     }
     return at == end;
@@ -19609,11 +19625,24 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     if (op == 'L') {
       *value = dep_for_format_decimal_integer(*length, false, decimal, length);
     } else if (op == 'S') {
-      size_t offset = parameter->offset < *length ? parameter->offset : *length;
+      /* Out-of-range starts yield empty. A negative length denotes an
+       * endpoint measured from the original end, not a byte count. */
+      if (parameter->offset > *length) {
+        *length = 0;
+        return true;
+      }
+      size_t offset = parameter->negative_offset ? *length - parameter->offset
+                                                 : parameter->offset;
+      size_t remaining = *length - offset;
+      if (parameter->bounded && parameter->negative_limit) {
+        if (parameter->limit > remaining)
+          return false; /* Runtime substring error, not empty output. */
+        remaining -= parameter->limit;
+      } else if (parameter->bounded && parameter->limit < remaining) {
+        remaining = parameter->limit;
+      }
       *value += offset;
-      *length -= offset;
-      if (parameter->bounded && parameter->limit < *length)
-        *length = parameter->limit;
+      *length = remaining;
     } else {
       size_t n = parameter->operand_length;
       if (n <= *length && !memcmp(*value + (op == '%' ? *length - n : 0),
@@ -19647,7 +19676,7 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
   if (((op == '+' || op == 'A') && !parameter->operand_length) ||
       (kind == SHELL_DEP_SCALAR_NULLISH &&
        (op == 'A' || (op == '-' && !parameter->operand_length))) ||
-      (present && op == 'S' && parameter->bounded && !parameter->limit)) {
+      (present && ((op == 'S' && parameter->bounded && !parameter->limit)))) {
     *value = "";
     *length = 0;
     return true;

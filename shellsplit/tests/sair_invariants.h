@@ -161,16 +161,22 @@ inline int scalar_word(const char *word, size_t length,
       bool colon = false, bounded = false;
       char op = measure ? 'L' : 0;
       size_t operand_start = p, operand_length = 0;
-      uint64_t slice_start = 0, slice_length = 0;
-      // Independent decimal conversion; only canonical unsigned 32-bit
-      // literals are in the new substring subset.
-      auto index = [&](uint64_t &n) {
+      int64_t slice_start = 0, slice_length = 0;
+      // Independent signed decimal conversion, with bounded magnitudes.
+      auto index = [&](int64_t &n) {
+        while (p < end && (word[p] == ' ' || word[p] == '\t'))
+          ++p;
+        bool minus = p < end && word[p] == '-';
+        if (p < end && (minus || word[p] == '+'))
+          ++p;
         size_t first = p;
         while (p < end && word[p] >= '0' && word[p] <= '9') {
           n = n * 10 + static_cast<unsigned>(word[p++] - '0');
           if (n > UINT32_MAX)
             return false;
         }
+        if (minus)
+          n = -n;
         return p != first && (p - first == 1 || word[first] != '0');
       };
       if (braced) {
@@ -181,7 +187,8 @@ inline int scalar_word(const char *word, size_t length,
           p += colon;
           if (p == end)
             return 0;
-          if (colon && word[p] >= '0' && word[p] <= '9') {
+          if (colon && ((word[p] >= '0' && word[p] <= '9') || word[p] == ' ' ||
+                        word[p] == '\t')) {
             op = 'S';
             if (!index(slice_start))
               return 0;
@@ -286,13 +293,20 @@ inline int scalar_word(const char *word, size_t length,
             selected = decimal.data();
             selected_length = decimal.size();
           } else if (op == 'S') {
-            size_t skip = static_cast<size_t>(
-                std::min<uint64_t>(selected_length, slice_start));
-            selected += skip;
-            selected_length -= skip;
-            if (bounded)
-              selected_length = static_cast<size_t>(
-                  std::min<uint64_t>(selected_length, slice_length));
+            int64_t total = static_cast<int64_t>(selected_length);
+            int64_t start = slice_start < 0 ? total + slice_start : slice_start;
+            if (start < 0 || start > total) {
+              selected_length = 0;
+            } else {
+              int64_t stop = !bounded ? total
+                             : slice_length < 0
+                                 ? total + slice_length
+                                 : std::min(total, start + slice_length);
+              if (stop < start)
+                return -1;
+              selected += start;
+              selected_length = static_cast<size_t>(stop - start);
+            }
           } else if (operand_length <= selected_length) {
             if (op == '#' &&
                 std::equal(word + operand_start,

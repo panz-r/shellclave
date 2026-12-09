@@ -1496,7 +1496,9 @@ typedef struct {
  * literal text and up to 16 expansion fragments under ordinary quoting. Known
  * scalars support literal default and alternate operands, ASCII length and
  * substring operations, and literal prefix and suffix removal.
- * Substring indices are nonnegative decimal integers bounded by UINT32_MAX.
+ * Substring indices are signed decimal literals with magnitude at most
+ * UINT32_MAX. A signed offset requires whitespace after the colon. A
+ * negative length marks an endpoint relative to the end of the value.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
  * reads or writes. Unprotected bytes must be inert under default IFS and
  * pathname expansion. An unquoted result must contain at least one byte.
