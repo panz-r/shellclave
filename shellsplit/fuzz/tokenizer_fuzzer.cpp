@@ -11366,9 +11366,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     auto form = size > 1 ? data[1] : data[0];
     auto values = size > 2 ? data[2] : data[0];
     auto counts = size > 3 ? data[3] : data[0];
-    auto example = (size > 4 ? data[4] : data[0]) & 1
-                       ? sair_test::generate_next(form, values, counts)
-                       : sair_test::generate(form, values, counts);
+    unsigned family = (size > 4 ? data[4] : data[0]) % 3;
+    auto example =
+        family == 2   ? sair_test::generate_transfers(form, values, counts)
+        : family == 1 ? sair_test::generate_next(form, values, counts)
+                      : sair_test::generate(form, values, counts);
     run_check("generated SAIR dependency projection",
               !sair_test::generated(example, workspace, true));
     break;

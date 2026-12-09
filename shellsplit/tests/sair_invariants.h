@@ -405,15 +405,19 @@ struct example {
   std::string source, literal;
   std::vector<std::vector<std::string>> argv;
   std::vector<assignment> assignments;
+  std::vector<uint32_t> negations;
   bool transfer = false;
 
   void assign(const std::string &name, const std::string &value) {
     assignments.push_back({name, value, argv.size()});
   }
   void command(std::vector<std::string> args, bool pipe = false,
-               bool pipe_both = false) {
+               bool pipe_both = false, uint32_t negate = 0) {
     if (!literal.empty())
       literal += pipe_both ? " |& " : pipe ? " | " : "; ";
+    for (uint32_t i = 0; i < negate; ++i)
+      literal += "! ";
+    negations.push_back(negate);
     literal += args[0];
     for (size_t i = 1; i < args.size(); ++i)
       literal += " " + quote(args[i]);
@@ -564,6 +568,71 @@ inline example generate_next(uint8_t form, uint8_t values, uint8_t counts) {
   return ex;
 }
 
+/* Selected branches may transfer to the enclosing loop. Enumerate reached
+ * guards, assignments and commands from the construction choices, without
+ * consulting tokenizer spans, scalar events or the production resolver. */
+inline example generate_transfers(uint8_t form, uint8_t values,
+                                  uint8_t counts) {
+  static const char *const inert[] = {"a", "", "b.c", "a-b", "q_z"};
+  static const char *const quoted[] = {"a b",      "",    "*",
+                                       "$literal", "a'b", "q\\z"};
+  bool stop = form & 1, transfer = form & 2, alternative = form & 4;
+  bool nested = form & 8, unquoted = form & 16, tail = form & 32;
+  bool elif = alternative && (form & 64), args = form & 128;
+  std::vector<std::string> outer;
+  for (unsigned i = 0; i < 1u + counts % 3; ++i)
+    outer.emplace_back(unquoted ? inert[(values + i) % 5]
+                                : quoted[(values + i) % 6]);
+  std::string word = unquoted ? "\"p/\"${x}" : "p/\"$x\"";
+  std::string guard = args ? "\"tr\"ue \"$x\"" : "true";
+  example ex;
+  ex.transfer = transfer;
+  ex.source = "for x in";
+  for (const auto &v : outer)
+    ex.source += " " + quote(v);
+  ex.source += "; do ";
+  if (alternative)
+    ex.source += "if false; then cat never; " +
+                 (elif ? "elif " + guard + "; then " : "else ");
+  else
+    ex.source += "if " + guard + "; then ";
+  if (nested)
+    ex.source += "if :; then ";
+  ex.source += "cat " + word + "; ";
+  ex.source += unquoted ? "echo ${x}\"\"; " : "echo \"$x\"''; ";
+  if (transfer)
+    ex.source += stop ? "break; cat never; " : "continue; cat never; ";
+  if (nested)
+    ex.source += "fi; ";
+  ex.source += "fi; cat reached; done";
+  if (tail)
+    ex.source += "; echo \"$x\"";
+  size_t visits = transfer && stop ? 1 : outer.size();
+  for (size_t i = 0; i < visits; ++i) {
+    const auto &v = outer[i];
+    ex.assign("x", v);
+    if (alternative)
+      ex.command({"false"});
+    if (!alternative || elif) {
+      if (args)
+        ex.command({"true", v});
+      else
+        ex.command({"true"});
+    }
+    if (nested)
+      ex.command({":"});
+    ex.command({"cat", "p/" + v});
+    ex.command({"echo", v});
+    if (transfer)
+      ex.command({stop ? "break" : "continue"});
+    else
+      ex.command({"cat", "reached"});
+  }
+  if (tail)
+    ex.command({"echo", outer[visits - 1]});
+  return ex;
+}
+
 /* Test-only normalization. Use ordered command occurrences, literal decoded
  * argv, and the complete multiset of typed edges between command occurrences,
  * canonical file identities and inherited descriptors. Node allocation order,
@@ -574,7 +643,7 @@ using relation = std::tuple<std::string, std::string, unsigned, unsigned,
 struct projection {
   std::vector<std::vector<std::string>> argv;
   std::vector<relation> edges;
-  std::vector<uint32_t> ordinals;
+  std::vector<uint32_t> ordinals, negations;
 };
 
 inline bool project(const shell_dep_graph_t &graph,
@@ -606,6 +675,7 @@ inline bool project(const shell_dep_graph_t &graph,
       }
       out.argv.push_back(std::move(args));
       out.ordinals.push_back(node.execution_ordinal);
+      out.negations.push_back(node.cmd.pipeline_negation_count);
     } else if (node.type == SHELL_NODE_FD) {
       keys[n] = "fd:" + std::to_string(node.fd.number);
     } else if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_FILE) {
@@ -674,7 +744,7 @@ inline bool generated(const example &ex, arena &workspace,
                                            status, &graph, &limits) ||
       !inspect_ir(ex.source.data(), ex.source.size(), graph, ir, stages) ||
       !project(graph, &ir, lowered) || lowered.argv != ex.argv ||
-      !assignment_log(ex, graph, lowered))
+      lowered.negations != ex.negations || !assignment_log(ex, graph, lowered))
     return fail("generated argv or assignment log", ex.source);
   const uint32_t nodes_required = graph.node_count;
   const uint32_t edges_required = graph.edge_count;
@@ -700,6 +770,7 @@ inline bool generated(const example &ex, arena &workspace,
         !shellsplit_test_depgraph_invariants(
             ex.literal.data(), ex.literal.size(), status, &graph, &limits) ||
         !project(graph, nullptr, literal) || literal.argv != ex.argv ||
+        literal.negations != lowered.negations ||
         literal.edges != lowered.edges)
       return fail("literal dependency projection differs", ex.source);
     // The typed anomaly signature is source-sensitive for literal quoted

@@ -1454,8 +1454,8 @@ typedef struct {
  * The graph entry points admit bounded scripts beginning with a loop. Stable
  * simple lists can follow or separate compounds. Explicit `for NAME in`
  * lists must be literal. An empty list skips the body without assigning NAME.
- * A script must reach at least one command. Guards in `while`, `until`,
- * `if` and `elif` must be literal `true`, `false` or `:`.
+ * A script must reach at least one command. Guards are sequential lists
+ * ending in `true`, `false` or `:`, with optional arguments and negation.
  * An entering `while` or `until` body must reach a `break`.
  * Reached branches can transfer to the nearest loop with `break` or
  * `continue`, optionally with a static decimal level equal to one. Reached

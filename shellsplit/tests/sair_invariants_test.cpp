@@ -290,6 +290,27 @@ bool next_boundaries(arena &workspace) {
       !expect_status(exact + "; :", limits, SHELL_DEP_EUNMODELED))
     return false;
 
+  example negated;
+  negated.source = "for x in a b; do if true; ! true; then cat never; "
+                   "else ! ! cat \"$x\"; fi; done";
+  for (const std::string v : {"a", "b"}) {
+    negated.assign("x", v);
+    negated.command({"true"});
+    negated.command({"true"}, false, false, 1);
+    negated.command({"cat", v}, false, false, 2);
+  }
+  if (!generated(negated, workspace, true))
+    return false;
+  example level_one;
+  level_one.source =
+      "while ! false; do \"break\" 1; cat never; done; echo tail";
+  level_one.transfer = true;
+  level_one.command({"false"}, false, false, 1);
+  level_one.command({"break", "1"});
+  level_one.command({"echo", "tail"});
+  if (!generated(level_one, workspace, true))
+    return false;
+
   example numeric_transfer;
   numeric_transfer.source = "for x in a b; do for y in c d; do break '+0001'; "
                             "cat never; done; continue 01; cat never; done";
@@ -304,6 +325,21 @@ bool next_boundaries(arena &workspace) {
     return false;
 
   const char *rejected[] = {
+      "for x in a; do \"break\" 0; done",
+      "for x in 1; do continue \"$x\"; done",
+      "for x in a; do ! break; done",
+      "for x in a; do if : && true; then :; fi; done",
+      "for x in a; do if : | true; then :; fi; done",
+      "for x in a; do if ! : | cat; then :; fi; done",
+      "for x in a; do if echo >out; true; then :; fi; done",
+      "for x in a; do if : & true; then :; fi; done",
+      "for x in a; do if read x; true; then :; fi; done",
+      "while ! false; do :; done",
+      "for x in a; do \"cd\" /tmp; done",
+      "for x in a; do \"read\" x; done",
+      "for x in cat; do \"$x\" file; done",
+      "for x in a; do '' file; done",
+      "for x in a; do 'cat file'; done",
       "for x in a; do break +0; done",
       "for x in a; do continue 02; done",
       "for x in a; do continue 1x; done",
@@ -365,12 +401,16 @@ int main() {
     auto next = sair_test::generate_next(static_cast<uint8_t>(form),
                                          static_cast<uint8_t>(form),
                                          static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(ex, workspace, true) ||
+    auto transfers = sair_test::generate_transfers(
+        static_cast<uint8_t>(form), static_cast<uint8_t>(form),
+        static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(transfers, workspace, true) ||
+        !sair_test::generated(ex, workspace, true) ||
         !sair_test::generated(next, workspace, true)) {
       fprintf(stderr, "generated selector %u\n", form);
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (512 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (768 generated cases and fixed boundaries)");
   return 0;
 }
