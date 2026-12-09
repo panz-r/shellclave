@@ -19497,6 +19497,87 @@ TEST(validation_rejects_wrong_successful_cd_identity) {
   pass_count++;
 }
 
+TEST(validation_rejects_disconnected_static_list) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  round5_remove_edge(&graph, round4_edge(&graph, SHELL_EDGE_SEQ));
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  /* A longer intact list remains valid. */
+  ASSERT(parse("cat; cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_pipeline_stderr) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat | cat", "cat |& cat"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t first = (uint32_t)find_nth_cmd(&graph, 0);
+    uint32_t removed = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      const shell_dep_edge_t *edge = &graph.edges[e];
+      if (edge->from == first && edge->source_fd == 2 &&
+          (edge->type == SHELL_EDGE_WRITE || edge->type == SHELL_EDGE_PIPE)) {
+        removed = e;
+        break;
+      }
+    }
+    ASSERT(removed != UINT32_MAX);
+    round5_remove_edge(&graph, removed);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_pipeline_stage_flow) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat | cat; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t second = (uint32_t)find_nth_cmd(&graph, 1);
+  unsigned removed = 0;
+  for (uint32_t i = graph.edge_count; i--;) {
+    const shell_dep_edge_t *edge = &graph.edges[i];
+    if ((edge->type == SHELL_EDGE_PIPE && edge->to == second) ||
+        (edge->type == SHELL_EDGE_WRITE && edge->from == second)) {
+      round5_remove_edge(&graph, i);
+      ++removed;
+    }
+  }
+  ASSERT(removed == 3);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  const char *controls[] = {"cat | cat | cat", "cat |& cat; cat",
+                            "false && cat | cat", "cat | cat & cat"};
+  for (size_t i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+    ASSERT(parse(controls[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
+TEST(validation_rejects_missing_multi_async_input) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("cat & cat &", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t first = (uint32_t)find_nth_cmd(&graph, 0);
+  uint32_t removed = UINT32_MAX;
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    const shell_dep_edge_t *edge = &graph.edges[e];
+    if (edge->type == SHELL_EDGE_READ && edge->to == first &&
+        graph.nodes[edge->from].type == SHELL_NODE_DOC &&
+        (graph.nodes[edge->from].doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
+      removed = e;
+      break;
+    }
+  }
+  ASSERT(removed != UINT32_MAX);
+  round5_remove_edge(&graph, removed);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19514,6 +19595,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_special_replay_assignments);
   RUN(validation_rejects_wrong_initial_cwd_absoluteness);
   RUN(validation_rejects_wrong_successful_cd_identity);
+  RUN(validation_rejects_disconnected_static_list);
+  RUN(validation_rejects_missing_pipeline_stderr);
+  RUN(validation_rejects_missing_pipeline_stage_flow);
+  RUN(validation_rejects_missing_multi_async_input);
   RUN(resolved_identity_preserves_layout);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(cwd_index_skips_unequal_length_prefix);

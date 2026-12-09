@@ -27934,6 +27934,8 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
       uint32_t command_count = 0, known_cwd = UINT32_MAX;
       bool cwd_changes = false, known_absolute = false;
       bool external_sequence = !complex_streams;
+      bool external_chain = true;
+      bool foreground = true;
       uint32_t first = UINT32_MAX, previous = UINT32_MAX;
       for (uint32_t i = 0; i < g->node_count; ++i) {
         if (g->nodes[i].type != SHELL_NODE_CMD)
@@ -27947,13 +27949,16 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
         /* An unconditional chain of direct external commands cannot skip a
          * later stage or modify the shell's inherited descriptors. Establish
          * reachability independently of the byte routes being validated. */
-        external_sequence =
-            external_sequence &&
+        bool external =
             cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
             dep_validation_effective_token(cmd, &target) &&
-            !shell_source_word_is_builtin(target.start, target.len) &&
+            !shell_source_word_is_builtin(target.start, target.len);
+        external_sequence =
+            external_sequence && external &&
             index.list_predecessor_node[i] == previous + 1 &&
             (previous == UINT32_MAX || index.list_successors[previous] == 1u);
+        external_chain &= external;
+        foreground &= !cmd->backgrounded;
         previous = i;
       }
       if (first != UINT32_MAX) {
@@ -27963,10 +27968,19 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
           dep_validation_error(&r, "CMD node %u: inconsistent initial CWD",
                                first);
       }
+      if (external_chain && first != UINT32_MAX) {
+        for (uint32_t i = first + 1; i < g->node_count; ++i) {
+          if (g->nodes[i].type == SHELL_NODE_CMD &&
+              !index.list_predecessor_node[i] &&
+              !index.pipe_predecessor_node[i])
+            dep_validation_error(&r, "CMD node %u: disconnected static stage",
+                                 i);
+        }
+      }
       for (uint32_t i = 0; i < g->edge_count; ++i) {
         const shell_dep_edge_t *edge = &g->edges[i];
         if (edge->type == SHELL_EDGE_AND || edge->type == SHELL_EDGE_OR)
-          external_sequence = false;
+          external_chain = external_sequence = false;
         /* A direct, unnegated cd with one absolute operand may fail without
          * changing CWD. A sequence joins both outcomes, OR selects failure,
          * and AND selects success. */
@@ -28129,6 +28143,28 @@ shell_dep_graph_validate(const shell_dep_graph_t *g) {
                                       SHELL_TIME_REPORT_ROUTE_UNAVAILABLE)))
             dep_validation_error(
                 &r, "TIME node %u: impossible plain report route", i);
+        }
+        if (node->type == SHELL_NODE_CMD && external_chain && !cwd_changes) {
+          const shell_dep_cmd_t *cmd = &node->cmd;
+          /* Every stage of an unconditional external foreground pipeline
+           * runs with its syntactic standard descriptor bindings. A missing
+           * body route cannot itself defeat that reachability proof. */
+          if (foreground && complex_streams &&
+              ((!index.pipe_predecessor_node[i] && !inherited_input[i]) ||
+               (!index.pipe_successor_node[i] && !inherited_output[i]) ||
+               (index.pipe_successor_node[i] && !stdout_pipe[i]) ||
+               (!external_stderr[i] && !piped_stderr[i])))
+            dep_validation_error(
+                &r, "CMD node %u: missing external pipeline route", i);
+          /* Only unpiped asynchronous commands have this independently
+           * established input alternative. Do not infer it for a private
+           * pipeline or for a conditionally skipped stage. */
+          if (command_count > 1 && cmd->backgrounded &&
+              !index.pipe_predecessor_node[i] &&
+              !index.pipe_successor_node[i] && inherited_input[i] &&
+              !async_input[i])
+            dep_validation_error(&r, "CMD node %u: missing asynchronous input",
+                                 i);
         }
         if (node->type == SHELL_NODE_CMD &&
             (body_flow[i] || external_sequence)) {
