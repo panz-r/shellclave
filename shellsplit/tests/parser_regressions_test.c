@@ -10794,6 +10794,33 @@ static bool round10_legacy_literal_controls(void) {
   return ok;
 }
 
+static bool round10_encoded_then_bad_pipe(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'}$(|)\"", false);
+}
+static bool round10_encoded_then_bad_redirect(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'}$(echo >)\"", false);
+}
+static bool round10_encoded_then_bad_backtick(void) {
+  return round3_admission("echo \"${x:-$'\\x24(foo)'}`|`\"", false);
+}
+static bool round10_encoded_operand_controls(void) {
+  bool ok = true;
+  const char *const opaque[] = {
+      "echo \"${x:-$'\\x24(foo)'}\"",
+      "echo \"${x:-$'\\x24(foo)'}$(echo x)\"",
+  };
+  for (size_t i = 0; i < sizeof(opaque) / sizeof(*opaque); ++i) {
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    ok &= shell_tokenize_commands(opaque[i], strlen(opaque[i]), &commands,
+                                  &count) == SHELL_TOKENIZE_OK;
+    shell_commands_free(commands, count);
+    ok &= shell_parse_draft(opaque[i], strlen(opaque[i]), NULL, &draft) ==
+          SHELL_SOURCE_UNSUPPORTED;
+  }
+  return ok;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -10825,6 +10852,10 @@ int main(void) {
       {"round10 legacy quoted", round10_legacy_quoted},
       {"round10 legacy expandable heredoc", round10_legacy_expandable_heredoc},
       {"round10 legacy literal controls", round10_legacy_literal_controls},
+      {"round10 encoded then bad pipe", round10_encoded_then_bad_pipe},
+      {"round10 encoded then bad redirect", round10_encoded_then_bad_redirect},
+      {"round10 encoded then bad backtick", round10_encoded_then_bad_backtick},
+      {"round10 encoded operand controls", round10_encoded_operand_controls},
       {"round9 case close scalar assignment",
        round9_case_close_scalar_assignment},
       {"round9 case close bracket pipe", round9_case_close_bracket_pipe},

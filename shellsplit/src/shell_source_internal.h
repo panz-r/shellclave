@@ -4953,6 +4953,7 @@ typedef struct {
    * cases so diagnostic admission need not discard established errors. */
   bool malformed_parameter;
   bool legacy_arithmetic;
+  bool diagnostic_opaque_ansi_operand;
   /* Grammar callers also inspect raw process-substitution syntax in
    * parameter operands whose expansion semantics suppress that process.
    * Such an event is validation-only; resume the ordinary semantic walk
@@ -5386,8 +5387,18 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
           shell_source_ansi_quote_has_encoded_syntax(
               input, position, ansi_after, facts.value_end,
               position == scope->word_start && ansi_after < length &&
-                  input[ansi_after] == '}'))
-        return SHELL_SOURCE_SCAN_MALFORMED;
+                  input[ansi_after] == '}')) {
+        /* An entire unsupported translated operand can stay opaque during
+         * diagnostic admission, but later independent expansions cannot. */
+        if (!scan->diagnostic_opaque_ansi_operand ||
+            position != scope->word_start || ansi_after == length ||
+            input[ansi_after] != '}')
+          return SHELL_SOURCE_SCAN_MALFORMED;
+        shell_source_clear_expansion_prefix(scope);
+        scan->position = ansi_after;
+        shell_source_report_word_code(input, scan, ansi_after);
+        continue;
+      }
       /* Flush this opaque fragment in its containing byte domain. ansi_end
        * controls quote/expansion processing, not whether bytes are code. */
       scope->ansi_end = ansi_after - 1;
@@ -5417,8 +5428,18 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
           shell_source_ansi_quote_has_encoded_syntax(
               input, position, ansi_after, facts.value_end,
               position == scope->word_start && ansi_after < length &&
-                  input[ansi_after] == '}'))
-        return SHELL_SOURCE_SCAN_MALFORMED;
+                  input[ansi_after] == '}')) {
+        /* An entire unsupported translated operand can stay opaque during
+         * diagnostic admission, but later independent expansions cannot. */
+        if (!scan->diagnostic_opaque_ansi_operand ||
+            position != scope->word_start || ansi_after == length ||
+            input[ansi_after] != '}')
+          return SHELL_SOURCE_SCAN_MALFORMED;
+        shell_source_clear_expansion_prefix(scope);
+        scan->position = ansi_after;
+        shell_source_report_word_code(input, scan, ansi_after);
+        continue;
+      }
       shell_source_report_word_code(input, scan, position);
       if (scope->expansion_prefix) {
         scope->translated_prefix = true;
