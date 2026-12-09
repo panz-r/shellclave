@@ -18707,7 +18707,7 @@ TEST(parent_cd_reuses_installed_prefix) {
 }
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-TEST(loop_replay_normalizes_initial_cwd_once) {
+TEST(loop_lowering_normalizes_initial_cwd_once) {
   shell_dep_graph_t graph;
   char cwd[16002];
   long_inherited_cwd(cwd, sizeof(cwd) - 1);
@@ -18749,7 +18749,7 @@ TEST(validation_rejects_ordinals_on_shared_resources) {
   pass_count++;
 }
 
-TEST(validation_rejects_guard_replay_ordinal_gap) {
+TEST(validation_rejects_gaps_in_lowered_guard_ordinals) {
   shell_dep_graph_t graph;
   ASSERT(parse("while true; do :; break; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -18828,7 +18828,7 @@ static void round5_remove_edge(shell_dep_graph_t *graph, uint32_t edge) {
           (graph->edge_count - edge) * sizeof(graph->edges[0]));
 }
 
-TEST(validation_rejects_truncated_guard_replay) {
+TEST(validation_rejects_truncated_lowered_guard) {
   shell_dep_graph_t graph;
   ASSERT(parse("while true; do :; break; done", &graph) == SHELL_DEP_OK);
   ASSERT(graph.scalar_assignment_count == 0);
@@ -18838,7 +18838,7 @@ TEST(validation_rejects_truncated_guard_replay) {
   pass_count++;
 }
 
-TEST(validation_rejects_missing_replay_bridge) {
+TEST(validation_rejects_missing_lowered_bridge) {
   shell_dep_graph_t graph;
   const char *sources[] = {"for x in a b; do cat; done",
                            "while true; do :; break; done",
@@ -18862,7 +18862,7 @@ TEST(validation_rejects_missing_replay_bridge) {
   pass_count++;
 }
 
-TEST(validation_rejects_background_replay_stage) {
+TEST(validation_rejects_backgrounded_lowered_stage) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in a b; do cat; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19053,10 +19053,10 @@ static void round8_remove_node(shell_dep_graph_t *graph, uint32_t node) {
           (graph->node_count - node) * sizeof(graph->nodes[0]));
 }
 
-/* A replay ordinal is a promise of the bounded-lowering subset, not an
- * arbitrary label that makes ordinary shell topology into replay. Start from
+/* An execution ordinal requires the command topology produced by bounded
+ * lowering. Start from
  * genuine graphs and alter only the externally supplied ordinal metadata. */
-TEST(validation_rejects_ordinary_topology_as_replay) {
+TEST(validation_rejects_ordinals_on_ordinary_topology) {
   static const char *const sources[] = {
       "cd /tmp",
       "read x",
@@ -19088,7 +19088,7 @@ TEST(validation_rejects_ordinary_topology_as_replay) {
   pass_count++;
 }
 
-TEST(validation_rejects_missing_replay_links) {
+TEST(validation_rejects_missing_lowered_links) {
   shell_dep_graph_t graph;
   static const struct {
     const char *source;
@@ -19107,8 +19107,9 @@ TEST(validation_rejects_missing_replay_links) {
 }
 
 /* A combined pipe has two byte routes, but one control predecessor.
- * Removing either route must not be mistaken for a valid complete replay. */
-TEST(validation_replay_combined_pipe) {
+ * Removing either route must not be mistaken for a valid graph of lowered
+ * commands. */
+TEST(validation_checks_combined_pipe_in_lowered_loop) {
   shell_dep_graph_t graph;
   const char *source = "for i in /a /b; do cat \"$i\" |& cat; done";
   for (uint32_t fd = 1; fd <= 2; ++fd) {
@@ -19129,8 +19130,8 @@ TEST(validation_replay_combined_pipe) {
 }
 
 /* A dynamic argument must not disable validation of invariant shell state.
- * Append a real normalized CWD entry, then change only one replay command. */
-TEST(validation_replay_preserves_cwd) {
+ * Append a real normalized CWD entry, then change only one lowered command. */
+TEST(validation_lowered_commands_preserve_cwd) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in a b; do echo \"$i\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19159,7 +19160,7 @@ TEST(validation_replay_preserves_cwd) {
   pass_count++;
 }
 
-TEST(validation_replay_requires_standard_routes) {
+TEST(validation_requires_standard_routes_for_lowered_commands) {
   shell_dep_graph_t graph;
   const char *source = "for i in a b; do echo \"$i\"; done";
   for (uint32_t fd = 0; fd <= 2; ++fd) {
@@ -19182,7 +19183,8 @@ TEST(validation_replay_requires_standard_routes) {
   pass_count++;
 }
 
-static uint32_t replay_file(const shell_dep_graph_t *graph, uint32_t ordinal) {
+static uint32_t lowered_argument_file(const shell_dep_graph_t *graph,
+                                      uint32_t ordinal) {
   for (uint32_t n = 0; n < graph->node_count; ++n)
     if (graph->nodes[n].type == SHELL_NODE_DOC &&
         graph->nodes[n].doc.kind == SHELL_DOC_FILE &&
@@ -19191,11 +19193,12 @@ static uint32_t replay_file(const shell_dep_graph_t *graph, uint32_t ordinal) {
   return UINT32_MAX;
 }
 
-TEST(validation_rejects_stale_replay_path) {
+TEST(validation_rejects_stale_lowered_path) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in a b; do cat \"p/$x\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
-  uint32_t a = replay_file(&graph, 1), b = replay_file(&graph, 2);
+  uint32_t a = lowered_argument_file(&graph, 1),
+           b = lowered_argument_file(&graph, 2);
   ASSERT(a != UINT32_MAX && b != UINT32_MAX);
   graph.nodes[b].doc.value = graph.nodes[a].doc.value;
   graph.nodes[b].doc.value_len = graph.nodes[a].doc.value_len;
@@ -19203,14 +19206,14 @@ TEST(validation_rejects_stale_replay_path) {
   pass_count++;
 }
 
-TEST(validation_requires_replay_path_arguments) {
+TEST(validation_requires_lowered_path_arguments) {
   shell_dep_graph_t graph;
   const char *sources[] = {"for x in a b; do cat \"p/$x\"; done",
                            "for x in a b; do cat p/a; done"};
   for (size_t k = 0; k < sizeof(sources) / sizeof(*sources); ++k) {
     ASSERT(parse(sources[k], &graph) == SHELL_DEP_OK);
     ASSERT(shell_dep_graph_validate(&graph).valid);
-    uint32_t doc = replay_file(&graph, 2);
+    uint32_t doc = lowered_argument_file(&graph, 2);
     ASSERT(doc != UINT32_MAX);
     round8_remove_node(&graph, doc);
     ASSERT(!shell_dep_graph_validate(&graph).valid);
@@ -19218,7 +19221,7 @@ TEST(validation_requires_replay_path_arguments) {
   pass_count++;
 }
 
-TEST(validation_requires_bound_replay_arguments) {
+TEST(validation_requires_bound_lowered_arguments) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in a b; do echo \"$x\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19234,11 +19237,11 @@ TEST(validation_requires_bound_replay_arguments) {
   pass_count++;
 }
 
-TEST(validation_rejects_unresolved_replay_path) {
+TEST(validation_rejects_unresolved_lowered_path) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in a b; do cat \"p/$x\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
-  uint32_t doc = replay_file(&graph, 2);
+  uint32_t doc = lowered_argument_file(&graph, 2);
   ASSERT(doc != UINT32_MAX);
   graph.nodes[doc].doc.flags = SHELL_DEP_DOC_FLAG_DYNAMIC_NAME;
   graph.nodes[doc].doc.value = NULL;
@@ -19248,8 +19251,8 @@ TEST(validation_rejects_unresolved_replay_path) {
 }
 
 /* Several stages can share an ordinal; the ordinal bound alone cannot
- * establish the global replay stage bound. */
-TEST(validation_rejects_excess_replay_stages) {
+ * establish the global limit on lowered stages. */
+TEST(validation_rejects_excess_lowered_stages) {
   char source[512];
   char *cursor = source;
   cursor += sprintf(cursor, "for i in a; do :");
@@ -19298,7 +19301,7 @@ TEST(validation_rejects_excess_replay_stages) {
   pass_count++;
 }
 
-TEST(validation_rejects_special_replay_assignments) {
+TEST(validation_rejects_special_names_in_loop_assignments) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in a; do echo \"$i\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19446,7 +19449,7 @@ TEST(validation_rejects_forbidden_scalar_assignment_names) {
   pass_count++;
 }
 
-TEST(validation_rejects_inadmissible_replay_builtin) {
+TEST(validation_rejects_inadmissible_lowered_builtin) {
   shell_dep_graph_t graph;
   ASSERT(parse("cd .", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19460,7 +19463,7 @@ TEST(validation_rejects_inadmissible_replay_builtin) {
   pass_count++;
 }
 
-TEST(validation_rejects_conditional_replay_connectors) {
+TEST(validation_rejects_conditional_connectors_in_lowered_graph) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in a; do cat; cat; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19477,7 +19480,7 @@ TEST(validation_rejects_conditional_replay_connectors) {
   pass_count++;
 }
 
-TEST(validation_rejects_incorrect_replay_argument_value) {
+TEST(validation_rejects_incorrect_lowered_argument_value) {
   shell_dep_graph_t graph;
   const char *sources[] = {"for x in /a /b; do cat \"$x\"; done",
                            "for x in /a /b; do cat ${x}; done"};
@@ -19505,7 +19508,7 @@ TEST(validation_rejects_incorrect_replay_argument_value) {
   pass_count++;
 }
 
-TEST(validation_rejects_duplicate_single_field_replay_argument) {
+TEST(validation_rejects_duplicate_single_field_lowered_argument) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in /a /b; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19522,7 +19525,7 @@ TEST(validation_rejects_duplicate_single_field_replay_argument) {
   pass_count++;
 }
 
-TEST(validation_rejects_missing_replay_argument) {
+TEST(validation_rejects_missing_lowered_argument) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in /a /b; do cat \"$x\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19942,7 +19945,7 @@ TEST(validation_rejects_missing_group_member_with_argument) {
   pass_count++;
 }
 
-TEST(validation_rejects_missing_literal_replay_argument) {
+TEST(validation_rejects_missing_literal_lowered_argument) {
   shell_dep_graph_t graph;
   ASSERT(parse("for x in a b; do cat /a \"$x\"; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -19952,7 +19955,7 @@ TEST(validation_rejects_missing_literal_replay_argument) {
   pass_count++;
 }
 
-TEST(validation_rejects_nonfield_replay_binding) {
+TEST(validation_rejects_lowered_binding_without_one_field) {
   shell_dep_graph_t graph;
   const char *invalid[] = {"/a b", "/a*", "/a?", "/a[bc]"};
   for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
@@ -19978,7 +19981,7 @@ TEST(validation_rejects_nonfield_replay_binding) {
   pass_count++;
 }
 
-TEST(validation_rejects_inadmissible_composed_replay_argument) {
+TEST(validation_rejects_inadmissible_composed_argument_in_lowered_loop) {
   shell_dep_graph_t graph;
   const char *invalid[] = {"cat $(id)", "cat $x*", "cat \"prefix$y\"",
                            "cat $x$y"};
@@ -20001,7 +20004,7 @@ TEST(validation_rejects_inadmissible_composed_replay_argument) {
   pass_count++;
 }
 
-TEST(validation_rejects_incorrect_composed_replay_path) {
+TEST(validation_rejects_incorrect_composed_path_in_lowered_loop) {
   shell_dep_graph_t graph;
   const char *sources[] = {"for x in a; do cat \"./$x\"; done",
                            "for x in a; do cat ./${x}; done",
@@ -20495,10 +20498,10 @@ int main(int argc, char **argv) {
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
   RUN(cwd_index_lengths_survive_child_joins);
-  RUN(validation_rejects_ordinary_topology_as_replay);
-  RUN(validation_rejects_missing_replay_links);
-  RUN(validation_rejects_excess_replay_stages);
-  RUN(validation_rejects_special_replay_assignments);
+  RUN(validation_rejects_ordinals_on_ordinary_topology);
+  RUN(validation_rejects_missing_lowered_links);
+  RUN(validation_rejects_excess_lowered_stages);
+  RUN(validation_rejects_special_names_in_loop_assignments);
   RUN(validation_rejects_wrong_initial_cwd_absoluteness);
   RUN(validation_rejects_wrong_successful_cd_identity);
   RUN(validation_rejects_disconnected_static_list);
@@ -20516,9 +20519,9 @@ int main(int argc, char **argv) {
   RUN(startup_replay_skipped_without_candidates);
   RUN(nonalias_operands_skip_path_normalization);
 #endif
-  RUN(validation_rejects_truncated_guard_replay);
-  RUN(validation_rejects_missing_replay_bridge);
-  RUN(validation_rejects_background_replay_stage);
+  RUN(validation_rejects_truncated_lowered_guard);
+  RUN(validation_rejects_missing_lowered_bridge);
+  RUN(validation_rejects_backgrounded_lowered_stage);
   RUN(validation_rejects_plain_cwd_absolute_disagreement);
   RUN(validation_rejects_missing_static_file_observation);
   RUN(validation_rejects_missing_plain_standard_routes);
@@ -20535,24 +20538,24 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_timed_observation);
   RUN(validation_rejects_missing_async_entry_read);
   RUN(validation_rejects_missing_group_member_with_argument);
-  RUN(validation_rejects_missing_literal_replay_argument);
-  RUN(validation_rejects_nonfield_replay_binding);
-  RUN(validation_rejects_inadmissible_composed_replay_argument);
-  RUN(validation_rejects_incorrect_composed_replay_path);
+  RUN(validation_rejects_missing_literal_lowered_argument);
+  RUN(validation_rejects_lowered_binding_without_one_field);
+  RUN(validation_rejects_inadmissible_composed_argument_in_lowered_loop);
+  RUN(validation_rejects_incorrect_composed_path_in_lowered_loop);
   RUN(validation_rejects_group_closer_word_suffix);
-  RUN(validation_rejects_incorrect_replay_argument_value);
-  RUN(validation_rejects_duplicate_single_field_replay_argument);
-  RUN(validation_rejects_missing_replay_argument);
+  RUN(validation_rejects_incorrect_lowered_argument_value);
+  RUN(validation_rejects_duplicate_single_field_lowered_argument);
+  RUN(validation_rejects_missing_lowered_argument);
   RUN(validation_rejects_forbidden_scalar_assignment_names);
-  RUN(validation_rejects_inadmissible_replay_builtin);
-  RUN(validation_rejects_conditional_replay_connectors);
+  RUN(validation_rejects_inadmissible_lowered_builtin);
+  RUN(validation_rejects_conditional_connectors_in_lowered_graph);
 
   RUN(parent_cd_reuses_installed_prefix);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-  RUN(loop_replay_normalizes_initial_cwd_once);
+  RUN(loop_lowering_normalizes_initial_cwd_once);
 #endif
   RUN(validation_rejects_ordinals_on_shared_resources);
-  RUN(validation_rejects_guard_replay_ordinal_gap);
+  RUN(validation_rejects_gaps_in_lowered_guard_ordinals);
   RUN(validation_rejects_noncanonical_cwd_pool);
   RUN(validation_rejects_lost_initial_cwd_certainty);
   RUN(validation_rejects_missing_standalone_async_input);
@@ -20566,17 +20569,17 @@ int main(int argc, char **argv) {
   RUN(document_constructors_reset_execution_ordinal);
   RUN(loop_invalid_cwd_capacity_is_input_error);
   RUN(validation_rejects_malformed_scalar_assignments);
-  RUN(validation_rejects_ordinary_topology_as_replay);
-  RUN(validation_rejects_missing_replay_links);
-  RUN(validation_rejects_excess_replay_stages);
-  RUN(validation_replay_combined_pipe);
-  RUN(validation_replay_preserves_cwd);
-  RUN(validation_replay_requires_standard_routes);
-  RUN(validation_rejects_stale_replay_path);
-  RUN(validation_requires_replay_path_arguments);
-  RUN(validation_requires_bound_replay_arguments);
-  RUN(validation_rejects_unresolved_replay_path);
-  RUN(validation_rejects_special_replay_assignments);
+  RUN(validation_rejects_ordinals_on_ordinary_topology);
+  RUN(validation_rejects_missing_lowered_links);
+  RUN(validation_rejects_excess_lowered_stages);
+  RUN(validation_checks_combined_pipe_in_lowered_loop);
+  RUN(validation_lowered_commands_preserve_cwd);
+  RUN(validation_requires_standard_routes_for_lowered_commands);
+  RUN(validation_rejects_stale_lowered_path);
+  RUN(validation_requires_lowered_path_arguments);
+  RUN(validation_requires_bound_lowered_arguments);
+  RUN(validation_rejects_unresolved_lowered_path);
+  RUN(validation_rejects_special_names_in_loop_assignments);
   RUN(validation_rejects_cross_occurrence_argument_document);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(resolved_route_publication_work_bound);

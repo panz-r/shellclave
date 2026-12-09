@@ -127,12 +127,12 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
     shell_netstring_buffer_t *type, size_t *subcommand_count)
     SHELL_NONNULL(1, 4, 5, 6);
 
-/* Build the paired anomaly signatures for exact entry-state SAIR replay.
+/* Build paired anomaly signatures for commands lowered using entry facts.
  * Facts, including explicit absence and omitted (unknown) names, follow
  * shell_dep_graph_parse_with_entry_scalars(). This never falls back to a
- * source-order signature containing mutually exclusive branches. If an exact
- * replay cannot be established, both buffers and the stage count remain
- * empty. Invalid facts return EINPUT; unmodeled source returns EPARSE;
+ * source-order signature containing mutually exclusive branches. If lowering
+ * cannot determine the exact command sequence, both buffers and the stage count
+ * remain empty. Invalid facts return EINPUT; unmodeled source returns EPARSE;
  * exhausted graph/word/output capacity returns EOUTPUT_LIMIT. Facts need
  * remain immutable only for this call. The same distinct empty-buffer and
  * output-limit preconditions as the paired source-only builder apply. */

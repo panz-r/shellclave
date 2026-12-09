@@ -2776,7 +2776,8 @@ static void check_sair_control_boundaries(void) {
           !graph.scalar_assignments && !ir.count);
   }
   /* A skipped suffix may exhaust the fast lexical range table, but it does
-   * not consume replay stages. Whole-source features still reach policy. */
+   * not consume the budget for lowered stages. Whole-source features still
+   * reach policy. */
   char source[1024] = "for i in a; do continue; ";
   size_t end = strlen(source);
   for (size_t i = 0; i < SHELL_MAX_SUBCOMMANDS + 2; ++i) {

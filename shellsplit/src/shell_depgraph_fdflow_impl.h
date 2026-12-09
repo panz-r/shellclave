@@ -3222,7 +3222,7 @@ static SHELL_NONNULL(1, 2) dep_undo_result_t
     if (may_stop) {
       stopped_paths = before;
       if ((journal->diagnostic_cleanup &&
-           !dep_record_diagnostic(&stopped_paths, journal)) ||
+           !dep_record_diagnostic_stderr_routes(&stopped_paths, journal)) ||
           !dep_fd_discard_undo(&stopped_paths, journal, key))
         return DEP_UNDO_EXHAUSTED;
       if (!can_restore && !keep) {
@@ -6431,7 +6431,8 @@ static void dep_failure_set(uint64_t *words, uint32_t index) {
 static SHELL_NONNULL(1, 2) bool dep_failure_finish(dep_route_state_t *failed,
                                                    dep_route_journal_t *journal,
                                                    dep_undo_result_t list) {
-  if (list != DEP_UNDO_DONE && !dep_record_diagnostic(failed, journal))
+  if (list != DEP_UNDO_DONE &&
+      !dep_record_diagnostic_stderr_routes(failed, journal))
     return false;
   return dep_route_state_store_access(
              failed, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
@@ -6540,7 +6541,7 @@ static SHELL_NONNULL(1, 2, 4, 5) bool dep_fd_correlated_setup_failures(
       uint8_t outcomes =
           dep_fd_level_outcomes(ops + begin, end - begin, &one, journal);
       if (outcomes & DEP_STATUS_MAY_FAIL) {
-        if (!dep_record_diagnostic(&one, journal))
+        if (!dep_record_diagnostic_stderr_routes(&one, journal))
           return false;
         dep_failure_set(scan->raises[level], version);
         if (reference) {
@@ -6781,7 +6782,7 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11) bool dep_fd_setup_failure_states(
       uint8_t outcomes =
           dep_fd_level_outcomes(ops + begin, end - begin, &local, journal);
       if (outcomes & DEP_STATUS_MAY_FAIL) {
-        if (!dep_record_diagnostic(&local, journal))
+        if (!dep_record_diagnostic_stderr_routes(&local, journal))
           return false;
         failures->mask = DEP_STATUS_MAY_FAIL;
       }
@@ -6810,7 +6811,7 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11) bool dep_fd_setup_failure_states(
     uint8_t outcomes =
         dep_fd_level_outcomes(ops, op_count, setup_entry, journal);
     if (outcomes & DEP_STATUS_MAY_FAIL) {
-      if (!dep_record_diagnostic(setup_entry, journal))
+      if (!dep_record_diagnostic_stderr_routes(setup_entry, journal))
         return false;
       failures->mask = DEP_STATUS_MAY_FAIL;
       failures->state[1] = *entry;
@@ -6878,7 +6879,7 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11) bool dep_fd_setup_failure_states(
     uint8_t outcomes =
         dep_fd_level_outcomes(ops + begin, end - begin, &local, journal);
     if (outcomes & DEP_STATUS_MAY_FAIL) {
-      if (!dep_record_diagnostic(&local, journal))
+      if (!dep_record_diagnostic_stderr_routes(&local, journal))
         return false;
       uint32_t ifs = dep_ifs_get(&persistent, journal);
       if (failures->mask)

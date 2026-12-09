@@ -663,7 +663,7 @@ bool branch_boundaries(arena &workspace) {
   if (shell_dep_graph_parse(read.data(), read.size(), "/workspace", &limits,
                             &graph) != SHELL_DEP_OK ||
       !shell_dep_graph_validate(&graph).valid)
-    return fail("replay read fixture", read);
+    return fail("lowered scalar read fixture", read);
   uint32_t removed = UINT32_MAX;
   for (uint32_t n = 0; n < graph.node_count; ++n)
     if (graph.nodes[n].type == SHELL_NODE_DOC &&
@@ -689,7 +689,8 @@ bool branch_boundaries(arena &workspace) {
     graph.nodes[n] = graph.nodes[n + 1];
   --graph.node_count;
   return !shell_dep_graph_validate(&graph).valid ||
-         fail("validator accepted missing replay read", read);
+         fail("validator accepted missing scalar read for a lowered command",
+              read);
 }
 
 /* Entry-state consumers must agree on exact output, while source fallback
@@ -784,7 +785,8 @@ bool entry_extensions(arena &workspace) {
         return fail("source fallback retained exact facts", script);
       for (uint32_t i = 0; i < graph.node_count; ++i)
         if (graph.nodes[i].execution_ordinal)
-          return fail("ordinary conditional acquired replay ordinal", script);
+          return fail("ordinary conditional acquired an execution ordinal",
+                      script);
     }
     return true;
   };
@@ -947,7 +949,7 @@ bool abstract_boundaries(arena &workspace) {
       return fail("abstract anomaly published uncertain sequence", source);
   }
   // The fallback discards the facts. An unknown presence guard retains
-  // both branches and no invented replay order, not a chosen absence branch.
+  // both branches and no invented execution order, not a chosen absence branch.
   const std::string choice =
       "if test -v Z; then cat p/set; else cat p/unset; fi";
   shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;
@@ -961,7 +963,7 @@ bool abstract_boundaries(arena &workspace) {
   for (uint32_t i = 0; i < graph.node_count; ++i) {
     const auto &node = graph.nodes[i];
     if (node.execution_ordinal)
-      return fail("fallback fabricated replay", choice);
+      return fail("fallback invented a lowered sequence", choice);
     if (node.type != SHELL_NODE_DOC || node.doc.kind != SHELL_DOC_FILE)
       continue;
     char path[512];
@@ -976,7 +978,8 @@ bool abstract_boundaries(arena &workspace) {
       std::vector<std::string>{"/workspace/p/set", "/workspace/p/unset"})
     return fail("abstract fallback omitted possible branch", choice);
   // Ordinary fallback must retain the literal presence observation as
-  // well as both possible branches. No replay-only synthetic read is needed.
+  // well as both possible branches. The extra read used for lowered tests is
+  // unnecessary here.
   size_t presence_reads = 0;
   for (uint32_t e = 0; e < graph.edge_count; ++e) {
     const auto &edge = graph.edges[e];

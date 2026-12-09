@@ -143,11 +143,13 @@ shellsplit_test_substitution_ancestry_valid(const shell_dep_graph_t *graph) {
   return true;
 }
 
-/* Independent replay-chain oracle. The documented limit is on commands,
- * not on segment ordinals. Count actual occurrences and check every control
- * edge against their order, rather than reusing the validator's edge index. */
-static bool shellsplit_test_replay_chain(const shell_dep_graph_t *graph) {
-  uint32_t commands = 0, replay = 0, ordinal = 0;
+/* Independently check the chain of lowered commands. The documented limit is on
+ * commands, not on segment ordinals. Count actual occurrences and check every
+ * control edge against their order, rather than reusing the validator's edge
+ * index. */
+static bool
+shellsplit_test_lowered_command_chain(const shell_dep_graph_t *graph) {
+  uint32_t commands = 0, lowered_commands = 0, ordinal = 0;
   uint32_t order[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t n = 0; n < graph->node_count; ++n) {
     const shell_dep_node_t *node = &graph->nodes[n];
@@ -155,17 +157,18 @@ static bool shellsplit_test_replay_chain(const shell_dep_graph_t *graph) {
       continue;
     order[n] = ++commands;
     if (node->execution_ordinal) {
-      ++replay;
+      ++lowered_commands;
       if (node->execution_ordinal < ordinal ||
           node->execution_ordinal > ordinal + 1)
         return false;
       ordinal = node->execution_ordinal;
     }
   }
-  if (!replay)
+  if (!lowered_commands)
     return graph->scalar_assignment_count == 0 &&
            graph->entry_scalar_count == 0 && !graph->entry_scalars;
-  if (replay != commands || replay > 64 || graph->status != SHELL_DEP_STATUS_OK)
+  if (lowered_commands != commands || lowered_commands > 64 ||
+      graph->status != SHELL_DEP_STATUS_OK)
     return false;
   /* Independent edge-kind bitset: sequence, stdout pipe, stderr pipe.
    * |& is a single control link even though it carries two byte routes. */
@@ -545,7 +548,7 @@ static bool shellsplit_test_depgraph_invariants(
       return false;
     }
   }
-  return shellsplit_test_replay_chain(graph);
+  return shellsplit_test_lowered_command_chain(graph);
 }
 
 #endif
