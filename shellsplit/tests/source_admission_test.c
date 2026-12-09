@@ -998,10 +998,48 @@ static void case_resolver_scalar_contract(void) {
   free(workspace);
 }
 
+/* Leading-loop lowering must preserve the processor byte-admission status,
+ * rather than exposing the dependency graph's coarser grammar error. */
+static void status_anomaly_loop_bytes(void) {
+  static const char *const prefixes[] = {"echo x #",
+                                         "for i in a; do echo x; done #"};
+  static const unsigned char rejected[] = {0, 1, 0x7f};
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    char source[64];
+    size_t length = strlen(prefixes[i]);
+    memcpy(source, prefixes[i], length);
+    for (size_t j = 0; j < sizeof(rejected); ++j) {
+      source[length] = (char)rejected[j];
+      shell_netstring_buffer_t raw = {0}, types = {0};
+      size_t count = 1;
+      CHECK(shell_build_anomaly_netseqs_buffer(source, length + 1, NULL, &raw,
+                                               &types,
+                                               &count) == SHELL_PROCESS_EINPUT);
+      CHECK(!raw.data && !raw.length && !types.data && !types.length && !count);
+      count = 1;
+      CHECK(shell_build_command_netseq_buffer(source, length + 1, NULL, &raw,
+                                              &count) == SHELL_PROCESS_EINPUT);
+      CHECK(!raw.data && !raw.length && !count);
+      count = 1;
+      CHECK(shell_build_type_netseq_buffer(source, length + 1, NULL, &types,
+                                           &count) == SHELL_PROCESS_EINPUT);
+      CHECK(!types.data && !types.length && !count);
+    }
+    shell_netstring_buffer_t raw = {0}, types = {0};
+    size_t count = 0;
+    CHECK(shell_build_anomaly_netseqs_buffer(source, length, NULL, &raw, &types,
+                                             &count) == SHELL_PROCESS_OK);
+    CHECK(count == 1 && raw.length && types.length);
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&types);
+  }
+}
+
 static int run_status(int argc, char **argv) {
   (void)argc;
   (void)argv;
   CHECK(argc == 1);
+  status_anomaly_loop_bytes();
   case_static_patterns();
   case_substitution_boundaries();
   case_list_grammar();

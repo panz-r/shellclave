@@ -8,6 +8,7 @@
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
 #include "shell_sequence.h"
+#include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
 #include "shell_token_regions_internal.h"
 #include "shell_token_traits_internal.h"
@@ -2787,8 +2788,15 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
   if (!shell_source_operation_begin_owned(command_line, command_length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status;
-  if (shell_analysis_loop_start(command_line, command_length) <
-      command_length) {
+  /* Classify invalid source bytes before selecting the graph-backed path.
+   * The dependency graph intentionally coalesces byte and grammar errors. */
+  shell_source_status_t bytes =
+      shell_source_bytes_status(command_line, command_length);
+  if (bytes != SHELL_SOURCE_COMPLETE) {
+    status = bytes == SHELL_SOURCE_TRUNCATED ? SHELL_PROCESS_EOUTPUT_LIMIT
+                                             : SHELL_PROCESS_EINPUT;
+  } else if (shell_analysis_loop_start(command_line, command_length) <
+             command_length) {
     status = build_loop_anomaly_sequences(command_line, command_length, limits,
                                           command, type, subcommand_count);
   } else {
