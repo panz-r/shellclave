@@ -3393,7 +3393,7 @@ static SHELL_NONNULL(1) shell_error_t
   }
   if (!require_complete && inspect_open_child &&
       scan_status == SHELL_SOURCE_SCAN_INCOMPLETE &&
-      scan.unfinished.body_start && !scan.has_backtick_escapes) {
+      scan.unfinished.body_start && !scan.unfinished.backtick_escapes) {
     shell_error_t error = shell_list_validate_received_child(
         input + scan.unfinished.body_start, scan.unfinished.body_length,
         recursion_depth);

@@ -5073,6 +5073,7 @@ typedef struct {
   struct {
     shell_source_substitution_kind_t kind;
     size_t body_start, body_length;
+    bool backtick_escapes;
   } unfinished;
 } shell_source_substitution_scan_t;
 
@@ -5628,6 +5629,7 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
       shell_source_report_word_code(input, scan, position);
       if (!complete) {
         scan->unfinished.kind = SHELL_SOURCE_SUBST_BACKTICK;
+        scan->unfinished.backtick_escapes = escape_sensitive;
         scan->unfinished.body_start = position + 1;
         scan->unfinished.body_length = length - position - 1;
         scan->code_start = length;
