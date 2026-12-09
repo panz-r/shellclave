@@ -1464,7 +1464,8 @@ typedef struct {
  * quoting. Known scalars support literal default and alternate operands, ASCII
  * length and substring operations, and literal prefix and suffix removal.
  * Substring indices are nonnegative decimal integers bounded by UINT32_MAX.
- * Unprotected bytes must be inert under default IFS and
+ * Arithmetic expansion requires a constant signed 64-bit value with no variable
+ * reads or writes. Unprotected bytes must be inert under default IFS and
  * pathname expansion. An unquoted result must contain at least one byte.
  * Skipped lists still undergo syntax checks. Outer-list heredocs are outside
  * the subset because deferred body bytes can cross segment cuts. Analysis

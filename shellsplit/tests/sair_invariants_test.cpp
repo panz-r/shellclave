@@ -326,19 +326,6 @@ bool next_boundaries(arena &workspace) {
   if (!generated(level_one, workspace, true))
     return false;
 
-  example numeric_transfer;
-  numeric_transfer.source = "for x in a b; do for y in c d; do break '+0001'; "
-                            "cat never; done; continue 01; cat never; done";
-  numeric_transfer.transfer = true;
-  for (const std::string v : {"a", "b"}) {
-    numeric_transfer.assign("x", v);
-    numeric_transfer.assign("y", "c");
-    numeric_transfer.command({"break", "+0001"});
-    numeric_transfer.command({"continue", "01"});
-  }
-  if (!generated(numeric_transfer, workspace, true))
-    return false;
-
   // Edge cases independent of the generated transform family: empty,
   // beyond-end, zero-length and clamped slices, plus empty literal patterns.
   example transforms;
@@ -352,6 +339,47 @@ bool next_boundaries(arena &workspace) {
   transforms.command({"cat", "0", "", "", "", "", "", "", "", ""});
   if (!generated(transforms, workspace, true))
     return false;
+  example arithmetic;
+  arithmetic.source = "for x in a b; do cat \"p/$((3+$((2*4))))/$x\"; "
+                      "echo \"$((-9223372036854775807-1))\"; done";
+  for (const std::string v : {"a", "b"}) {
+    arithmetic.assign("x", v);
+    arithmetic.command({"cat", "p/11/" + v});
+    arithmetic.command({"echo", "-9223372036854775808"});
+  }
+  if (!generated(arithmetic, workspace, true))
+    return false;
+  // Scalar and constant arithmetic fragments share the same 16-slot budget.
+  example fragment_limit;
+  fragment_limit.source = "for x in a; do cat \"p/";
+  std::string expected = "p/";
+  for (unsigned i = 0; i < 8; ++i) {
+    fragment_limit.source += "${#x}$((2))";
+    expected += "12";
+  }
+  fragment_limit.source += "\"; done";
+  fragment_limit.assign("x", "a");
+  fragment_limit.command({"cat", expected});
+  if (!generated(fragment_limit, workspace, true))
+    return false;
+  auto too_many = fragment_limit.source;
+  too_many.insert(too_many.rfind('"'), "$((3))");
+  if (!expect_status(too_many, limits, SHELL_DEP_EUNMODELED))
+    return false;
+
+  example numeric_transfer;
+  numeric_transfer.source = "for x in a b; do for y in c d; do break '+0001'; "
+                            "cat never; done; continue 01; cat never; done";
+  numeric_transfer.transfer = true;
+  for (const std::string v : {"a", "b"}) {
+    numeric_transfer.assign("x", v);
+    numeric_transfer.assign("y", "c");
+    numeric_transfer.command({"break", "+0001"});
+    numeric_transfer.command({"continue", "01"});
+  }
+  if (!generated(numeric_transfer, workspace, true))
+    return false;
+
   const char *rejected[] = {
       "for x in a; do cat \"${#unknown}\"; done",
       "for x in $'\\xff'; do cat \"${#x}\"; done",
@@ -370,6 +398,11 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do cat ${x:1}; done",
       "for x in 'a b'; do cat ${x:0}; done",
       "for x in '*'; do cat ${x:0}; done",
+      "for x in a; do echo $((x)); done",
+      "for x in a; do echo $((x=1)); done",
+      "for x in a; do echo $((1/0)); done",
+      "for x in a; do echo $((9223372036854775807+1)); done",
+      "for x in a; do echo $((1?2:$((1/0)))); done",
       "for x in a; do \"cd\" /tmp; done",
       "for x in a; do \"read\" x; done",
       "for x in cat; do \"$x\" file; done",
@@ -461,7 +494,11 @@ int main() {
     auto parameters = sair_test::generate_parameters(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(parameters, workspace, true) ||
+    auto transforms = sair_test::generate_transforms(
+        static_cast<uint8_t>(form), static_cast<uint8_t>(form),
+        static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(transforms, workspace, true) ||
+        !sair_test::generated(parameters, workspace, true) ||
         !sair_test::generated(transfers, workspace, true) ||
         !sair_test::generated(ex, workspace, true) ||
         !sair_test::generated(next, workspace, true)) {
@@ -469,6 +506,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (1024 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (1280 generated cases and fixed boundaries)");
   return 0;
 }
