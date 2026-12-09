@@ -357,11 +357,11 @@ static size_t dep_normalize_path(char *path, uint32_t len,
 /* An arbitrarily long borrowed initial spelling may normalize to a small
  * retained identity. Walk it backwards so components canceled by a later
  * parent never require temporary storage. The immutable input and output do
- * not alias, and capacity includes the terminating NUL. */
-static SHELL_NONNULL(1, 3) bool dep_normalize_long_cwd(const char *source,
-                                                       size_t length, char *out,
-                                                       size_t capacity,
-                                                       bool source_work) {
+ * not alias, and capacity includes the terminating NUL. Return the retained
+ * byte length, or SIZE_MAX when the normalized identity cannot fit. */
+static SHELL_NONNULL(1, 3) size_t
+    dep_normalize_long_cwd(const char *source, size_t length, char *out,
+                           size_t capacity, bool source_work) {
   bool absolute = length && source[0] == '/';
   size_t end = capacity - 1, parents = 0;
   out[end] = '\0';
@@ -403,7 +403,7 @@ static SHELL_NONNULL(1, 3) bool dep_normalize_long_cwd(const char *source,
     }
     bool separator = end != capacity - 1;
     if (n > end || (separator && n == end))
-      return false;
+      return SIZE_MAX;
     if (separator)
       out[--end] = '/';
     end -= n;
@@ -414,7 +414,7 @@ static SHELL_NONNULL(1, 3) bool dep_normalize_long_cwd(const char *source,
       --parents;
       bool separator = end != capacity - 1;
       if (end < 2u + separator)
-        return false;
+        return SIZE_MAX;
       if (separator)
         out[--end] = '/';
       out[--end] = '.';
@@ -423,11 +423,11 @@ static SHELL_NONNULL(1, 3) bool dep_normalize_long_cwd(const char *source,
   }
   if (absolute || (length && end == capacity - 1)) {
     if (!end)
-      return false;
+      return SIZE_MAX;
     out[--end] = absolute ? '/' : '.';
   }
   memmove(out, out + end, capacity - end);
-  return true;
+  return capacity - end - 1;
 }
 
 typedef struct {
@@ -792,13 +792,33 @@ typedef struct {
   const dep_cwd_index_t *index;
 } dep_cwd_index_view_t;
 
+/* Installed entries are contiguous and offsets are in insertion order. */
+static SHELL_NONNULL(1, 2) size_t
+    dep_cwd_entry_bytes(const shell_dep_cwd_buf_t *pool,
+                        const dep_cwd_index_t *index, uint32_t entry) {
+  size_t end = entry + 1 < index->count ? index->offsets[entry + 1] : pool->len;
+  return end - index->offsets[entry];
+}
+
+typedef struct {
+  const char *path;
+  size_t bytes;
+} dep_cwd_key_t;
+
+/* Equal identities have equal lengths. Order first by that known length to
+ * avoid comparing long common prefixes of distinct-length directory names. */
 static SHELL_NONNULL(1, 3) int dep_cwd_index_compare(const void *context,
                                                      uint32_t entry,
                                                      const void *pending) {
   const dep_cwd_index_view_t *view = context;
   const unsigned char *left =
       (const unsigned char *)view->pool->data + view->index->offsets[entry];
-  const unsigned char *right = pending;
+  const dep_cwd_key_t *key = pending;
+  size_t bytes = dep_cwd_entry_bytes(view->pool, view->index, entry);
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+  if (bytes != key->bytes)
+    return bytes < key->bytes ? -1 : 1;
+  const unsigned char *right = (const unsigned char *)key->path;
   for (;;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
     if (*left != *right)
@@ -821,8 +841,9 @@ static SHELL_NONNULL(1, 2, 4,
   uint32_t candidate = index->count + 1, match = 0;
   uint32_t limit = bytes <= capacity - pool->len ? DEP_CWD_INDEX_CAPACITY : 0;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+  const dep_cwd_key_t key = {path, bytes};
   index->root = shell_avl_insert(index->links, index->root, candidate, limit,
-                                 dep_cwd_index_compare, &view, path, &match);
+                                 dep_cwd_index_compare, &view, &key, &match);
   if (!match)
     return false;
   if (match == candidate) {
@@ -833,6 +854,28 @@ static SHELL_NONNULL(1, 2, 4,
   }
   *offset = index->offsets[match - 1];
   return true;
+}
+
+/* Internal callers supply an installed entry start, not an arbitrary offset. */
+static SHELL_NONNULL(1) uint32_t
+    dep_cwd_offset_entry(const dep_cwd_index_t *index, uint32_t offset) {
+  uint32_t lo = 0, hi = index->count;
+  while (lo < hi) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (index->offsets[mid] < offset)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo;
+}
+
+static SHELL_NONNULL(1, 2, 3) size_t
+    dep_cwd_installed_length(const shell_dep_cwd_buf_t *pool,
+                             const dep_cwd_index_t *index, const char *cwd) {
+  uint32_t entry = dep_cwd_offset_entry(index, (uint32_t)(cwd - pool->data));
+  return dep_cwd_entry_bytes(pool, index, entry) - 1;
 }
 
 /* Offsets are appended in increasing order. The parent of an installed
@@ -847,17 +890,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool dep_cwd_single_parent(
   const char *current = pool->data + current_offset;
   if (!current[0] || !strcmp(current, "."))
     return false;
-  uint32_t lo = 0, hi = index->count;
-  while (lo < hi) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
-    uint32_t mid = lo + (hi - lo) / 2;
-    if (index->offsets[mid] < current_offset)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  if (lo == index->count || index->offsets[lo] != current_offset)
-    return false;
+  uint32_t lo = dep_cwd_offset_entry(index, current_offset);
   if (index->parents[lo] == UINT16_MAX) {
     *status |= SHELL_DEP_STATUS_TRUNCATED;
     *target = current_offset;
@@ -867,13 +900,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool dep_cwd_single_parent(
     *target = index->parents[lo] - 1u;
     return true;
   }
-  const char *last = current;
-  for (const char *p = current; *p; ++p) {
+  /* The offset index also identifies the terminating NUL. Scan backwards
+   * over only the final component; the retained prefix is already canonical. */
+  const char *last = current + dep_cwd_entry_bytes(pool, index, lo) - 1;
+  while (last > current && last[-1] != '/') {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
 #endif
-    if (*p == '/')
-      last = p + 1;
+    --last;
   }
   if (!strcmp(last, ".."))
     return false;
@@ -934,7 +968,9 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
       }
     }
   }
-  size_t cur_len = strlen(current), rel_len = strlen(rel);
+  size_t cur_len =
+      rel[0] == '/' ? 0 : dep_cwd_installed_length(&g->cwd_buf, index, current);
+  size_t rel_len = strlen(rel);
   bool separator = cur_len && current[cur_len - 1] != '/';
   size_t prefix_len = cur_len + separator;
   size_t mark = shell_source_scratch_mark();
@@ -954,19 +990,18 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
   if (separator)
     combined[cur_len] = '/';
   memcpy(combined + prefix_len, rel, rel_len + 1);
+  size_t norm_len;
   if (combined == temp_path)
-    dep_normalize_path(temp_path, (uint32_t)length, true);
+    norm_len = dep_normalize_path(temp_path, (uint32_t)length, true);
   else {
-    bool fits = dep_normalize_long_cwd(combined, length, temp_path,
-                                       SHELL_DEP_CWD_BUF_SIZE, true);
+    norm_len = dep_normalize_long_cwd(combined, length, temp_path,
+                                      SHELL_DEP_CWD_BUF_SIZE, true);
     shell_source_scratch_release(mark);
-    if (!fits) {
+    if (norm_len == SIZE_MAX) {
       *status |= SHELL_DEP_STATUS_TRUNCATED;
       return current_offset;
     }
   }
-  size_t norm_len = strlen(temp_path);
-
   uint32_t offset;
   if (!dep_cwd_intern(&g->cwd_buf, index, effective_size, temp_path,
                       norm_len + 1, &offset)) {
@@ -3961,8 +3996,6 @@ typedef struct {
    * this child is joined. Loop replay may also supply the already installed
    * root identity after parsing its first segment. */
   const char *inherited_cwd;
-  /* Size including NUL, known when the first pool entry is installed. */
-  uint32_t initial_cwd_bytes;
   /* Parse depth of the graph these streams belong to. */
   uint32_t depth;
 } dep_subgraph_streams_t;
@@ -16133,6 +16166,8 @@ typedef struct {
   uint32_t count;
 } dep_endpoint_list_t;
 
+/* SIZE_MAX denotes raw caller spelling; otherwise the caller supplies a
+ * fitting normalized directory identity and its byte length. */
 static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     bool initial_cwd_known, bool initial_cwd_absolute,
@@ -16140,7 +16175,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
     const shell_parse_result_t *provided_fast, shell_dep_graph_t *out,
     dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports,
     bool effects_active, const shell_dep_word_resolver_t *resolver,
-    bool initial_cwd_normalized);
+    size_t normalized_cwd_length);
 
 /* Capture membership is a resource relation, not a guess based on a command's
  * stdout role. Nested producers can read an enclosing process stream while
@@ -16316,34 +16351,35 @@ static SHELL_NONNULL(1) void dep_add_subst_edge(shell_dep_graph_t *graph,
  * The map is indexed only at entry starts in the parser-produced child pool.
  * inherited_cwd, when non-NULL, points to the exact first child entry in the
  * parent pool; construction establishes this without comparing path bytes. */
-static SHELL_NONNULL(1, 2, 3, 5) bool dep_merge_cwd_pool(
+static SHELL_NONNULL(1, 2, 3, 4, 6) bool dep_merge_cwd_pool(
     shell_dep_cwd_buf_t *parent, dep_cwd_index_t *index,
-    const shell_dep_cwd_buf_t *child, uint32_t capacity, uint16_t *offsets,
-    const char *inherited_cwd, uint32_t initial_cwd_bytes) {
-  size_t used = parent->len;
+    const shell_dep_cwd_buf_t *child, const dep_cwd_index_t *child_index,
+    uint32_t capacity, uint16_t *offsets, const char *inherited_cwd) {
   uint32_t count = index->count;
-  size_t source = 0;
-  if (inherited_cwd && child->len) {
+  uint32_t entry = 0;
+  if (inherited_cwd && child_index->count) {
     offsets[0] = (uint16_t)(inherited_cwd - parent->data);
-    source = initial_cwd_bytes;
+    entry = 1;
   }
-  for (; source < child->len;) {
+  for (; entry < child_index->count; ++entry) {
+    size_t source = child_index->offsets[entry];
     const char *path = child->data + source;
-    size_t bytes = strlen(path) + 1;
+    size_t bytes = dep_cwd_entry_bytes(child, child_index, entry);
     uint32_t target;
     if (!dep_cwd_intern(parent, index, capacity, path, bytes, &target)) {
       dep_cwd_index_view_t view = {parent, index};
       while (index->count > count) {
-        const char *key = parent->data + index->offsets[index->count - 1];
+        uint32_t last = index->count - 1;
+        size_t offset = index->offsets[last];
+        const dep_cwd_key_t key = {parent->data + offset, parent->len - offset};
         index->root = shell_avl_erase(index->links, index->root,
-                                      dep_cwd_index_compare, &view, key);
+                                      dep_cwd_index_compare, &view, &key);
         --index->count;
+        parent->len = offset;
       }
-      parent->len = used;
       return false;
     }
     offsets[source] = (uint16_t)target;
-    source += bytes;
   }
   return true;
 }
@@ -16355,9 +16391,9 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     const dep_subgraph_streams_t *subgraph_streams) {
   uint16_t cwd_offsets[SHELL_DEP_CWD_BUF_SIZE];
   if (!dep_merge_cwd_pool(&out->cwd_buf, &out_streams->cwd_index,
-                          &subgraph->cwd_buf, cwd_capacity, cwd_offsets,
-                          subgraph_streams->inherited_cwd,
-                          subgraph_streams->initial_cwd_bytes))
+                          &subgraph->cwd_buf, &subgraph_streams->cwd_index,
+                          cwd_capacity, cwd_offsets,
+                          subgraph_streams->inherited_cwd))
     return false;
   out_streams->has_time_nodes |= subgraph_streams->has_time_nodes;
   out_streams->has_bash_candidate |= subgraph_streams->has_bash_candidate;
@@ -17052,7 +17088,8 @@ static SHELL_NONNULL(1, 5, 6, 8, 9, 10, 12, 14) shell_dep_error_t
       dep_expansion_cwd_known(out, context, consumer_node),
       dep_expansion_cwd_absolute(out, context, consumer_node), limits,
       depth + 1, NULL, subgraph, subgraph_streams, fd_imports, active,
-      context->resolver, true);
+      context->resolver,
+      dep_cwd_installed_length(&out->cwd_buf, &out_streams->cwd_index, cwd));
   if (error != SHELL_DEP_OK)
     return error;
   dep_import_child_coverage(out, subgraph, context, target->start, active);
@@ -17417,7 +17454,8 @@ static SHELL_NONNULL(1, 5, 6, 8, 9, 11, 18, 19) shell_dep_error_t
         dep_expansion_cwd_known(out, context, expansion_owner),
         dep_expansion_cwd_absolute(out, context, expansion_owner), limits,
         depth + 1, NULL, subgraph, subgraph_streams, fd_imports, active,
-        context->resolver, true);
+        context->resolver,
+        dep_cwd_installed_length(&out->cwd_buf, &out_streams->cwd_index, cwd));
     if (error != SHELL_DEP_OK)
       return error;
     dep_import_child_coverage(out, subgraph, context, operand.start, active);
@@ -17736,7 +17774,9 @@ static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
             dep_expansion_cwd_known(out, context, expansion_owner),
             dep_expansion_cwd_absolute(out, context, expansion_owner), limits,
             depth + 1, NULL, subgraph, subgraph_streams, fd_imports, executing,
-            context->resolver, true);
+            context->resolver,
+            dep_cwd_installed_length(&out->cwd_buf, &out_streams->cwd_index,
+                                     cwd));
         if (error != SHELL_DEP_OK)
           return error;
         dep_import_child_coverage(out, subgraph, context, subshell.start,
@@ -19207,7 +19247,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     const shell_parse_result_t *provided_fast, shell_dep_graph_t *out,
     dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports,
     bool effects_active, const shell_dep_word_resolver_t *resolver,
-    bool initial_cwd_normalized) {
+    size_t normalized_cwd_length) {
   /* Root callers supply a distinct borrowed import table. Recursive callers
    * prepare imports in their depth-indexed stream frame so the large table is
    * never another automatic object. */
@@ -19228,7 +19268,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
    * borrowed span. */
   const char *init_cwd = initial_cwd ? initial_cwd : ".";
   streams->inherited_cwd = depth ? initial_cwd : NULL;
-  size_t init_cwd_length = strlen(init_cwd);
+  size_t init_cwd_length = normalized_cwd_length == SIZE_MAX
+                               ? strlen(init_cwd)
+                               : normalized_cwd_length;
 
   /* Graph construction derives execution ranges and partial-group metadata
    * from the immutable parser result. Keep that working state local rather
@@ -19432,13 +19474,14 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   /* The caller's initial path is a separate input, independent of source
    * length. Its linear normalization must not consume the source budget.
    * Recursive calls inherit an already installed parent-pool identity. */
-  if (!initial_cwd_normalized || init_len >= sizeof(out->cwd_buf.data)) {
-    init_clipped =
-        !dep_normalize_long_cwd(init_cwd, init_len, out->cwd_buf.data,
-                                sizeof(out->cwd_buf.data), depth != 0);
-    if (init_clipped)
+  if (normalized_cwd_length == SIZE_MAX) {
+    init_len = dep_normalize_long_cwd(init_cwd, init_len, out->cwd_buf.data,
+                                      sizeof(out->cwd_buf.data), false);
+    init_clipped = init_len == SIZE_MAX;
+    if (init_clipped) {
       out->cwd_buf.data[0] = '\0';
-    init_len = strlen(out->cwd_buf.data);
+      init_len = 0;
+    }
   } else {
     memcpy(out->cwd_buf.data, init_cwd, init_len);
     out->cwd_buf.data[init_len] = '\0';
@@ -19455,7 +19498,6 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     initial_cwd_absolute = false;
   }
   out->cwd_buf.len = init_len + 1;
-  streams->initial_cwd_bytes = out->cwd_buf.len;
   streams->cwd_index.links[0] = (shell_avl_node_t){.height = 1};
   streams->cwd_index.offsets[0] = 0;
   streams->cwd_index.parents[0] = 0;
@@ -21515,7 +21557,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
     const shell_parse_result_t *provided_fast, shell_dep_graph_t *out,
     dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports,
     bool effects_active, const shell_dep_word_resolver_t *resolver,
-    bool initial_cwd_normalized) {
+    size_t normalized_cwd_length) {
   if (depth == 0) {
     dep_route_workspace_t *root = limits->workspace;
     if (root) {
@@ -21527,7 +21569,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
     shell_dep_error_t status = shell_dep_graph_parse_raw(
         cmd, cmd_len, initial_cwd, initial_cwd_known, initial_cwd_absolute,
         limits, depth, provided_fast, out, streams, imports, effects_active,
-        resolver, initial_cwd_normalized);
+        resolver, normalized_cwd_length);
     /* A violation anywhere, including in a recursive parse whose failure its
      * parent absorbed, disqualifies the whole input. */
     if (root && root->journal.unmodeled)
@@ -21546,7 +21588,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
   shell_dep_error_t status = shell_dep_graph_parse_raw(
       cmd, cmd_len, initial_cwd, initial_cwd_known, initial_cwd_absolute,
       limits, depth, provided_fast, out, streams, imports, effects_active,
-      resolver, initial_cwd_normalized);
+      resolver, normalized_cwd_length);
   workspace->snapshot_table_count = tables;
   dep_route_journal_restore(&workspace->journal, &journal);
   workspace->snapshot_source_count = sources;
@@ -21724,6 +21766,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
 typedef struct {
   dep_loop_script_t *script;
   const char *initial_cwd;
+  size_t initial_cwd_length;
   const shell_dep_limits_t *limits;
   shell_dep_graph_t *out;
   dep_subgraph_streams_t *streams;
@@ -21762,10 +21805,10 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   const char *cwd = replay->initial_cwd;
   shell_source_scope_t previous =
       shell_source_scope_begin(segment.source, segment.length);
-  status = shell_dep_graph_parse_impl(segment.source, segment.length, cwd, true,
-                                      cwd && cwd[0] == '/', replay->limits, 0,
-                                      &plan.body, &body->graph, &body->streams,
-                                      NULL, true, &arguments.resolver, true);
+  status = shell_dep_graph_parse_impl(
+      segment.source, segment.length, cwd, true, cwd && cwd[0] == '/',
+      replay->limits, 0, &plan.body, &body->graph, &body->streams, NULL, true,
+      &arguments.resolver, replay->initial_cwd_length);
   shell_source_scope_end(previous);
   if (status != SHELL_DEP_OK)
     return status;
@@ -21917,14 +21960,16 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t dep_standalone_loop_graph(
    * once rather than replaying its potentially unbounded length per segment. */
   char normalized_cwd[SHELL_DEP_CWD_BUF_SIZE];
   const char *cwd = initial_cwd ? initial_cwd : ".";
-  if (!dep_normalize_long_cwd(cwd, strlen(cwd), normalized_cwd,
-                              sizeof(normalized_cwd), false))
+  size_t normalized_length = dep_normalize_long_cwd(
+      cwd, strlen(cwd), normalized_cwd, sizeof(normalized_cwd), false);
+  if (normalized_length == SIZE_MAX)
     return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
   dep_route_workspace_t *workspace = limits->workspace;
   workspace->loop_words.count = workspace->loop_words.root = 0;
   dep_loop_replay_t replay = {
       .script = &script,
       .initial_cwd = normalized_cwd,
+      .initial_cwd_length = normalized_length,
       .limits = limits,
       .out = out,
       .streams = streams,
@@ -22015,7 +22060,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   } else {
     status = shell_dep_graph_parse_impl(
         cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
-        limits, 0, fast, out, &streams, NULL, true, resolver, false);
+        limits, 0, fast, out, &streams, NULL, true, resolver, SIZE_MAX);
   }
   if (shell_source_scratch_exhausted())
     status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);

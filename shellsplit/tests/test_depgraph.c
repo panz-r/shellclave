@@ -19256,6 +19256,66 @@ TEST(validation_rejects_cwd_certainty_after_cd_failure) {
   pass_count++;
 }
 
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+static void check_long_cwd_parent_work(bool index_work) {
+  shell_dep_graph_t graph;
+  char cwd[6004];
+  cwd[0] = '/';
+  memset(cwd + 1, 'a', 6000);
+  memcpy(cwd + 6001, "/b", 3);
+  shellsplit_test_source_scan_reset();
+  ASSERT(parse_cwd("cd .. && cat", cwd, &graph) == SHELL_DEP_OK);
+  size_t work = shellsplit_test_metadata_work(
+      index_work ? SHELLSPLIT_TEST_WORK_CWD_INDEX
+                 : SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+  if (verbose)
+    printf("CWD %s visits: %zu; ", index_work ? "index" : "normalization",
+           work);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int command = find_nth_cmd(&graph, 1);
+  ASSERT(command >= 0 && graph.nodes[command].cmd.cwd_known);
+  const char *parent = get_cwd_str(&graph, graph.nodes[command].cmd.cwd_offset);
+  ASSERT(strlen(parent) == 6001 && !memcmp(parent, cwd, 6001));
+  ASSERT(work <= (index_work ? 32u : strlen(cwd) + 16));
+  pass_count++;
+}
+
+TEST(cwd_index_skips_unequal_length_prefix) {
+  check_long_cwd_parent_work(true);
+}
+
+TEST(cwd_parent_scans_only_final_component) {
+  check_long_cwd_parent_work(false);
+}
+#endif
+
+TEST(cwd_index_lengths_survive_child_joins) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cd /bb && echo $(cd /aa && cat <in) && cat <out",
+                           "cd /bb && echo $(cd /long && cat <in) && cat <out"};
+  const char *directories[] = {"/aa", "/long"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    ASSERT(parse_cwd(sources[i], "/aa", &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int in = find_file_doc(&graph, "in"), out = find_file_doc(&graph, "out");
+    ASSERT(in >= 0 && out >= 0);
+    ASSERT(graph.nodes[in].doc.cwd_known && graph.nodes[out].doc.cwd_known);
+    ASSERT_STR_EQ(get_cwd_str(&graph, graph.nodes[in].doc.cwd_offset),
+                  directories[i]);
+    ASSERT_STR_EQ(get_cwd_str(&graph, graph.nodes[out].doc.cwd_offset), "/bb");
+    ASSERT(graph.cwd_buf.len == (i ? 14u : 8u));
+  }
+  /* The child pool fits, but not all of its new entries fit in the parent. */
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.cwd_buf_size = 16;
+  const char *source = "cd /a && echo $(cd /b && cd /cccc && :)";
+  ASSERT(shell_dep_graph_parse(source, strlen(source), "/base", &limits,
+                               &graph) == SHELL_DEP_ETRUNC);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19266,6 +19326,11 @@ int main(int argc, char **argv) {
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
+  RUN(cwd_index_lengths_survive_child_joins);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  RUN(cwd_index_skips_unequal_length_prefix);
+  RUN(cwd_parent_scans_only_final_component);
+#endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(startup_replay_skipped_without_candidates);
   RUN(nonalias_operands_skip_path_normalization);
