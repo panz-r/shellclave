@@ -29588,7 +29588,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       bool cwd_changes = false, known_absolute = false;
       bool external_sequence = !complex_streams;
       bool external_chain = true;
-      bool foreground = true;
       uint32_t first = UINT32_MAX, previous = UINT32_MAX;
       for (uint32_t i = 0; i < g->node_count; ++i) {
         if (g->nodes[i].type != SHELL_NODE_CMD)
@@ -29612,7 +29611,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             (previous == UINT32_MAX ||
              index.list_outgoing_connector_mask[previous] == 1u);
         external_chain &= external;
-        foreground &= !cmd->backgrounded;
         previous = i;
       }
       if (first != UINT32_MAX) {
@@ -29800,22 +29798,20 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         }
         if (node->type == SHELL_NODE_CMD && external_chain && !cwd_changes) {
           const shell_dep_cmd_t *cmd = &node->cmd;
-          /* Every stage of an unconditional external foreground pipeline
+          /* Every stage of an unconditional external pipeline or async list
            * runs with its syntactic standard descriptor bindings. A missing
            * body route cannot itself defeat that reachability proof. */
-          if (foreground && complex_streams &&
+          if (complex_streams &&
               ((!index.pipe_predecessor_node[i] && !inherited_input[i]) ||
                (!index.pipe_successor_node[i] && !inherited_output[i]) ||
                (index.pipe_successor_node[i] && !stdout_pipe[i]) ||
                (!external_stderr[i] && !piped_stderr[i])))
             dep_validation_error(
                 &r, "CMD node %u: missing external pipeline route", i);
-          /* Only unpiped asynchronous commands have this independently
-           * established input alternative. Do not infer it for a private
-           * pipeline or for a conditionally skipped stage. Prove the entry
-           * route independently of both retained input alternatives. */
+          /* An asynchronous stage at a pipeline entry has the same two
+           * modeled input alternatives as an unpiped asynchronous stage.
+           * An interior stage receives its private pipe instead. */
           if (cmd->backgrounded && !index.pipe_predecessor_node[i] &&
-              !index.pipe_successor_node[i] &&
               (!inherited_input[i] || !async_input[i]))
             dep_validation_error(&r, "CMD node %u: missing asynchronous input",
                                  i);
