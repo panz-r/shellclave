@@ -1903,7 +1903,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * wrapper targets, skipped stages and stages with redirects. Bounded static
  * proofs also require filesystem and single-primary numeric or terminal
  * ENV_READ observations for an isolated redirect-free command or the unpiped
- * foreground entry of a flat, substitution-free redirect-free list. Only the initial CWD
+ * foreground entry of a flat, substitution-free redirect-free list. A sole
+ * redirect-free timed command without substitutions or assignments retains
+ * its initial external fd-2 report route. Only the initial CWD
  * identity may have an empty spelling in a complete graph.
  * A retained assignment precedes its owner's argv or belongs to a modeled
  * export argument. A retained list predecessor cannot intervene between a

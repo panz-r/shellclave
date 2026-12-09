@@ -29375,6 +29375,19 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           dep_validation_error(
               &r, "CMD node %u: missing test filesystem observation", sole);
       }
+      /* A sole, redirect-free stage's timing report is shell-owned fd 2.
+       * Predicate observations and non-simple command kinds do not change
+       * the timer's initial descriptor table. */
+      if (command_count == 1 && !cmd->has_redirections && !cmd->group_depth &&
+          !index.command_assignment[sole] && !index.unowned_assignment &&
+          cmd->pipeline_time_id) {
+        uint32_t timer = cmd->pipeline_time_id - 1;
+        const shell_dep_time_t *time = &g->nodes[timer].time;
+        if (time->report_route != SHELL_TIME_REPORT_EXTERNAL ||
+            time->report_target_fd != 2)
+          dep_validation_error(
+              &r, "TIME node %u: inconsistent initial report route", timer);
+      }
       if (cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->has_redirections &&
           !cmd->group_depth && !cmd->conditional_unresolved &&
           !cmd->conditional_operand_count &&
