@@ -741,8 +741,9 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
       return dep_identity_compact_write(doc, &layout, path, length, true,
                                         destination, destination_size,
                                         identity);
-    return shell_dep_doc_file_identity_from_decoded(
-        graph, doc, path, length, destination, destination_size, identity);
+    memcpy(destination + layout.prefix_len, path, length);
+    dep_file_identity_finish(doc, &layout, destination, identity);
+    return true;
   }
   if (doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME)
     return false;

@@ -19316,6 +19316,43 @@ TEST(cwd_index_lengths_survive_child_joins) {
   pass_count++;
 }
 
+TEST(resolved_identity_preserves_layout) {
+  shell_dep_graph_t graph;
+  ASSERT(parse_cwd("for x in ./x//.; do cat \"$x\"; done", "/base", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned tested = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE ||
+        !(node->doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
+      continue;
+    for (size_t capacity = 1; capacity <= 32; ++capacity) {
+      char buf[32], reference[32];
+      memset(buf, '!', sizeof(buf));
+      memset(reference, '!', sizeof(reference));
+      shell_dep_file_identity_t actual, expected;
+      bool ok = shell_dep_doc_file_identity_write(&graph, &node->doc, buf,
+                                                  capacity, &actual);
+      ASSERT(ok == shell_dep_doc_file_identity_from_decoded(
+                       &graph, &node->doc, node->doc.value, node->doc.value_len,
+                       reference, capacity, &expected));
+      ASSERT(!memcmp(buf, reference, sizeof(buf)) ||
+             (ok && !strcmp(buf, reference)));
+      ASSERT(actual.length == expected.length &&
+             actual.absolute == expected.absolute &&
+             actual.requires_directory == expected.requires_directory);
+      if (ok) {
+        ASSERT_STR_EQ(buf, "/base/x");
+        ASSERT(actual.requires_directory && actual.absolute);
+      }
+    }
+    ++tested;
+  }
+  ASSERT(tested == 1);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -19327,6 +19364,7 @@ int main(int argc, char **argv) {
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
   RUN(cwd_index_lengths_survive_child_joins);
+  RUN(resolved_identity_preserves_layout);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(cwd_index_skips_unequal_length_prefix);
   RUN(cwd_parent_scans_only_final_component);
