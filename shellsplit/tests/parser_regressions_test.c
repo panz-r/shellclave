@@ -13714,6 +13714,83 @@ static bool nested_substitution_stack(void) {
   return true;
 }
 
+/* A finished case keeps its descriptor and body ranges when unrelated
+ * diagnostic input is still open. In a surrounding unfinished subshell,
+ * the pattern's ')' must not close that subshell. */
+static bool fast_closed_case_diagnostic_prefix(void) {
+  static const char *const prefixes[] = {
+      "case x in esac",
+      "case x in a) A;; esac",
+      "case $x in a) A;; b) B;; esac",
+      "case x in a) case y in b) A;; esac;; esac",
+      "case x in 'a|b') A;; esac >$out",
+      "case x in a) A; B;; esac",
+      "case x in a) A;; esac; case y in esac",
+      "while :; do case x in a) A;; esac; done",
+  };
+  static const char *const suffixes[] = {"; (C", "; C \""};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  shell_parse_result_t complete, diagnostic;
+  char source[256];
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    size_t n = strlen(prefixes[i]);
+    limits.strict_mode = true;
+    CHECK(shell_parse_fast(prefixes[i], n, &limits, &complete) == SHELL_OK);
+    CHECK(complete.group_count > 0);
+    for (size_t j = 0; j < sizeof(suffixes) / sizeof(*suffixes); ++j) {
+      int len =
+          snprintf(source, sizeof(source), "%s%s", prefixes[i], suffixes[j]);
+      CHECK(len > 0 && (size_t)len < sizeof(source));
+      CHECK(shell_parse_fast(source, (size_t)len, &limits, &diagnostic) ==
+            SHELL_EPARSE);
+      limits.strict_mode = false;
+      CHECK(shell_parse_fast(source, (size_t)len, &limits, &diagnostic) ==
+            SHELL_OK);
+      CHECK(diagnostic.count == complete.count + 1 &&
+            diagnostic.group_count == complete.group_count &&
+            diagnostic.case_clause_count == complete.case_clause_count);
+      for (uint32_t r = 0; r < complete.count; ++r)
+        CHECK(memcmp(&diagnostic.cmds[r], &complete.cmds[r],
+                     sizeof(shell_range_t)) == 0);
+      for (uint32_t g = 0; g < complete.group_count; ++g)
+        CHECK(memcmp(&diagnostic.groups[g], &complete.groups[g],
+                     sizeof(shell_group_t)) == 0);
+      for (uint16_t c = 0; c < complete.case_clause_count; ++c)
+        CHECK(memcmp(&diagnostic.case_clauses[c], &complete.case_clauses[c],
+                     sizeof(shell_case_clause_t)) == 0);
+      const shell_range_t *last = &diagnostic.cmds[complete.count];
+      CHECK(last->start == n + (j ? 2u : 3u) && last->len == (j ? 3u : 1u) &&
+            last->group_depth == (j ? 0u : 1u) &&
+            last->group_kinds == (j ? 0u : SHELL_GROUP_SUBSHELL));
+      limits.strict_mode = true;
+    }
+  }
+  static const char inside[] = "(case x in a) A;; esac; B";
+  limits.strict_mode = false;
+  CHECK(shell_parse_fast(inside, sizeof(inside) - 1, &limits, &diagnostic) ==
+        SHELL_OK);
+  CHECK(diagnostic.count == 2 && diagnostic.group_count == 0 &&
+        diagnostic.case_clause_count == 0);
+  CHECK(diagnostic.cmds[0].start == 14 && diagnostic.cmds[0].len == 1 &&
+        diagnostic.cmds[0].group_depth == 2 &&
+        diagnostic.cmds[0].group_kinds ==
+            (SHELL_GROUP_CASE | SHELL_GROUP_SUBSHELL));
+  CHECK(diagnostic.cmds[1].start == 24 && diagnostic.cmds[1].len == 1 &&
+        diagnostic.cmds[1].group_depth == 1 &&
+        diagnostic.cmds[1].group_kinds == SHELL_GROUP_SUBSHELL);
+
+  /* Do not broaden the fast parser's recovery of unfinished control lists. */
+  static const char *const rejected[] = {
+      "case x in a) A;; esac; while :; do B",
+      "case x in a) A;; esac; case y in b) B",
+      "case x in esac; if A; then B",
+  };
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i)
+    CHECK(shell_parse_fast(rejected[i], strlen(rejected[i]), &limits,
+                           &diagnostic) == SHELL_EPARSE);
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -13750,6 +13827,8 @@ int main(void) {
        test_received_heredoc_expansion_features},
       {"array assignment quote metadata", test_array_assignment_quote_metadata},
       {"loop pipeline modifiers", test_loop_pipeline_modifiers},
+      {"fast closed case diagnostic prefix",
+       fast_closed_case_diagnostic_prefix},
       {"compound tail after empty body", test_compound_tail_after_empty_body},
       {"round16 array plain bracket", round16_array_plain_bracket},
       {"round16 array semicolon", round16_array_semicolon},

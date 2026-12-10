@@ -2470,7 +2470,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
           result->status = SHELL_STATUS_TRUNCATED;
           return SHELL_ETRUNC;
         }
-        collect_case = syntax == SHELL_OK;
+        collect_case = syntax == SHELL_OK ||
+                       shell_tokenizer_closed_case_control(cmd, cmd_len);
       }
       if (keyword == SHELL_KEYWORD_CASE && collect_case) {
         /* Preserve unsupported coproc prefixes and unseparated loop headers
