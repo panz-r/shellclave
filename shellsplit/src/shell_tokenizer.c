@@ -1522,9 +1522,9 @@ static SHELL_NONNULL(1, 4) bool detect_control_features(
 /* Deferred bodies and declaration operators have the same source order.
  * Merge only into retained declaration ranges, in one monotonic sweep; a
  * truncated parse need not have retained a later document's declaration. */
-static SHELL_NONNULL(1, 2, 4) void merge_heredoc_features(
+static SHELL_NONNULL(1, 2) void merge_heredoc_features(
     shell_parse_result_t *result, const shell_heredoc_body_span_t *bodies,
-    uint32_t body_count, const shell_execution_map_t *execution) {
+    uint32_t body_count) {
   uint32_t range = 0;
   for (uint32_t h = 0; h < body_count; h++) {
     uint32_t position = bodies[h].operator_position;
@@ -1533,13 +1533,32 @@ static SHELL_NONNULL(1, 2, 4) void merge_heredoc_features(
       range++;
     if (range == result->count)
       break;
-    if (result->cmds[range].start <= position) {
+    if (result->cmds[range].start <= position)
       result->cmds[range].features |= bodies[h].features;
-      uint16_t group = execution->pipeline.trailing_group[range];
-      if (group != UINT16_MAX)
-        result->groups[group].features |= bodies[h].features;
-    }
   }
+}
+
+/* Body records are sorted by declaration offset. Their data spans may lie
+ * much later in the source; ownership is determined by the operator. */
+static SHELL_NONNULL(1) uint32_t
+    heredoc_features_between(const shell_heredoc_body_span_t *bodies,
+                             uint32_t body_count, uint32_t start,
+                             uint32_t end) {
+  uint32_t lo = 0, hi = body_count;
+  while (lo < hi) {
+    SHELL_SOURCE_PREFIX_SCAN(1);
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (bodies[mid].operator_position < start)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  uint32_t features = 0;
+  for (; lo < body_count && bodies[lo].operator_position < end; ++lo) {
+    SHELL_SOURCE_PREFIX_SCAN(1);
+    features |= bodies[lo].features;
+  }
+  return features;
 }
 
 /* Complete metadata that depends on the full set of recorded ranges. This is
@@ -1550,7 +1569,7 @@ static SHELL_NONNULL(1, 3, 4) void normalize_result_metadata(
     const shell_heredoc_body_span_t *bodies, uint32_t body_count) {
   shell_execution_map_t execution;
   shell_execution_map_build(cmd, cmd_len, result, &execution);
-  merge_heredoc_features(result, bodies, body_count, &execution);
+  merge_heredoc_features(result, bodies, body_count);
   for (uint32_t i = 0; i < result->count; i++) {
     /* A document suffix remains ordinary argument syntax. */
     if (execution.owner[i] == i && execution.stage[i]) {
@@ -1583,9 +1602,16 @@ static SHELL_NONNULL(1, 3, 4) void normalize_result_metadata(
       continue;
     group->features |= SHELL_FEAT_GROUP;
     uint32_t tail_end = (uint32_t)execution.pipeline.group_tail[i].redirect_end;
-    if (tail_end > group->end)
+    if (tail_end > group->end) {
       detect_features(cmd, group->end, tail_end - group->end, &group->features,
                       false, FAST_FEATURE_COMMAND_TAIL);
+      /* The redirect list belongs to this completed compound even when the
+       * bounded range table has no slot for one of its declarations. Body
+       * spans are ordered by declaration offset, not by their deferred data
+       * position. Locate this tail's bodies directly from its source span. */
+      group->features |=
+          heredoc_features_between(bodies, body_count, group->end, tail_end);
+    }
     if (group->kind == SHELL_GROUP_IF)
       group->features |= SHELL_FEAT_IF;
     if (execution.pipeline.group_connector[i] == SHELL_TYPE_PIPELINE ||
