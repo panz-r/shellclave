@@ -18,6 +18,10 @@
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/wait.h>
+#endif
 #endif
 #include <stdio.h>
 #include <string.h>
@@ -13649,11 +13653,73 @@ static bool test_closed_case_in_diagnostic_source(void) {
   return true;
 }
 
+/* Nested substitution validation must reach its existing syntax limits on a
+ * bounded application stack, rather than faulting while both validation
+ * phases retain their fixed-capacity arrays. Use a child process so a stack
+ * overflow is a test failure instead of terminating the entire suite. */
+static bool nested_substitution_stack(void) {
+#if defined(__linux__)
+  struct rlimit stack;
+  CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
+  const rlim_t budget = 2 * 1024 * 1024;
+  if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
+    return true;
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    stack.rlim_cur = budget;
+    if (setrlimit(RLIMIT_STACK, &stack) != 0)
+      _exit(EXIT_FAILURE);
+    char source[8 * (SHELL_MAX_SUBCOMMANDS + 1) + 1];
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    shell_parse_result_t parsed;
+    for (unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
+         depth <= SHELL_MAX_SUBCOMMANDS + 1; ++depth) {
+      size_t length = 0;
+      for (unsigned i = 0; i < depth; ++i) {
+        memcpy(source + length, "echo $(", 7);
+        length += 7;
+      }
+      source[length++] = ':';
+      memset(source + length, ')', depth);
+      length += depth;
+      shell_error_t expected =
+          depth < SHELL_MAX_SUBCOMMANDS ? SHELL_OK : SHELL_ETRUNC;
+      if (shell_parse_fast(source, length, &strict, &parsed) != expected)
+        _exit(EXIT_FAILURE);
+      shell_source_status_t draft_status = depth < SHELL_MAX_SUBCOMMANDS
+                                               ? SHELL_SOURCE_COMPLETE
+                                               : SHELL_SOURCE_TRUNCATED;
+      if (shell_parse_draft(source, length, NULL, &draft) != draft_status)
+        _exit(EXIT_FAILURE);
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      shell_tokenize_status_t tokenized =
+          shell_tokenize_commands(source, length, &commands, &count);
+      bool valid =
+          depth < SHELL_MAX_SUBCOMMANDS
+              ? tokenized == SHELL_TOKENIZE_OK && count == 1
+              : tokenized == SHELL_TOKENIZE_EOVERFLOW && !commands && !count;
+      shell_commands_free(commands, count);
+      if (!valid)
+        _exit(EXIT_FAILURE);
+    }
+    _exit(EXIT_SUCCESS);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#endif
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"nested substitution bounded stack", nested_substitution_stack},
       {"round19 condition extra_word", round19_condition_extra_word},
       {"round19 condition semicolon", round19_condition_semicolon},
       {"round19 condition ampersand", round19_condition_ampersand},

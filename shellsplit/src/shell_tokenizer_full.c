@@ -4811,58 +4811,17 @@ static SHELL_NONNULL(1) bool diagnostic_recovery_case_rejected(
   return cases.invalid;
 }
 
-static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
-    const char *input, size_t input_length,
-    shell_list_end_context_t end_context, size_t recursion_depth,
-    bool require_complete, shell_source_draft_state_t *draft, bool *parsed_case,
-    shell_loop_spans_t *loops) {
+/* Keep the fixed-capacity list/group frames out of the recursive substitution
+ * preflight. The syntax walk needs them only after that preflight completes. */
+static SHELL_NONNULL(1) shell_error_t
+    shell_tokenizer_list_syntax_walk(const char *input, size_t input_length,
+                                     shell_list_end_context_t end_context,
+                                     size_t recursion_depth,
+                                     bool require_complete,
+                                     shell_source_draft_state_t *draft,
+                                     bool *parsed_case) {
   bool can_append = end_context == SHELL_LIST_END_RECEIVED ||
                     end_context == SHELL_LIST_END_RECEIVED_CHILD;
-  if (!draft) {
-    shell_error_t error = shell_list_validate_substitutions(
-        input, input_length, recursion_depth, require_complete, false,
-        end_context, loops, require_complete ? NULL : parsed_case);
-    if (error != SHELL_OK)
-      return error;
-  }
-
-  if (!draft && !full_redirect_operands_have_inline_boundaries(
-                    input, input_length, false))
-    return SHELL_EPARSE;
-  /* The diagnostic tokenizer still retains ranges for unsupported control
-   * compounds. In strict mode the list grammar reads case clauses itself. */
-  /* Drafts classify reserved words in the walk below: received EOF can still
-   * extend `if` to `ifx`, whereas a closed child has a committed final word. */
-  shell_control_syntax_t control =
-      draft ? SHELL_CONTROL_SYNTAX_NONE
-            : control_syntax_scan_impl(input, input_length, require_complete,
-                                       require_complete ? parsed_case : NULL);
-  if (control == SHELL_CONTROL_SYNTAX_INVALID)
-    return SHELL_EPARSE;
-  if (control != SHELL_CONTROL_SYNTAX_NONE) {
-    if (require_complete)
-      return control == SHELL_CONTROL_SYNTAX_COMPLETE ? SHELL_OK : SHELL_EPARSE;
-    shell_source_draft_state_t diagnostic = {0};
-    shell_error_t error = shell_tokenizer_list_syntax_status_body(
-        input, input_length, SHELL_LIST_END_RECEIVED, recursion_depth, false,
-        &diagnostic, NULL, NULL);
-    if (error == SHELL_ETRUNC || diagnostic.failure == SHELL_SOURCE_TRUNCATED)
-      return SHELL_ETRUNC;
-    if (diagnostic.failure == SHELL_SOURCE_UNSUPPORTED ||
-        (error == SHELL_OK && diagnostic.need != SHELL_SOURCE_NEEDS_NONE))
-      return shell_list_validate_substitutions(input, input_length,
-                                               recursion_depth, false, true,
-                                               end_context, NULL, NULL);
-    return diagnostic.case_reserved_recovery &&
-                   !diagnostic_recovery_case_rejected(input, input_length,
-                                                      diagnostic.invalid_at)
-               ? SHELL_OK
-               : error;
-  }
-  if (!draft && (full_has_bare_redirect_group_operand(input, input_length) ||
-                 full_has_redirect_prefix_group(input, input_length)))
-    return SHELL_EPARSE;
-
   shell_tokenizer_state_t tokenizer;
   if (!shell_tokenizer_init(&tokenizer, input, input_length, NULL))
     return SHELL_EPARSE;
@@ -5892,6 +5851,61 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
                  state.prefix.time_mode != SHELL_PIPE_TIME_NONE
              ? SHELL_OK
              : SHELL_EPARSE;
+}
+
+static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
+    const char *input, size_t input_length,
+    shell_list_end_context_t end_context, size_t recursion_depth,
+    bool require_complete, shell_source_draft_state_t *draft, bool *parsed_case,
+    shell_loop_spans_t *loops) {
+  if (!draft) {
+    shell_error_t error = shell_list_validate_substitutions(
+        input, input_length, recursion_depth, require_complete, false,
+        end_context, loops, require_complete ? NULL : parsed_case);
+    if (error != SHELL_OK)
+      return error;
+  }
+
+  if (!draft && !full_redirect_operands_have_inline_boundaries(
+                    input, input_length, false))
+    return SHELL_EPARSE;
+  /* The diagnostic tokenizer still retains ranges for unsupported control
+   * compounds. In strict mode the list grammar reads case clauses itself. */
+  /* Drafts classify reserved words in the walk below: received EOF can still
+   * extend `if` to `ifx`, whereas a closed child has a committed final word. */
+  shell_control_syntax_t control =
+      draft ? SHELL_CONTROL_SYNTAX_NONE
+            : control_syntax_scan_impl(input, input_length, require_complete,
+                                       require_complete ? parsed_case : NULL);
+  if (control == SHELL_CONTROL_SYNTAX_INVALID)
+    return SHELL_EPARSE;
+  if (control != SHELL_CONTROL_SYNTAX_NONE) {
+    if (require_complete)
+      return control == SHELL_CONTROL_SYNTAX_COMPLETE ? SHELL_OK : SHELL_EPARSE;
+    shell_source_draft_state_t diagnostic = {0};
+    shell_error_t error = shell_tokenizer_list_syntax_walk(
+        input, input_length, SHELL_LIST_END_RECEIVED, recursion_depth, false,
+        &diagnostic, NULL);
+    if (error == SHELL_ETRUNC || diagnostic.failure == SHELL_SOURCE_TRUNCATED)
+      return SHELL_ETRUNC;
+    if (diagnostic.failure == SHELL_SOURCE_UNSUPPORTED ||
+        (error == SHELL_OK && diagnostic.need != SHELL_SOURCE_NEEDS_NONE))
+      return shell_list_validate_substitutions(input, input_length,
+                                               recursion_depth, false, true,
+                                               end_context, NULL, NULL);
+    return diagnostic.case_reserved_recovery &&
+                   !diagnostic_recovery_case_rejected(input, input_length,
+                                                      diagnostic.invalid_at)
+               ? SHELL_OK
+               : error;
+  }
+  if (!draft && (full_has_bare_redirect_group_operand(input, input_length) ||
+                 full_has_redirect_prefix_group(input, input_length)))
+    return SHELL_EPARSE;
+
+  return shell_tokenizer_list_syntax_walk(input, input_length, end_context,
+                                          recursion_depth, require_complete,
+                                          draft, parsed_case);
 }
 
 static shell_error_t shell_tokenizer_list_syntax_status_impl(
