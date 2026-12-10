@@ -771,8 +771,11 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
 
       shell_loop_span_t header;
       size_t document_start;
-      shell_source_status_t status =
-          shell_source_draft_for_header(&lexer, &header, &document_start);
+      bool case_open = false;
+      for (size_t i = 0; i < group_count; ++i)
+        case_open |= group_kind[i] == SHELL_GROUP_CASE;
+      shell_source_status_t status = shell_source_draft_for_header(
+          &lexer, &header, &document_start, case_open);
       if (document_start && document_count) {
         if (!collect_heredoc_bodies(collector, body, documents, document_count,
                                     length, document_start))
