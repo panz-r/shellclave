@@ -2689,6 +2689,13 @@ shell_process_status_t shell_build_anomaly_netseqs_from_ir(
     const shell_process_limits_t *limits, shell_netstring_buffer_t *command,
     shell_netstring_buffer_t *type, size_t *subcommand_count) {
   *subcommand_count = 0;
+  if (ir->has_abstract_arguments) {
+    if (command)
+      *command = (shell_netstring_buffer_t){0};
+    if (type)
+      *type = (shell_netstring_buffer_t){0};
+    return SHELL_PROCESS_EABSTRACT;
+  }
   shell_anomaly_stages_t segments[DEP_SCRIPT_UNROLL_LIMIT] = {{0}};
   shell_command_t commands[DEP_SCRIPT_UNROLL_LIMIT];
   const shell_analysis_argument_view_t *arguments[DEP_SCRIPT_UNROLL_LIMIT];

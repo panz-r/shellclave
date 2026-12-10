@@ -60,6 +60,8 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   parameter_operators.txt
   process_substitution_multiple.txt
   quoted_heredoc.txt
+  sair_abstract_predicate.txt
+  sair_ambiguous_predicate.txt
   sair_conditional_transfer.txt
   sair_constant_arithmetic.txt
   sair_dynamic_header.txt
@@ -69,11 +71,9 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_nested_replay.txt
   sair_pattern_replacements.txt
   sair_presence_fallback.txt
-  sair_recursive_presence.txt
   sair_replay_failure.txt
   sair_replay_stage_limit.txt
   sair_signed_numeric.txt
-  sair_star_guards.txt
   sair_unknown_conditional_reads.txt
   sair_unknown_replacement_guard.txt
   sair_unknown_slice_guard.txt

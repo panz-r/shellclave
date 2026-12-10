@@ -204,7 +204,9 @@ typedef enum {
    * record to return, which is not a parse error. Outputs are cleared exactly
    * as for a failure. The structured APIs report zero-length input as
    * SHELL_PROCESS_EINPUT. */
-  SHELL_PROCESS_BLANK
+  SHELL_PROCESS_BLANK,
+  /* Exact anomaly rendering is unavailable for abstract SAIR argv. */
+  SHELL_PROCESS_EABSTRACT
 } shell_process_status_t;
 
 /* Limits apply to each returned string, aggregate output, and compound-group

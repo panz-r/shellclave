@@ -66,14 +66,15 @@ inline bool empty_failure(const shell_dep_graph_t &graph,
          graph.cwd_buf.len == 0 && !graph.scalar_assignments &&
          graph.scalar_assignment_count == 0 && !graph.entry_scalars &&
          graph.entry_scalar_count == 0 && ir.count == 0 &&
-         ir.source_features == 0 &&
+         ir.source_features == 0 && !ir.has_abstract_arguments &&
          std::all_of(unresolved, unresolved + SHELL_DEP_MAX_NODES,
                      [](uint8_t b) { return b == 0; });
 }
 
 inline bool value_record(const shell_dep_word_value_t &value) {
-  if (!value.resolved || !value.dynamic || value.count != 1 || !value.first ||
-      !value.netargv || memchr(value.first, '\0', value.first_length))
+  if (value.abstract_kind || !value.resolved || !value.dynamic ||
+      value.count != 1 || !value.first || !value.netargv ||
+      memchr(value.first, '\0', value.first_length))
     return false;
   shell_netstring_iter_t iter;
   shell_netstring_view_t field;
@@ -1596,6 +1597,9 @@ struct projection {
 
 inline bool project(const shell_dep_graph_t &graph,
                     const shell_analysis_ir_t *ir, projection &out) {
+  if ((graph.status & SHELL_DEP_STATUS_ABSTRACT_ARGV) ||
+      (ir && ir->has_abstract_arguments))
+    return false;
   std::string keys[SHELL_DEP_MAX_NODES];
   size_t command_index[SHELL_DEP_MAX_NODES] = {};
   bool read_doc[SHELL_DEP_MAX_NODES] = {}, witnessed[SHELL_DEP_MAX_NODES] = {};
@@ -1612,6 +1616,8 @@ inline bool project(const shell_dep_graph_t &graph,
                      node.cmd.tokens[t])
                : nullptr;
         if (value) {
+          if (!value->resolved || value->abstract_kind || !value->first)
+            return false;
           args.emplace_back(value->first, value->first_length);
         } else {
           std::string bytes(node.cmd.token_lens[t] + 1, '\0');
@@ -1881,6 +1887,277 @@ inline bool abstract_entry_case(uint8_t form, uint8_t values,
         observed.negations != refined.negations || !abstract_seq.same(concrete))
       return fail("abstract result differs from concrete refinement", source);
   }
+  return true;
+}
+
+/* Pure string data in an abstract guard may be pathname-shaped, but the
+ * predicate cannot itself access that pathname. Compare reached cat ARG
+ * identities separately from heuristic ARG observations on concrete tests. */
+inline bool predicate_paths(const shell_dep_graph_t &graph,
+                            std::vector<std::string> &paths) {
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    const auto &edge = graph.edges[e];
+    if (edge.type == SHELL_EDGE_FILE_TEST ||
+        edge.type == SHELL_EDGE_FILE_COMPARE)
+      return false;
+    if (edge.type != SHELL_EDGE_ARG)
+      continue;
+    const auto &from = graph.nodes[edge.from];
+    const auto &to = graph.nodes[edge.to];
+    const auto &cmd = from.type == SHELL_NODE_CMD ? from : to;
+    const auto &doc = from.type == SHELL_NODE_CMD ? to : from;
+    if (cmd.type != SHELL_NODE_CMD || doc.type != SHELL_NODE_DOC ||
+        doc.doc.kind != SHELL_DOC_FILE || !cmd.cmd.token_count)
+      return false;
+    if (std::string(cmd.cmd.tokens[0], cmd.cmd.token_lens[0]) != "cat")
+      continue;
+    char path[512];
+    shell_dep_file_identity_t identity;
+    if (!shell_dep_doc_file_identity_write(&graph, &doc.doc, path, sizeof(path),
+                                           &identity))
+      return false;
+    paths.emplace_back(path, identity.length);
+  }
+  std::sort(paths.begin(), paths.end());
+  return true;
+}
+
+/* Independent truth tables, not production evaluation or a dummy concrete
+ * TOKEN. Every listed predicate has a fixed outcome for its fact domain.
+ * Compare the retained one-field abstract record, command count, source
+ * pointers, read multiplicity and pre-negation outcome. Refine the facts
+ * with concrete witnesses, checking reached file dependencies separately. */
+inline bool abstract_predicate_case(uint8_t form, uint8_t values,
+                                    arena &workspace) {
+  bool project_present = (values & 1) != 0, negate = (form & 16) != 0;
+  bool truth = true, present_only = false;
+  uint64_t mask = UINT64_C(1) << 2;
+  unsigned token_reads = 1, project_reads = 0, mode_reads = 0, argc = 3;
+  std::string guard;
+  switch (form & 15) {
+  case 0:
+    guard = "test -n \"$TOKEN\"";
+    break;
+  case 1:
+    guard = "test -z \"$TOKEN\"";
+    truth = false;
+    break;
+  case 2:
+    guard = "[ -z \"${TOKEN}\" ]";
+    truth = false;
+    argc = 4;
+    break;
+  case 3:
+    guard = "test \"$TOKEN\"";
+    mask = 2;
+    argc = 2;
+    break;
+  case 4:
+    guard = "test ! \"$TOKEN\"";
+    truth = false;
+    break;
+  case 5:
+    guard = "test \"$TOKEN\" != ''";
+    mask = 2;
+    argc = 4;
+    break;
+  case 6:
+    guard = "test \"$TOKEN\" = ''";
+    mask = 2;
+    argc = 4;
+    truth = false;
+    break;
+  case 7:
+    guard = "test \"$TOKEN\" -a \"$TOKEN\"";
+    mask = 10;
+    argc = 4;
+    token_reads = 2;
+    break;
+  case 8:
+    guard = "test \"$TOKEN\" -o yes";
+    mask = 2;
+    argc = 4;
+    present_only = true;
+    break;
+  case 9:
+    guard = "test \"$TOKEN\" -a ''";
+    mask = 2;
+    argc = 4;
+    truth = false;
+    present_only = true;
+    break;
+  case 10:
+    guard = "test -v PROJECT -a -n \"$TOKEN\"";
+    mask = 32;
+    argc = 6;
+    truth = project_present;
+    project_reads = 1;
+    break;
+  case 11:
+    guard = "test -v PROJECT -o -z \"$TOKEN\"";
+    mask = 32;
+    argc = 6;
+    truth = project_present;
+    project_reads = 1;
+    break;
+  case 12:
+    guard = "test -v PROJECT -o -n \"$TOKEN\"";
+    mask = 32;
+    argc = 6;
+    project_present = true;
+    present_only = true;
+    project_reads = 1;
+    break;
+  case 13:
+    guard = "test -v PROJECT -a \"$MODE\" = build -a -n \"$TOKEN\"";
+    mask = 512;
+    argc = 10;
+    truth = project_present && (values & 2);
+    project_reads = mode_reads = 1;
+    break;
+  case 14:
+    guard = "[ '' != \"$TOKEN\" ]";
+    mask = 8;
+    argc = 5;
+    break;
+  default:
+    guard = "test \"${TOKEN}\" -a yes";
+    mask = 2;
+    argc = 4;
+    break;
+  }
+  if (negate)
+    guard = "! " + guard;
+  size_t iterations = 1 + ((values >> 2) % 3);
+  std::string source = "for file in";
+  std::vector<std::string> paths;
+  std::string branch = truth != negate ? "authenticated/" : "anonymous/";
+  for (size_t i = 0; i < iterations; ++i) {
+    std::string name(1, char('a' + i));
+    source += " " + name;
+    paths.push_back("/workspace/" + branch + name);
+  }
+  source += "; do if " + guard +
+            "; then cat \"authenticated/$file\"; "
+            "else cat \"anonymous/$file\"; fi; done";
+  shell_dep_entry_scalar_t facts[] = {
+      {"TOKEN", nullptr, 5, 0,
+       present_only ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_NONEMPTY},
+      {"PROJECT", nullptr, 7, 0,
+       project_present ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT},
+      {"MODE", (values & 2) ? "build" : "other", 4, 5, SHELL_DEP_SCALAR_EXACT}};
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  if (shell_dep_graph_parse_abstract_entry_ir(source.data(), source.size(),
+                                              "/workspace", &limits, facts, 3,
+                                              &graph, &ir) != SHELL_DEP_OK ||
+      graph.status != SHELL_DEP_STATUS_ABSTRACT_ARGV ||
+      !ir.has_abstract_arguments || ir.count != 2 * iterations ||
+      graph.scalar_assignment_count != iterations ||
+      !shellsplit_test_depgraph_invariants(source.data(), source.size(),
+                                           SHELL_DEP_OK, &graph, &limits))
+    return fail("abstract predicate construction", source);
+  auto proof = truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
+  unsigned guards = 0, cats = 0, reads_token = 0, reads_project = 0,
+           reads_mode = 0;
+  for (uint32_t n = 0; n < graph.node_count; ++n) {
+    const auto &node = graph.nodes[n];
+    if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_ENVVAR) {
+      std::string name(node.doc.name, node.doc.name_len);
+      if (name == "TOKEN")
+        ++reads_token;
+      if (name == "PROJECT")
+        ++reads_project;
+      if (name == "MODE")
+        ++reads_mode;
+    }
+    if (node.type != SHELL_NODE_CMD)
+      continue;
+    if (!node.execution_ordinal || node.execution_ordinal > ir.count)
+      return fail("abstract ordinal", source);
+    const auto &seg = ir.segments[node.execution_ordinal - 1];
+    const auto &cmd = node.cmd;
+    if (node.execution_ordinal & 1u) {
+      ++guards;
+      if (cmd.token_count != argc || cmd.abstract_predicate_truth != proof ||
+          seg.predicate_truth != proof ||
+          cmd.pipeline_negation_count != unsigned(negate) ||
+          cmd.abstract_present_args != (present_only ? mask : 0) ||
+          cmd.abstract_nonempty_args != (present_only ? 0 : mask))
+        return fail("abstract predicate proof or masks", source);
+      size_t entries = 0;
+      for (uint32_t t = 0; t < cmd.token_count; ++t) {
+        const auto *v =
+            shell_analysis_argument_lookup(&seg.arguments, cmd.tokens[t]);
+        if (v)
+          ++entries;
+        if (mask & (UINT64_C(1) << t)) {
+          if (!v || v->abstract_kind != facts[0].kind || !v->dynamic ||
+              v->resolved || v->count != 1 || v->first || v->netargv ||
+              v->length || v->first_length)
+            return fail("abstract value invented bytes or cardinality", source);
+        } else if (v && !value_record(*v))
+          return fail("abstract metadata leaked", source);
+      }
+      if (entries != seg.arguments.count)
+        return fail("abstract argument map", source);
+    } else {
+      ++cats;
+      if (cmd.abstract_present_args || cmd.abstract_nonempty_args ||
+          cmd.abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN ||
+          seg.predicate_truth != SHELL_CONDITIONAL_UNKNOWN ||
+          cmd.token_count != 2)
+        return fail("abstract predicate metadata leaked to cat", source);
+      const auto *v =
+          shell_analysis_argument_lookup(&seg.arguments, cmd.tokens[1]);
+      if (!v || !value_record(*v) ||
+          std::string(v->first, v->first_length) != paths[cats - 1].substr(11))
+        return fail("abstract branch argv", source);
+    }
+  }
+  std::vector<std::string> observed;
+  if (guards != iterations || cats != iterations ||
+      reads_token != token_reads * iterations ||
+      reads_project != project_reads * iterations ||
+      reads_mode != mode_reads * iterations ||
+      !predicate_paths(graph, observed) || observed != paths)
+    return fail("abstract branch/read projection", source);
+  sequences seq;
+  seq.count = 42;
+  if (from_ir(source.data(), source.size(), ir, nullptr, seq) !=
+          SHELL_PROCESS_EABSTRACT ||
+      !seq.empty())
+    return fail("partial IR rendered a concrete signature", source);
+  // Old entry-aware API still requires actual bytes. The new status cannot
+  // accidentally authorize a concrete trace for its existing callers.
+  if (shell_dep_graph_parse_entry_ir(source.data(), source.size(), "/workspace",
+                                     &limits, facts, 3, &graph,
+                                     &ir) == SHELL_DEP_OK ||
+      graph.node_count || graph.edge_count || ir.count ||
+      ir.has_abstract_arguments)
+    return fail("exact entry API accepted partial argv", source);
+  // Concrete refinements include non-inert bytes; operator-shaped data in
+  // the recursive grammar can conservatively be rejected by the exact API.
+  const char *witnesses[] = {"a", "a b", "/path", "*", "$literal", "é", ""};
+  const auto abstract = facts[0];
+  for (const char *bytes : witnesses) {
+    if (!*bytes && !present_only)
+      continue;
+    facts[0] = {"TOKEN", bytes, 5, static_cast<uint32_t>(strlen(bytes)),
+                SHELL_DEP_SCALAR_EXACT};
+    observed.clear();
+    if (shell_dep_graph_parse_abstract_entry_ir(source.data(), source.size(),
+                                                "/workspace", &limits, facts, 3,
+                                                &graph, &ir) != SHELL_DEP_OK ||
+        graph.status != SHELL_DEP_STATUS_OK || ir.has_abstract_arguments ||
+        ir.count != 2 * iterations || !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, observed) || observed != paths)
+      return fail("abstract result differs from concrete refinement", source);
+  }
+  facts[0] = abstract;
   return true;
 }
 

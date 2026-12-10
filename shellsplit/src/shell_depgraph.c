@@ -20601,17 +20601,167 @@ static SHELL_NONNULL(1) bool dep_loop_test_requires_data(
              DEP_LOOP_TEST_INVALID;
 }
 
+typedef struct {
+  uint64_t present, nonempty;
+  shell_conditional_truth_t truth; /* Before pipeline negation. */
+} dep_partial_test_t;
+
+typedef struct {
+  const dep_loop_variable_view_t *variables;
+} dep_partial_state_t;
+
+static unsigned dep_partial_lookup(const char *name, size_t length,
+                                   void *context) {
+  const dep_partial_state_t *state = context;
+  const dep_loop_variable_t *var =
+      dep_for_find_bound_variable(state->variables, name, length);
+  if (!var || var->kind == SHELL_DEP_SCALAR_NULLISH)
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  return var->kind != SHELL_DEP_SCALAR_EXACT || var->value->word.first
+             ? SHELL_TEST_TRUE
+             : SHELL_TEST_FALSE;
+}
+
+/* Only a whole, double-quoted simple parameter has one field for every
+ * possible known-present scalar value, without any further shell effects.
+ * Do not assume that missing or NULLISH facts are safe under nounset. */
+static shell_dep_scalar_fact_kind_t
+dep_partial_operand(const dep_token_t *word,
+                    const dep_loop_variable_view_t *variables) {
+  const char *name;
+  size_t length;
+  if (word->len < 4 || word->start[0] != '"' ||
+      word->start[word->len - 1] != '"' ||
+      !shell_source_word_parameter_name(word->start + 1, word->len - 2, &name,
+                                        &length))
+    return SHELL_DEP_SCALAR_EXACT;
+  const dep_loop_variable_t *var =
+      dep_for_find_bound_variable(variables, name, length);
+  return var && (var->kind == SHELL_DEP_SCALAR_PRESENT ||
+                 var->kind == SHELL_DEP_SCALAR_NONEMPTY)
+             ? var->kind
+             : SHELL_DEP_SCALAR_EXACT;
+}
+
+/* First establish the source-static pure template. Then erase the marker
+ * from every abstract word, and refresh using actual concrete data for the
+ * remaining expansions. In counted 1..3 argument grammar, a known operator
+ * fixes the data positions. In longer expressions admit only an abstract
+ * final unary operand, with no grouping: it cannot be binary lookahead or
+ * a parenthesis boundary. In particular -n "$x" -a ... is unsafe for an
+ * arbitrary nonempty x (e.g. '=' or '-nt').
+ * The same bounded proof is used by planning and public graph validation. */
+static shell_dep_error_t
+dep_prove_partial_test(const dep_token_list_t *tokens,
+                       const dep_loop_variable_view_t *variables,
+                       dep_partial_test_t *proof) {
+  *proof = (dep_partial_test_t){0};
+  if (!tokens->count || !dep_loop_is_test_command(tokens->tokens))
+    return SHELL_DEP_EUNMODELED;
+  uint32_t end = tokens->count;
+  if (dep_token_static_equals(tokens->tokens, "[")) {
+    if (end < 2 || !dep_token_static_equals(&tokens->tokens[end - 1], "]"))
+      return SHELL_DEP_EUNMODELED;
+    --end;
+  }
+  for (uint32_t t = 1; t < end; ++t) {
+    shell_dep_scalar_fact_kind_t kind =
+        dep_partial_operand(&tokens->tokens[t], variables);
+    uint64_t bit = UINT64_C(1) << t;
+    if (kind == SHELL_DEP_SCALAR_PRESENT)
+      proof->present |= bit;
+    else if (kind == SHELL_DEP_SCALAR_NONEMPTY)
+      proof->nonempty |= bit;
+  }
+  uint64_t abstract = proof->present | proof->nonempty;
+  if (!abstract)
+    return SHELL_DEP_EUNMODELED;
+  /* Grouping can re-dispatch by argument count after seeing data bytes.
+   * Defer it even where a more precise proof might be possible. */
+  for (uint32_t t = 1; t < end; ++t)
+    if (dep_token_static_equals(&tokens->tokens[t], "(") ||
+        dep_token_static_equals(&tokens->tokens[t], ")"))
+      return SHELL_DEP_EUNMODELED;
+  if (end > 4 && (abstract != (UINT64_C(1) << (end - 1)) ||
+                  !(dep_token_static_equals(&tokens->tokens[end - 2], "-n") ||
+                    dep_token_static_equals(&tokens->tokens[end - 2], "-z"))))
+    return SHELL_DEP_EUNMODELED;
+  size_t mark = shell_source_scratch_mark();
+  shell_test_program_t program;
+  shell_dep_error_t status = SHELL_DEP_EUNMODELED;
+  if (dep_loop_template_test_program(tokens->tokens, tokens->count, &program)) {
+    status = SHELL_DEP_OK;
+    size_t payload_budget = DEP_STATIC_TEST_BYTES;
+    for (uint32_t t = 1; t < tokens->count; ++t) {
+      const dep_token_t *word = &tokens->tokens[t];
+      if (abstract & (UINT64_C(1) << t)) {
+        shell_test_value_t *value = &program.words[t - 1];
+        value->known = value->number = false;
+        value->value = NULL;
+        value->value_length = 0;
+        value->integer = 0;
+      } else if (shell_source_argument_has_dynamic_syntax(word->start,
+                                                          word->len)) {
+        dep_loop_composition_t plan;
+        status =
+            dep_for_plan_argument_composition(word, variables, true, &plan);
+        if (status != SHELL_DEP_OK)
+          break;
+        if (plan.payload > payload_budget) {
+          status = SHELL_DEP_EUNMODELED;
+          break;
+        }
+        payload_budget -= plan.payload;
+        char *data = shell_source_scratch_take(plan.payload + 1);
+        if (!data) {
+          status = SHELL_DEP_EWORKSPACE;
+          break;
+        }
+        char *write = data;
+        dep_for_emit_composed_field(word, &plan,
+                                    dep_for_copy_composed_field_bytes, &write);
+        if (shell_test_static_roles(data, plan.payload)) {
+          status = SHELL_DEP_EUNMODELED;
+          break;
+        }
+        shell_test_set_value(&program.words[t - 1], data, plan.payload);
+      }
+    }
+    if (status == SHELL_DEP_OK) {
+      dep_partial_state_t state = {variables};
+      unsigned outcomes =
+          shell_test_refresh(&program)
+              ? shell_test_evaluate_abstract(&program, abstract >> 1,
+                                             proof->nonempty >> 1,
+                                             dep_partial_lookup, &state)
+              : SHELL_TEST_ERROR_RESULT;
+      if (outcomes == SHELL_TEST_TRUE || outcomes == SHELL_TEST_FALSE)
+        proof->truth = outcomes == SHELL_TEST_TRUE ? SHELL_CONDITIONAL_TRUE
+                                                   : SHELL_CONDITIONAL_FALSE;
+      else
+        status = SHELL_DEP_EUNMODELED;
+    }
+  }
+  shell_source_scratch_release(mark);
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (shell_source_scratch_exhausted())
+    return SHELL_DEP_EWORKSPACE;
+  return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
+}
+
 typedef enum {
   DEP_LOOP_TRANSFER_NONE,
   DEP_LOOP_TRANSFER_BREAK,
   DEP_LOOP_TRANSFER_CONTINUE,
 } dep_loop_transfer_t;
 
-static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 3, 8) shell_dep_error_t
     dep_loop_resolve_segment_arguments(
         const char *source, const shell_dep_for_plan_t *plan,
         const dep_loop_variable_view_t *variables, bool default_ifs,
         dep_loop_transfer_t transfer, dep_loop_word_cache_t *cache,
+        const dep_partial_test_t *partial,
         shell_dep_for_arguments_t *arguments) {
   *arguments = (shell_dep_for_arguments_t){0};
   if (plan->body.group_count)
@@ -20622,6 +20772,9 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
    * need entries in the arena retained across lowered segments. */
   dep_token_t dynamic[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
   bool data_only[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
+  uint8_t abstract_kind[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
+  if (partial && plan->body.count != 1)
+    return SHELL_DEP_EUNMODELED;
   size_t count = 0;
   shell_dep_error_t error = SHELL_DEP_EPARSE;
   for (uint32_t i = 0; i < plan->body.count; ++i) {
@@ -20680,6 +20833,12 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
         goto failed;
       if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len)) {
         data_only[count] = require_data;
+        uint64_t bit = UINT64_C(1) << word;
+        abstract_kind[count] =
+            !partial                  ? SHELL_DEP_SCALAR_EXACT
+            : partial->nonempty & bit ? SHELL_DEP_SCALAR_NONEMPTY
+            : partial->present & bit  ? SHELL_DEP_SCALAR_PRESENT
+                                      : SHELL_DEP_SCALAR_EXACT;
         dynamic[count++] = *arg;
       }
     }
@@ -20692,7 +20851,20 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
       error = SHELL_DEP_EWORKSPACE;
       goto failed;
     }
+    static const shell_dep_word_value_t present = {
+        .count = 1, .dynamic = true, .abstract_kind = SHELL_DEP_SCALAR_PRESENT};
+    static const shell_dep_word_value_t nonempty = {
+        .count = 1,
+        .dynamic = true,
+        .abstract_kind = SHELL_DEP_SCALAR_NONEMPTY};
     for (size_t i = 0; i < count; ++i) {
+      if (abstract_kind[i]) {
+        entries[i].word = dynamic[i].start;
+        entries[i].value = abstract_kind[i] == SHELL_DEP_SCALAR_NONEMPTY
+                               ? &nonempty
+                               : &present;
+        continue;
+      }
       shell_dep_error_t resolved = dep_for_resolve_argument_field(
           &dynamic[i], variables, default_ifs, cache, &entries[i].value);
       if (resolved != SHELL_DEP_OK) {
@@ -20737,7 +20909,7 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
   const dep_loop_variable_view_t variables = {&variable, &link, 1};
   return dep_loop_resolve_segment_arguments(source, plan, &variables,
                                             default_ifs, DEP_LOOP_TRANSFER_NONE,
-                                            NULL, arguments);
+                                            NULL, NULL, arguments);
 }
 
 static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
@@ -21919,6 +22091,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     node->cmd.cwd_known = *range_cwd_known;
     node->cmd.cwd_absolute = node->cmd.cwd_known && *range_cwd_absolute;
     node->cmd.token_count = 0;
+    node->cmd.abstract_present_args = node->cmd.abstract_nonempty_args = 0;
+    node->cmd.abstract_predicate_truth = SHELL_CONDITIONAL_UNKNOWN;
     node->cmd.effective_command_token = 0;
     node->cmd.effective_command_known = false;
     node->cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
@@ -23139,6 +23313,7 @@ typedef struct {
   size_t start, length;
   const shell_dep_for_plan_t *plan;
   dep_loop_transfer_t transfer;
+  dep_partial_test_t partial;
 } dep_loop_segment_span_t;
 
 typedef struct {
@@ -23162,6 +23337,7 @@ typedef struct {
   size_t assignment_count;
   shell_dep_for_binding_t *entry_bindings;
   size_t entry_count;
+  bool allow_abstract;
 } dep_loop_lowering_t;
 
 static SHELL_NONNULL(1) dep_loop_variable_view_t
@@ -23540,16 +23716,27 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     return SHELL_DEP_EPARSE;
   *success = dep_token_static_equals(&tokens.tokens[0], "true") ||
              dep_token_static_equals(&tokens.tokens[0], ":");
+  dep_partial_test_t partial = {0};
   if (!*success && !dep_token_static_equals(&tokens.tokens[0], "false")) {
     status = dep_loop_evaluate_test_guard(script, &tokens, success);
+    if (script->allow_abstract && plan->body.count == 1 &&
+        (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE)) {
+      const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+      status = dep_prove_partial_test(&tokens, &variables, &partial);
+      if (status == SHELL_DEP_OK)
+        *success = partial.truth == SHELL_CONDITIONAL_TRUE;
+    }
     if (status != SHELL_DEP_OK)
       return status;
   }
   *success ^= (range->pipeline_negation_count & 1u) != 0;
   /* Arguments still undergo ordinary stable-segment admission/resolution.
    * A status builtin ignores its argv, not the effects of expanding it. */
-  return dep_loop_record_reached_segment(script, guard, span->guard_end,
-                                         DEP_LOOP_TRANSFER_NONE);
+  status = dep_loop_record_reached_segment(script, guard, span->guard_end,
+                                           DEP_LOOP_TRANSFER_NONE);
+  if (status == SHELL_DEP_OK)
+    script->segments[script->segment_count - 1].partial = partial;
+  return status;
 }
 
 static SHELL_NONNULL(1, 2) shell_dep_error_t
@@ -23808,12 +23995,15 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
   shell_dep_error_t status = dep_loop_resolve_segment_arguments(
       source, plan, &variables, true, span->transfer, &workspace->loop_words,
+      span->partial.truth != SHELL_CONDITIONAL_UNKNOWN ? &span->partial : NULL,
       &arguments);
   if (status != SHELL_DEP_OK)
     return status;
   const shell_analysis_segment_t segment = {.source = segment_source,
                                             .length = span->length,
-                                            .arguments = arguments.view};
+                                            .arguments = arguments.view,
+                                            .predicate_truth =
+                                                span->partial.truth};
 
   /* Slot zero holds a root segment; nested graph construction uses positive
    * slots. The admitted commands preserve CWD and inherited descriptors. */
@@ -23843,6 +24033,11 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     if (node->type == SHELL_NODE_CMD) {
       if (node->cmd.backgrounded)
         return SHELL_DEP_EUNMODELED;
+      if (span->partial.truth != SHELL_CONDITIONAL_UNKNOWN) {
+        node->cmd.abstract_present_args = span->partial.present;
+        node->cmd.abstract_nonempty_args = span->partial.nonempty;
+        node->cmd.abstract_predicate_truth = span->partial.truth;
+      }
       if (node->cmd.token_count && node->cmd.tokens[0] == first_command_start)
         first_command_node = n;
       if (node->cmd.token_count && node->cmd.tokens[0] == last_command_start)
@@ -23883,8 +24078,13 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   build->last_appended_command = node_offset + last_command_node;
   build->segment_ordinal = segment_ordinal;
   streams->status = segment_result->streams.status;
-  if (build->ir)
+  if (span->partial.truth != SHELL_CONDITIONAL_UNKNOWN)
+    out->status |= SHELL_DEP_STATUS_ABSTRACT_ARGV;
+  if (build->ir) {
     build->ir->segments[segment_ordinal - 1] = segment;
+    build->ir->has_abstract_arguments |=
+        span->partial.truth != SHELL_CONDITIONAL_UNKNOWN;
+  }
   return SHELL_DEP_OK;
 }
 
@@ -23917,7 +24117,8 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
         const char *cmd, size_t length, size_t opening, const char *initial_cwd,
         const shell_dep_limits_t *limits, shell_dep_graph_t *out,
         dep_subgraph_streams_t *streams, shell_analysis_ir_t *ir,
-        const shell_dep_entry_scalar_t *entry, size_t entry_count) {
+        const shell_dep_entry_scalar_t *entry, size_t entry_count,
+        bool allow_abstract) {
   out->node_count = out->edge_count = out->status = 0;
   out->cwd_buf.len = 0;
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
@@ -23944,6 +24145,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
                                 .span_count = count,
                                 .remaining_stages = DEP_SCRIPT_UNROLL_LIMIT,
                                 .segment_plans = workspace->loop_segment_plans,
+                                .allow_abstract = allow_abstract,
                                 .assignments = workspace->loop_assignments,
                                 .assignment_values =
                                     workspace->loop_assignment_values};
@@ -24024,7 +24226,8 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
     shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
     uint8_t *unresolved_paths, shell_analysis_ir_t *ir, bool entry_mode,
-    const shell_dep_entry_scalar_t *entry, size_t entry_count) {
+    const shell_dep_entry_scalar_t *entry, size_t entry_count,
+    bool allow_abstract) {
   out->scalar_assignments = NULL;
   out->scalar_assignment_count = 0;
   out->entry_scalars = NULL;
@@ -24080,7 +24283,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     memset(&streams, 0, sizeof(streams));
     status = dep_graph_lower_and_analyze_script(
         cmd, cmd_len, opening, initial_cwd, limits, out, &streams, ir, entry,
-        entry_count);
+        entry_count, allow_abstract);
     if (range_limit && status == SHELL_DEP_OK && ir) {
       ir->source_features = shell_tokenizer_body_features(cmd, cmd_len);
       if (shell_source_work_exhausted() || shell_source_structural_exhausted())
@@ -24119,7 +24322,7 @@ shell_dep_error_t shell_dep_graph_parse(const char *cmd, size_t cmd_len,
                                         const shell_dep_limits_t *limits,
                                         shell_dep_graph_t *out) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
-                              NULL, NULL, NULL, false, NULL, 0);
+                              NULL, NULL, NULL, false, NULL, 0, false);
 }
 
 shell_dep_error_t shell_dep_graph_parse_entry_ir(
@@ -24127,7 +24330,23 @@ shell_dep_error_t shell_dep_graph_parse_entry_ir(
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
-                              NULL, NULL, ir, true, entry, entry_count);
+                              NULL, NULL, ir, true, entry, entry_count, false);
+}
+
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_ir(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir) {
+  return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, NULL, out,
+                              NULL, NULL, ir, true, entry, entry_count, true);
+}
+
+shell_dep_error_t shell_dep_graph_parse_with_abstract_predicates(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out) {
+  return shell_dep_graph_parse_abstract_entry_ir(
+      cmd, cmd_len, initial_cwd, limits, entry, entry_count, out, NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
@@ -24343,7 +24562,7 @@ shell_dep_error_t shell_dep_graph_parse_with_fast(
     const shell_dep_limits_t *limits, const shell_parse_result_t *fast,
     shell_dep_graph_t *out) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, fast, out,
-                              NULL, NULL, NULL, false, NULL, 0);
+                              NULL, NULL, NULL, false, NULL, 0, false);
 }
 
 /* --- GRAPH UTILITIES --- */
@@ -24385,9 +24604,9 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
   graph_limits.workspace = graph_workspace;
   graph_limits.workspace_size = graph_workspace_size;
   shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
-  shell_dep_error_t status =
-      dep_graph_parse_root(cmd, cmd_len, initial_cwd, &graph_limits, NULL, out,
-                           &resolver, unresolved_paths, NULL, false, NULL, 0);
+  shell_dep_error_t status = dep_graph_parse_root(
+      cmd, cmd_len, initial_cwd, &graph_limits, NULL, out, &resolver,
+      unresolved_paths, NULL, false, NULL, 0, false);
   if (cache.error != SHELL_DEP_OK &&
       !(cache.error == SHELL_DEP_ETRUNC && status == SHELL_DEP_ETRUNC &&
         (out->status & SHELL_DEP_STATUS_WORK_LIMIT)))
@@ -24401,7 +24620,8 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
     shell_dep_graph_t *out, const shell_dep_word_resolver_t *resolver,
     uint8_t *unresolved_paths, shell_analysis_ir_t *ir) {
   return dep_graph_parse_root(cmd, cmd_len, initial_cwd, limits, fast, out,
-                              resolver, unresolved_paths, ir, false, NULL, 0);
+                              resolver, unresolved_paths, ir, false, NULL, 0,
+                              false);
 }
 
 static SHELL_NONNULL(1, 2) void dep_dump_escaped_span(FILE *fp,
@@ -24519,6 +24739,15 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
                     : "unknown",
                 n->cmd.has_redirections ? "yes" : "no");
       }
+      if (n->cmd.abstract_present_args || n->cmd.abstract_nonempty_args)
+        fprintf(
+            fp,
+            " abstract-present=0x%llx abstract-nonempty=0x%llx predicate=%s",
+            (unsigned long long)n->cmd.abstract_present_args,
+            (unsigned long long)n->cmd.abstract_nonempty_args,
+            n->cmd.abstract_predicate_truth == SHELL_CONDITIONAL_TRUE
+                ? "true"
+                : "false");
       fprintf(fp, " tokens=[");
       for (uint32_t j = 0; j < n->cmd.token_count; j++) {
         if (j > 0)
@@ -27081,7 +27310,7 @@ static SHELL_NONNULL(1, 3)
 #define DEP_KNOWN_STATUS                                                       \
   ((uint32_t)(SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_ERROR |            \
               SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |                         \
-              SHELL_DEP_STATUS_WORK_LIMIT))
+              SHELL_DEP_STATUS_WORK_LIMIT | SHELL_DEP_STATUS_ABSTRACT_ARGV))
 
 /* Compare only borrowed span addresses and lengths. Readability and the
  * lifetime of those spans remain caller preconditions. */
@@ -28004,6 +28233,35 @@ static SHELL_NONNULL(1,
   field->position += length;
 }
 
+/* Public validation reconstructs a partial proof from the retained argv and
+ * occurrence-local scalar state, not the constructor's abstract metadata. */
+static bool dep_validate_partial_test(const dep_token_list_t *argv,
+                                      const dep_loop_variable_view_t *variables,
+                                      dep_partial_test_t *proof) {
+  char source[DEP_STATIC_TEST_BYTES + SHELL_DEP_MAX_TOKENS];
+  dep_token_list_t copy = {.count = argv->count};
+  size_t length = 0;
+  for (uint32_t t = 0; t < argv->count; ++t) {
+    const dep_token_t *word = &argv->tokens[t];
+    if (word->len >= sizeof(source) - length)
+      return false;
+    copy.tokens[t] = (dep_token_t){source + length, word->len};
+    memcpy(source + length, word->start, word->len);
+    length += word->len;
+    source[length++] = ' ';
+  }
+  _Alignas(max_align_t) unsigned char scratch[DEP_STATIC_TEST_SCRATCH];
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(source, length);
+  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
+      source, length, scratch, sizeof(scratch));
+  bool valid = dep_prove_partial_test(&copy, variables, proof) == SHELL_DEP_OK;
+  shell_source_workspace_end(scope);
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+  return valid;
+}
+
 /* A complete lowered segment has one scalar field for every admitted
  * argument. Verify its pathname observation from the ordered assignments
  * without allocating or copying expanded bytes. Run only after node/edge
@@ -28082,6 +28340,12 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
     const shell_dep_cmd_t *cmd = &node->cmd;
     dep_token_t command = {cmd->tokens[0], cmd->token_lens[0]};
     bool require_data = false;
+    uint64_t abstract =
+        cmd->abstract_present_args | cmd->abstract_nonempty_args;
+    if (abstract && !dep_loop_is_test_command(&command)) {
+      dep_validation_error(r, "CMD node %u: abstract non-predicate argv", i);
+      break;
+    }
     if (dep_loop_is_test_command(&command)) {
       dep_token_list_t argv;
       if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv)) {
@@ -28089,11 +28353,28 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
         break;
       }
       require_data = dep_loop_test_requires_data(argv.tokens, argv.count);
+      if (abstract) {
+        dep_partial_test_t proof;
+        if (!dep_validate_partial_test(&argv, &variable_view, &proof) ||
+            proof.present != cmd->abstract_present_args ||
+            proof.nonempty != cmd->abstract_nonempty_args ||
+            proof.truth != cmd->abstract_predicate_truth) {
+          dep_validation_error(
+              r, "CMD node %u: invalid abstract predicate proof", i);
+          break;
+        }
+      }
     }
     for (uint32_t w = 1; w < cmd->token_count; ++w) {
       const char *word = cmd->tokens[w];
       size_t length = cmd->token_lens[w];
       const shell_dep_doc_t *doc = path_by_token[w];
+      if (abstract & (UINT64_C(1) << w)) {
+        if (doc)
+          dep_validation_error(
+              r, "CMD node %u: concrete ARG for abstract operand", i);
+        continue;
+      }
       if (!shell_source_argument_has_dynamic_syntax(word, length)) {
         dep_token_t token = {word, (uint32_t)length};
         if (token_looks_like_path(&token) != (doc != NULL) ||
@@ -30579,6 +30860,37 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
   }
 
+  if (r.valid) {
+    bool partial = false;
+    uint32_t ordinal_members[DEP_SCRIPT_UNROLL_LIMIT + 1] = {0};
+    for (uint32_t n = 0; n < g->node_count; ++n)
+      if (g->nodes[n].type == SHELL_NODE_CMD)
+        ++ordinal_members[g->nodes[n].execution_ordinal];
+    for (uint32_t n = 0; n < g->node_count; ++n) {
+      const shell_dep_node_t *node = &g->nodes[n];
+      if (node->type != SHELL_NODE_CMD)
+        continue;
+      const shell_dep_cmd_t *cmd = &node->cmd;
+      uint64_t abstract =
+          cmd->abstract_present_args | cmd->abstract_nonempty_args;
+      if (abstract) {
+        partial = true;
+        if (!node->execution_ordinal ||
+            ordinal_members[node->execution_ordinal] != 1 || (abstract & 1u) ||
+            (abstract >> cmd->token_count) ||
+            (cmd->abstract_present_args & cmd->abstract_nonempty_args) ||
+            (cmd->abstract_predicate_truth != SHELL_CONDITIONAL_TRUE &&
+             cmd->abstract_predicate_truth != SHELL_CONDITIONAL_FALSE))
+          dep_validation_error(
+              &r, "CMD node %u: invalid abstract argv metadata", n);
+      } else if (cmd->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN) {
+        dep_validation_error(&r, "CMD node %u: orphan abstract predicate truth",
+                             n);
+      }
+    }
+    if (partial != !!(g->status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+      dep_validation_error(&r, "inconsistent abstract argv graph status");
+  }
   if (r.valid && previous_command_ordinal)
     dep_validate_lowered_argument_paths(g, lowered_token_by_arg_edge, &r);
 
