@@ -486,6 +486,19 @@ static SHELL_NONNULL(1, 3, 4, 6, 7, 8) inline bool shell_pipeline_next(
       parsed->groups[low].start == tail.next_stage &&
       index->group_connector[low] == SHELL_TYPE_PIPELINE) {
     const shell_group_t *group = &parsed->groups[low];
+    /* During range truncation the scanner can have opened a compound
+     * without recording its endpoint. The incoming pipe is established,
+     * but no following stage can be recovered beyond that descriptor.
+     * Preserve the relation to its first retained range, then exhaust the
+     * walk instead of using the unrecorded closing offset (zero). */
+    if (!group->end) {
+      stage->range =
+          group->first_command < limit ? group->first_command : UINT32_MAX;
+      stage->group = group;
+      *end = (uint32_t)length;
+      *cursor = limit;
+      return true;
+    }
     stage->range = group->command_count ? group->first_command : UINT32_MAX;
     stage->group = group;
     *end = group->end;
