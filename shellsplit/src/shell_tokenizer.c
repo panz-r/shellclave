@@ -1668,6 +1668,26 @@ static SHELL_NONNULL(1, 3, 4) void normalize_result_metadata(
     if (execution.pipeline.local_background[i])
       result->cmds[i].features |= SHELL_FEAT_BACKGROUND;
   }
+  /* A retained simple stage may have a trailing redirect list extending
+   * beyond the range table. Its document operands and deferred bodies still
+   * contribute background syntax to the command-wide feature, but not the
+   * other fragment-local features. The stage extension has already framed
+   * this suffix as redirects, without crossing a list boundary. */
+  if ((result->status & SHELL_STATUS_TRUNCATED) && result->count) {
+    uint32_t last = result->count - 1;
+    uint32_t root = execution.owner[last];
+    uint32_t start = result->cmds[last].start + result->cmds[last].len;
+    uint32_t end = execution.end[root];
+    if (execution.stage[root] && start < end &&
+        !(result->cmds[root].features & SHELL_FEAT_BACKGROUND)) {
+      uint32_t features =
+          heredoc_features_between(bodies, body_count, start, end);
+      if (!(features & SHELL_FEAT_BACKGROUND))
+        detect_features(cmd, start, end - start, &features, false,
+                        FAST_FEATURE_COMMAND_TAIL);
+      result->cmds[root].features |= features & SHELL_FEAT_BACKGROUND;
+    }
+  }
   for (uint32_t root = 0; root < result->count; root++) {
     if (execution.owner[root] != root || !execution.stage[root])
       continue;

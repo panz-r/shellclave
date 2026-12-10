@@ -1999,6 +1999,59 @@ static bool truncated_group_document_features(void) {
   return ok;
 }
 
+static bool check_truncated_stage_redirect_background(const char *source,
+                                                      bool background) {
+  for (unsigned strict = 0; strict <= 1; ++strict) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = strict;
+    shell_parse_result_t complete, prefix;
+    CHECK(shell_parse_fast(source, strlen(source), &limits, &complete) ==
+              SHELL_OK &&
+          complete.count > 1);
+    CHECK(((complete.cmds[0].features & SHELL_FEAT_BACKGROUND) != 0) ==
+          background);
+    for (uint32_t cap = 1; cap < complete.count; ++cap) {
+      limits.max_subcommands = cap;
+      CHECK(shell_parse_fast(source, strlen(source), &limits, &prefix) ==
+                SHELL_ETRUNC &&
+            prefix.count == cap);
+      for (uint32_t i = 0; i < prefix.count; ++i) {
+        CHECK(prefix.cmds[i].start == complete.cmds[i].start &&
+              prefix.cmds[i].len == complete.cmds[i].len &&
+              prefix.cmds[i].features == complete.cmds[i].features);
+      }
+    }
+  }
+  return true;
+}
+
+static bool truncated_stage_redirect_background(void) {
+  static const struct {
+    const char *source;
+    bool background;
+  } cases[] = {
+      {"a <<<$(b &)", true},
+      {"a <<E\n$(b &)\nE\n", true},
+      {"a <<<x <<<$(b &)", true},
+      {"a <<A <<B\nliteral\nA\n$(b &)\nB\n", true},
+      {"a <<<x >$(b &)", true},
+      {"a <<<x >'$(b &)'", false},
+      {"a <<<x >f", false},
+      {"a <<'E'\n$(b &)\nE\n", false},
+      {"a <<E\n\\$(b &)\nE\n", false},
+      {"a <<<x; b &", false},
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    if (!check_truncated_stage_redirect_background(cases[i].source,
+                                                   cases[i].background)) {
+      fprintf(stderr, "redirect source: %s\n", cases[i].source);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 static bool truncated_complete_groups_only(void) {
   static const char *const sources[] = {"echo a; { :; :; }", "{ { :; }; :; }",
                                         "{ :; }; { :; :; }"};
@@ -15772,6 +15825,8 @@ int main(void) {
       {"structural document span table", structural_document_span_table},
       {"isolated word structural limit", isolated_word_structural_limit},
       {"truncated group document features", truncated_group_document_features},
+      {"truncated stage redirect background",
+       truncated_stage_redirect_background},
       {"truncated complete groups only", truncated_complete_groups_only},
       {"truncated complete case clauses only",
        truncated_complete_case_clauses_only},
