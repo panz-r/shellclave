@@ -20966,6 +20966,96 @@ TEST(validation_shared_cwd_reference_bounds) {
   pass_count++;
 }
 
+/* Repeated isolated groups enter with the same retained directory. Multi-
+ * parent transitions must not normalize the same prefix for each group. */
+TEST(cwd_multiple_parent_transition_scaling) {
+  static shell_dep_graph_t graph;
+  char cwd[6006];
+  cwd[0] = '/';
+  memset(cwd + 1, 'a', 6000);
+  memcpy(cwd + 6001, "/b/c", 5);
+  char source[512] = "";
+  for (unsigned i = 0; i < 16; ++i)
+    strcat(source, "(cd ../.. && cat); ");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse_cwd(source, cwd, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t path_work =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION);
+  size_t index_work =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+  ASSERT(path_work <= strlen(cwd) + 320);
+  ASSERT(index_work <= 128);
+#endif
+  ASSERT(graph.status == 0 && graph.cwd_buf.len == 12008);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned cats = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD || node->cmd.token_lens[0] != 3 ||
+        memcmp(node->cmd.tokens[0], "cat", 3))
+      continue;
+    ASSERT(node->cmd.cwd_known && node->cmd.cwd_absolute);
+    const char *parent = get_cwd_str(&graph, node->cmd.cwd_offset);
+    ASSERT(strlen(parent) == 6001 && !memcmp(parent, cwd, 6001));
+    ++cats;
+  }
+  ASSERT(cats == 16);
+
+  /* Preserve root clamping, dot components and relative-path fallback. */
+  const struct {
+    const char *base, *operand, *expected;
+  } cases[] = {
+      {"/a/b/c", "./.././..", "/a"}, {"/a/b/c", "../../..", "/"},
+      {"/a/b", "../../..", "/"},     {"/", "../..", "/"},
+      {"a/b", "../..", "."},         {"../a/b", "../..", ".."},
+      {"a", "../..", ".."},          {".", "../..", "../.."},
+      {"../a", "../..", "../.."},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    snprintf(source, sizeof(source), "cd %s && cat", cases[i].operand);
+    ASSERT(parse_cwd(source, cases[i].base, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int command = find_nth_cmd(&graph, 1);
+    ASSERT(command >= 0 && graph.nodes[command].cmd.cwd_known);
+    ASSERT_STR_EQ(get_cwd_str(&graph, graph.nodes[command].cmd.cwd_offset),
+                  cases[i].expected);
+  }
+  /* Intermediate prefixes are not public entries and need not fit. */
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.cwd_buf_size = 10;
+  const char *script = "cd ../.. && cat";
+  ASSERT(shell_dep_graph_parse(script, strlen(script), "/a/b/c", &limits,
+                               &graph) == SHELL_DEP_OK);
+  ASSERT(graph.cwd_buf.len == 10);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT_STR_EQ(
+      get_cwd_str(&graph, graph.nodes[find_nth_cmd(&graph, 1)].cmd.cwd_offset),
+      "/a");
+  pass_count++;
+}
+
+typedef struct {
+  char payload[4500];
+  size_t length;
+  unsigned calls;
+} many_resolved_paths_t;
+
+static shell_expand_status_t
+resolve_many_graph_paths(const shell_expand_word_request_t *request,
+                         const char **netargv, size_t *length, void *context) {
+  many_resolved_paths_t *paths = context;
+  ASSERT(request->purpose == SHELL_EXPAND_WORD_ARGUMENT);
+  ASSERT(request->word_length == 4098);
+  ++paths->calls;
+  *netargv = paths->payload;
+  *length = paths->length;
+  return SHELL_EXPAND_RESOLVED;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -20986,6 +21076,7 @@ int main(int argc, char **argv) {
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(loop_reuses_immutable_segment_plans);
   RUN(validation_shared_cwd_reference_bounds);
+  RUN(cwd_multiple_parent_transition_scaling);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
