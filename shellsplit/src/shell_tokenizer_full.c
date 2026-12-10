@@ -633,9 +633,9 @@ static bool conditional_gap_has_escape(const char *input, size_t start,
 /* The conditional token owns its operand spellings, just as a compound
  * array token owns its elements. Use the already parsed primary spans rather
  * than treating the entire expression (including comments) as one word. */
-static unsigned
-conditional_word_metadata(const char *input,
-                          const shell_conditional_t *condition) {
+static unsigned conditional_word_metadata(const char *input,
+                                          const shell_conditional_t *condition,
+                                          size_t classified_end) {
   const unsigned requested = WORD_REGION_ESCAPED | WORD_REGION_QUOTED;
   unsigned flags = 0;
   size_t previous = condition->content;
@@ -650,9 +650,14 @@ conditional_word_metadata(const char *input,
                                   false, false, 0, requested & ~flags, false);
     previous = start + region->length;
   }
-  if (!(flags & WORD_REGION_ESCAPED) && condition->end < condition->after &&
-      previous < condition->end &&
-      conditional_gap_has_escape(input, previous, condition->end))
+  /* A received prefix can end in classified grammar trivia even though no
+   * closing delimiter has arrived. Do not scan beyond that frontier into
+   * unclassified syntax (or beyond the closing delimiter of a full frame). */
+  size_t grammar_end =
+      condition->end < classified_end ? condition->end : classified_end;
+  if (condition->frame != SHELL_CONDITIONAL_LIMIT &&
+      !(flags & WORD_REGION_ESCAPED) && previous < grammar_end &&
+      conditional_gap_has_escape(input, previous, grammar_end))
     flags |= WORD_REGION_ESCAPED;
   return flags;
 }
@@ -1326,8 +1331,9 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
 
   if (!state->in_quotes && state->lexical_command_position &&
       current_char == '[') {
-    shell_conditional_t condition =
-        shell_conditional_parse(state->input, state->length, state->position);
+    size_t classified_end;
+    shell_conditional_t condition = shell_conditional_parse_prefix(
+        state->input, state->length, state->position, &classified_end);
     /* The complete-list validators consume the partial conditional record to
      * retain diagnostic operands. Public iteration has no such limit token:
      * report the same exhaustion as other bounded lexical scanners. */
@@ -1336,7 +1342,8 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
       return false;
     }
     if (condition.frame != SHELL_CONDITIONAL_NONE) {
-      unsigned metadata = conditional_word_metadata(state->input, &condition);
+      unsigned metadata =
+          conditional_word_metadata(state->input, &condition, classified_end);
       *token = (shell_token_t){
           .type = SHELL_TOKEN_CONDITIONAL_COMMAND,
           .start = state->input + state->position,
