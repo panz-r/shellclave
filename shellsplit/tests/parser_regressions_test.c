@@ -8978,6 +8978,84 @@ static bool supported_tokenizer_work_error_classification(void) {
   return true;
 }
 
+/* Sweep every work cutoff through the first successful result. In particular,
+ * check that an exhaustion in a later pass cannot publish an earlier pass's
+ * partially constructed allocating result. The public calls are nested in
+ * the operation solely to inject a deterministic work budget. */
+static bool allocating_parser_work_cutoffs(void) {
+  static const char *const sources[] = {
+      "echo x > y z",
+      "echo 1>&2 a b",
+      "echo a\"b\"${c} $(echo q)",
+      "echo ${x:-$(echo hi)}",
+      "[[ a == b ]]",
+      "((1+2))",
+      "echo x; echo y",
+      "{ echo x; } >f",
+      "echo >&path foo",
+      "echo {fd}>file a",
+      "case x in x) echo a;; y) echo b;; esac",
+      "cat <<EOF\nx\nEOF\necho y"};
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+    const char *source = sources[i];
+    const size_t length = strlen(source);
+    for (unsigned api = 0; api < 3; ++api) {
+      bool reached_success = false;
+      for (size_t budget = 0; budget <= 32000; ++budget) {
+        CHECK(shell_source_operation_begin_owned(source, length));
+        shell_source_work_limit(budget);
+        bool exhausted, cleared, success, limit_error;
+        if (api == 0) {
+          shell_command_info_t *commands = NULL;
+          size_t count = 0;
+          shell_process_status_t status =
+              shell_process_command(source, length, NULL, &commands, &count);
+          exhausted = shell_source_work_exhausted();
+          cleared = !commands && !count;
+          success = status == SHELL_PROCESS_OK;
+          limit_error = status == SHELL_PROCESS_EOUTPUT_LIMIT;
+          shell_command_infos_free(commands, count);
+        } else if (api == 1) {
+          shell_processed_commands_t result = {0};
+          shell_process_status_t status =
+              shell_process_commands(source, length, NULL, &result);
+          exhausted = shell_source_work_exhausted();
+          cleared = !result.commands && !result.command_count &&
+                    !result.groups && !result.group_count &&
+                    !result.group_io_ops && !result.group_io_op_count &&
+                    !result.case_clauses && !result.case_clause_count;
+          success = status == SHELL_PROCESS_OK;
+          limit_error = status == SHELL_PROCESS_EOUTPUT_LIMIT;
+          shell_processed_commands_free(&result);
+        } else {
+          shell_command_t *commands = NULL;
+          size_t count = 0;
+          shell_tokenize_status_t status =
+              shell_tokenize_commands(source, length, &commands, &count);
+          exhausted = shell_source_work_exhausted();
+          cleared = !commands && !count;
+          success = status == SHELL_TOKENIZE_OK;
+          limit_error = status == SHELL_TOKENIZE_EOVERFLOW;
+          shell_commands_free(commands, count);
+        }
+        shell_source_operation_end();
+        if (!(exhausted ? limit_error && cleared : success))
+          fprintf(stderr,
+                  "allocating parser cutoff: source=%s api=%u "
+                  "budget=%zu exhausted=%d cleared=%d\n",
+                  source, api, budget, exhausted, cleared);
+        CHECK(exhausted ? limit_error && cleared : success);
+        if (!exhausted) {
+          reached_success = true;
+          break;
+        }
+      }
+      CHECK(reached_success);
+    }
+  }
+  return true;
+}
+
 /* The range preceding a compound's trailing here-string must not be
  * discarded just because the here-string itself needs no new range. */
 static bool compound_herestring_range_capacity(void) {
@@ -14240,6 +14318,7 @@ int main(void) {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"allocating parser work cutoffs", allocating_parser_work_cutoffs},
       {"case for first esac", test_case_for_first_esac},
       {"case for first esac received", test_case_for_first_esac_received},
       {"nested received child bounded stack", nested_received_child_stack},
