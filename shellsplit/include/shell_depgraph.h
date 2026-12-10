@@ -1726,8 +1726,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * No concrete anomaly signature is available for those graphs. Abstract
  * case selectors may retain unknown bytes when earlier patterns are excluded
  * or when all feasible finite values select the same arm or all miss. A
- * finite selector has at most two values of up to 256 bytes each. A literal
- * exclusion does not rule out a wildcard pattern.
+ * finite selector has at most two values of up to 256 bytes each. For unknown
+ * strings, ASCII affixes and a guaranteed middle character can prove that
+ * a wildcard matches every feasible value or none. A literal exclusion
+ * alone does not rule out a wildcard.
  * SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
  * non-command values, not abstract argv. Command-only signatures can
  * still be concrete. All entry

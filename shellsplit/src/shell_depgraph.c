@@ -19907,13 +19907,11 @@ typedef struct {
   size_t set_length;
 } dep_trim_atom_t;
 
-static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
-    const dep_loop_parameter_t *parameter, const char **value, size_t *length,
-    bool *full_match) {
-  dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+static SHELL_NONNULL(1, 3) size_t
+    dep_pattern_atoms(const char *pattern, size_t length,
+                      dep_trim_atom_t *atoms) {
   size_t count = 0;
-  const char *pattern = parameter->operand;
-  for (size_t i = 0; i < parameter->operand_length; ++i) {
+  for (size_t i = 0; i < length; ++i) {
     unsigned char c = (unsigned char)pattern[i];
     dep_trim_atom_t atom = {0};
     if (c == '*' || c == '?')
@@ -19931,6 +19929,15 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
       atom.literal = c;
     atoms[count++] = atom;
   }
+  return count;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
+    const dep_loop_parameter_t *parameter, const char **value, size_t *length,
+    bool *full_match) {
+  dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count =
+      dep_pattern_atoms(parameter->operand, parameter->operand_length, atoms);
   bool prefix = parameter->op == '#';
   /* states[j] means the first j atoms matched the consumed bytes. Star
    * epsilon transitions are computed left to right, including adjacent stars.
@@ -20816,7 +20823,11 @@ dep_partial_composed_operand(const dep_token_t *word,
         !dep_for_bytes_are_inert_unquoted(word->start + cursor,
                                           fragment.start - cursor))
       return SHELL_DEP_SCALAR_EXACT;
-    nonempty |= fragment.start != cursor;
+    if (fragments == 1)
+      constraint->prefix = (shell_dep_scalar_literal_t){
+          word->start + cursor, (uint32_t)(fragment.start - cursor)};
+    else
+      nonempty |= fragment.start != cursor;
     dep_loop_parameter_t parameter;
     if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
                                            fragment.after - fragment.start,
@@ -20849,10 +20860,15 @@ dep_partial_composed_operand(const dep_token_t *word,
       !dep_for_bytes_are_inert_unquoted(word->start + cursor,
                                         word->len - cursor - 1))
     return SHELL_DEP_SCALAR_EXACT;
-  nonempty |= cursor != word->len - 1;
-  /* The entire composition is the unknown middle, with no identity. */
+  constraint->suffix = (shell_dep_scalar_literal_t){
+      word->start + cursor, (uint32_t)(word->len - cursor - 1)};
+  /* Several references have no single identity. Retain their common
+   * exterior literals and the nonemptiness of the intervening middle. */
   constraint->middle_nonempty = nonempty;
-  return nonempty ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_PRESENT;
+  return nonempty || constraint->prefix.value_len ||
+                 constraint->suffix.value_len
+             ? SHELL_DEP_SCALAR_NONEMPTY
+             : SHELL_DEP_SCALAR_PRESENT;
 }
 
 /* Prove one field with abstract bytes, not a surrogate concrete value.
@@ -24509,8 +24525,161 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
   return SHELL_DEP_OK;
 }
 
-/* For an abstract selector, every earlier arm must be proved unequal before a
- * later arm can be selected. A possible equality is not an equality proof. */
+/* Match a selector with known ASCII affixes and an unknown middle. Under
+ * the executor's C/POSIX or UTF-8 locale contract, ASCII affixes are stable
+ * character boundaries; the middle can contain non-ASCII characters.
+ * A length expansion has a nonempty decimal middle.  */
+typedef enum {
+  DEP_CASE_MAY_MATCH,
+  DEP_CASE_MUST_MATCH,
+  DEP_CASE_CANNOT_MATCH
+} dep_case_abstract_match_t;
+enum { DEP_CASE_ANY_CHAR = -1, DEP_CASE_DIGIT_CHAR = -2 };
+#define DEP_CASE_ATOM_CAPACITY (SHELL_CASE_LOCAL_BYTES + 1u)
+
+static SHELL_NONNULL(1) bool dep_case_atom_byte(const dep_trim_atom_t *atom,
+                                                unsigned char c) {
+  return atom->kind == '?' ||
+         (atom->kind == '['
+              ? (memchr(atom->set, c, atom->set_length) != NULL) != atom->negate
+              : !atom->kind && atom->literal == c);
+}
+
+/* A symbolic character is one arbitrary character, or one decimal digit.
+ * For inclusion require all possibilities to match; for disjointness it
+ * suffices that none can match. */
+static SHELL_NONNULL(1) bool dep_case_atom_character(
+    const dep_trim_atom_t *atom, int c, bool universal) {
+  if (c >= 0)
+    return dep_case_atom_byte(atom, (unsigned char)c);
+  if (c == DEP_CASE_ANY_CHAR)
+    return universal ? atom->kind == '?' : true;
+  bool any = false, all = true;
+  for (unsigned char digit = '0'; digit <= '9'; ++digit) {
+    bool matches = dep_case_atom_byte(atom, digit);
+    any |= matches;
+    all &= matches;
+  }
+  return universal ? all : any;
+}
+
+/* Compute which pattern prefixes can be matched against some prefix of an
+ * anchored, guaranteed affix. Reverse both sequences for suffix proofs.
+ * Only one guaranteed character of a nonempty unknown middle is available;
+ * callers never allocate that same character to both ends simultaneously.
+ * Long affixes may be truncated for this sufficient proof. */
+static SHELL_NONNULL(1, 7) bool dep_case_anchor_states(
+    const dep_trim_atom_t *atoms, size_t count,
+    shell_dep_scalar_literal_t affix, bool reverse, bool extra, int middle_char,
+    bool *matched) {
+  bool row[DEP_CASE_ATOM_CAPACITY + 1u] = {true};
+  size_t cost = count + 1;
+  for (size_t j = 0; j < count; ++j) {
+    const dep_trim_atom_t *atom = &atoms[reverse ? count - j - 1 : j];
+    row[j + 1] = row[j] && atom->kind == '*';
+    cost += 10u * (atom->set_length + 1u);
+  }
+  memcpy(matched, row, (count + 1) * sizeof(*row));
+  size_t bytes = affix.value_len;
+  if (bytes > DEP_CASE_ATOM_CAPACITY) {
+    bytes = DEP_CASE_ATOM_CAPACITY;
+    extra = false;
+  }
+  for (size_t i = 0; i < bytes + extra; ++i) {
+    if (!shell_source_work_charge(cost))
+      return false;
+    int c =
+        i == bytes
+            ? middle_char
+            : (unsigned char)affix.value[reverse ? affix.value_len - i - 1 : i];
+    bool diagonal = row[0];
+    row[0] = false;
+    bool live = false;
+    for (size_t j = 0; j < count; ++j) {
+      const dep_trim_atom_t *atom = &atoms[reverse ? count - j - 1 : j];
+      bool old = row[j + 1];
+      row[j + 1] = atom->kind == '*'
+                       ? old || row[j]
+                       : diagonal && dep_case_atom_character(atom, c, true);
+      diagonal = old;
+      matched[j + 1] |= row[j + 1];
+      live |= row[j + 1];
+    }
+    if (!live)
+      break;
+  }
+  return true;
+}
+
+/* An incompatible anchored, star-free run proves disjointness regardless
+ * of the arbitrary middle. A minimum length also proves some nonmatches. */
+static SHELL_NONNULL(1) bool dep_case_anchor_conflict(
+    const dep_trim_atom_t *atoms, size_t count,
+    shell_dep_scalar_literal_t affix, bool reverse, bool extra,
+    int middle_char) {
+  for (size_t j = 0; j < count; ++j) {
+    const dep_trim_atom_t *atom = &atoms[reverse ? count - j - 1 : j];
+    if (atom->kind == '*' || j > affix.value_len ||
+        (j == affix.value_len && !extra))
+      break;
+    if (!shell_source_work_charge(10u * (atom->set_length + 1u)))
+      return false;
+    int c =
+        j == affix.value_len
+            ? middle_char
+            : (unsigned char)affix.value[reverse ? affix.value_len - j - 1 : j];
+    if (!dep_case_atom_character(atom, c, false))
+      return true;
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
+    dep_case_abstract_pattern(const dep_trim_atom_t *atoms, size_t count,
+                              const shell_test_abstract_constraint_t *c) {
+  if ((c->prefix.value_len &&
+       !dep_for_value_is_ascii(c->prefix.value, c->prefix.value_len)) ||
+      (c->suffix.value_len &&
+       !dep_for_value_is_ascii(c->suffix.value, c->suffix.value_len)))
+    return DEP_CASE_MAY_MATCH;
+  bool extra = c->middle_nonempty;
+  int middle_char =
+      c->transform == 'L' ? DEP_CASE_DIGIT_CHAR : DEP_CASE_ANY_CHAR;
+  size_t required = 0;
+  bool has_star = false;
+  for (size_t j = 0; j < count; ++j) {
+    has_star |= atoms[j].kind == '*';
+    required += atoms[j].kind != '*';
+    if (!atoms[j].kind && atoms[j].literal >= 128)
+      return DEP_CASE_MAY_MATCH;
+  }
+  uint64_t minimum =
+      (uint64_t)c->prefix.value_len + c->suffix.value_len + extra;
+  if ((!has_star && minimum > required) ||
+      dep_case_anchor_conflict(atoms, count, c->prefix, false, extra,
+                               middle_char) ||
+      dep_case_anchor_conflict(atoms, count, c->suffix, true, extra,
+                               middle_char))
+    return DEP_CASE_CANNOT_MATCH;
+  if (!has_star)
+    return DEP_CASE_MAY_MATCH;
+  /* Choose a star to absorb all unconstrained characters. The portions
+   * before and after it must match disjoint guaranteed anchored runs. */
+  bool left[DEP_CASE_ATOM_CAPACITY + 1u], right[DEP_CASE_ATOM_CAPACITY + 1u];
+  for (unsigned side = 0; side < (extra ? 2u : 1u); ++side) {
+    if (!dep_case_anchor_states(atoms, count, c->prefix, false, extra && !side,
+                                middle_char, left) ||
+        !dep_case_anchor_states(atoms, count, c->suffix, true, extra && side,
+                                middle_char, right))
+      return DEP_CASE_MAY_MATCH;
+    for (size_t j = 0; j < count; ++j)
+      if (atoms[j].kind == '*' && left[j] && right[count - j - 1])
+        return DEP_CASE_MUST_MATCH;
+  }
+  return DEP_CASE_MAY_MATCH;
+}
+
+/* An earlier possible match prevents a unique choice of a later arm. */
 static shell_dep_error_t
 dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
                          size_t count, size_t owner,
@@ -24566,10 +24735,28 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
         matches |= shell_case_pattern_matches(&pattern, selector->value,
                                               selector->length);
       } else {
-        possible |= extended || pattern.has_star ||
-                    shell_test_abstract_may_equal_literal(
-                        &selector->constraint, (const char *)storage,
-                        pattern.prefix_length);
+        if (extended || pattern.has_star) {
+          dep_trim_atom_t atoms[DEP_CASE_ATOM_CAPACITY];
+          size_t count = 0;
+          if (extended) {
+            count = dep_pattern_atoms(source + cursor, end - cursor, atoms);
+          } else {
+            for (size_t j = 0; j < pattern.prefix_length; ++j)
+              atoms[count++] = (dep_trim_atom_t){.literal = storage[j]};
+            atoms[count++] = (dep_trim_atom_t){.kind = '*'};
+            for (size_t j = 0; j < pattern.suffix_length; ++j)
+              atoms[count++] = (dep_trim_atom_t){
+                  .literal = storage[pattern.prefix_length + j]};
+          }
+          dep_case_abstract_match_t match =
+              dep_case_abstract_pattern(atoms, count, &selector->constraint);
+          matches |= match == DEP_CASE_MUST_MATCH;
+          possible |= match == DEP_CASE_MAY_MATCH;
+        } else {
+          possible |= shell_test_abstract_may_equal_literal(
+              &selector->constraint, (const char *)storage,
+              pattern.prefix_length);
+        }
       }
       if (next == arm->words_end)
         break;
@@ -24601,9 +24788,48 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
                      size_t count, size_t owner,
                      const dep_sair_selector_t *selector, size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
-  if (selector->kind == SHELL_SAIR_VALUE_EXACT || !c->finite)
+  if (selector->kind == SHELL_SAIR_VALUE_EXACT)
     return dep_sair_case_choose_one(source, spans, count, owner, selector,
                                     chosen);
+  if (!c->finite) {
+    shell_dep_error_t status =
+        dep_sair_case_choose_one(source, spans, count, owner, selector, chosen);
+    if (status != SHELL_DEP_EUNMODELED || c->middle_nonempty ||
+        (uint64_t)c->prefix.value_len + c->suffix.value_len >
+            SHELL_CASE_LOCAL_BYTES)
+      return status;
+    /* Cover the empty and nonempty middle separately, without inventing
+     * bytes for the latter. This also proves unions such as ''|?*.
+     * Splitting an overapproximation is conservative, even if the empty
+     * middle is actually excluded by a more precise fact. */
+    char bytes[SHELL_CASE_LOCAL_BYTES];
+    if (!shell_source_work_charge((size_t)c->prefix.value_len +
+                                  c->suffix.value_len))
+      return SHELL_DEP_ETRUNC;
+    if (c->prefix.value_len)
+      memcpy(bytes, c->prefix.value, c->prefix.value_len);
+    if (c->suffix.value_len)
+      memcpy(bytes + c->prefix.value_len, c->suffix.value, c->suffix.value_len);
+    dep_sair_selector_t empty = {.value = bytes,
+                                 .length = (size_t)c->prefix.value_len +
+                                           c->suffix.value_len,
+                                 .kind = SHELL_SAIR_VALUE_EXACT};
+    dep_sair_selector_t nonempty = *selector;
+    nonempty.constraint.middle_nonempty = true;
+    size_t empty_arm, nonempty_arm;
+    status = dep_sair_case_choose_one(source, spans, count, owner, &empty,
+                                      &empty_arm);
+    if (status != SHELL_DEP_OK)
+      return status;
+    status = dep_sair_case_choose_one(source, spans, count, owner, &nonempty,
+                                      &nonempty_arm);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (empty_arm != nonempty_arm)
+      return SHELL_DEP_EUNMODELED;
+    *chosen = empty_arm;
+    return SHELL_DEP_OK;
+  }
   bool first = true;
   unsigned seen = 0;
   for (unsigned state = SHELL_TEST_SCALAR_ABSENT;
