@@ -1722,7 +1722,13 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * two-value domain. Identical literal transformations preserve correlation
  * even without entry facts, including identical total composed expressions.
  * Abstract scalar lengths are canonical decimal strings and exclude zero
- * when the scalar is known nonempty. Finite selectors compare all feasible
+ * when the scalar is known nonempty. For present scalars, constant slices
+ * with nonnegative lengths retain character-count bounds. Zero-offset
+ * unbounded slices, empty or shortest all-star trims, and literal identity
+ * replacements preserve the scalar's identity and exclusions. Nondeleting
+ * literal replacements preserve nonemptiness. So do literal trims when the
+ * input is nonempty and the entry fact excludes the whole pattern.
+ * Finite selectors compare all feasible
  * pairs, correlating choices only for the same scalar and operator. A default
  * fallback is included in exclusion proofs.
  * Partial operands are restricted to the

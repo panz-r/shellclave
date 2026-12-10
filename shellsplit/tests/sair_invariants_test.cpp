@@ -4334,6 +4334,151 @@ bool unknown_compositions_and_repeated_guards(arena &workspace) {
   return true;
 }
 
+/* Transform proofs are properties of the entire represented domain, not
+ * concrete witnesses. Check admission, selected commands, publication and
+ * independent validation against each representative exact state. */
+bool abstract_scalar_transforms(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t excluded = {
+      "X", "abc", 1, 3, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  auto branch = [](const std::string &guard, bool truth = true) {
+    return "if " + guard + "; then cat p/" + (truth ? "yes" : "no") +
+           "; else cat p/" + (truth ? "no" : "yes") + "; fi";
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, fact, fact ? 1 : 0,
+        &graph);
+  };
+  auto selected = [](const std::string &source, const shell_dep_graph_t &g,
+                     const char *expected) {
+    unsigned commands = 0;
+    for (uint32_t i = 0; i < g.sair_operation_count; ++i) {
+      const auto &op = g.sair_operations[i];
+      if (op.kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+        continue;
+      std::string cmd(source.data() + op.source_offset, op.source_length);
+      if (cmd.compare(0, 6, "cat p/") != 0)
+        continue;
+      if (cmd != expected)
+        return false;
+      ++commands;
+    }
+    return commands == 1 && shell_dep_graph_validate(&g).valid;
+  };
+  struct fixture {
+    std::string source;
+    const shell_dep_entry_scalar_t *fact;
+  };
+  const fixture fixtures[] = {
+      {branch("test \"${X:0}\" = \"$X\""), &present},
+      {branch("test -n \"${X:0:2}\""), &nonempty},
+      {branch("test -n \"${X: -1}\""), &nonempty},
+      {branch("test \"${X:2:1}\" = ab", false), &present},
+      {branch("test \"${X#*}\" = \"$X\""), &present},
+      {branch("test \"${X%**}\" = \"$X\""), &present},
+      {branch("test \"${X%%}\" = \"$X\""), &present},
+      {branch("test -n \"${X##abc}\""), &excluded},
+      {branch("test -n \"${X%abc}\""), &excluded},
+      {branch("test -n \"${X//a/b}\""), &nonempty},
+      {branch("test -n \"${X/#a/b}\""), &nonempty},
+      {branch("test \"${X//a/a}\" = \"$X\""), &present},
+      {branch("test \"${X:0:1}\" = \"${X:0:1}\""), &present},
+      {"case \"${X:0:1}\" in ?) cat p/yes;; *) cat p/no;; esac", &nonempty},
+      {"case \"${X:0:1}\" in ??*) cat p/no;; *) cat p/yes;; esac", &present},
+      {"case \"p${X: -1}q\" in p?q) cat p/yes;; *) cat p/no;; esac", &nonempty},
+  };
+  const char *samples[] = {"",   "a", "abc", "abca", "zabc", "zz",
+                           "-n", "=", "a b", "*",    "\n"};
+  for (const auto &f : fixtures) {
+    if (parse(f.source, f.fact) != SHELL_DEP_OK ||
+        !selected(f.source, graph, "cat p/yes"))
+      return fail("abstract transform proof", f.source);
+    bool abstract = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          (op.value_kind == SHELL_SAIR_VALUE_PRESENT ||
+           op.value_kind == SHELL_SAIR_VALUE_NONEMPTY)) {
+        if (op.value || op.value_len)
+          return fail("invented transform bytes", f.source);
+        abstract = true;
+      }
+    }
+    if (!abstract)
+      return fail("missing abstract transform", f.source);
+    for (const char *sample : samples) {
+      if ((!*sample && f.fact->kind != SHELL_DEP_SCALAR_PRESENT) ||
+          (f.fact->kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES &&
+           !strcmp(sample, "abc")))
+        continue;
+      const shell_dep_entry_scalar_t exact = {
+          "X",
+          sample,
+          1,
+          static_cast<uint32_t>(strlen(sample)),
+          SHELL_DEP_SCALAR_EXACT,
+          0,
+          {}};
+      if (parse(f.source, &exact) != SHELL_DEP_OK ||
+          !selected(f.source, graph, "cat p/yes"))
+        return fail("concrete transform disagrees", f.source);
+    }
+  }
+  const fixture unsafe[] = {
+      // A malformed UTF-8 byte beside a valid multibyte character can
+      // make Bash match this two-character slice bytewise (>=3 bytes).
+      {"case \"${X:0:2}\" in ???*) cat p/no;; *) cat p/yes;; esac", &present},
+      {branch("test -n \"${X:0:1}\""), nullptr},
+      {branch("test -n \"${X:0:1}\""), &present},
+      {branch("test -n \"${X:2:1}\""), &nonempty},
+      {branch("test -n \"${X:0:-1}\""), &nonempty},
+      {branch("test \"${X:0:1}\" = \"${X:1:1}\""), &nonempty},
+      {branch("test \"${X/a/b}\" = \"${X/a/c}\""), &present},
+      {branch("test -n \"${X//a/}\""), &nonempty},
+      {branch("test -n \"${X##abc}\""), &nonempty},
+      {branch("test -n \"${X##a*}\""), &excluded},
+      {branch("test -n ${X:0:1}"), &nonempty},
+      {"case \"${X:0:1}\" in ?) cat p/yes;; *) cat p/no;; esac", &present},
+  };
+  for (const auto &f : unsafe)
+    if (parse(f.source, f.fact) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operations ||
+        graph.sair_operation_count || graph.entry_scalars ||
+        graph.scalar_assignments)
+      return fail("unsafe transform admission", f.source);
+
+  // Validate copies of the journal against weaker entry facts while leaving
+  // each original graph's borrowed facts intact.
+  std::vector<shell_dep_graph_t> altered;
+  const std::string trim = branch("test -n \"${X##abc}\"");
+  if (parse(trim, &excluded) != SHELL_DEP_OK ||
+      !selected(trim, graph, "cat p/yes"))
+    return fail("trim weakening fixture", trim);
+  altered.push_back(graph);
+  altered[0].entry_scalars = &nonempty;
+  if (shell_dep_graph_validate(&altered[0]).valid)
+    return fail("trim proof survived exclusion removal", trim);
+  const std::string slice =
+      "case \"${X:0:1}\" in ?) cat p/yes;; *) cat p/no;; esac";
+  if (parse(slice, &nonempty) != SHELL_DEP_OK ||
+      !selected(slice, graph, "cat p/yes"))
+    return fail("slice weakening fixture", slice);
+  altered[0] = graph;
+  altered[0].entry_scalars = &present;
+  if (shell_dep_graph_validate(&altered[0]).valid)
+    return fail("slice proof survived nullness weakening", slice);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -4359,6 +4504,7 @@ int main() {
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
+      !abstract_scalar_transforms(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
