@@ -21042,7 +21042,7 @@ TEST(cwd_multiple_parent_transition_scaling) {
 
 typedef struct {
   char payload[4500];
-  size_t length;
+  size_t length, word_length;
   unsigned calls;
 } many_resolved_paths_t;
 
@@ -21051,7 +21051,7 @@ resolve_many_graph_paths(const shell_expand_word_request_t *request,
                          const char **netargv, size_t *length, void *context) {
   many_resolved_paths_t *paths = context;
   ASSERT(request->purpose == SHELL_EXPAND_WORD_ARGUMENT);
-  ASSERT(request->word_length == 4098);
+  ASSERT(request->word_length == paths->word_length);
   ++paths->calls;
   *netargv = paths->payload;
   *length = paths->length;
@@ -21066,7 +21066,7 @@ TEST(resolved_argument_field_publication_scaling) {
   memcpy(source, "cat ", 4);
   memset(source + 4, 'a', 4096);
   memcpy(source + 4100, "$x", 3);
-  many_resolved_paths_t paths = {0};
+  many_resolved_paths_t paths = {.word_length = 4098};
   shell_dep_limits_t limits;
   ASSERT(shellsplit_test_dep_limits(NULL, &limits));
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -21178,6 +21178,89 @@ TEST(loop_shared_argument_path_classification) {
   pass_count++;
 }
 
+TEST(validation_shared_resolved_payload_scaling) {
+  static shell_dep_graph_t graph;
+  char source[9216];
+  for (unsigned refs = 1; refs <= 32; refs *= 32) {
+    make_shared_argument_source(source, refs);
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_VALIDATION_VALUE_SCAN) == 2);
+#endif
+  }
+  pass_count++;
+}
+
+TEST(validation_shared_source_word_scaling) {
+  static shell_dep_graph_t graph;
+  char source[2055];
+  memcpy(source, "cat ", 4);
+  memset(source + 4, 'a', 2048);
+  memcpy(source + 2052, "$x", 3);
+  many_resolved_paths_t paths = {.word_length = 2050};
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t first_work = 0;
+#endif
+  for (unsigned fields = 1; fields <= 64; fields *= 64) {
+    for (unsigned i = 0; i < fields; ++i)
+      memcpy(paths.payload + 5 * i, "2:a/,", 5);
+    paths.length = 5 * fields;
+    ASSERT(shell_dep_graph_parse_resolved(
+               source, strlen(source), "/base", &limits, &graph,
+               resolve_many_graph_paths, &paths, NULL) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    size_t work = shellsplit_test_source_scan_work();
+    if (fields == 1)
+      first_work = work;
+    else
+      ASSERT(work <= first_work + 4096);
+#endif
+  }
+  /* Same address, different lengths must not inherit the same payload
+   * or source-span proof. Ordinary callback fields may share bytes. */
+  int first = -1, second = -1;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    if (graph.nodes[i].type != SHELL_NODE_DOC ||
+        graph.nodes[i].doc.kind != SHELL_DOC_FILE)
+      continue;
+    if (first < 0)
+      first = i;
+    else {
+      second = i;
+      break;
+    }
+  }
+  ASSERT(first >= 0 && second >= 0);
+  shell_dep_doc_t *a = &graph.nodes[first].doc;
+  shell_dep_doc_t *b = &graph.nodes[second].doc;
+  b->value = a->value;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  b->value_len = 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  b->value_len = 2;
+  static const char with_nul[] = "a/\0";
+  a->value = b->value = with_nul;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  b->value_len = 3;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  b->value_len = 2;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  b->path_len -= 2;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21201,6 +21284,8 @@ int main(int argc, char **argv) {
   RUN(cwd_multiple_parent_transition_scaling);
   RUN(resolved_argument_field_publication_scaling);
   RUN(loop_shared_argument_path_classification);
+  RUN(validation_shared_resolved_payload_scaling);
+  RUN(validation_shared_source_word_scaling);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
