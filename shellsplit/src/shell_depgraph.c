@@ -29838,6 +29838,34 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
         !cmd->group_depth && !index->command_assignment[i] &&
         !index->unowned_assignment &&
         !(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC);
+    if (numeric && i == entry_command && !cmd->has_redirections &&
+        !cmd->group_depth && !index->command_assignment[i] &&
+        !index->unowned_assignment &&
+        !(graph->status & SHELL_DEP_STATUS_TRUNCATED) &&
+        (cmd->conditional_unresolved ||
+         cmd->conditional_arithmetic_unresolved)) {
+      /* Operand expansion records direct reads even when arithmetic
+       * evaluation cannot establish the operand's value. */
+      uint16_t direct_remaining[SHELL_DEP_MAX_NODES];
+      memcpy(direct_remaining, remaining, sizeof(direct_remaining));
+      dep_parameter_read_replay_t direct = replay;
+      direct.remaining = direct_remaining;
+      bool direct_proved = true;
+      for (uint32_t w = 0; w < count && direct_proved; ++w) {
+        const char *word = cmd->conditional_operands[w];
+        size_t length = cmd->conditional_operand_lengths[w];
+        shell_source_operation_begin(word, length);
+        direct_proved = dep_test_argument_reads_complete(word, length) &&
+                        shell_conditional_visit_parameters(
+                            word, length, dep_match_parameter_read, &direct) &&
+                        !shell_source_work_exhausted() &&
+                        !shell_source_scratch_exhausted();
+        shell_source_operation_end();
+      }
+      if (direct_proved && direct.matched != direct.expected)
+        dep_validation_error(result,
+                             "CMD node %u: missing arithmetic operand read", i);
+    }
     if (compound) {
       DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_COMPOUND_READ_CHECK);
       if (i == entry_command && !cmd->has_redirections && !cmd->group_depth &&
