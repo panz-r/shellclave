@@ -18804,6 +18804,32 @@ TEST(loop_lowering_normalizes_initial_cwd_once) {
   pass_count++;
 }
 #endif
+TEST(validation_rejects_process_route_as_word_capture) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"cat <(echo a)", "cat <(echo a; echo b)",
+                           "[[ x && <(echo a) ]]"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned found = 0;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      shell_dep_edge_t *edge = &graph.edges[i];
+      if (edge->type != SHELL_EDGE_SUBST ||
+          edge->flags != SHELL_DEP_EDGE_FLAG_NONE ||
+          edge->target_fd != SHELL_DEP_FD_NONE)
+        continue;
+      edge->flags = SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      edge->flags = SHELL_DEP_EDGE_FLAG_NONE;
+      ++found;
+    }
+    ASSERT(found);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("cat $(echo a) <(echo b)", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
 
 TEST(validation_rejects_ordinals_on_shared_resources) {
   shell_dep_graph_t graph;
@@ -21916,6 +21942,7 @@ int main(int argc, char **argv) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   RUN(loop_lowering_normalizes_initial_cwd_once);
 #endif
+  RUN(validation_rejects_process_route_as_word_capture);
   RUN(validation_rejects_ordinals_on_shared_resources);
   RUN(validation_rejects_gaps_in_lowered_guard_ordinals);
   RUN(validation_rejects_noncanonical_cwd_pool);
