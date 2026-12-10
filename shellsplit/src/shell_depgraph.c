@@ -30490,6 +30490,21 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_sair_loop_assignment(
          !memcmp(value->value, event->value, event->value_len);
 }
 
+/* Claimed observations must have one owner: an argument-bearing command,
+ * a case selector, or the pre-assignment snapshot of a dynamic for list.
+ * Do not let an otherwise valid value or logical name become a free-standing
+ * observation at an unrelated source position. */
+static SHELL_NONNULL(1) bool dep_sair_claim_observations(bool *claimed,
+                                                         uint32_t first,
+                                                         uint32_t end) {
+  for (uint32_t j = first; j < end; ++j) {
+    if (claimed[j])
+      return false;
+    claimed[j] = true;
+  }
+  return true;
+}
+
 static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                                          shell_dep_graph_validation_t *result,
                                          uint32_t command_count,
@@ -30595,6 +30610,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
   bool seen_case = false, seen_abstract_case = false;
   size_t selected_arm[SHELL_MAX_GROUPS];
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
+  bool claimed[SHELL_SAIR_MAX_OPERATIONS] = {false};
   for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
     selected_arm[i] = SIZE_MAX;
   for (uint32_t i = 0; i < graph->sair_operation_count && result->valid; ++i) {
@@ -30738,6 +30754,8 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                                             word_cursor, &start, &end) &&
               start == end;
         }
+        if (ok)
+          ok = dep_sair_claim_observations(claimed, first, i);
       } else {
         ok &= first == i;
       }
@@ -30777,7 +30795,10 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       ok &= source == command->tokens[0] &&
             source + op->source_length ==
                 command->tokens[last_token] + command->token_lens[last_token];
-      ok &= dep_sair_validate_command_ops(graph, i, node, read_head, read_next);
+      ok &=
+          dep_sair_validate_command_ops(graph, i, node, read_head, read_next) &&
+          dep_sair_claim_observations(claimed,
+                                      dep_sair_command_prefix(graph, i), i);
       dep_token_t name = {command->tokens[0], command->token_lens[0]};
       if (dep_token_static_equals(&name, "break") ||
           dep_token_static_equals(&name, "continue"))
@@ -30847,12 +30868,14 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       const shell_sair_operation_t *branch = &graph->sair_operations[i + 1];
       dep_sair_selector_t selector;
       size_t chosen = SIZE_MAX;
+      uint32_t first;
       ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
             value->before_ordinal == op->before_ordinal &&
             value->source_offset == spans[owner].words_start &&
             value->source_length ==
                 spans[owner].words_end - spans[owner].words_start &&
-            dep_sair_validate_word_reads(graph, i - 1, NULL) &&
+            dep_sair_validate_word_reads(graph, i - 1, &first) &&
+            dep_sair_claim_observations(claimed, first, i) &&
             dep_sair_validate_value(graph->sair_source, value, &variable_view,
                                     true, &selector) &&
             dep_sair_case_choose(graph->sair_source, spans, span_count, owner,
@@ -30950,10 +30973,18 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       dep_validation_error(result, "inconsistent SAIR operation %u (kind %u)",
                            i, op->kind);
   }
-  for (size_t j = 0; j < span_count && result->valid; ++j)
+  for (size_t j = 0; j < span_count && result->valid; ++j) {
     if (spans[j].kind == SHELL_LOOP_FOR_LIST &&
         !dep_sair_loop_complete(graph->sair_source, &spans[j], &loop_state[j]))
       dep_validation_error(result, "incomplete SAIR loop assignment history");
+  }
+  for (uint32_t j = 0; j < graph->sair_operation_count && result->valid; ++j) {
+    shell_sair_operation_kind_t kind = graph->sair_operations[j].kind;
+    if ((kind == SHELL_SAIR_SCALAR_READ ||
+         kind == SHELL_SAIR_VALUE_COMPOSITION) &&
+        !claimed[j])
+      dep_validation_error(result, "unowned SAIR observation %u", j);
+  }
   if (commands != command_count ||
       assignment != graph->scalar_assignment_count || seen_case != case_graph ||
       seen_abstract_case != abstract_case || shell_source_work_exhausted() ||
