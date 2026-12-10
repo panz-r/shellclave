@@ -3677,6 +3677,25 @@ bool source_journal_validation(arena &workspace) {
       graph.sair_operation_count != 4 ||
       graph.sair_operations[3].kind != SHELL_SAIR_COMMAND_OCCURRENCE)
     return fail("continued case terminator", continued);
+  /* A graph built with a caller-provided larger workspace must remain
+   * admissible with the validator's fixed scratch storage. The dynamic
+   * operand is retained and independently checked before proving the guard. */
+  const std::string large_value(70000, 'x');
+  const std::string large_guard =
+      "if test \"${X}a\" = z; then :; else :; fi #" + std::string(2000, 'x');
+  const shell_dep_entry_scalar_t fact = {
+      "X",
+      large_value.data(),
+      1,
+      static_cast<uint32_t>(large_value.size()),
+      SHELL_DEP_SCALAR_EXACT,
+      0,
+      {}};
+  if (shell_dep_graph_parse_with_abstract_predicates(
+          large_guard.data(), large_guard.size(), "/workspace", &limits, &fact,
+          1, &graph) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("large exact guard validation", large_guard);
   const char *fallthrough[] = {"case x in x) : ;\\\n;& y) : ;; esac",
                                "case x in x) : ;\\\n& y) : ;; esac"};
   for (const char *source : fallthrough)

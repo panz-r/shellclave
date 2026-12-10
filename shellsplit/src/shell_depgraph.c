@@ -24123,10 +24123,22 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
 /* A guard may consume statically known one-field argument values. This
  * uses the same admission as graph construction, but never caches temporary
  * payloads. */
-static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
+/* During independent SAIR validation, retained is a composition already
+ * checked against the source word and current scalar state. Borrow those
+ * bytes instead of allocating a second copy in the validation scratch arena.
+ * Planning has no retained composition and passes NULL. */
+static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     dep_loop_resolve_guard_operand(const dep_loop_variable_view_t *variables,
-                                   const dep_token_t *word, const char **bytes,
-                                   size_t *length) {
+                                   const dep_token_t *word,
+                                   const shell_sair_operation_t *retained,
+                                   const char **bytes, size_t *length) {
+  if (retained) {
+    if (retained->value_kind != SHELL_SAIR_VALUE_EXACT)
+      return SHELL_DEP_EUNMODELED;
+    *bytes = retained->value;
+    *length = retained->value_len;
+    return SHELL_DEP_OK;
+  }
   if (shell_source_argument_has_dynamic_syntax(word->start, word->len)) {
     const shell_dep_word_value_t *value;
     shell_dep_error_t status =
@@ -24161,9 +24173,12 @@ static unsigned dep_loop_test_lookup(const char *name, size_t length,
              : SHELL_TEST_FALSE;
 }
 
-static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+/* retained, when supplied, has one slot per token (NULL for literal words).
+ * All non-NULL slots are source-checked compositions for this command. */
+static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     dep_loop_evaluate_test_guard(const dep_loop_variable_view_t *variables,
                                  const dep_token_list_t *tokens,
+                                 const shell_sair_operation_t *const *retained,
                                  bool *success) {
   uint32_t left, right;
   bool negated;
@@ -24183,8 +24198,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
           continue;
         const char *bytes;
         size_t length;
-        status =
-            dep_loop_resolve_guard_operand(variables, word, &bytes, &length);
+        status = dep_loop_resolve_guard_operand(
+            variables, word, retained ? retained[i + 1] : NULL, &bytes,
+            &length);
         if (status != SHELL_DEP_OK)
           break;
         if (shell_test_static_roles(bytes, length)) {
@@ -24236,10 +24252,12 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   const char *a, *b;
   size_t alen, blen;
   shell_dep_error_t status = dep_loop_resolve_guard_operand(
-      variables, &tokens->tokens[left], &a, &alen);
+      variables, &tokens->tokens[left], retained ? retained[left] : NULL, &a,
+      &alen);
   if (status == SHELL_DEP_OK) {
     if (right) {
       status = dep_loop_resolve_guard_operand(variables, &tokens->tokens[right],
+                                              retained ? retained[right] : NULL,
                                               &b, &blen);
       if (status == SHELL_DEP_OK) {
         if (form == DEP_LOOP_TEST_AND)
@@ -24349,7 +24367,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (!*success && !dep_token_static_equals(&tokens.tokens[0], "false")) {
     const dep_loop_variable_view_t guard_variables =
         dep_loop_variable_view(script);
-    status = dep_loop_evaluate_test_guard(&guard_variables, &tokens, success);
+    status =
+        dep_loop_evaluate_test_guard(&guard_variables, &tokens, NULL, success);
     if (script->allow_abstract &&
         (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE)) {
       const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
@@ -31072,15 +31091,26 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
             dep_loop_is_test_command(&name)) {
           dep_token_list_t tokens;
           bool success;
+          const shell_sair_operation_t *retained[SHELL_DEP_MAX_TOKENS] = {0};
+          /* Command ownership and composition checks have already succeeded
+           * for this prefix. Predicate reads follow all composed operands. */
+          uint32_t cursor = dep_sair_command_prefix(graph, last_command_op);
+          for (uint32_t t = 1; t < command->token_count; ++t) {
+            if (shell_source_argument_has_dynamic_syntax(
+                    command->tokens[t], command->token_lens[t]))
+              retained[t] = &graph->sair_operations[cursor++];
+          }
           if (!dep_validation_borrow_argv(command, command->token_count,
                                           &tokens) ||
-              dep_loop_evaluate_test_guard(&variable_view, &tokens, &success) !=
-                  SHELL_DEP_OK)
+              dep_loop_evaluate_test_guard(&variable_view, &tokens, retained,
+                                           &success) != SHELL_DEP_OK)
             ok = false;
           else
             truth = success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
         }
-        if (truth != SHELL_CONDITIONAL_UNKNOWN)
+        if (truth == SHELL_CONDITIONAL_UNKNOWN)
+          ok = false;
+        else
           ok &= (op->detail == SHELL_CONDITIONAL_TRUE) ==
                 ((truth == SHELL_CONDITIONAL_TRUE) ^
                  !!(command->pipeline_negation_count & 1u));
