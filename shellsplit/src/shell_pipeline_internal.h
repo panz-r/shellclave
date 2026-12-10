@@ -320,7 +320,9 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_build(
     SHELL_PIPELINE_WORK();
     const shell_group_t *candidate = &parsed->groups[group];
     index->group_tail[group] =
-        shell_source_parse_compound_tail(source, length, candidate->end);
+        candidate->end
+            ? shell_source_parse_compound_tail(source, length, candidate->end)
+            : (shell_source_compound_tail_t){.redirect_end = length};
     if (candidate->command_count == 0)
       continue;
     uint32_t first = candidate->first_command;

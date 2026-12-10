@@ -3723,15 +3723,13 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
     result->count = subcmd_idx;
     return SHELL_EPARSE;
   }
-  /* The historical non-strict fast-parser contract accepts an unfinished
-   * parenthesized prefix. Do not expose an incomplete descriptor for it. */
-  if (group_descriptor_depth != 0) {
-    if (limits->strict_mode) {
-      result->status = SHELL_STATUS_ERROR;
-      result->count = subcmd_idx;
-      return SHELL_EPARSE;
-    }
-    discard_open_group_suffix(result);
+  /* Diagnostic parenthesized prefixes retain their private descriptors
+   * through normalization. Dropping the open parent here also drops closed
+   * children whose pipeline boundaries are needed by retained ranges. */
+  if (group_descriptor_depth != 0 && limits->strict_mode) {
+    result->status = SHELL_STATUS_ERROR;
+    result->count = subcmd_idx;
+    return SHELL_EPARSE;
   }
 
   // End final subcommand
@@ -3793,6 +3791,7 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
       }
       normalize_result_metadata(cmd, cmd_len, result, heredoc_bodies,
                                 heredoc_body_count);
+      discard_open_group_suffix(result);
       result->status = SHELL_STATUS_OK;
       return SHELL_OK;
     }
@@ -3849,12 +3848,20 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   }
 
   result->count = subcmd_idx;
+  /* An open diagnostic group reaches the received EOF. Its private range
+   * interval is known now, although its closing source offset is not. */
+  for (uint32_t g = 0; g < result->group_count; ++g) {
+    shell_group_t *group = &result->groups[g];
+    if (!group->end)
+      group->command_count = (uint16_t)(result->count - group->first_command);
+  }
   if (!normalize_pipeline_modifiers(cmd, cmd_len, result)) {
     result->status = SHELL_STATUS_ERROR;
     return SHELL_EPARSE;
   }
   normalize_result_metadata(cmd, cmd_len, result, heredoc_bodies,
                             heredoc_body_count);
+  discard_open_group_suffix(result);
   result->status = SHELL_STATUS_OK;
   return SHELL_OK;
 
