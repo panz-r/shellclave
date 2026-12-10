@@ -3206,7 +3206,9 @@ static void source_selector_recovery(void) {
   static const char *const selectors[] = {
       "${#value}",       "${!value}",       "${!prefix*}",   "${!prefix@}",
       "${value\\\n}",    "${#\\\nvalue}",   "${!\\\nvalue}", "${!prefix*\\\n}",
-      "${!prefix@\\\n}", "${value[1]\\\n}",
+      "${!prefix@\\\n}", "${value[1]\\\n}", "${#!}",         "${#$}",
+      "${#*}",           "${#?}",           "${#-}",         "${##}",
+      "${#@}",           "${#!\\\n}",       "${#\\\n$}",     "${#*\\\n}",
   };
   static const char *const contexts[] = {"echo %s", "echo \"%s\"", "cat >%s",
                                          "cat <<EOF\n%s\nEOF\n"};
