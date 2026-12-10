@@ -20882,6 +20882,46 @@ TEST(loop_scalar_binding_lookup_scaling) {
   pass_count++;
 }
 
+/* Different scalar bindings must still produce distinct per-visit graph
+ * occurrences, without rebuilding the same immutable lexical plan. */
+TEST(loop_reuses_immutable_segment_plans) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"for x in /a /b /c /d; do cat \"$x\"; done",
+                           "for x in /a /b; do cat \"$x\"; for y in /c /d; do "
+                           "cat \"$y\"; done; done"};
+  const size_t preparations[] = {1, 2};
+  const size_t commands[] = {4, 6};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_LOOP_BODY_PREPARATION) == preparations[j]);
+#else
+    (void)preparations;
+#endif
+    size_t seen = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i)
+      if (graph.nodes[i].type == SHELL_NODE_CMD)
+        ASSERT(graph.nodes[i].execution_ordinal == ++seen);
+    ASSERT(seen == commands[j]);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  char source[1024] = "for x in a; do ";
+  for (size_t n = 0; n < 17; ++n)
+    strcat(source, "if true; then cat; fi; ");
+  strcat(source, "done");
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  size_t seen = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD)
+      ASSERT(graph.nodes[i].execution_ordinal == ++seen);
+  ASSERT(seen == 34 && shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -20900,6 +20940,7 @@ int main(int argc, char **argv) {
   RUN(file_identity_preserves_ambient_source_work);
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
+  RUN(loop_reuses_immutable_segment_plans);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
