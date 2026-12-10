@@ -65,8 +65,11 @@ inline bool empty_failure(const shell_dep_graph_t &graph,
   return graph.node_count == 0 && graph.edge_count == 0 &&
          graph.cwd_buf.len == 0 && !graph.scalar_assignments &&
          graph.scalar_assignment_count == 0 && !graph.entry_scalars &&
-         graph.entry_scalar_count == 0 && ir.count == 0 &&
-         ir.source_features == 0 && !ir.has_abstract_arguments &&
+         graph.entry_scalar_count == 0 && !graph.sair_source &&
+         !graph.sair_source_len && !graph.sair_operations &&
+         !graph.sair_operation_count && !ir.operations && !ir.operation_count &&
+         ir.count == 0 && ir.source_features == 0 &&
+         !ir.has_abstract_arguments &&
          std::all_of(unresolved, unresolved + SHELL_DEP_MAX_NODES,
                      [](uint8_t b) { return b == 0; });
 }
@@ -3068,6 +3071,158 @@ inline bool correlated_state_case(uint8_t form, uint8_t values,
         ir.has_abstract_arguments || !shell_dep_graph_validate(&graph).valid ||
         !predicate_paths(graph, actual) || actual != paths)
       return fail("category proof disagrees with concrete refinement", source);
+  }
+  return true;
+}
+
+/* An independent finite-case oracle: the source uses one case selector per
+ * iteration; the reference uses direct literal argv, not synthesized shell
+ * predicate commands. Compare graph projection, operation order and IR. */
+inline bool literal_case_lowering(uint8_t form, uint8_t values,
+                                  arena &workspace) {
+  static const char *const modes[] = {"build", "test", "dev", "other",
+                                      "",      "*",    "a b", "-eq"};
+  const char *mode = modes[values % 8];
+  bool residual = (form & 32) != 0;
+  bool inverse = (form & 1) != 0, optional_paren = (form & 2) != 0;
+  bool repeat = (form & 4) != 0, transfer = (form & 8) != 0;
+  bool defaulted = (form & 16) != 0;
+  bool no_match = (form & 64) != 0, duplicate = (form & 128) != 0;
+  std::string selector = defaulted ? "${MODE:-other}" : "$MODE";
+  if (inverse)
+    selector = "p/" + selector + "/s";
+  auto literal = [&](const char *name) {
+    return inverse ? std::string("p/") + name + "/s" : std::string(name);
+  };
+  auto pattern = [&](const char *name) {
+    return std::string("'") + literal(name) + "'";
+  };
+  const std::string source =
+      std::string("for file in a") + (repeat ? " b c" : " b") + "; do case \"" +
+      selector + "\" in " + (optional_paren ? "(" : "") + pattern("build") +
+      ") cat \"build/$file\"; " + (transfer ? "continue; " : "") + ";; " +
+      pattern("test") + " | " + pattern("dev") +
+      ") cat \"development/$file\" ;; " +
+      (duplicate ? pattern("build") + ") cat p/unreachable ;; " : "") +
+      (no_match ? "" : "*) cat \"other/$file\" ;; ") +
+      "esac; cat \"tail/$file\"; done";
+  shell_dep_entry_scalar_t fact = {"MODE",
+                                   mode,
+                                   4,
+                                   static_cast<uint32_t>(strlen(mode)),
+                                   SHELL_DEP_SCALAR_EXACT,
+                                   0,
+                                   {}};
+  if (residual) {
+    fact.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+    fact.value = "build";
+    fact.value_len = 5;
+    fact.additional_exclusion_count = 2;
+    fact.additional_exclusions[0] = {"test", 4};
+    fact.additional_exclusions[1] = {"dev", 3};
+  }
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  auto status = shell_dep_graph_parse_abstract_entry_ir(
+      source.data(), source.size(), "/workspace", &limits, &fact, 1, &graph,
+      &ir);
+  const std::string family = residual                 ? "other"
+                             : !strcmp(mode, "build") ? "build"
+                             : !strcmp(mode, "test") || !strcmp(mode, "dev")
+                                 ? "development"
+                                 : "other";
+  if (status != SHELL_DEP_OK ||
+      graph.status != (SHELL_DEP_STATUS_SAIR_CASE |
+                       (residual ? SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE : 0)) ||
+      !shellsplit_test_depgraph_invariants(source.data(), source.size(), status,
+                                           &graph, &limits) ||
+      ir.operations != graph.sair_operations ||
+      ir.operation_count != graph.sair_operation_count ||
+      ir.has_abstract_arguments || graph.sair_source != source.data() ||
+      graph.sair_source_len != source.size())
+    return fail("literal case graph/operation admission", source);
+  std::vector<std::vector<std::string>> argv;
+  std::vector<std::string> paths;
+  size_t iterations = repeat ? 3 : 2;
+  for (size_t j = 0; j < iterations; ++j) {
+    std::string name(1, char('a' + j));
+    if (!no_match || family != "other") {
+      argv.push_back({"cat", family + "/" + name});
+      paths.push_back("/workspace/" + family + "/" + name);
+    }
+    if (transfer && family == "build")
+      argv.push_back({"continue"});
+    else {
+      argv.push_back({"cat", "tail/" + name});
+      paths.push_back("/workspace/tail/" + name);
+    }
+  }
+  std::sort(paths.begin(), paths.end());
+  std::vector<std::string> observed;
+  projection lowered;
+  if (!predicate_paths(graph, observed) || observed != paths ||
+      !project(graph, &ir, lowered) || lowered.argv != argv)
+    return fail("case independent reached dependency projection", source);
+  size_t cases = 0, reads = 0, assignments = 0, commands = 0, transfers = 0;
+  const size_t header = source.find("case ");
+  const size_t arm =
+      family == "build"
+          ? source.find(pattern("build"), header) - (optional_paren ? 1 : 0)
+      : family == "development" ? source.find(pattern("test"), header)
+                                : source.find("*)", header);
+  for (size_t i = 0; i < ir.operation_count; ++i) {
+    const auto &op = ir.operations[i];
+    if (op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT)
+      ++assignments;
+    if (op.kind == SHELL_SAIR_COMMAND_OCCURRENCE)
+      ++commands;
+    if (op.kind == SHELL_SAIR_LOOP_TRANSFER) {
+      ++transfers;
+      if (op.index != 0 || op.detail != SHELL_SAIR_TRANSFER_CONTINUE)
+        return fail("case transfer owner", source);
+    }
+    if (op.kind == SHELL_SAIR_SCALAR_READ &&
+        std::string(op.value, op.value_len) == "MODE")
+      ++reads;
+    if (op.kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    ++cases;
+    const uint32_t expected = no_match && family == "other"
+                                  ? SHELL_SAIR_NO_SELECTION
+                                  : static_cast<uint32_t>(arm);
+    if (op.source_offset != header || op.index != expected || !i ||
+        i + 1 >= ir.operation_count ||
+        ir.operations[i + 1].kind != SHELL_SAIR_BRANCH_SELECTION ||
+        ir.operations[i - 1].kind != SHELL_SAIR_VALUE_COMPOSITION)
+      return fail("case selector/branch operations", source);
+    const auto &value = ir.operations[i - 1];
+    if (residual
+            ? (value.value || value.value_len ||
+               value.value_kind != SHELL_SAIR_VALUE_NONEMPTY)
+            : (value.value_kind != SHELL_SAIR_VALUE_EXACT || !value.value ||
+               std::string(value.value, value.value_len) !=
+                   literal(defaulted && !*mode ? "other" : mode)))
+      return fail("case selector precision", source);
+  }
+  if (cases != iterations || reads != iterations || assignments != iterations ||
+      commands != argv.size() ||
+      transfers != (transfer && family == "build" ? iterations : 0))
+    return fail("case occurrence census", source);
+  sequences derived;
+  if (from_ir(source.data(), source.size(), ir, nullptr, derived) !=
+          SHELL_PROCESS_OK ||
+      !derived.matches_argv(argv))
+    return fail("case command-only anomaly projection", source);
+  if (!residual) {
+    sequences independent;
+    if (shell_build_anomaly_netseqs_with_entry_scalars(
+            source.data(), source.size(), nullptr, &fact, 1, &independent.raw,
+            &independent.typed, &independent.count) != SHELL_PROCESS_OK ||
+        !derived.same(independent))
+      return fail("case exact anomaly agreement", source);
   }
   return true;
 }

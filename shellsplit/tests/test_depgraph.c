@@ -19591,6 +19591,8 @@ TEST(validation_rejects_forbidden_scalar_assignment_names) {
   ASSERT(parse("for x in a; do :; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   shell_dep_scalar_assignment_t assignment = *graph.scalar_assignments;
+  const char *original_name = assignment.name;
+  uint32_t original_name_len = assignment.name_len;
   graph.scalar_assignments = &assignment;
   const char *names[] = {"IFS", "PATH", "ENV", "BASH_ENV", "RANDOM", "UID"};
   for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
@@ -19598,8 +19600,8 @@ TEST(validation_rejects_forbidden_scalar_assignment_names) {
     assignment.name_len = (uint32_t)strlen(names[i]);
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
-  assignment.name = "ordinary";
-  assignment.name_len = 8;
+  assignment.name = original_name;
+  assignment.name_len = original_name_len;
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }

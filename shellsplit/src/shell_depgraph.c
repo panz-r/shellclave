@@ -5685,6 +5685,10 @@ struct dep_route_workspace {
   /* Cache as many spans as can be reached twice within the stage limit.
    * If one-off spans fill the cache first, parse later spans on demand. */
   shell_dep_for_plan_t loop_segment_plans[DEP_SCRIPT_UNROLL_LIMIT / 2];
+  /* Planning retains non-command effects and segment placeholders. The
+   * publication pass expands each placeholder into reached command ops. */
+  shell_sair_operation_t loop_plan_ops[SHELL_SAIR_MAX_OPERATIONS];
+  shell_sair_operation_t loop_ops[SHELL_SAIR_MAX_OPERATIONS];
   /* Occurrence-local lowering records at most 64 visits per lexical loop.
    * The published assignment log lives in the same caller-owned workspace. */
   shell_dep_scalar_assignment_t
@@ -17163,6 +17167,10 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->scalar_assignment_count = 0;
   out->entry_scalars = NULL;
   out->entry_scalar_count = 0;
+  out->sair_source = NULL;
+  out->sair_source_len = 0;
+  out->sair_operations = NULL;
+  out->sair_operation_count = 0;
   out->cwd_buf.len = 0;
   out->status = error == SHELL_DEP_ETRUNC ? SHELL_DEP_STATUS_TRUNCATED
                                           : SHELL_DEP_STATUS_ERROR;
@@ -21158,6 +21166,10 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   out->scalar_assignment_count = 0;
   out->entry_scalars = NULL;
   out->entry_scalar_count = 0;
+  out->sair_source = NULL;
+  out->sair_source_len = 0;
+  out->sair_operations = NULL;
+  out->sair_operation_count = 0;
   if (cmd_len == 0) {
 
     out->node_count = 0;
@@ -23579,8 +23591,121 @@ typedef struct {
   size_t assignment_count;
   shell_dep_for_binding_t *entry_bindings;
   size_t entry_count;
-  bool allow_abstract;
+  bool allow_abstract, allow_case;
+  shell_sair_operation_t *operations;
+  size_t operation_count;
+  uint32_t loop_target;
+  bool has_case, abstract_case_value;
 } dep_loop_lowering_t;
+
+static shell_dep_error_t dep_sair_push(shell_sair_operation_t *ops,
+                                       size_t *count,
+                                       shell_sair_operation_t op) {
+  if (*count == SHELL_SAIR_MAX_OPERATIONS)
+    return SHELL_DEP_EUNMODELED;
+  if (!shell_source_work_charge(1))
+    return SHELL_DEP_ETRUNC;
+  ops[(*count)++] = op;
+  return SHELL_DEP_OK;
+}
+
+static shell_dep_error_t dep_sair_plan_op(dep_loop_lowering_t *script,
+                                          shell_sair_operation_kind_t kind,
+                                          size_t start, size_t length,
+                                          uint32_t index, uint32_t detail,
+                                          shell_sair_value_kind_t value_kind,
+                                          const char *value, size_t value_len) {
+  if (value_len > UINT32_MAX)
+    return SHELL_DEP_ETRUNC;
+  return dep_sair_push(
+      script->operations, &script->operation_count,
+      (shell_sair_operation_t){.kind = kind,
+                               .before_ordinal =
+                                   (uint32_t)script->segment_count + 1,
+                               .source_offset = (uint32_t)start,
+                               .source_length = (uint32_t)length,
+                               .index = index,
+                               .detail = detail,
+                               .value_kind = value_kind,
+                               .value = value,
+                               .value_len = (uint32_t)value_len});
+}
+
+/* A qualified pure word can contain parameter reads even when its result
+ * is independent of the binding. Preserve occurrences, not only names. */
+static const char *
+dep_sair_parameter_name(const dep_loop_parameter_t *parameter);
+
+static shell_dep_error_t dep_sair_word_reads(const char *source,
+                                             const dep_token_t *word,
+                                             uint32_t ordinal,
+                                             shell_sair_operation_t *ops,
+                                             size_t *count) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
+      continue;
+    dep_loop_parameter_t parameter;
+    if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
+                                           fragment.after - fragment.start,
+                                           &parameter))
+      return SHELL_DEP_EUNMODELED;
+    const char *name = dep_sair_parameter_name(&parameter);
+    if (!name)
+      return SHELL_DEP_EWORKSPACE;
+    shell_dep_error_t status = dep_sair_push(
+        ops, count,
+        (shell_sair_operation_t){
+            .kind = SHELL_SAIR_SCALAR_READ,
+            .before_ordinal = ordinal,
+            .source_offset = (uint32_t)(word->start - source + fragment.start),
+            .source_length = (uint32_t)(fragment.after - fragment.start),
+            .value = name,
+            .value_len = (uint32_t)parameter.name_logical_length});
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_OK;
+}
+
+static shell_sair_value_kind_t
+dep_sair_value_kind(shell_dep_scalar_fact_kind_t kind) {
+  return kind == SHELL_DEP_SCALAR_NONEMPTY  ? SHELL_SAIR_VALUE_NONEMPTY
+         : kind == SHELL_DEP_SCALAR_PRESENT ? SHELL_SAIR_VALUE_PRESENT
+                                            : SHELL_SAIR_VALUE_EXACT;
+}
+
+static const char *
+dep_sair_parameter_name(const dep_loop_parameter_t *parameter) {
+  if (parameter->name_length == parameter->name_logical_length)
+    return parameter->name;
+  char *logical = shell_source_scratch_take(parameter->name_logical_length);
+  if (!logical)
+    return NULL;
+  size_t at = 0;
+  for (size_t i = 0; i < parameter->name_logical_length; ++i) {
+    logical[i] = parameter->name[at];
+    at = shell_source_logical_following(parameter->name, parameter->name_length,
+                                        at);
+  }
+  return logical;
+}
+
+static shell_dep_error_t dep_sair_plan_value(dep_loop_lowering_t *script,
+                                             size_t start, size_t end,
+                                             const char *value, size_t length,
+                                             shell_sair_value_kind_t kind) {
+  dep_token_t word = {script->source + start, (uint32_t)(end - start)};
+  shell_dep_error_t status = dep_sair_word_reads(
+      script->source, &word, (uint32_t)script->segment_count + 1,
+      script->operations, &script->operation_count);
+  if (status != SHELL_DEP_OK)
+    return status;
+  return dep_sair_plan_op(script, SHELL_SAIR_VALUE_COMPOSITION, start,
+                          end - start, 0, 0, kind, value, length);
+}
 
 static SHELL_NONNULL(1) dep_loop_variable_view_t
     dep_loop_variable_view(const dep_loop_lowering_t *script) {
@@ -23683,11 +23808,25 @@ static SHELL_NONNULL(1) shell_dep_error_t
   if (script->segment_count ==
       sizeof(script->segments) / sizeof(*script->segments))
     return SHELL_DEP_EUNMODELED;
+  status = dep_sair_plan_op(script, SHELL_SAIR_COMMAND_OCCURRENCE, start,
+                            end - start, (uint32_t)script->segment_count, 0,
+                            SHELL_SAIR_VALUE_NONE, NULL, 0);
+  if (status != SHELL_DEP_OK)
+    return status;
   script->segments[script->segment_count++] =
       (dep_loop_segment_span_t){.start = start,
                                 .length = end - start,
                                 .plan = plan == &local ? NULL : plan,
                                 .transfer = transfer};
+  if (transfer != DEP_LOOP_TRANSFER_NONE) {
+    const shell_range_t *last = &plan->body.cmds[plan->body.count - 1];
+    return dep_sair_plan_op(script, SHELL_SAIR_LOOP_TRANSFER,
+                            start + last->start, last->len, script->loop_target,
+                            transfer == DEP_LOOP_TRANSFER_BREAK
+                                ? SHELL_SAIR_TRANSFER_BREAK
+                                : SHELL_SAIR_TRANSFER_CONTINUE,
+                            SHELL_SAIR_VALUE_NONE, NULL, 0);
+  }
   return SHELL_DEP_OK;
 }
 
@@ -24023,9 +24162,14 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   status = dep_loop_record_reached_segment(script, guard, span->guard_end,
                                            DEP_LOOP_TRANSFER_NONE);
-  if (status == SHELL_DEP_OK)
-    script->segments[script->segment_count - 1].partial = partial;
-  return status;
+  if (status != SHELL_DEP_OK)
+    return status;
+  script->segments[script->segment_count - 1].partial = partial;
+  return dep_sair_plan_op(
+      script, SHELL_SAIR_PREDICATE_EVALUATION, span->guard_start,
+      span->guard_end - span->guard_start, (uint32_t)script->segment_count,
+      *success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE,
+      SHELL_SAIR_VALUE_NONE, NULL, 0);
 }
 
 static SHELL_NONNULL(1, 2) shell_dep_error_t
@@ -24036,11 +24180,21 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       dep_loop_evaluate_and_lower_guard(script, span, &success);
   if (status != SHELL_DEP_OK)
     return status;
-  if (success == (span->kind == SHELL_LOOP_WHILE)) {
+  bool enters = success == (span->kind == SHELL_LOOP_WHILE);
+  status = dep_sair_plan_op(
+      script, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end - span->start,
+      enters ? (uint32_t)span->body_start : SHELL_SAIR_NO_SELECTION, 0,
+      SHELL_SAIR_VALUE_NONE, NULL, 0);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (enters) {
     dep_loop_transfer_t result;
+    uint32_t parent = script->loop_target;
+    script->loop_target = (uint32_t)span->start;
     status = dep_loop_lower_list_through_transfer(
         script, span->body_start, span->body_end, span->break_end,
         span->continue_end, &result);
+    script->loop_target = parent;
     if (status != SHELL_DEP_OK)
       return status;
     if (result != DEP_LOOP_TRANSFER_BREAK)
@@ -24059,6 +24213,14 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   bool success;
   shell_dep_error_t status =
       dep_loop_evaluate_and_lower_guard(script, span, &success);
+  if (status != SHELL_DEP_OK)
+    return status;
+  status = dep_sair_plan_op(script, SHELL_SAIR_BRANCH_SELECTION, span->start,
+                            span->end - span->start,
+                            success            ? (uint32_t)span->body_start
+                            : span->else_start ? (uint32_t)span->else_start
+                                               : SHELL_SAIR_NO_SELECTION,
+                            0, SHELL_SAIR_VALUE_NONE, NULL, 0);
   if (status != SHELL_DEP_OK)
     return status;
   if (success) {
@@ -24163,6 +24325,181 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* Admit static literal alternatives and one optional final bare catch-all.
+ * Pattern matching remains shell-local; it never consults the filesystem. */
+static shell_dep_error_t
+dep_sair_case_pattern(const char *source, size_t start, size_t end,
+                      unsigned char storage[SHELL_CASE_LOCAL_BYTES],
+                      shell_case_pattern_t *pattern, bool *catchall) {
+  size_t length = end - start;
+  if (!length || length > SHELL_CASE_LOCAL_BYTES ||
+      !shell_case_pattern_compile(source + start, length, storage, pattern))
+    return SHELL_DEP_EUNMODELED;
+  *catchall = length == 1 && source[start] == '*';
+  if (pattern->has_star && !*catchall)
+    return SHELL_DEP_EUNMODELED;
+  return SHELL_DEP_OK;
+}
+
+typedef struct {
+  const char *value;
+  size_t length;
+  shell_sair_value_kind_t kind;
+  shell_test_abstract_constraint_t constraint;
+} dep_sair_selector_t;
+
+static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
+                                                const shell_loop_span_t *span,
+                                                dep_sair_selector_t *selector) {
+  dep_token_t word = {script->source + span->words_start,
+                      (uint32_t)(span->words_end - span->words_start)};
+  *selector = (dep_sair_selector_t){.kind = SHELL_SAIR_VALUE_EXACT};
+  if (!shell_source_word_has_dynamic_syntax_in_context(
+          word.start, word.len, SHELL_SOURCE_WORD_CASE)) {
+    char *storage = shell_source_scratch_take(word.len);
+    if (!storage)
+      return SHELL_DEP_EWORKSPACE;
+    if (shell_process_write_word_value(word.start, word.len, storage, word.len,
+                                       &selector->length) != SHELL_PROCESS_OK)
+      return SHELL_DEP_EUNMODELED;
+    selector->value = storage;
+    return SHELL_DEP_OK;
+  }
+
+  const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+  const shell_dep_word_value_t *resolved;
+  shell_dep_error_t status =
+      dep_for_resolve_argument_field(&word, &variables, true, NULL, &resolved);
+  if (status == SHELL_DEP_OK) {
+    selector->value = resolved->first;
+    selector->length = resolved->first_length;
+    return SHELL_DEP_OK;
+  }
+  if (!script->allow_abstract ||
+      (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE))
+    return status;
+  shell_dep_scalar_fact_kind_t kind =
+      dep_partial_operand(&word, &variables, &selector->constraint);
+  if (kind != SHELL_DEP_SCALAR_PRESENT && kind != SHELL_DEP_SCALAR_NONEMPTY)
+    return SHELL_DEP_EUNMODELED;
+  selector->kind = dep_sair_value_kind(kind);
+  return SHELL_DEP_OK;
+}
+
+/* For an abstract selector, every earlier arm must be proved unequal before a
+ * later arm can be selected. A possible equality is not an equality proof. */
+static shell_dep_error_t
+dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
+                     size_t count, size_t owner,
+                     const dep_sair_selector_t *selector, size_t *chosen) {
+  *chosen = SIZE_MAX;
+  bool uncertain = false;
+  bool catchall_seen = false;
+  for (size_t i = owner + 1; i < count && spans[i].start < spans[owner].end;
+       ++i) {
+    const shell_loop_span_t *arm = &spans[i];
+    if (arm->kind != SHELL_LOOP_CASE_ARM || arm->case_parent != owner + 1)
+      continue;
+    if (!arm->case_terminated || catchall_seen)
+      return SHELL_DEP_EUNMODELED;
+    bool matches = false;
+    bool possible = false;
+    for (size_t cursor = arm->words_start;;) {
+      size_t end;
+      if (!shell_source_skip_shell_word(source, arm->words_end, cursor, &end))
+        return SHELL_DEP_EUNMODELED;
+      unsigned char storage[SHELL_CASE_LOCAL_BYTES];
+      shell_case_pattern_t pattern;
+      bool catchall;
+      shell_dep_error_t status = dep_sair_case_pattern(
+          source, cursor, end, storage, &pattern, &catchall);
+      if (status != SHELL_DEP_OK)
+        return status;
+      size_t next =
+          shell_source_skip_inline_continuations(source, arm->words_end, end);
+      if (catchall) {
+        if (cursor != arm->words_start || next != arm->words_end)
+          return SHELL_DEP_EUNMODELED;
+        catchall_seen = true;
+        matches = true;
+      } else if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
+        matches |= shell_case_pattern_matches(&pattern, selector->value,
+                                              selector->length);
+      } else {
+        possible |= shell_test_abstract_may_equal_literal(
+            &selector->constraint, (const char *)storage,
+            pattern.prefix_length);
+      }
+      if (next == arm->words_end)
+        break;
+      if (source[next] != '|')
+        return SHELL_DEP_EUNMODELED;
+      cursor = shell_source_skip_inline_continuations(source, arm->words_end,
+                                                      next + 1);
+      if (cursor == arm->words_end)
+        return SHELL_DEP_EUNMODELED;
+    }
+    if (*chosen == SIZE_MAX) {
+      if (matches)
+        *chosen = i;
+      else if (possible)
+        uncertain = true;
+    }
+  }
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  return uncertain ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
+}
+
+static shell_dep_error_t dep_loop_lower_case(dep_loop_lowering_t *script,
+                                             const shell_loop_span_t *span,
+                                             dep_loop_transfer_t *result) {
+  if (!script->allow_case)
+    return SHELL_DEP_EUNMODELED;
+  size_t owner = (size_t)(span - script->spans);
+  if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT)
+    return SHELL_DEP_EUNMODELED;
+  dep_sair_selector_t selector;
+  shell_dep_error_t status = dep_sair_case_selector(script, span, &selector);
+  if (status != SHELL_DEP_OK)
+    return status;
+  size_t chosen;
+  status = dep_sair_case_choose(script->source, script->spans,
+                                script->span_count, owner, &selector, &chosen);
+  if (status != SHELL_DEP_OK)
+    return status;
+  status = dep_sair_plan_value(script, span->words_start, span->words_end,
+                               selector.value, selector.length, selector.kind);
+  if (status != SHELL_DEP_OK)
+    return status;
+  const shell_loop_span_t *arm =
+      chosen == SIZE_MAX ? NULL : &script->spans[chosen];
+  status = dep_sair_plan_op(
+      script, SHELL_SAIR_CASE_SELECTION, span->start, span->end - span->start,
+      arm ? (uint32_t)arm->start : SHELL_SAIR_NO_SELECTION, 0,
+      SHELL_SAIR_VALUE_NONE, NULL, 0);
+  if (status != SHELL_DEP_OK)
+    return status;
+  status = dep_sair_plan_op(
+      script, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end - span->start,
+      arm ? (uint32_t)arm->body_start : SHELL_SAIR_NO_SELECTION, 0,
+      SHELL_SAIR_VALUE_NONE, NULL, 0);
+  if (status != SHELL_DEP_OK)
+    return status;
+  script->has_case = true;
+  script->abstract_case_value |= selector.kind != SHELL_SAIR_VALUE_EXACT;
+  if (arm) {
+    script->next_span = chosen + 1;
+    status = dep_loop_lower_list_through_transfer(script, arm->body_start,
+                                                  arm->body_end, arm->break_end,
+                                                  arm->continue_end, result);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  dep_loop_skip_compound_spans(script, span->end);
+  return SHELL_DEP_OK;
+}
+
 /* Source framing already collected valid compound spans in opening order.
  * Split only at complete child compounds. A connector or redirect that couples
  * a loop to a neighboring segment fails ordinary segment admission. */
@@ -24173,6 +24510,10 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   *result = DEP_LOOP_TRANSFER_NONE;
   if (span->kind == SHELL_LOOP_IF)
     return dep_loop_lower_if(script, span, result);
+  if (span->kind == SHELL_LOOP_CASE)
+    return dep_loop_lower_case(script, span, result);
+  if (span->kind == SHELL_LOOP_CASE_ARM)
+    return SHELL_DEP_EUNMODELED;
   if (span->kind != SHELL_LOOP_FOR_LIST)
     return dep_loop_lower_while_until(script, span);
   const char *source = script->source;
@@ -24197,6 +24538,16 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (!count) {
     dep_loop_skip_compound_spans(script, span->body_end);
     return SHELL_DEP_OK;
+  }
+  if (!span->literal) {
+    for (size_t j = 0; j < count; ++j) {
+      const shell_dep_for_binding_t *value = &list->values[j];
+      status = dep_sair_plan_value(
+          script, value->source_start, value->source_end, value->word.first,
+          value->word.first_length, SHELL_SAIR_VALUE_EXACT);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
   }
   if (!dep_loop_scalar_name_allowed(list->name, list->name_length))
     return SHELL_DEP_EPARSE;
@@ -24240,11 +24591,20 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         .variable_index = (uint32_t)variable,
         .before_ordinal = (uint32_t)script->segment_count + 1};
     script->assignment_values[a] = value;
+    status = dep_sair_plan_op(
+        script, SHELL_SAIR_SCALAR_ASSIGNMENT, span->name_start,
+        span->name_end - span->name_start, (uint32_t)a, 0,
+        SHELL_SAIR_VALUE_EXACT, value->word.first, value->word.first_length);
+    if (status != SHELL_DEP_OK)
+      return status;
     script->next_span = body_index;
     dep_loop_transfer_t body_result;
+    uint32_t parent = script->loop_target;
+    script->loop_target = (uint32_t)span->start;
     status = dep_loop_lower_list_through_transfer(
         script, span->body_start, span->body_end, span->break_end,
         span->continue_end, &body_result);
+    script->loop_target = parent;
     if (status != SHELL_DEP_OK)
       return status;
     if (body_result == DEP_LOOP_TRANSFER_BREAK)
@@ -24261,6 +24621,8 @@ typedef struct {
   shell_dep_graph_t *out;
   dep_subgraph_streams_t *streams;
   shell_analysis_ir_t *ir;
+  shell_sair_operation_t *operations;
+  size_t operation_count;
   uint32_t max_nodes, max_edges, cwd_capacity;
   uint32_t last_appended_command, segment_ordinal;
 } dep_loop_segment_analysis_t;
@@ -24375,25 +24737,98 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     build->ir->has_abstract_arguments |=
         span->partial.truth != SHELL_CONDITIONAL_UNKNOWN;
   }
+  for (uint32_t n = 0; n < segment_result->graph.node_count; ++n) {
+    const shell_dep_node_t *node = &segment_result->graph.nodes[n];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    const char *begin = cmd->tokens[0];
+    uint32_t last_token = cmd->token_count - 1;
+    uint32_t length = (uint32_t)(cmd->tokens[last_token] +
+                                 cmd->token_lens[last_token] - begin);
+    dep_token_t name = {begin, cmd->token_lens[0]};
+    bool predicate = dep_loop_is_test_command(&name);
+    for (uint32_t t = 1; t < cmd->token_count; ++t) {
+      dep_token_t word = {cmd->tokens[t], cmd->token_lens[t]};
+      const shell_dep_word_value_t *value =
+          shell_analysis_argument_lookup(&arguments.view, word.start);
+      if (!value)
+        continue;
+      if (!predicate) {
+        status =
+            dep_sair_word_reads(source, &word, segment_ordinal,
+                                build->operations, &build->operation_count);
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
+      if (value->first_length > UINT32_MAX)
+        return SHELL_DEP_ETRUNC;
+      status = dep_sair_push(
+          build->operations, &build->operation_count,
+          (shell_sair_operation_t){
+              .kind = SHELL_SAIR_VALUE_COMPOSITION,
+              .before_ordinal = segment_ordinal,
+              .source_offset = (uint32_t)(word.start - source),
+              .source_length = word.len,
+              .value_kind = dep_sair_value_kind(value->abstract_kind),
+              .value = value->first,
+              .value_len = (uint32_t)value->first_length});
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+    /* Pure test graph observations include direct expansions and presence
+     * queries. Mirror them once rather than counting a second read. */
+    if (predicate)
+      for (uint32_t e = 0; e < segment_result->graph.edge_count; ++e) {
+        const shell_dep_edge_t *edge = &segment_result->graph.edges[e];
+        if (edge->to != n || edge->type != SHELL_EDGE_ENV ||
+            edge->flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+          continue;
+        const shell_dep_doc_t *doc =
+            &segment_result->graph.nodes[edge->from].doc;
+        status = dep_sair_push(build->operations, &build->operation_count,
+                               (shell_sair_operation_t){
+                                   .kind = SHELL_SAIR_SCALAR_READ,
+                                   .before_ordinal = segment_ordinal,
+                                   .source_offset = (uint32_t)(begin - source),
+                                   .source_length = length,
+                                   .value = doc->name,
+                                   .value_len = doc->name_len});
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
+    status = dep_sair_push(
+        build->operations, &build->operation_count,
+        (shell_sair_operation_t){.kind = SHELL_SAIR_COMMAND_OCCURRENCE,
+                                 .before_ordinal = segment_ordinal,
+                                 .source_offset = (uint32_t)(begin - source),
+                                 .source_length = length,
+                                 .index = node_offset + n});
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
   return SHELL_DEP_OK;
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_analyze_reached_segments(dep_loop_segment_analysis_t *build) {
   dep_loop_lowering_t *script = build->script;
-  size_t next_assignment = 0;
-  for (size_t i = 0; i < script->segment_count; ++i) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
-    while (next_assignment < script->assignment_count &&
-           script->assignments[next_assignment].before_ordinal <= i + 1) {
-      uint32_t variable = script->assignments[next_assignment].variable_index;
-      script->variables[variable].value =
-          script->assignment_values[next_assignment++];
-      script->variables[variable].kind = SHELL_DEP_SCALAR_EXACT;
-      script->variables[variable].exclusion = NULL;
+  for (size_t i = 0; i < script->operation_count; ++i) {
+    const shell_sair_operation_t *op = &script->operations[i];
+    shell_dep_error_t status;
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      status = dep_loop_analyze_and_append_segment(
+          build, &script->segments[op->index]);
+    } else {
+      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
+        uint32_t variable = script->assignments[op->index].variable_index;
+        script->variables[variable].value =
+            script->assignment_values[op->index];
+        script->variables[variable].kind = SHELL_DEP_SCALAR_EXACT;
+        script->variables[variable].exclusion = NULL;
+      }
+      status = dep_sair_push(build->operations, &build->operation_count, *op);
     }
-    shell_dep_error_t status =
-        dep_loop_analyze_and_append_segment(build, &script->segments[i]);
     if (status != SHELL_DEP_OK)
       return status;
   }
@@ -24409,14 +24844,14 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
         const shell_dep_limits_t *limits, shell_dep_graph_t *out,
         dep_subgraph_streams_t *streams, shell_analysis_ir_t *ir,
         const shell_dep_entry_scalar_t *entry, size_t entry_count,
-        bool allow_abstract) {
+        bool allow_abstract, bool allow_case) {
   out->node_count = out->edge_count = out->status = 0;
   out->cwd_buf.len = 0;
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
   size_t count;
   bool has_heredoc;
   shell_error_t parsed = shell_tokenizer_analysis_spans(
-      cmd, length, spans, SHELL_MAX_GROUPS, &count, &has_heredoc);
+      cmd, length, spans, SHELL_MAX_GROUPS, &count, &has_heredoc, allow_case);
   if (parsed != SHELL_OK)
     return dep_stop_graph_construction(
         out, parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE);
@@ -24437,6 +24872,9 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
                                 .remaining_stages = DEP_SCRIPT_UNROLL_LIMIT,
                                 .segment_plans = workspace->loop_segment_plans,
                                 .allow_abstract = allow_abstract,
+                                .allow_case = allow_case,
+                                .operations = workspace->loop_plan_ops,
+                                .loop_target = SHELL_SAIR_NO_SELECTION,
                                 .assignments = workspace->loop_assignments,
                                 .assignment_values =
                                     workspace->loop_assignment_values};
@@ -24450,7 +24888,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   if (lowering_status != SHELL_DEP_OK)
     return dep_stop_graph_construction(out, lowering_status);
   if (transfer != DEP_LOOP_TRANSFER_NONE || script.next_span != count ||
-      script.remaining_stages == DEP_SCRIPT_UNROLL_LIMIT)
+      (script.remaining_stages == DEP_SCRIPT_UNROLL_LIMIT && !script.has_case))
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
   /* Planning updated scalar state. Restore entry bindings for graph
    * construction and apply the recorded assignments before each segment. */
@@ -24479,6 +24917,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
       .out = out,
       .streams = streams,
       .ir = ir,
+      .operations = workspace->loop_ops,
       .max_nodes = limits->max_nodes < SHELL_DEP_MAX_NODES
                        ? limits->max_nodes
                        : SHELL_DEP_MAX_NODES,
@@ -24496,8 +24935,19 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   out->scalar_assignment_count = (uint32_t)script.assignment_count;
   out->entry_scalars = entry;
   out->entry_scalar_count = (uint32_t)entry_count;
-  if (ir)
+  out->sair_source = cmd;
+  out->sair_source_len = (uint32_t)length;
+  out->sair_operations = build.operations;
+  out->sair_operation_count = (uint32_t)build.operation_count;
+  if (script.has_case)
+    out->status |= SHELL_DEP_STATUS_SAIR_CASE;
+  if (script.abstract_case_value)
+    out->status |= SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE;
+  if (ir) {
     ir->count = build.segment_ordinal;
+    ir->operations = out->sair_operations;
+    ir->operation_count = out->sair_operation_count;
+  }
   return SHELL_DEP_OK;
 }
 
@@ -24525,6 +24975,10 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   out->scalar_assignment_count = 0;
   out->entry_scalars = NULL;
   out->entry_scalar_count = 0;
+  out->sair_source = NULL;
+  out->sair_source_len = 0;
+  out->sair_operations = NULL;
+  out->sair_operation_count = 0;
   if (ir)
     *ir = (shell_analysis_ir_t){0};
   shell_dep_limits_t prepared = dep_prepare_limits(limits);
@@ -24576,7 +25030,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     memset(&streams, 0, sizeof(streams));
     status = dep_graph_lower_and_analyze_script(
         cmd, cmd_len, opening, initial_cwd, limits, out, &streams, ir, entry,
-        entry_count, allow_abstract);
+        entry_count, allow_abstract, entry_mode);
     if (range_limit && status == SHELL_DEP_OK && ir) {
       ir->source_features = shell_tokenizer_body_features(cmd, cmd_len);
       if (shell_source_work_exhausted() || shell_source_structural_exhausted())
@@ -24595,7 +25049,8 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
     status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
   status = dep_finish_public_graph(out, status, &streams, limits);
   if (loop && status != SHELL_DEP_OK) {
-    if (status == SHELL_DEP_ETRUNC && out->node_count)
+    if (status == SHELL_DEP_ETRUNC &&
+        (out->node_count || out->sair_operation_count))
       status = dep_stop_graph_construction(out, status);
     if (ir)
       *ir = (shell_analysis_ir_t){0};
@@ -24663,7 +25118,8 @@ static SHELL_NONNULL(1, 7, 8) shell_dep_error_t dep_entry_or_source(
       cmd, cmd_len, initial_cwd, limits, NULL, out, NULL, NULL, NULL, true,
       entry, entry_count, allow_abstract);
   if (status == SHELL_DEP_OK) {
-    *analysis = out->status & SHELL_DEP_STATUS_ABSTRACT_ARGV
+    *analysis = out->status & (SHELL_DEP_STATUS_ABSTRACT_ARGV |
+                               SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)
                     ? SHELL_DEP_ENTRY_ABSTRACT
                     : SHELL_DEP_ENTRY_EXACT;
   } else if (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE) {
@@ -24937,7 +25393,7 @@ dep_discover_values(const char *cmd, size_t length,
   size_t count;
   bool heredoc;
   shell_error_t parsed = shell_tokenizer_analysis_spans(
-      cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc);
+      cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc, false);
   shell_dep_error_t status = parsed == SHELL_OK       ? SHELL_DEP_OK
                              : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC
                                                       : SHELL_DEP_EPARSE;
@@ -25230,6 +25686,10 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->scalar_assignment_count = 0;
     out->entry_scalars = NULL;
     out->entry_scalar_count = 0;
+    out->sair_source = NULL;
+    out->sair_source_len = 0;
+    out->sair_operations = NULL;
+    out->sair_operation_count = 0;
     out->cwd_buf.len = 0;
     out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EINPUT;
@@ -25338,6 +25798,29 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
     fputs("\"\n", fp);
   }
 
+  if (g->sair_operation_count) {
+    static const char *const kinds[] = {
+        "invalid",           "scalar-read",        "scalar-assignment",
+        "value-composition", "command-occurrence", "predicate-evaluation",
+        "case-selection",    "branch-selection",   "loop-transfer"};
+    fputs("SAIR operations:\n", fp);
+    for (uint32_t i = 0; i < g->sair_operation_count; ++i) {
+      const shell_sair_operation_t *op = &g->sair_operations[i];
+      fprintf(
+          fp, "  %u: before %u %s source=%u+%u index=%u detail=%u precision=%u",
+          i, op->before_ordinal,
+          (unsigned)op->kind < sizeof(kinds) / sizeof(*kinds) ? kinds[op->kind]
+                                                              : "invalid",
+          op->source_offset, op->source_length, op->index, op->detail,
+          op->value_kind);
+      if (op->kind == SHELL_SAIR_SCALAR_READ) {
+        fputs(" name=", fp);
+        dep_dump_escaped_span(fp, op->value, op->value_len);
+      } else if (op->value_kind == SHELL_SAIR_VALUE_EXACT)
+        fprintf(fp, " (%u bytes)", op->value_len);
+      fputc('\n', fp);
+    }
+  }
   fprintf(fp, "Nodes:\n");
   for (uint32_t i = 0; i < g->node_count; i++) {
     const shell_dep_node_t *n = &g->nodes[i];
@@ -27961,7 +28444,9 @@ static SHELL_NONNULL(1, 3)
 #define DEP_KNOWN_STATUS                                                       \
   ((uint32_t)(SHELL_DEP_STATUS_TRUNCATED | SHELL_DEP_STATUS_ERROR |            \
               SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |                         \
-              SHELL_DEP_STATUS_WORK_LIMIT | SHELL_DEP_STATUS_ABSTRACT_ARGV))
+              SHELL_DEP_STATUS_WORK_LIMIT | SHELL_DEP_STATUS_ABSTRACT_ARGV |   \
+              SHELL_DEP_STATUS_SAIR_CASE |                                     \
+              SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE))
 
 /* Compare only borrowed span addresses and lengths. Readability and the
  * lifetime of those spans remain caller preconditions. */
@@ -29068,6 +29553,428 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   shell_source_operation_restore(previous);
 }
 
+/* Reconstruct the retained operation sequence without consulting lowering
+ * scratch. In particular, re-evaluate case dispatch under the scalar state at
+ * that occurrence and require every body operation to belong to its selected
+ * arm. */
+typedef struct {
+  const char *bytes;
+  size_t length, position;
+  bool matches;
+} dep_sair_value_check_t;
+
+static bool dep_sair_validate_byte(unsigned char byte, size_t offset,
+                                   void *context) {
+  dep_sair_value_check_t *check = context;
+  check->matches &=
+      offset < check->length && byte == (unsigned char)check->bytes[offset];
+  check->position = offset + 1;
+  return check->matches;
+}
+
+static void dep_sair_validate_fragment(const char *bytes, size_t length,
+                                       void *context) {
+  dep_sair_value_check_t *check = context;
+  if (check->matches && (check->position > check->length ||
+                         length > check->length - check->position ||
+                         memcmp(check->bytes + check->position, bytes, length)))
+    check->matches = false;
+  check->position += length;
+}
+
+static bool dep_sair_validate_value(const char *source,
+                                    const shell_sair_operation_t *op,
+                                    const dep_loop_variable_view_t *variables,
+                                    dep_sair_selector_t *selector) {
+  dep_token_t word = {source + op->source_offset, op->source_length};
+  *selector = (dep_sair_selector_t){
+      .value = op->value, .length = op->value_len, .kind = op->value_kind};
+  if (op->value_kind != SHELL_SAIR_VALUE_EXACT) {
+    shell_dep_scalar_fact_kind_t kind =
+        dep_partial_operand(&word, variables, &selector->constraint);
+    return (kind == SHELL_DEP_SCALAR_PRESENT ||
+            kind == SHELL_DEP_SCALAR_NONEMPTY) &&
+           dep_sair_value_kind(kind) == op->value_kind;
+  }
+  dep_sair_value_check_t check = {
+      .bytes = op->value, .length = op->value_len, .matches = true};
+  if (!shell_source_word_has_dynamic_syntax_in_context(
+          word.start, word.len, SHELL_SOURCE_WORD_CASE)) {
+    size_t decoded;
+    return shell_process_visit_word_value(word.start, word.len,
+                                          dep_sair_validate_byte, &check,
+                                          &decoded) == SHELL_PROCESS_OK &&
+           check.matches && decoded == op->value_len;
+  }
+  dep_loop_composition_t plan;
+  if (dep_for_plan_argument_composition(&word, variables, true, &plan) !=
+      SHELL_DEP_OK)
+    return false;
+  dep_for_emit_composed_field(&word, &plan, dep_sair_validate_fragment, &check);
+  return check.matches && check.position == op->value_len;
+}
+
+static bool dep_sair_validate_case_reads(const shell_dep_graph_t *graph,
+                                         uint32_t composition) {
+  const shell_sair_operation_t *value = &graph->sair_operations[composition];
+  dep_token_t word = {graph->sair_source + value->source_offset,
+                      value->source_length};
+  struct {
+    dep_loop_parameter_t parameter;
+    uint32_t source_offset, source_length;
+  } expected[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  size_t count = 0;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  while (
+      shell_source_next_word_fragment(word.start, word.len, &scan, &fragment)) {
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
+      continue;
+    dep_loop_parameter_t parameter;
+    if (count == DEP_LOOP_WORD_FRAGMENT_LIMIT ||
+        !dep_for_parse_parameter_expansion(word.start + fragment.start,
+                                           fragment.after - fragment.start,
+                                           &parameter))
+      return false;
+    expected[count].parameter = parameter;
+    expected[count].source_offset =
+        value->source_offset + (uint32_t)fragment.start;
+    expected[count].source_length = (uint32_t)(fragment.after - fragment.start);
+    ++count;
+  }
+  if (composition < count)
+    return false;
+  for (size_t j = 0; j < count; ++j) {
+    const shell_sair_operation_t *op =
+        &graph->sair_operations[composition - count + j];
+    const dep_loop_parameter_t *parameter = &expected[j].parameter;
+    if (op->kind != SHELL_SAIR_SCALAR_READ ||
+        op->before_ordinal != value->before_ordinal ||
+        op->source_offset != expected[j].source_offset ||
+        op->source_length != expected[j].source_length || !op->value ||
+        op->value_len != parameter->name_logical_length ||
+        !shell_source_work_charge(parameter->name_length))
+      return false;
+    size_t at = 0;
+    for (size_t k = 0; k < parameter->name_logical_length; ++k) {
+      if (op->value[k] != parameter->name[at])
+        return false;
+      at = shell_source_logical_following(parameter->name,
+                                          parameter->name_length, at);
+    }
+  }
+  return !shell_source_work_exhausted();
+}
+
+static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
+                                         shell_dep_graph_validation_t *result,
+                                         uint32_t command_count,
+                                         uint32_t final_ordinal) {
+  bool case_graph = !!(graph->status & SHELL_DEP_STATUS_SAIR_CASE);
+  bool abstract_case = !!(graph->status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE);
+  bool has_lowering = command_count || case_graph;
+  if ((graph->sair_operations != NULL) != has_lowering ||
+      (graph->sair_source != NULL) != has_lowering ||
+      (!!graph->sair_operation_count) != has_lowering ||
+      (!!graph->sair_source_len) != has_lowering ||
+      graph->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
+      (abstract_case && !case_graph) ||
+      (has_lowering &&
+       (graph->status &
+        ~(SHELL_DEP_STATUS_ABSTRACT_ARGV | SHELL_DEP_STATUS_SAIR_CASE |
+          SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)))) {
+    dep_validation_error(result, "invalid SAIR operation publication");
+    return;
+  }
+  if (!has_lowering)
+    return;
+  if (!command_count &&
+      (graph->node_count || graph->edge_count || graph->cwd_buf.len)) {
+    dep_validation_error(result, "command-free SAIR retains command resources");
+    return;
+  }
+  shell_source_operation_t previous = shell_source_operation_suspend();
+  shell_source_operation_begin(graph->sair_source, graph->sair_source_len);
+  /* Validation may interrupt an analysis that owns the shared default index.
+   * Bind independent backing so its result does not depend on that caller. */
+  shell_source_index_t source_index;
+  shell_source_operation_index(&source_index);
+  _Alignas(max_align_t) unsigned char scratch[64u * 1024u];
+  shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
+      graph->sair_source, graph->sair_source_len, scratch, sizeof(scratch));
+  for (uint32_t i = 0; i < graph->sair_operation_count; ++i) {
+    const shell_sair_operation_t *op = &graph->sair_operations[i];
+    bool value_ok = op->value_kind == SHELL_SAIR_VALUE_NONE
+                        ? !op->value && !op->value_len
+                    : op->value_kind == SHELL_SAIR_VALUE_EXACT
+                        ? op->value && !memchr(op->value, '\0', op->value_len)
+                        : !op->value && !op->value_len;
+    if (op->kind < SHELL_SAIR_SCALAR_READ ||
+        op->kind > SHELL_SAIR_LOOP_TRANSFER || !op->before_ordinal ||
+        op->before_ordinal > final_ordinal + 1 ||
+        (i &&
+         op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
+        !op->source_length || op->source_offset >= graph->sair_source_len ||
+        op->source_length > graph->sair_source_len - op->source_offset ||
+        op->value_kind > SHELL_SAIR_VALUE_NONEMPTY ||
+        (op->kind == SHELL_SAIR_SCALAR_READ
+             ? op->value_kind != SHELL_SAIR_VALUE_NONE || !op->value ||
+                   !op->value_len ||
+                   !dep_logical_env_name_valid(op->value, op->value_len)
+             : !value_ok)) {
+      dep_validation_error(result, "invalid SAIR operation %u", i);
+      goto finish;
+    }
+  }
+
+  shell_loop_span_t spans[SHELL_MAX_GROUPS];
+  size_t span_count = 0;
+  bool heredoc = false;
+  if (case_graph &&
+      (shell_tokenizer_analysis_spans(
+           graph->sair_source, graph->sair_source_len, spans, SHELL_MAX_GROUPS,
+           &span_count, &heredoc, true) != SHELL_OK ||
+       heredoc))
+    dep_validation_error(result, "invalid SAIR case source spans");
+
+  dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
+  shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
+  dep_loop_variable_view_t variable_view = {variables, variable_links, 0};
+  shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
+  for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
+    const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];
+    if (fact->kind == SHELL_DEP_SCALAR_EXACT) {
+      bindings[i].word.first = fact->value;
+      bindings[i].word.first_length = fact->value_len;
+    }
+    variables[i] = (dep_loop_variable_t){
+        fact->name, fact->name_len, &bindings[i], fact->kind,
+        dep_fact_excludes(fact->kind) ? fact : NULL};
+    uint32_t match = 0;
+    variable_view.root = shell_avl_insert(
+        variable_links, variable_view.root, i + 1, SHELL_MAX_GROUPS,
+        dep_compare_loop_variable_names, variables, &variables[i], &match);
+  }
+
+  uint32_t commands = 0, assignment = 0, node = 0, last = UINT32_MAX;
+  bool seen_case = false, seen_abstract_case = false;
+  size_t selected_arm[SHELL_MAX_GROUPS];
+  for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
+    selected_arm[i] = SIZE_MAX;
+  for (uint32_t i = 0; i < graph->sair_operation_count && result->valid; ++i) {
+    const shell_sair_operation_t *op = &graph->sair_operations[i];
+    const char *source = graph->sair_source + op->source_offset;
+    bool ok = true;
+    for (size_t j = 0; j < span_count; ++j) {
+      const shell_loop_span_t *owner = &spans[j];
+      if (owner->kind != SHELL_LOOP_CASE)
+        continue;
+      if (op->source_offset < owner->start || op->source_offset >= owner->end) {
+        selected_arm[j] = SIZE_MAX;
+        continue;
+      }
+      if (op->source_offset == owner->start &&
+          (op->kind == SHELL_SAIR_CASE_SELECTION ||
+           op->kind == SHELL_SAIR_BRANCH_SELECTION))
+        continue;
+      if (op->source_offset >= owner->words_start &&
+          op->source_offset < owner->words_end) {
+        selected_arm[j] = SIZE_MAX;
+        if (op->kind == SHELL_SAIR_VALUE_COMPOSITION)
+          ok &=
+              i + 1 < graph->sair_operation_count &&
+              graph->sair_operations[i + 1].kind == SHELL_SAIR_CASE_SELECTION &&
+              graph->sair_operations[i + 1].source_offset == owner->start;
+        else
+          ok &= op->kind == SHELL_SAIR_SCALAR_READ;
+        continue;
+      }
+      size_t arm = selected_arm[j];
+      ok &= arm != SIZE_MAX && op->source_offset >= spans[arm].body_start &&
+            op->source_offset < spans[arm].body_end;
+    }
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION &&
+        op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
+        op->value_kind != SHELL_SAIR_VALUE_NONE)
+      ok = false;
+    switch (op->kind) {
+    case SHELL_SAIR_SCALAR_READ:
+      ok &= !op->index && !op->detail;
+      break;
+    case SHELL_SAIR_VALUE_COMPOSITION: {
+      dep_sair_selector_t selector;
+      ok &= !op->index && !op->detail &&
+            op->value_kind != SHELL_SAIR_VALUE_NONE &&
+            dep_sair_validate_value(graph->sair_source, op, &variable_view,
+                                    &selector);
+      break;
+    }
+    case SHELL_SAIR_SCALAR_ASSIGNMENT: {
+      if (assignment >= graph->scalar_assignment_count ||
+          op->index != assignment || op->detail) {
+        ok = false;
+        break;
+      }
+      const shell_dep_scalar_assignment_t *event =
+          &graph->scalar_assignments[assignment++];
+      ok &= op->value_kind == SHELL_SAIR_VALUE_EXACT &&
+            op->before_ordinal == event->before_ordinal &&
+            op->value_len == event->value_len && op->value &&
+            !memcmp(op->value, event->value, event->value_len);
+      size_t decoded;
+      dep_sair_value_check_t name = {
+          .bytes = event->name, .length = event->name_len, .matches = true};
+      ok &= shell_process_visit_word_value(source, op->source_length,
+                                           dep_sair_validate_byte, &name,
+                                           &decoded) == SHELL_PROCESS_OK &&
+            name.matches && decoded == event->name_len;
+      uint32_t variable = event->variable_index;
+      bindings[variable].word.first = event->value;
+      bindings[variable].word.first_length = event->value_len;
+      bool new_variable = !variables[variable].value;
+      variables[variable] = (dep_loop_variable_t){event->name, event->name_len,
+                                                  &bindings[variable],
+                                                  SHELL_DEP_SCALAR_EXACT, NULL};
+      if (new_variable) {
+        uint32_t match = 0;
+        variable_view.root =
+            shell_avl_insert(variable_links, variable_view.root, variable + 1,
+                             SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
+                             variables, &variables[variable], &match);
+      }
+      break;
+    }
+    case SHELL_SAIR_COMMAND_OCCURRENCE: {
+      while (node < graph->node_count &&
+             graph->nodes[node].type != SHELL_NODE_CMD)
+        ++node;
+      if (node == graph->node_count || op->index != node || op->detail ||
+          graph->nodes[node].execution_ordinal != op->before_ordinal) {
+        ok = false;
+        break;
+      }
+      const shell_dep_cmd_t *command = &graph->nodes[node].cmd;
+      uint32_t last_token = command->token_count - 1;
+      ok &= source == command->tokens[0] &&
+            source + op->source_length ==
+                command->tokens[last_token] + command->token_lens[last_token];
+      ++commands;
+      last = node++;
+      break;
+    }
+    case SHELL_SAIR_PREDICATE_EVALUATION:
+      ok &= last != UINT32_MAX &&
+            op->index == graph->nodes[last].execution_ordinal &&
+            op->before_ordinal == op->index + 1 &&
+            (op->detail == SHELL_CONDITIONAL_TRUE ||
+             op->detail == SHELL_CONDITIONAL_FALSE);
+      if (ok) {
+        const shell_dep_cmd_t *command = &graph->nodes[last].cmd;
+        shell_conditional_truth_t truth = command->abstract_predicate_truth;
+        dep_token_t name = {command->tokens[0], command->token_lens[0]};
+        if (dep_token_static_equals(&name, "true") ||
+            dep_token_static_equals(&name, ":"))
+          truth = SHELL_CONDITIONAL_TRUE;
+        else if (dep_token_static_equals(&name, "false"))
+          truth = SHELL_CONDITIONAL_FALSE;
+        if (truth != SHELL_CONDITIONAL_UNKNOWN)
+          ok &= (op->detail == SHELL_CONDITIONAL_TRUE) ==
+                ((truth == SHELL_CONDITIONAL_TRUE) ^
+                 !!(command->pipeline_negation_count & 1u));
+      }
+      break;
+    case SHELL_SAIR_CASE_SELECTION: {
+      seen_case = true;
+      size_t owner = 0;
+      while (owner < span_count && (spans[owner].kind != SHELL_LOOP_CASE ||
+                                    spans[owner].start != op->source_offset))
+        ++owner;
+      if (!case_graph || owner == span_count || !i ||
+          i + 1 >= graph->sair_operation_count ||
+          spans[owner].end - spans[owner].start != op->source_length ||
+          op->detail) {
+        ok = false;
+        break;
+      }
+      const shell_sair_operation_t *value = &graph->sair_operations[i - 1];
+      const shell_sair_operation_t *branch = &graph->sair_operations[i + 1];
+      dep_sair_selector_t selector;
+      size_t chosen = SIZE_MAX;
+      ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+            value->before_ordinal == op->before_ordinal &&
+            value->source_offset == spans[owner].words_start &&
+            value->source_length ==
+                spans[owner].words_end - spans[owner].words_start &&
+            dep_sair_validate_case_reads(graph, i - 1) &&
+            dep_sair_validate_value(graph->sair_source, value, &variable_view,
+                                    &selector) &&
+            dep_sair_case_choose(graph->sair_source, spans, span_count, owner,
+                                 &selector, &chosen) == SHELL_DEP_OK &&
+            op->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
+                                             : spans[chosen].start) &&
+            branch->kind == SHELL_SAIR_BRANCH_SELECTION &&
+            branch->before_ordinal == op->before_ordinal &&
+            branch->source_offset == op->source_offset &&
+            branch->source_length == op->source_length &&
+            branch->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION
+                                                 : spans[chosen].body_start);
+      selected_arm[owner] = chosen;
+      seen_abstract_case |= value->value_kind != SHELL_SAIR_VALUE_EXACT;
+      break;
+    }
+    case SHELL_SAIR_BRANCH_SELECTION:
+      ok &=
+          !op->detail && i &&
+          (graph->sair_operations[i - 1].kind ==
+               SHELL_SAIR_PREDICATE_EVALUATION ||
+           graph->sair_operations[i - 1].kind == SHELL_SAIR_CASE_SELECTION) &&
+          graph->sair_operations[i - 1].before_ordinal == op->before_ordinal &&
+          (op->index == SHELL_SAIR_NO_SELECTION ||
+           (op->index > op->source_offset &&
+            op->index <= op->source_offset + op->source_length));
+      break;
+    case SHELL_SAIR_LOOP_TRANSFER:
+      ok &= last != UINT32_MAX && op->index < op->source_offset &&
+            op->before_ordinal == graph->nodes[last].execution_ordinal + 1 &&
+            (op->detail == SHELL_SAIR_TRANSFER_BREAK ||
+             op->detail == SHELL_SAIR_TRANSFER_CONTINUE);
+      if (ok) {
+        const shell_dep_cmd_t *command = &graph->nodes[last].cmd;
+        dep_token_t name = {command->tokens[0], command->token_lens[0]};
+        ok &= dep_token_static_equals(&name,
+                                      op->detail == SHELL_SAIR_TRANSFER_BREAK
+                                          ? "break"
+                                          : "continue") &&
+              (shell_source_match_plain_word(graph->sair_source,
+                                             graph->sair_source_len, op->index,
+                                             "for", 3, NULL) ||
+               shell_source_match_plain_word(graph->sair_source,
+                                             graph->sair_source_len, op->index,
+                                             "while", 5, NULL) ||
+               shell_source_match_plain_word(graph->sair_source,
+                                             graph->sair_source_len, op->index,
+                                             "until", 5, NULL));
+      }
+      break;
+    default:
+      ok = false;
+      break;
+    }
+    if (!ok)
+      dep_validation_error(result, "inconsistent SAIR operation %u (kind %u)",
+                           i, op->kind);
+  }
+  if (commands != command_count ||
+      assignment != graph->scalar_assignment_count || seen_case != case_graph ||
+      seen_abstract_case != abstract_case || shell_source_work_exhausted() ||
+      shell_source_structural_exhausted() || shell_source_scratch_exhausted())
+    dep_validation_error(result, "incomplete SAIR operation sequence");
+finish:
+  shell_source_workspace_end(scope);
+  shell_source_operation_end();
+  shell_source_operation_restore(previous);
+}
+
 typedef struct {
   uintptr_t start;
   uint32_t node;
@@ -29261,7 +30168,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   }
   if (g->entry_scalar_count &&
       ((g->status & (SHELL_DEP_STATUS_ERROR | SHELL_DEP_STATUS_TRUNCATED)) ||
-       !g->node_count))
+       (!g->node_count && !(g->status & SHELL_DEP_STATUS_SAIR_CASE))))
     dep_validation_error(&r, "entry scalars require a complete graph");
   if (g->scalar_assignment_count > SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT ||
       (g->scalar_assignments != NULL) != (g->scalar_assignment_count != 0)) {
@@ -29270,7 +30177,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   }
   if (g->scalar_assignment_count &&
       ((g->status & (SHELL_DEP_STATUS_ERROR | SHELL_DEP_STATUS_TRUNCATED)) ||
-       !g->node_count))
+       (!g->node_count && !(g->status & SHELL_DEP_STATUS_SAIR_CASE))))
     dep_validation_error(&r, "scalar assignments require a complete graph");
   uint32_t previous_assignment_ordinal = 0;
   const shell_dep_scalar_assignment_t
@@ -30729,10 +31636,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
 
   /* Assignments take effect at the next segment ordinal, including a possible
    * assignment at script exit. A later ordinal cannot be published. */
-  if (g->entry_scalar_count && !lowered_command_count)
+  if (g->entry_scalar_count && !lowered_command_count &&
+      !(g->status & SHELL_DEP_STATUS_SAIR_CASE))
     dep_validation_error(&r, "entry scalars require lowered commands");
   if (g->scalar_assignment_count &&
-      (!previous_command_ordinal ||
+      ((!previous_command_ordinal &&
+        !(g->status & SHELL_DEP_STATUS_SAIR_CASE)) ||
        (previous_assignment_ordinal &&
         previous_assignment_ordinal - 1 > previous_command_ordinal)))
     dep_validation_error(&r, "scalar assignment lies beyond graph exit");
@@ -31760,6 +32669,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
    * group for every command. */
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED))
     dep_validate_static_containment(g, &index, &r);
+  if (r.valid)
+    dep_validate_sair_operations(g, &r, lowered_command_count,
+                                 previous_command_ordinal);
   if (r.valid && lowered_command_count) {
     for (uint32_t i = 0; i < g->node_count; ++i) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GRAPH_VALIDATION);

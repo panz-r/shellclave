@@ -216,6 +216,8 @@ typedef enum {
   SHELL_LOOP_WHILE,
   SHELL_LOOP_UNTIL,
   SHELL_LOOP_IF, /* SAIR compound collection only */
+  SHELL_LOOP_CASE,
+  SHELL_LOOP_CASE_ARM,
 } shell_loop_kind_t;
 
 typedef struct {
@@ -235,6 +237,8 @@ typedef struct {
    * the entire reached prefix and the transfer command itself. */
   size_t continue_end, break_end;
   size_t else_continue_end, else_break_end; /* direct transfers in else */
+  size_t case_parent;   /* owning case span index + 1 for an arm */
+  bool case_terminated; /* explicit ;;, not fallthrough or implicit esac */
 } shell_loop_span_t;
 
 /* Collect explicit for-list and while/until spans in source order during
@@ -266,9 +270,11 @@ shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
  * lowering boundary. The output follows the loop collector's storage and
  * capacity contract; has_heredoc is separate writable storage. On failure
  * it is false and no spans are qualified. */
-shell_error_t shell_tokenizer_analysis_spans(
-    const char *input, size_t input_length, shell_loop_span_t *spans,
-    size_t capacity, size_t *count, bool *has_heredoc) SHELL_NONNULL(1, 5, 6);
+shell_error_t
+shell_tokenizer_analysis_spans(const char *input, size_t input_length,
+                               shell_loop_span_t *spans, size_t capacity,
+                               size_t *count, bool *has_heredoc,
+                               bool collect_cases) SHELL_NONNULL(1, 5, 6);
 
 /* Find the next word in a qualified explicit for-list span. cursor starts
  * at words_start or the preceding word's end. At the end of the list,

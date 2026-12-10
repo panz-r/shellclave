@@ -1,0 +1,1 @@
+for x in a b; do case "$x" in a) continue ;; *) cat "p/$x" ;; esac; done

@@ -1,0 +1,1 @@
+case "${MODE:-default}" in build) cat build/config ;; test|dev) cat development/config ;; *) cat other/config ;; esac

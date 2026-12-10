@@ -147,19 +147,23 @@ bool admission(arena &workspace) {
       {"BASH_REMATCH", false},
       {"_", false},
   };
-  const std::string source = "for x in a; do :; done";
   shell_dep_limits_t limits;
   if (!workspace.limits(256, limits))
     return false;
   shell_dep_graph_t graph;
   for (const auto &item : cases) {
+    std::string source =
+        "for " + std::string(strlen(item.name), 'x') + " in a; do :; done";
     if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
                               &limits, &graph) != SHELL_DEP_OK ||
         graph.scalar_assignment_count != 1 ||
         !shell_dep_graph_validate(&graph).valid)
       return fail("admission fixture", source);
     auto modified = graph.scalar_assignments[0];
-    modified.name = item.name;
+    // Keep source provenance consistent so the admission rule, rather than
+    // a mismatching operation name, is the property under test.
+    memcpy(&source[4], item.name, strlen(item.name));
+    modified.name = source.data() + 4;
     modified.name_len = static_cast<uint32_t>(strlen(item.name));
     graph.scalar_assignments = &modified;
     bool validator = shell_dep_graph_validate(&graph).valid;
@@ -3169,6 +3173,208 @@ bool correlated_state_boundaries(arena &workspace) {
   return true;
 }
 
+bool case_operations(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  const std::string source = "for file in a b; do case \"${MODE:-default}\" in "
+                             "build) cat \"build/$file\" ;; "
+                             "test|dev) cat \"development/$file\" ;; *) cat "
+                             "\"other/$file\" ;; esac; done";
+  shell_dep_entry_scalar_t fact = {
+      "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  auto parse = [&](const std::string &script,
+                   const shell_dep_entry_scalar_t *entry = nullptr,
+                   size_t count = 0, const shell_dep_limits_t *caps = nullptr) {
+    memset(&graph, 0xa5, sizeof(graph));
+    memset(&ir, 0xa5, sizeof(ir));
+    return shell_dep_graph_parse_abstract_entry_ir(
+        script.data(), script.size(), "/workspace", caps ? caps : &limits,
+        entry, count, &graph, &ir);
+  };
+  auto empty = [&]() {
+    uint8_t unresolved[SHELL_DEP_MAX_NODES] = {};
+    return empty_failure(graph, ir, unresolved);
+  };
+  if (parse(source, &fact, 1) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("case operation baseline", source);
+  const auto *original = graph.sair_operations;
+  uint32_t original_count = graph.sair_operation_count;
+  std::vector<shell_sair_operation_t> ops(original, original + original_count);
+  graph.sair_operations = ops.data();
+  size_t selected = 0;
+  while (selected < ops.size() &&
+         ops[selected].kind != SHELL_SAIR_CASE_SELECTION)
+    ++selected;
+  if (selected < 2 || selected + 1 == ops.size())
+    return fail("case operation fixture", source);
+  auto old = ops[selected];
+  ops[selected].index = static_cast<uint32_t>(source.find("*)"));
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("forged case arm accepted", source);
+  ops[selected] = old;
+  old = ops[selected - 1];
+  ops[selected - 1].value = "other";
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("forged selector bytes accepted", source);
+  ops[selected - 1] = old;
+  old = ops[selected - 2];
+  ops[selected - 2].value = "NOPE";
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("forged selector read accepted", source);
+  ops[selected - 2] = old;
+  ops.erase(ops.begin() + selected - 2);
+  graph.sair_operations = ops.data();
+  --graph.sair_operation_count;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("missing selector read accepted", source);
+  ops.assign(original, original + original_count);
+  graph.sair_operations = ops.data();
+  graph.sair_operation_count = original_count;
+  old = ops[selected + 1];
+  ops[selected + 1].index = SHELL_SAIR_NO_SELECTION;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("forged branch selection accepted", source);
+  ops[selected + 1] = old;
+  graph.sair_operations = original;
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored case operations", source);
+  if (parse(source) == SHELL_DEP_OK || !empty())
+    return fail("unknown case invented selection", source);
+  shell_dep_limits_t tiny = limits;
+  tiny.max_nodes = 1;
+  if (parse(source, &fact, 1, &tiny) != SHELL_DEP_ETRUNC || !empty())
+    return fail("case graph capacity transaction", source);
+  const std::string no_match =
+      "case \"$MODE\" in other) cat p/unreachable ;; esac";
+  if (parse(no_match, &fact, 1) != SHELL_DEP_OK || graph.node_count ||
+      graph.edge_count || ir.count || graph.sair_operation_count != 4 ||
+      graph.sair_operations[2].index != SHELL_SAIR_NO_SELECTION ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("case no-match retained effects", no_match);
+  const std::string empty_arm =
+      "case \"$MODE\" in build) ;; *) cat p/unreachable ;; esac";
+  if (parse(empty_arm, &fact, 1) != SHELL_DEP_OK || graph.node_count ||
+      ir.count || graph.sair_operations[2].index == SHELL_SAIR_NO_SELECTION ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("case selected empty arm", empty_arm);
+  const std::string nested = "for x in a b; do case \"$x\" in a) if true; then "
+                             "continue; fi; cat p/unreachable ;; "
+                             "*) case \"$MODE\" in build) cat p/yes ;; *) cat "
+                             "p/unreachable ;; esac ;; esac; cat p/tail; done";
+  std::vector<std::string> paths;
+  if (parse(nested, &fact, 1) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths !=
+          std::vector<std::string>{"/workspace/p/tail", "/workspace/p/yes"})
+    return fail("nested case/if transfer", nested);
+  unsigned predicate = 0, transfer = 0;
+  for (size_t i = 0; i < ir.operation_count; ++i) {
+    const auto &op = ir.operations[i];
+    predicate += op.kind == SHELL_SAIR_PREDICATE_EVALUATION;
+    transfer += op.kind == SHELL_SAIR_LOOP_TRANSFER;
+    if (op.kind == SHELL_SAIR_LOOP_TRANSFER &&
+        (op.index != 0 || op.detail != SHELL_SAIR_TRANSFER_CONTINUE))
+      return fail("nested case transfer owner", nested);
+  }
+  if (predicate != 1 || transfer != 1)
+    return fail("predicate/transfer operation census", nested);
+  const std::string broken =
+      "for x in a b; do case \"$x\" in a) break ;; *) cat p/unreachable ;; "
+      "esac; cat p/unreachable; done; cat p/after";
+  paths.clear();
+  if (parse(broken) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/after"})
+    return fail("case break target", broken);
+  const std::string quoted =
+      "case '*' in \"*\") cat p/literal ;; *) cat p/other ;; esac";
+  paths.clear();
+  if (parse(quoted) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/literal"})
+    return fail("quoted star is literal", quoted);
+  const char *rejected[] = {
+      "case \"$MODE\" in build) cat p/a ;& *) cat p/b ;; esac",
+      "case \"$MODE\" in build) cat p/a ;;& *) cat p/b ;; esac",
+      "case \"$MODE\" in build) cat p/a; esac",
+      "case \"$MODE\" in b*) cat p/a ;; *) cat p/b ;; esac",
+      "case \"$MODE\" in b?) cat p/a ;; *) cat p/b ;; esac",
+      "case \"$MODE\" in [ab]) cat p/a ;; *) cat p/b ;; esac",
+      "case \"$MODE\" in $PATTERN) cat p/a ;; *) cat p/b ;; esac",
+      "case \"$MODE\" in *) cat p/a ;; build) cat p/b ;; esac",
+      "case \"$MODE\" in build|*) cat p/a ;; esac",
+      "case \"$MODE\" in build) : ;; *) if true; then : ;; esac",
+      "case \"$MODE\" in build) : ;; esac > p/out",
+      "case \"$MODE\" in build) : ;; esac | cat",
+      "case \"$MODE\" in build) : ;; esac && cat p/out",
+      "case \"$MODE\" in build) : ;; esac &",
+      "case \"$(echo build)\" in build) : ;; esac"};
+  for (const char *raw : rejected) {
+    const std::string script(raw);
+    if (parse(script, &fact, 1) == SHELL_DEP_OK || !empty())
+      return fail("unsupported case accepted", script);
+  }
+  const std::string uncertain = "case \"${MODE:-default}\" in build) cat "
+                                "p/build ;; *) cat p/other ;; esac";
+  shell_dep_entry_analysis_t analysis;
+  paths.clear();
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          uncertain.data(), uncertain.size(), "/workspace", &limits, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operations ||
+      graph.sair_operation_count || !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths !=
+          std::vector<std::string>{"/workspace/p/build", "/workspace/p/other"})
+    return fail("unknown case source fallback", uncertain);
+  bool observed_mode = false;
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    const auto &edge = graph.edges[e];
+    if (edge.type == SHELL_EDGE_ENV &&
+        edge.flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+      const auto &doc = graph.nodes[edge.from].doc;
+      observed_mode |= doc.name_len == 4 && !memcmp(doc.name, "MODE", 4);
+    }
+  }
+  if (!observed_mode)
+    return fail("fallback case lost selector read", uncertain);
+  shell_dep_entry_scalar_t excluded = {
+      "MODE", "build", 4, 5, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  paths.clear();
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          uncertain.data(), uncertain.size(), "/workspace", &limits, &excluded,
+          1, &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_ABSTRACT ||
+      graph.status !=
+          (SHELL_DEP_STATUS_SAIR_CASE | SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE) ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/other"})
+    return fail("abstract non-command classification", uncertain);
+  graph.status &= ~SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("missing abstract selector flag", uncertain);
+  // The graph for a literal selector cannot silently change its last byte.
+  const std::string fixed =
+      "case build in build) cat p/yes ;; *) cat p/no ;; esac";
+  if (parse(fixed) != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid)
+    return fail("static case", fixed);
+  ops.assign(graph.sair_operations,
+             graph.sair_operations + graph.sair_operation_count);
+  graph.sair_operations = ops.data();
+  ops[0].value = "builx";
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("forged static selector", fixed);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -3188,7 +3394,8 @@ int main() {
       !partial_predicate_partitions() ||
       !refined_predicate_boundaries(workspace) || !equality_partitions() ||
       !finite_value_partitions() || !automatic_value_partitions() ||
-      !automatic_pair_partitions() || !correlated_state_boundaries(workspace))
+      !automatic_pair_partitions() || !correlated_state_boundaries(workspace) ||
+      !case_operations(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
@@ -3227,7 +3434,10 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::correlated_state_case(static_cast<uint8_t>(form),
+    if (!sair_test::literal_case_lowering(static_cast<uint8_t>(form),
+                                          static_cast<uint8_t>(form >> 3),
+                                          workspace) ||
+        !sair_test::correlated_state_case(static_cast<uint8_t>(form),
                                           static_cast<uint8_t>(form),
                                           workspace) ||
         !sair_test::correlated_selector_case(static_cast<uint8_t>(form),
@@ -3264,6 +3474,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (4608 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (4864 generated cases and fixed boundaries)");
   return 0;
 }

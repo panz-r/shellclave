@@ -2416,7 +2416,7 @@ static void check_sair_compound_spans(void) {
   size_t count = 0;
   bool heredoc = true;
   CHECK(shell_tokenizer_analysis_spans(source, sizeof(source) - 1, spans, 4,
-                                       &count, &heredoc) == SHELL_OK);
+                                       &count, &heredoc, false) == SHELL_OK);
   CHECK(count == 4 && !heredoc);
   if (count == 4) {
     CHECK(spans[0].kind == SHELL_LOOP_FOR_LIST);
@@ -2430,7 +2430,8 @@ static void check_sair_compound_spans(void) {
     CHECK(spans[3].kind == SHELL_LOOP_IF && !spans[3].else_start);
   }
   CHECK(shell_tokenizer_analysis_spans(source, sizeof(source) - 1, spans, 3,
-                                       &count, &heredoc) == SHELL_ETRUNC);
+                                       &count, &heredoc,
+                                       false) == SHELL_ETRUNC);
   CHECK(!count && !heredoc);
   CHECK(shell_tokenizer_loop_spans(source, sizeof(source) - 1, spans, 4,
                                    &count) == SHELL_OK);
@@ -2465,7 +2466,7 @@ static void check_sair_continue_cut(void) {
   size_t count = 0;
   bool heredoc;
   CHECK(shell_tokenizer_analysis_spans(source, sizeof(source) - 1, spans, 3,
-                                       &count, &heredoc) == SHELL_OK);
+                                       &count, &heredoc, false) == SHELL_OK);
   CHECK(count == 3 && !heredoc);
   if (count == 3) {
     CHECK(spans[0].continue_end ==

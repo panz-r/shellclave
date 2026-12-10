@@ -125,6 +125,14 @@ typedef enum {
   /* Complete dependency graph with unknown bytes in one or more
    * pure predicate operands. */
   SHELL_DEP_STATUS_ABSTRACT_ARGV = 1 << 4,
+  /* A reached case selector is represented in the SAIR operation sequence,
+   * not as a synthetic command or CMD-to-ENV edge. Inspect the sequence as
+   * well as nodes/edges when evaluating scalar dependencies. */
+  SHELL_DEP_STATUS_SAIR_CASE = 1 << 5,
+  /* One or more non-command selector values have unknown bytes. Reached
+   * dispatch is proved; this alone does not preclude a concrete command
+   * argv signature. Inspect the operation sequence for value precision. */
+  SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE = 1 << 6,
 } shell_dep_status_t;
 
 typedef enum {
@@ -947,6 +955,60 @@ typedef struct {
       additional_exclusions[SHELL_DEP_SCALAR_MAX_EXCLUSIONS - 1u];
 } shell_dep_entry_scalar_t;
 
+/* Ordered static-analysis observations, not executable instructions. The
+ * original command-segment ordinals and graph topology are unchanged.
+ * Operations are in bounded lowering order. Pipeline stage order is source
+ * order, not a claim of runtime scheduling; predicate reads mirror the
+ * graph observation inventory rather than an instruction-level chronology.
+ * An ordinal identifies the next command segment, or the final ordinal + 1
+ * after the last segment. */
+#define SHELL_SAIR_MAX_OPERATIONS 8192u
+#define SHELL_SAIR_NO_SELECTION UINT32_MAX
+
+typedef enum {
+  SHELL_SAIR_SCALAR_READ = 1,
+  SHELL_SAIR_SCALAR_ASSIGNMENT,
+  SHELL_SAIR_VALUE_COMPOSITION,
+  SHELL_SAIR_COMMAND_OCCURRENCE,
+  SHELL_SAIR_PREDICATE_EVALUATION,
+  SHELL_SAIR_CASE_SELECTION,
+  SHELL_SAIR_BRANCH_SELECTION,
+  SHELL_SAIR_LOOP_TRANSFER,
+} shell_sair_operation_kind_t;
+
+typedef enum {
+  SHELL_SAIR_VALUE_NONE = 0,
+  SHELL_SAIR_VALUE_EXACT,
+  SHELL_SAIR_VALUE_PRESENT,
+  SHELL_SAIR_VALUE_NONEMPTY,
+} shell_sair_value_kind_t;
+
+typedef enum {
+  SHELL_SAIR_TRANSFER_BREAK = 1,
+  SHELL_SAIR_TRANSFER_CONTINUE,
+} shell_sair_transfer_kind_t;
+
+typedef struct {
+  shell_sair_operation_kind_t kind;
+  uint32_t before_ordinal;
+  uint32_t source_offset, source_length; /* within graph.sair_source */
+  /* SCALAR_ASSIGNMENT: assignment index; COMMAND_OCCURRENCE: graph node ID;
+   * PREDICATE_EVALUATION: final guard segment ordinal (detail is the
+   * post-negation truth); CASE_SELECTION: selected arm header offset;
+   * BRANCH_SELECTION: selected list start; LOOP_TRANSFER: owning loop
+   * keyword offset (detail is shell_sair_transfer_kind_t). Case and branch
+   * use SHELL_SAIR_NO_SELECTION for no selected list. Otherwise index/detail
+   * are zero. SCALAR_READ uses value/value_len for the logical name (not
+   * its contents); reads of predicates mirror their graph ENV_READ inventory.
+   * VALUE_COMPOSITION records the derived value or its precision only;
+   * PRESENT denotes one known-cardinality value with unknown bytes (possibly
+   * empty), NONEMPTY adds a proof that its length is positive. */
+  uint32_t index, detail;
+  shell_sair_value_kind_t value_kind;
+  const char *value;
+  uint32_t value_len;
+} shell_sair_operation_t;
+
 typedef struct {
   shell_dep_node_t nodes[SHELL_DEP_MAX_NODES];
   uint32_t node_count;
@@ -966,6 +1028,15 @@ typedef struct {
    * the same names reuse those indices. Empty for ordinary entry points. */
   const shell_dep_entry_scalar_t *entry_scalars;
   uint32_t entry_scalar_count;
+  /* Borrowed SAIR operation sequence for successful bounded lowering. The
+   * source and caller workspace must remain immutable and alive. Scalar reads
+   * in non-command operations (including for headers and case selectors) are
+   * dependencies in this sequence, not command-argv observations. The sequence
+   * can be nonempty even when there are no reached commands. */
+  const char *sair_source;
+  uint32_t sair_source_len;
+  const shell_sair_operation_t *sair_operations;
+  uint32_t sair_operation_count;
 } shell_dep_graph_t;
 
 /**
@@ -1580,6 +1651,18 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
 /* Opt in to bounded SAIR analysis with explicit entry scalar facts. This
  * admits stable simple-command lists and their mixtures with explicit for,
  * while/until and if/elif/else compounds within the limits for loop lowering.
+ * This entry-aware path also admits literal case dispatch: every arm must use
+ * static literal alternatives and end with `;;`; the final arm may instead be
+ * a bare `*`. Dynamic patterns and fallthrough remain unsupported. The caller
+ * must establish case-sensitive matching with `nocasematch` disabled. Exact
+ * selector compositions are supported; the abstract entry point also accepts
+ * a selector when exclusions prove a unique arm. Uncertain selection returns
+ * SHELL_DEP_EUNMODELED. The retained SAIR operation sequence includes scalar
+ * reads and case selection even when the selected arm is empty or no arm
+ * matches. Source-only graph construction does not lower case. Command anomaly
+ * signatures continue to describe command occurrences, not SAIR operations.
+ * Exceeding SHELL_SAIR_MAX_OPERATIONS returns SHELL_DEP_EUNMODELED without
+ * publishing a partial graph.
  * entry_count <= SHELL_MAX_GROUPS (currently 64); distinct names only. NULL
  * array is valid iff count is zero. Facts describe the shell-visible entry
  * state, not the raw host environment; no getenv(), environment import, or
@@ -1638,7 +1721,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes such
  * results with unknown operand bytes. The per-command masks above identify the
  * unavailable argument bytes (including any heuristic pathname-shaped data).
- * No concrete anomaly signature is available for those graphs. All entry
+ * No concrete anomaly signature is available for those graphs. Abstract
+ * case selectors may retain unknown bytes when every earlier literal is
+ * proved unequal; SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
+ * non-command values, not abstract argv. Command-only signatures can
+ * still be concrete. All entry
  * fact, workspace, failure and executor contracts of the exact API apply. */
 shell_dep_error_t shell_dep_graph_parse_with_abstract_predicates(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
@@ -1649,7 +1736,7 @@ typedef enum {
   SHELL_DEP_ENTRY_NONE = 0, /* No successful analysis. */
   SHELL_DEP_ENTRY_EXACT, /* Exact command sequence under the supplied facts. */
   SHELL_DEP_ENTRY_SOURCE_ONLY, /* Ordinary, fact-independent graph. */
-  SHELL_DEP_ENTRY_ABSTRACT, /* Reached commands with some argv bytes unknown. */
+  SHELL_DEP_ENTRY_ABSTRACT,    /* Unknown argv or case-selector bytes. */
 } shell_dep_entry_analysis_t;
 
 /* Explicit fallback for applications that can consume ordinary conditional

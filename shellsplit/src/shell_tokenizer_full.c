@@ -3355,7 +3355,8 @@ typedef struct {
   size_t capacity, count;
   size_t open_indices[SHELL_MAX_SUBCOMMANDS];
   size_t if_indices[SHELL_MAX_GROUPS];
-  bool analysis, has_heredoc;
+  size_t case_indices[SHELL_MAX_GROUPS], arm_indices[SHELL_MAX_GROUPS];
+  bool analysis, collect_cases, has_heredoc;
 } shell_loop_spans_t;
 
 static shell_error_t shell_tokenizer_list_syntax_status_impl(
@@ -4115,6 +4116,58 @@ static shell_error_t shell_list_validate_substitutions(
       break;
     if (loops && token.type == SHELL_TOKEN_HEREDOC)
       loops->has_heredoc = true;
+    /* Record source-ordered case and arm spans from the same structural
+     * cursor that owns their delimiters. A step can open an arm AND a nested
+     * case; the arm must precede that child in the span inventory. */
+    if (loops && loops->collect_cases) {
+      if (words.header.length) {
+        if (!prior_case_depth || loops->count == loops->capacity)
+          return SHELL_ETRUNC;
+        size_t owner = prior_case_depth - 1;
+        loops->arm_indices[owner] = loops->count;
+        loops->spans[loops->count++] = (shell_loop_span_t){
+            .start = words.header.start,
+            .kind = SHELL_LOOP_CASE_ARM,
+            .words_start = words.patterns.start,
+            .words_end = words.patterns.start + words.patterns.length,
+            .body_start = words.header.start + words.header.length,
+            .case_parent = loops->case_indices[owner] + 1};
+      }
+      if (cases.case_terminator || cases.closed_case) {
+        if (!prior_case_depth)
+          return SHELL_EPARSE;
+        size_t owner = prior_case_depth - 1;
+        size_t arm = loops->arm_indices[owner];
+        if (arm != SIZE_MAX) {
+          shell_loop_span_t *span = &loops->spans[arm];
+          span->body_end = token.position;
+          span->end = cases.closed_case ? token.position
+                                        : token.position + token.length;
+          span->case_terminated = cases.case_terminator && token.length == 2 &&
+                                  input[token.position] == ';' &&
+                                  input[token.position + 1] == ';';
+          loops->arm_indices[owner] = SIZE_MAX;
+        }
+        if (cases.closed_case) {
+          shell_loop_span_t *span = &loops->spans[loops->case_indices[owner]];
+          span->body_end = token.position;
+          span->end = token.position + token.length;
+        }
+      }
+      if (words.selector.length) {
+        if (cases.depth != prior_case_depth + 1 ||
+            loops->count == loops->capacity)
+          return SHELL_ETRUNC;
+        loops->case_indices[prior_case_depth] = loops->count;
+        loops->arm_indices[prior_case_depth] = SIZE_MAX;
+        loops->spans[loops->count++] = (shell_loop_span_t){
+            .start = token.position,
+            .kind = SHELL_LOOP_CASE,
+            .words_start = words.selector.start,
+            .words_end = words.selector.start + words.selector.length,
+            .body_start = tokenizer.position};
+      }
+    }
     if (token.position > input_length ||
         token.length > input_length - token.position)
       return SHELL_EPARSE;
@@ -4221,6 +4274,14 @@ static shell_error_t shell_list_validate_substitutions(
           break_end = otherwise ? &branch->else_break_end : &branch->break_end;
           continue_end =
               otherwise ? &branch->else_continue_end : &branch->continue_end;
+        } else if (loops->collect_cases && owner->body_start &&
+                   prior_case_depth &&
+                   loop_scope_equal(case_scopes[prior_case_depth - 1], scope) &&
+                   loops->arm_indices[prior_case_depth - 1] != SIZE_MAX) {
+          shell_loop_span_t *arm =
+              &loops->spans[loops->arm_indices[prior_case_depth - 1]];
+          break_end = &arm->break_end;
+          continue_end = &arm->continue_end;
         }
         if (break_end && !*break_end && !*continue_end) {
           size_t after;
@@ -6080,13 +6141,13 @@ shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
   return error;
 }
 
-shell_error_t shell_tokenizer_analysis_spans(const char *input,
-                                             size_t input_length,
-                                             shell_loop_span_t *spans,
-                                             size_t capacity, size_t *count,
-                                             bool *has_heredoc) {
-  shell_loop_spans_t lists = {
-      .spans = spans, .capacity = capacity, .analysis = true};
+shell_error_t shell_tokenizer_analysis_spans(
+    const char *input, size_t input_length, shell_loop_span_t *spans,
+    size_t capacity, size_t *count, bool *has_heredoc, bool collect_cases) {
+  shell_loop_spans_t lists = {.spans = spans,
+                              .capacity = capacity,
+                              .analysis = true,
+                              .collect_cases = collect_cases};
   shell_error_t error =
       tokenizer_syntax_status(input, input_length, true, NULL, &lists);
   *count = error == SHELL_OK ? lists.count : 0;

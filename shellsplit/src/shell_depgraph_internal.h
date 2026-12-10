@@ -88,6 +88,10 @@ typedef struct shell_analysis_ir {
   /* Whole-source features when the bounded fast range table was full. */
   uint32_t source_features;
   bool has_abstract_arguments;
+  /* Same immutable ordered sequence published by the graph. Command segments
+   * retain their existing one-based ordinal contract. */
+  const shell_sair_operation_t *operations;
+  size_t operation_count;
   /* A nonzero graph node execution_ordinal indexes this array, one-based. */
   shell_analysis_segment_t segments[DEP_SCRIPT_UNROLL_LIMIT];
 } shell_analysis_ir_t;
