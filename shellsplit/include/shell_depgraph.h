@@ -1804,10 +1804,24 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
-    const shell_dep_entry_scalar_t *entry, size_t entry_count,
-    const char *name, uint32_t name_len,
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len,
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
     size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 10);
+
+/* Discover comparison hints independently for two distinct scalar keys.
+ * Return their exhaustive Cartesian product (first key is the major axis),
+ * subject to the same per-axis exclusion bound and a total of 16 alternatives.
+ * A larger product is unmodeled, never truncated to a subset. Same shared
+ * work, workspace, source lifetime, and atomic publication contract. */
+#define SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS 16u
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count,
+    const shell_dep_entry_partition_key_t keys[2],
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS],
+    size_t *case_count) SHELL_NONNULL(1, 4, 7, 8, 9);
 
 /* Build from the unchanged strict result of shell_parse_fast(), or the
  * qualified prefix result of shell_parse_draft(). cmd and cmd_len must be

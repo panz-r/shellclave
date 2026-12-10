@@ -2822,64 +2822,86 @@ bool finite_value_partitions() {
 
 bool automatic_value_partitions() {
   constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
-  arena arenas[capacity]; shell_dep_limits_t limits[capacity];
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
   for (size_t i = 0; i < capacity; ++i)
-    if (!arenas[i].limits(4096, limits[i])) return false;
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
   std::vector<shell_dep_entry_partition_t> cases(capacity);
   size_t count;
   auto empty = [&]() {
     for (const auto &item : cases) {
       const auto &g = item.graph;
-      if (g.node_count || g.edge_count || g.cwd_buf.len || g.entry_scalars || g.scalar_assignments ||
-          g.entry_scalar_count || g.scalar_assignment_count || (g.status & SHELL_DEP_STATUS_ABSTRACT_ARGV)) return false;
+      if (g.node_count || g.edge_count || g.cwd_buf.len || g.entry_scalars ||
+          g.scalar_assignments || g.entry_scalar_count ||
+          g.scalar_assignment_count ||
+          (g.status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+        return false;
       for (const auto &f : item.facts)
-        if (f.name || f.value || f.additional_exclusion_count) return false;
+        if (f.name || f.value || f.additional_exclusion_count)
+          return false;
     }
     return true;
   };
-  auto partition = [&](const std::string &source, const shell_dep_entry_scalar_t *facts, size_t n,
-                       const shell_dep_limits_t *caps = nullptr, const char *name = "MODE") {
-    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0])); count = 42;
-    return shell_dep_graph_parse_abstract_entry_auto_partition(source.data(), source.size(), "/workspace",
-        caps ? caps : limits, facts, n, name, static_cast<uint32_t>(strlen(name)), cases.data(), &count);
+  auto partition = [&](const std::string &source,
+                       const shell_dep_entry_scalar_t *facts, size_t n,
+                       const shell_dep_limits_t *caps = nullptr,
+                       const char *name = "MODE") {
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    count = 42;
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        source.data(), source.size(), "/workspace", caps ? caps : limits, facts,
+        n, name, static_cast<uint32_t>(strlen(name)), cases.data(), &count);
   };
   auto paths_are = [&](size_t i, const std::vector<std::string> &expected) {
-    const auto &item = cases[i]; const auto &g = item.graph;
+    const auto &item = cases[i];
+    const auto &g = item.graph;
     std::vector<std::string> paths;
-    return g.entry_scalars == item.facts && shell_dep_graph_validate(&g).valid &&
-        predicate_paths(g, paths) && paths == expected;
+    return g.entry_scalars == item.facts &&
+           shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths == expected;
   };
-  auto literal_is = [&](const shell_dep_scalar_literal_t &literal, const std::string &source, const char *value) {
+  auto literal_is = [&](const shell_dep_scalar_literal_t &literal,
+                        const std::string &source, const char *value) {
     // All newly discovered fact bytes must borrow immutable SOURCE, not
     // grammar scratch or another alternative's workspace.
     uintptr_t begin = reinterpret_cast<uintptr_t>(source.data());
     uintptr_t at = reinterpret_cast<uintptr_t>(literal.value);
-    return at >= begin && at <= begin + source.size() && literal.value_len <= begin + source.size() - at &&
-        std::string(literal.value, literal.value_len) == value;
+    return at >= begin && at <= begin + source.size() &&
+           literal.value_len <= begin + source.size() - at &&
+           std::string(literal.value, literal.value_len) == value;
   };
   // Four distinct values, including inverse affixes, a reversed comparison,
   // sequential guard, brackets, recursive guard, and a duplicate literal.
-  const std::string source = "for file in a b; do "
+  const std::string source =
+      "for file in a b; do "
       "if :; test \"${MODE:-default}\" = build; then cat \"build/$file\"; "
       "elif [ 'p/test/s' = \"p/${MODE-default}/s\" ]; then cat \"test/$file\"; "
-      "elif test -v KEEP -a dev = \"${MODE:-default}\"; then cat \"dev/$file\"; "
+      "elif test -v KEEP -a dev = \"${MODE:-default}\"; then cat "
+      "\"dev/$file\"; "
       "elif ! test \"${MODE:-default}\" != 'stage'; then cat \"stage/$file\"; "
       "elif test \"${MODE:-default}\" = 'build'; then cat never; "
       "else cat \"other/$file\"; fi; done";
-  const shell_dep_entry_scalar_t keep = {"KEEP", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t keep = {
+      "KEEP", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
   if (partition(source, &keep, 1) != SHELL_DEP_OK || count != capacity)
     return fail("automatic partition incomplete", source);
-  const char *expected[] = {"other", "other", "build", "test", "dev", "stage", "other"};
+  const char *expected[] = {"other", "other", "build", "test",
+                            "dev",   "stage", "other"};
   for (size_t i = 0; i < count; ++i) {
     std::string prefix = std::string("/workspace/") + expected[i];
-    if (!paths_are(i, {prefix + "/a", prefix + "/b"}) || cases[i].graph.entry_scalar_count != 2 ||
+    if (!paths_are(i, {prefix + "/a", prefix + "/b"}) ||
+        cases[i].graph.entry_scalar_count != 2 ||
         cases[i].facts[0].kind != SHELL_DEP_SCALAR_PRESENT)
       return fail("automatic partition reached dependencies", source);
-    if (i >= 2 && i <= 5 && !literal_is({cases[i].facts[1].value, cases[i].facts[1].value_len}, source, expected[i]))
+    if (i >= 2 && i <= 5 &&
+        !literal_is({cases[i].facts[1].value, cases[i].facts[1].value_len},
+                    source, expected[i]))
       return fail("automatic partition did not retain source literal", source);
   }
   const auto &residual = cases[capacity - 1].facts[1];
-  if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES || residual.additional_exclusion_count != 3 ||
+  if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+      residual.additional_exclusion_count != 3 ||
       !(cases[capacity - 1].graph.status & SHELL_DEP_STATUS_ABSTRACT_ARGV) ||
       !literal_is({residual.value, residual.value_len}, source, "build"))
     return fail("automatic partition residual domain", source);
@@ -2888,7 +2910,8 @@ bool automatic_value_partitions() {
       return fail("automatic partition residual exclusions", source);
   // Existing exclusions reduce the inferred domain. An unrelated fact is
   // preserved, and an exact/nullish fact needs no new literal subdivisions.
-  shell_dep_entry_scalar_t supplied[] = {keep,
+  shell_dep_entry_scalar_t supplied[] = {
+      keep,
       {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES, 1, {{"dev", 3}}}};
   if (partition(source, supplied, 2) != SHELL_DEP_OK || count != 4 ||
       !paths_are(0, {"/workspace/other/a", "/workspace/other/b"}) ||
@@ -2899,61 +2922,203 @@ bool automatic_value_partitions() {
     return fail("automatic partition existing constraints", source);
   supplied[1] = {"MODE", "dev", 4, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   if (partition(source, supplied, 2) != SHELL_DEP_OK || count != 1 ||
-      !paths_are(0, {"/workspace/dev/a", "/workspace/dev/b"})) return fail("auto exact fact", source);
+      !paths_are(0, {"/workspace/dev/a", "/workspace/dev/b"}))
+    return fail("auto exact fact", source);
   supplied[1] = {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}};
   if (partition(source, supplied, 2) != SHELL_DEP_OK || count != 2 ||
       !paths_are(0, {"/workspace/other/a", "/workspace/other/b"}) ||
-      !paths_are(1, {"/workspace/other/a", "/workspace/other/b"})) return fail("auto nullish fact", source);
+      !paths_are(1, {"/workspace/other/a", "/workspace/other/b"}))
+    return fail("auto nullish fact", source);
   // An empty comparison needs only the base category split. Literal-looking
   // data in echo arguments is not a guard or a discovered equality.
-  const std::string category = "echo 'test \"$MODE\" = unused'; if test -z \"${MODE-default}\"; then cat p/empty; else cat p/other; fi";
+  const std::string category =
+      "echo 'test \"$MODE\" = unused'; if test -z \"${MODE-default}\"; then "
+      "cat p/empty; else cat p/other; fi";
   if (partition(category, nullptr, 0) != SHELL_DEP_OK || count != 3 ||
       cases[2].facts[0].kind != SHELL_DEP_SCALAR_NONEMPTY)
     return fail("automatic category fallback", category);
-  const std::string quoted = "if test \"${MODE:-default}\" = 'build env'; then cat p/build; else cat p/other; fi";
+  const std::string quoted = "if test \"${MODE:-default}\" = 'build env'; then "
+                             "cat p/build; else cat p/other; fi";
   if (partition(quoted, nullptr, 0) != SHELL_DEP_OK || count != 4 ||
-      !literal_is({cases[2].facts[0].value, cases[2].facts[0].value_len}, quoted, "build env") ||
-      !paths_are(2, {"/workspace/p/build"}) || !paths_are(3, {"/workspace/p/other"}))
+      !literal_is({cases[2].facts[0].value, cases[2].facts[0].value_len},
+                  quoted, "build env") ||
+      !paths_are(2, {"/workspace/p/build"}) ||
+      !paths_are(3, {"/workspace/p/other"}))
     return fail("automatic quoted comparison literal", quoted);
-  const std::string guarded_loop = "while test \"${MODE:-default}\" = build; do cat p/build; break; done; until test \"${MODE:-default}\" != stage; do cat p/stage; break; done";
+  const std::string guarded_loop =
+      "while test \"${MODE:-default}\" = build; do cat p/build; break; done; "
+      "until test \"${MODE:-default}\" != stage; do cat p/stage; break; done";
   if (partition(guarded_loop, nullptr, 0) != SHELL_DEP_OK || count != 5 ||
-      !paths_are(2, {"/workspace/p/build"}) || !paths_are(3, {"/workspace/p/stage"}))
+      !paths_are(2, {"/workspace/p/build"}) ||
+      !paths_are(3, {"/workspace/p/stage"}))
     return fail("automatic while/until discovery", guarded_loop);
   // No accidental literal extraction from ordinary argv. Malformed source,
   // unrepresentable residuals and unknown expansions all fail transactionally.
   std::string too_many;
   for (int i = 0; i < 5; ++i)
-    too_many += "if test \"${MODE:-default}\" = v" + std::to_string(i) + "; then :; fi; ";
-  if (partition(too_many, nullptr, 0) != SHELL_DEP_EUNMODELED || count || !empty())
+    too_many += "if test \"${MODE:-default}\" = v" + std::to_string(i) +
+                "; then :; fi; ";
+  if (partition(too_many, nullptr, 0) != SHELL_DEP_EUNMODELED || count ||
+      !empty())
     return fail("auto partition overflow", too_many);
-  const std::string late = "if test \"${MODE:-default}\" = build; then cat p/yes; else cat \"${MODE:-default}\"; fi";
-  if (partition(late, nullptr, 0) == SHELL_DEP_OK || count || !empty()) return fail("auto partial publication", late);
-  const std::string no_nounset_proof = "if test \"$MODE\" = build; then cat p/yes; else cat p/no; fi";
-  if (partition(no_nounset_proof, nullptr, 0) == SHELL_DEP_OK || count || !empty())
+  const std::string late = "if test \"${MODE:-default}\" = build; then cat "
+                           "p/yes; else cat \"${MODE:-default}\"; fi";
+  if (partition(late, nullptr, 0) == SHELL_DEP_OK || count || !empty())
+    return fail("auto partial publication", late);
+  const std::string no_nounset_proof =
+      "if test \"$MODE\" = build; then cat p/yes; else cat p/no; fi";
+  if (partition(no_nounset_proof, nullptr, 0) == SHELL_DEP_OK || count ||
+      !empty())
     return fail("auto assumes absent direct expansion", no_nounset_proof);
-  const std::string invalid = "if test \"${MODE:-default}\" = build; then cat p/yes";
-  if (partition(invalid, nullptr, 0) == SHELL_DEP_OK || count || !empty()) return fail("auto invalid syntax", invalid);
-  if (partition(quoted, nullptr, 0, nullptr, "PATH") != SHELL_DEP_EINPUT || count || !empty())
+  const std::string invalid =
+      "if test \"${MODE:-default}\" = build; then cat p/yes";
+  if (partition(invalid, nullptr, 0) == SHELL_DEP_OK || count || !empty())
+    return fail("auto invalid syntax", invalid);
+  if (partition(quoted, nullptr, 0, nullptr, "PATH") != SHELL_DEP_EINPUT ||
+      count || !empty())
     return fail("auto special key", quoted);
-  shell_dep_limits_t caps[capacity]; memcpy(caps, limits, sizeof(caps)); caps[3].max_nodes = 1;
-  if (partition(quoted, nullptr, 0, caps) != SHELL_DEP_ETRUNC || count || !empty())
+  shell_dep_limits_t caps[capacity];
+  memcpy(caps, limits, sizeof(caps));
+  caps[3].max_nodes = 1;
+  if (partition(quoted, nullptr, 0, caps) != SHELL_DEP_ETRUNC || count ||
+      !empty())
     return fail("auto late capacity failure", quoted);
-  shell_source_operation_begin(source.data(), source.size()); shell_source_work_limit(0);
+  shell_source_operation_begin(source.data(), source.size());
+  shell_source_work_limit(0);
   auto limited = partition(source, &keep, 1);
   shell_source_operation_end();
-  if (limited != SHELL_DEP_ETRUNC || count || !empty()) return fail("auto shared work budget", source);
+  if (limited != SHELL_DEP_ETRUNC || count || !empty())
+    return fail("auto shared work budget", source);
   // A finite selector's two possible outcomes must not be independently
   // collapsed, nor may presence be confused with nonemptiness.
   const char *uncertain[] = {"test \"a${X:+b}\" != \"${X:+a}b\"",
-      "test \"a${X:+a}\" = \"${Y:+a}a\"", "test \"a${X+a}\" = \"${X:+a}a\"",
-      "test \"${X:-fallback}\" = \"${X-fallback}\""};
+                             "test \"a${X:+a}\" = \"${Y:+a}a\"",
+                             "test \"a${X+a}\" = \"${X:+a}a\"",
+                             "test \"${X:-fallback}\" = \"${X-fallback}\""};
   shell_dep_graph_t graph;
   for (const char *guard : uncertain) {
-    const std::string script = std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
-    if (shell_dep_graph_parse_with_abstract_predicates(script.data(), script.size(), "/workspace", &limits[0],
-          nullptr, 0, &graph) == SHELL_DEP_OK || graph.node_count || graph.edge_count)
+    const std::string script =
+        std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            script.data(), script.size(), "/workspace", &limits[0], nullptr, 0,
+            &graph) == SHELL_DEP_OK ||
+        graph.node_count || graph.edge_count)
       return fail("unsound selector correlation", script);
   }
+  return true;
+}
+
+bool automatic_pair_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count = 0;
+  shell_dep_entry_partition_key_t keys[2] = {{"MODE", 4}, {"REGION", 6}};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t n,
+                   const shell_dep_limits_t *caps = nullptr) {
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    count = 42;
+    return shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+        source.data(), source.size(), "/workspace", caps ? caps : limits, facts,
+        n, keys, cases.data(), &count);
+  };
+  auto empty = [&]() {
+    for (const auto &item : cases) {
+      const auto &g = item.graph;
+      if (g.node_count || g.edge_count || g.cwd_buf.len || g.entry_scalars ||
+          g.scalar_assignments || g.entry_scalar_count ||
+          g.scalar_assignment_count ||
+          (g.status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+        return false;
+      for (const auto &f : item.facts)
+        if (f.name || f.value || f.additional_exclusion_count)
+          return false;
+    }
+    return true;
+  };
+  const std::string source =
+      "for file in a b; do "
+      "if test \"${MODE:-default}\" = build; then "
+      "if test \"${REGION:-default}\" = eu; then cat \"build/eu/$file\"; else "
+      "cat \"build/other/$file\"; fi; "
+      "else if test \"${REGION:-default}\" = eu; then cat \"other/eu/$file\"; "
+      "else cat \"other/other/$file\"; fi; fi; done";
+  auto category = [](const shell_dep_entry_scalar_t &f, const char *literal,
+                     size_t rank) {
+    if (rank == 0)
+      return f.kind == SHELL_DEP_SCALAR_EXACT && !f.value && !f.value_len;
+    if (rank == 1)
+      return f.kind == SHELL_DEP_SCALAR_EXACT && f.value && !f.value_len;
+    if (rank == 2)
+      return f.kind == SHELL_DEP_SCALAR_EXACT && f.value &&
+             std::string(f.value, f.value_len) == literal;
+    return f.kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES && f.value &&
+           std::string(f.value, f.value_len) == literal &&
+           !f.additional_exclusion_count;
+  };
+  auto path = [&](size_t i, const char *mode, const char *region) {
+    const auto &g = cases[i].graph;
+    std::vector<std::string> paths;
+    std::string prefix = std::string("/workspace/") + mode + "/" + region;
+    return g.entry_scalars == cases[i].facts && g.entry_scalar_count == 2 &&
+           shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{prefix + "/a", prefix + "/b"};
+  };
+  if (parse(source, nullptr, 0) != SHELL_DEP_OK || count != capacity)
+    return fail("automatic pair product", source);
+  for (size_t i = 0; i < count; ++i) {
+    const auto &item = cases[i];
+    size_t m = i / 4, r = i % 4;
+    if (!category(item.facts[0], "build", m) ||
+        !category(item.facts[1], "eu", r) ||
+        !path(i, m == 2 ? "build" : "other", r == 2 ? "eu" : "other") ||
+        !!(item.graph.status & SHELL_DEP_STATUS_ABSTRACT_ARGV) !=
+            (m == 3 || r == 3))
+      return fail("automatic pair correlation", source);
+    for (size_t axis = 0; axis < 2; ++axis) {
+      if ((axis ? r : m) < 2)
+        continue;
+      uintptr_t start = reinterpret_cast<uintptr_t>(source.data());
+      uintptr_t at = reinterpret_cast<uintptr_t>(item.facts[axis].value);
+      if (at < start || at > start + source.size() ||
+          item.facts[axis].value_len > start + source.size() - at)
+        return fail("automatic pair hint lifetime", source);
+    }
+  }
+  shell_dep_entry_scalar_t mode = {
+      "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  if (parse(source, &mode, 1) != SHELL_DEP_OK || count != 4)
+    return fail("automatic pair known first axis", source);
+  for (size_t i = 0; i < count; ++i)
+    if (!path(i, "build", i == 2 ? "eu" : "other"))
+      return fail("automatic pair reduced paths", source);
+  mode.kind = SHELL_DEP_SCALAR_EXCLUDES;
+  if (parse(source, &mode, 1) != SHELL_DEP_OK || count != 8)
+    return fail("automatic pair existing exclusion", source);
+  for (size_t i = 0; i < count; ++i)
+    if (!path(i, "other", i % 4 == 2 ? "eu" : "other"))
+      return fail("automatic pair excluded paths", source);
+  const std::string too_many =
+      "if test \"${MODE:-default}\" = test; then :; fi; " + source;
+  if (parse(too_many, nullptr, 0) != SHELL_DEP_EUNMODELED || count || !empty())
+    return fail("automatic pair product limit", too_many);
+  shell_dep_limits_t caps[capacity];
+  memcpy(caps, limits, sizeof(caps));
+  caps[capacity - 1].max_nodes = 1;
+  if (parse(source, nullptr, 0, caps) != SHELL_DEP_ETRUNC || count || !empty())
+    return fail("automatic pair late capacity failure", source);
+  keys[1] = keys[0];
+  if (parse(source, nullptr, 0) != SHELL_DEP_EINPUT || count || !empty())
+    return fail("automatic pair duplicate keys", source);
+  keys[1] = {"REGION", 6};
+  const std::string late = source + "; cat \"${REGION:-default}\"";
+  if (parse(late, nullptr, 0) == SHELL_DEP_OK || count || !empty())
+    return fail("automatic pair partial semantic result", late);
   return true;
 }
 
@@ -3023,7 +3188,7 @@ int main() {
       !partial_predicate_partitions() ||
       !refined_predicate_boundaries(workspace) || !equality_partitions() ||
       !finite_value_partitions() || !automatic_value_partitions() ||
-      !correlated_state_boundaries(workspace))
+      !automatic_pair_partitions() || !correlated_state_boundaries(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),

@@ -165,8 +165,10 @@ void shell_test_observe_comparisons(const shell_test_program_t *program,
                                     void *context) SHELL_NONNULL(1, 2, 3);
 /* Visit string equality/inequality operands in a certain pure template.
  * Source spans remain available even for temporary dynamic markers. */
-void shell_test_observe_string_equalities(const shell_test_program_t *program,
-    void (*observer)(const shell_test_value_t *, const shell_test_value_t *, void *),
+void shell_test_observe_string_equalities(
+    const shell_test_program_t *program,
+    void (*observer)(const shell_test_value_t *, const shell_test_value_t *,
+                     void *),
     void *context) SHELL_NONNULL(1, 2);
 /* Refine only facts implied by the desired Boolean result. Error alternatives
  * prevent false-result refinement. Callbacks own path-local fact storage. */
