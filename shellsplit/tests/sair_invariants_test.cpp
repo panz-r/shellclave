@@ -4969,6 +4969,221 @@ bool category_value_projections(arena &workspace) {
   return true;
 }
 
+/* A complete finite output grid correlates axes by scalar name, not by
+ * fragment order. Unknown input bytes must never be published as exact. */
+bool multi_axis_category_projections(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto branch = [](const char *guard) {
+    return std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t count,
+                   bool abstract) {
+    return abstract ? shell_dep_graph_parse_with_abstract_predicates(
+                          source.data(), source.size(), "/workspace", &limits,
+                          facts, count, &graph)
+                    : shell_dep_graph_parse_with_entry_scalars(
+                          source.data(), source.size(), "/workspace", &limits,
+                          facts, count, &graph);
+  };
+  auto paths_are = [&](const std::vector<std::string> &wanted) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&graph).valid &&
+           predicate_paths(graph, paths) && paths == wanted;
+  };
+  auto unpublished = [&]() {
+    return !graph.node_count && !graph.edge_count && !graph.sair_operations &&
+           !graph.entry_scalars && !graph.scalar_assignments;
+  };
+  const std::string positive[] = {
+      branch("test \"${X+a}${Y+b}\" != z"),
+      branch("test \"${X+a}${Y+a}\" = \"${Y+a}${X+a}\""),
+      branch("test \"1${X:+2}${Y:+3}\" -ge 1"),
+      "case \"${X+a}${Y+b}\" in ''|a|b|ab) cat p/yes;; *) cat p/no;; esac",
+      "case ${X+a}${Y+b} in ''|a|b|ab) cat p/yes;; *) cat p/no;; esac",
+      branch("test \"${X+a}${Y+b}\" != \"${Y+b}${Z+a}z\""),
+  };
+  for (const auto &source : positive) {
+    if (parse(source, nullptr, 0, true) != SHELL_DEP_OK ||
+        !paths_are({"/workspace/p/yes"}))
+      return fail("multi-axis category proof", source);
+    bool abstract_value = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op.value_kind != SHELL_SAIR_VALUE_EXACT) {
+        if (op.value || op.value_len)
+          return fail("multi-axis invented bytes", source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("multi-axis lost abstract value", source);
+    for (const char *x : {static_cast<const char *>(nullptr), "", "-n"})
+      for (const char *y : {static_cast<const char *>(nullptr), "", " x y "})
+        for (const char *z : {static_cast<const char *>(nullptr), "", "v"}) {
+          const shell_dep_entry_scalar_t facts[] = {
+              {"X",
+               x,
+               1,
+               x ? static_cast<uint32_t>(strlen(x)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}},
+              {"Y",
+               y,
+               1,
+               y ? static_cast<uint32_t>(strlen(y)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}},
+              {"Z",
+               z,
+               1,
+               z ? static_cast<uint32_t>(strlen(z)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}}};
+          if (parse(source, facts, 3, false) != SHELL_DEP_OK ||
+              !paths_are({"/workspace/p/yes"}))
+            return fail("multi-axis concrete refinement", source);
+        }
+  }
+  const std::string uncertain[] = {
+      branch("test \"${X+a}${Y+b}\" = ab"),
+      branch("test \"${X+a}${Y+b}\" = \"${Y+b}${X+a}\""),
+      branch("test \"${X+a}${Y+a}\" = \"${X+a}${Z+a}\""),
+      branch("test \"1${X:+2}${Y:+x}\" -ge 1"),
+      branch("test \"${X:+2}${Y:+3}\" -ge 0"),
+      branch("test ${X+a}${Y+b} != z"),
+      branch("test -z \"${X+a}\" -o -n \"${X+-a}\""),
+      branch("test \"${X+a}${Y+b}${Z+c}\" != z"),
+      "case \"${X+a}${Y+b}\" in a) cat p/yes;; *) cat p/no;; esac",
+  };
+  for (const auto &source : uncertain)
+    if (parse(source, nullptr, 0, true) == SHELL_DEP_OK || !unpublished())
+      return fail("multi-axis uncertainty or incompatible edges", source);
+
+  const shell_dep_entry_scalar_t nullish[] = {
+      {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+      {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}}};
+  struct exact_fixture {
+    std::string source;
+    std::vector<std::string> paths;
+  };
+  const exact_fixture exact[] = {
+      {"cat \"p/${X+a}${X-a}${Y+b}${Y-b}\"", {"/workspace/p/ab"}},
+      {"cat p/${X+a}${X-a}${Y+b}${Y-b}", {"/workspace/p/ab"}},
+      {"for Z in \"${X+a}${X-a}${Y+b}${Y-b}\"; do cat \"p/$Z\"; done",
+       {"/workspace/p/ab"}},
+      {"case ${X+a}${X-a}${Y+b}${Y-b} in ab) cat p/yes;; *) cat p/no;; esac",
+       {"/workspace/p/yes"}},
+      {"for Z in a b; do cat \"p/${X+a}${X-a}${Y+b}${Y-b}\"; "
+       "for Y in z; do :; done; done",
+       {"/workspace/p/ab", "/workspace/p/abz"}},
+      {branch("test \"${X+a}${X-a}${Y+b}${Y-b}\" = ab"), {"/workspace/p/yes"}},
+  };
+  for (const auto &f : exact) {
+    if (parse(f.source, nullish, 2, false) != SHELL_DEP_OK ||
+        !paths_are(f.paths) ||
+        (graph.status & (SHELL_DEP_STATUS_ABSTRACT_ARGV |
+                         SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)))
+      return fail("multi-axis common exact output", f.source);
+    for (const char *x : {static_cast<const char *>(nullptr), ""})
+      for (const char *y : {static_cast<const char *>(nullptr), ""}) {
+        const shell_dep_entry_scalar_t facts[] = {
+            {"X", x, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}},
+            {"Y", y, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}}};
+        if (parse(f.source, facts, 2, false) != SHELL_DEP_OK ||
+            !paths_are(f.paths))
+          return fail("multi-axis exact concrete refinement", f.source);
+      }
+  }
+  if (parse(exact[0].source, nullish, 2, false) != SHELL_DEP_OK ||
+      !paths_are(exact[0].paths))
+    return fail("multi-axis weakening fixture", exact[0].source);
+  const shell_dep_entry_scalar_t weakened[] = {
+      nullish[0], {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
+  shell_dep_graph_t weakened_graph = graph;
+  weakened_graph.entry_scalars = weakened;
+  if (shell_dep_graph_validate(&weakened_graph).valid)
+    return fail("multi-axis common field survived weakening", exact[0].source);
+  const std::string ordered = "cat \"p/${X+a}${Y+b}${X-a}${Y-b}\"";
+  if (parse(ordered, nullish, 2, false) == SHELL_DEP_OK || !unpublished())
+    return fail("multi-axis nonconstant field admitted", ordered);
+  for (size_t n : {128u, 129u}) {
+    std::string a(128, 'a'), b(n, 'b');
+    std::string source = "for Z in \"${X+" + a + "}${X-" + a + "}${Y+" + b +
+                         "}${Y-" + b + "}\"; do cat \"p/$Z\"; done";
+    if (n == 128) {
+      if (parse(source, nullish, 2, false) != SHELL_DEP_OK ||
+          !paths_are({"/workspace/p/" + a + b}))
+        return fail("multi-axis output at byte bound", source);
+    } else if (parse(source, nullish, 2, false) == SHELL_DEP_OK ||
+               !unpublished())
+      return fail("multi-axis output beyond byte bound", source);
+  }
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          uncertain[0].data(), uncertain[0].size(), "/workspace", &limits,
+          nullptr, 0, &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operations ||
+      graph.entry_scalars || !shell_dep_graph_validate(&graph).valid)
+    return fail("multi-axis unknown entry fallback", uncertain[0]);
+
+  // Existing pair partition API must still cover every feasible tuple
+  // without merging mutually exclusive resource observations.
+  constexpr size_t capacity = SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  shell_dep_entry_partition_key_t keys[2] = {{"X", 1}, {"Y", 1}};
+  size_t count = 0;
+  const std::string finite = "cat \"p/x${X+a}${X:+b}/y${Y+c}${Y:+d}/file\"";
+  if (parse(finite, nullptr, 0, false) == SHELL_DEP_OK ||
+      shell_dep_graph_parse_entry_partition_pair(
+          finite.data(), finite.size(), "/workspace", caps, nullptr, 0, keys,
+          cases.data(), &count) != SHELL_DEP_OK ||
+      count != capacity)
+    return fail("multi-axis finite partition", finite);
+  unsigned seen = 0;
+  const char *xs[] = {"x", "xa", "xab"};
+  const char *ys[] = {"y", "yc", "ycd"};
+  for (size_t i = 0; i < count; ++i) {
+    const auto &item = cases[i];
+    unsigned x = 3, y = 3;
+    for (size_t j = 0; j < item.graph.entry_scalar_count; ++j) {
+      const auto &fact = item.graph.entry_scalars[j];
+      unsigned cat = fact.kind == SHELL_DEP_SCALAR_NONEMPTY ? 2
+                     : !fact.value                          ? 0
+                     : fact.value_len                       ? 2
+                                                            : 1;
+      if (std::string(fact.name, fact.name_len) == "X")
+        x = cat;
+      if (std::string(fact.name, fact.name_len) == "Y")
+        y = cat;
+    }
+    std::vector<std::string> paths;
+    if (x >= 3 || y >= 3 || (seen & (1u << (x + 3 * y))) ||
+        item.graph.entry_scalars != item.facts ||
+        !shell_dep_graph_validate(&item.graph).valid ||
+        !predicate_paths(item.graph, paths) ||
+        paths != std::vector<std::string>{std::string("/workspace/p/") + xs[x] +
+                                          "/" + ys[y] + "/file"})
+      return fail("multi-axis partition coverage and paths", finite);
+    seen |= 1u << (x + 3 * y);
+  }
+  if (seen != 511u)
+    return fail("multi-axis missing feasible tuple", finite);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -4997,6 +5212,7 @@ int main() {
       !abstract_transforms_and_partitions(workspace) ||
       !correlated_nullness_partitions(workspace) ||
       !category_value_projections(workspace) ||
+      !multi_axis_category_projections(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

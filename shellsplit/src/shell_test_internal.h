@@ -120,12 +120,25 @@ bool shell_test_is_pure_scalar(const shell_test_program_t *program)
 /* Exact *outputs* for individual scalar categories. Never substitute a
  * representative nonempty input. The byte cap keeps refinement independent
  * of the size of an environment value, including in graph validation. */
-enum { SHELL_TEST_CATEGORY_VALUE_BYTES = 256 };
+enum {
+  SHELL_TEST_CATEGORY_VALUE_BYTES = 256,
+  SHELL_TEST_CATEGORY_VALUE_AXES = 2,
+  SHELL_TEST_CATEGORY_VALUE_COUNT = 9,
+};
 typedef struct {
-  unsigned states;
-  uint16_t lengths[3];
-  char bytes[3][SHELL_TEST_CATEGORY_VALUE_BYTES];
+  /* Base 3, first axis least significant. Domain includes every feasible
+   * tuple; states marks those with proved exact outputs. */
+  unsigned domain, states, axis_count;
+  shell_dep_scalar_literal_t names[SHELL_TEST_CATEGORY_VALUE_AXES];
+  unsigned categories[SHELL_TEST_CATEGORY_VALUE_AXES];
+  uint16_t lengths[SHELL_TEST_CATEGORY_VALUE_COUNT];
+  char bytes[SHELL_TEST_CATEGORY_VALUE_COUNT][SHELL_TEST_CATEGORY_VALUE_BYTES];
 } shell_test_category_values_t;
+
+static inline SHELL_NONNULL(1) bool shell_test_category_complete(
+    const shell_test_category_values_t *v) {
+  return v->domain && v->states == v->domain;
+}
 
 typedef struct {
   const void *identity; /* Same current scalar, not just the same fact kind. */

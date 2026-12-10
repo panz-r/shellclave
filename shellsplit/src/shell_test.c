@@ -1072,12 +1072,18 @@ static unsigned test_evaluate_correlated_states(
    * there is no explicit -v predicate. All choices remain abstract; a
    * selected category is not a representative string. */
   unsigned axis_of[SHELL_DEP_MAX_TOKENS] = {0};
+  unsigned grid_axis[SHELL_DEP_MAX_TOKENS][SHELL_TEST_CATEGORY_VALUE_AXES] = {
+      0};
   if (constraints)
     for (unsigned w = 0; w < program->word_count; ++w) {
       const shell_test_abstract_constraint_t *c = &constraints[w];
       if (c->scalar_states)
         axis_of[w] = test_correlated_state_axis(&state, c->scalar_name,
                                                 c->scalar_states);
+      const shell_test_category_values_t *v = &c->category_values;
+      for (unsigned i = 0; i < v->axis_count; ++i)
+        grid_axis[w][i] =
+            test_correlated_state_axis(&state, v->names[i], v->categories[i]);
     }
   if (state.overflow || !state.count)
     return initial;
@@ -1104,26 +1110,30 @@ static unsigned test_evaluate_correlated_states(
       memcpy(refined, constraints, program->word_count * sizeof(*refined));
       memcpy(words, program->words, program->word_count * sizeof(*words));
       selected_program.words = words;
-      for (unsigned w = 0; w < program->word_count; ++w)
+      for (unsigned w = 0; w < program->word_count; ++w) {
         if (axis_of[w]) {
           refined[w].scalar_states = state.axes[axis_of[w] - 1].selected;
           if (refined[w].finite)
             refined[w].finite_states = refined[w].scalar_states;
-          const shell_test_category_values_t *v =
-              &constraints[w].category_values;
-          if (!words[w].known && (v->states & refined[w].scalar_states)) {
-            unsigned slot =
-                refined[w].scalar_states == SHELL_TEST_SCALAR_ABSENT  ? 0u
-                : refined[w].scalar_states == SHELL_TEST_SCALAR_EMPTY ? 1u
-                                                                      : 2u;
+        }
+        const shell_test_category_values_t *v = &constraints[w].category_values;
+        if (!words[w].known && v->axis_count) {
+          unsigned slot = 0, stride = 1;
+          for (unsigned i = 0; i < v->axis_count; ++i) {
+            unsigned selected = state.axes[grid_axis[w][i] - 1].selected;
+            slot += stride * (selected == SHELL_TEST_SCALAR_ABSENT  ? 0u
+                              : selected == SHELL_TEST_SCALAR_EMPTY ? 1u
+                                                                    : 2u);
+            stride *= 3;
+          }
+          if (v->states & (1u << slot)) {
             if (!shell_source_work_charge(v->lengths[slot]))
               return SHELL_TEST_ERROR_RESULT;
-            /* These are exact OUTPUT bytes for the selected category,
-             * not a concrete witness for its unknown input. The already
-             * established grammar is never reparsed using these bytes. */
+            /* Exact output for this shared tuple, not a witness input. */
             shell_test_set_value(&words[w], v->bytes[slot], v->lengths[slot]);
           }
         }
+      }
     }
     outcomes |=
         evaluate(&selected_program, test_correlated_state_lookup, &state,
@@ -1152,13 +1162,13 @@ unsigned shell_test_evaluate_abstract(
     return SHELL_TEST_ERROR_RESULT;
   /* Numeric operands need complete category projections. A nonnumeric
    * output in any feasible category is still an argument error, never a
-   * false predicate. Only the existing fixed grammar can consume them. */
+   * false predicate. Only an independently established grammar can consume
+   * them. */
   uint64_t finite_numeric = 0;
   for (unsigned w = 0; w < program->word_count; ++w) {
     uint64_t bit = UINT64_C(1) << w;
     const shell_test_abstract_constraint_t *c = &constraints[w];
-    if ((abstract & bit) && c->scalar_states &&
-        c->category_values.states == c->scalar_states)
+    if ((abstract & bit) && shell_test_category_complete(&c->category_values))
       finite_numeric |= bit;
   }
   if (!pure_scalar_program(program, abstract, finite_numeric))
