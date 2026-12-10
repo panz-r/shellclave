@@ -2444,6 +2444,90 @@ static bool final_backslash_combined_redirect(void) {
   return true;
 }
 
+/* Public iterators keep their continuation facts in their own borrowed
+ * workspace. Independent parses, including a failed one, must neither
+ * invalidate these facts nor leak a resource failure into a later call. */
+static bool same_lexical_token(const shell_token_t *a, const shell_token_t *b) {
+  return a->type == b->type && a->start == b->start && a->length == b->length &&
+         a->position == b->position && a->is_quoted == b->is_quoted &&
+         a->is_escaped == b->is_escaped && a->group_depth == b->group_depth &&
+         a->group_kinds == b->group_kinds;
+}
+
+static bool interleaved_source_workspaces(void) {
+  static const char *const sources[] = {
+      "a[1]=x; b[2]=y; c[3]=z; d[4]=a; e[5]=b; f[6]=c; g[7]=d; "
+      "h[8]=e; i[9]=f; echo ${j[1]} $(echo x); cat <<Q\nhello\nQ\necho after",
+      "cat <<'EOF'\n[[]]\nEOF\n a[1 + $(echo 2)]=x; [[ x == x ]]; echo "
+      "'\303\251'",
+  };
+  enum { inputs = sizeof(sources) / sizeof(*sources), capacity = 128 };
+  shell_tokenizer_state_t states[inputs];
+  shell_limits_t limits[inputs];
+  shell_token_t reference[inputs][capacity];
+  unsigned char *storage[inputs] = {0};
+  size_t lengths[inputs], counts[inputs] = {0};
+  bool ok = true;
+  for (size_t i = 0; i < inputs && ok; ++i) {
+    lengths[i] = strlen(sources[i]);
+    limits[i] = SHELL_LIMITS_DEFAULT;
+    limits[i].strict_mode = true;
+    if (!shell_source_workspace_size(lengths[i], &limits[i].workspace_size)) {
+      ok = false;
+      break;
+    }
+    storage[i] = malloc(limits[i].workspace_size + 1);
+    if (!storage[i]) {
+      ok = false;
+      break;
+    }
+    /* The public sizing contract permits arbitrary workspace alignment. */
+    limits[i].workspace = storage[i] + 1;
+    shell_tokenizer_state_t sequential;
+    ok = shell_tokenizer_init(&sequential, sources[i], lengths[i], &limits[i]);
+    while (ok && counts[i] < capacity - 1 &&
+           shell_tokenizer_next(&sequential, &reference[i][counts[i]]))
+      ++counts[i];
+    ok = ok && counts[i] > 0 && counts[i] < capacity - 1 &&
+         !sequential.heredoc_error && sequential.position == lengths[i] &&
+         shell_tokenizer_init(&states[i], sources[i], lengths[i], &limits[i]);
+  }
+  /* A source with more bracket candidates than the private inline index
+   * must exhaust that index when analyzed without a larger workspace. */
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_parse_result_t parsed;
+  for (size_t k = 0; k < capacity && ok; ++k) {
+    bool active = false;
+    for (size_t i = 0; i < inputs && ok; ++i) {
+      shell_token_t token;
+      memset(&token, 0xa5, sizeof(token));
+      bool found = shell_tokenizer_next(&states[i], &token);
+      active |= found;
+      size_t expected = k < counts[i] ? k : counts[i];
+      ok = found == (k < counts[i]) && !states[i].heredoc_error &&
+           same_lexical_token(&token, &reference[i][expected]);
+      if (!ok)
+        break;
+      ok = shell_parse_fast(sources[0], lengths[0], &strict, &parsed) ==
+               SHELL_ETRUNC &&
+           parsed.count == 0 && (parsed.status & SHELL_STATUS_TRUNCATED) &&
+           shell_parse_draft(sources[0], lengths[0], &strict, &draft) ==
+               SHELL_SOURCE_TRUNCATED &&
+           draft.prefix_length == 0 &&
+           shell_parse_fast(":", 1, &strict, &parsed) == SHELL_OK &&
+           parsed.count == 1;
+    }
+    /* Include repeated exhaustion of both iterators. */
+    if (!active && k > counts[0] && k > counts[1])
+      break;
+  }
+  for (size_t i = 0; i < inputs; ++i)
+    free(storage[i]);
+  CHECK(ok);
+  return true;
+}
+
 static bool public_conditional_lexical_limit(void) {
   /* A complete source may exhaust either the node inventory or the parser's
    * recursion depth. Neither is ordinary lexical end-of-input. */
@@ -15465,6 +15549,7 @@ int main(void) {
        diagnostic_unfinished_herestring_ranges},
       {"final backslash here-string ranges", final_backslash_herestring_ranges},
       {"final backslash combined redirect", final_backslash_combined_redirect},
+      {"interleaved source workspaces", interleaved_source_workspaces},
       {"public conditional lexical limit", public_conditional_lexical_limit},
       {"final backslash legacy output", final_backslash_legacy_output},
       {"final backslash group here-string features",
