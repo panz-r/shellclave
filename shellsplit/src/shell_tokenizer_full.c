@@ -5626,7 +5626,10 @@ static SHELL_NONNULL(1) shell_error_t
          * the standalone `!` and remains an error in this position. */
         size_t logical_end = shell_source_skip_escaped_line_endings(
             input, input_length, token.position + token.length);
-        if (draft && can_append && logical_end == input_length) {
+        if (draft && can_append &&
+            (logical_end == input_length ||
+             shell_source_pending_process_opener(input, input_length,
+                                                 logical_end))) {
           draft->need = SHELL_SOURCE_NEEDS_COMMAND;
           draft->incomplete_at = (uint32_t)token.position;
           return SHELL_OK;

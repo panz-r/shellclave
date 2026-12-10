@@ -515,10 +515,12 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   /* A new header inherits its enclosing group's list role. */
 #define PLACE_IN_LIST(id)                                                      \
   do {                                                                         \
-    if ((id) != UINT32_MAX && group_count && group_role[group_count - 1]) {    \
-      collector->headers[(id)].role = group_role[group_count - 1];             \
-      collector->headers[(id)].arm = group_arm[group_count - 1];               \
+    if ((id) != UINT32_MAX && group_count) {                                   \
       group_has_stage[group_count - 1] = true;                                 \
+      if (group_role[group_count - 1]) {                                       \
+        collector->headers[(id)].role = group_role[group_count - 1];           \
+        collector->headers[(id)].arm = group_arm[group_count - 1];             \
+      }                                                                        \
     }                                                                          \
   } while (0)
   /* An argv-less timed stage keeps a header with no words. */
@@ -624,7 +626,21 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         break;
       }
     }
+    /* A received-final brace can still grow into a command word when the
+     * innermost list needs a stage. Do not pop the diagnostic container in
+     * that case: the list grammar's appendable-closer path keeps it open. */
     bool structural = !shell_token_is_literal(&token);
+    if (structural && token.type == SHELL_TOKEN_GROUP_END &&
+        source[start] == '}' && group_count && current == UINT32_MAX &&
+        (group_kind[top] != SHELL_GROUP_NONE ||
+         source[collector->headers[groups[top]].source.start - base] != '{' ||
+         !group_has_stage[top] || continuation ||
+         pending_prefix_stage == start)) {
+      size_t following = shell_source_logical_following(source, length, start);
+      if (following == length ||
+          shell_source_pending_process_opener(source, length, following))
+        structural = false;
+    }
     bool newline = token.type == SHELL_TOKEN_SEMICOLON && token.length == 1 &&
                    token.start[0] == '\n';
     if (structural && (token.type == SHELL_TOKEN_GROUP_START ||
@@ -639,6 +655,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         return false;
       PLACE_IN_LIST(current);
       group_kind[group_count] = SHELL_GROUP_NONE;
+      group_has_stage[group_count] = false;
       group_role[group_count] = SHELL_RANGE_ROLE_NONE;
       /* Until a closer is collected, the open container owns the received
        * suffix, even if a nested parse fails before the normal EOF cleanup. */
@@ -762,6 +779,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       PLACE_IN_LIST(id);
       empty_time = false;
       group_kind[group_count] = SOURCE_GROUP_LOOP;
+      group_has_stage[group_count] = false;
       group_role[group_count] =
           for_list ? SHELL_RANGE_ROLE_NONE : SHELL_RANGE_ROLE_CONDITION;
       group_arm[group_count] = 0;
@@ -832,7 +850,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     }
     if (structure && inside_loop &&
         (structure->kind == SHELL_KEYWORD_DO ||
-         structure->kind == SHELL_KEYWORD_DONE)) {
+         structure->kind == SHELL_KEYWORD_DONE) &&
+        /* A received-final marker in the wrong phase or at a missing stage
+         * can still acquire a suffix and become an ordinary command word. */
+        !(keyword_end == length && current == UINT32_MAX &&
+          ((structure->kind == SHELL_KEYWORD_DONE) !=
+               (group_role[top] == SHELL_RANGE_ROLE_NONE) ||
+           !group_has_stage[top] || continuation ||
+           pending_prefix_stage == start))) {
       bool closing = structure->kind == SHELL_KEYWORD_DONE;
       FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);
@@ -842,6 +867,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         header_finish(collector, current, base + keyword_end);
       } else {
         group_role[top] = SHELL_RANGE_ROLE_NONE;
+        group_has_stage[top] = false;
       }
       covered = keyword_end;
       shell_tokenizer_case_boundary(&lexer, covered, !closing);
@@ -936,6 +962,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         structure && structure->kind == SHELL_KEYWORD_FI &&
         keyword_end == length && inside_if &&
         group_has_stage[group_count - 1] && !continuation &&
+        pending_prefix_stage != start &&
         (group_role[group_count - 1] == SHELL_RANGE_ROLE_THEN ||
          group_role[group_count - 1] == SHELL_RANGE_ROLE_ELSE);
     if (structure &&
@@ -1302,13 +1329,15 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
   if (status != SHELL_SOURCE_COMPLETE && collector->redirects)
     header_retain_received_extents(collector, first_header, first_heredoc);
   if (status == SHELL_SOURCE_INCOMPLETE &&
-      body->grammar.need == SHELL_SOURCE_NEEDS_GROUP) {
-    /* A received final keyword can look like a closer during collection
-     * even though grammar still requires a list before it. */
+      (body->grammar.need == SHELL_SOURCE_NEEDS_GROUP ||
+       body->grammar.need == SHELL_SOURCE_NEEDS_COMMAND)) {
+    /* A received final keyword can look like a closer or a complete word
+     * during collection even though grammar still requires a stage. */
     size_t opening = body->base + body->grammar.incomplete_at;
+    bool compound = body->grammar.need == SHELL_SOURCE_NEEDS_GROUP;
     for (uint32_t h = first_header; h < collector->header_count; ++h) {
       shell_source_header_t *header = &collector->headers[h];
-      if (header->compound && header->source.start == opening) {
+      if (header->compound == compound && header->source.start == opening) {
         header->complete = false;
         break;
       }
