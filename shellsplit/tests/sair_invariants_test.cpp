@@ -510,10 +510,10 @@ bool entry_boundaries(arena &workspace) {
   if (!workspace.limits(4096, limits))
     return false;
   const shell_dep_entry_scalar_t facts[] = {
-      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT},
-      {"EMPTY", "", 5, 0, SHELL_DEP_SCALAR_EXACT},
-      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT},
-      {"x", "initial", 1, 7, SHELL_DEP_SCALAR_EXACT}};
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"EMPTY", "", 5, 0, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"x", "initial", 1, 7, SHELL_DEP_SCALAR_EXACT, 0, {}}};
   shell_dep_graph_t graph;
   auto parse = [&](const std::string &source,
                    const shell_dep_entry_scalar_t *entry, size_t count,
@@ -617,19 +617,19 @@ bool entry_boundaries(arena &workspace) {
              nullptr, 0, SHELL_DEP_OK, {"/workspace/p/a"}, limits))
     return false;
   const shell_dep_entry_scalar_t bad[] = {
-      {"1x", "a", 2, 1, SHELL_DEP_SCALAR_EXACT},
-      {"PATH", "a", 4, 1, SHELL_DEP_SCALAR_EXACT},
-      {"IFS", "a", 3, 1, SHELL_DEP_SCALAR_EXACT},
-      {"RANDOM", "1", 6, 1, SHELL_DEP_SCALAR_EXACT},
-      {"x", nullptr, 1, 1, SHELL_DEP_SCALAR_EXACT},
-      {"x", "a\0b", 1, 3, SHELL_DEP_SCALAR_EXACT},
-      {nullptr, "a", 1, 1, SHELL_DEP_SCALAR_EXACT}};
+      {"1x", "a", 2, 1, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"PATH", "a", 4, 1, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"IFS", "a", 3, 1, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"RANDOM", "1", 6, 1, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"x", nullptr, 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"x", "a\0b", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {nullptr, "a", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}}};
   for (const auto &fact : bad)
     if (!parse(choice, &fact, 1, SHELL_DEP_EINPUT, {}, limits))
       return false;
   const shell_dep_entry_scalar_t duplicate[] = {
-      {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT},
-      {"x", "b", 1, 1, SHELL_DEP_SCALAR_EXACT}};
+      {"x", "a", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"x", "b", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}}};
   if (!parse(choice, duplicate, 2, SHELL_DEP_EINPUT, {}, limits) ||
       !parse(choice, facts, 0, SHELL_DEP_EINPUT, {}, limits) ||
       !parse(choice, nullptr, 1, SHELL_DEP_EINPUT, {}, limits) ||
@@ -728,10 +728,10 @@ bool entry_extensions(arena &workspace) {
   if (!workspace.limits(4096, limits))
     return false;
   const shell_dep_entry_scalar_t facts[] = {
-      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT},
-      {"EMPTY", "", 5, 0, SHELL_DEP_SCALAR_EXACT},
-      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT},
-      {"x", "initial", 1, 7, SHELL_DEP_SCALAR_EXACT}};
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"EMPTY", "", 5, 0, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"x", "initial", 1, 7, SHELL_DEP_SCALAR_EXACT, 0, {}}};
   shell_dep_graph_t graph;
   shell_analysis_ir_t ir;
   const std::string source =
@@ -846,8 +846,8 @@ bool entry_extensions(arena &workspace) {
       !fallback(choice, facts + 1, 3, tiny, SHELL_DEP_ETRUNC,
                 SHELL_DEP_ENTRY_NONE))
     return false;
-  const shell_dep_entry_scalar_t bad = {"IFS", "x", 3, 1,
-                                        SHELL_DEP_SCALAR_EXACT};
+  const shell_dep_entry_scalar_t bad = {
+      "IFS", "x", 3, 1, SHELL_DEP_SCALAR_EXACT, 0, {}};
   if (!fallback(choice, &bad, 1, limits, SHELL_DEP_EINPUT,
                 SHELL_DEP_ENTRY_NONE) ||
       !fallback("for x in a; do if test -v UNKNOWN; then :; fi; done", nullptr,
@@ -890,9 +890,9 @@ bool abstract_boundaries(arena &workspace) {
   shell_dep_graph_t graph;
   shell_analysis_ir_t ir;
   const shell_dep_entry_scalar_t facts[] = {
-      {"P", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT},
-      {"N", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY},
-      {"Z", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH}};
+      {"P", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"N", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}},
+      {"Z", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}}};
   auto exact = [&](const std::string &source,
                    const shell_dep_entry_scalar_t *entry, size_t count,
                    const std::vector<std::vector<std::string>> &expected) {
@@ -1075,10 +1075,10 @@ bool abstract_boundaries(arena &workspace) {
   }
   // Invalid abstract facts and frozen/special names must not fall back.
   const shell_dep_entry_scalar_t bad[] = {
-      {"P", "", 1, 0, SHELL_DEP_SCALAR_PRESENT},
-      {"N", nullptr, 1, 1, SHELL_DEP_SCALAR_NONEMPTY},
-      {"Z", "a", 1, 1, SHELL_DEP_SCALAR_NULLISH},
-      {"GLOBIGNORE", nullptr, 10, 0, SHELL_DEP_SCALAR_PRESENT}};
+      {"P", "", 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"N", nullptr, 1, 1, SHELL_DEP_SCALAR_NONEMPTY, 0, {}},
+      {"Z", "a", 1, 1, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+      {"GLOBIGNORE", nullptr, 10, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
   for (const auto &fact : bad) {
     memset(&graph, 0xa5, sizeof(graph));
     analysis = SHELL_DEP_ENTRY_EXACT;
@@ -1184,13 +1184,13 @@ bool entry_partitions() {
   if (!run(source, nullptr, 0, "MODE", limits, SHELL_DEP_OK, {0, 1, 2}))
     return false;
   const shell_dep_entry_scalar_t entry[] = {
-      {"OTHER", "keep", 5, 4, SHELL_DEP_SCALAR_EXACT},
-      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT},
-      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NULLISH},
-      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY},
-      {"MODE", "known", 4, 5, SHELL_DEP_SCALAR_EXACT},
-      {"MODE", "", 4, 0, SHELL_DEP_SCALAR_EXACT},
-      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_EXACT}};
+      {"OTHER", "keep", 5, 4, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}},
+      {"MODE", "known", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", "", 4, 0, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_EXACT, 0, {}}};
   if (!run(source, entry, 2, "MODE", limits, SHELL_DEP_OK, {1, 2}) ||
       cases[0].facts[0].value != entry[0].value ||
       !run(source, entry + 2, 1, "MODE", limits, SHELL_DEP_OK, {0, 1}) ||
@@ -1204,7 +1204,8 @@ bool entry_partitions() {
   // the abstract analysis. Check whitespace and glob metacharacters too.
   for (const char *v : {"private value", "*", "$literal", "é"}) {
     shell_dep_entry_scalar_t witness = {
-        "MODE", v, 4, static_cast<uint32_t>(strlen(v)), SHELL_DEP_SCALAR_EXACT};
+        "MODE", v, 4, static_cast<uint32_t>(strlen(v)), SHELL_DEP_SCALAR_EXACT,
+        0,      {}};
     if (!run(source, &witness, 1, "MODE", limits, SHELL_DEP_OK, {2}) ||
         cases[0].facts[0].value != v)
       return false;
@@ -1553,17 +1554,22 @@ bool entry_partition_pairs() {
            true))
     return false;
   const shell_dep_entry_scalar_t facts[] = {
-      {"KEEP", "keep", 4, 4, SHELL_DEP_SCALAR_EXACT},
-      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT},
-      {"REGION", nullptr, 6, 0, SHELL_DEP_SCALAR_NULLISH}};
+      {"KEEP", "keep", 4, 4, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"REGION", nullptr, 6, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}}};
   if (!run(source, facts, 3, SHELL_DEP_OK, {3, 4, 6, 7}) ||
       !run(source, facts, 2, SHELL_DEP_OK, {3, 4, 5, 6, 7, 8}))
     return false;
   for (const char *v : {"private value", "*", "$literal", "é"}) {
     shell_dep_entry_scalar_t witness[] = {
-        {"MODE", v, 4, static_cast<uint32_t>(strlen(v)),
-         SHELL_DEP_SCALAR_EXACT},
-        {"REGION", "", 6, 0, SHELL_DEP_SCALAR_EXACT}};
+        {"MODE",
+         v,
+         4,
+         static_cast<uint32_t>(strlen(v)),
+         SHELL_DEP_SCALAR_EXACT,
+         0,
+         {}},
+        {"REGION", "", 6, 0, SHELL_DEP_SCALAR_EXACT, 0, {}}};
     if (!run(source, witness, 2, SHELL_DEP_OK, {7}) ||
         cases[0].facts[0].value != v)
       return false;
@@ -1633,8 +1639,10 @@ bool transformed_entry_guards(arena &workspace) {
       {"${MODE: 1 : 2 }", SHELL_DEP_SCALAR_EXACT, "abcde", "bc"}};
   for (const auto &f : fixtures) {
     shell_dep_entry_scalar_t fact = {
-        "MODE", f.value, 4,
-        static_cast<uint32_t>(f.value ? strlen(f.value) : 0), f.kind};
+        "MODE", f.value,
+        4,      static_cast<uint32_t>(f.value ? strlen(f.value) : 0),
+        f.kind, 0,
+        {}};
     const std::string source = std::string("if test -n \"") + f.expression +
                                "\"; then cat p/yes; else cat p/no; fi";
     projection actual;
@@ -1880,9 +1888,14 @@ bool dynamic_entry_guards(arena &workspace) {
     const std::string source =
         std::string("if ") + f.guard + "; then cat p/yes; else cat p/no; fi";
     shell_dep_entry_scalar_t facts[] = {
-        {"MODE", f.value, 4,
-         static_cast<uint32_t>(f.value ? strlen(f.value) : 0), f.kind},
-        {"REGION", nullptr, 6, 0, SHELL_DEP_SCALAR_PRESENT}};
+        {"MODE",
+         f.value,
+         4,
+         static_cast<uint32_t>(f.value ? strlen(f.value) : 0),
+         f.kind,
+         0,
+         {}},
+        {"REGION", nullptr, 6, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
     size_t stages;
     projection actual;
     const std::vector<std::vector<std::string>> expected = {
@@ -1947,9 +1960,13 @@ bool dynamic_entry_guards(arena &workspace) {
     for (const char *v : {"!", ")", "-a", "-v", "="}) {
       const std::string source =
           "if " + guard + "; then cat p/yes; else cat p/no; fi";
-      shell_dep_entry_scalar_t fact = {"MODE", v, 4,
+      shell_dep_entry_scalar_t fact = {"MODE",
+                                       v,
+                                       4,
                                        static_cast<uint32_t>(strlen(v)),
-                                       SHELL_DEP_SCALAR_EXACT};
+                                       SHELL_DEP_SCALAR_EXACT,
+                                       0,
+                                       {}};
       if (shell_dep_graph_parse_entry_ir(source.data(), source.size(),
                                          "/workspace", &limits, &fact, 1,
                                          &graph, &ir) == SHELL_DEP_OK ||
@@ -1964,8 +1981,8 @@ bool dynamic_entry_guards(arena &workspace) {
         "test -n \"${MODE:2:-4}\""}) {
     const std::string source =
         "if " + guard + "; then cat p/yes; else cat p/no; fi";
-    shell_dep_entry_scalar_t fact = {"MODE", "build", 4, 5,
-                                     SHELL_DEP_SCALAR_EXACT};
+    shell_dep_entry_scalar_t fact = {
+        "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
     if (shell_dep_graph_parse_entry_ir(source.data(), source.size(),
                                        "/workspace", &limits, &fact, 1, &graph,
                                        &ir) == SHELL_DEP_OK ||
@@ -1976,7 +1993,8 @@ bool dynamic_entry_guards(arena &workspace) {
   // retained scalar fact changes the same occurrence into an operator.
   const std::string source =
       "if test '(' \"$MODE\" ')'; then cat p/yes; else cat p/no; fi";
-  shell_dep_entry_scalar_t fact = {"MODE", "a", 4, 1, SHELL_DEP_SCALAR_EXACT};
+  shell_dep_entry_scalar_t fact = {"MODE", "a", 4, 1, SHELL_DEP_SCALAR_EXACT,
+                                   0,      {}};
   if (shell_dep_graph_parse_entry_ir(source.data(), source.size(), "/workspace",
                                      &limits, &fact, 1, &graph,
                                      &ir) != SHELL_DEP_OK ||
@@ -2034,11 +2052,11 @@ bool partial_predicate_boundaries(arena &workspace) {
   if (!workspace.limits(4096, limits))
     return false;
   const shell_dep_entry_scalar_t facts[] = {
-      {"TOKEN", nullptr, 5, 0, SHELL_DEP_SCALAR_NONEMPTY},
-      {"PROJECT", nullptr, 7, 0, SHELL_DEP_SCALAR_PRESENT},
-      {"UNKNOWN_VALUE", nullptr, 13, 0, SHELL_DEP_SCALAR_PRESENT},
-      {"NULLISH", nullptr, 7, 0, SHELL_DEP_SCALAR_NULLISH},
-      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT}};
+      {"TOKEN", nullptr, 5, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}},
+      {"PROJECT", nullptr, 7, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"UNKNOWN_VALUE", nullptr, 13, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"NULLISH", nullptr, 7, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT, 0, {}}};
   shell_dep_graph_t graph;
   shell_analysis_ir_t ir;
   auto empty = [&]() {
@@ -2157,7 +2175,7 @@ bool partial_predicate_boundaries(arena &workspace) {
   graph.entry_scalars = changed;
   if (shell_dep_graph_validate(&graph).valid)
     return fail("weakened entry fact accepted", source);
-  changed[0] = {"TOKEN", "private", 5, 7, SHELL_DEP_SCALAR_EXACT};
+  changed[0] = {"TOKEN", "private", 5, 7, SHELL_DEP_SCALAR_EXACT, 0, {}};
   if (shell_dep_graph_validate(&graph).valid)
     return fail("stale abstract kind accepted after refinement", source);
   graph.entry_scalars = facts;
@@ -2215,8 +2233,8 @@ bool partial_predicate_boundaries(arena &workspace) {
     }
     return true;
   };
-  const shell_dep_entry_scalar_t exact = {"TOKEN", "private", 5, 7,
-                                          SHELL_DEP_SCALAR_EXACT};
+  const shell_dep_entry_scalar_t exact = {
+      "TOKEN", "private", 5, 7, SHELL_DEP_SCALAR_EXACT, 0, {}};
   if (!fallback(facts, 5, SHELL_DEP_ENTRY_ABSTRACT, {"/workspace/p/yes"}) ||
       !fallback(&exact, 1, SHELL_DEP_ENTRY_EXACT, {"/workspace/p/yes"}) ||
       !fallback(nullptr, 0, SHELL_DEP_ENTRY_SOURCE_ONLY,
@@ -2306,8 +2324,8 @@ bool partial_predicate_partitions() {
         !check(item.graph, n / 3, n % 3))
       return fail("partial pair mixed traces", source);
   }
-  const shell_dep_entry_scalar_t project = {"PROJECT", nullptr, 7, 0,
-                                            SHELL_DEP_SCALAR_PRESENT};
+  const shell_dep_entry_scalar_t project = {
+      "PROJECT", nullptr, 7, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
   if (pair(source, limits, &project, 1) != SHELL_DEP_OK || count != 6)
     return fail("partial pair refinement product", source);
   for (size_t n = 0; n < count; ++n)
@@ -2346,9 +2364,9 @@ bool refined_predicate_boundaries(arena &workspace) {
   shell_dep_graph_t graph;
   shell_analysis_ir_t ir;
   shell_dep_entry_scalar_t facts[] = {
-      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES},
-      {"OTHER", "build", 5, 5, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES},
-      {"PROJECT", nullptr, 7, 0, SHELL_DEP_SCALAR_PRESENT}};
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES, 0, {}},
+      {"OTHER", "build", 5, 5, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}},
+      {"PROJECT", nullptr, 7, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
   auto branch = [](const std::string &guard) {
     return "if " + guard + "; then cat p/yes; else cat p/no; fi";
   };
@@ -2367,7 +2385,7 @@ bool refined_predicate_boundaries(arena &workspace) {
   for (const char *guard :
        {"test \"$MODE\" = \"$OTHER\"", "test \"$MODE\" = other",
         "test -n \"$MODE\"", "test -n \"$MODE\" -a -v PROJECT",
-        "test -n \"p/$MISSING\"", "test \"p/$MODE\" = build",
+        "test -n \"p/$MISSING\"", "test \"p/$MODE\" = p/other",
         "test \"${MODE:-other}\" = \"$MODE\"",
         "test -n \"${MISSING:-x}\" -a -v PROJECT", "test -n \"$OTHER\"; true",
         "cat \"$MODE\"; test -n \"$OTHER\"", "test -n \"${MODE:-$(echo x)}\"",
@@ -2391,7 +2409,7 @@ bool refined_predicate_boundaries(arena &workspace) {
   facts[0].value = "other";
   if (shell_dep_graph_validate(&graph).valid)
     return fail("stale exclusion proof accepted", source);
-  facts[0] = {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT};
+  facts[0] = {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
   if (shell_dep_graph_validate(&graph).valid)
     return fail("weakened exclusion proof accepted", source);
   facts[0] = original;
@@ -2439,11 +2457,12 @@ bool refined_predicate_boundaries(arena &workspace) {
     return false;
   // Validate fact shape and reject an empty or missing excluded literal.
   for (auto invalid :
-       {shell_dep_entry_scalar_t{"MODE", "", 4, 0, SHELL_DEP_SCALAR_EXCLUDES},
-        shell_dep_entry_scalar_t{"MODE", nullptr, 4, 0,
-                                 SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES},
-        shell_dep_entry_scalar_t{"MODE", "a\0b", 4, 3,
-                                 SHELL_DEP_SCALAR_EXCLUDES}}) {
+       {shell_dep_entry_scalar_t{
+            "MODE", "", 4, 0, SHELL_DEP_SCALAR_EXCLUDES, 0, {}},
+        shell_dep_entry_scalar_t{
+            "MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}},
+        shell_dep_entry_scalar_t{
+            "MODE", "a\0b", 4, 3, SHELL_DEP_SCALAR_EXCLUDES, 0, {}}}) {
     if (parse(source, &invalid, 1) != SHELL_DEP_EINPUT || !empty())
       return fail("invalid exclusion fact", source);
   }
@@ -2462,8 +2481,8 @@ bool equality_partitions() {
                              "if test \"$MODE\" = build; then cat "
                              "\"build/$file\"; else cat \"other/$file\"; fi; "
                              "else cat \"absent/$file\"; fi; done";
-  const shell_dep_entry_scalar_t keep = {"KEEP", "keep", 4, 4,
-                                         SHELL_DEP_SCALAR_EXACT};
+  const shell_dep_entry_scalar_t keep = {
+      "KEEP", "keep", 4, 4, SHELL_DEP_SCALAR_EXACT, 0, {}};
   size_t count = 42;
   auto empty = [&]() {
     for (const auto &item : cases) {
@@ -2516,13 +2535,13 @@ bool equality_partitions() {
       return fail("equality partition fact inventory", source);
   }
   const shell_dep_entry_scalar_t restrictions[] = {
-      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT},
-      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY},
-      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NULLISH},
-      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT},
-      {"MODE", "other", 4, 5, SHELL_DEP_SCALAR_EXACT},
-      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES},
-      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES}};
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", "other", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}},
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES, 0, {}},
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}}};
   const size_t counts[] = {3, 2, 2, 1, 1, 2, 1};
   const char *expected[][3] = {{"other", "build", "other"},
                                {"build", "other"},
@@ -2549,9 +2568,14 @@ bool equality_partitions() {
       cases[1].facts[0].kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
     return fail("category partition dropped exclusion", source);
   if (partition(source, limits, &restrictions[5], 1, "other", 5) !=
-          SHELL_DEP_EUNMODELED ||
-      count || !empty())
-    return fail("unrepresentable second exclusion published", source);
+          SHELL_DEP_OK ||
+      count != 3 || !check(0, "other", false) || !check(1, "other", false) ||
+      !check(2, "other", true) ||
+      cases[2].facts[0].additional_exclusion_count != 1 ||
+      std::string(cases[2].facts[0].additional_exclusions[0].value,
+                  cases[2].facts[0].additional_exclusions[0].value_len) !=
+          "other")
+    return fail("second equality refinement lost exclusion", source);
   if (partition(source, limits, nullptr, 0, "", 0) != SHELL_DEP_EINPUT ||
       count || !empty() ||
       partition(source, limits, nullptr, 0, "a\0b", 3) != SHELL_DEP_EINPUT ||
@@ -2577,6 +2601,225 @@ bool equality_partitions() {
   return true;
 }
 
+bool finite_value_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const shell_dep_scalar_literal_t literals[] = {
+      {"build", 5}, {"test", 4}, {"dev", 3}, {"stage", 5}};
+  const std::string source =
+      "for file in a b; do "
+      "if test \"${MODE:-default}\" = build; then cat \"build/$file\"; "
+      "elif test \"${MODE:-default}\" = test; then cat \"test/$file\"; "
+      "elif test \"${MODE:-default}\" = dev; then cat \"dev/$file\"; "
+      "elif test \"${MODE:-default}\" = stage; then cat \"stage/$file\"; "
+      "else cat \"other/$file\"; fi; done";
+  size_t count = 42;
+  auto empty = [&]() {
+    for (const auto &item : cases) {
+      const auto &g = item.graph;
+      if (g.node_count || g.edge_count || g.cwd_buf.len || g.entry_scalars ||
+          g.scalar_assignments || g.entry_scalar_count ||
+          g.scalar_assignment_count ||
+          (g.status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+        return false;
+      for (const auto &f : item.facts)
+        if (f.name || f.value || f.additional_exclusion_count)
+          return false;
+    }
+    return true;
+  };
+  auto partition = [&](const std::string &script,
+                       const shell_dep_limits_t *caps,
+                       const shell_dep_entry_scalar_t *facts, size_t n,
+                       const shell_dep_scalar_literal_t *values, size_t m) {
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    count = 42;
+    return shell_dep_graph_parse_abstract_entry_value_partition(
+        script.data(), script.size(), "/workspace", caps, facts, n, "MODE", 4,
+        values, m, cases.data(), &count);
+  };
+  auto check = [&](size_t i, const char *branch, bool abstract) {
+    const auto &item = cases[i];
+    const auto &g = item.graph;
+    std::vector<std::string> paths;
+    return g.entry_scalars == item.facts &&
+           shell_dep_graph_validate(&g).valid &&
+           g.status == (abstract ? SHELL_DEP_STATUS_ABSTRACT_ARGV
+                                 : SHELL_DEP_STATUS_OK) &&
+           predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{
+                        std::string("/workspace/") + branch + "/a",
+                        std::string("/workspace/") + branch + "/b"};
+  };
+  const shell_dep_entry_scalar_t keep = {
+      "KEEP", "secret", 4, 6, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  if (partition(source, limits, &keep, 1, literals, 4) != SHELL_DEP_OK ||
+      count != capacity)
+    return fail("finite partition incomplete", source);
+  const char *expected[] = {"other", "other", "build", "test",
+                            "dev",   "stage", "other"};
+  for (size_t i = 0; i < count; ++i) {
+    if (!check(i, expected[i], i == count - 1) ||
+        cases[i].graph.entry_scalar_count != 2 ||
+        std::string(cases[i].facts[0].value, cases[i].facts[0].value_len) !=
+            "secret")
+      return fail("finite partition mixed trace or lost fact", source);
+  }
+  const auto &residual = cases[capacity - 1].facts[1];
+  if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+      residual.additional_exclusion_count != 3 ||
+      std::string(residual.value, residual.value_len) != "build")
+    return fail("finite residual fact", source);
+  for (size_t j = 0; j < residual.additional_exclusion_count; ++j)
+    if (std::string(residual.additional_exclusions[j].value,
+                    residual.additional_exclusions[j].value_len) !=
+        std::string(literals[j + 1].value, literals[j + 1].value_len))
+      return fail("finite residual order", source);
+  // The old category API must retain every excluded literal in its
+  // nonempty alternative, not just the first one.
+  shell_dep_entry_scalar_t all_excluded = residual;
+  all_excluded.kind = SHELL_DEP_SCALAR_EXCLUDES;
+  if (shell_dep_graph_parse_abstract_entry_partition(
+          source.data(), source.size(), "/workspace", limits, &all_excluded, 1,
+          "MODE", 4, cases.data(), &count) != SHELL_DEP_OK ||
+      count != 2 || !check(0, "other", false) || !check(1, "other", true) ||
+      cases[1].facts[0].additional_exclusion_count != 3)
+    return fail("category partition dropped multiple exclusions", source);
+  // Existing exclusion sets narrow the feasible literal alternatives.
+  shell_dep_entry_scalar_t excluded = {
+      "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES, 1, {{"dev", 3}}};
+  if (partition(source, limits, &excluded, 1, literals, 4) != SHELL_DEP_OK ||
+      count != 4 || !check(0, "other", false) || !check(1, "test", false) ||
+      !check(2, "stage", false) || !check(3, "other", true) ||
+      cases[3].facts[0].additional_exclusion_count != 3)
+    return fail("finite partition ignores existing exclusions", source);
+  shell_dep_entry_scalar_t exact = {"MODE", "dev", 4, 3, SHELL_DEP_SCALAR_EXACT,
+                                    0,      {}};
+  if (partition(source, limits, &exact, 1, literals, 4) != SHELL_DEP_OK ||
+      count != 1 || !check(0, "dev", false))
+    return fail("finite partition widened exact fact", source);
+  // A residual outside the bounded domain cannot be silently widened.
+  const shell_dep_entry_scalar_t extra = {
+      "MODE", "legacy", 4, 6, SHELL_DEP_SCALAR_EXCLUDES, 0, {}};
+  if (partition(source, limits, &extra, 1, literals, 4) !=
+          SHELL_DEP_EUNMODELED ||
+      count || !empty())
+    return fail("finite partition exclusion limit", source);
+  const shell_dep_scalar_literal_t duplicates[] = {{"build", 5}, {"build", 5}};
+  const shell_dep_scalar_literal_t invalid[] = {{"a\0b", 3}};
+  if (partition(source, limits, nullptr, 0, duplicates, 2) !=
+          SHELL_DEP_EINPUT ||
+      count || !empty() ||
+      partition(source, limits, nullptr, 0, invalid, 1) != SHELL_DEP_EINPUT ||
+      count || !empty() ||
+      partition(source, limits, nullptr, 0, literals, 0) != SHELL_DEP_EINPUT ||
+      count || !empty())
+    return fail("invalid finite literals", source);
+  shell_source_operation_begin(source.data(), source.size());
+  shell_source_work_limit(0);
+  auto limited = partition(source, limits, nullptr, 0, literals, 4);
+  shell_source_operation_end();
+  if (limited != SHELL_DEP_ETRUNC || count || !empty())
+    return fail("finite partition work exhaustion", source);
+  shell_dep_limits_t caps[capacity];
+  memcpy(caps, limits, sizeof(caps));
+  caps[capacity - 1].max_nodes = 1;
+  if (partition(source, caps, nullptr, 0, literals, 4) != SHELL_DEP_ETRUNC ||
+      count || !empty())
+    return fail("finite partition late resource failure", source);
+  const std::string late = "if test \"${MODE:-default}\" = build; then cat "
+                           "p/yes; else cat \"${MODE:-default}\"; fi";
+  if (partition(late, limits, nullptr, 0, literals, 4) == SHELL_DEP_OK ||
+      count || !empty())
+    return fail("finite partition late semantic failure", late);
+  // The retained fact list is part of the proof, not a set of invented argv.
+  arena workspace;
+  shell_dep_limits_t single;
+  const std::string proof = "if test \"${MODE:-fallback}\" != test; then cat "
+                            "p/yes; else cat p/no; fi";
+  if (!workspace.limits(4096, single))
+    return false;
+  shell_dep_graph_t graph;
+  shell_dep_entry_scalar_t fact = {
+      "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES, 1, {{"test", 4}}};
+  auto parse = [&](const std::string &script,
+                   const shell_dep_entry_scalar_t *entry) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        script.data(), script.size(), "/workspace", &single, entry,
+        entry ? 1 : 0, &graph);
+  };
+  if (parse(proof, &fact) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("multiple exclusion proof", proof);
+  fact.additional_exclusions[0] = {"other", 5};
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("forged exclusion accepted", proof);
+  fact.additional_exclusions[0] = {"test", 4};
+  if (shell_dep_graph_parse_with_entry_scalars(proof.data(), proof.size(),
+                                               "/workspace", &single, &fact, 1,
+                                               &graph) == SHELL_DEP_OK ||
+      graph.node_count || graph.edge_count || graph.entry_scalars)
+    return fail("exact entry API admitted finite abstract proof", proof);
+  const std::string assignment =
+      "for MODE in test; do if test \"$MODE\" = test; then cat p/yes; fi; done";
+  std::vector<std::string> paths;
+  if (parse(assignment, &fact) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      graph.status != SHELL_DEP_STATUS_OK || !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/yes"})
+    return fail("exclusion survived assignment", assignment);
+  for (auto bad :
+       {shell_dep_entry_scalar_t{"MODE",
+                                 "build",
+                                 4,
+                                 5,
+                                 SHELL_DEP_SCALAR_EXCLUDES,
+                                 1,
+                                 {{"build", 5}}},
+        shell_dep_entry_scalar_t{
+            "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES, 1, {{"a\0b", 3}}},
+        shell_dep_entry_scalar_t{
+            "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES, 4, {}},
+        shell_dep_entry_scalar_t{
+            "MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 1, {{"test", 4}}}}) {
+    if (parse(proof, &bad) != SHELL_DEP_EINPUT || graph.node_count ||
+        graph.edge_count || graph.entry_scalars)
+      return fail("invalid additional exclusion", proof);
+  }
+  const char *uncertain[] = {"test \"${MODE:-test}\" != test",
+                             "test \"${UNKNOWN:+enabled}\" = enabled",
+                             "test \"${UNKNOWN+enabled}\" != ''",
+                             "test \"p/$MODE\" = p/other",
+                             "test \"p/$MODE\" = \"p/$UNKNOWN\""};
+  for (const char *guard : uncertain) {
+    std::string script =
+        std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
+    if (parse(script, &fact) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.entry_scalars)
+      return fail("uncertain finite predicate admitted", script);
+  }
+  // Unknown ENV remains unknown. The source-only path must retain both
+  // possible literal paths for a genuinely undecidable finite selector.
+  const std::string fallback = "if test \"${UNKNOWN:+enabled}\" = enabled; "
+                               "then cat p/yes; else cat p/no; fi";
+  shell_dep_entry_analysis_t analysis;
+  paths.clear();
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          fallback.data(), fallback.size(), "/workspace", &single, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/no", "/workspace/p/yes"})
+    return fail("finite selector unknown fallback", fallback);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -2594,7 +2837,8 @@ int main() {
       !replacement_limits(workspace) ||
       !partial_predicate_boundaries(workspace) ||
       !partial_predicate_partitions() ||
-      !refined_predicate_boundaries(workspace) || !equality_partitions())
+      !refined_predicate_boundaries(workspace) || !equality_partitions() ||
+      !finite_value_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
@@ -2633,7 +2877,10 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::refined_predicate_case(static_cast<uint8_t>(form),
+    if (!sair_test::finite_refinement_case(static_cast<uint8_t>(form),
+                                           static_cast<uint8_t>(form),
+                                           workspace) ||
+        !sair_test::refined_predicate_case(static_cast<uint8_t>(form),
                                            static_cast<uint8_t>(form),
                                            workspace) ||
         !sair_test::abstract_predicate_case(static_cast<uint8_t>(form),

@@ -51,7 +51,7 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   parameter_operators.txt
   process_substitution_multiple.txt
   quoted_heredoc.txt
-  sair_abstract_predicate.txt
+  sair_affix_relations.txt
   sair_ambiguous_predicate.txt
   sair_conditional_transfer.txt
   sair_constant_arithmetic.txt
@@ -61,7 +61,7 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_elif_break_both.txt
   sair_nested_replay.txt
   sair_pattern_replacements.txt
-  sair_refined_default.txt
+  sair_finite_selectors.txt
   sair_replay_failure.txt
   sair_replay_stage_limit.txt
   sair_signed_numeric.txt

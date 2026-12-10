@@ -1,0 +1,1 @@
+for x in a b; do if test "p/$x" = "q/$x"; then cat p/no; else cat p/yes; fi; done

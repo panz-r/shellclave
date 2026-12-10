@@ -1866,7 +1866,7 @@ inline bool abstract_entry_case(uint8_t form, uint8_t values,
             derived.same(seq) && seq.matches_argv(expected)) ||
            fail("abstract/refined anomaly agreement", source);
   };
-  const shell_dep_entry_scalar_t abstract = {"X", nullptr, 1, 0, kind};
+  const shell_dep_entry_scalar_t abstract = {"X", nullptr, 1, 0, kind, 0, {}};
   if (!check(abstract, observed, abstract_seq))
     return false;
   // Include non-inert bytes to ensure that no refinement's contents are
@@ -1878,8 +1878,13 @@ inline bool abstract_entry_case(uint8_t form, uint8_t values,
         (bytes && *bytes && nullish))
       continue;
     shell_dep_entry_scalar_t fact = {
-        "X", bytes, 1, static_cast<uint32_t>(bytes ? strlen(bytes) : 0),
-        SHELL_DEP_SCALAR_EXACT};
+        "X",
+        bytes,
+        1,
+        static_cast<uint32_t>(bytes ? strlen(bytes) : 0),
+        SHELL_DEP_SCALAR_EXACT,
+        0,
+        {}};
     projection refined;
     sequences concrete;
     if (!check(fact, refined, concrete) || observed.edges != refined.edges ||
@@ -2041,11 +2046,27 @@ inline bool abstract_predicate_case(uint8_t form, uint8_t values,
             "; then cat \"authenticated/$file\"; "
             "else cat \"anonymous/$file\"; fi; done";
   shell_dep_entry_scalar_t facts[] = {
-      {"TOKEN", nullptr, 5, 0,
-       present_only ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_NONEMPTY},
-      {"PROJECT", nullptr, 7, 0,
-       project_present ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT},
-      {"MODE", (values & 2) ? "build" : "other", 4, 5, SHELL_DEP_SCALAR_EXACT}};
+      {"TOKEN",
+       nullptr,
+       5,
+       0,
+       present_only ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_NONEMPTY,
+       0,
+       {}},
+      {"PROJECT",
+       nullptr,
+       7,
+       0,
+       project_present ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT,
+       0,
+       {}},
+      {"MODE",
+       (values & 2) ? "build" : "other",
+       4,
+       5,
+       SHELL_DEP_SCALAR_EXACT,
+       0,
+       {}}};
   shell_dep_limits_t limits;
   if (!workspace.limits(source.size(), limits))
     return false;
@@ -2146,8 +2167,13 @@ inline bool abstract_predicate_case(uint8_t form, uint8_t values,
   for (const char *bytes : witnesses) {
     if (!*bytes && !present_only)
       continue;
-    facts[0] = {"TOKEN", bytes, 5, static_cast<uint32_t>(strlen(bytes)),
-                SHELL_DEP_SCALAR_EXACT};
+    facts[0] = {"TOKEN",
+                bytes,
+                5,
+                static_cast<uint32_t>(strlen(bytes)),
+                SHELL_DEP_SCALAR_EXACT,
+                0,
+                {}};
     observed.clear();
     if (shell_dep_graph_parse_abstract_entry_ir(source.data(), source.size(),
                                                 "/workspace", &limits, facts, 3,
@@ -2280,9 +2306,14 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
   bool excluded = kind == SHELL_DEP_SCALAR_EXCLUDES ||
                   kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
   shell_dep_entry_scalar_t facts[] = {
-      {"PROJECT", nullptr, 7, 0,
-       project_present ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT},
-      {"X", excluded ? "build" : nullptr, 1, excluded ? 5u : 0u, kind}};
+      {"PROJECT",
+       nullptr,
+       7,
+       0,
+       project_present ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT,
+       0,
+       {}},
+      {"X", excluded ? "build" : nullptr, 1, excluded ? 5u : 0u, kind, 0, {}}};
   shell_dep_limits_t limits;
   if (!workspace.limits(source.size(), limits))
     return false;
@@ -2371,9 +2402,13 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
       continue;
     if (excluded && bytes && !strcmp(bytes, "build"))
       continue;
-    facts[1] = {"X", bytes, 1,
+    facts[1] = {"X",
+                bytes,
+                1,
                 bytes ? static_cast<uint32_t>(strlen(bytes)) : 0u,
-                SHELL_DEP_SCALAR_EXACT};
+                SHELL_DEP_SCALAR_EXACT,
+                0,
+                {}};
     observed.clear();
     auto status = shell_dep_graph_parse_entry_ir(source.data(), source.size(),
                                                  "/workspace", &limits, facts,
@@ -2401,10 +2436,20 @@ inline bool static_predicate_case(uint8_t form, uint8_t values,
   // Each entry fact is absent or present (possibly with unknown contents).
   bool a = values & 1, b = values & 2;
   shell_dep_entry_scalar_t facts[] = {
-      {"A", nullptr, 1, 0,
-       a ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT},
-      {"B", nullptr, 1, 0,
-       b ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_EXACT}};
+      {"A",
+       nullptr,
+       1,
+       0,
+       a ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT,
+       0,
+       {}},
+      {"B",
+       nullptr,
+       1,
+       0,
+       b ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_EXACT,
+       0,
+       {}}};
   std::string name = form & 16 ? "A\"\"" : "A";
   std::string guard;
   std::vector<std::string> argv, reads;
@@ -2514,8 +2559,13 @@ inline bool static_predicate_case(uint8_t form, uint8_t values,
     return false;
   if (unknown_b) {
     for (const char *v : {static_cast<const char *>(nullptr), "", "a b", "*"}) {
-      facts[1] = {"B", v, 1, static_cast<uint32_t>(v ? strlen(v) : 0),
-                  SHELL_DEP_SCALAR_EXACT};
+      facts[1] = {"B",
+                  v,
+                  1,
+                  static_cast<uint32_t>(v ? strlen(v) : 0),
+                  SHELL_DEP_SCALAR_EXACT,
+                  0,
+                  {}};
       projection refined;
       sequences concrete;
       if (!check(2, refined, concrete) || original.edges != refined.edges ||
@@ -2523,6 +2573,189 @@ inline bool static_predicate_case(uint8_t form, uint8_t values,
         return fail("decisive predicate changes under concrete refinement",
                     ex.source);
     }
+  }
+  return true;
+}
+
+/* Independent finite-domain and affix relations. The expected truth below
+ * follows from the indicated domain, not the production operand planner.
+ * Concrete refinements include grammar-looking, whitespace and empty bytes. */
+inline bool finite_refinement_case(uint8_t form, uint8_t values,
+                                   arena &workspace) {
+  shell_dep_scalar_fact_kind_t kind = SHELL_DEP_SCALAR_PRESENT;
+  bool truth = true, unknown = false, excluded = false, multiple = false;
+  std::string guard;
+  switch (form & 15) {
+  case 0:
+    guard = "test \"p/$X/s\" = \"p/${X}/s\"";
+    break;
+  case 1:
+    guard = "test \"p/$X/s\" != \"p/${X-default}/s\"";
+    truth = false;
+    break;
+  case 2:
+    guard = "test \"p/$X\" = q/file";
+    truth = false;
+    break;
+  case 3:
+    guard = "test q/file != \"$X/suffix\"";
+    break;
+  case 4:
+    guard = "test \"p/$X\" != \"q/$Y\"";
+    break;
+  case 5:
+    guard = "test \"$X/p\" = \"$Y/q\"";
+    truth = false;
+    break;
+  case 6:
+    guard = "test \"p/$X/s\" != p//s";
+    kind = SHELL_DEP_SCALAR_NONEMPTY;
+    break;
+  case 7:
+    guard = "test \"p/$X\" != p/build";
+    excluded = true;
+    break;
+  case 8:
+    guard = "test \"${X:-fallback}\" != build";
+    excluded = true;
+    break;
+  case 9:
+    guard = "test test != \"${X:-fallback}\"";
+    excluded = multiple = true;
+    break;
+  case 10:
+    guard = "test \"${X:+enabled}\" != disabled";
+    unknown = true;
+    break;
+  case 11:
+    guard = "test \"${X+enabled}\" = disabled";
+    unknown = true;
+    truth = false;
+    break;
+  case 12:
+    guard = "test \"${X-fallback}\" != disabled";
+    kind = SHELL_DEP_SCALAR_NULLISH;
+    break;
+  case 13:
+    guard = "test \"p/${X:+enabled}\" != p/disabled";
+    break;
+  case 14:
+    guard = "[ -n \"p/${X+enabled}\" ]";
+    unknown = true;
+    break;
+  default:
+    guard = "test \"$X\" != test";
+    excluded = multiple = true;
+    break;
+  }
+  if (excluded)
+    kind = SHELL_DEP_SCALAR_EXCLUDES;
+  bool negate = (form & 16) != 0;
+  if (negate)
+    guard = "! " + guard;
+  const char *selected = truth != negate ? "yes" : "no";
+  std::string source = "for file in";
+  std::vector<std::string> paths;
+  size_t iterations = 1 + (values % 3);
+  for (size_t i = 0; i < iterations; ++i) {
+    std::string file(1, char('a' + i));
+    source += " " + file;
+    paths.push_back(std::string("/workspace/") + selected + "/" + file);
+  }
+  source += "; do if " + guard +
+            "; then cat \"yes/$file\"; else cat \"no/$file\"; fi; done";
+  shell_dep_entry_scalar_t facts[2] = {};
+  facts[0] = {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  facts[1] = {"X", excluded ? "build" : nullptr, 1, excluded ? 5u : 0u, kind, 0,
+              {}};
+  if (multiple) {
+    facts[1].additional_exclusion_count = 1;
+    facts[1].additional_exclusions[0] = {"test", 4};
+  }
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  auto status = shell_dep_graph_parse_abstract_entry_ir(
+      source.data(), source.size(), "/workspace", &limits, facts,
+      unknown ? 1 : 2, &graph, &ir);
+  if (status != SHELL_DEP_OK ||
+      graph.status != SHELL_DEP_STATUS_ABSTRACT_ARGV ||
+      !ir.has_abstract_arguments || ir.count != 2 * iterations ||
+      !shellsplit_test_depgraph_invariants(source.data(), source.size(), status,
+                                           &graph, &limits))
+    return fail("finite refinement construction", source);
+  unsigned guards = 0;
+  for (uint32_t n = 0; n < graph.node_count; ++n) {
+    const auto &node = graph.nodes[n];
+    if (node.type != SHELL_NODE_CMD)
+      continue;
+    const auto &cmd = node.cmd;
+    uint64_t abstract = cmd.abstract_present_args | cmd.abstract_nonempty_args;
+    if (!abstract)
+      continue;
+    ++guards;
+    if (!node.execution_ordinal || node.execution_ordinal > ir.count ||
+        cmd.abstract_predicate_truth !=
+            (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE) ||
+        cmd.pipeline_negation_count != unsigned(negate))
+      return fail("finite proof metadata", source);
+    const auto &seg = ir.segments[node.execution_ordinal - 1];
+    for (uint32_t t = 0; t < cmd.token_count; ++t) {
+      if (!(abstract & (UINT64_C(1) << t)))
+        continue;
+      const auto *v =
+          shell_analysis_argument_lookup(&seg.arguments, cmd.tokens[t]);
+      if (!v || v->resolved || !v->dynamic || v->count != 1 || v->first ||
+          v->first_length || v->netargv || v->length || !v->abstract_kind)
+        return fail("finite proof invented bytes", source);
+    }
+  }
+  std::vector<std::string> actual;
+  sequences seq;
+  if (guards != iterations || !predicate_paths(graph, actual) ||
+      actual != paths ||
+      from_ir(source.data(), source.size(), ir, nullptr, seq) !=
+          SHELL_PROCESS_EABSTRACT ||
+      !seq.empty())
+    return fail("finite proof dependency/anomaly projection", source);
+  // Re-evaluate the script for admissible concrete values. The finite proof
+  // must be valid even when data contains shell metacharacters or test
+  // operators.
+  const char *witnesses[] = {"",        "a",        "build", "test", "disabled",
+                             "enabled", "fallback", "a b",   "*",    "=",
+                             ")",       "é",        nullptr};
+  for (const char *bytes : witnesses) {
+    if ((!bytes && !unknown && kind != SHELL_DEP_SCALAR_NULLISH) ||
+        (bytes && *bytes && kind == SHELL_DEP_SCALAR_NULLISH) ||
+        (bytes && !*bytes && kind == SHELL_DEP_SCALAR_NONEMPTY) ||
+        (excluded && bytes && !strcmp(bytes, "build")) ||
+        (multiple && bytes && !strcmp(bytes, "test")))
+      continue;
+    const char *other = (values & 4) ? "q" : "";
+    facts[0] = {"Y",
+                other,
+                1,
+                static_cast<uint32_t>(strlen(other)),
+                SHELL_DEP_SCALAR_EXACT,
+                0,
+                {}};
+    facts[1] = {"X",
+                bytes,
+                1,
+                bytes ? static_cast<uint32_t>(strlen(bytes)) : 0u,
+                SHELL_DEP_SCALAR_EXACT,
+                0,
+                {}};
+    status = shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                            "/workspace", &limits, facts, 2,
+                                            &graph, &ir);
+    actual.clear();
+    if (status != SHELL_DEP_OK || graph.status != SHELL_DEP_STATUS_OK ||
+        ir.has_abstract_arguments || !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, actual) || actual != paths)
+      return fail("finite proof disagrees with concrete refinement", source);
   }
   return true;
 }
