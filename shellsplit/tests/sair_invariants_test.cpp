@@ -3375,6 +3375,105 @@ bool case_operations(arena &workspace) {
   return true;
 }
 
+bool automatic_case_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count;
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts = nullptr,
+                   size_t n = 0, const shell_dep_limits_t *caps = nullptr) {
+    memset(cases.data(), 0xa5, sizeof(cases[0]) * cases.size());
+    count = 42;
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        source.data(), source.size(), "/workspace", caps ? caps : limits, facts,
+        n, "MODE", 4, cases.data(), &count);
+  };
+  auto empty = [&]() {
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.edge_count ||
+          item.graph.sair_operations || item.graph.sair_operation_count ||
+          item.graph.entry_scalars || item.graph.scalar_assignments)
+        return false;
+    return true;
+  };
+  const std::string source = "for file in a b; do case \"${MODE:-default}\" in "
+                             "build) cat \"build/$file\" ;; "
+                             "test|dev) cat \"development/$file\" ;; *) cat "
+                             "\"other/$file\" ;; esac; done";
+  if (parse(source) != SHELL_DEP_OK || count != 6)
+    return fail("automatic case partitions", source);
+  const char *literals[] = {"build", "test", "dev"};
+  for (size_t i = 0; i < count; ++i) {
+    const auto &fact = cases[i].facts[0];
+    const auto &g = cases[i].graph;
+    const std::string branch = i == 2             ? "build"
+                               : i == 3 || i == 4 ? "development"
+                                                  : "other";
+    std::vector<std::string> paths;
+    if (!shell_dep_graph_validate(&g).valid ||
+        g.status != (SHELL_DEP_STATUS_SAIR_CASE |
+                     (i == 5 ? SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE : 0)) ||
+        !predicate_paths(g, paths) ||
+        paths != std::vector<std::string>{"/workspace/" + branch + "/a",
+                                          "/workspace/" + branch + "/b"})
+      return fail("case partition reached paths", source);
+    if (i == 0   ? (fact.value != nullptr)
+        : i == 1 ? (!fact.value || fact.value_len)
+        : i < 5  ? (fact.kind != SHELL_DEP_SCALAR_EXACT ||
+                   std::string(fact.value, fact.value_len) != literals[i - 2])
+                 : (fact.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+                   fact.additional_exclusion_count != 2 ||
+                   std::string(fact.value, fact.value_len) != literals[0] ||
+                   std::string(fact.additional_exclusions[0].value,
+                                fact.additional_exclusions[0].value_len) !=
+                       literals[1] ||
+                   std::string(fact.additional_exclusions[1].value,
+                                fact.additional_exclusions[1].value_len) !=
+                       literals[2]))
+      return fail("case exhaustive partition facts", source);
+    unsigned seen = 0;
+    for (uint32_t j = 0; j < g.sair_operation_count; ++j) {
+      const auto &op = g.sair_operations[j];
+      if (op.kind != SHELL_SAIR_CASE_SELECTION)
+        continue;
+      ++seen;
+      if (!j ||
+          g.sair_operations[j - 1].value_kind !=
+              (i == 5 ? SHELL_SAIR_VALUE_NONEMPTY : SHELL_SAIR_VALUE_EXACT))
+        return fail("case partition selector precision", source);
+    }
+    if (seen != 2)
+      return fail("case partition correlation", source);
+  }
+  const std::string affix =
+      "case \"p/${MODE:-default}/s\" in 'p/build/s'|'p/test/s') cat p/yes ;; "
+      "*) cat p/no ;; esac";
+  if (parse(affix) != SHELL_DEP_OK || count != 5 ||
+      std::string(cases[2].facts[0].value, cases[2].facts[0].value_len) !=
+          "build" ||
+      std::string(cases[3].facts[0].value, cases[3].facts[0].value_len) !=
+          "test")
+    return fail("case inverse affix discovery", affix);
+  const std::string late = source + "; cat \"${MODE:-default}\"";
+  if (parse(late) == SHELL_DEP_OK || count || !empty())
+    return fail("case partition late semantic failure", late);
+  shell_dep_limits_t caps[capacity];
+  memcpy(caps, limits, sizeof(caps));
+  caps[5].max_nodes = 1;
+  if (parse(source, nullptr, 0, caps) != SHELL_DEP_ETRUNC || count || !empty())
+    return fail("case partition late capacity failure", source);
+  const std::string too_many =
+      "case \"${MODE:-default}\" in a|b|c|d|e) : ;; *) : ;; esac";
+  if (parse(too_many) != SHELL_DEP_EUNMODELED || count || !empty())
+    return fail("case partition exclusion bound", too_many);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -3395,7 +3494,7 @@ int main() {
       !refined_predicate_boundaries(workspace) || !equality_partitions() ||
       !finite_value_partitions() || !automatic_value_partitions() ||
       !automatic_pair_partitions() || !correlated_state_boundaries(workspace) ||
-      !case_operations(workspace))
+      !case_operations(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
