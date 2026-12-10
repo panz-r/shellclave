@@ -3997,12 +3997,17 @@ __attribute__((noinline))
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_conditional(const char *input, size_t input_length,
                                     size_t position, size_t recursion_depth,
-                                    bool require_complete) {
+                                    bool require_complete,
+                                    bool validate_operands,
+                                    bool inspect_open_child,
+                                    shell_conditional_primary_t *summary) {
   /* The compound token includes grammar and comments. Only its operands
    * are word-expansion spans; conditional parsing owns the trivia. */
   shell_conditional_projection_t projection;
   shell_conditional_project(input, input_length, position, &projection);
   const shell_conditional_primary_t *condition = &projection.summary;
+  if (summary)
+    *summary = *condition;
   if (condition->frame == SHELL_CONDITIONAL_LIMIT)
     return SHELL_ETRUNC;
   if (condition->frame == SHELL_CONDITIONAL_INVALID)
@@ -4013,11 +4018,15 @@ static SHELL_NONNULL(1) shell_error_t
   if (condition->frame == SHELL_CONDITIONAL_UNSUPPORTED &&
       condition->end == input_length)
     return SHELL_EPARSE;
+  if (!validate_operands ||
+      (!inspect_open_child && condition->frame != SHELL_CONDITIONAL_COMPLETE))
+    return SHELL_OK;
   for (unsigned operand = 0; operand < projection.regions.count; ++operand) {
     const shell_token_region_t *region = &projection.regions.regions[operand];
     if (region->length) {
-      shell_error_t error = shell_list_validate_substitution_span(
-          region->text, region->length, recursion_depth, require_complete);
+      shell_error_t error = shell_list_validate_expansion_span(
+          region->text, region->length, recursion_depth, require_complete,
+          false, false, inspect_open_child);
       if (error != SHELL_OK)
         return error;
     }
@@ -4791,9 +4800,9 @@ static shell_error_t shell_list_validate_substitutions(
     if (!validate_expansions)
       continue;
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-      shell_error_t error =
-          shell_list_validate_conditional(input, input_length, token.position,
-                                          recursion_depth, require_complete);
+      shell_error_t error = shell_list_validate_conditional(
+          input, input_length, token.position, recursion_depth,
+          require_complete, true, true, NULL);
       if (error != SHELL_OK)
         return error;
       continue;
@@ -4956,13 +4965,11 @@ static SHELL_NONNULL(1) bool diagnostic_recovery_case_rejected(
 
 /* Keep the fixed-capacity list/group frames out of the recursive substitution
  * preflight. The syntax walk needs them only after that preflight completes. */
-static SHELL_NONNULL(1) shell_error_t
-    shell_tokenizer_list_syntax_walk(const char *input, size_t input_length,
-                                     shell_list_end_context_t end_context,
-                                     size_t recursion_depth,
-                                     bool require_complete,
-                                     shell_source_draft_state_t *draft,
-                                     bool *parsed_case) {
+static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_walk(
+    const char *input, size_t input_length,
+    shell_list_end_context_t end_context, size_t recursion_depth,
+    bool require_complete, bool validate_operands,
+    shell_source_draft_state_t *draft, bool *parsed_case) {
   bool can_append = end_context == SHELL_LIST_END_RECEIVED ||
                     end_context == SHELL_LIST_END_RECEIVED_CHILD;
   shell_tokenizer_state_t tokenizer;
@@ -5483,8 +5490,10 @@ static SHELL_NONNULL(1) shell_error_t
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       if (!state.needs_stage || state.redirect_operand)
         return list_invalid_at(draft, token.position);
-      shell_conditional_t condition =
-          shell_conditional_parse(input, input_length, token.position);
+      shell_conditional_primary_t condition;
+      shell_error_t operand_error = shell_list_validate_conditional(
+          input, input_length, token.position, recursion_depth,
+          require_complete, validate_operands, false, &condition);
       if (condition.frame == SHELL_CONDITIONAL_LIMIT) {
         if (draft)
           draft->failure = SHELL_SOURCE_TRUNCATED;
@@ -5517,16 +5526,8 @@ static SHELL_NONNULL(1) shell_error_t
         draft->incomplete_at = (uint32_t)token.position;
         break;
       }
-      shell_token_regions_t regions =
-          shell_conditional_regions(input, &condition);
-      for (unsigned operand = 0; operand < regions.count; ++operand) {
-        const shell_token_region_t *region = &regions.regions[operand];
-        shell_error_t error = shell_list_validate_expansion_span(
-            region->text, region->length, recursion_depth, require_complete,
-            false, false, !draft);
-        if (error != SHELL_OK)
-          return error;
-      }
+      if (operand_error != SHELL_OK)
+        return operand_error;
       state.needs_stage = false;
       state.pipeline_start = false;
       state.assignment_prefix_open = false;
@@ -5547,15 +5548,17 @@ static SHELL_NONNULL(1) shell_error_t
         draft->incomplete_at = (uint32_t)token.position;
         break;
       }
-      const char *content;
-      size_t content_length;
-      shell_tokenizer_arithmetic_content(&token, true, &content,
-                                         &content_length);
-      shell_error_t error = shell_list_validate_expansion_span(
-          content, content_length, recursion_depth, require_complete, false,
-          true, !draft);
-      if (error != SHELL_OK)
-        return error;
+      if (validate_operands) {
+        const char *content;
+        size_t content_length;
+        shell_tokenizer_arithmetic_content(&token, true, &content,
+                                           &content_length);
+        shell_error_t error = shell_list_validate_expansion_span(
+            content, content_length, recursion_depth, require_complete, false,
+            true, !draft);
+        if (error != SHELL_OK)
+          return error;
+      }
       state.needs_stage = false;
       state.pipeline_start = false;
       state.assignment_prefix_open = false;
@@ -6064,7 +6067,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     shell_source_draft_state_t diagnostic = {0};
     shell_error_t error = shell_tokenizer_list_syntax_walk(
         input, input_length, SHELL_LIST_END_RECEIVED, recursion_depth, false,
-        &diagnostic, NULL);
+        false, &diagnostic, NULL);
     if (error == SHELL_ETRUNC || diagnostic.failure == SHELL_SOURCE_TRUNCATED)
       return SHELL_ETRUNC;
     if (diagnostic.failure == SHELL_SOURCE_UNSUPPORTED ||
@@ -6082,9 +6085,13 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
                  full_has_redirect_prefix_group(input, input_length)))
     return SHELL_EPARSE;
 
+  /* The preflight already inspected conditional and arithmetic operands.
+   * Descending again from the large list/group frame repeats the entire
+   * nested validation and can exhaust the application stack. Only the draft
+   * grammar walk has not run that preflight. */
   return shell_tokenizer_list_syntax_walk(input, input_length, end_context,
                                           recursion_depth, require_complete,
-                                          draft, parsed_case);
+                                          draft != NULL, draft, parsed_case);
 }
 
 static shell_error_t shell_tokenizer_list_syntax_status_impl(

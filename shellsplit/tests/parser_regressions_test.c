@@ -14217,6 +14217,66 @@ static bool nested_substitution_stack(void) {
   return true;
 }
 
+/* Exercise conditional operand recursion with source scratch available. */
+static bool nested_conditional_stack(void) {
+#if defined(__linux__)
+  struct rlimit stack;
+  CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
+  const rlim_t budget = 1536 * 1024;
+  if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
+    return true;
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    stack.rlim_cur = budget;
+    if (setrlimit(RLIMIT_STACK, &stack) != 0)
+      _exit(EXIT_FAILURE);
+    const char *open = "[[ x == $(";
+    const char *close = ") ]]";
+    const size_t open_length = strlen(open), close_length = strlen(close);
+    char source[16 * SHELL_MAX_SUBCOMMANDS + 1];
+    const unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
+    size_t length = 0;
+    for (unsigned i = 0; i < depth; ++i) {
+      memcpy(source + length, open, open_length);
+      length += open_length;
+    }
+    source[length++] = ':';
+    for (unsigned i = 0; i < depth; ++i) {
+      memcpy(source + length, close, close_length);
+      length += close_length;
+    }
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    if (!shell_source_workspace_size(length, &strict.workspace_size))
+      _exit(EXIT_FAILURE);
+    strict.workspace = malloc(strict.workspace_size);
+    if (!strict.workspace)
+      _exit(EXIT_FAILURE);
+    static shell_parse_result_t parsed;
+    shell_error_t fast = shell_parse_fast(source, length, &strict, &parsed);
+    bool ok = fast == SHELL_ETRUNC && parsed.count == 0;
+    shell_source_status_t received =
+        shell_parse_draft(source, length, &strict, &draft);
+    ok &= (received == SHELL_SOURCE_TRUNCATED ||
+           received == SHELL_SOURCE_UNSUPPORTED) &&
+          draft.prefix_length == 0;
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t tokenized =
+        shell_tokenize_commands(source, length, &commands, &count);
+    ok &= tokenized == SHELL_TOKENIZE_EOVERFLOW && !commands && !count;
+    shell_commands_free(commands, count);
+    free(strict.workspace);
+    _exit(ok ? EXIT_SUCCESS : EXIT_FAILURE);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#endif
+  return true;
+}
+
 /* A finished case keeps its descriptor and body ranges when unrelated
  * diagnostic input is still open. In a surrounding unfinished subshell,
  * the pattern's ')' must not close that subshell. */
@@ -14423,6 +14483,7 @@ int main(void) {
       {"case for first esac received", test_case_for_first_esac_received},
       {"nested received child bounded stack", nested_received_child_stack},
       {"nested substitution bounded stack", nested_substitution_stack},
+      {"nested conditional bounded stack", nested_conditional_stack},
       {"received conditional operator frontier",
        received_conditional_operator_frontier},
       {"received conditional trivia metadata",
