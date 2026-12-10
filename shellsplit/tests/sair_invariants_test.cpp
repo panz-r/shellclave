@@ -4739,6 +4739,236 @@ bool correlated_nullness_partitions(arena &workspace) {
   return true;
 }
 
+/* Exact category outputs are proofs about the whole input category, not
+ * representative nonempty ENV strings. Cover new string/numeric proofs,
+ * finite case dispatch, exact field lowering and rebinding. */
+bool category_value_projections(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t excluded = {
+      "X", "abc", 1, 3, SHELL_DEP_SCALAR_EXCLUDES, 0, {}};
+  const shell_dep_entry_scalar_t nullish = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}};
+  auto branch = [](const char *guard) {
+    return std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact, bool abstract) {
+    return abstract ? shell_dep_graph_parse_with_abstract_predicates(
+                          source.data(), source.size(), "/workspace", &limits,
+                          fact, fact ? 1 : 0, &graph)
+                    : shell_dep_graph_parse_with_entry_scalars(
+                          source.data(), source.size(), "/workspace", &limits,
+                          fact, fact ? 1 : 0, &graph);
+  };
+  auto paths_are = [&](const std::vector<std::string> &wanted) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&graph).valid &&
+           predicate_paths(graph, paths) && paths == wanted;
+  };
+  struct fixture {
+    std::string source;
+    const shell_dep_entry_scalar_t *fact;
+  };
+  const fixture positive[] = {
+      {branch("test \"${X+a}${X:+b}\" != z"), nullptr},
+      {branch("test \"${X+a}${X:+a}\" = \"${X:+a}${X+a}\""), nullptr},
+      {branch("test -v X -o z = \"${X-z}\""), nullptr},
+      {branch("test -v X -o 3z = \"$((1+2))${X-z}\""), nullptr},
+      {branch("test \"${#X}\" != \"${X:+00}\""), &present},
+      {branch("test \"$X\" != \"a${X:+bc}\""), &excluded},
+      {branch("test \"1${X:+2}\" -ge 1"), nullptr},
+      {branch("test \"1${X:+2}\" -lt \"20${Y:+3}\""), nullptr},
+      {branch("test \"1${X:+2}\" -eq \"1${X:+2}\""), nullptr},
+      {"case \"${X+a}${X:+b}\" in ''|a|ab) cat p/yes;; *) cat p/no;; esac",
+       nullptr},
+      {"case \"${X+a}${X:+b}\" in ''|a|a?) cat p/yes;; *) cat p/no;; esac",
+       nullptr},
+      {"case \"${X+a}${X:+b}\" in z) cat p/no;; esac; cat p/yes", nullptr},
+  };
+  for (const auto &f : positive) {
+    if (parse(f.source, f.fact, true) != SHELL_DEP_OK ||
+        !paths_are({"/workspace/p/yes"}))
+      return fail("category exact output proof", f.source);
+    bool abstract_value = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op.value_kind != SHELL_SAIR_VALUE_EXACT) {
+        if (op.value || op.value_len)
+          return fail("category proof fabricated operand bytes", f.source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("category proof lost abstract publication", f.source);
+    // Compare the selected path with concrete refinements. These are
+    // separate graph constructions, not representative inputs to the proof.
+    for (const char *x : {static_cast<const char *>(nullptr), "", "a", "abc",
+                          "abcabc", "x y", "12", "00"}) {
+      if ((f.fact == &present && !x) ||
+          (f.fact == &excluded && (!x || !strcmp(x, "abc"))))
+        continue;
+      const shell_dep_entry_scalar_t facts[] = {
+          {"X",
+           x,
+           1,
+           x ? static_cast<uint32_t>(strlen(x)) : 0,
+           SHELL_DEP_SCALAR_EXACT,
+           0,
+           {}},
+          {"Y", "", 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}}};
+      for (const char *y : {static_cast<const char *>(nullptr), "", "v"}) {
+        auto concrete = std::vector<shell_dep_entry_scalar_t>(facts, facts + 2);
+        concrete[1].value = y;
+        concrete[1].value_len = y ? static_cast<uint32_t>(strlen(y)) : 0;
+        if (shell_dep_graph_parse_with_entry_scalars(
+                f.source.data(), f.source.size(), "/workspace", &limits,
+                concrete.data(), concrete.size(), &graph) != SHELL_DEP_OK ||
+            !paths_are({"/workspace/p/yes"}))
+          return fail("category proof concrete refinement", f.source);
+      }
+    }
+  }
+  // The concrete wildcard evaluator intentionally declines non-ASCII
+  // strings. Preserve the earlier universal abstract wildcard proof.
+  const shell_dep_entry_scalar_t unicode = {
+      "X", "\xc3\xa9", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  const std::string universal =
+      "case \"${X}${Y+foo}\" in ?*) cat p/yes;; *) cat p/no;; esac";
+  if (parse(universal, &unicode, true) != SHELL_DEP_OK ||
+      !paths_are({"/workspace/p/yes"}))
+    return fail("finite projection lost abstract wildcard proof", universal);
+
+  const fixture uncertain[] = {
+      {branch("test \"${X+a}${X:+b}\" = a"), nullptr},
+      {branch("test \"${X+a}${X:+a}\" = \"${Y:+a}${Y+a}\""), nullptr},
+      {branch("test -v X -o z = \"${X-y}\""), nullptr},
+      {branch("test \"${X:+2}\" -ge 0"), nullptr},  // empty is not numeric
+      {branch("test \"1${X:+x}\" -ge 0"), nullptr}, // possible invalid integer
+      {branch("test \"1${X:+2}\" -gt 3"), nullptr},
+      {branch("test \"1${X:+2}\" -eq \"1${Y:+2}\""), nullptr},
+      {branch("test \"${#X}\" != \"${X:+00}\""), nullptr}, // possible nounset
+      {"case \"${X+a}${X:+b}\" in a) cat p/yes;; *) cat p/no;; esac", nullptr},
+      {"cat \"p/${X+foo}${X-foo}\"", nullptr},
+      {"cat ${X+}${X-}", &nullish}, // no unquoted field
+  };
+  for (const auto &f : uncertain)
+    if (parse(f.source, f.fact, true) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operations || graph.entry_scalars ||
+        graph.scalar_assignments)
+      return fail("uncertain category output admitted", f.source);
+
+  // Unknown ENV must not become one arbitrarily selected reached trace.
+  // Source fallback publishes no journal/entry assumptions; an explicit
+  // partition may instead retain three independently exact field graphs.
+  shell_dep_entry_analysis_t analysis;
+  const std::string ambiguous = branch("test \"${X+a}${X:+b}\" = a");
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          ambiguous.data(), ambiguous.size(), "/workspace", &limits, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operations ||
+      graph.sair_operation_count || graph.entry_scalars ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("finite category source fallback", ambiguous);
+  constexpr size_t capacity = SHELL_DEP_ENTRY_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count = 0;
+  const std::string finite = "cat \"p/${X+a}${X:+b}/file\"";
+  if (parse(finite, nullptr, false) == SHELL_DEP_OK ||
+      shell_dep_graph_parse_entry_partition(
+          finite.data(), finite.size(), "/workspace", caps, nullptr, 0, "X", 1,
+          cases.data(), &count) != SHELL_DEP_OK ||
+      count != capacity)
+    return fail("finite field partition", finite);
+  const char *wanted[] = {"/workspace/p/file", "/workspace/p/a/file",
+                          "/workspace/p/ab/file"};
+  for (size_t i = 0; i < count; ++i) {
+    const auto &item = cases[i];
+    std::vector<std::string> paths;
+    if (item.graph.entry_scalars != item.facts ||
+        !shell_dep_graph_validate(&item.graph).valid ||
+        !predicate_paths(item.graph, paths) ||
+        paths != std::vector<std::string>{wanted[i]})
+      return fail("finite field partition path", finite);
+  }
+
+  struct exact_fixture {
+    std::string source;
+    std::vector<std::string> paths;
+  };
+  const exact_fixture exact[] = {
+      {"cat \"p/${X+foo}${X-foo}\"", {"/workspace/p/foo"}},
+      {"cat p/${X+foo}${X-foo}", {"/workspace/p/foo"}},
+      {"for Z in \"${X+foo}${X-foo}\"; do cat \"p/$Z\"; done",
+       {"/workspace/p/foo"}},
+      {"case ${X+foo}${X-foo} in foo) cat p/yes;; *) cat p/no;; esac",
+       {"/workspace/p/yes"}},
+      {"for Y in a b; do cat \"p/${X+foo}${X-foo}/$Y\"; done",
+       {"/workspace/p/foo/a", "/workspace/p/foo/b"}},
+      {"for Y in a b; do cat \"p/${X+foo}${X-foo}\"; "
+       "for X in z; do :; done; done",
+       {"/workspace/p/foo", "/workspace/p/fooz"}},
+  };
+  for (const auto &f : exact) {
+    if (parse(f.source, &nullish, false) != SHELL_DEP_OK ||
+        !paths_are(f.paths) ||
+        (graph.status & (SHELL_DEP_STATUS_ABSTRACT_ARGV |
+                         SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)))
+      return fail("common exact category field", f.source);
+    for (const char *x : {static_cast<const char *>(nullptr), ""}) {
+      const shell_dep_entry_scalar_t concrete = {
+          "X", x, 1, 0, SHELL_DEP_SCALAR_EXACT, 0, {}};
+      if (parse(f.source, &concrete, false) != SHELL_DEP_OK ||
+          !paths_are(f.paths))
+        return fail("common field concrete refinement", f.source);
+    }
+  }
+  const shell_dep_entry_scalar_t weakened = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  if (parse(exact[0].source, &nullish, false) != SHELL_DEP_OK ||
+      !paths_are(exact[0].paths))
+    return fail("common field weakening fixture", exact[0].source);
+  std::vector<shell_dep_graph_t> altered{graph};
+  altered[0].entry_scalars = &weakened;
+  if (shell_dep_graph_validate(&altered[0]).valid)
+    return fail("common field survived weakened fact", exact[0].source);
+  if (parse(positive[5].source, &excluded, true) != SHELL_DEP_OK ||
+      !paths_are({"/workspace/p/yes"}))
+    return fail("projected exclusion fixture", positive[5].source);
+  altered[0] = graph;
+  altered[0].entry_scalars = &weakened;
+  if (shell_dep_graph_validate(&altered[0]).valid)
+    return fail("projected equality survived exclusion removal",
+                positive[5].source);
+
+  // The finite output proof has an explicit bound. No truncated field or
+  // partial graph may be published after that bound is exceeded.
+  for (size_t n : {256u, 257u}) {
+    std::string literal(n, 'a');
+    std::string source = "for Z in \"${X+" + literal + "}${X-" + literal +
+                         "}\"; do cat \"p/$Z\"; done";
+    if (n == 256) {
+      if (parse(source, &nullish, false) != SHELL_DEP_OK ||
+          !paths_are({"/workspace/p/" + literal}))
+        return fail("category output at byte bound", source);
+    } else if (parse(source, &nullish, false) == SHELL_DEP_OK ||
+               graph.node_count || graph.edge_count || graph.sair_operations ||
+               graph.entry_scalars)
+      return fail("category output beyond byte bound", source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -4766,6 +4996,7 @@ int main() {
       !unknown_compositions_and_repeated_guards(workspace) ||
       !abstract_transforms_and_partitions(workspace) ||
       !correlated_nullness_partitions(workspace) ||
+      !category_value_projections(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

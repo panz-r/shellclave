@@ -19685,6 +19685,8 @@ typedef struct {
   const dep_loop_variable_t *values;
   const shell_avl_node_t *links;
   uint32_t root;
+  const dep_loop_variable_t
+      *refined; /* Optional private category projection. */
 } dep_loop_variable_view_t;
 
 static int dep_compare_loop_variable_names(const void *context, uint32_t index,
@@ -19702,6 +19704,10 @@ static int dep_compare_loop_variable_names(const void *context, uint32_t index,
 static SHELL_NONNULL(1, 2) const dep_loop_variable_t
     *dep_for_find_bound_variable(const dep_loop_variable_view_t *variables,
                                  const char *name, size_t name_length) {
+  if (variables->refined && variables->refined->name_length == name_length &&
+      shell_source_work_charge(name_length) &&
+      !memcmp(variables->refined->name, name, name_length))
+    return variables->refined;
   const dep_loop_variable_t key = {.name = name, .name_length = name_length};
   uint32_t root = variables->root;
   while (root) {
@@ -19763,6 +19769,17 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
                                   size_t logical_length) {
   if (raw_length == logical_length)
     return dep_for_find_bound_variable(variables, name, logical_length);
+  if (variables->refined && variables->refined->name_length == logical_length &&
+      shell_source_work_charge(raw_length)) {
+    size_t at = 0, i = 0;
+    for (; i < logical_length; ++i) {
+      if (variables->refined->name[i] != name[at])
+        break;
+      at = shell_source_logical_following(name, raw_length, at);
+    }
+    if (i == logical_length)
+      return variables->refined;
+  }
   uint32_t root = variables->root;
   while (root) {
     const dep_loop_variable_t *variable = &variables->values[root - 1];
@@ -20260,10 +20277,9 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
 /* A plan is allocation-free: it can also use the published scalar assignments
  * at the graph validation boundary without trusting cached argument bytes. */
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
-    dep_for_plan_scalar_composition(const dep_token_t *word,
-                                    const dep_loop_variable_view_t *variables,
-                                    bool default_ifs, bool case_word,
-                                    dep_loop_composition_t *plan) {
+    dep_for_plan_scalar_composition_base(
+        const dep_token_t *word, const dep_loop_variable_view_t *variables,
+        bool default_ifs, bool case_word, dep_loop_composition_t *plan) {
   *plan = (dep_loop_composition_t){0};
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
@@ -20318,7 +20334,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         selected = binding->word.first;
         selected_length = binding->word.first_length;
         identity = (uintptr_t)binding;
-        if (variable->kind == SHELL_DEP_SCALAR_EXACT)
+        if (variable->kind == SHELL_DEP_SCALAR_EXACT &&
+            variable != variables->refined)
           slot = (uint8_t)(variable - variables->values);
         if (selection.op == 'R') {
           if (variable->kind != SHELL_DEP_SCALAR_EXACT || !selected)
@@ -20397,6 +20414,12 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_for_plan_scalar_composition(const dep_token_t *word,
+                                    const dep_loop_variable_view_t *variables,
+                                    bool default_ifs, bool case_word,
+                                    dep_loop_composition_t *plan);
+
 static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     dep_for_plan_argument_composition(const dep_token_t *word,
                                       const dep_loop_variable_view_t *variables,
@@ -20438,6 +20461,162 @@ static SHELL_NONNULL(1, 3) void dep_for_copy_composed_field_bytes(
   char **out = context;
   memcpy(*out, bytes, length);
   *out += length;
+}
+
+/* The original abstract fact constrains the feasible categories. Refining
+ * to absent or empty establishes actual input bytes; the nonempty category
+ * stays abstract. The exact planner, not a witness input, proves each output.
+ */
+static unsigned dep_category_states(const dep_loop_variable_t *var) {
+  if (!var)
+    return SHELL_TEST_SCALAR_ANY;
+  switch (dep_fact_category(var->kind)) {
+  case SHELL_DEP_SCALAR_EXACT:
+    return !var->value->word.first         ? SHELL_TEST_SCALAR_ABSENT
+           : var->value->word.first_length ? SHELL_TEST_SCALAR_NONEMPTY
+                                           : SHELL_TEST_SCALAR_EMPTY;
+  case SHELL_DEP_SCALAR_PRESENT:
+    return SHELL_TEST_SCALAR_EMPTY | SHELL_TEST_SCALAR_NONEMPTY;
+  case SHELL_DEP_SCALAR_NONEMPTY:
+    return SHELL_TEST_SCALAR_NONEMPTY;
+  case SHELL_DEP_SCALAR_NULLISH:
+    return SHELL_TEST_SCALAR_ABSENT | SHELL_TEST_SCALAR_EMPTY;
+  default:
+    return 0;
+  }
+}
+
+static shell_dep_error_t dep_for_plan_category(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    shell_dep_scalar_literal_t name, const dep_loop_variable_t *original,
+    unsigned state, bool default_ifs, bool case_word,
+    dep_loop_composition_t *plan) {
+  shell_dep_for_binding_t binding = {0};
+  if (state == SHELL_TEST_SCALAR_EMPTY)
+    binding.word.first = "";
+  dep_loop_variable_t refined = {name.value, name.value_len, &binding,
+                                 state == SHELL_TEST_SCALAR_NONEMPTY
+                                     ? SHELL_DEP_SCALAR_NONEMPTY
+                                     : SHELL_DEP_SCALAR_EXACT,
+                                 original ? original->exclusion : NULL};
+  dep_loop_variable_view_t view = *variables;
+  view.refined = &refined;
+  shell_dep_error_t status = dep_for_plan_scalar_composition_base(
+      word, &view, default_ifs, case_word, plan);
+  if (status != SHELL_DEP_OK)
+    return status;
+  /* Temporary category bindings must not escape in cache keys or slots.
+   * The original binding changes identity if a subsequent loop assigns it.
+   * Projected value bytes themselves are literals or owned plan decimals. */
+  for (size_t i = 0; i < plan->count; ++i)
+    if (plan->identities[i] == (uintptr_t)&binding) {
+      plan->identities[i] = original ? (uintptr_t)original->value : 0;
+      plan->slots[i] = UINT8_MAX;
+    }
+  return SHELL_DEP_OK;
+}
+
+static void dep_for_category_values(const dep_token_t *word,
+                                    const dep_loop_variable_view_t *variables,
+                                    shell_dep_scalar_literal_t name,
+                                    const dep_loop_variable_t *original,
+                                    unsigned states, bool default_ifs,
+                                    bool case_word,
+                                    shell_test_category_values_t *values) {
+  for (unsigned i = 0; i < 3; ++i) {
+    unsigned state = 1u << i;
+    if (!(states & state))
+      continue;
+    dep_loop_composition_t plan;
+    if (dep_for_plan_category(word, variables, name, original, state,
+                              default_ifs, case_word, &plan) != SHELL_DEP_OK ||
+        plan.payload > SHELL_TEST_CATEGORY_VALUE_BYTES)
+      continue;
+    if (!shell_source_work_charge(plan.payload))
+      return;
+    char *write = values->bytes[i];
+    dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
+                                &write);
+    values->lengths[i] = (uint16_t)plan.payload;
+    values->states |= state;
+  }
+}
+
+/* Find one uncertain scalar axis in an otherwise exact word. More than one
+ * uncertain name is deliberately outside this exact-composition extension.
+ * All categories must independently pass the ordinary one-field planner. */
+static bool dep_for_category_axis(const dep_token_t *word,
+                                  const dep_loop_variable_view_t *variables,
+                                  shell_dep_scalar_literal_t *name,
+                                  const dep_loop_variable_t **original) {
+  if (word->len > 4096u)
+    return false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  size_t count = 0;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    if (++count > DEP_LOOP_WORD_FRAGMENT_LIMIT)
+      return false;
+    if (fragment.kind == SHELL_WORD_FRAGMENT_ARITHMETIC)
+      continue;
+    dep_loop_parameter_t p;
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        !dep_for_parse_parameter_expansion(word->start + fragment.start,
+                                           fragment.after - fragment.start, &p))
+      return false;
+    const dep_loop_variable_t *var = dep_for_find_bound_parameter(
+        variables, p.name, p.name_length, p.name_logical_length);
+    if (var && var->kind == SHELL_DEP_SCALAR_EXACT)
+      continue;
+    if (p.name_length != p.name_logical_length ||
+        !dep_loop_scalar_name_allowed(p.name, p.name_length))
+      return false;
+    shell_dep_scalar_literal_t candidate = {p.name, (uint32_t)p.name_length};
+    if (name->value_len && !dep_scalar_literal_equal(*name, candidate, true))
+      return false;
+    *name = candidate;
+    *original = var;
+  }
+  return name->value_len && !shell_source_work_exhausted();
+}
+
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_for_plan_scalar_composition(const dep_token_t *word,
+                                    const dep_loop_variable_view_t *variables,
+                                    bool default_ifs, bool case_word,
+                                    dep_loop_composition_t *plan) {
+  shell_dep_error_t status = dep_for_plan_scalar_composition_base(
+      word, variables, default_ifs, case_word, plan);
+  if (status != SHELL_DEP_EPARSE || variables->refined)
+    return status;
+  shell_dep_scalar_literal_t name = {0};
+  const dep_loop_variable_t *original = NULL;
+  if (!dep_for_category_axis(word, variables, &name, &original))
+    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : status;
+  unsigned states = dep_category_states(original);
+  if (!(states & (states - 1u)))
+    return status;
+  shell_test_category_values_t values = {0};
+  dep_for_category_values(word, variables, name, original, states, default_ifs,
+                          case_word, &values);
+  if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (values.states != states)
+    return status;
+  unsigned first = 0;
+  while (!(states & (1u << first)))
+    ++first;
+  for (unsigned i = first + 1; i < 3; ++i)
+    if ((states & (1u << i)) &&
+        (values.lengths[i] != values.lengths[first] ||
+         !shell_source_work_charge(values.lengths[first]) ||
+         memcmp(values.bytes[i], values.bytes[first], values.lengths[first])))
+      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : status;
+  /* All feasible categories have the same complete field. Reuse an exact
+   * plan for that common output (not a fabricated input or per-read fact). */
+  return dep_for_plan_category(word, variables, name, original, 1u << first,
+                               default_ifs, case_word, plan);
 }
 
 static dep_loop_recent_argument_t *
@@ -21215,7 +21394,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
 
 /* A single scalar transform can retain stronger relational information
  * than a general composition. Quoting/case context proves one field. */
-static shell_dep_scalar_fact_kind_t dep_partial_operand(
+static shell_dep_scalar_fact_kind_t dep_partial_operand_base(
     const dep_token_t *word, const dep_loop_variable_view_t *variables,
     shell_test_abstract_constraint_t *constraint, bool case_word) {
   bool quoted = word->len >= 4 && word->start[0] == '"' &&
@@ -21256,6 +21435,26 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
                  constraint->suffix.value_len
              ? SHELL_DEP_SCALAR_NONEMPTY
              : SHELL_DEP_SCALAR_PRESENT;
+}
+
+/* Preserve category-specific exact outputs of a total admitted expression.
+ * This is a private proof aid; the published composition stays abstract
+ * unless the ordinary exact planner proves one common field. */
+static shell_dep_scalar_fact_kind_t dep_partial_operand(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    shell_test_abstract_constraint_t *constraint, bool case_word) {
+  shell_dep_scalar_fact_kind_t kind =
+      dep_partial_operand_base(word, variables, constraint, case_word);
+  if (kind != SHELL_DEP_SCALAR_EXACT && constraint->scalar_states &&
+      word->len <= 4096u) {
+    const dep_loop_variable_t *var =
+        dep_for_find_bound_variable(variables, constraint->scalar_name.value,
+                                    constraint->scalar_name.value_len);
+    dep_for_category_values(word, variables, constraint->scalar_name, var,
+                            constraint->scalar_states, true, true,
+                            &constraint->category_values);
+  }
+  return kind;
 }
 
 /* First establish the source-static pure template. Then erase the marker
@@ -21534,7 +21733,7 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                   &plan->bindings[iteration],
                                   SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
-  const dep_loop_variable_view_t variables = {&variable, &link, 1};
+  const dep_loop_variable_view_t variables = {&variable, &link, 1, NULL};
   return dep_loop_resolve_segment_arguments(source, plan, &variables,
                                             default_ifs, DEP_LOOP_TRANSFER_NONE,
                                             NULL, NULL, arguments);
@@ -24100,7 +24299,7 @@ static shell_dep_error_t dep_sair_plan_value(dep_loop_lowering_t *script,
 static SHELL_NONNULL(1) dep_loop_variable_view_t
     dep_loop_variable_view(const dep_loop_lowering_t *script) {
   return (dep_loop_variable_view_t){script->variables, script->variable_links,
-                                    script->variable_root};
+                                    script->variable_root, NULL};
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -25126,10 +25325,9 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
  * possible value independently and require the SAME first arm (or no
  * match). Never publish either witness as the actual selector value.
  * Bound temporary composition independently of the caller's scalar size. */
-static shell_dep_error_t
-dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
-                     size_t count, size_t owner,
-                     const dep_sair_selector_t *selector, size_t *chosen) {
+static shell_dep_error_t dep_sair_case_choose_abstract(
+    const char *source, const shell_loop_span_t *spans, size_t count,
+    size_t owner, const dep_sair_selector_t *selector, size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
   if (selector->kind == SHELL_SAIR_VALUE_EXACT)
     return dep_sair_case_choose_one(source, spans, count, owner, selector,
@@ -25217,6 +25415,44 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
     size_t arm;
     shell_dep_error_t status =
         dep_sair_case_choose_one(source, spans, count, owner, &exact, &arm);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (!first && *chosen != arm)
+      return SHELL_DEP_EUNMODELED;
+    *chosen = arm;
+    first = false;
+  }
+  return first ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
+}
+
+/* Category outputs can exceed the old two-string selector domain. Require
+ * all feasible categories to dispatch to the same first matching arm. If
+ * any category still has unknown bytes, retain the previous abstract proof. */
+static shell_dep_error_t
+dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
+                     size_t count, size_t owner,
+                     const dep_sair_selector_t *selector, size_t *chosen) {
+  const shell_test_abstract_constraint_t *c = &selector->constraint;
+  if (selector->kind == SHELL_SAIR_VALUE_EXACT || !c->scalar_states ||
+      c->category_values.states != c->scalar_states || c->finite)
+    return dep_sair_case_choose_abstract(source, spans, count, owner, selector,
+                                         chosen);
+  bool first = true;
+  for (unsigned i = 0; i < 3; ++i) {
+    if (!(c->scalar_states & (1u << i)))
+      continue;
+    dep_sair_selector_t exact = {.value = c->category_values.bytes[i],
+                                 .length = c->category_values.lengths[i],
+                                 .kind = SHELL_SAIR_VALUE_EXACT};
+    size_t arm;
+    shell_dep_error_t status =
+        dep_sair_case_choose_one(source, spans, count, owner, &exact, &arm);
+    /* Concrete wildcard admission deliberately excludes some non-ASCII
+     * inputs. A prior universal abstract proof (e.g. ?*) can still apply.
+     * Do not turn a failed optional precision improvement into a regression. */
+    if (status == SHELL_DEP_EUNMODELED)
+      return dep_sair_case_choose_abstract(source, spans, count, owner,
+                                           selector, chosen);
     if (status != SHELL_DEP_OK)
       return status;
     if (!first && *chosen != arm)
@@ -30630,7 +30866,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   shell_source_operation_t previous = shell_source_operation_suspend();
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
-  dep_loop_variable_view_t variable_view = {variables, variable_links, 0};
+  dep_loop_variable_view_t variable_view = {variables, variable_links, 0, NULL};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -31403,7 +31639,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
 
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
-  dep_loop_variable_view_t variable_view = {variables, variable_links, 0};
+  dep_loop_variable_view_t variable_view = {variables, variable_links, 0, NULL};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];

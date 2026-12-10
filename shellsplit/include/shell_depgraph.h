@@ -569,7 +569,7 @@ typedef struct {
    * bit indexes tokens[] (not an expanded or synthetic argv). Both masks
    * are disjoint, exclude bit zero, and establish exactly one argument:
    * PRESENT may be empty; NONEMPTY has at least one byte. No concrete bytes
-   * or ARG pathname identity are asserted for these pure string operands.
+   * or ARG pathname identity are asserted for these pure predicate operands.
    * Their source and ENV_READ dependencies remain retained. */
   uint64_t abstract_present_args;
   uint64_t abstract_nonempty_args;
@@ -1685,7 +1685,12 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * NONEMPTY also selects ${name:+word}. NULLISH selects ${name:-word},
  * ${name:+word} (empty), or ${name-} (empty). A known-present zero-length
  * substring and a longest trim whose pattern consists only of stars yield
- * empty. Presence guards use PRESENT, NONEMPTY and their exclusion kinds as
+ * empty. For a composition with one uncertain scalar name, a bounded
+ * category projection (absent, empty, nonempty) can also prove one common
+ * exact field across every feasible category. This uses at most 4096 source
+ * word bytes and 256 output bytes; nonempty inputs remain abstract. The
+ * original field-cardinality and expansion-totality checks still apply.
+ * Presence guards use PRESENT, NONEMPTY and their exclusion kinds as
  * proofs of presence, while
  * NULLISH may represent absence. An EXACT result determines the reached
  * commands and their bytes from the supplied entry facts, which may describe
@@ -1733,7 +1738,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * empty. Analyze absent, empty and nonempty categories consistently for each
  * scalar across pure predicates and composed words, including comparisons
  * with empty middles and literal affixes. A default fallback is included in
- * exclusion proofs.
+ * exclusion proofs. An operand can have an exact output in each feasible
+ * category without having the same output in all of them. A composed
+ * selector can retain up to three outputs of 256 bytes each. Counted
+ * signed-decimal comparisons can use an abstract operand whose output is
+ * exact in every feasible category. Invalid arguments remain errors.
  * Partial operands are restricted to the
  * final command of a sequential guard. Longer recursive expressions admit
  * only one abstract final -n/-z or right-hand string comparison operand,
@@ -1745,9 +1754,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * case selectors (including inert unquoted compositions, which do not split
  * or glob) may retain unknown bytes when earlier patterns are excluded
  * or when all feasible finite values select the same arm or all miss. A
- * finite selector has at most two values of up to 256 bytes each. For unknown
- * strings, ASCII affixes and a guaranteed middle character can prove that
- * a wildcard matches every feasible value or none. A literal exclusion
+ * simple finite selector has at most two values; a composed selector may
+ * have up to three category-specific values, each at most 256 bytes. For
+ * unknown strings, ASCII affixes and a guaranteed middle character can prove
+ * that a wildcard matches every feasible value or none. A literal exclusion
  * alone does not rule out a wildcard.
  * SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
  * non-command values, not abstract argv. Command-only signatures can
