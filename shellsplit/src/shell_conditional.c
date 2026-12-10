@@ -311,14 +311,19 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
     return r;
   conditional_token_t closer = token_at(s, n, p, "]]", &after);
   if (closer == CONDITIONAL_TOKEN_PREFIX) {
+    /* A matched EOF prefix contains only grammar spelling and removed or
+     * pending continuations, even when it cannot close this group. */
+    *classified_end = n;
     /* Once `]` is received, appending cannot insert a required `)` before it.
      * A lone continuation prefix can still acquire that group closer. */
     if (inside_group && s[p] == ']')
       r.frame = SHELL_CONDITIONAL_INVALID;
     return r;
   }
-  if (condition_join_prefix(s, n, p))
+  if (condition_join_prefix(s, n, p)) {
+    *classified_end = n;
     return r;
+  }
   if (!unary && s[p] != '\n' && s[p] != '#' && !condition_delimiter(s, n, p)) {
     /* These predicates remain semantically unsupported. Recognizing their
      * spelling and ordinary operand boundaries allows a complete conditional
@@ -365,8 +370,10 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
         operator_token = CONDITIONAL_TOKEN_COMPLETE;
       } else
         operator_token = token_at(s, n, p, spelling, &operator_end);
-      if (operator_token == CONDITIONAL_TOKEN_PREFIX)
+      if (operator_token == CONDITIONAL_TOKEN_PREFIX) {
+        *classified_end = n;
         return r;
+      }
       if (operator_token != CONDITIONAL_TOKEN_COMPLETE)
         continue;
       /* Punctuation can terminate the spelling without ending its word:
@@ -435,12 +442,15 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
     }
   }
   if (closer == CONDITIONAL_TOKEN_PREFIX) {
+    *classified_end = n;
     if (inside_group && s[p] == ']')
       r.frame = SHELL_CONDITIONAL_INVALID;
     return r;
   }
-  if (condition_join_prefix(s, n, p))
+  if (condition_join_prefix(s, n, p)) {
+    *classified_end = n;
     return r;
+  }
   if (condition_delimiter(s, n, p)) {
     r.frame = SHELL_CONDITIONAL_COMPLETE;
     r.end = p;
@@ -537,6 +547,7 @@ static SHELL_NONNULL(1) uint16_t
       /* A completed subgroup may still acquire a Boolean connector or an
        * escaped line ending before this group's required `)`. */
       if (p->position == n || condition_join_prefix(s, n, p->position)) {
+        p->position = n;
         p->result->frame = SHELL_CONDITIONAL_INCOMPLETE;
         result = UINT16_MAX;
       } else if (s[p->position] != ')') {
@@ -671,6 +682,8 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
   if (closer != CONDITIONAL_TOKEN_COMPLETE) {
     bool incomplete =
         closer == CONDITIONAL_TOKEN_PREFIX || condition_join_prefix(s, n, p);
+    if (incomplete && classified_end)
+      *classified_end = n;
     r.frame = !incomplete          ? SHELL_CONDITIONAL_INVALID
               : parser.unsupported ? SHELL_CONDITIONAL_UNSUPPORTED
                                    : SHELL_CONDITIONAL_INCOMPLETE;

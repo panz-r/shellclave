@@ -13362,6 +13362,106 @@ static bool round18_conditional_metadata(const char *source, bool quoted,
   return true;
 }
 
+/* Received conditionals own classified trivia even before their closing
+ * delimiter is available. Preserve the same lexical metadata in both APIs. */
+static bool received_conditional_trivia_metadata(void) {
+  static const struct {
+    const char *source;
+    bool quoted, escaped;
+  } cases[] = {
+      {"[[ \\\n", false, true},
+      {"[[ x \\\n", false, true},
+      {"[[ -n \\\n", false, true},
+      {"[[ x == \\\n", false, true},
+      {"[[ x && \\\n", false, true},
+      {"[[ x || \\\n", false, true},
+      {"[[ ! \\\n", false, true},
+      {"[[ ( \\\n", false, true},
+      {"[[ x && ( \\\n", false, true},
+      {"[[ x == y && \\\n", false, true},
+      {"[[ x && y \\\n", false, true},
+      {"[[ x && # \\\n \\\n", false, true},
+      {"[[ 'x' \\\n", true, true},
+      {"[[ x && # \\\n", false, false},
+      {"[[ x && $(echo \\\n", false, false},
+      {"[[ x == 'a\\b'", true, false},
+      {"[[ x && $(echo \\\n) ", false, false},
+      {"[[ x && $((1 \\\n", false, false},
+      {"[[ x && <(echo \\\n", false, false},
+      {"[[ x &\\\n", false, true},
+      {"[[ x |\\\n", false, true},
+      {"[[ x ]\\\n", false, true},
+      {"[[ x -\\\n", false, true},
+      {"[[ x -e\\\n", false, true},
+      {"[[ x !\\\n", false, true},
+      {"[[ ( x ) &\\\n", false, true},
+      {"[[ ( x &\\\n", false, true},
+      {"[[ x && y ]\\\n", false, true},
+      {"[[ x && y", false, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, length, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    bool raw_ok = token.type == SHELL_TOKEN_CONDITIONAL_COMMAND &&
+                  token.position == 0 && token.length == length &&
+                  token.is_quoted == cases[i].quoted &&
+                  token.is_escaped == cases[i].escaped &&
+                  state.in_conditional && !state.conditional_invalid;
+    if (!raw_ok)
+      fprintf(stderr, "wrong received conditional metadata: %s\n", source);
+    CHECK(raw_ok);
+    CHECK(!shell_tokenizer_next(&state, &token));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    bool ok = status == SHELL_TOKENIZE_OK && count == 1 &&
+              commands[0].kind == SHELL_COMMAND_CONDITIONAL &&
+              commands[0].token_count == 1;
+    if (ok) {
+      const shell_token_t *retained = &commands[0].tokens[0];
+      ok = retained->type == SHELL_TOKEN_CONDITIONAL_COMMAND &&
+           retained->position == 0 && retained->length == length &&
+           retained->is_quoted == cases[i].quoted &&
+           retained->is_escaped == cases[i].escaped;
+    }
+    shell_commands_free(commands, count);
+    if (!ok)
+      fprintf(stderr, "wrong retained conditional metadata: %s\n", source);
+    CHECK(ok);
+  }
+  return true;
+}
+
+static bool received_conditional_operator_frontier(void) {
+  static const char *const cases[] = {
+      "[[ x &\\\n",     "[[ x |\\\n",   "[[ x ]\\\n",
+      "[[ x -\\\n",     "[[ x -e\\\n",  "[[ x !\\\n",
+      "[[ ( x ) &\\\n", "[[ ( x &\\\n", "[[ x && y ]\\\n",
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    size_t classified_end = 0;
+    size_t length = strlen(cases[i]);
+    shell_conditional_t condition =
+        shell_conditional_parse_prefix(cases[i], length, 0, &classified_end);
+    CHECK(condition.frame == SHELL_CONDITIONAL_INCOMPLETE);
+    CHECK(classified_end == length);
+  }
+  /* Never extend the classified frontier into an arbitrary unsupported
+   * tail simply because the diagnostic token owns that tail. */
+  static const char unclassified[] = "[[ x =~ (a\\\n";
+  size_t end = 0;
+  shell_conditional_t condition = shell_conditional_parse_prefix(
+      unclassified, sizeof(unclassified) - 1, 0, &end);
+  CHECK(condition.frame == SHELL_CONDITIONAL_UNSUPPORTED);
+  CHECK(end < sizeof(unclassified) - 1);
+  return true;
+}
+
 static bool round18_conditional_single_quote(void) {
   return round18_conditional_metadata("[[ 'x' ]]", true, false);
 }
@@ -14323,6 +14423,10 @@ int main(void) {
       {"case for first esac received", test_case_for_first_esac_received},
       {"nested received child bounded stack", nested_received_child_stack},
       {"nested substitution bounded stack", nested_substitution_stack},
+      {"received conditional operator frontier",
+       received_conditional_operator_frontier},
+      {"received conditional trivia metadata",
+       received_conditional_trivia_metadata},
       {"round19 condition extra_word", round19_condition_extra_word},
       {"round19 condition semicolon", round19_condition_semicolon},
       {"round19 condition ampersand", round19_condition_ampersand},
