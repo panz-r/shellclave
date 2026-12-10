@@ -21360,6 +21360,28 @@ TEST(validation_reuses_lowered_path_checks) {
   pass_count++;
 }
 
+TEST(validation_reuses_substitution_consumer_admission) {
+  static shell_dep_graph_t graph;
+  ASSERT(parse("echo \"$(cat)$(cat)$(cat)$(cat)\"", &graph) == SHELL_DEP_OK);
+  unsigned captures = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.edges[i].flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD)
+      ++captures;
+  ASSERT(captures == 4);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  check_validation_work(&graph, SHELLSPLIT_TEST_WORK_SUBST_CONSUMER_PREPARATION,
+                        1);
+#else
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#endif
+  /* A source with no executable substitution is not admitted on a fresh
+   * validation call, even if its owner index was previously admitted. */
+  ASSERT(parse("echo plain", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21367,6 +21389,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_reuses_substitution_consumer_admission);
   RUN(validation_reuses_lowered_path_checks);
   RUN(validation_memoizes_group_ancestry);
   RUN(validation_cwd_uniqueness_uses_lengths);

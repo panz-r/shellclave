@@ -28373,6 +28373,52 @@ static bool dep_heredoc_word_consumer_valid(const shell_dep_doc_t *doc) {
                                        dep_heredoc_has_substitution);
 }
 
+/* Consumer admission depends on the owner and expansion context, not on
+ * the individual capture producer. Keep exact producer/operand checks at
+ * each edge. 0 is unknown, 1 rejected, 2 admitted. */
+enum {
+  DEP_CONSUMER_WORD,
+  DEP_CONSUMER_PROCESS,
+  DEP_CONSUMER_NAME,
+  DEP_CONSUMER_CONTEXTS,
+};
+static bool dep_validation_consumer(
+    const shell_dep_graph_t *g, const dep_validation_index_t *index,
+    uint32_t owner, unsigned context,
+    uint8_t facts[DEP_CONSUMER_CONTEXTS][SHELL_DEP_MAX_NODES]) {
+  uint8_t *fact = &facts[context][owner];
+  if (*fact)
+    return *fact == 2;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_SUBST_CONSUMER_PREPARATION);
+  const shell_dep_node_t *node = &g->nodes[owner];
+  bool valid = false;
+  if (context == DEP_CONSUMER_NAME) {
+    valid =
+        node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE &&
+        (node->doc.flags &
+         (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
+          SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)) &&
+        node->doc.path &&
+        dep_validation_word_may_substitute(node->doc.path, node->doc.path_len);
+  } else if (node->type == SHELL_NODE_CMD) {
+    valid = (context == DEP_CONSUMER_PROCESS ||
+             node->cmd.kind != SHELL_COMMAND_ARITHMETIC) &&
+            dep_command_word_consumer_valid(g, index, owner,
+                                            context == DEP_CONSUMER_PROCESS);
+  } else if (node->type == SHELL_NODE_GROUP) {
+    valid = dep_group_word_consumer_valid(&node->group,
+                                          context == DEP_CONSUMER_PROCESS);
+  } else if (context == DEP_CONSUMER_WORD && node->type == SHELL_NODE_DOC) {
+    valid = (node->doc.kind == SHELL_DOC_HEREDOC &&
+             dep_heredoc_word_consumer_valid(&node->doc)) ||
+            (node->doc.kind == SHELL_DOC_HERESTRING && node->doc.value &&
+             dep_validation_word_may_substitute(node->doc.value,
+                                                node->doc.value_len));
+  }
+  *fact = valid ? 2 : 1;
+  return valid;
+}
+
 /* The single-primary evaluator uses offsets into one source.
  * Retained operand spans need not be adjacent in externally supplied graphs.
  * Copy bounded operands into private source storage and suspend any active
@@ -30496,6 +30542,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   dep_validation_index_build(g, &index);
   dep_validation_spans_t file_spans;
   file_spans.root = file_spans.count = 0;
+  uint8_t consumer_facts[DEP_CONSUMER_CONTEXTS][SHELL_DEP_MAX_NODES] = {{0}};
   dep_group_ancestry_t group_ancestry[SHELL_DEP_MAX_NODES] = {0};
   bool descriptor_exec[SHELL_DEP_MAX_NODES] = {false};
   if (!(g->status & SHELL_DEP_STATUS_TRUNCATED))
@@ -32124,31 +32171,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME) != 0) {
         /* Resolution removes name uncertainty, not the filename-selection
          * dependency. A failed open also retains expansions reached first. */
-        ok = ok && tt == SHELL_NODE_DOC &&
-             g->nodes[e->to].doc.kind == SHELL_DOC_FILE &&
-             (g->nodes[e->to].doc.flags &
-              (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
-               SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
-               SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)) != 0 &&
-             g->nodes[e->to].doc.path &&
-             dep_validation_word_may_substitute(g->nodes[e->to].doc.path,
-                                                g->nodes[e->to].doc.path_len) &&
+        ok = ok &&
+             dep_validation_consumer(g, &index, e->to, DEP_CONSUMER_NAME,
+                                     consumer_facts) &&
              e->target_fd == SHELL_DEP_FD_NONE;
       } else if ((e->flags & SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD) != 0) {
         ok = ok &&
-             ((tt == SHELL_NODE_CMD &&
-               g->nodes[e->to].cmd.kind != SHELL_COMMAND_ARITHMETIC &&
-               dep_command_word_consumer_valid(g, &index, e->to, false)) ||
-              (tt == SHELL_NODE_GROUP &&
-               dep_group_word_consumer_valid(&g->nodes[e->to].group, false)) ||
-              (tt == SHELL_NODE_DOC &&
-               ((g->nodes[e->to].doc.kind == SHELL_DOC_HEREDOC &&
-                 dep_heredoc_word_consumer_valid(&g->nodes[e->to].doc)) ||
-                (g->nodes[e->to].doc.kind == SHELL_DOC_HERESTRING &&
-                 g->nodes[e->to].doc.value &&
-                 dep_validation_word_may_substitute(
-                     g->nodes[e->to].doc.value,
-                     g->nodes[e->to].doc.value_len))))) &&
+             dep_validation_consumer(g, &index, e->to, DEP_CONSUMER_WORD,
+                                     consumer_facts) &&
              e->target_fd == SHELL_DEP_FD_NONE;
         /* A shell-word capture is nested within the consuming occurrence,
          * not a separate command linked to it by a list connector. */
@@ -32170,15 +32200,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       } else {
         /* Unflagged SUBST represents process-substitution descriptor routing.
          * It reaches a distinct execution endpoint and may carry that fd. */
-        ok =
-            ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
-            e->from != e->to &&
-            (e->target_fd != SHELL_DEP_FD_NONE ||
-             (tt == SHELL_NODE_GROUP
-                  ? dep_group_word_consumer_valid(&g->nodes[e->to].group, true)
-                  : dep_command_word_consumer_valid(g, &index, e->to, true))) &&
-            ((!dep_expression_command(g, e->to) && !descriptor_exec[e->to]) ||
-             e->target_fd == SHELL_DEP_FD_NONE);
+        ok = ok && (tt == SHELL_NODE_CMD || tt == SHELL_NODE_GROUP) &&
+             e->from != e->to &&
+             (e->target_fd != SHELL_DEP_FD_NONE ||
+              dep_validation_consumer(g, &index, e->to, DEP_CONSUMER_PROCESS,
+                                      consumer_facts)) &&
+             ((!dep_expression_command(g, e->to) && !descriptor_exec[e->to]) ||
+              e->target_fd == SHELL_DEP_FD_NONE);
         /* A local pipe installs stdin before explicit redirects. Without
          * those redirects it cannot also receive process-substitution bytes. */
         if (ok && tt == SHELL_NODE_CMD && e->target_fd == 0) {
