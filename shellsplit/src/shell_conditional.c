@@ -2,6 +2,7 @@
 #include "shell_conditional_internal.h"
 #include "shell_source_internal.h"
 #include "shell_test_grammar_internal.h"
+#include "shell_token_regions_internal.h"
 #include "shell_word_decode_internal.h"
 #include "shell_word_internal.h"
 #include <inttypes.h>
@@ -687,6 +688,30 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
 shell_conditional_t shell_conditional_parse(const char *s, size_t n,
                                             size_t start) {
   return shell_conditional_parse_prefix(s, n, start, NULL);
+}
+
+/* The complete fixed-capacity tree is needed only during this projection.
+ * Do not inline it into a recursive syntax consumer. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void shell_conditional_project(const char *source, size_t length, size_t start,
+                               shell_conditional_projection_t *projection) {
+  shell_conditional_t condition = shell_conditional_parse_prefix(
+      source, length, start, &projection->classified_end);
+  projection->summary = (shell_conditional_primary_t){
+      .frame = condition.frame,
+      .content = condition.content,
+      .end = condition.end,
+      .after = condition.after,
+      .operands = {condition.operands[0], condition.operands[1]},
+      .operand_lengths = {condition.operand_lengths[0],
+                          condition.operand_lengths[1]},
+      .operand_count = condition.operand_count,
+      .predicate = condition.predicate,
+      .negated = condition.negated};
+  projection->pending_frame = condition.pending.frame;
+  projection->regions = shell_conditional_regions(source, &condition);
 }
 
 bool shell_source_conditional_frame_after(const char *input, size_t length,

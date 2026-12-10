@@ -3956,6 +3956,43 @@ static SHELL_NONNULL(1, 3) shell_source_status_t
   return SHELL_SOURCE_COMPLETE;
 }
 
+/* Keep conditional-only storage out of ordinary recursive list preflight.
+ * Otherwise every nested substitution retains a full conditional tree and
+ * operand array even when no conditional syntax occurs in the source. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1) shell_error_t
+    shell_list_validate_conditional(const char *input, size_t input_length,
+                                    size_t position, size_t recursion_depth,
+                                    bool require_complete) {
+  /* The compound token includes grammar and comments. Only its operands
+   * are word-expansion spans; conditional parsing owns the trivia. */
+  shell_conditional_projection_t projection;
+  shell_conditional_project(input, input_length, position, &projection);
+  const shell_conditional_primary_t *condition = &projection.summary;
+  if (condition->frame == SHELL_CONDITIONAL_LIMIT)
+    return SHELL_ETRUNC;
+  if (condition->frame == SHELL_CONDITIONAL_INVALID)
+    return SHELL_EPARSE;
+  /* Do not publish a successful range list if an unsupported conditional
+   * could not be framed. In particular its received tail is not a proven
+   * single command, even in diagnostic mode. */
+  if (condition->frame == SHELL_CONDITIONAL_UNSUPPORTED &&
+      condition->end == input_length)
+    return SHELL_EPARSE;
+  for (unsigned operand = 0; operand < projection.regions.count; ++operand) {
+    const shell_token_region_t *region = &projection.regions.regions[operand];
+    if (region->length) {
+      shell_error_t error = shell_list_validate_substitution_span(
+          region->text, region->length, recursion_depth, require_complete);
+      if (error != SHELL_OK)
+        return error;
+    }
+  }
+  return SHELL_OK;
+}
+
 static shell_error_t shell_list_validate_substitutions(
     const char *input, size_t input_length, size_t recursion_depth,
     bool require_complete, bool validate_received_structure,
@@ -4642,31 +4679,11 @@ static shell_error_t shell_list_validate_substitutions(
     if (!validate_expansions)
       continue;
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-      /* The compound token includes grammar and comments. Only its operands
-       * are word-expansion spans; conditional parsing owns the trivia. */
-      shell_conditional_t condition =
-          shell_conditional_parse(input, input_length, token.position);
-      if (condition.frame == SHELL_CONDITIONAL_LIMIT)
-        return SHELL_ETRUNC;
-      if (condition.frame == SHELL_CONDITIONAL_INVALID)
-        return SHELL_EPARSE;
-      /* Do not publish a successful range list if an unsupported conditional
-       * could not be framed. In particular its received tail is not a proven
-       * single command, even in diagnostic mode. */
-      if (condition.frame == SHELL_CONDITIONAL_UNSUPPORTED &&
-          condition.end == input_length)
-        return SHELL_EPARSE;
-      shell_token_regions_t regions =
-          shell_conditional_regions(input, &condition);
-      for (unsigned operand = 0; operand < regions.count; ++operand) {
-        const shell_token_region_t *region = &regions.regions[operand];
-        if (region->length) {
-          shell_error_t error = shell_list_validate_substitution_span(
-              region->text, region->length, recursion_depth, require_complete);
-          if (error != SHELL_OK)
-            return error;
-        }
-      }
+      shell_error_t error =
+          shell_list_validate_conditional(input, input_length, token.position,
+                                          recursion_depth, require_complete);
+      if (error != SHELL_OK)
+        return error;
       continue;
     }
     if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {

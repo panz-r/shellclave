@@ -409,6 +409,80 @@ static SHELL_NONNULL(1, 2, 3) bool collect_heredoc_bodies(
   return true;
 }
 
+/* A recursive source-body frame must not retain the conditional parser's
+ * fixed-size tree and operand array unless it is collecting a conditional. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1, 2, 3, 8) bool collect_conditional(
+    source_collector_t *collector, source_body_t *body, const char *source,
+    size_t length, size_t start, size_t depth, uint32_t current,
+    size_t *covered) {
+  size_t base = body->base;
+  shell_conditional_projection_t projection;
+  shell_conditional_project(source, length, start, &projection);
+  const shell_conditional_primary_t *condition = &projection.summary;
+  shell_source_header_t *header = &collector->headers[current];
+  header->kind = SHELL_COMMAND_CONDITIONAL;
+  header->compound = true;
+  if (condition->frame == SHELL_CONDITIONAL_LIMIT) {
+    header_finish(collector, current, base + condition->after);
+    collector->failure = SHELL_SOURCE_TRUNCATED;
+    return false;
+  }
+  /* Rejected expressions can still have received operand spans and
+   * completed executable children. Retain them before returning their
+   * grammar outcome, just as for other malformed compound commands. */
+  header->conditional_expression =
+      (shell_source_span_t){(uint32_t)(base + condition->content),
+                            (uint32_t)(condition->end - condition->content)};
+  header->conditional_operand_count = condition->operand_count;
+  header->conditional_predicate = condition->predicate;
+  header->conditional_negated = condition->negated;
+  for (unsigned operand = 0; operand < condition->operand_count; ++operand)
+    header->conditional_operands[operand] =
+        (shell_source_span_t){(uint32_t)(base + condition->operands[operand]),
+                              (uint32_t)condition->operand_lengths[operand]};
+  if (condition->frame == SHELL_CONDITIONAL_INCOMPLETE) {
+    header->complete = false;
+    need(body,
+         condition->content == length ? SHELL_SOURCE_NEEDS_COMMAND
+                                      : SHELL_SOURCE_NEEDS_CONDITIONAL,
+         base + start);
+  }
+  for (unsigned operand = 0; operand < projection.regions.count; ++operand) {
+    const shell_token_region_t *region = &projection.regions.regions[operand];
+    if (region->length &&
+        !collect_expansions(
+            collector, body, base + (size_t)(region->text - source),
+            region->length, depth, SOURCE_EXPANSION_WORD,
+            condition->frame == SHELL_CONDITIONAL_INCOMPLETE ||
+                (condition->frame == SHELL_CONDITIONAL_UNSUPPORTED &&
+                 projection.pending_frame == SHELL_CONDITIONAL_INCOMPLETE))) {
+      header_finish(collector, current, base + condition->after);
+      if (condition->frame == SHELL_CONDITIONAL_INVALID &&
+          collector->failure != SHELL_SOURCE_TRUNCATED &&
+          collector->failure != SHELL_SOURCE_INVALID) {
+        collector->failure = SHELL_SOURCE_INVALID;
+        invalid(collector, base + start);
+      }
+      return false;
+    }
+  }
+  if (condition->frame == SHELL_CONDITIONAL_INVALID ||
+      condition->frame == SHELL_CONDITIONAL_UNSUPPORTED) {
+    header_finish(collector, current, base + condition->after);
+    collector->failure = condition->frame == SHELL_CONDITIONAL_INVALID
+                             ? SHELL_SOURCE_INVALID
+                             : SHELL_SOURCE_UNSUPPORTED;
+    if (condition->frame == SHELL_CONDITIONAL_INVALID)
+      invalid(collector, base + start);
+    return false;
+  }
+  *covered = condition->after;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                              source_body_t *body, size_t length,
                                              size_t depth) {
@@ -930,76 +1004,16 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     }
     collector->header = current;
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-      shell_conditional_t condition =
-          shell_conditional_parse(source, length, start);
-      shell_source_header_t *header = &collector->headers[current];
-      header->kind = SHELL_COMMAND_CONDITIONAL;
-      header->compound = true;
-      if (condition.frame == SHELL_CONDITIONAL_LIMIT) {
-        header_finish(collector, current, base + condition.after);
-        collector->failure = SHELL_SOURCE_TRUNCATED;
+      if (!collect_conditional(collector, body, source, length, start,
+                               depth + group_count, current, &covered))
         return false;
-      }
-      /* Rejected expressions can still have received operand spans and
-       * completed executable children. Retain them before returning their
-       * grammar outcome, just as for other malformed compound commands. */
-      header->conditional_expression =
-          (shell_source_span_t){(uint32_t)(base + condition.content),
-                                (uint32_t)(condition.end - condition.content)};
-      header->conditional_operand_count = condition.operand_count;
-      header->conditional_predicate = condition.predicate;
-      header->conditional_negated = condition.negated;
-      for (unsigned operand = 0; operand < condition.operand_count; ++operand)
-        header->conditional_operands[operand] = (shell_source_span_t){
-            (uint32_t)(base + condition.operands[operand]),
-            (uint32_t)condition.operand_lengths[operand]};
-      if (condition.frame == SHELL_CONDITIONAL_INCOMPLETE) {
-        header->complete = false;
-        need(body,
-             condition.content == length ? SHELL_SOURCE_NEEDS_COMMAND
-                                         : SHELL_SOURCE_NEEDS_CONDITIONAL,
-             base + start);
-      }
-      shell_token_regions_t regions =
-          shell_conditional_regions(source, &condition);
-      for (unsigned operand = 0; operand < regions.count; ++operand) {
-        const shell_token_region_t *region = &regions.regions[operand];
-        if (region->length &&
-            !collect_expansions(
-                collector, body, base + (size_t)(region->text - source),
-                region->length, depth + group_count, SOURCE_EXPANSION_WORD,
-                condition.frame == SHELL_CONDITIONAL_INCOMPLETE ||
-                    (condition.frame == SHELL_CONDITIONAL_UNSUPPORTED &&
-                     condition.pending.frame ==
-                         SHELL_CONDITIONAL_INCOMPLETE))) {
-          header_finish(collector, current, base + condition.after);
-          if (condition.frame == SHELL_CONDITIONAL_INVALID &&
-              collector->failure != SHELL_SOURCE_TRUNCATED &&
-              collector->failure != SHELL_SOURCE_INVALID) {
-            collector->failure = SHELL_SOURCE_INVALID;
-            invalid(collector, base + start);
-          }
-          return false;
-        }
-      }
-      if (condition.frame == SHELL_CONDITIONAL_INVALID ||
-          condition.frame == SHELL_CONDITIONAL_UNSUPPORTED) {
-        header_finish(collector, current, base + condition.after);
-        collector->failure = condition.frame == SHELL_CONDITIONAL_INVALID
-                                 ? SHELL_SOURCE_INVALID
-                                 : SHELL_SOURCE_UNSUPPORTED;
-        if (condition.frame == SHELL_CONDITIONAL_INVALID)
-          invalid(collector, base + start);
-        return false;
-      }
-      covered = condition.after;
       continue;
     }
     if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
-      shell_token_regions_t regions =
-          shell_token_regions(&token, !lexer.in_arithmetic);
-      const char *expression = regions.regions[0].text;
-      size_t expression_length = regions.regions[0].length;
+      const char *expression;
+      size_t expression_length;
+      shell_tokenizer_arithmetic_content(&token, !lexer.in_arithmetic,
+                                         &expression, &expression_length);
       size_t content = (size_t)(expression - source);
       size_t after = start + token.length;
       collector->headers[current].kind = SHELL_COMMAND_ARITHMETIC;

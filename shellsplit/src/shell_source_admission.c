@@ -140,6 +140,36 @@ static SHELL_NONNULL(1) shell_source_status_t
   return array_body_byte_islands(body, body_length, depth, false);
 }
 
+/* Keep the conditional parser's fixed-capacity tree and operand array out of
+ * ordinary source-body frames. Those frames remain live during recursive
+ * admission of executable word substitutions, even in sources without [[. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1) shell_source_status_t
+    conditional_byte_islands(const char *source, size_t length, size_t position,
+                             size_t depth) {
+  shell_conditional_projection_t projection;
+  shell_conditional_project(source, length, position, &projection);
+  const shell_conditional_primary_t *condition = &projection.summary;
+  for (unsigned operand = 0; operand < projection.regions.count; ++operand) {
+    const shell_token_region_t *region = &projection.regions.regions[operand];
+    if (!region->length)
+      continue;
+    shell_source_status_t status = word_byte_islands(
+        region->text, region->length, depth, false, true, false);
+    if (status != SHELL_SOURCE_COMPLETE)
+      return status;
+  }
+  /* The diagnostic token can extend to EOF even if the conditional
+   * grammar stopped earlier. Only previously classified operands and
+   * trivia have a data-domain guarantee. */
+  if (condition->end == length &&
+      !ascii_span(source, projection.classified_end, length))
+    return SHELL_SOURCE_UNSUPPORTED;
+  return SHELL_SOURCE_COMPLETE;
+}
+
 static SHELL_NONNULL(1) shell_source_status_t
     source_byte_islands_body(const char *source, size_t length, size_t depth) {
   if (depth >= SHELL_MAX_SUBCOMMANDS)
@@ -242,32 +272,17 @@ static SHELL_NONNULL(1) shell_source_status_t
       /* An unfinished quoted delimiter is still a data island. Syntax
        * validation, not byte admission, decides whether it is complete. */
     } else if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-      size_t classified_end;
-      shell_conditional_t condition = shell_conditional_parse_prefix(
-          source, length, token.position, &classified_end);
-      shell_token_regions_t regions =
-          shell_conditional_regions(source, &condition);
-      for (unsigned operand = 0; operand < regions.count; ++operand) {
-        const shell_token_region_t *region = &regions.regions[operand];
-        if (!region->length)
-          continue;
-        shell_source_status_t status = word_byte_islands(
-            region->text, region->length, depth, false, true, false);
-        if (status != SHELL_SOURCE_COMPLETE)
-          return status;
-      }
-      /* The diagnostic token can extend to EOF even if the conditional
-       * grammar stopped earlier. Only previously classified operands and
-       * trivia have a data-domain guarantee. */
-      if (condition.end == length &&
-          !ascii_span(source, classified_end, length))
-        return SHELL_SOURCE_UNSUPPORTED;
+      shell_source_status_t status =
+          conditional_byte_islands(source, length, token.position, depth);
+      if (status != SHELL_SOURCE_COMPLETE)
+        return status;
     } else if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
-      shell_token_regions_t regions =
-          shell_token_regions(&token, !lexer.in_arithmetic);
-      const shell_token_region_t *region = &regions.regions[0];
+      const char *expression;
+      size_t expression_length;
+      shell_tokenizer_arithmetic_content(&token, !lexer.in_arithmetic,
+                                         &expression, &expression_length);
       shell_source_status_t status = word_byte_islands(
-          region->text, region->length, depth, false, false, true);
+          expression, expression_length, depth, false, false, true);
       if (status != SHELL_SOURCE_COMPLETE)
         return status;
     } else {
