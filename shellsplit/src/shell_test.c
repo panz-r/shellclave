@@ -517,6 +517,31 @@ static bool test_literal_equal(shell_dep_scalar_literal_t a,
          test_span_equal(a.value, b.value, a.value_len);
 }
 
+/* A finite selector contributes either its literal or the empty string.
+ * For '-' the finite proof is available only in the NULLISH domain. */
+static bool test_selector_literal(char transform, unsigned state) {
+  switch (transform) {
+  case '+':
+    return state != SHELL_TEST_SCALAR_ABSENT;
+  case 'A':
+    return state == SHELL_TEST_SCALAR_NONEMPTY;
+  case '-':
+    return state == SHELL_TEST_SCALAR_ABSENT;
+  default:
+    return false;
+  }
+}
+
+static unsigned
+test_selector_outcomes(const shell_test_abstract_constraint_t *c) {
+  unsigned result = 0;
+  for (unsigned state = 1; state <= SHELL_TEST_SCALAR_NONEMPTY; state <<= 1)
+    if (c->finite_states & state)
+      result |= test_selector_literal(c->transform, state) ? SHELL_TEST_TRUE
+                                                           : SHELL_TEST_FALSE;
+  return result;
+}
+
 /* A literal can equal a composed value only if its affixes match, and its
  * middle is in the operand's abstract domain. In a default expression the
  * fallback is an additional possible middle, not an excluded value. */
@@ -539,10 +564,14 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
                                        (uint32_t)middle_length};
   if (c->middle_nonempty && !middle.value_len)
     return false;
+  if (c->finite) {
+    unsigned possible = test_selector_outcomes(c);
+    return ((possible & SHELL_TEST_TRUE) &&
+            test_literal_equal(middle, c->alternate)) ||
+           ((possible & SHELL_TEST_FALSE) && !middle.value_len);
+  }
   if (c->alternate.value && test_literal_equal(middle, c->alternate))
     return true;
-  if (c->finite)
-    return middle.value_len == 0;
   if (c->exclusions) {
     const shell_dep_entry_scalar_t *fact = c->exclusions;
     if (test_literal_equal(
@@ -555,17 +584,19 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
   return true;
 }
 
-static bool test_constraint_same_scalar(const shell_test_abstract_constraint_t *a,
-                                        const shell_test_abstract_constraint_t *b) {
+static bool
+test_constraint_same_scalar(const shell_test_abstract_constraint_t *a,
+                            const shell_test_abstract_constraint_t *b) {
   return a->scalar_name.value_len &&
-      test_literal_equal(a->scalar_name, b->scalar_name);
+         test_literal_equal(a->scalar_name, b->scalar_name);
 }
 
-static bool test_constraint_same_middle(const shell_test_abstract_constraint_t *a,
-                                        const shell_test_abstract_constraint_t *b) {
+static bool
+test_constraint_same_middle(const shell_test_abstract_constraint_t *a,
+                            const shell_test_abstract_constraint_t *b) {
   return (a->identity && a->identity == b->identity) ||
-      (a->transform == b->transform && test_constraint_same_scalar(a, b) &&
-       test_literal_equal(a->transform_operand, b->transform_operand));
+         (a->transform == b->transform && test_constraint_same_scalar(a, b) &&
+          test_literal_equal(a->transform_operand, b->transform_operand));
 }
 
 static SHELL_NONNULL(1, 2) bool test_constraint_same(
@@ -579,41 +610,61 @@ static SHELL_NONNULL(1, 2) bool test_constraint_same(
 /* Compare the two possible finite-selector outputs without allocating or
  * materializing either composed value. Empty pieces are skipped before any
  * pointer arithmetic. Source-template size bounds all three piece lengths. */
-static bool test_finite_equal(const shell_test_abstract_constraint_t *a, bool av,
-                              const shell_test_abstract_constraint_t *b, bool bv) {
-  shell_dep_scalar_literal_t left[] = {a->prefix,
-      av ? a->alternate : (shell_dep_scalar_literal_t){0}, a->suffix};
-  shell_dep_scalar_literal_t right[] = {b->prefix,
-      bv ? b->alternate : (shell_dep_scalar_literal_t){0}, b->suffix};
+static bool test_finite_equal(const shell_test_abstract_constraint_t *a,
+                              bool av,
+                              const shell_test_abstract_constraint_t *b,
+                              bool bv) {
+  shell_dep_scalar_literal_t left[] = {
+      a->prefix, av ? a->alternate : (shell_dep_scalar_literal_t){0},
+      a->suffix};
+  shell_dep_scalar_literal_t right[] = {
+      b->prefix, bv ? b->alternate : (shell_dep_scalar_literal_t){0},
+      b->suffix};
   unsigned l = 0, r = 0;
   size_t lo = 0, ro = 0;
   while (true) {
-    while (l < 3 && lo == left[l].value_len) { ++l; lo = 0; }
-    while (r < 3 && ro == right[r].value_len) { ++r; ro = 0; }
-    if (l == 3 || r == 3) return l == 3 && r == 3;
+    while (l < 3 && lo == left[l].value_len) {
+      ++l;
+      lo = 0;
+    }
+    while (r < 3 && ro == right[r].value_len) {
+      ++r;
+      ro = 0;
+    }
+    if (l == 3 || r == 3)
+      return l == 3 && r == 3;
     size_t n = left[l].value_len - lo;
-    if (right[r].value_len - ro < n) n = right[r].value_len - ro;
-    if (!test_span_equal(left[l].value + lo, right[r].value + ro, n)) return false;
+    if (right[r].value_len - ro < n)
+      n = right[r].value_len - ro;
+    if (!test_span_equal(left[l].value + lo, right[r].value + ro, n))
+      return false;
     lo += n;
     ro += n;
   }
 }
 
-/* Different variables use the Cartesian product; two selectors of the
- * same scalar and same operator must choose the same alternative. Do not
- * confuse presence (+) with nonemptiness (:+), or default with alternate. */
-static unsigned test_finite_relation(const shell_test_abstract_constraint_t *a,
-                                      const shell_test_abstract_constraint_t *b) {
-  if (!a->finite || !b->finite) return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
-  bool correlated = a->transform == b->transform && test_constraint_same_scalar(a, b);
+/* Independent selectors use the Cartesian product of feasible scalar
+ * categories. For the same stable scalar, enumerate only shared categories,
+ * even when the selection operators differ (presence vs nonemptiness vs
+ * a NULLISH default). Never equate the raw selector outcome bits. */
+static unsigned
+test_finite_relation(const shell_test_abstract_constraint_t *a,
+                     const shell_test_abstract_constraint_t *b) {
+  if (!a->finite || !b->finite)
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  bool correlated = test_constraint_same_scalar(a, b);
   unsigned outcomes = 0;
-  for (unsigned av = 0; av < 2; ++av)
-    for (unsigned bv = 0; bv < 2; ++bv) {
-      if (correlated && av != bv) continue;
-      outcomes |= test_finite_equal(a, av != 0, b, bv != 0)
-                      ? SHELL_TEST_TRUE : SHELL_TEST_FALSE;
+  for (unsigned av = 1; av <= SHELL_TEST_SCALAR_NONEMPTY; av <<= 1)
+    for (unsigned bv = 1; bv <= SHELL_TEST_SCALAR_NONEMPTY; bv <<= 1) {
+      if (!(a->finite_states & av) || !(b->finite_states & bv) ||
+          (correlated && av != bv))
+        continue;
+      outcomes |= test_finite_equal(a, test_selector_literal(a->transform, av),
+                                    b, test_selector_literal(b->transform, bv))
+                      ? SHELL_TEST_TRUE
+                      : SHELL_TEST_FALSE;
     }
-  return outcomes;
+  return outcomes ? outcomes : SHELL_TEST_ERROR_RESULT;
 }
 
 /* Distinct overlapping literal prefixes (or suffixes) cannot occur on
@@ -660,6 +711,13 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
                   (n.operation == TEST_NONEMPTY))
                    ? SHELL_TEST_TRUE
                    : SHELL_TEST_FALSE;
+      if (!a->known && constraints && constraints[n.left].finite &&
+          !(nonempty & (UINT64_C(1) << n.left))) {
+        result = test_selector_outcomes(&constraints[n.left]);
+        if (n.operation == TEST_EMPTY)
+          result = ((result & SHELL_TEST_TRUE) >> 1) |
+                   ((result & SHELL_TEST_FALSE) << 1);
+      }
       break;
     case TEST_EQUAL:
     case TEST_NOT_EQUAL: {
@@ -679,9 +737,9 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
         if (!a->known && !b->known) {
           same = test_constraint_same(ca, cb);
           excluded = test_constraint_conflict(ca, cb) ||
-              (test_constraint_same_middle(ca, cb) &&
-               (size_t)ca->prefix.value_len + ca->suffix.value_len !=
-                   (size_t)cb->prefix.value_len + cb->suffix.value_len);
+                     (test_constraint_same_middle(ca, cb) &&
+                      (size_t)ca->prefix.value_len + ca->suffix.value_len !=
+                          (size_t)cb->prefix.value_len + cb->suffix.value_len);
           if (!same && !excluded) {
             unsigned finite = test_finite_relation(ca, cb);
             same = finite == SHELL_TEST_TRUE;
@@ -689,8 +747,14 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
           }
         } else if (!a->known && b->known) {
           excluded = !test_constraint_may_equal(ca, b);
+          unsigned choices = ca->finite ? test_selector_outcomes(ca) : 0;
+          same = !excluded &&
+                 (choices == SHELL_TEST_TRUE || choices == SHELL_TEST_FALSE);
         } else if (a->known && !b->known) {
           excluded = !test_constraint_may_equal(cb, a);
+          unsigned choices = cb->finite ? test_selector_outcomes(cb) : 0;
+          same = !excluded &&
+                 (choices == SHELL_TEST_TRUE || choices == SHELL_TEST_FALSE);
         }
         if (shell_source_work_exhausted())
           return SHELL_TEST_ERROR_RESULT;
@@ -863,6 +927,123 @@ bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
   return pure_scalar_program(program, 0);
 }
 
+/* Presence leaves in an admitted predicate read the same stable scalar state.
+ * Ordinary graph evaluation has a different state contract; this bounded
+ * refinement is deliberately private to SAIR. A finite selector of that same
+ * name shares the selected category. */
+#define TEST_SCALAR_STATE_AXES 3u
+typedef struct {
+  shell_dep_scalar_literal_t name;
+  unsigned states, selected;
+} test_scalar_state_axis_t;
+
+typedef struct {
+  shell_test_lookup_t lookup;
+  void *context;
+  test_scalar_state_axis_t axes[TEST_SCALAR_STATE_AXES];
+  unsigned count;
+  bool overflow;
+} test_correlated_state_t;
+
+static void test_correlated_state_collect(const char *name, size_t length,
+                                          void *context) {
+  test_correlated_state_t *state = context;
+  if (state->overflow || state->lookup(name, length, state->context) !=
+                             (SHELL_TEST_FALSE | SHELL_TEST_TRUE))
+    return;
+  shell_dep_scalar_literal_t literal = {name, (uint32_t)length};
+  for (unsigned i = 0; i < state->count; ++i)
+    if (test_literal_equal(literal, state->axes[i].name))
+      return;
+  if (state->count == TEST_SCALAR_STATE_AXES) {
+    state->overflow = true;
+    return;
+  }
+  state->axes[state->count++] =
+      (test_scalar_state_axis_t){literal, SHELL_TEST_SCALAR_ANY, 0};
+}
+
+static unsigned test_correlated_state_lookup(const char *name, size_t length,
+                                             void *context) {
+  test_correlated_state_t *state = context;
+  for (unsigned i = 0; i < state->count; ++i)
+    if (test_literal_equal((shell_dep_scalar_literal_t){name, (uint32_t)length},
+                           state->axes[i].name))
+      return state->axes[i].selected == SHELL_TEST_SCALAR_ABSENT
+                 ? SHELL_TEST_FALSE
+                 : SHELL_TEST_TRUE;
+  return state->lookup(name, length, state->context);
+}
+
+static unsigned test_evaluate_correlated_states(
+    const shell_test_program_t *program, uint64_t nonempty,
+    const shell_test_abstract_constraint_t *constraints,
+    shell_test_lookup_t lookup, void *context) {
+  unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
+  unsigned initial =
+      evaluate(program, lookup, context, results, nonempty, constraints);
+  if (initial != (SHELL_TEST_FALSE | SHELL_TEST_TRUE))
+    return initial;
+  test_correlated_state_t state = {.lookup = lookup, .context = context};
+  shell_test_observe_presence(program, test_correlated_state_collect, &state);
+  if (state.overflow || !state.count)
+    return initial;
+  /* Associate finite selectors with the same scalar's category; restrict
+   * each axis to the intersection of established finite-domain facts. */
+  unsigned axis_of[SHELL_DEP_MAX_TOKENS] = {0};
+  if (constraints)
+    for (unsigned w = 0; w < program->word_count; ++w) {
+      if (!constraints[w].finite)
+        continue;
+      for (unsigned i = 0; i < state.count; ++i)
+        if (test_literal_equal(constraints[w].scalar_name,
+                               state.axes[i].name)) {
+          axis_of[w] = i + 1;
+          state.axes[i].states &= constraints[w].finite_states;
+          break;
+        }
+    }
+  unsigned outcomes = 0, combinations = 1;
+  for (unsigned i = 0; i < state.count; ++i)
+    combinations *= 3;
+  /* At most 27 re-evaluations. All scans/comparisons share source work. */
+  for (unsigned k = 0; k < combinations; ++k) {
+    unsigned rank = k;
+    bool feasible = true;
+    for (unsigned i = 0; i < state.count; ++i) {
+      state.axes[i].selected = 1u << (rank % 3);
+      rank /= 3;
+      feasible &= (state.axes[i].states & state.axes[i].selected) != 0;
+    }
+    if (!feasible)
+      continue;
+    if (!shell_source_work_charge(program->count))
+      return SHELL_TEST_ERROR_RESULT;
+    shell_test_abstract_constraint_t refined[SHELL_DEP_MAX_TOKENS];
+    if (constraints) {
+      memcpy(refined, constraints, program->word_count * sizeof(*refined));
+      for (unsigned w = 0; w < program->word_count; ++w)
+        if (axis_of[w])
+          refined[w].finite_states = state.axes[axis_of[w] - 1].selected;
+    }
+    outcomes |= evaluate(program, test_correlated_state_lookup, &state, results,
+                         nonempty, constraints ? refined : NULL);
+    if (shell_source_work_exhausted())
+      return SHELL_TEST_ERROR_RESULT;
+    if (outcomes & SHELL_TEST_ERROR_RESULT || outcomes == 3u)
+      return outcomes;
+  }
+  return outcomes ? outcomes : SHELL_TEST_ERROR_RESULT;
+}
+
+unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
+                                            shell_test_lookup_t lookup,
+                                            void *context) {
+  if (!pure_scalar_program(program, 0))
+    return SHELL_TEST_ERROR_RESULT;
+  return test_evaluate_correlated_states(program, 0, NULL, lookup, context);
+}
+
 unsigned shell_test_evaluate_abstract(
     const shell_test_program_t *program, uint64_t abstract, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
@@ -871,8 +1052,8 @@ unsigned shell_test_evaluate_abstract(
       (abstract >> program->word_count) ||
       !pure_scalar_program(program, abstract))
     return SHELL_TEST_ERROR_RESULT;
-  unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  return evaluate(program, lookup, context, results, nonempty, constraints);
+  return test_evaluate_correlated_states(program, nonempty, constraints, lookup,
+                                         context);
 }
 
 unsigned shell_test_evaluate(const shell_test_program_t *program,

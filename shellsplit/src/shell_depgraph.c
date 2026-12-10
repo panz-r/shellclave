@@ -20695,8 +20695,68 @@ static unsigned dep_partial_lookup(const char *name, size_t length,
              : SHELL_TEST_FALSE;
 }
 
+/* A whole double-quoted word made of inert gaps and multiple ordinary
+ * known-present scalar references has one field. Any nonempty gap or
+ * known-nonempty contribution proves nonemptiness. Do not retain a single
+ * scalar identity for a composition with several variable contributions. */
+static shell_dep_scalar_fact_kind_t
+dep_partial_composed_operand(const dep_token_t *word,
+                             const dep_loop_variable_view_t *variables,
+                             shell_test_abstract_constraint_t *constraint) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  size_t cursor = 1, fragments = 0;
+  bool abstract = false, nonempty = false;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
+        fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        fragment.quote != '"' || fragment.start < cursor ||
+        fragment.after >= word->len ||
+        !dep_for_bytes_are_inert_unquoted(word->start + cursor,
+                                          fragment.start - cursor))
+      return SHELL_DEP_SCALAR_EXACT;
+    nonempty |= fragment.start != cursor;
+    dep_loop_parameter_t parameter;
+    if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
+                                           fragment.after - fragment.start,
+                                           &parameter) ||
+        parameter.op ||
+        !dep_loop_scalar_name_allowed(parameter.name, parameter.name_length))
+      return SHELL_DEP_SCALAR_EXACT;
+    const dep_loop_variable_t *var = dep_for_find_bound_variable(
+        variables, parameter.name, parameter.name_length);
+    if (!var)
+      return SHELL_DEP_SCALAR_EXACT;
+    switch (dep_fact_category(var->kind)) {
+    case SHELL_DEP_SCALAR_EXACT:
+      if (!var->value->word.first)
+        return SHELL_DEP_SCALAR_EXACT;
+      nonempty |= var->value->word.first_length != 0;
+      break;
+    case SHELL_DEP_SCALAR_NONEMPTY:
+      nonempty = true;
+      /* fall through */
+    case SHELL_DEP_SCALAR_PRESENT:
+      abstract = true;
+      break;
+    default:
+      return SHELL_DEP_SCALAR_EXACT;
+    }
+    cursor = fragment.after;
+  }
+  if (fragments < 2 || !abstract || scan.position != word->len ||
+      !dep_for_bytes_are_inert_unquoted(word->start + cursor,
+                                        word->len - cursor - 1))
+    return SHELL_DEP_SCALAR_EXACT;
+  nonempty |= cursor != word->len - 1;
+  /* The entire composition is the unknown middle, with no identity. */
+  constraint->middle_nonempty = nonempty;
+  return nonempty ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_PRESENT;
+}
+
 /* Prove one field with abstract bytes, not a surrogate concrete value.
- * Admit a single double-quoted ordinary parameter and inert literal affixes.
+ * Admit double-quoted ordinary parameters and inert literal affixes.
  * A default operator can guarantee nonemptiness even with no entry fact.
  * Do not turn a deterministic expansion into an abstract one. Only an
  * unchanged, known-present scalar can carry its identity proof. Literal
@@ -20714,10 +20774,12 @@ dep_partial_operand(const dep_token_t *word,
                                        &fragment) ||
       fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote != '"' ||
       !fragment.start || fragment.after >= word->len ||
-      !dep_for_bytes_are_inert_unquoted(word->start + 1, fragment.start - 1) ||
-      !dep_for_bytes_are_inert_unquoted(word->start + fragment.after,
-                                        word->len - fragment.after - 1) ||
-      shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
+      !dep_for_bytes_are_inert_unquoted(word->start + 1, fragment.start - 1))
+    return SHELL_DEP_SCALAR_EXACT;
+  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
+    return dep_partial_composed_operand(word, variables, constraint);
+  if (!dep_for_bytes_are_inert_unquoted(word->start + fragment.after,
+                                        word->len - fragment.after - 1))
     return SHELL_DEP_SCALAR_EXACT;
   dep_loop_parameter_t parameter;
   if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
@@ -20750,9 +20812,18 @@ dep_partial_operand(const dep_token_t *word,
   if (!unchanged) {
     if (finite) {
       constraint->finite = true;
+      constraint->finite_states =
+          kind == SHELL_DEP_SCALAR_NULLISH
+              ? SHELL_TEST_SCALAR_ABSENT | SHELL_TEST_SCALAR_EMPTY
+          : present ? SHELL_TEST_SCALAR_EMPTY | SHELL_TEST_SCALAR_NONEMPTY
+                    : SHELL_TEST_SCALAR_ANY;
       constraint->alternate = (shell_dep_scalar_literal_t){
           parameter.operand, (uint32_t)parameter.operand_length};
       nonempty = false;
+    } else if (parameter.op == 'L' && present) {
+      /* A decimal length always has at least one byte, regardless of
+       * the locale-dependent character count. */
+      nonempty = true;
     } else if (parameter.op == 'D') {
       if (kind == SHELL_DEP_SCALAR_NULLISH)
         return SHELL_DEP_SCALAR_EXACT;
@@ -20777,10 +20848,10 @@ dep_partial_operand(const dep_token_t *word,
     constraint->identity = var;
     constraint->exclusions = var->exclusion;
   }
-  constraint->scalar_name = (shell_dep_scalar_literal_t){parameter.name,
-                                      (uint32_t)parameter.name_length};
-  constraint->transform_operand = (shell_dep_scalar_literal_t){parameter.operand,
-                                      (uint32_t)parameter.operand_length};
+  constraint->scalar_name = (shell_dep_scalar_literal_t){
+      parameter.name, (uint32_t)parameter.name_length};
+  constraint->transform_operand = (shell_dep_scalar_literal_t){
+      parameter.operand, (uint32_t)parameter.operand_length};
   constraint->transform = parameter.op;
   constraint->middle_nonempty = nonempty;
   return nonempty || constraint->prefix.value_len ||
@@ -20792,9 +20863,10 @@ dep_partial_operand(const dep_token_t *word,
 /* First establish the source-static pure template. Then erase the marker
  * from every abstract word, and refresh using actual concrete data for the
  * remaining expansions. In counted 1..3 argument grammar, a known operator
- * fixes the data positions. In longer expressions admit only an abstract
- * final unary or string-comparison operand without grouping: it cannot be
- * binary lookahead or
+ * fixes the data positions. The counted four-argument ! plus fixed equality
+ * also fixes its data positions. In other longer expressions admit only an
+ * abstract final unary or string-comparison operand without grouping: it
+ * cannot be binary lookahead or
  * a parenthesis boundary. In particular -n "$x" -a ... is unsafe for an
  * arbitrary nonempty x (e.g. '=' or '-nt').
  * The same bounded proof is used by planning and public graph validation. */
@@ -20830,12 +20902,19 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
     if (dep_token_static_equals(&tokens->tokens[t], "(") ||
         dep_token_static_equals(&tokens->tokens[t], ")"))
       return SHELL_DEP_EUNMODELED;
-  if (end > 4 && (abstract != (UINT64_C(1) << (end - 1)) ||
-                  !(dep_token_static_equals(&tokens->tokens[end - 2], "-n") ||
-                    dep_token_static_equals(&tokens->tokens[end - 2], "-z") ||
-                    dep_token_static_equals(&tokens->tokens[end - 2], "=") ||
-                    dep_token_static_equals(&tokens->tokens[end - 2], "==") ||
-                    dep_token_static_equals(&tokens->tokens[end - 2], "!="))))
+  bool counted_negated_binary =
+      end == 5 && dep_token_static_equals(&tokens->tokens[1], "!") &&
+      (dep_token_static_equals(&tokens->tokens[3], "=") ||
+       dep_token_static_equals(&tokens->tokens[3], "==") ||
+       dep_token_static_equals(&tokens->tokens[3], "!=")) &&
+      !(abstract & ~((UINT64_C(1) << 2) | (UINT64_C(1) << 4)));
+  if (end > 4 && !counted_negated_binary &&
+      (abstract != (UINT64_C(1) << (end - 1)) ||
+       !(dep_token_static_equals(&tokens->tokens[end - 2], "-n") ||
+         dep_token_static_equals(&tokens->tokens[end - 2], "-z") ||
+         dep_token_static_equals(&tokens->tokens[end - 2], "=") ||
+         dep_token_static_equals(&tokens->tokens[end - 2], "==") ||
+         dep_token_static_equals(&tokens->tokens[end - 2], "!="))))
     return SHELL_DEP_EUNMODELED;
   size_t mark = shell_source_scratch_mark();
   shell_test_program_t program;
@@ -23761,7 +23840,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       }
       if (status == SHELL_DEP_OK && shell_test_refresh(&program) &&
           shell_test_is_pure_scalar(&program))
-        outcomes = shell_test_evaluate(&program, dep_loop_test_lookup, script);
+        outcomes = shell_test_evaluate_stable_scalars(
+            &program, dep_loop_test_lookup, script);
     }
     shell_source_scratch_release(mark);
     if (shell_source_work_exhausted() || shell_source_structural_exhausted())
