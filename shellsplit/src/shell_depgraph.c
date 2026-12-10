@@ -33983,8 +33983,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            e->flags == SHELL_DEP_EDGE_FLAG_NONE && e->dir == SHELL_DIR_FORWARD;
       break;
     case SHELL_EDGE_ENV:
-      if (lowered_command_count && g->nodes[e->from].execution_ordinal !=
-                                       g->nodes[e->to].execution_ordinal) {
+      if (g->nodes[e->from].execution_ordinal !=
+          g->nodes[e->to].execution_ordinal) {
         ok = false;
         break;
       }
