@@ -1,0 +1,1 @@
+if test "a${X:+a}" = "${X:+a}a"; then cat p/yes; else cat p/no; fi

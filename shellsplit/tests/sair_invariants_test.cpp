@@ -2877,7 +2877,9 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::finite_refinement_case(static_cast<uint8_t>(form),
+    if (!sair_test::correlated_selector_case(static_cast<uint8_t>(form),
+                                        static_cast<uint8_t>(form), workspace) ||
+        !sair_test::finite_refinement_case(static_cast<uint8_t>(form),
                                            static_cast<uint8_t>(form),
                                            workspace) ||
         !sair_test::refined_predicate_case(static_cast<uint8_t>(form),
