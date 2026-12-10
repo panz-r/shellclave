@@ -24488,7 +24488,12 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_or_source(
 /* Each output owns its fact array and borrows only its own workspace.
  * Enumerate at most two independent refinement axes; do not publish a
  * partial Cartesian product or combine mutually exclusive command traces. */
-enum { DEP_PART_ABSENT = 1u, DEP_PART_EMPTY = 2u, DEP_PART_NONEMPTY = 4u };
+enum {
+  DEP_PART_ABSENT = 1u,
+  DEP_PART_EMPTY = 2u,
+  DEP_PART_EQUAL = 4u,
+  DEP_PART_NONEMPTY = 8u
+};
 typedef struct {
   size_t slot;
   unsigned mask, count;
@@ -24500,7 +24505,7 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
     dep_partition_axis(const shell_dep_entry_partition_key_t *key,
                        const shell_dep_entry_scalar_t *entry,
                        size_t entry_count, size_t *count,
-                       dep_partition_axis_t *axis) {
+                       dep_partition_axis_t *axis, const dep_token_t *equal) {
   *axis = (dep_partition_axis_t){.slot = entry_count,
                                  .mask = DEP_PART_ABSENT | DEP_PART_EMPTY |
                                          DEP_PART_NONEMPTY};
@@ -24546,9 +24551,24 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
     if (dep_fact_excludes(fact->kind))
       axis->exclusion = (dep_token_t){fact->value, fact->value_len};
   }
-  axis->count = !!(axis->mask & DEP_PART_ABSENT) +
-                !!(axis->mask & DEP_PART_EMPTY) +
-                !!(axis->mask & DEP_PART_NONEMPTY);
+  if (equal && !axis->exact && (axis->mask & DEP_PART_NONEMPTY)) {
+    if (axis->exclusion.start) {
+      /* Do not discard an existing exclusion or claim an overlapping
+       * partition. Two different exclusions need a richer value domain. */
+      if (axis->exclusion.len != equal->len)
+        return SHELL_DEP_EUNMODELED;
+      if (!shell_source_work_charge(equal->len))
+        return SHELL_DEP_ETRUNC;
+      if (memcmp(axis->exclusion.start, equal->start, equal->len))
+        return SHELL_DEP_EUNMODELED;
+    } else {
+      axis->exclusion = *equal;
+      axis->mask |= DEP_PART_EQUAL;
+    }
+  }
+  axis->count =
+      !!(axis->mask & DEP_PART_ABSENT) + !!(axis->mask & DEP_PART_EMPTY) +
+      !!(axis->mask & DEP_PART_EQUAL) + !!(axis->mask & DEP_PART_NONEMPTY);
   return SHELL_DEP_OK;
 }
 
@@ -24570,7 +24590,10 @@ static SHELL_NONNULL(1, 2, 4) void dep_partition_refine(
                                    .name_len = key->name_len};
   if (bit == DEP_PART_EMPTY)
     fact.value = "";
-  else if (bit == DEP_PART_NONEMPTY) {
+  else if (bit == DEP_PART_EQUAL) {
+    fact.value = axis->exclusion.start;
+    fact.value_len = axis->exclusion.len;
+  } else if (bit == DEP_PART_NONEMPTY) {
     fact.kind = SHELL_DEP_SCALAR_NONEMPTY;
     if (axis->exclusion.start) {
       fact.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
@@ -24586,7 +24609,7 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, const shell_dep_entry_partition_key_t *keys,
     size_t key_count, shell_dep_entry_partition_t *cases, size_t capacity,
-    size_t *case_count, bool allow_abstract) {
+    size_t *case_count, bool allow_abstract, const dep_token_t *equal) {
   *case_count = 0;
   for (size_t i = 0; i < capacity; ++i) {
     cases[i].graph.status = 0;
@@ -24599,10 +24622,14 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
   shell_dep_error_t status = SHELL_DEP_EINPUT;
   if (!dep_entry_scalars_valid(entry, entry_count, true))
     goto finish;
+  if (equal && (!equal->len || !shell_source_work_charge(equal->len) ||
+                memchr(equal->start, '\0', equal->len)))
+    goto finish;
   dep_partition_axis_t axes[2];
   size_t count = entry_count, needed = 1;
   for (size_t i = 0; i < key_count; ++i) {
-    status = dep_partition_axis(&keys[i], entry, entry_count, &count, &axes[i]);
+    status = dep_partition_axis(&keys[i], entry, entry_count, &count, &axes[i],
+                                equal);
     if (status != SHELL_DEP_OK)
       goto finish;
     needed *= axes[i].count;
@@ -24658,9 +24685,9 @@ shell_dep_error_t shell_dep_graph_parse_entry_partition(
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_MAX_PARTITIONS],
     size_t *case_count) {
   const shell_dep_entry_partition_key_t key = {name, name_len};
-  return dep_graph_partition(cmd, cmd_len, initial_cwd, limits, entry,
-                             entry_count, &key, 1, cases,
-                             SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, false);
+  return dep_graph_partition(
+      cmd, cmd_len, initial_cwd, limits, entry, entry_count, &key, 1, cases,
+      SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, false, NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_entry_partition_pair(
@@ -24672,7 +24699,7 @@ shell_dep_error_t shell_dep_graph_parse_entry_partition_pair(
     size_t *case_count) {
   return dep_graph_partition(
       cmd, cmd_len, initial_cwd, limits, entry, entry_count, keys, 2, cases,
-      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, false);
+      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, false, NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition(
@@ -24683,9 +24710,9 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition(
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_MAX_PARTITIONS],
     size_t *case_count) {
   const shell_dep_entry_partition_key_t key = {name, name_len};
-  return dep_graph_partition(cmd, cmd_len, initial_cwd, limits, entry,
-                             entry_count, &key, 1, cases,
-                             SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, true);
+  return dep_graph_partition(
+      cmd, cmd_len, initial_cwd, limits, entry, entry_count, &key, 1, cases,
+      SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, true, NULL);
 }
 
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition_pair(
@@ -24697,7 +24724,21 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition_pair(
     size_t *case_count) {
   return dep_graph_partition(
       cmd, cmd_len, initial_cwd, limits, entry, entry_count, keys, 2, cases,
-      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, true);
+      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, true, NULL);
+}
+
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_equality_partition(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len, const char *literal, uint32_t literal_len,
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS],
+    size_t *case_count) {
+  const shell_dep_entry_partition_key_t key = {name, name_len};
+  const dep_token_t equal = {literal, literal_len};
+  return dep_graph_partition(
+      cmd, cmd_len, initial_cwd, limits, entry, entry_count, &key, 1, cases,
+      SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS, case_count, true, &equal);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_fast(

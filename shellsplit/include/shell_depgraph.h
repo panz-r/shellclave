@@ -1729,6 +1729,23 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition_pair(
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
     size_t *case_count) SHELL_NONNULL(1, 4, 7, 8, 9);
 
+/* Refine one ordinary scalar by a caller-supplied nonempty literal. Return
+ * disjoint alternatives in order: absent, empty, exactly literal, nonempty
+ * except literal (omit impossible states). Abstract argv is permitted; the
+ * same transactional, shared-budget, arena and lifetime contract as the
+ * other partition APIs applies. The literal is a required borrowed byte
+ * span and must remain live and immutable while any result borrows it.
+ * An existing exclusion of a different literal returns SHELL_DEP_EUNMODELED.
+ * This API does not discover literals or prove the absence of nounset. */
+#define SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS 4u
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_equality_partition(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len, const char *literal, uint32_t literal_len,
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS],
+    size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 11, 12);
+
 /* Build from the unchanged strict result of shell_parse_fast(), or the
  * qualified prefix result of shell_parse_draft(). cmd and cmd_len must be
  * exactly the immutable source span described by fast. Supplying different
