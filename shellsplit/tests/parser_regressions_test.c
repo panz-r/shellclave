@@ -7836,6 +7836,35 @@ static bool audit_contextual_name_work(void) {
   return true;
 }
 
+/* The reverse scanner must stop at a real line break, including one
+ * preceded by an even run of backslashes. A suffix of actual continuations
+ * does not change the parity of that earlier run. */
+static bool audit_inline_reverse_parity(void) {
+  char source[36];
+  for (size_t run = 0; run <= 16; ++run) {
+    for (size_t suffix = 0; suffix <= 8; ++suffix) {
+      source[0] = 'x';
+      memset(source + 1, '\\', run);
+      source[run + 1] = '\n';
+      size_t length = run + 2;
+      for (size_t i = 0; i < suffix; ++i) {
+        memcpy(source + length, "\\\n", 2);
+        length += 2;
+      }
+      size_t expected = run + 2 - ((run & 1u) ? 2 : 0);
+      CHECK(shell_source_operation_begin_owned(source, length));
+      size_t after =
+          shell_source_skip_inline_continuations_backward(source, length);
+      shell_source_operation_end();
+      CHECK(after == expected);
+    }
+  }
+  const char crlf[] = "x\\\r\n";
+  CHECK(shell_source_skip_inline_continuations_backward(
+            crlf, sizeof(crlf) - 1) == sizeof(crlf) - 1);
+  return true;
+}
+
 static bool audit_inline_reverse_work(void) {
   char source[1001];
   source[0] = 'x';
@@ -14494,6 +14523,7 @@ int main(void) {
       {"audit multiline declarator context",
        audit_multiline_declarator_context},
       {"audit contextual name work", audit_contextual_name_work},
+      {"audit inline reverse parity", audit_inline_reverse_parity},
       {"audit inline reverse work", audit_inline_reverse_work},
       {"audit extglob opener work", audit_extglob_opener_work},
       {"audit fd move suffix work", audit_fd_move_suffix_work},
