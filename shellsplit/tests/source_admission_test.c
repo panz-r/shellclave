@@ -6311,6 +6311,104 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_expand_status_t
   return SHELL_EXPAND_UNRESOLVED;
 }
 
+/* The complete repair establishes that the received spelling is not an
+ * irreparable grammar error. Exercise the exact byte cut, not a copied or
+ * normalized spelling. */
+static void source_appendable_brace_and_pipeline_headers(void) {
+  static const struct {
+    const char *received, *append, *word;
+    unsigned headers;
+  } cases[] = {
+      {"{ }", "x; }", "}", 2},
+      {"{ : | }", "x; }", "}", 3},
+      {"{ :; ! }", "x; }", "}", 3},
+      {"{ time }", "x; }", "}", 2},
+      {"{ ( }", "x ); }", "}", 3},
+      {"{ if :; then }", "x; fi; }", "}", 4},
+      {"{ :; { }\\\n", "x; }; }", "}\\\n", 4},
+      {"{ :; }; { }", "x; }", "}", 4},
+      {"echo $( { }", "x; } )", "}", 3},
+      {": | !", "x", "!", 2},
+      {": | !\\\n", "x", "!\\\n", 2},
+      {": |&\n time", "x", "time", 2},
+      {": |\n\n time", "x", "time", 2},
+      {"echo $( : | !", "x )", "!", 3},
+  };
+  const char prior[] = "echo before; ";
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    char source[128];
+    size_t received = strlen(prior) + strlen(cases[c].received);
+    int size = snprintf(source, sizeof(source), "%s%s%s", prior,
+                        cases[c].received, cases[c].append);
+    CHECK(size > 0 && (size_t)size < sizeof(source));
+    status_check(source, received, SHELL_SOURCE_INCOMPLETE);
+    size_t qualified = strlen(prior) - 1;
+    if (!strcmp(cases[c].received, "{ :; }; { }"))
+      qualified += strlen(" { :; };");
+    CHECK(status_draft.header_count == cases[c].headers + 1 &&
+          status_draft.prefix_length == qualified &&
+          status_draft.headers[0].complete);
+    const shell_source_header_t *pending =
+        &status_draft.headers[status_draft.header_count - 1];
+    size_t word_length = strlen(cases[c].word);
+    CHECK(!pending->complete && !pending->compound &&
+          pending->source.start == received - word_length &&
+          pending->source.length == word_length && pending->word_count == 1 &&
+          pending->words[0].start == received - word_length &&
+          pending->words[0].length == word_length);
+    for (uint32_t h = 1; h + 1 < status_draft.header_count; ++h) {
+      const shell_source_header_t *header = &status_draft.headers[h];
+      if (header->source.start + header->source.length == received)
+        CHECK(!header->complete);
+      else
+        CHECK(header->complete);
+    }
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(source, received, &strict, &fast) == SHELL_EPARSE);
+    CHECK(shell_parse_fast(source, (size_t)size, &strict, &fast) == SHELL_OK);
+    status_check(source, (size_t)size, SHELL_SOURCE_COMPLETE);
+  }
+  status_check("{ :; }", strlen("{ :; }"), SHELL_SOURCE_COMPLETE);
+  CHECK(status_draft.header_count == 2 && status_draft.headers[0].complete);
+  status_check(": | time", strlen(": | time"), SHELL_SOURCE_COMPLETE);
+  CHECK(status_draft.header_count == 2 && status_draft.headers[1].complete);
+}
+
+static void source_appendable_negation_process_opener(void) {
+  static const struct {
+    const char *received, *append;
+  } cases[] = {
+      {": | !<", "(:)"},      {": | !>\\", "\n(:)"},
+      {": |& !\\\n<", "(:)"}, {": | !<\\\n", "(:)"},
+      {"{ : | !<", "(:); }"}, {"echo $( : | !<", "(:) )"},
+      {"{ }<", "(:); }"},
+  };
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t c = 0; c < sizeof(cases) / sizeof(*cases); ++c) {
+    char source[128];
+    size_t received = strlen(cases[c].received);
+    int size = snprintf(source, sizeof(source), "%s%s", cases[c].received,
+                        cases[c].append);
+    CHECK(size > 0 && (size_t)size < sizeof(source));
+    status_check(source, received, SHELL_SOURCE_INCOMPLETE);
+    const shell_source_header_t *pending =
+        &status_draft.headers[status_draft.header_count - 1];
+    CHECK(!pending->complete && !pending->compound &&
+          pending->source.start + pending->source.length == received);
+    shell_parse_result_t fast;
+    CHECK(shell_parse_fast(source, received, &strict, &fast) == SHELL_EPARSE);
+    CHECK(shell_parse_fast(source, (size_t)size, &strict, &fast) == SHELL_OK);
+    status_check(source, (size_t)size, SHELL_SOURCE_COMPLETE);
+  }
+  status_check(": | ! ", strlen(": | ! "), SHELL_SOURCE_INVALID);
+  status_check(": | !< ", strlen(": | !< "), SHELL_SOURCE_INVALID);
+  status_check("echo $( : | !< )", strlen("echo $( : | !< )"),
+               SHELL_SOURCE_INVALID);
+}
+
 /* Each received spelling below has a complete, supported append-only repair.
  * Literal heredoc delimiters own a separate grammar and do not contribute
  * executable child headers. Exercise both that grammar and ordinary groups,
@@ -6442,6 +6540,111 @@ static void source_appendable_closer_and_delimiter_recovery(void) {
                  rejected[c].status);
   status_check("{ :; }\\\n", strlen("{ :; }\\\n"), SHELL_SOURCE_COMPLETE);
   CHECK(status_draft.headers[0].complete);
+}
+
+/* A collector must not commit a closer when the grammar still needs a
+ * command. Preserve that command's word, role and extent, as well as the
+ * enclosing unfinished container and its genuinely complete children. */
+static void source_appendable_loop_and_if_markers(void) {
+  static const struct {
+    const char *received, *append, *word;
+    unsigned headers;
+    shell_source_need_t need;
+    unsigned role;
+  } cases[] = {
+      {"while do", "x; do :; done", "do", 2, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_CONDITION},
+      {"while done", "x; do :; done", "done", 2, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_CONDITION},
+      {"until done", "x; do :; done", "done", 2, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_CONDITION},
+      {"for x in a; do done", "x; done", "done", 2, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_NONE},
+      {"for x in a; do done\\\n", "x; done", "done\\\n", 2,
+       SHELL_SOURCE_NEEDS_GROUP, SHELL_RANGE_ROLE_NONE},
+      {"while :; do : | done", "x; done", "done", 4, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_NONE},
+      {"while :; do :; do", "x; done", "do", 4, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_NONE},
+      {"while :; do time done", "x; done", "done", 3, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_NONE},
+      {"while :; do :; ! done", "x; done", "done", 4, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_NONE},
+      {"while :; do : | do", "x; done", "do", 4, SHELL_SOURCE_NEEDS_GROUP,
+       SHELL_RANGE_ROLE_NONE},
+      {"if :; then :; ! fi", "x; fi", "fi", 4, SHELL_SOURCE_NEEDS_COMMAND,
+       SHELL_RANGE_ROLE_THEN},
+      {"if :; then :; time fi", "x; fi", "fi", 4, SHELL_SOURCE_NEEDS_COMMAND,
+       SHELL_RANGE_ROLE_THEN},
+      {"if :; then :; ! fi\\\n", "x; fi", "fi\\\n", 4,
+       SHELL_SOURCE_NEEDS_COMMAND, SHELL_RANGE_ROLE_THEN},
+      {"if :; then :; else :; ! fi", "x; fi", "fi", 5,
+       SHELL_SOURCE_NEEDS_COMMAND, SHELL_RANGE_ROLE_ELSE},
+  };
+  static const char prior[] = "echo before; ";
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    for (unsigned with_prior = 0; with_prior <= 1; ++with_prior) {
+      char source[256];
+      size_t base = with_prior ? strlen(prior) : 0;
+      size_t received = base + strlen(cases[c].received);
+      int count =
+          snprintf(source, sizeof(source), "%s%s%s", with_prior ? prior : "",
+                   cases[c].received, cases[c].append);
+      CHECK(count > 0 && (size_t)count < sizeof(source));
+      status_check(source, received, SHELL_SOURCE_INCOMPLETE);
+      CHECK(status_draft.invalid_at == UINT32_MAX &&
+            status_draft.need == cases[c].need &&
+            status_draft.prefix_length == (with_prior ? base - 1 : 0) &&
+            status_draft.header_count == with_prior + cases[c].headers);
+      if (with_prior)
+        CHECK(status_draft.headers[0].complete);
+      const shell_source_header_t *outer = &status_draft.headers[with_prior];
+      CHECK(outer->compound && !outer->complete &&
+            outer->source.start == base &&
+            outer->source.start + outer->source.length == received);
+      const shell_source_header_t *pending =
+          &status_draft.headers[status_draft.header_count - 1];
+      size_t word_length = strlen(cases[c].word);
+      CHECK(!pending->complete && !pending->compound &&
+            pending->role == cases[c].role && pending->word_count == 1 &&
+            pending->source.start == received - word_length &&
+            pending->source.length == word_length &&
+            pending->words[0].start == received - word_length &&
+            pending->words[0].length == word_length);
+      for (uint32_t h = with_prior + 1; h + 1 < status_draft.header_count; ++h)
+        CHECK(status_draft.headers[h].complete);
+      shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+      strict.strict_mode = true;
+      shell_parse_result_t fast;
+      CHECK(shell_parse_fast(source, received, &strict, &fast) == SHELL_EPARSE);
+      CHECK(shell_parse_fast(source, (size_t)count, &strict, &fast) ==
+            SHELL_OK);
+      status_check(source, (size_t)count, SHELL_SOURCE_COMPLETE);
+      for (uint32_t h = 0; h < status_draft.header_count; ++h)
+        CHECK(status_draft.headers[h].complete);
+    }
+  }
+  static const char *const invalid[] = {
+      "while do ",
+      "while done ",
+      "for x in a; do done ",
+      "while :; do : | done ",
+      "if :; then :; ! fi ",
+      "if :; then :; time fi ",
+  };
+  for (size_t c = 0; c < sizeof(invalid) / sizeof(invalid[0]); ++c)
+    status_check(invalid[c], strlen(invalid[c]), SHELL_SOURCE_INVALID);
+  static const char *const complete[] = {
+      "while :; do :; done",    "for x in a; do :; done",
+      "while :; do ( : ) done", "while :; do time; done",
+      "while time; do :; done", "if :; then :; fi",
+      "if :; then :; time; fi",
+  };
+  for (size_t c = 0; c < sizeof(complete) / sizeof(complete[0]); ++c) {
+    status_check(complete[c], strlen(complete[c]), SHELL_SOURCE_COMPLETE);
+    for (uint32_t h = 0; h < status_draft.header_count; ++h)
+      CHECK(status_draft.headers[h].complete);
+  }
 }
 
 /* Received-final reserved words and arithmetic disambiguation must not
@@ -8017,8 +8220,11 @@ static int run_source(int argc, char **argv) {
   source_indexed_boundary_work();
   source_delimiter_phases();
   source_delimiter_fragments();
+  source_appendable_brace_and_pipeline_headers();
+  source_appendable_negation_process_opener();
   source_appendable_closer_and_delimiter_recovery();
   source_appendable_case_and_arithmetic();
+  source_appendable_loop_and_if_markers();
   source_compound_pending_escapes();
   source_pending_combined_redirector();
   source_pending_redirectors();
