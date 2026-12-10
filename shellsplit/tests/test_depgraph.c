@@ -21406,6 +21406,29 @@ TEST(validation_indexes_file_capture_word) {
   pass_count++;
 }
 
+TEST(validation_checks_compound_read_inventory_once) {
+  static shell_dep_graph_t graph;
+  ASSERT(parse("[[ -t \"$x\" && -t \"$y\" && -t \"$z\" && -t \"$w\" ]]",
+               &graph) == SHELL_DEP_OK);
+  unsigned reads = 0;
+  uint32_t last = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_ENV &&
+        graph.edges[i].flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+      ++reads;
+      last = graph.edges[i].from;
+    }
+  ASSERT(reads == 4 && last != UINT32_MAX);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  check_validation_work(&graph, SHELLSPLIT_TEST_WORK_COMPOUND_READ_CHECK, 1);
+#else
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#endif
+  graph.nodes[last].doc.name = "q";
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21413,6 +21436,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_checks_compound_read_inventory_once);
   RUN(validation_indexes_file_capture_word);
   RUN(validation_reuses_substitution_consumer_admission);
   RUN(validation_reuses_lowered_path_checks);
