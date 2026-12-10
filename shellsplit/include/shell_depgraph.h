@@ -1618,6 +1618,7 @@ typedef enum {
   SHELL_DEP_ENTRY_NONE = 0, /* No successful analysis. */
   SHELL_DEP_ENTRY_EXACT, /* Exact command sequence under the supplied facts. */
   SHELL_DEP_ENTRY_SOURCE_ONLY, /* Ordinary, fact-independent graph. */
+  SHELL_DEP_ENTRY_ABSTRACT, /* Reached commands with some argv bytes unknown. */
 } shell_dep_entry_analysis_t;
 
 /* Explicit fallback for applications that can consume ordinary conditional
@@ -1634,6 +1635,14 @@ typedef enum {
  * workspace and borrowing preconditions of the entry-state API apply; analysis
  * is distinct writable output storage. */
 shell_dep_error_t shell_dep_graph_parse_entry_or_source(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out,
+    shell_dep_entry_analysis_t *analysis) SHELL_NONNULL(1, 7, 8);
+
+/* Same transactional fallback contract as entry_or_source, but also permits
+ * SHELL_DEP_ENTRY_ABSTRACT when operand bytes are unknown. */
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_or_source(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out,
