@@ -20777,6 +20777,11 @@ dep_partial_operand(const dep_token_t *word,
     constraint->identity = var;
     constraint->exclusions = var->exclusion;
   }
+  constraint->scalar_name = (shell_dep_scalar_literal_t){parameter.name,
+                                      (uint32_t)parameter.name_length};
+  constraint->transform_operand = (shell_dep_scalar_literal_t){parameter.operand,
+                                      (uint32_t)parameter.operand_length};
+  constraint->transform = parameter.op;
   constraint->middle_nonempty = nonempty;
   return nonempty || constraint->prefix.value_len ||
                  constraint->suffix.value_len

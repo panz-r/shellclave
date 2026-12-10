@@ -2760,5 +2760,94 @@ inline bool finite_refinement_case(uint8_t form, uint8_t values,
   return true;
 }
 
+/* The expected truth is independent of the production relation evaluator.
+ * Check reached paths and abstract IR, then refine both variables with
+ * witnesses (including unset under a guarded parameter selection). */
+inline bool correlated_selector_case(uint8_t form, uint8_t values, arena &workspace) {
+  std::string guard;
+  bool truth = true, y_present = false, x_nullish = false;
+  switch (form & 15) {
+    case 0: guard = "test \"${X:+enabled}\" = \"${X:+enabled}\""; break;
+    case 1: guard = "test \"${X+enabled}\" = \"${X+enabled}\""; break;
+    case 2: guard = "test \"${X:-fallback}\" = \"${X:-fallback}\""; break;
+    case 3: guard = "test \"${X-fallback}\" = \"${X-fallback}\""; break;
+    case 4: guard = "test \"a${X:+b}\" != \"${Y:+c}b\""; break;
+    case 5: guard = "test \"p/$Y\" != \"p/$Y/s\""; y_present = true; break;
+    case 6: guard = "test \"a${X:+a}\" = \"${X:+a}a\""; break;
+    case 7: guard = "test \"p/${X:+a}\" != \"p/a${X:+/z}\""; break;
+    case 8: guard = "[ \"a${X+a}\" != \"${X+a}a\" ]"; truth = false; break;
+    case 9: guard = "test \"p/${X-a}\" != \"p/a${X-/z}\""; x_nullish = true; break;
+    case 10: guard = "test \"p/${X:-fallback}\" = \"p/${X:-fallback}/s\""; truth = false; break;
+    case 11: guard = "test \"${X+enabled}\" != \"${X+enabled}\""; truth = false; break;
+    case 12: guard = "test \"a${X:+b}\" = \"${Y:+c}b\""; truth = false; break;
+    case 13: guard = "test \"a${X-a}\" = \"${X-a}a\""; x_nullish = true; break;
+    case 14: guard = "test \"${X:-fallback}\" != \"${X:-fallback}\""; truth = false; break;
+    default: guard = "test \"p/${Y-default}\" = \"p/$Y/s\""; truth = false; y_present = true; break;
+  }
+  bool negate = (form & 16) != 0;
+  if (negate) guard = "! " + guard;
+  const char *selected = truth != negate ? "yes" : "no";
+  std::string source = "for file in a b; do if " + guard +
+      "; then cat \"yes/$file\"; else cat \"no/$file\"; fi; done";
+  std::vector<std::string> paths = {std::string("/workspace/") + selected + "/a",
+                                    std::string("/workspace/") + selected + "/b"};
+  shell_dep_entry_scalar_t facts[2] = {};
+  size_t count = 0;
+  if (y_present) facts[count++] = {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  if (x_nullish) facts[count++] = {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}};
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits)) return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  auto status = shell_dep_graph_parse_abstract_entry_ir(source.data(), source.size(), "/workspace",
+      &limits, count ? facts : nullptr, count, &graph, &ir);
+  std::vector<std::string> actual;
+  if (status != SHELL_DEP_OK || graph.status != SHELL_DEP_STATUS_ABSTRACT_ARGV ||
+      !ir.has_abstract_arguments || ir.count != 4 ||
+      !shellsplit_test_depgraph_invariants(source.data(), source.size(), status, &graph, &limits) ||
+      !predicate_paths(graph, actual) || actual != paths)
+    return fail("correlated selector replay", source);
+  unsigned guards = 0;
+  for (uint32_t n = 0; n < graph.node_count; ++n) {
+    const auto &node = graph.nodes[n];
+    if (node.type != SHELL_NODE_CMD) continue;
+    const auto &cmd = node.cmd;
+    uint64_t abstract = cmd.abstract_present_args | cmd.abstract_nonempty_args;
+    if (!abstract) continue;
+    ++guards;
+    if (!node.execution_ordinal || node.execution_ordinal > ir.count ||
+        cmd.abstract_predicate_truth != (truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE) ||
+        cmd.pipeline_negation_count != unsigned(negate)) return fail("correlated selector proof metadata", source);
+    const auto &segment = ir.segments[node.execution_ordinal - 1];
+    for (uint32_t t = 0; t < cmd.token_count; ++t) {
+      if (!(abstract & (UINT64_C(1) << t))) continue;
+      const auto *v = shell_analysis_argument_lookup(&segment.arguments, cmd.tokens[t]);
+      if (!v || v->resolved || !v->dynamic || v->count != 1 || v->first || v->first_length ||
+          v->netargv || v->length || !v->abstract_kind) return fail("correlated selector invented bytes", source);
+    }
+  }
+  sequences seq;
+  if (guards != 2 || from_ir(source.data(), source.size(), ir, nullptr, seq) != SHELL_PROCESS_EABSTRACT || !seq.empty())
+    return fail("correlated selector anomaly contract", source);
+  // Refine both independent scalar identities, including different choices
+  // of unset, empty and nonempty. Rotate Y's witnesses with the fuzz byte.
+  const char *witnesses[] = {nullptr, "", "a", "b", "fallback", "a b", "*", "=", ")", "é"};
+  constexpr size_t n = sizeof(witnesses) / sizeof(witnesses[0]);
+  for (size_t i = 0; i < n; ++i) {
+    const char *x = witnesses[i];
+    if (x_nullish && x && *x) continue;
+    const char *y = witnesses[(i + values) % n];
+    if (y_present && !y) y = "";
+    facts[0] = {"X", x, 1, x ? static_cast<uint32_t>(strlen(x)) : 0u, SHELL_DEP_SCALAR_EXACT, 0, {}};
+    facts[1] = {"Y", y, 1, y ? static_cast<uint32_t>(strlen(y)) : 0u, SHELL_DEP_SCALAR_EXACT, 0, {}};
+    status = shell_dep_graph_parse_entry_ir(source.data(), source.size(), "/workspace", &limits, facts, 2, &graph, &ir);
+    actual.clear();
+    if (status != SHELL_DEP_OK || graph.status != SHELL_DEP_STATUS_OK || ir.has_abstract_arguments ||
+        !shell_dep_graph_validate(&graph).valid || !predicate_paths(graph, actual) || actual != paths)
+      return fail("correlated selector disagrees with concrete refinement", source);
+  }
+  return true;
+}
+
 } // namespace sair_test
 #endif

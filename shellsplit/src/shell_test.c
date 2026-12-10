@@ -555,12 +555,65 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
   return true;
 }
 
+static bool test_constraint_same_scalar(const shell_test_abstract_constraint_t *a,
+                                        const shell_test_abstract_constraint_t *b) {
+  return a->scalar_name.value_len &&
+      test_literal_equal(a->scalar_name, b->scalar_name);
+}
+
+static bool test_constraint_same_middle(const shell_test_abstract_constraint_t *a,
+                                        const shell_test_abstract_constraint_t *b) {
+  return (a->identity && a->identity == b->identity) ||
+      (a->transform == b->transform && test_constraint_same_scalar(a, b) &&
+       test_literal_equal(a->transform_operand, b->transform_operand));
+}
+
 static SHELL_NONNULL(1, 2) bool test_constraint_same(
     const shell_test_abstract_constraint_t *a,
     const shell_test_abstract_constraint_t *b) {
-  return a->identity && a->identity == b->identity &&
+  return test_constraint_same_middle(a, b) &&
          test_literal_equal(a->prefix, b->prefix) &&
          test_literal_equal(a->suffix, b->suffix);
+}
+
+/* Compare the two possible finite-selector outputs without allocating or
+ * materializing either composed value. Empty pieces are skipped before any
+ * pointer arithmetic. Source-template size bounds all three piece lengths. */
+static bool test_finite_equal(const shell_test_abstract_constraint_t *a, bool av,
+                              const shell_test_abstract_constraint_t *b, bool bv) {
+  shell_dep_scalar_literal_t left[] = {a->prefix,
+      av ? a->alternate : (shell_dep_scalar_literal_t){0}, a->suffix};
+  shell_dep_scalar_literal_t right[] = {b->prefix,
+      bv ? b->alternate : (shell_dep_scalar_literal_t){0}, b->suffix};
+  unsigned l = 0, r = 0;
+  size_t lo = 0, ro = 0;
+  while (true) {
+    while (l < 3 && lo == left[l].value_len) { ++l; lo = 0; }
+    while (r < 3 && ro == right[r].value_len) { ++r; ro = 0; }
+    if (l == 3 || r == 3) return l == 3 && r == 3;
+    size_t n = left[l].value_len - lo;
+    if (right[r].value_len - ro < n) n = right[r].value_len - ro;
+    if (!test_span_equal(left[l].value + lo, right[r].value + ro, n)) return false;
+    lo += n;
+    ro += n;
+  }
+}
+
+/* Different variables use the Cartesian product; two selectors of the
+ * same scalar and same operator must choose the same alternative. Do not
+ * confuse presence (+) with nonemptiness (:+), or default with alternate. */
+static unsigned test_finite_relation(const shell_test_abstract_constraint_t *a,
+                                      const shell_test_abstract_constraint_t *b) {
+  if (!a->finite || !b->finite) return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  bool correlated = a->transform == b->transform && test_constraint_same_scalar(a, b);
+  unsigned outcomes = 0;
+  for (unsigned av = 0; av < 2; ++av)
+    for (unsigned bv = 0; bv < 2; ++bv) {
+      if (correlated && av != bv) continue;
+      outcomes |= test_finite_equal(a, av != 0, b, bv != 0)
+                      ? SHELL_TEST_TRUE : SHELL_TEST_FALSE;
+    }
+  return outcomes;
 }
 
 /* Distinct overlapping literal prefixes (or suffixes) cannot occur on
@@ -625,7 +678,15 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
         const shell_test_abstract_constraint_t *cb = &constraints[n.right];
         if (!a->known && !b->known) {
           same = test_constraint_same(ca, cb);
-          excluded = test_constraint_conflict(ca, cb);
+          excluded = test_constraint_conflict(ca, cb) ||
+              (test_constraint_same_middle(ca, cb) &&
+               (size_t)ca->prefix.value_len + ca->suffix.value_len !=
+                   (size_t)cb->prefix.value_len + cb->suffix.value_len);
+          if (!same && !excluded) {
+            unsigned finite = test_finite_relation(ca, cb);
+            same = finite == SHELL_TEST_TRUE;
+            excluded = finite == SHELL_TEST_FALSE;
+          }
         } else if (!a->known && b->known) {
           excluded = !test_constraint_may_equal(ca, b);
         } else if (a->known && !b->known) {

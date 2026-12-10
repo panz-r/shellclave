@@ -124,6 +124,10 @@ typedef struct {
    * For finite selectors the middle is either empty or this literal. */
   shell_dep_scalar_literal_t alternate;
   bool finite, middle_nonempty;
+  /* Stable scalar name and transform, even when no entry fact exists.
+   * Used only for identical transformations / correlated finite selectors. */
+  shell_dep_scalar_literal_t scalar_name, transform_operand;
+  char transform;
 } shell_test_abstract_constraint_t;
 unsigned shell_test_evaluate_abstract(
     const shell_test_program_t *program, uint64_t abstract, uint64_t nonempty,
