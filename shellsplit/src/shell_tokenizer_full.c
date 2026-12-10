@@ -3824,6 +3824,14 @@ shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
     if (!list_for_header_step(&phase, false, &token,
                               keyword ? keyword->kind : SHELL_KEYWORD_NONE,
                               continues)) {
+      /* Bash also permits a brace-delimited body after the header's list
+       * terminator (or a newline following the name). We do not model that
+       * production: do not claim a proven grammar error for it. Keep the
+       * strict/allocating grammar's rejection of unmodeled body forms. */
+      if ((prior == LIST_FOR_NAME_NEWLINE || prior == LIST_FOR_BODY) &&
+          shell_source_match_plain_word(input, length, token.position, "{", 1,
+                                        NULL))
+        return SHELL_SOURCE_UNSUPPORTED;
       if (list_for_word(token.type) &&
           list_for_pending_keyword(input, length, token.position, prior))
         return SHELL_SOURCE_INCOMPLETE;

@@ -1243,6 +1243,39 @@ static bool nested_conditional_stack(bool admission) {
   return true;
 }
 
+/* Bash's brace-bodied for production is outside our modeled loop syntax.
+ * The typed diagnostic must distinguish an unmodeled production from a
+ * proven grammar error. No prefix or completed header may be qualified. */
+static void status_brace_for_body(void) {
+  static const char *const unsupported[] = {"for x; { :; }",
+                                            "for x\n{ :; }",
+                                            "for x in a; { :; }",
+                                            "for x in; { :; }",
+                                            "for x; {",
+                                            "echo $(for x in a; { :; })",
+                                            "echo ok; for x in a; { :; }"};
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); ++i) {
+    const char *source = unsupported[i];
+    size_t length = strlen(source);
+    status_check(source, length, SHELL_SOURCE_UNSUPPORTED);
+    shell_parse_result_t result;
+    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+    strict.strict_mode = true;
+    CHECK(shell_parse_fast(source, length, &strict, &result) == SHELL_EPARSE);
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    CHECK(shell_tokenize_commands(source, length, &commands, &count) ==
+          SHELL_TOKENIZE_EPARSE);
+    CHECK(!commands && !count);
+  }
+  static const char *const invalid[] = {"for x { :; }", "for x; {x; }",
+                                        "for x; \"{\" :; }"};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    status_check(invalid[i], strlen(invalid[i]), SHELL_SOURCE_INVALID);
+  const char supported[] = "for x in {; do :; done";
+  status_check(supported, sizeof(supported) - 1, SHELL_SOURCE_COMPLETE);
+}
+
 static int run_status(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -1251,6 +1284,7 @@ static int run_status(int argc, char **argv) {
   CHECK(nested_draft_collection_stack());
   CHECK(nested_conditional_stack(true));
   CHECK(nested_conditional_stack(false));
+  status_brace_for_body();
   status_anomaly_loop_bytes();
   case_static_patterns();
   case_substitution_boundaries();
