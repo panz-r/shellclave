@@ -14217,8 +14217,11 @@ static bool nested_substitution_stack(void) {
   return true;
 }
 
-/* Exercise conditional operand recursion with source scratch available. */
-static bool nested_conditional_stack(void) {
+/* Conditional preflight and indexed-assignment feature extraction exercise
+ * different recursive paths from ordinary command substitutions. Check both
+ * on the same bounded stack, using sufficient source workspace rather than
+ * letting an unrelated scratch limit prevent the recursive walk. */
+static bool nested_extended_stack(bool conditional) {
 #if defined(__linux__)
   struct rlimit stack;
   CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
@@ -14231,8 +14234,8 @@ static bool nested_conditional_stack(void) {
     stack.rlim_cur = budget;
     if (setrlimit(RLIMIT_STACK, &stack) != 0)
       _exit(EXIT_FAILURE);
-    const char *open = "[[ x == $(";
-    const char *close = ") ]]";
+    const char *open = conditional ? "[[ x == $(" : "a[$(";
+    const char *close = conditional ? ") ]]" : ")]=x";
     const size_t open_length = strlen(open), close_length = strlen(close);
     char source[16 * SHELL_MAX_SUBCOMMANDS + 1];
     const unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
@@ -14255,17 +14258,24 @@ static bool nested_conditional_stack(void) {
       _exit(EXIT_FAILURE);
     static shell_parse_result_t parsed;
     shell_error_t fast = shell_parse_fast(source, length, &strict, &parsed);
-    bool ok = fast == SHELL_ETRUNC && parsed.count == 0;
+    bool ok = conditional
+                  ? fast == SHELL_ETRUNC && parsed.count == 0
+                  : fast == SHELL_OK && parsed.count == 1 &&
+                        (parsed.cmds[0].features & SHELL_FEAT_ARRAY) != 0;
     shell_source_status_t received =
         shell_parse_draft(source, length, &strict, &draft);
-    ok &= (received == SHELL_SOURCE_TRUNCATED ||
-           received == SHELL_SOURCE_UNSUPPORTED) &&
-          draft.prefix_length == 0;
+    ok &= conditional ? (received == SHELL_SOURCE_TRUNCATED ||
+                         received == SHELL_SOURCE_UNSUPPORTED) &&
+                            draft.prefix_length == 0
+                      : received == SHELL_SOURCE_COMPLETE &&
+                            draft.prefix_length == length;
     shell_command_t *commands = NULL;
     size_t count = 0;
     shell_tokenize_status_t tokenized =
         shell_tokenize_commands(source, length, &commands, &count);
-    ok &= tokenized == SHELL_TOKENIZE_EOVERFLOW && !commands && !count;
+    ok &= conditional
+              ? tokenized == SHELL_TOKENIZE_EOVERFLOW && !commands && !count
+              : tokenized == SHELL_TOKENIZE_OK && count == 1;
     shell_commands_free(commands, count);
     free(strict.workspace);
     _exit(ok ? EXIT_SUCCESS : EXIT_FAILURE);
@@ -14273,8 +14283,18 @@ static bool nested_conditional_stack(void) {
   int status;
   CHECK(waitpid(child, &status, 0) == child);
   CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#else
+  (void)conditional;
 #endif
   return true;
+}
+
+static bool nested_conditional_stack(void) {
+  return nested_extended_stack(true);
+}
+
+static bool nested_indexed_assignment_stack(void) {
+  return nested_extended_stack(false);
 }
 
 /* A finished case keeps its descriptor and body ranges when unrelated
@@ -14484,6 +14504,8 @@ int main(void) {
       {"nested received child bounded stack", nested_received_child_stack},
       {"nested substitution bounded stack", nested_substitution_stack},
       {"nested conditional bounded stack", nested_conditional_stack},
+      {"nested indexed assignment bounded stack",
+       nested_indexed_assignment_stack},
       {"received conditional operator frontier",
        received_conditional_operator_frontier},
       {"received conditional trivia metadata",
