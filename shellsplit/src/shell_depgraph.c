@@ -26111,33 +26111,48 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
   discovery->literals[discovery->count++] = literal;
 }
 
-/* A literal trim is empty precisely for the empty scalar or the whole
- * literal match. A unary predicate therefore supplies a useful partition
- * hint even though it has no explicit equality comparison. The subsequent
- * per-alternative analysis must still prove presence and the guard. */
-static SHELL_NONNULL(1, 2) void dep_discover_trim_empty(
-    const dep_token_t *word, dep_discovered_values_t *discovery) {
-  if (word->len < 4 || word->start[0] != '"' ||
-      word->start[word->len - 1] != '"')
+/* A literal trim or single deleting replacement is empty precisely for
+ * the empty scalar or the whole literal match. Global deletion can also
+ * erase repeated patterns, so it has no such finite partition boundary. */
+static SHELL_NONNULL(1, 2) void dep_discover_empty_transform(
+    const dep_token_t *word, dep_discovered_values_t *discovery,
+    bool case_word) {
+  bool quoted = word->len >= 4 && word->start[0] == '"' &&
+                word->start[word->len - 1] == '"';
+  if (!quoted && !case_word)
     return;
+  size_t begin = quoted ? 1 : 0, end = word->len - begin;
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment, extra;
   dep_loop_parameter_t p;
   if (!shell_source_next_word_fragment(word->start, word->len, &scan,
                                        &fragment) ||
-      fragment.start != 1 || fragment.after != word->len - 1 ||
-      fragment.quote != '"' ||
+      fragment.start != begin || fragment.after != end ||
+      fragment.quote != (quoted ? '"' : 0) ||
       shell_source_next_word_fragment(word->start, word->len, &scan, &extra) ||
       !dep_partial_parse_fragment(word, &fragment, &p) ||
-      (p.op != '#' && p.op != '%') || !p.operand_length ||
       p.name_length != discovery->key->name_len ||
       !shell_source_work_charge(p.name_length) ||
-      memcmp(p.name, discovery->key->name, p.name_length) ||
-      !dep_for_bytes_are_inert_unquoted(p.operand, p.operand_length))
+      memcmp(p.name, discovery->key->name, p.name_length))
     return;
-  dep_discover_add_literal(
-      discovery,
-      (shell_dep_scalar_literal_t){p.operand, (uint32_t)p.operand_length});
+  shell_dep_scalar_literal_t literal;
+  if ((p.op == '#' || p.op == '%') && p.operand_length &&
+      dep_for_bytes_are_inert_unquoted(p.operand, p.operand_length))
+    literal =
+        (shell_dep_scalar_literal_t){p.operand, (uint32_t)p.operand_length};
+  else if (p.op == 'R' && !p.replacement.replacement_length &&
+           p.replacement.mode != SHELL_SCALAR_REPLACE_ALL)
+    literal = (shell_dep_scalar_literal_t){
+        p.replacement.pattern, (uint32_t)p.replacement.pattern_length};
+  else
+    return;
+  dep_discover_add_literal(discovery, literal);
+}
+
+static SHELL_NONNULL(1, 2) void dep_discover_nullness(
+    const shell_test_value_t *word, void *context) {
+  dep_token_t token = {word->source, (uint32_t)word->length};
+  dep_discover_empty_transform(&token, context, false);
 }
 
 /* Invert a single ordinary scalar, identity transform or literal-default
@@ -26150,6 +26165,12 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
                                   bool case_word) {
   if (discovery->overflow || shell_source_work_exhausted())
     return;
+  if (other->known && !other->value_length &&
+      !shell_source_argument_has_dynamic_syntax(other->source, other->length)) {
+    dep_token_t token = {dynamic->source, (uint32_t)dynamic->length};
+    dep_discover_empty_transform(&token, discovery, case_word);
+    return;
+  }
   shell_dep_scalar_literal_t literal;
   if (!dep_discovery_literal(other, &literal))
     return;
@@ -26284,13 +26305,16 @@ dep_discover_values(const char *cmd, size_t length,
           dep_discover_comparison(&a, &b, discovery);
       } else if (form == DEP_LOOP_TEST_NONEMPTY ||
                  form == DEP_LOOP_TEST_EMPTY) {
-        dep_discover_trim_empty(&tokens.tokens[left], discovery);
+        dep_discover_empty_transform(&tokens.tokens[left], discovery, false);
       } else if (form == DEP_LOOP_TEST_INVALID) {
         shell_test_program_t program;
         if (dep_loop_template_test_program(tokens.tokens, tokens.count,
-                                           &program))
+                                           &program)) {
           shell_test_observe_string_equalities(
               &program, dep_discover_comparison, discovery);
+          shell_test_observe_string_nullness(&program, dep_discover_nullness,
+                                             discovery);
+        }
       }
     } else if (qualified == SHELL_DEP_ETRUNC ||
                qualified == SHELL_DEP_EWORKSPACE) {
