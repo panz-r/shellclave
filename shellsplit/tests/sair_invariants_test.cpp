@@ -3470,6 +3470,98 @@ bool extended_case_dispatch(arena &workspace) {
   return true;
 }
 
+bool retained_case_operations(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts = nullptr,
+                   size_t count = 0) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  shell_dep_entry_scalar_t fact;
+  const std::string source = "for x in a; do if test \"$x\" = a; then cat "
+                             "\"p/$x\"; else cat p/no; fi; "
+                             "for y in b; do continue; done; done";
+  if (parse(source) != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid)
+    return fail("operation sequence mutation fixture", source);
+  const auto *original = graph.sair_operations;
+  const uint32_t count = graph.sair_operation_count;
+  std::vector<shell_sair_operation_t> pristine(original, original + count), ops;
+  auto rejected = [&](const std::vector<shell_sair_operation_t> &candidate) {
+    graph.sair_operations = candidate.data();
+    graph.sair_operation_count = static_cast<uint32_t>(candidate.size());
+    return !shell_dep_graph_validate(&graph).valid;
+  };
+  unsigned mutations = 0;
+  for (size_t i = 0; i < pristine.size(); ++i) {
+    const auto &op = pristine[i];
+    ops = pristine;
+    switch (op.kind) {
+    case SHELL_SAIR_SCALAR_READ:
+      ops.erase(ops.begin() + i);
+      if (!rejected(ops))
+        return fail("missing command read accepted", source);
+      ops = pristine;
+      ops[i].value = "z";
+      ops[i].value_len = 1;
+      if (!rejected(ops))
+        return fail("renamed command read accepted", source);
+      mutations += 2;
+      break;
+    case SHELL_SAIR_VALUE_COMPOSITION:
+      ops.erase(ops.begin() + i);
+      if (!rejected(ops))
+        return fail("missing command composition accepted", source);
+      ++mutations;
+      break;
+    case SHELL_SAIR_PREDICATE_EVALUATION:
+      ops[i].detail = SHELL_CONDITIONAL_FALSE;
+      if (!rejected(ops))
+        return fail("forged exact predicate truth accepted", source);
+      ++mutations;
+      break;
+    case SHELL_SAIR_BRANCH_SELECTION:
+      ops[i].index = SHELL_SAIR_NO_SELECTION;
+      if (!rejected(ops))
+        return fail("forged branch selection accepted", source);
+      ++mutations;
+      break;
+    case SHELL_SAIR_LOOP_TRANSFER:
+      ops[i].index = 0;
+      if (!rejected(ops))
+        return fail("transfer retargeted to outer loop", source);
+      ops = pristine;
+      ops.erase(ops.begin() + i);
+      if (!rejected(ops))
+        return fail("missing transfer accepted", source);
+      mutations += 2;
+      break;
+    default:
+      break;
+    }
+  }
+  graph.sair_operations = original;
+  graph.sair_operation_count = count;
+  if (mutations != 10 || !shell_dep_graph_validate(&graph).valid)
+    return fail("operation sequence mutation census", source);
+  // The header's scalar read exists independently of command argv.
+  const std::string header = "for x in \"$MODE\"; do cat p/yes; done";
+  fact = {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  if (parse(header, &fact, 1) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      graph.sair_operations[0].kind != SHELL_SAIR_SCALAR_READ)
+    return fail("header read fixture", header);
+  ops.assign(graph.sair_operations + 1,
+             graph.sair_operations + graph.sair_operation_count);
+  if (!rejected(ops))
+    return fail("missing header read accepted", header);
+  return true;
+}
+
 bool automatic_case_partitions() {
   constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
   arena arenas[capacity];
@@ -3590,7 +3682,7 @@ int main() {
       !finite_value_partitions() || !automatic_value_partitions() ||
       !automatic_pair_partitions() || !correlated_state_boundaries(workspace) ||
       !case_operations(workspace) || !extended_case_dispatch(workspace) ||
-      !automatic_case_partitions())
+      !retained_case_operations(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
