@@ -21552,6 +21552,23 @@ TEST(validation_static_total_predicates_preserve_file_inventory) {
   pass_count++;
 }
 
+TEST(validation_reuses_conditional_node_grammar) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {"[[ x && y ]]", "[[ x -eq 1 && -t 1 ]]"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    check_validation_work(&graph, SHELLSPLIT_TEST_WORK_CONDITIONAL_NODE_GRAMMAR,
+                          1);
+#endif
+  }
+  ASSERT(parse("[[ x && y ]]", &graph) == SHELL_DEP_OK);
+  graph.nodes[0].cmd.conditional_truth = SHELL_CONDITIONAL_FALSE;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21561,6 +21578,7 @@ int main(int argc, char **argv) {
   printf("Basic Commands:\n");
   RUN(validation_compound_initial_file_independent);
   RUN(validation_static_total_predicates_preserve_file_inventory);
+  RUN(validation_reuses_conditional_node_grammar);
   RUN(construction_reuses_unchanged_composed_bindings);
   RUN(validation_checks_compound_read_inventory_once);
   RUN(validation_indexes_file_capture_word);
