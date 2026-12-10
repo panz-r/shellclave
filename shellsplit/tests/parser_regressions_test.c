@@ -14111,6 +14111,68 @@ static bool round19_controls(void) {
   return true;
 }
 
+/* Deferred documents are opaque data even when a compound's required
+ * grammar list begins after the declaration-line LF. Test both directions:
+ * data must neither satisfy nor obstruct a required grammar element. */
+static bool test_control_lists_after_pending_heredocs(void) {
+  static const struct {
+    const char *prefix, *documents;
+  } prefixes[] = {
+      {"cat <<E; ", "E\n"},
+      {"cat <<E && ", "E\n"},
+      {"cat <<'E'; cat <<-F; ", "E\n\tsecond document\n\tF\n"},
+  };
+  static const struct {
+    const char *header, *valid, *invalid;
+    const char *valid_data, *invalid_data;
+  } lists[] = {
+      {"f()", "{ :; }", "echo bad", "ordinary data", "{ :; }"},
+      {"f ( )", "( : )", "echo bad", "ordinary data", "( : )"},
+      {"function f", "if :; then :; fi", "echo bad", "ordinary data", "{ :; }"},
+      {"function f()", "case x in x) :;; esac", "a=1", "ordinary data",
+       "{ :; }"},
+      {"while", ":; do :; done", "do :; done", ";", "body"},
+      {"until", ":; do :; done", "do :; done", ";", "body"},
+      {"while :; do", ":; done", "done", ";", "body"},
+      {"until :; do", ":; done", "done", ";", "body"},
+      {"for i in x; do", ":; done", "done", ";", "body"},
+      {"for ((;;)); do", ":; done", "done", ";", "body"},
+      {"select i in x; do", ":; done", "done", ";", "body"},
+      {"coproc {", ":; }", "}", ";", "body"},
+      {"coproc (", ": )", ")", ")", "body"},
+      {"coproc C {", ":; }", "}", "}", "body"},
+      {"coproc C (", ": )", ")", ";", "body"},
+  };
+  static const char *const separators[] = {"\n", " # comment\n", " \\\n\n"};
+  bool ok = true;
+  for (size_t p = 0; p < sizeof(prefixes) / sizeof(*prefixes); ++p) {
+    for (size_t i = 0; i < sizeof(lists) / sizeof(*lists); ++i) {
+      for (size_t j = 0; j < sizeof(separators) / sizeof(*separators); ++j) {
+        for (unsigned v = 0; v < 2; ++v) {
+          char source[512];
+          int n = snprintf(source, sizeof(source), "%s%s%s%s\n%s%s\n",
+                           prefixes[p].prefix, lists[i].header, separators[j],
+                           v ? lists[i].valid_data : lists[i].invalid_data,
+                           prefixes[p].documents,
+                           v ? lists[i].valid : lists[i].invalid);
+          CHECK(n > 0 && (size_t)n < sizeof(source));
+          ok &= round3_admission(source, v != 0);
+        }
+      }
+    }
+  }
+  /* A body before the document-release LF must still be inspected, and
+   * empty lists must remain invalid without pending documents. */
+  ok &= round3_admission("cat <<E; f() { :; }\nordinary data\nE\n", true);
+  ok &= round3_admission("cat <<E; f() echo bad\n{ :; }\nE\n", false);
+  ok &= round3_admission("cat <<E; while :; do :; done\n;\nE\n", true);
+  ok &= round3_admission("cat <<E; coproc { :; }\n;\nE\n", true);
+  ok &= round3_admission("while :; do done\n", false);
+  ok &= round3_admission("f() echo bad\n", false);
+  ok &= round3_admission("coproc { }\n", false);
+  return ok;
+}
+
 static bool round19_case_after_document(void) {
   /* A genuine deferred document must still be skipped before a following case.
    */
@@ -14722,6 +14784,8 @@ int main(void) {
       {"round19 condition numeric_extra_word",
        round19_condition_numeric_extra_word},
       {"round19 case after document", round19_case_after_document},
+      {"control lists after pending heredocs",
+       test_control_lists_after_pending_heredocs},
       {"round19 controls", round19_controls},
       {"closed case in diagnostic source",
        test_closed_case_in_diagnostic_source},

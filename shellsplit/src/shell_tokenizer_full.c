@@ -870,7 +870,8 @@ static bool parse_process_substitution(shell_tokenizer_state_t *state,
   return true;
 }
 
-static bool skip_pending_heredocs(shell_tokenizer_state_t *state) {
+static size_t pending_heredocs_end(const shell_tokenizer_state_t *state,
+                                   size_t line) {
   shell_source_pending_heredoc_t pending[SHELL_MAX_SUBCOMMANDS];
   for (size_t h = 0; h < state->pending_heredoc_count; h++) {
     const shell_pending_heredoc_t *raw = &state->pending_heredocs[h];
@@ -881,15 +882,15 @@ static bool skip_pending_heredocs(shell_tokenizer_state_t *state) {
     };
   }
   size_t after = state->length;
-  if (!shell_source_skip_pending_heredoc_bodies(
-          state->input, state->length, state->position, pending,
-          state->pending_heredoc_count, &after)) {
-    /* Keep the non-strict EOF behavior shared by the existing fast parser:
-     * an unterminated heredoc consumes the remaining source as data. */
-    state->position = state->length;
-    state->pending_heredoc_count = 0;
-    return true;
-  }
+  (void)shell_source_skip_pending_heredoc_bodies(
+      state->input, state->length, line, pending, state->pending_heredoc_count,
+      &after);
+  return after;
+}
+
+static bool skip_pending_heredocs(shell_tokenizer_state_t *state) {
+  /* An unterminated heredoc consumes the remaining received source as data. */
+  size_t after = pending_heredocs_end(state, state->position);
   state->position = after;
   state->pending_heredoc_count = 0;
   return true;
@@ -2562,6 +2563,20 @@ static SHELL_NONNULL(1, 3) size_t
   return keyword_form ? end : 0;
 }
 
+/* Grammar lookahead may cross a declaration-line LF that releases earlier
+ * pending heredocs. Look past their opaque data without consuming iterator
+ * state: the ordinary lexical walk still owns the newline and FIFO skip. */
+static size_t control_list_start(const shell_tokenizer_state_t *state,
+                                 size_t start) {
+  if (state->pending_heredoc_count) {
+    size_t line =
+        shell_source_case_document_start(state->input, state->length, start);
+    if (line)
+      start = pending_heredocs_end(state, line);
+  }
+  return start;
+}
+
 /* An eligible shorthand name followed by a received opening parenthesis
  * may acquire its empty declarator. Do not apply this recovery to a closed
  * executable child, assignment word, or argument position. */
@@ -2751,7 +2766,8 @@ static SHELL_NONNULL(1) shell_control_syntax_t
          token.type == SHELL_TOKEN_SUBSHELL_START) &&
         cases.depth == prior_case_depth) {
       size_t first = shell_source_skip_list_trivia(
-          input, input_length, token.position + token.length);
+          input, input_length,
+          control_list_start(&state, token.position + token.length));
       if (first == input_length || input[first] == ';' || input[first] == ')' ||
           shell_source_match_plain_word(input, input_length, first, "}", 1,
                                         NULL))
@@ -2881,7 +2897,8 @@ static SHELL_NONNULL(1) shell_control_syntax_t
                                             token.position))
           return SHELL_CONTROL_SYNTAX_INCOMPLETE;
         frame->body_started = true;
-        frame->list_start = token.position + token.length;
+        frame->list_start =
+            control_list_start(&state, token.position + token.length);
         frame->misplaced_marker = false;
         saw_control = true;
         command_start = true;
@@ -2921,8 +2938,8 @@ static SHELL_NONNULL(1) shell_control_syntax_t
                                                       &token, keyword_form);
       if (!header_end)
         return SHELL_CONTROL_SYNTAX_PREFIX;
-      size_t body =
-          shell_source_skip_list_trivia(input, input_length, header_end);
+      size_t body = shell_source_skip_list_trivia(
+          input, input_length, control_list_start(&state, header_end));
       if (!control_starts_compound(input, input_length, body)) {
         /* A delimited word cannot grow into a compound introducer. */
         size_t end;
@@ -3042,7 +3059,8 @@ static SHELL_NONNULL(1) shell_control_syntax_t
           .word_list_loop =
               keyword == SHELL_KEYWORD_FOR || keyword == SHELL_KEYWORD_SELECT,
           .misplaced_marker = false,
-          .list_start = token.position + token.length,
+          .list_start =
+              control_list_start(&state, token.position + token.length),
       };
       saw_control = true;
       if (keyword == SHELL_KEYWORD_WHILE || keyword == SHELL_KEYWORD_UNTIL)
@@ -4487,7 +4505,8 @@ static shell_error_t shell_list_validate_substitutions(
           loop_count) {
         loop_lists[loop_count - 1].check_markers = true;
         loop_lists[loop_count - 1].body_started = true;
-        loop_lists[loop_count - 1].list_start = token.position + token.length;
+        loop_lists[loop_count - 1].list_start =
+            control_list_start(&tokenizer, token.position + token.length);
       }
       if (loops && arithmetic_for && loop_count) {
         if (previous_for_phase == LIST_FOR_NAME &&
@@ -4567,8 +4586,9 @@ static shell_error_t shell_list_validate_substitutions(
                                                     &token))
             return SHELL_EPARSE;
           if (header_end) {
-            size_t body =
-                shell_source_skip_list_trivia(input, input_length, header_end);
+            size_t body = shell_source_skip_list_trivia(
+                input, input_length,
+                control_list_start(&tokenizer, header_end));
             if (!control_starts_compound(input, input_length, body) &&
                 !control_pending_compound(input, input_length, body))
               return SHELL_EPARSE;
@@ -4598,7 +4618,8 @@ static shell_error_t shell_list_validate_substitutions(
             return SHELL_EPARSE;
           if (reserved == SHELL_KEYWORD_DO) {
             loop_lists[current].body_started = true;
-            loop_lists[current].list_start = word_end;
+            loop_lists[current].list_start =
+                control_list_start(&tokenizer, word_end);
           }
         }
       }
@@ -4821,7 +4842,8 @@ static shell_error_t shell_list_validate_substitutions(
           }
         }
         loop_scopes[loop_count] = scope;
-        loop_lists[loop_count].list_start = token.position + token.length;
+        loop_lists[loop_count].list_start =
+            control_list_start(&tokenizer, token.position + token.length);
         loop_lists[loop_count].body_started = false;
         loop_lists[loop_count].check_markers =
             guard_kind != SHELL_LOOP_FOR_LIST;
