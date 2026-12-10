@@ -1601,8 +1601,10 @@ static int test_fixed_oracles(void) {
                                                 "case x in x) :;&# ignored",
                                                 "case x in x) :;;&# $(|)"};
   for (const char *source : body_projection)
-    if (test_tokenizer_state(source, strlen(source)))
+    if (test_tokenizer_state(source, strlen(source))) {
+      fprintf(stderr, "body projection oracle failed: %s\n", source);
       return fixed_oracle_failure(__LINE__);
+    }
   /* Deferred control-flow classification only checks framing. The allocating
    * tokenizer can still reject a malformed local pipeline in such a body. */
   static const char *const malformed_control_pipelines[] = {
@@ -6349,6 +6351,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
   size_t steps = 0;
   size_t previous_end = 0;
   std::vector<shell_token_t> iterated;
+  std::vector<shell_token_t> flattened_iterated;
   std::vector<tokenizer_structural_prefix_span> structural_prefixes;
   std::vector<int> case_entry_if_depths;
   bool expect_command = true;
@@ -6356,6 +6359,8 @@ static int test_tokenizer_state(const char *input, size_t length) {
   size_t stage_token = 0;
   bool document_only = true;
   bool has_heredoc = false;
+  bool case_separator_pending = false;
+  bool closed_case_seen = false;
   bool terminated = false;
   while (steps++ <= length + 32) {
     shell_token_t token = {};
@@ -6392,6 +6397,7 @@ static int test_tokenizer_state(const char *input, size_t length) {
       terminated = true;
       break;
     }
+    const bool case_closed = state.case_depth < case_depth_before;
     while (state.case_depth > case_depth_before) {
       case_entry_if_depths.push_back(if_depth_before);
       ++case_depth_before;
@@ -6408,6 +6414,11 @@ static int test_tokenizer_state(const char *input, size_t length) {
       return tokenizer_invariant_failure("iterator token span or type",
                                          token.position);
     const size_t token_end = token.position + token.length;
+    const bool case_syntax =
+        state.lexical_case_phase == LEXICAL_CASE_HEADER ||
+        state.lexical_case_phase == LEXICAL_CASE_PATTERN || case_closed ||
+        (state.case_depth > 0 && state.lexical_case_data_end &&
+         token_end <= state.lexical_case_data_end);
     if (token.position < cursor_before || state.position < token_end ||
         state.position > length ||
         !tokenizer_raw_trivia(input, cursor_before, token.position))
@@ -6528,8 +6539,12 @@ static int test_tokenizer_state(const char *input, size_t length) {
       document_only = true;
       has_heredoc = false;
     } else {
-      if (!(expect_command && tokenizer_token_is_newline(token)))
+      if (!(expect_command && tokenizer_token_is_newline(token))) {
         iterated.push_back(token);
+        if (!case_syntax && !(case_separator_pending &&
+                              tokenizer_token_is_list_operator(token)))
+          flattened_iterated.push_back(token);
+      }
       if (tokenizer_token_starts_command(token))
         expect_command = loop_introducer;
       if (tokenizer_token_is_list_operator(token)) {
@@ -6544,6 +6559,11 @@ static int test_tokenizer_state(const char *input, size_t length) {
         has_heredoc = has_heredoc || token.type == SHELL_TOKEN_HEREDOC;
       }
     }
+    if (case_closed)
+      case_separator_pending = true;
+    else if (!case_syntax)
+      case_separator_pending = false;
+    closed_case_seen |= case_closed;
     previous_end = token.position + token.length;
   }
   if (!terminated)
@@ -6610,8 +6630,14 @@ static int test_tokenizer_state(const char *input, size_t length) {
      * an independently complete case. Strict parsing can reject an unfinished
      * expansion elsewhere in the source; recover the same case boundaries
      * from the diagnostic parse before comparing the flattened records. */
-    if (fast_status != SHELL_OK)
-      fast_status = shell_parse_fast(input, length, NULL, &fast);
+    if (fast_status != SHELL_OK) {
+      /* Retrying with default limits would also discard the sufficient
+       * workspace. A diagnostic parse may need the same delimiter or array
+       * scratch as its strict counterpart, including in an incomplete
+       * heredoc after an independently closed case. */
+      limits.strict_mode = false;
+      fast_status = shell_parse_fast(input, length, &limits, &fast);
+    }
     if (fast_status == SHELL_OK &&
         std::any_of(fast.groups, fast.groups + fast.group_count,
                     [](const shell_group_t &group) {
@@ -6631,10 +6657,12 @@ static int test_tokenizer_state(const char *input, size_t length) {
   }
   /* Unsupported semantics do not excuse a disappearing diagnostic token.
    * Reconcile both streams with the same source-proven structural omissions. */
+  const std::vector<shell_token_t> &projected =
+      closed_case_seen ? flattened_iterated : iterated;
   bool streams_match = tokenizer_iterated_matches_structured(
-      input, length, iterated, commands, command_count, structural_prefixes);
+      input, length, projected, commands, command_count, structural_prefixes);
   if (!streams_match && g_verbose) {
-    for (const shell_token_t &token : iterated)
+    for (const shell_token_t &token : projected)
       fprintf(stderr, "lexical token: type=%d span=%zu+%zu\n", token.type,
               token.position, token.length);
     for (size_t command = 0; command < command_count; command++) {
@@ -6663,6 +6691,21 @@ static bool tokenizer_case_coverage_oracle() {
                                         "\tB\n"
                                         "case x in (x) { :; };; esac\n";
   if (test_tokenizer_state(diagnostic_case, sizeof(diagnostic_case) - 1) != 0)
+    return false;
+  /* The diagnostic fallback must retain enough scratch for a delimiter
+   * containing a literal command-substitution fragment. Exercise both an
+   * empty flattened result and one with an earlier ordinary command. */
+  const char *const incomplete_documents[] = {
+      "case x in esac <<B$(echo x)\nfoo\n",
+      "cat <>A; case x in esac <<B$(echo x)\nfoo\n",
+  };
+  for (const char *document : incomplete_documents)
+    if (test_tokenizer_state(document, strlen(document)) != 0)
+      return false;
+  const char incomplete_outer_if[] =
+      "if true; then echo yes; case x in x) echo match;; esac\n";
+  if (test_tokenizer_state(incomplete_outer_if,
+                           sizeof(incomplete_outer_if) - 1) != 0)
     return false;
   const char source[] = "case x in x) printf '%s' word ;\\\n; esac";
   const size_t length = sizeof(source) - 1;
