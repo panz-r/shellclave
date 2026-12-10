@@ -2450,6 +2450,133 @@ bool refined_predicate_boundaries(arena &workspace) {
   return true;
 }
 
+bool equality_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const std::string source = "for file in a b; do if test -v MODE; then "
+                             "if test \"$MODE\" = build; then cat "
+                             "\"build/$file\"; else cat \"other/$file\"; fi; "
+                             "else cat \"absent/$file\"; fi; done";
+  const shell_dep_entry_scalar_t keep = {"KEEP", "keep", 4, 4,
+                                         SHELL_DEP_SCALAR_EXACT};
+  size_t count = 42;
+  auto empty = [&]() {
+    for (const auto &item : cases) {
+      const auto &g = item.graph;
+      if (g.node_count || g.edge_count || g.cwd_buf.len || g.entry_scalars ||
+          g.scalar_assignments || (g.status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+        return false;
+    }
+    return true;
+  };
+  auto partition = [&](const std::string &script,
+                       const shell_dep_limits_t *caps,
+                       const shell_dep_entry_scalar_t *entry, size_t n,
+                       const char *literal = "build", uint32_t length = 5) {
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    count = 42;
+    return shell_dep_graph_parse_abstract_entry_equality_partition(
+        script.data(), script.size(), "/workspace", caps, entry, n, "MODE", 4,
+        literal, length, cases.data(), &count);
+  };
+  auto check = [&](size_t i, const char *name, bool abstract) {
+    const auto &item = cases[i];
+    const auto &g = item.graph;
+    std::vector<std::string> paths;
+    return g.entry_scalars == item.facts &&
+           shell_dep_graph_validate(&g).valid &&
+           g.status == (abstract ? SHELL_DEP_STATUS_ABSTRACT_ARGV
+                                 : SHELL_DEP_STATUS_OK) &&
+           predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{
+                        std::string("/workspace/") + name + "/a",
+                        std::string("/workspace/") + name + "/b"};
+  };
+  if (partition(source, limits, &keep, 1) != SHELL_DEP_OK || count != 4 ||
+      !check(0, "absent", false) || !check(1, "other", false) ||
+      !check(2, "build", false) || !check(3, "other", true))
+    return fail("equality partition incomplete or mixed alternatives", source);
+  for (size_t i = 0; i < count; ++i) {
+    const auto &item = cases[i];
+    const auto &f = item.facts[1];
+    if (item.graph.entry_scalar_count != 2 ||
+        std::string(item.facts[0].value, item.facts[0].value_len) != "keep" ||
+        std::string(f.name, f.name_len) != "MODE" ||
+        (i == 0   ? f.kind != SHELL_DEP_SCALAR_EXACT || f.value
+         : i == 1 ? f.kind != SHELL_DEP_SCALAR_EXACT || !f.value || f.value_len
+         : i == 2 ? f.kind != SHELL_DEP_SCALAR_EXACT || !f.value ||
+                        std::string(f.value, f.value_len) != "build"
+                  : f.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES || !f.value ||
+                        std::string(f.value, f.value_len) != "build"))
+      return fail("equality partition fact inventory", source);
+  }
+  const shell_dep_entry_scalar_t restrictions[] = {
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY},
+      {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NULLISH},
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXACT},
+      {"MODE", "other", 4, 5, SHELL_DEP_SCALAR_EXACT},
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES},
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES}};
+  const size_t counts[] = {3, 2, 2, 1, 1, 2, 1};
+  const char *expected[][3] = {{"other", "build", "other"},
+                               {"build", "other"},
+                               {"absent", "other"},
+                               {"build"},
+                               {"other"},
+                               {"other", "other"},
+                               {"other"}};
+  for (size_t j = 0; j < sizeof(counts) / sizeof(counts[0]); ++j) {
+    if (partition(source, limits, &restrictions[j], 1) != SHELL_DEP_OK ||
+        count != counts[j])
+      return fail("equality partition ignores existing fact", source);
+    for (size_t i = 0; i < count; ++i)
+      if (!check(i, expected[j][i],
+                 i + 1 == count && (j == 0 || j == 1 || j >= 5)))
+        return fail("equality partition refinement path", source);
+  }
+  // Old category partition must retain the exclusion instead of weakening
+  // the nonempty alternative back to unconstrained NONEMPTY.
+  if (shell_dep_graph_parse_abstract_entry_partition(
+          source.data(), source.size(), "/workspace", limits, &restrictions[5],
+          1, "MODE", 4, cases.data(), &count) != SHELL_DEP_OK ||
+      count != 2 || !check(0, "other", false) || !check(1, "other", true) ||
+      cases[1].facts[0].kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
+    return fail("category partition dropped exclusion", source);
+  if (partition(source, limits, &restrictions[5], 1, "other", 5) !=
+          SHELL_DEP_EUNMODELED ||
+      count || !empty())
+    return fail("unrepresentable second exclusion published", source);
+  if (partition(source, limits, nullptr, 0, "", 0) != SHELL_DEP_EINPUT ||
+      count || !empty() ||
+      partition(source, limits, nullptr, 0, "a\0b", 3) != SHELL_DEP_EINPUT ||
+      count || !empty())
+    return fail("invalid partition literal", source);
+  const std::string unguarded =
+      "if test \"$MODE\" = build; then cat p/yes; else cat p/no; fi";
+  if (partition(unguarded, limits, nullptr, 0) == SHELL_DEP_OK || count ||
+      !empty())
+    return fail("equality partition assumed absence safe under nounset",
+                unguarded);
+  const std::string late =
+      "if test -v MODE; then if test \"$MODE\" = build; then cat p/yes; "
+      "else cat \"$MODE\"; fi; else cat p/absent; fi";
+  if (partition(late, limits, nullptr, 0) == SHELL_DEP_OK || count || !empty())
+    return fail("late equality alternative published partial set", late);
+  shell_dep_limits_t caps[capacity];
+  memcpy(caps, limits, sizeof(caps));
+  caps[3].max_nodes = 1;
+  if (partition(source, caps, nullptr, 0) != SHELL_DEP_ETRUNC || count ||
+      !empty())
+    return fail("equality partition late node exhaustion", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -2467,7 +2594,7 @@ int main() {
       !replacement_limits(workspace) ||
       !partial_predicate_boundaries(workspace) ||
       !partial_predicate_partitions() ||
-      !refined_predicate_boundaries(workspace))
+      !refined_predicate_boundaries(workspace) || !equality_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
