@@ -28958,6 +28958,23 @@ static bool dep_word_has_process_input(const char *word, size_t length) {
   return false;
 }
 
+/* Process substitutions supply descriptor pathnames, not captured bytes.
+ * Use the same expansion stream as construction, skipping entire process
+ * bodies (including any nested command substitutions in those bodies). */
+static SHELL_NONNULL(1) bool dep_word_has_command_capture(const char *word,
+                                                          size_t length) {
+  shell_source_substitution_scan_t scan = {0};
+  size_t start = 0, after = 0;
+  shell_source_substitution_kind_t kind;
+  while (shell_source_next_executable_substitution(word, length, &scan, &start,
+                                                   &after, &kind) ==
+         SHELL_SOURCE_SCAN_FOUND)
+    if (kind == SHELL_SOURCE_SUBST_COMMAND ||
+        kind == SHELL_SOURCE_SUBST_BACKTICK)
+      return true;
+  return false;
+}
+
 /* Negative source proofs in the public validator must not rely on the
  * construction workspace, or mistake scratch exhaustion for absence of an
  * expansion. Use private bounded storage as for other source replay checks. */
@@ -29001,7 +29018,7 @@ static SHELL_NONNULL(1) bool dep_group_word_consumer_valid(
          dep_validation_word_may_match(
              group->case_selector, group->case_selector_length,
              process_word ? dep_word_has_process_input
-                          : shell_source_word_has_executable_substitution);
+                          : dep_word_has_command_capture);
 }
 
 /* A redirect-free simple command or conditional with no possible assignment
@@ -29014,8 +29031,7 @@ static bool dep_command_word_consumer_valid(const shell_dep_graph_t *graph,
                                             uint32_t owner, bool process_word) {
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   bool (*has_substitution)(const char *, size_t) =
-      process_word ? dep_word_has_process_input
-                   : shell_source_word_has_executable_substitution;
+      process_word ? dep_word_has_process_input : dep_word_has_command_capture;
   if (cmd->has_redirections || (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
       index->command_assignment[owner] || index->unowned_assignment)
     return true;
@@ -29152,13 +29168,13 @@ static bool dep_validation_consumer(
   const shell_dep_node_t *node = &g->nodes[owner];
   bool valid = false;
   if (context == DEP_CONSUMER_NAME) {
-    valid =
-        node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE &&
-        (node->doc.flags &
-         (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
-          SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)) &&
-        node->doc.path &&
-        dep_validation_word_may_substitute(node->doc.path, node->doc.path_len);
+    valid = node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_FILE &&
+            (node->doc.flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                                SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
+                                SHELL_DEP_DOC_FLAG_EXPANSION_FAILED)) &&
+            node->doc.path &&
+            dep_validation_word_may_match(node->doc.path, node->doc.path_len,
+                                          dep_word_has_command_capture);
   } else if (node->type == SHELL_NODE_CMD) {
     valid = (context == DEP_CONSUMER_PROCESS ||
              node->cmd.kind != SHELL_COMMAND_ARITHMETIC) &&
@@ -29171,8 +29187,8 @@ static bool dep_validation_consumer(
     valid = (node->doc.kind == SHELL_DOC_HEREDOC &&
              dep_heredoc_word_consumer_valid(&node->doc)) ||
             (node->doc.kind == SHELL_DOC_HERESTRING && node->doc.value &&
-             dep_validation_word_may_substitute(node->doc.value,
-                                                node->doc.value_len));
+             dep_validation_word_may_match(node->doc.value, node->doc.value_len,
+                                           dep_word_has_command_capture));
   }
   *fact = valid ? 2 : 1;
   return valid;
