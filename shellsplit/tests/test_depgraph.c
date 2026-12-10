@@ -21493,6 +21493,65 @@ TEST(construction_reuses_unchanged_composed_bindings) {
   pass_count++;
 }
 
+TEST(validation_compound_initial_file_independent) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {
+      "[[ -e a && \"$x\" -eq 1 ]]",
+      "[[ -e a && -t \"$x\" ]]",
+      "[[ ! -e a || \"$x\" -eq 1 ]]",
+  };
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+    ASSERT(edge != UINT32_MAX);
+    round8_remove_node(&graph, graph.edges[edge].to);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ a -nt b && \"$x\" -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t compare = round4_edge(&graph, SHELL_EDGE_FILE_COMPARE);
+  ASSERT(compare != UINT32_MAX);
+  uint32_t comparison = graph.edges[compare].to;
+  uint32_t left = round4_edge(&graph, SHELL_EDGE_FILE_LEFT);
+  uint32_t right = round4_edge(&graph, SHELL_EDGE_FILE_RIGHT);
+  ASSERT(left != UINT32_MAX && right != UINT32_MAX);
+  uint32_t a = graph.edges[left].to, b = graph.edges[right].to;
+  ASSERT(comparison < a && a < b);
+  round8_remove_node(&graph, b);
+  round8_remove_node(&graph, a);
+  round8_remove_node(&graph, comparison);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("[[ -e '' && \"$x\" -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_FILE_TEST) == UINT32_MAX);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_static_total_predicates_preserve_file_inventory) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {
+      "[[ a = a && -e /x ]]", "[[ a = b || -e /x ]]", "[[ 1 -eq 1 && -e /x ]]",
+      "[[ -t 0 && -e /x ]]",  "[[ -v x && -e /x ]]",
+  };
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+    ASSERT(edge != UINT32_MAX);
+    round8_remove_node(&graph, graph.edges[edge].to);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  const char *skipped[] = {"[[ a = b && -e /x ]]", "[[ 1 -eq 1 || -e /x ]]",
+                           "[[ x -eq 1 && -e /x ]]"};
+  for (size_t j = 0; j < sizeof(skipped) / sizeof(*skipped); ++j) {
+    ASSERT(parse(skipped[j], &graph) == SHELL_DEP_OK);
+    ASSERT(round4_edge(&graph, SHELL_EDGE_FILE_TEST) == UINT32_MAX);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21500,6 +21559,8 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_compound_initial_file_independent);
+  RUN(validation_static_total_predicates_preserve_file_inventory);
   RUN(construction_reuses_unchanged_composed_bindings);
   RUN(validation_checks_compound_read_inventory_once);
   RUN(validation_indexes_file_capture_word);
