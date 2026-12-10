@@ -19685,8 +19685,8 @@ typedef struct {
   const dep_loop_variable_t *values;
   const shell_avl_node_t *links;
   uint32_t root;
-  const dep_loop_variable_t
-      *refined; /* Optional private category projection. */
+  const dep_loop_variable_t *refined; /* Private category projection array. */
+  size_t refined_count;
 } dep_loop_variable_view_t;
 
 static int dep_compare_loop_variable_names(const void *context, uint32_t index,
@@ -19704,10 +19704,13 @@ static int dep_compare_loop_variable_names(const void *context, uint32_t index,
 static SHELL_NONNULL(1, 2) const dep_loop_variable_t
     *dep_for_find_bound_variable(const dep_loop_variable_view_t *variables,
                                  const char *name, size_t name_length) {
-  if (variables->refined && variables->refined->name_length == name_length &&
-      shell_source_work_charge(name_length) &&
-      !memcmp(variables->refined->name, name, name_length))
-    return variables->refined;
+  for (size_t i = 0; i < variables->refined_count; ++i) {
+    const dep_loop_variable_t *v = &variables->refined[i];
+    if (v->name_length == name_length &&
+        shell_source_work_charge(name_length) &&
+        !memcmp(v->name, name, name_length))
+      return v;
+  }
   const dep_loop_variable_t key = {.name = name, .name_length = name_length};
   uint32_t root = variables->root;
   while (root) {
@@ -19769,16 +19772,19 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
                                   size_t logical_length) {
   if (raw_length == logical_length)
     return dep_for_find_bound_variable(variables, name, logical_length);
-  if (variables->refined && variables->refined->name_length == logical_length &&
-      shell_source_work_charge(raw_length)) {
+  for (size_t k = 0; k < variables->refined_count; ++k) {
+    const dep_loop_variable_t *v = &variables->refined[k];
+    if (v->name_length != logical_length ||
+        !shell_source_work_charge(raw_length))
+      continue;
     size_t at = 0, i = 0;
     for (; i < logical_length; ++i) {
-      if (variables->refined->name[i] != name[at])
+      if (v->name[i] != name[at])
         break;
       at = shell_source_logical_following(name, raw_length, at);
     }
     if (i == logical_length)
-      return variables->refined;
+      return v;
   }
   uint32_t root = variables->root;
   while (root) {
@@ -20334,8 +20340,10 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         selected = binding->word.first;
         selected_length = binding->word.first_length;
         identity = (uintptr_t)binding;
-        if (variable->kind == SHELL_DEP_SCALAR_EXACT &&
-            variable != variables->refined)
+        bool temporary = false;
+        for (size_t i = 0; i < variables->refined_count; ++i)
+          temporary |= variable == &variables->refined[i];
+        if (variable->kind == SHELL_DEP_SCALAR_EXACT && !temporary)
           slot = (uint8_t)(variable - variables->values);
         if (selection.op == 'R') {
           if (variable->kind != SHELL_DEP_SCALAR_EXACT || !selected)
@@ -20486,69 +20494,98 @@ static unsigned dep_category_states(const dep_loop_variable_t *var) {
   }
 }
 
-static shell_dep_error_t dep_for_plan_category(
-    const dep_token_t *word, const dep_loop_variable_view_t *variables,
-    shell_dep_scalar_literal_t name, const dep_loop_variable_t *original,
-    unsigned state, bool default_ifs, bool case_word,
-    dep_loop_composition_t *plan) {
-  shell_dep_for_binding_t binding = {0};
-  if (state == SHELL_TEST_SCALAR_EMPTY)
-    binding.word.first = "";
-  dep_loop_variable_t refined = {name.value, name.value_len, &binding,
-                                 state == SHELL_TEST_SCALAR_NONEMPTY
-                                     ? SHELL_DEP_SCALAR_NONEMPTY
-                                     : SHELL_DEP_SCALAR_EXACT,
-                                 original ? original->exclusion : NULL};
+typedef struct {
+  unsigned count;
+  shell_dep_scalar_literal_t names[SHELL_TEST_CATEGORY_VALUE_AXES];
+  const dep_loop_variable_t *original[SHELL_TEST_CATEGORY_VALUE_AXES];
+  unsigned categories[SHELL_TEST_CATEGORY_VALUE_AXES];
+} dep_category_axes_t;
+
+static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
+    dep_for_plan_categories(const dep_token_t *word,
+                            const dep_loop_variable_view_t *variables,
+                            const dep_category_axes_t *axes, unsigned rank,
+                            bool default_ifs, bool case_word,
+                            dep_loop_composition_t *plan) {
+  shell_dep_for_binding_t bindings[SHELL_TEST_CATEGORY_VALUE_AXES] = {0};
+  dep_loop_variable_t refined[SHELL_TEST_CATEGORY_VALUE_AXES];
+  for (unsigned i = 0; i < axes->count; ++i) {
+    unsigned state = 1u << (rank % 3);
+    rank /= 3;
+    if (state == SHELL_TEST_SCALAR_EMPTY)
+      bindings[i].word.first = "";
+    refined[i] = (dep_loop_variable_t){
+        axes->names[i].value, axes->names[i].value_len, &bindings[i],
+        state == SHELL_TEST_SCALAR_NONEMPTY ? SHELL_DEP_SCALAR_NONEMPTY
+                                            : SHELL_DEP_SCALAR_EXACT,
+        axes->original[i] ? axes->original[i]->exclusion : NULL};
+  }
   dep_loop_variable_view_t view = *variables;
-  view.refined = &refined;
+  view.refined = refined;
+  view.refined_count = axes->count;
   shell_dep_error_t status = dep_for_plan_scalar_composition_base(
       word, &view, default_ifs, case_word, plan);
   if (status != SHELL_DEP_OK)
     return status;
   /* Temporary category bindings must not escape in cache keys or slots.
-   * The original binding changes identity if a subsequent loop assigns it.
-   * Projected value bytes themselves are literals or owned plan decimals. */
-  for (size_t i = 0; i < plan->count; ++i)
-    if (plan->identities[i] == (uintptr_t)&binding) {
-      plan->identities[i] = original ? (uintptr_t)original->value : 0;
-      plan->slots[i] = UINT8_MAX;
-    }
+   * Original bindings change identity on a subsequent assignment. Output
+   * bytes borrow source literals, exact original values or plan decimals. */
+  for (size_t j = 0; j < plan->count; ++j)
+    for (unsigned i = 0; i < axes->count; ++i)
+      if (plan->identities[j] == (uintptr_t)&bindings[i]) {
+        plan->identities[j] =
+            axes->original[i] ? (uintptr_t)axes->original[i]->value : 0;
+        plan->slots[j] = UINT8_MAX;
+        break;
+      }
   return SHELL_DEP_OK;
 }
 
-static void dep_for_category_values(const dep_token_t *word,
-                                    const dep_loop_variable_view_t *variables,
-                                    shell_dep_scalar_literal_t name,
-                                    const dep_loop_variable_t *original,
-                                    unsigned states, bool default_ifs,
-                                    bool case_word,
-                                    shell_test_category_values_t *values) {
-  for (unsigned i = 0; i < 3; ++i) {
-    unsigned state = 1u << i;
-    if (!(states & state))
+static SHELL_NONNULL(1, 2, 3, 6) void dep_for_category_values(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    const dep_category_axes_t *axes, bool default_ifs, bool case_word,
+    shell_test_category_values_t *values) {
+  values->axis_count = axes->count;
+  unsigned combinations = 1;
+  for (unsigned i = 0; i < axes->count; ++i) {
+    values->names[i] = axes->names[i];
+    values->categories[i] = axes->categories[i];
+    combinations *= 3;
+  }
+  for (unsigned k = 0; k < combinations; ++k) {
+    unsigned rank = k;
+    bool feasible = true;
+    for (unsigned i = 0; i < axes->count; ++i) {
+      feasible &= (axes->categories[i] & (1u << (rank % 3))) != 0;
+      rank /= 3;
+    }
+    if (feasible)
+      values->domain |= 1u << k;
+  }
+  for (unsigned k = 0; k < combinations; ++k) {
+    if (!(values->domain & (1u << k)))
       continue;
     dep_loop_composition_t plan;
-    if (dep_for_plan_category(word, variables, name, original, state,
-                              default_ifs, case_word, &plan) != SHELL_DEP_OK ||
+    if (dep_for_plan_categories(word, variables, axes, k, default_ifs,
+                                case_word, &plan) != SHELL_DEP_OK ||
         plan.payload > SHELL_TEST_CATEGORY_VALUE_BYTES)
       continue;
     if (!shell_source_work_charge(plan.payload))
       return;
-    char *write = values->bytes[i];
+    char *write = values->bytes[k];
     dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
                                 &write);
-    values->lengths[i] = (uint16_t)plan.payload;
-    values->states |= state;
+    values->lengths[k] = (uint16_t)plan.payload;
+    values->states |= 1u << k;
   }
 }
 
-/* Find one uncertain scalar axis in an otherwise exact word. More than one
- * uncertain name is deliberately outside this exact-composition extension.
- * All categories must independently pass the ordinary one-field planner. */
-static bool dep_for_category_axis(const dep_token_t *word,
-                                  const dep_loop_variable_view_t *variables,
-                                  shell_dep_scalar_literal_t *name,
-                                  const dep_loop_variable_t **original) {
+/* Find at most two uncertain ordinary scalar names. All their feasible
+ * category combinations must pass the ordinary one-field planner; a
+ * nonempty input is never replaced with a representative string. */
+static SHELL_NONNULL(1, 2, 3) bool dep_for_category_axes(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    dep_category_axes_t *axes) {
   if (word->len > 4096u)
     return false;
   shell_word_fragment_scan_t scan = {0};
@@ -20573,12 +20610,37 @@ static bool dep_for_category_axis(const dep_token_t *word,
         !dep_loop_scalar_name_allowed(p.name, p.name_length))
       return false;
     shell_dep_scalar_literal_t candidate = {p.name, (uint32_t)p.name_length};
-    if (name->value_len && !dep_scalar_literal_equal(*name, candidate, true))
-      return false;
-    *name = candidate;
-    *original = var;
+    unsigned i = 0;
+    for (; i < axes->count; ++i)
+      if (dep_scalar_literal_equal(axes->names[i], candidate, true))
+        break;
+    if (i == axes->count) {
+      if (i == SHELL_TEST_CATEGORY_VALUE_AXES)
+        return false;
+      ++axes->count;
+      axes->names[i] = candidate;
+      axes->original[i] = var;
+      axes->categories[i] = dep_category_states(var);
+    }
   }
-  return name->value_len && !shell_source_work_exhausted();
+  return axes->count && !shell_source_work_exhausted();
+}
+
+static SHELL_NONNULL(1, 2) bool dep_category_common_value(
+    const shell_test_category_values_t *v, unsigned *first) {
+  if (!shell_test_category_complete(v))
+    return false;
+  unsigned i = 0;
+  while (!(v->domain & (1u << i)))
+    ++i;
+  *first = i;
+  for (++i; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i)
+    if ((v->domain & (1u << i)) &&
+        (v->lengths[i] != v->lengths[*first] ||
+         !shell_source_work_charge(v->lengths[*first]) ||
+         memcmp(v->bytes[i], v->bytes[*first], v->lengths[*first])))
+      return false;
+  return true;
 }
 
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
@@ -20588,35 +20650,29 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                     dep_loop_composition_t *plan) {
   shell_dep_error_t status = dep_for_plan_scalar_composition_base(
       word, variables, default_ifs, case_word, plan);
-  if (status != SHELL_DEP_EPARSE || variables->refined)
+  if (status != SHELL_DEP_EPARSE || variables->refined_count)
     return status;
-  shell_dep_scalar_literal_t name = {0};
-  const dep_loop_variable_t *original = NULL;
-  if (!dep_for_category_axis(word, variables, &name, &original))
+  dep_category_axes_t axes = {0};
+  if (!dep_for_category_axes(word, variables, &axes))
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : status;
-  unsigned states = dep_category_states(original);
-  if (!(states & (states - 1u)))
+  bool multiple = false;
+  for (unsigned i = 0; i < axes.count; ++i)
+    multiple |= (axes.categories[i] & (axes.categories[i] - 1u)) != 0;
+  if (!multiple)
     return status;
   shell_test_category_values_t values = {0};
-  dep_for_category_values(word, variables, name, original, states, default_ifs,
-                          case_word, &values);
+  dep_for_category_values(word, variables, &axes, default_ifs, case_word,
+                          &values);
+  unsigned first;
+  bool common = dep_category_common_value(&values, &first);
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     return SHELL_DEP_ETRUNC;
-  if (values.states != states)
+  if (!common)
     return status;
-  unsigned first = 0;
-  while (!(states & (1u << first)))
-    ++first;
-  for (unsigned i = first + 1; i < 3; ++i)
-    if ((states & (1u << i)) &&
-        (values.lengths[i] != values.lengths[first] ||
-         !shell_source_work_charge(values.lengths[first]) ||
-         memcmp(values.bytes[i], values.bytes[first], values.lengths[first])))
-      return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : status;
-  /* All feasible categories have the same complete field. Reuse an exact
-   * plan for that common output (not a fabricated input or per-read fact). */
-  return dep_for_plan_category(word, variables, name, original, 1u << first,
-                               default_ifs, case_word, plan);
+  /* All feasible tuples have the same complete field. Reuse an exact plan
+   * for that output, with original binding identities. */
+  return dep_for_plan_categories(word, variables, &axes, first, default_ifs,
+                                 case_word, plan);
 }
 
 static dep_loop_recent_argument_t *
@@ -21445,14 +21501,46 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
     shell_test_abstract_constraint_t *constraint, bool case_word) {
   shell_dep_scalar_fact_kind_t kind =
       dep_partial_operand_base(word, variables, constraint, case_word);
+  /* Preserve single-axis partial projections, even if some outputs are
+   * still unknown. */
   if (kind != SHELL_DEP_SCALAR_EXACT && constraint->scalar_states &&
       word->len <= 4096u) {
-    const dep_loop_variable_t *var =
-        dep_for_find_bound_variable(variables, constraint->scalar_name.value,
-                                    constraint->scalar_name.value_len);
-    dep_for_category_values(word, variables, constraint->scalar_name, var,
-                            constraint->scalar_states, true, true,
+    dep_category_axes_t axis = {.count = 1,
+                                .names = {constraint->scalar_name},
+                                .original = {dep_for_find_bound_variable(
+                                    variables, constraint->scalar_name.value,
+                                    constraint->scalar_name.value_len)},
+                                .categories = {constraint->scalar_states}};
+    dep_for_category_values(word, variables, &axis, true, case_word,
                             &constraint->category_values);
+  }
+  /* Complete finite grids extend abstract operands in the admitted quoted
+   * or case-selector contexts. Ordinary unquoted fields still need a
+   * common exact output from the one-field planner. */
+  if ((case_word || (word->len >= 2 && word->start[0] == '"' &&
+                     word->start[word->len - 1] == '"')) &&
+      !shell_test_category_complete(&constraint->category_values)) {
+    dep_category_axes_t axes = {0};
+    if (dep_for_category_axes(word, variables, &axes) &&
+        (axes.count == 2 || kind == SHELL_DEP_SCALAR_EXACT)) {
+      shell_test_category_values_t grid = {0};
+      dep_for_category_values(word, variables, &axes, true, case_word, &grid);
+      if (shell_test_category_complete(&grid)) {
+        unsigned first;
+        if (kind != SHELL_DEP_SCALAR_EXACT ||
+            !dep_category_common_value(&grid, &first)) {
+          if (kind == SHELL_DEP_SCALAR_EXACT)
+            *constraint = (shell_test_abstract_constraint_t){0};
+          constraint->category_values = grid;
+          bool nonempty = true;
+          for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i)
+            if ((grid.domain & (1u << i)) && !grid.lengths[i])
+              nonempty = false;
+          kind =
+              nonempty ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_PRESENT;
+        }
+      }
+    }
   }
   return kind;
 }
@@ -21733,7 +21821,7 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                   &plan->bindings[iteration],
                                   SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
-  const dep_loop_variable_view_t variables = {&variable, &link, 1, NULL};
+  const dep_loop_variable_view_t variables = {&variable, &link, 1, NULL, 0};
   return dep_loop_resolve_segment_arguments(source, plan, &variables,
                                             default_ifs, DEP_LOOP_TRANSFER_NONE,
                                             NULL, NULL, arguments);
@@ -24299,7 +24387,7 @@ static shell_dep_error_t dep_sair_plan_value(dep_loop_lowering_t *script,
 static SHELL_NONNULL(1) dep_loop_variable_view_t
     dep_loop_variable_view(const dep_loop_lowering_t *script) {
   return (dep_loop_variable_view_t){script->variables, script->variable_links,
-                                    script->variable_root, NULL};
+                                    script->variable_root, NULL, 0};
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -25433,13 +25521,13 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
                      size_t count, size_t owner,
                      const dep_sair_selector_t *selector, size_t *chosen) {
   const shell_test_abstract_constraint_t *c = &selector->constraint;
-  if (selector->kind == SHELL_SAIR_VALUE_EXACT || !c->scalar_states ||
-      c->category_values.states != c->scalar_states || c->finite)
+  if (selector->kind == SHELL_SAIR_VALUE_EXACT ||
+      !shell_test_category_complete(&c->category_values) || c->finite)
     return dep_sair_case_choose_abstract(source, spans, count, owner, selector,
                                          chosen);
   bool first = true;
-  for (unsigned i = 0; i < 3; ++i) {
-    if (!(c->scalar_states & (1u << i)))
+  for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i) {
+    if (!(c->category_values.domain & (1u << i)))
       continue;
     dep_sair_selector_t exact = {.value = c->category_values.bytes[i],
                                  .length = c->category_values.lengths[i],
@@ -30866,7 +30954,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   shell_source_operation_t previous = shell_source_operation_suspend();
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
-  dep_loop_variable_view_t variable_view = {variables, variable_links, 0, NULL};
+  dep_loop_variable_view_t variable_view = {variables, variable_links, 0, NULL,
+                                            0};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -31639,7 +31728,8 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
 
   dep_loop_variable_t variables[SHELL_MAX_GROUPS] = {{0}};
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
-  dep_loop_variable_view_t variable_view = {variables, variable_links, 0, NULL};
+  dep_loop_variable_view_t variable_view = {variables, variable_links, 0, NULL,
+                                            0};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];
