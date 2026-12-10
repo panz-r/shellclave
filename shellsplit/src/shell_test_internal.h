@@ -112,6 +112,14 @@ void shell_test_forget_condition_presence(shell_test_program_t *program)
  * Argument errors (e.g. invalid numeric values) are still evaluated. */
 bool shell_test_is_pure_scalar(const shell_test_program_t *program)
     SHELL_NONNULL(1);
+/* Prove a certain pure grammar with abstract string data operands. Masks
+ * index program words, not command tokens. Unknown operand bytes are never
+ * installed as static strings. Numeric/lookup/grammar roles cannot consume
+ * abstract data. A non-unique or erroneous result is not a guard proof. */
+unsigned shell_test_evaluate_abstract(const shell_test_program_t *program,
+                                      uint64_t abstract, uint64_t nonempty,
+                                      shell_test_lookup_t lookup, void *context)
+    SHELL_NONNULL(1, 4);
 unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context)
     SHELL_NONNULL(1, 2, 3);

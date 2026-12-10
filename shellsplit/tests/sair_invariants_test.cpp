@@ -2029,6 +2029,181 @@ bool replacement_limits(arena &workspace) {
   return fail("replacement mutation missing document", source);
 }
 
+bool partial_predicate_boundaries(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  const shell_dep_entry_scalar_t facts[] = {
+      {"TOKEN", nullptr, 5, 0, SHELL_DEP_SCALAR_NONEMPTY},
+      {"PROJECT", nullptr, 7, 0, SHELL_DEP_SCALAR_PRESENT},
+      {"UNKNOWN_VALUE", nullptr, 13, 0, SHELL_DEP_SCALAR_PRESENT},
+      {"NULLISH", nullptr, 7, 0, SHELL_DEP_SCALAR_NULLISH},
+      {"ABSENT", nullptr, 6, 0, SHELL_DEP_SCALAR_EXACT}};
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  auto empty = [&]() {
+    return !graph.node_count && !graph.edge_count && !graph.cwd_buf.len &&
+           !graph.entry_scalars && !graph.entry_scalar_count &&
+           !graph.scalar_assignments && !graph.scalar_assignment_count &&
+           !(graph.status & SHELL_DEP_STATUS_ABSTRACT_ARGV) && !ir.count &&
+           !ir.source_features && !ir.has_abstract_arguments;
+  };
+  auto reject = [&](const std::string &source, const shell_dep_limits_t &caps,
+                    bool work = false) {
+    memset(&graph, 0xa5, sizeof(graph));
+    memset(&ir, 0xa5, sizeof(ir));
+    if (work) {
+      shell_source_operation_begin(source.data(), source.size());
+      shell_source_work_limit(0);
+    }
+    auto status = shell_dep_graph_parse_abstract_entry_ir(
+        source.data(), source.size(), "/workspace", &caps, facts, 5, &graph,
+        &ir);
+    if (work)
+      shell_source_operation_end();
+    return (status != SHELL_DEP_OK && empty() &&
+            (!work || status == SHELL_DEP_ETRUNC)) ||
+           fail("unsafe partial replay or publication", source);
+  };
+  auto branch = [](const std::string &guard) {
+    return "if " + guard + "; then cat p/yes; else cat p/no; fi";
+  };
+  // In the first expression TOKEN may be '=', '-eq', '-nt', etc. Bash
+  // interprets the second word as a binary operator in the general grammar.
+  for (const char *guard :
+       {"test -n \"$TOKEN\" -a -v PROJECT", "test '(' \"$TOKEN\" ')'",
+        "test -n \"$UNKNOWN_VALUE\"", "test -n \"$NULLISH\"",
+        "test -n \"$ABSENT\"", "test -n \"$MISSING\"", "test -n $TOKEN",
+        "test -n \"p/$TOKEN\"", "test -e \"$TOKEN\"", "test -t \"$TOKEN\"",
+        "test \"$TOKEN\" -eq 1", "test -v \"$TOKEN\"", "test x \"$TOKEN\" y",
+        "test \"$TOKEN\" = x", "test -n \"$TOKEN\"; true",
+        "test -n \"$TOKEN\" | cat"})
+    if (!reject(branch(guard), limits))
+      return false;
+  const std::string late = "if test -n \"$TOKEN\"; then cat \"$TOKEN\"; fi";
+  if (!reject(late, limits) || !reject("test -n \"$TOKEN\"", limits) ||
+      !reject("cat \"$TOKEN\"", limits))
+    return false;
+  const std::string source =
+      "for file in a b; do " + branch("test -n \"$TOKEN\"") + "; done";
+  auto caps = limits;
+  caps.max_nodes = 1;
+  if (!reject(source, caps))
+    return false;
+  caps = limits;
+  caps.max_edges = 1;
+  if (!reject(source, caps))
+    return false;
+  caps = limits;
+  caps.max_tokens_per_cmd = 1;
+  if (!reject(source, caps))
+    return false;
+  caps = limits;
+  size_t required;
+  if (!shell_dep_workspace_size(&caps, &required))
+    return false;
+  caps.workspace_size = required - 1;
+  if (!reject(source, caps) || !reject(source, limits, true))
+    return false;
+
+  auto parse = [&](const std::string &script,
+                   const shell_dep_entry_scalar_t *entry, size_t count) {
+    return shell_dep_graph_parse_abstract_entry_ir(
+               script.data(), script.size(), "/workspace", &limits, entry,
+               count, &graph, &ir) == SHELL_DEP_OK &&
+           shell_dep_graph_validate(&graph).valid;
+  };
+  if (!parse(source, facts, 5))
+    return fail("abstract mutation fixture", source);
+  uint32_t first = UINT32_MAX;
+  for (uint32_t n = 0; n < graph.node_count; ++n)
+    if (graph.nodes[n].type == SHELL_NODE_CMD &&
+        graph.nodes[n].cmd.abstract_nonempty_args) {
+      first = n;
+      break;
+    }
+  if (first == UINT32_MAX)
+    return fail("missing abstract fixture", source);
+  auto &cmd = graph.nodes[first].cmd;
+  const auto original = cmd;
+  cmd.abstract_predicate_truth = SHELL_CONDITIONAL_FALSE;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("forged predicate outcome accepted", source);
+  cmd = original;
+  cmd.abstract_nonempty_args |= 1;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("abstract command name accepted", source);
+  cmd = original;
+  cmd.abstract_present_args = cmd.abstract_nonempty_args;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("overlapping masks accepted", source);
+  cmd = original;
+  cmd.abstract_present_args = cmd.abstract_nonempty_args;
+  cmd.abstract_nonempty_args = 0;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("weakened abstract kind accepted", source);
+  cmd = original;
+  cmd.abstract_nonempty_args = 0;
+  cmd.abstract_predicate_truth = SHELL_CONDITIONAL_UNKNOWN;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("removed partial operand accepted", source);
+  cmd = original;
+  graph.status &= ~SHELL_DEP_STATUS_ABSTRACT_ARGV;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("missing graph precision flag accepted", source);
+  graph.status |= SHELL_DEP_STATUS_ABSTRACT_ARGV;
+  shell_dep_entry_scalar_t changed[5];
+  memcpy(changed, facts, sizeof(changed));
+  changed[0].kind = SHELL_DEP_SCALAR_PRESENT;
+  graph.entry_scalars = changed;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("weakened entry fact accepted", source);
+  changed[0] = {"TOKEN", "private", 5, 7, SHELL_DEP_SCALAR_EXACT};
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale abstract kind accepted after refinement", source);
+  graph.entry_scalars = facts;
+  bool removed = false;
+  for (uint32_t e = 0; e < graph.edge_count; ++e) {
+    const auto &edge = graph.edges[e];
+    if (edge.to == first && edge.type == SHELL_EDGE_ENV &&
+        edge.flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+      auto saved = edge;
+      graph.edges[e] = graph.edges[--graph.edge_count];
+      if (shell_dep_graph_validate(&graph).valid)
+        return fail("missing abstract scalar read accepted", source);
+      graph.edges[graph.edge_count++] = graph.edges[e];
+      graph.edges[e] = saved;
+      removed = true;
+      break;
+    }
+  }
+  if (!removed || !shell_dep_graph_validate(&graph).valid)
+    return fail("abstract read fixture", source);
+
+  const std::string rebound =
+      "if test -n \"$TOKEN\"; then cat p/first; fi; "
+      "for TOKEN in ''; do if test -z \"$TOKEN\"; then cat p/empty; fi; done";
+  if (!parse(rebound, facts, 5) || ir.count != 4 ||
+      !ir.has_abstract_arguments ||
+      ir.segments[0].predicate_truth != SHELL_CONDITIONAL_TRUE ||
+      ir.segments[2].predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
+    return fail("partial fact survives rebinding", rebound);
+  std::vector<std::string> paths;
+  if (!predicate_paths(graph, paths) ||
+      paths !=
+          std::vector<std::string>{"/workspace/p/empty", "/workspace/p/first"})
+    return fail("rebound dependency paths", rebound);
+
+  const std::string simple = branch("test -n \"$TOKEN\"");
+  sequences seq;
+  seq.count = 42;
+  return (shell_build_anomaly_netseqs_with_entry_scalars(
+              simple.data(), simple.size(), nullptr, facts, 5, &seq.raw,
+              &seq.typed, &seq.count) != SHELL_PROCESS_OK &&
+          seq.empty()) ||
+         fail("exact anomaly API published partial signature", simple);
+}
+
 } // namespace
 
 int main() {
@@ -2043,7 +2218,8 @@ int main() {
       !transformed_entry_guards(workspace) ||
       !compound_read_mutations(workspace) || !dynamic_entry_guards(workspace) ||
       !test_argument_read_mutations(workspace) ||
-      !replacement_limits(workspace))
+      !replacement_limits(workspace) ||
+      !partial_predicate_boundaries(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
@@ -2082,7 +2258,10 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(continued_names, workspace, true) ||
+    if (!sair_test::abstract_predicate_case(static_cast<uint8_t>(form),
+                                            static_cast<uint8_t>(form),
+                                            workspace) ||
+        !sair_test::generated(continued_names, workspace, true) ||
         !sair_test::generated(patterns, workspace, true) ||
         !sair_test::generated(dynamic, workspace, true) ||
         !sair_test::generated(signed_numeric, workspace, true) ||
@@ -2104,6 +2283,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (3584 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (3840 generated cases and fixed boundaries)");
   return 0;
 }

@@ -122,6 +122,9 @@ typedef enum {
   SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC = 1 << 2,
   /* Work limit exhaustion returns ETRUNC with no retained graph. */
   SHELL_DEP_STATUS_WORK_LIMIT = 1 << 3,
+  /* Complete dependency graph with unknown bytes in one or more
+   * pure predicate operands. */
+  SHELL_DEP_STATUS_ABSTRACT_ARGV = 1 << 4,
 } shell_dep_status_t;
 
 typedef enum {
@@ -554,6 +557,17 @@ typedef struct {
   const char *tokens[SHELL_DEP_MAX_TOKENS];
   uint32_t token_lens[SHELL_DEP_MAX_TOKENS];
   uint32_t token_count;
+  /* Only the opt-in abstract predicate entry APIs sets these fields. Each
+   * bit indexes tokens[] (not an expanded or synthetic argv). Both masks
+   * are disjoint, exclude bit zero, and establish exactly one argument:
+   * PRESENT may be empty; NONEMPTY has at least one byte. No concrete bytes
+   * or ARG pathname identity are asserted for these pure string operands.
+   * Their source and ENV_READ dependencies remain retained. */
+  uint64_t abstract_present_args;
+  uint64_t abstract_nonempty_args;
+  /* Proved builtin predicate truth before pipeline negation, for commands
+   * with abstract arguments. UNKNOWN for all other commands. */
+  shell_conditional_truth_t abstract_predicate_truth;
   /* Index in tokens of the statically known command executed by this simple
    * command, after `command`/`builtin` wrappers and any static `exec` target.
    * `effective_command_known` is false for dynamic, absent, or inspection-only
@@ -1579,6 +1593,23 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * unknown-entry behavior. All other graph storage, source, and executor
  * preconditions apply. */
 shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out) SHELL_NONNULL(1, 7);
+
+/* Opt in to dependency analysis with partially known pure predicate operands.
+ * The exact entry API remains unchanged. This API can establish the reached
+ * commands, argument cardinality and actual predicate/file effects when
+ * quoted direct scalar operands have PRESENT or NONEMPTY facts and a stable
+ * pure test/[ grammar and unique Boolean outcome are proved. Partial operands
+ * are restricted to single-command guards. Longer recursive expressions
+ * admit only one abstract final -n/-z operand, without grouping. No unknown
+ * bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes such
+ * results with unknown operand bytes. The per-command masks above identify the
+ * unavailable argument bytes (including any heuristic pathname-shaped data).
+ * No concrete anomaly signature is available for those graphs. All entry
+ * fact, workspace, failure and executor contracts of the exact API apply. */
+shell_dep_error_t shell_dep_graph_parse_with_abstract_predicates(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out) SHELL_NONNULL(1, 7);

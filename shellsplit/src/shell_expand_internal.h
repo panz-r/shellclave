@@ -56,6 +56,9 @@ typedef struct {
   bool dynamic;
   /* Set by bounded-loop binding decoding; not a callback-resolution fact. */
   bool loop_plain;
+  /* Private SAIR one-field abstract value. Zero for all concrete/resolver
+   * values. If nonzero, resolved is false and byte spans are NULL/zero. */
+  shell_dep_scalar_fact_kind_t abstract_kind;
 } shell_dep_word_value_t;
 
 static inline bool shell_expand_display_byte_plain(unsigned char byte) {

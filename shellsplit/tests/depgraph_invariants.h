@@ -150,12 +150,26 @@ shellsplit_test_substitution_ancestry_valid(const shell_dep_graph_t *graph) {
 static bool
 shellsplit_test_lowered_command_chain(const shell_dep_graph_t *graph) {
   uint32_t commands = 0, lowered_commands = 0, ordinal = 0;
+  bool partial = false;
   uint32_t order[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t n = 0; n < graph->node_count; ++n) {
     const shell_dep_node_t *node = &graph->nodes[n];
     if (node->type != SHELL_NODE_CMD)
       continue;
     order[n] = ++commands;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    uint64_t abstract =
+        cmd->abstract_present_args | cmd->abstract_nonempty_args;
+    if (abstract) {
+      partial = true;
+      if (!node->execution_ordinal || (abstract & 1u) ||
+          cmd->token_count >= 64 || (abstract >> cmd->token_count) ||
+          (cmd->abstract_present_args & cmd->abstract_nonempty_args) ||
+          (cmd->abstract_predicate_truth != SHELL_CONDITIONAL_TRUE &&
+           cmd->abstract_predicate_truth != SHELL_CONDITIONAL_FALSE))
+        return false;
+    } else if (cmd->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
+      return false;
     if (node->execution_ordinal) {
       ++lowered_commands;
       if (node->execution_ordinal < ordinal ||
@@ -164,11 +178,13 @@ shellsplit_test_lowered_command_chain(const shell_dep_graph_t *graph) {
       ordinal = node->execution_ordinal;
     }
   }
+  if (partial != !!(graph->status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+    return false;
   if (!lowered_commands)
     return graph->scalar_assignment_count == 0 &&
            graph->entry_scalar_count == 0 && !graph->entry_scalars;
   if (lowered_commands != commands || lowered_commands > 64 ||
-      graph->status != SHELL_DEP_STATUS_OK)
+      (graph->status & ~SHELL_DEP_STATUS_ABSTRACT_ARGV) != SHELL_DEP_STATUS_OK)
     return false;
   /* Independent edge-kind bitset: sequence, stdout pipe, stderr pipe.
    * |& is a single control link even though it carries two byte routes. */
@@ -227,7 +243,8 @@ static bool shellsplit_test_depgraph_invariants(
       error != SHELL_DEP_EUNMODELED)
     return false;
   if ((error == SHELL_DEP_OK &&
-       (graph->status & ~SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC) !=
+       (graph->status & ~(SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |
+                          SHELL_DEP_STATUS_ABSTRACT_ARGV)) !=
            SHELL_DEP_STATUS_OK) ||
       (error == SHELL_DEP_ETRUNC &&
        (graph->status & ~(SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |

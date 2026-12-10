@@ -111,7 +111,8 @@ struct shell_analysis_ir;
  * Its segments borrow unchanged source and retained graph scratch.
  * source_limits optionally supplies distinct lexical scratch. limits applies
  * to each encoded sequence. At least one output is required. Each supplied
- * output follows the paired renderer contract. */
+ * output follows the paired renderer contract. Abstract predicate argv has
+ * no concrete anomaly signature: return EABSTRACT with empty outputs. */
 shell_process_status_t shell_build_anomaly_netseqs_from_ir(
     const struct shell_analysis_ir *ir, const shell_limits_t *source_limits,
     const shell_process_limits_t *limits, shell_netstring_buffer_t *command,

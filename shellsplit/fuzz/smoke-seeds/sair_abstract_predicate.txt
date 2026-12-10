@@ -1,0 +1,1 @@
+for file in a b; do if test -v TOKEN; then if test -v PROJECT -a -n "$TOKEN"; then cat "authenticated/$file"; else cat "anonymous/$file"; fi; else cat "absent/$file"; fi; done

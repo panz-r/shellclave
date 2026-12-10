@@ -63,26 +63,31 @@ typedef struct {
   shell_dep_word_resolver_t resolver;
 } shell_dep_for_arguments_t;
 
-/* Use a word's original source pointer to find its resolved value in this
- * segment. NULL denotes a word with no value supplied by lowering. */
+/* Use a word's original source pointer to find its occurrence-local value.
+ * NULL denotes a word with no value supplied by lowering. An abstract value
+ * has one field but no resolved bytes or netargv; never decode it as empty. */
 const shell_dep_word_value_t *
 shell_analysis_argument_lookup(const shell_analysis_argument_view_t *view,
                                const char *word) SHELL_NONNULL(1, 2);
 
+/* Check the actual argument records before rendering an exact sequence. */
 typedef struct {
   const char *source;
   size_t length;
   shell_analysis_argument_view_t arguments;
+  /* Pre-negation truth, only supplied for abstract predicate segments. */
+  shell_conditional_truth_t predicate_truth;
 } shell_analysis_segment_t;
 
-/* Shell analysis IR (SAIR): ordered command segments and their resolved
- * arguments after source lowering, for subsequent static analysis. The
+/* Shell analysis IR (SAIR): ordered command segments and their concrete or
+ * abstract arguments after source lowering, for subsequent static analysis. The
  * bounded-loop and literal-if lowering supplies these segments to graph
  * construction and retains them for policy and anomaly analysis. */
 typedef struct shell_analysis_ir {
   size_t count;
   /* Whole-source features when the bounded fast range table was full. */
   uint32_t source_features;
+  bool has_abstract_arguments;
   /* A nonzero graph node execution_ordinal indexes this array, one-based. */
   shell_analysis_segment_t segments[DEP_SCRIPT_UNROLL_LIMIT];
 } shell_analysis_ir_t;
@@ -174,6 +179,12 @@ shell_dep_error_t shell_dep_graph_parse_with_fast_resolver(
 /* Entry-state graph construction and the corresponding exact IR share one
  * planner. Optional ir borrows the retained graph arena and is empty on
  * failure. All public entry-scalar preconditions apply. */
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_ir(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out, shell_analysis_ir_t *ir)
+    SHELL_NONNULL(1, 7);
+
 shell_dep_error_t shell_dep_graph_parse_entry_ir(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,

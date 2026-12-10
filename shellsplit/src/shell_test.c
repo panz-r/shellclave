@@ -508,7 +508,8 @@ void shell_test_prove_error(shell_test_program_t *program) {
 static SHELL_NONNULL(1, 2, 3,
                      4) unsigned evaluate(const shell_test_program_t *p,
                                           shell_test_lookup_t lookup,
-                                          void *context, unsigned *results) {
+                                          void *context, unsigned *results,
+                                          uint64_t nonempty) {
   for (unsigned i = 0; i < p->count; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
     shell_test_node_t n = p->nodes[i];
@@ -526,8 +527,9 @@ static SHELL_NONNULL(1, 2, 3,
       break;
     case TEST_NONEMPTY:
     case TEST_EMPTY:
-      result = !a->known ? 3u
-               : (a->value_length != 0) == (n.operation == TEST_NONEMPTY)
+      result = !a->known && !(nonempty & (UINT64_C(1) << n.left)) ? 3u
+               : ((!a->known || a->value_length != 0) ==
+                  (n.operation == TEST_NONEMPTY))
                    ? SHELL_TEST_TRUE
                    : SHELL_TEST_FALSE;
       break;
@@ -537,7 +539,13 @@ static SHELL_NONNULL(1, 2, 3,
       bool equal =
           a->known && b->known && a->value_length == b->value_length &&
           (!a->value_length || !memcmp(a->value, b->value, a->value_length));
-      result = !a->known || !b->known                 ? 3u
+      bool unequal_empty = ((nonempty & (UINT64_C(1) << n.left)) && b->known &&
+                            !b->value_length) ||
+                           ((nonempty & (UINT64_C(1) << n.right)) && a->known &&
+                            !a->value_length);
+      result = unequal_empty ? (n.operation == TEST_EQUAL ? SHELL_TEST_FALSE
+                                                          : SHELL_TEST_TRUE)
+               : !a->known || !b->known               ? 3u
                : equal == (n.operation == TEST_EQUAL) ? SHELL_TEST_TRUE
                                                       : SHELL_TEST_FALSE;
       break;
@@ -641,9 +649,11 @@ static bool pure_scalar_data(const shell_test_value_t *word) {
          !shell_test_static_roles(word->value, word->value_length);
 }
 
-bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
+static bool pure_scalar_program(const shell_test_program_t *program,
+                                uint64_t abstract) {
   if (program->uncertain || program->proven_error)
     return false;
+  uint64_t used = 0;
   for (uint16_t i = 0; i < program->count; ++i) {
     shell_test_node_t n = program->nodes[i];
     switch (n.operation) {
@@ -654,12 +664,26 @@ bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
         return false;
       break;
     case TEST_NONEMPTY:
-    case TEST_EMPTY:
-      if (!pure_scalar_data(&program->words[n.left]))
+    case TEST_EMPTY: {
+      uint64_t bit = UINT64_C(1) << n.left;
+      if (abstract & bit)
+        used |= bit;
+      else if (!pure_scalar_data(&program->words[n.left]))
         return false;
       break;
+    }
     case TEST_EQUAL:
-    case TEST_NOT_EQUAL:
+    case TEST_NOT_EQUAL: {
+      uint16_t operands[] = {n.left, n.right};
+      for (unsigned j = 0; j < 2; ++j) {
+        uint64_t bit = UINT64_C(1) << operands[j];
+        if (abstract & bit)
+          used |= bit;
+        else if (!pure_scalar_data(&program->words[operands[j]]))
+          return false;
+      }
+      break;
+    }
 #define SCALAR_NUMERIC(kind, spelling) case TEST_NUMERIC_##kind:
       SHELL_NUMERIC_COMPARISONS(SCALAR_NUMERIC)
 #undef SCALAR_NUMERIC
@@ -677,13 +701,29 @@ bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
       return false;
     }
   }
-  return true;
+  return used == abstract;
+}
+
+bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
+  return pure_scalar_program(program, 0);
+}
+
+unsigned shell_test_evaluate_abstract(const shell_test_program_t *program,
+                                      uint64_t abstract, uint64_t nonempty,
+                                      shell_test_lookup_t lookup,
+                                      void *context) {
+  if (!abstract || (nonempty & ~abstract) ||
+      (abstract >> program->word_count) ||
+      !pure_scalar_program(program, abstract))
+    return SHELL_TEST_ERROR_RESULT;
+  unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
+  return evaluate(program, lookup, context, results, nonempty);
 }
 
 unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  return evaluate(program, lookup, context, results);
+  return evaluate(program, lookup, context, results, 0);
 }
 
 void shell_test_observe_files(const shell_test_program_t *program,
@@ -789,7 +829,7 @@ bool shell_test_require(const shell_test_program_t *program, unsigned desired,
                         shell_test_lookup_t lookup, shell_test_assume_t assume,
                         void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  unsigned all = evaluate(program, lookup, context, results);
+  unsigned all = evaluate(program, lookup, context, results, 0);
   if (!(all & desired))
     return true;
   if (desired == SHELL_TEST_FALSE && (all & SHELL_TEST_ERROR_RESULT))
