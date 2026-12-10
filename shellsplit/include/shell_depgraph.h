@@ -1600,8 +1600,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
 /* Opt in to dependency analysis with partially known pure predicate operands.
  * The exact entry API remains unchanged. This API can establish the reached
  * commands, argument cardinality and actual predicate/file effects when
- * quoted direct scalar operands have PRESENT or NONEMPTY facts and a stable
- * pure test/[ grammar and unique Boolean outcome are proved. Partial operands
+ * one double-quoted scalar reference per operand, with optional inert affixes
+ * or literal defaults, preserves a pure test/[ grammar and proves a unique
+ * Boolean outcome. Partial operands
  * are restricted to single-command guards. Longer recursive expressions
  * admit only one abstract final -n/-z operand, without grouping. No unknown
  * bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes such
