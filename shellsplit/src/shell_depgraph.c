@@ -19908,7 +19908,8 @@ typedef struct {
 } dep_trim_atom_t;
 
 static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
-    const dep_loop_parameter_t *parameter, const char **value, size_t *length) {
+    const dep_loop_parameter_t *parameter, const char **value, size_t *length,
+    bool *full_match) {
   dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t count = 0;
   const char *pattern = parameter->operand;
@@ -19973,6 +19974,8 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
     if (!live)
       break;
   }
+  if (full_match)
+    *full_match = found && matched == *length;
   if (found) {
     if (prefix)
       *value += matched;
@@ -20094,7 +20097,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
           (star &&
            memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
       if (general)
-        return dep_for_pattern_trim(parameter, value, length);
+        return dep_for_pattern_trim(parameter, value, length, NULL);
       if (star)
         return dep_for_trim_single_star_pattern(parameter, star, value, length);
       if (n <= *length && !memcmp(*value + (op == '%' ? *length - n : 0),
@@ -24414,18 +24417,29 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-/* Admit literal alternatives and patterns with one active star.
- * Pattern matching remains shell-local; it never consults the filesystem. */
+/* Reuse the bounded scalar pattern grammar for unquoted patterns outside
+ * the literal and single-star fast path. */
 static shell_dep_error_t
 dep_sair_case_pattern(const char *source, size_t start, size_t end,
                       unsigned char storage[SHELL_CASE_LOCAL_BYTES],
-                      shell_case_pattern_t *pattern, bool *catchall) {
+                      shell_case_pattern_t *pattern, bool *catchall,
+                      bool *extended) {
   size_t length = end - start;
-  if (!length || length > SHELL_CASE_LOCAL_BYTES ||
-      !shell_case_pattern_compile(source + start, length, storage, pattern))
+  *extended = false;
+  *catchall = false;
+  if (!length || length > SHELL_CASE_LOCAL_BYTES)
     return SHELL_DEP_EUNMODELED;
-  *catchall =
-      pattern->has_star && !pattern->prefix_length && !pattern->suffix_length;
+  if (shell_case_pattern_compile(source + start, length, storage, pattern)) {
+    *catchall =
+        pattern->has_star && !pattern->prefix_length && !pattern->suffix_length;
+    return SHELL_DEP_OK;
+  }
+  if (!shell_source_work_charge(length))
+    return SHELL_DEP_ETRUNC;
+  if (length > SHELL_SCALAR_PATTERN_BYTES ||
+      !shell_scalar_trim_pattern(source + start, length))
+    return SHELL_DEP_EUNMODELED;
+  *extended = true;
   return SHELL_DEP_OK;
 }
 
@@ -24514,15 +24528,29 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
         return SHELL_DEP_EUNMODELED;
       unsigned char storage[SHELL_CASE_LOCAL_BYTES];
       shell_case_pattern_t pattern;
-      bool catchall;
+      bool catchall, extended;
       shell_dep_error_t status = dep_sair_case_pattern(
-          source, cursor, end, storage, &pattern, &catchall);
+          source, cursor, end, storage, &pattern, &catchall, &extended);
       if (status != SHELL_DEP_OK)
         return status;
       size_t next =
           shell_source_skip_inline_continuations(source, arm->words_end, end);
       if (catchall) {
         matches = true;
+      } else if (selector->kind == SHELL_SAIR_VALUE_EXACT && extended) {
+        if (!dep_for_value_is_ascii(selector->value, selector->length))
+          return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                               : SHELL_DEP_EUNMODELED;
+        dep_loop_parameter_t parameter = {.operand = source + cursor,
+                                          .operand_length = end - cursor,
+                                          .op = '#',
+                                          .longest = true};
+        const char *value = selector->value;
+        size_t length = selector->length;
+        bool full;
+        if (!dep_for_pattern_trim(&parameter, &value, &length, &full))
+          return SHELL_DEP_ETRUNC;
+        matches |= full;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
         if (pattern.has_star &&
             (!dep_for_value_is_ascii(selector->value, selector->length) ||
@@ -24534,7 +24562,7 @@ dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
         matches |= shell_case_pattern_matches(&pattern, selector->value,
                                               selector->length);
       } else {
-        possible |= pattern.has_star ||
+        possible |= extended || pattern.has_star ||
                     shell_test_abstract_may_equal_literal(
                         &selector->constraint, (const char *)storage,
                         pattern.prefix_length);
@@ -25595,10 +25623,10 @@ dep_discover_values(const char *cmd, size_t length,
             break;
           unsigned char storage[SHELL_CASE_LOCAL_BYTES];
           shell_case_pattern_t pattern;
-          bool catchall;
+          bool catchall, extended;
           if (dep_sair_case_pattern(cmd, cursor, end, storage, &pattern,
-                                    &catchall) == SHELL_DEP_OK &&
-              !pattern.has_star) {
+                                    &catchall, &extended) == SHELL_DEP_OK &&
+              !extended && !pattern.has_star) {
             shell_test_value_t literal;
             if (shell_test_prepare_value(cmd + cursor, end - cursor, &literal))
               dep_discover_equality(&selector, &literal, discovery);

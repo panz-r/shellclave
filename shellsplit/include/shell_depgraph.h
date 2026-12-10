@@ -1652,8 +1652,10 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * admits stable simple-command lists and their mixtures with explicit for,
  * while/until and if/elif/else compounds within the limits for loop lowering.
  * This entry-aware path admits literal case alternatives and patterns with one
- * active star after collapsing adjacent stars. A star with literal flanks
- * requires ASCII pattern and selector bytes. The first matching arm wins,
+ * active star after collapsing adjacent stars. Unquoted patterns may also
+ * use the bounded scalar trim grammar, including question marks and explicit
+ * bracket sets. Nontrivial wildcard matching requires ASCII bytes.
+ * The first matching arm wins,
  * and the final arm may omit `;;`. Dynamic patterns and fallthrough remain
  * unsupported. The caller must disable `nocasematch`. Case selectors expand
  * without field splitting or pathname expansion. Uncertain selection returns
