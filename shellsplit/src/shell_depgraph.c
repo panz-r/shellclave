@@ -5580,6 +5580,9 @@ struct dep_route_workspace {
   /* Loop graph construction uses this index to share composed values. Only the
    * values themselves survive construction in the retained source arena. */
   dep_loop_word_cache_t loop_words;
+  /* Cache as many spans as can be reached twice within the stage limit.
+   * If one-off spans fill the cache first, parse later spans on demand. */
+  shell_dep_for_plan_t loop_segment_plans[DEP_SCRIPT_UNROLL_LIMIT / 2];
   /* Occurrence-local lowering records at most 64 visits per lexical loop.
    * The published assignment log lives in the same caller-owned workspace. */
   shell_dep_scalar_assignment_t
@@ -18938,6 +18941,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) bool dep_add_pipeline_time_nodes(
 static SHELL_NONNULL(1, 4) shell_dep_error_t
     dep_loop_parse_segment(const char *source, size_t start, size_t body_length,
                            shell_dep_for_plan_t *plan) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOOP_BODY_PREPARATION);
+#endif
   const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
                                  .strict_mode = true};
   const char *body = source + start;
@@ -22797,6 +22803,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
  * The per-lexical-loop visit limit bounds even command-free nesting. */
 typedef struct {
   size_t start, length;
+  const shell_dep_for_plan_t *plan;
   dep_loop_transfer_t transfer;
 } dep_loop_segment_span_t;
 
@@ -22806,6 +22813,11 @@ typedef struct {
   size_t span_count, next_span;
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
   size_t segment_count, remaining_stages;
+  shell_dep_for_plan_t *segment_plans;
+  size_t segment_plan_count;
+  struct {
+    size_t start, length;
+  } segment_plan_keys[DEP_SCRIPT_UNROLL_LIMIT / 2];
   dep_loop_variable_t variables[SHELL_MAX_GROUPS];
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   uint32_t variable_root, variable_count;
@@ -22867,6 +22879,36 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* Plans contain only lexical facts. Transfers and scalar bindings belong
+ * to each occurrence. The fixed stage limit also bounds the key scan. */
+static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
+    dep_loop_get_segment_plan(dep_loop_lowering_t *script, size_t start,
+                              size_t length, shell_dep_for_plan_t *local,
+                              const shell_dep_for_plan_t **result) {
+  for (size_t i = 0; i < script->segment_plan_count; ++i) {
+    if (script->segment_plan_keys[i].start == start &&
+        script->segment_plan_keys[i].length == length) {
+      *result = &script->segment_plans[i];
+      return SHELL_DEP_OK;
+    }
+  }
+  size_t slot = script->segment_plan_count;
+  if (slot == DEP_SCRIPT_UNROLL_LIMIT / 2) {
+    *result = local;
+    return dep_loop_parse_segment(script->source, start, length, local);
+  }
+  shell_dep_for_plan_t *plan = &script->segment_plans[slot];
+  shell_dep_error_t status =
+      dep_loop_parse_segment(script->source, start, length, plan);
+  if (status != SHELL_DEP_OK)
+    return status;
+  script->segment_plan_keys[slot].start = start;
+  script->segment_plan_keys[slot].length = length;
+  script->segment_plan_count++;
+  *result = plan;
+  return SHELL_DEP_OK;
+}
+
 static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_record_reached_segment(dep_loop_lowering_t *script, size_t start,
                                     size_t end, dep_loop_transfer_t transfer) {
@@ -22874,21 +22916,25 @@ static SHELL_NONNULL(1) shell_dep_error_t
   if (start == end)
     return transfer != DEP_LOOP_TRANSFER_NONE ? SHELL_DEP_EUNMODELED
                                               : SHELL_DEP_OK;
-  shell_dep_for_plan_t plan;
+  shell_dep_for_plan_t local;
+  const shell_dep_for_plan_t *plan;
   shell_dep_error_t status =
-      dep_loop_parse_segment(script->source, start, end - start, &plan);
+      dep_loop_get_segment_plan(script, start, end - start, &local, &plan);
   if (status != SHELL_DEP_OK)
     return status;
-  if (!plan.event_count)
+  if (!plan->event_count)
     return SHELL_DEP_EPARSE;
-  status = dep_loop_charge_segment_visits(1, &plan, &script->remaining_stages);
+  status = dep_loop_charge_segment_visits(1, plan, &script->remaining_stages);
   if (status != SHELL_DEP_OK)
     return status;
   if (script->segment_count ==
       sizeof(script->segments) / sizeof(*script->segments))
     return SHELL_DEP_EUNMODELED;
-  script->segments[script->segment_count++] = (dep_loop_segment_span_t){
-      .start = start, .length = end - start, .transfer = transfer};
+  script->segments[script->segment_count++] =
+      (dep_loop_segment_span_t){.start = start,
+                                .length = end - start,
+                                .plan = plan == &local ? NULL : plan,
+                                .transfer = transfer};
   return SHELL_DEP_OK;
 }
 
@@ -23105,16 +23151,17 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     return SHELL_DEP_EPARSE;
   size_t guard =
       shell_source_skip_list_trivia(source, span->guard_end, span->guard_start);
-  shell_dep_for_plan_t plan;
-  shell_dep_error_t status =
-      dep_loop_parse_segment(source, guard, span->guard_end - guard, &plan);
+  shell_dep_for_plan_t local;
+  const shell_dep_for_plan_t *plan;
+  shell_dep_error_t status = dep_loop_get_segment_plan(
+      script, guard, span->guard_end - guard, &local, &plan);
   if (status != SHELL_DEP_OK)
     return status;
-  if (!plan.body.count || plan.event_count != plan.body.count ||
-      plan.body.group_count)
+  if (!plan->body.count || plan->event_count != plan->body.count ||
+      plan->body.group_count)
     return SHELL_DEP_EUNMODELED;
-  for (uint32_t i = 0; i < plan.body.count; ++i) {
-    const shell_range_t *stage = &plan.body.cmds[i];
+  for (uint32_t i = 0; i < plan->body.count; ++i) {
+    const shell_range_t *stage = &plan->body.cmds[i];
     if (stage->kind != SHELL_COMMAND_SIMPLE ||
         (stage->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
         stage->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
@@ -23122,7 +23169,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
          stage->type != SHELL_TYPE_SEMICOLON))
       return SHELL_DEP_EUNMODELED;
   }
-  const shell_range_t *range = &plan.body.cmds[plan.body.count - 1];
+  const shell_range_t *range = &plan->body.cmds[plan->body.count - 1];
   dep_token_list_t tokens;
   bool limited = scan_tokens(source + guard, range->start, range->len,
                              range->kind, &tokens);
@@ -23386,16 +23433,20 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   dep_loop_lowering_t *script = build->script;
   const char *source = script->source;
   const char *segment_source = source + span->start;
-  shell_dep_for_plan_t plan;
-  shell_dep_error_t status =
-      dep_loop_parse_segment(source, span->start, span->length, &plan);
-  if (status != SHELL_DEP_OK)
-    return status;
+  shell_dep_for_plan_t local;
+  const shell_dep_for_plan_t *plan = span->plan;
+  if (!plan) {
+    shell_dep_error_t status =
+        dep_loop_parse_segment(source, span->start, span->length, &local);
+    if (status != SHELL_DEP_OK)
+      return status;
+    plan = &local;
+  }
   dep_route_workspace_t *workspace = build->limits->workspace;
   shell_dep_for_arguments_t arguments;
   const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
-  status = dep_loop_resolve_segment_arguments(
-      source, &plan, &variables, true, span->transfer, &workspace->loop_words,
+  shell_dep_error_t status = dep_loop_resolve_segment_arguments(
+      source, plan, &variables, true, span->transfer, &workspace->loop_words,
       &arguments);
   if (status != SHELL_DEP_OK)
     return status;
@@ -23411,7 +23462,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       shell_source_scope_begin(segment.source, segment.length);
   status = shell_dep_graph_parse_impl(
       segment.source, segment.length, cwd, true, cwd && cwd[0] == '/',
-      build->limits, 0, &plan.body, &segment_result->graph,
+      build->limits, 0, &plan->body, &segment_result->graph,
       &segment_result->streams, NULL, true, &arguments.resolver,
       build->initial_cwd_length);
   shell_source_scope_end(previous);
@@ -23421,9 +23472,9 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   uint32_t segment_ordinal = build->segment_ordinal + 1;
   uint32_t command_count = 0;
   uint32_t first_command_node = UINT32_MAX, last_command_node = UINT32_MAX;
-  const char *first_command_start = segment_source + plan.events[0].start;
+  const char *first_command_start = segment_source + plan->events[0].start;
   const char *last_command_start =
-      segment_source + plan.events[plan.event_count - 1].start;
+      segment_source + plan->events[plan->event_count - 1].start;
   for (uint32_t n = 0; n < segment_result->graph.node_count; ++n) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
     shell_dep_node_t *node = &segment_result->graph.nodes[n];
@@ -23441,7 +23492,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                 (node->doc.kind != SHELL_DOC_ENVVAR || node->doc.value)))
       return SHELL_DEP_EPARSE;
   }
-  if (command_count != plan.event_count || first_command_node == UINT32_MAX ||
+  if (command_count != plan->event_count || first_command_node == UINT32_MAX ||
       last_command_node == UINT32_MAX)
     return SHELL_DEP_EPARSE;
 
@@ -23531,6 +23582,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
                                 .spans = spans,
                                 .span_count = count,
                                 .remaining_stages = DEP_SCRIPT_UNROLL_LIMIT,
+                                .segment_plans = workspace->loop_segment_plans,
                                 .assignments = workspace->loop_assignments,
                                 .assignment_values =
                                     workspace->loop_assignment_values};
