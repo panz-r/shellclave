@@ -3570,6 +3570,77 @@ bool retained_case_operations(arena &workspace) {
   return true;
 }
 
+bool abstract_wildcard_boundaries(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_dep_entry_scalar_t fact = {
+      "MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  auto parse = [&](const std::string &source) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, &fact, 1, &graph);
+  };
+  const char *uncertain[] = {
+      "case \"$MODE\" in ?*?) cat p/yes ;; *) cat p/no ;; esac",
+      "case \"p/$MODE\" in p/*x) cat p/yes ;; *) cat p/no ;; esac",
+      "case \"$MODE\" in b*) cat p/yes ;; *) cat p/no ;; esac",
+      "case \"$MODE\" in [!a]*) cat p/yes ;; *) cat p/no ;; esac",
+      "case \"${#MODE}\" in 1*) cat p/yes ;; *) cat p/no ;; esac",
+  };
+  for (const char *text : uncertain)
+    if (parse(text) == SHELL_DEP_OK || graph.node_count ||
+        graph.sair_operation_count)
+      return fail("unsound abstract wildcard proof", text);
+  const std::string required =
+      "case \"$MODE\" in ?*) cat p/yes ;; *) cat p/no ;; esac";
+  if (parse(required) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("wildcard refinement fixture", required);
+  fact.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("weakened wildcard fact accepted", required);
+  if (parse(required) == SHELL_DEP_OK || graph.node_count ||
+      graph.sair_operation_count)
+    return fail("unknown emptiness selected nonempty arm", required);
+  const std::string split =
+      "case \"$MODE\" in '') cat p/empty ;; ?*) cat p/nonempty ;; esac";
+  if (parse(split) == SHELL_DEP_OK || graph.node_count ||
+      graph.sair_operation_count)
+    return fail("inconsistent abstract arm union", split);
+  const std::string no_match =
+      "case \"src/$MODE\" in build/*) cat p/no ;; esac";
+  if (parse(no_match) != SHELL_DEP_OK || graph.node_count ||
+      !graph.sair_operation_count || !shell_dep_graph_validate(&graph).valid)
+    return fail("abstract wildcard no-match", no_match);
+  // If the wildcard depends on unknown contents, preserve the ordinary
+  // source-only alternative graph and the selector observation.
+  const std::string unknown =
+      "case \"$MODE\" in b*) cat p/yes ;; *) cat p/no ;; esac";
+  shell_dep_entry_analysis_t analysis;
+  std::vector<std::string> paths;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          unknown.data(), unknown.size(), "/workspace", &limits, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      !shell_dep_graph_validate(&graph).valid ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/no", "/workspace/p/yes"})
+    return fail("unknown wildcard source fallback", unknown);
+  bool observed = false;
+  for (uint32_t i = 0; i < graph.edge_count; ++i) {
+    const auto &edge = graph.edges[i];
+    if (edge.type == SHELL_EDGE_ENV &&
+        edge.flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+      const auto &doc = graph.nodes[edge.from].doc;
+      observed |= doc.name_len == 4 && !memcmp(doc.name, "MODE", 4);
+    }
+  }
+  if (!observed)
+    return fail("unknown wildcard fallback lost selector read", unknown);
+  return true;
+}
+
 bool automatic_case_partitions() {
   constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
   arena arenas[capacity];
@@ -3672,6 +3743,35 @@ bool automatic_case_partitions() {
                                           "/workspace/" + family + "/b"})
       return fail("unquoted partition projection", unquoted);
   }
+  // A pattern language is not a literal exclusion. The residual category
+  // can still match a wildcard, so automatic refinement must fail closed.
+  const std::string wildcard =
+      "case ${MODE:-default} in build) : ;; a*b*c) : ;; *) : ;; esac";
+  if (parse(wildcard) == SHELL_DEP_OK || count || !empty())
+    return fail("wildcard treated as equality constraint", wildcard);
+  // The wildcard must cover the entire residual partition.
+  const std::string anchored =
+      "for file in a b; do case \"p/${MODE:-default}\" in p/build) cat "
+      "\"build/$file\" ;; "
+      "p/*) cat \"other/$file\" ;; *) cat p/unreachable ;; esac; done";
+  if (parse(anchored) != SHELL_DEP_OK || count != 4)
+    return fail("automatic partition with wildcard residual", anchored);
+  for (size_t i = 0; i < count; ++i) {
+    const std::string family = i == 2 ? "build" : "other";
+    std::vector<std::string> paths;
+    const auto &g = cases[i].graph;
+    if (!shell_dep_graph_validate(&g).valid ||
+        g.status != (SHELL_DEP_STATUS_SAIR_CASE |
+                     (i == 3 ? SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE : 0)) ||
+        !predicate_paths(g, paths) ||
+        paths != std::vector<std::string>{"/workspace/" + family + "/a",
+                                          "/workspace/" + family + "/b"})
+      return fail("wildcard residual partition projection", anchored);
+  }
+  if (cases[3].facts[0].kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+      std::string(cases[3].facts[0].value, cases[3].facts[0].value_len) !=
+          "build")
+    return fail("wildcard residual lost exclusion", anchored);
   const std::string late = source + "; cat \"${MODE:-default}\"";
   if (parse(late) == SHELL_DEP_OK || count || !empty())
     return fail("case partition late semantic failure", late);
@@ -3708,7 +3808,8 @@ int main() {
       !finite_value_partitions() || !automatic_value_partitions() ||
       !automatic_pair_partitions() || !correlated_state_boundaries(workspace) ||
       !case_operations(workspace) || !extended_case_dispatch(workspace) ||
-      !retained_case_operations(workspace) || !automatic_case_partitions())
+      !retained_case_operations(workspace) ||
+      !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
