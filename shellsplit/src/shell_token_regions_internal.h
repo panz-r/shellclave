@@ -53,6 +53,20 @@ static inline SHELL_NONNULL(1, 2) shell_token_regions_t
   return result;
 }
 
+/* Recursive syntax consumers need only the received primary summary and
+ * operand spans, not the full Boolean tree. Project them before descending
+ * into executable children so the fixed-capacity tree is no longer live. */
+typedef struct {
+  shell_conditional_primary_t summary;
+  shell_conditional_frame_t pending_frame;
+  size_t classified_end;
+  shell_token_regions_t regions;
+} shell_conditional_projection_t;
+
+void shell_conditional_project(const char *source, size_t length, size_t start,
+                               shell_conditional_projection_t *projection)
+    SHELL_NONNULL(1, 4);
+
 /* A lexer-produced token borrows live immutable source. complete describes
  * arithmetic framing and must be true for an ARITHMETIC expansion token.
  * This initializer recognizes conditional operands once; consumers already

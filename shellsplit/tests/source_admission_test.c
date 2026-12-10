@@ -7,6 +7,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
 #include "test_source_scans.h"
 #endif
@@ -1035,10 +1040,217 @@ static void status_anomaly_loop_bytes(void) {
   }
 }
 
+/* Byte admission is also used by the raw iterator, independently of list
+ * grammar validation. A high byte in the innermost quoted word must not
+ * retain a conditional-expression tree at every substitution depth. */
+static bool nested_byte_admission_stack(void) {
+#if defined(__linux__)
+  struct rlimit stack;
+  CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
+  const rlim_t budget = 1024 * 1024;
+  if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
+    return true;
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    stack.rlim_cur = budget;
+    if (setrlimit(RLIMIT_STACK, &stack) != 0)
+      _exit(EXIT_FAILURE);
+    char source[8 * (SHELL_MAX_SUBCOMMANDS + 1) + 10];
+    for (unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
+         depth <= SHELL_MAX_SUBCOMMANDS + 1; ++depth) {
+      size_t length = 0;
+      for (unsigned i = 0; i < depth; ++i) {
+        memcpy(source + length, "echo $(", 7);
+        length += 7;
+      }
+      const char word[] = "echo '\xff'";
+      memcpy(source + length, word, sizeof(word) - 1);
+      length += sizeof(word) - 1;
+      memset(source + length, ')', depth);
+      length += depth;
+      shell_tokenizer_state_t lexer;
+      bool valid = shell_tokenizer_init(&lexer, source, length, NULL);
+      if (valid != (depth < SHELL_MAX_SUBCOMMANDS))
+        _exit(EXIT_FAILURE);
+      if (valid) {
+        shell_token_t token;
+        while (shell_tokenizer_next(&lexer, &token)) {
+        }
+        if (lexer.heredoc_error)
+          _exit(EXIT_FAILURE);
+      }
+    }
+    _exit(EXIT_SUCCESS);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#endif
+  return true;
+}
+
+/* The draft collector walks received child bodies even without a complete
+ * prefix. Its independent recursion must also fit a bounded caller stack. */
+static bool nested_draft_collection_stack(void) {
+#if defined(__linux__)
+  struct rlimit stack;
+  CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
+  const rlim_t budget = 1024 * 1024;
+  if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
+    return true;
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    stack.rlim_cur = budget;
+    if (setrlimit(RLIMIT_STACK, &stack) != 0)
+      _exit(EXIT_FAILURE);
+    char source[7 * (SHELL_MAX_SUBCOMMANDS + 1) + 1];
+    for (unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
+         depth <= SHELL_MAX_SUBCOMMANDS + 1; ++depth) {
+      size_t length = 0;
+      for (unsigned i = 0; i < depth; ++i) {
+        memcpy(source + length, "echo $(", 7);
+        length += 7;
+      }
+      source[length++] = ':';
+      shell_source_status_t expected = depth < SHELL_MAX_SUBCOMMANDS
+                                           ? SHELL_SOURCE_INCOMPLETE
+                                           : SHELL_SOURCE_TRUNCATED;
+      if (shell_parse_draft(source, length, NULL, &status_draft) != expected ||
+          status_draft.prefix_length != 0)
+        _exit(EXIT_FAILURE);
+      if (expected == SHELL_SOURCE_INCOMPLETE &&
+          (status_draft.header_count != depth + 1 ||
+           status_draft.need != SHELL_SOURCE_NEEDS_SUBSTITUTION))
+        _exit(EXIT_FAILURE);
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      shell_tokenize_status_t tokenized =
+          shell_tokenize_commands(source, length, &commands, &count);
+      bool valid =
+          expected == SHELL_SOURCE_INCOMPLETE
+              ? tokenized == SHELL_TOKENIZE_OK && count == 1
+              : tokenized == SHELL_TOKENIZE_EOVERFLOW && !commands && !count;
+      shell_commands_free(commands, count);
+      if (!valid)
+        _exit(EXIT_FAILURE);
+    }
+    _exit(EXIT_SUCCESS);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#endif
+  return true;
+}
+
+/* Conditional-specific storage must not survive recursive operand visits.
+ * These cases reach the admission and received-draft paths independently. */
+static bool nested_conditional_stack(bool admission) {
+#if defined(__linux__)
+  struct rlimit stack;
+  CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
+#if defined(__SANITIZE_ADDRESS__)
+  /* Preserve the production bounds while allowing ASan stack redzones. */
+  const rlim_t budget = (admission ? 2048 : 2560) * 1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+  /* Preserve the production bounds while allowing ASan stack redzones. */
+  const rlim_t budget = (admission ? 2048 : 2560) * 1024;
+#else
+  const rlim_t budget = (admission ? 1024 : 1280) * 1024;
+#endif
+#else
+  const rlim_t budget = (admission ? 1024 : 1280) * 1024;
+#endif
+  if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
+    return true;
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    stack.rlim_cur = budget;
+    if (setrlimit(RLIMIT_STACK, &stack) != 0)
+      _exit(EXIT_FAILURE);
+    const char opener[] = "[[ -n $(";
+    const char closer[] = ") ]]";
+    const char literal[] = "echo '\xff'";
+    char source[(sizeof(opener) + sizeof(closer) - 2) *
+                    (SHELL_MAX_SUBCOMMANDS + 1) +
+                sizeof(literal)];
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    if (!shell_source_workspace_size(sizeof(source), &limits.workspace_size))
+      _exit(EXIT_FAILURE);
+    limits.workspace = malloc(limits.workspace_size);
+    if (!limits.workspace)
+      _exit(EXIT_FAILURE);
+    for (unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
+         depth <= SHELL_MAX_SUBCOMMANDS + 1; ++depth) {
+      size_t length = 0;
+      for (unsigned i = 0; i < depth; ++i) {
+        memcpy(source + length, opener, sizeof(opener) - 1);
+        length += sizeof(opener) - 1;
+      }
+      if (admission) {
+        memcpy(source + length, literal, sizeof(literal) - 1);
+        length += sizeof(literal) - 1;
+        for (unsigned i = 0; i < depth; ++i) {
+          memcpy(source + length, closer, sizeof(closer) - 1);
+          length += sizeof(closer) - 1;
+        }
+        shell_tokenizer_state_t lexer;
+        bool valid = shell_tokenizer_init(&lexer, source, length, &limits);
+        if (valid != (depth < SHELL_MAX_SUBCOMMANDS))
+          _exit(EXIT_FAILURE);
+        if (valid) {
+          shell_token_t token;
+          while (shell_tokenizer_next(&lexer, &token)) {
+          }
+          if (lexer.heredoc_error)
+            _exit(EXIT_FAILURE);
+        }
+      } else {
+        source[length++] = ':';
+        shell_source_status_t expected = depth < SHELL_MAX_SUBCOMMANDS
+                                             ? SHELL_SOURCE_INCOMPLETE
+                                             : SHELL_SOURCE_TRUNCATED;
+        if (shell_parse_draft(source, length, &limits, &status_draft) !=
+                expected ||
+            status_draft.prefix_length != 0)
+          _exit(EXIT_FAILURE);
+        shell_command_t *commands = NULL;
+        size_t count = 0;
+        shell_tokenize_status_t tokenized =
+            shell_tokenize_commands(source, length, &commands, &count);
+        bool valid =
+            expected == SHELL_SOURCE_INCOMPLETE
+                ? tokenized == SHELL_TOKENIZE_OK && count == 1
+                : tokenized == SHELL_TOKENIZE_EOVERFLOW && !commands && !count;
+        shell_commands_free(commands, count);
+        if (!valid)
+          _exit(EXIT_FAILURE);
+      }
+    }
+    free(limits.workspace);
+    _exit(EXIT_SUCCESS);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#else
+  (void)admission;
+#endif
+  return true;
+}
+
 static int run_status(int argc, char **argv) {
   (void)argc;
   (void)argv;
   CHECK(argc == 1);
+  CHECK(nested_byte_admission_stack());
+  CHECK(nested_draft_collection_stack());
+  CHECK(nested_conditional_stack(true));
+  CHECK(nested_conditional_stack(false));
   status_anomaly_loop_bytes();
   case_static_patterns();
   case_substitution_boundaries();

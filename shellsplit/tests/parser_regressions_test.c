@@ -13713,7 +13713,7 @@ static bool nested_substitution_stack(void) {
 #if defined(__linux__)
   struct rlimit stack;
   CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
-  const rlim_t budget = 2 * 1024 * 1024;
+  const rlim_t budget = 1536 * 1024;
   if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
     return true;
   pid_t child = fork();
