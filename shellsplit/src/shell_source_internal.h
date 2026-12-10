@@ -6606,26 +6606,15 @@ static inline bool shell_source_parse_named_fd_parameter(const char *input,
   return true;
 }
 
-/* Walk backward over any escaped physical line endings immediately before a
- * logical source byte. */
+/* Walk backward over escaped physical line endings in an already framed
+ * lexical region. An even run of backslashes before a newline leaves that
+ * newline literal. Share the parity-aware reverse scanner and work accounting
+ * with other source-boundary consumers. */
 static inline size_t
 shell_source_skip_inline_continuations_backward(const char *input,
                                                 size_t position) {
-  size_t start = position;
-  while (position) {
-    size_t ending = position;
-    if (input[ending - 1] == '\n') {
-      ending--;
-    } else {
-      break;
-    }
-    if (!ending || input[ending - 1] != '\\')
-      break;
-    position = ending - 1;
-  }
-  if (position != start)
-    SHELL_SOURCE_PREFIX_SCAN(start - position);
-  return position;
+  return shell_source_skip_escaped_line_endings_backward(input, position,
+                                                         position);
 }
 
 /* Return the physical span of an arithmetic expansion's expression. The two
