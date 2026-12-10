@@ -584,6 +584,14 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
   return true;
 }
 
+bool shell_test_abstract_may_equal_literal(
+    const shell_test_abstract_constraint_t *constraint, const char *bytes,
+    size_t length) {
+  shell_test_value_t literal = {
+      .value = bytes, .value_length = length, .known = true};
+  return test_constraint_may_equal(constraint, &literal);
+}
+
 static bool
 test_constraint_same_scalar(const shell_test_abstract_constraint_t *a,
                             const shell_test_abstract_constraint_t *b) {

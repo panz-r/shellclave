@@ -137,6 +137,11 @@ enum {
   SHELL_TEST_SCALAR_NONEMPTY = 4u,
   SHELL_TEST_SCALAR_ANY = 7u,
 };
+/* A necessary equality condition for an abstract operand and a concrete
+ * literal. False proves disjointness; true does NOT prove a match. */
+bool shell_test_abstract_may_equal_literal(
+    const shell_test_abstract_constraint_t *constraint, const char *bytes,
+    size_t length) SHELL_NONNULL(1, 2);
 /* SAIR-only stable scalar lookups: repeated presence tests share a state. */
 unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
                                             shell_test_lookup_t lookup,

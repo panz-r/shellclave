@@ -180,11 +180,13 @@ shellsplit_test_lowered_command_chain(const shell_dep_graph_t *graph) {
   }
   if (partial != !!(graph->status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
     return false;
-  if (!lowered_commands)
+  if (!lowered_commands && !(graph->status & SHELL_DEP_STATUS_SAIR_CASE))
     return graph->scalar_assignment_count == 0 &&
            graph->entry_scalar_count == 0 && !graph->entry_scalars;
   if (lowered_commands != commands || lowered_commands > 64 ||
-      (graph->status & ~SHELL_DEP_STATUS_ABSTRACT_ARGV) != SHELL_DEP_STATUS_OK)
+      (graph->status &
+       ~(SHELL_DEP_STATUS_ABSTRACT_ARGV | SHELL_DEP_STATUS_SAIR_CASE |
+         SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)) != SHELL_DEP_STATUS_OK)
     return false;
   /* Independent edge-kind bitset: sequence, stdout pipe, stderr pipe.
    * |& is a single control link even though it carries two byte routes. */
@@ -243,9 +245,10 @@ static bool shellsplit_test_depgraph_invariants(
       error != SHELL_DEP_EUNMODELED)
     return false;
   if ((error == SHELL_DEP_OK &&
-       (graph->status & ~(SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |
-                          SHELL_DEP_STATUS_ABSTRACT_ARGV)) !=
-           SHELL_DEP_STATUS_OK) ||
+       (graph->status &
+        ~(SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |
+          SHELL_DEP_STATUS_ABSTRACT_ARGV | SHELL_DEP_STATUS_SAIR_CASE |
+          SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)) != SHELL_DEP_STATUS_OK) ||
       (error == SHELL_DEP_ETRUNC &&
        (graph->status & ~(SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC |
                           SHELL_DEP_STATUS_WORK_LIMIT)) !=
@@ -266,7 +269,9 @@ static bool shellsplit_test_depgraph_invariants(
     return graph->node_count == 0 && graph->edge_count == 0 &&
            graph->cwd_buf.len == 0 && !graph->scalar_assignments &&
            graph->scalar_assignment_count == 0 &&
-           graph->entry_scalar_count == 0 && !graph->entry_scalars;
+           graph->entry_scalar_count == 0 && !graph->entry_scalars &&
+           !graph->sair_source && !graph->sair_source_len &&
+           !graph->sair_operations && !graph->sair_operation_count;
   if (!shell_dep_graph_validate(graph).valid)
     return false;
 
