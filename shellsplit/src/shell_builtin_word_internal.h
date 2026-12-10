@@ -127,9 +127,62 @@ static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
   return !wildcard || length <= SHELL_SCALAR_PATTERN_BYTES;
 }
 
+typedef enum {
+  SHELL_SCALAR_REPLACE_FIRST,
+  SHELL_SCALAR_REPLACE_ALL,
+  SHELL_SCALAR_REPLACE_PREFIX,
+  SHELL_SCALAR_REPLACE_SUFFIX,
+} shell_scalar_replace_mode_t;
+
+typedef struct {
+  const char *pattern, *replacement;
+  size_t pattern_length, replacement_length;
+  shell_scalar_replace_mode_t mode;
+} shell_scalar_replacement_t;
+
+/* A literal, nonempty pattern of at most 64 bytes, and an inert replacement
+ * (possibly omitted/empty). The first slash separates the two; later slashes
+ * are literal replacement bytes. No wildcard, &, expansion or quoting is
+ * admitted, so patsub_replacement cannot change the result. */
+static inline SHELL_NONNULL(1, 3) bool shell_scalar_literal_replacement(
+    const char *text, size_t length, shell_scalar_replacement_t *out) {
+  *out = (shell_scalar_replacement_t){0};
+  size_t at = 0;
+  if (length) {
+    if (text[0] == '/') {
+      out->mode = SHELL_SCALAR_REPLACE_ALL;
+      ++at;
+    } else if (text[0] == '#') {
+      out->mode = SHELL_SCALAR_REPLACE_PREFIX;
+      ++at;
+    } else if (text[0] == '%') {
+      out->mode = SHELL_SCALAR_REPLACE_SUFFIX;
+      ++at;
+    }
+  }
+  out->pattern = text + at;
+  size_t start = at;
+  while (at < length && text[at] != '/') {
+    if (!shell_scalar_inert_byte((unsigned char)text[at]))
+      return false;
+    ++at;
+  }
+  out->pattern_length = at - start;
+  if (!out->pattern_length || out->pattern_length > 64)
+    return false;
+  if (at < length)
+    ++at;
+  out->replacement = text + at;
+  out->replacement_length = length - at;
+  for (; at < length; ++at)
+    if (!shell_scalar_inert_byte((unsigned char)text[at]))
+      return false;
+  return true;
+}
+
 /* test/[ need a one-argument proof, not a concrete expansion value. A
  * quoted named parameter with an admitted default/alternate, trim,
- * or bounded decimal substring indices is scalar when
+ * replacement operand, or bounded decimal substring indices is scalar when
  * expansion succeeds even when its entry value is unknown. Do not admit nested
  * expansions, assignment/error operators, list/indirect selectors, or dynamic
  * lookup targets. This extra grammar is test-specific. */
@@ -172,6 +225,10 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
     return false;
   if (trim)
     return shell_scalar_trim_pattern(word + p, end - p);
+  if (!colon && op == '/') {
+    shell_scalar_replacement_t replacement;
+    return shell_scalar_literal_replacement(word + p, end - p, &replacement);
+  }
   if (op != '+' && op != '-')
     return false;
   for (; p < end; ++p)

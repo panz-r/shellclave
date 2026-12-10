@@ -19422,7 +19422,12 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
  * are interpreted as source. Only proved constant arithmetic is allowed.
  * ANSI-C fragments mixed with expansions and locale-translated quotes
  * remain outside this subset. */
-enum { DEP_LOOP_WORD_FRAGMENT_LIMIT = 16 };
+enum { DEP_LOOP_WORD_FRAGMENT_LIMIT = 16, DEP_LOOP_WORD_MATCH_LIMIT = 64 };
+
+typedef struct {
+  const char *replacement;
+  size_t replacement_length, pattern_length, first_match, count;
+} dep_loop_replacement_plan_t;
 
 typedef struct {
   shell_word_fragment_view_t fragments[DEP_LOOP_WORD_FRAGMENT_LIMIT];
@@ -19432,7 +19437,11 @@ typedef struct {
   /* Numeric expansions have a small owned decimal representation. Other
    * transforms borrow a contiguous slice of the binding or source. */
   char decimal[DEP_LOOP_WORD_FRAGMENT_LIMIT][3 * sizeof(uint64_t) + 2];
-  size_t count, payload;
+  /* Replacement fragments emit borrowed original gaps and literal operands.
+   * A bounded match inventory is also usable by allocation-free validation. */
+  dep_loop_replacement_plan_t replacements[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  size_t match_offsets[DEP_LOOP_WORD_MATCH_LIMIT];
+  size_t match_count, count, payload;
 } dep_loop_composition_t;
 
 typedef void (*dep_loop_emit_bytes_t)(const char *, size_t, void *);
@@ -19471,6 +19480,7 @@ typedef struct {
   size_t name_length, operand_length, offset, limit;
   char op;
   bool bounded, negative_offset, negative_limit, longest;
+  shell_scalar_replacement_t replacement;
 } dep_loop_parameter_t;
 
 static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
@@ -19528,6 +19538,10 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
       parameter->longest = true;
       ++at;
     }
+  } else if (!colon && op == '/') {
+    parameter->op = 'R';
+    return shell_scalar_literal_replacement(text + at, end - at,
+                                            &parameter->replacement);
   } else {
     return false;
   }
@@ -19699,6 +19713,50 @@ static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
   return true;
 }
 
+/* Charge all candidate comparisons, retain disjoint matches in ascending
+ * order, and bound total match storage per composed word. Measure before any
+ * output allocation; emitted replacements are never rescanned as patterns. */
+static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
+    dep_for_replacement_plan(const shell_scalar_replacement_t *r,
+                             const char *value, size_t length,
+                             dep_loop_composition_t *plan, size_t *payload) {
+  if (!dep_for_value_is_ascii(value, length))
+    return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
+  dep_loop_replacement_plan_t *fragment = &plan->replacements[plan->count];
+  *fragment =
+      (dep_loop_replacement_plan_t){.replacement = r->replacement,
+                                    .replacement_length = r->replacement_length,
+                                    .pattern_length = r->pattern_length,
+                                    .first_match = plan->match_count};
+  if (r->pattern_length <= length) {
+    size_t last = length - r->pattern_length;
+    size_t at = r->mode == SHELL_SCALAR_REPLACE_SUFFIX ? last : 0;
+    if (r->mode == SHELL_SCALAR_REPLACE_PREFIX)
+      last = 0;
+    while (at <= last) {
+      if (!shell_source_work_charge(r->pattern_length + 1))
+        return SHELL_DEP_ETRUNC;
+      if (!memcmp(value + at, r->pattern, r->pattern_length)) {
+        if (plan->match_count == DEP_LOOP_WORD_MATCH_LIMIT)
+          return SHELL_DEP_EUNMODELED;
+        plan->match_offsets[plan->match_count++] = at;
+        ++fragment->count;
+        if (r->mode != SHELL_SCALAR_REPLACE_ALL)
+          break;
+        at += r->pattern_length;
+      } else {
+        ++at;
+      }
+    }
+  }
+  size_t retained = length - fragment->count * r->pattern_length;
+  if (fragment->count &&
+      r->replacement_length > (SIZE_MAX - retained) / fragment->count)
+    return SHELL_DEP_ETRUNC;
+  *payload = retained + fragment->count * r->replacement_length;
+  return SHELL_DEP_OK;
+}
+
 static SHELL_NONNULL(1) bool dep_for_pattern_trims_entire_value(
     const dep_loop_parameter_t *parameter) {
   if ((parameter->op != '#' && parameter->op != '%') || !parameter->longest ||
@@ -19837,7 +19895,8 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     if (plan->count == DEP_LOOP_WORD_FRAGMENT_LIMIT)
       return SHELL_DEP_EUNMODELED;
     const char *selected;
-    size_t selected_length;
+    size_t selected_length, emitted_length = 0;
+    bool replacement = false;
     uintptr_t identity;
     char *decimal = plan->decimal[plan->count];
     if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
@@ -19869,15 +19928,27 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
         selected = binding->word.first;
         selected_length = binding->word.first_length;
         identity = (uintptr_t)binding;
-        bool proved =
-            variable->kind == SHELL_DEP_SCALAR_EXACT
-                ? dep_for_resolve_parameter_from_value(
-                      &selection, &selected, &selected_length, decimal)
-                : dep_for_resolve_parameter_from_fact(
-                      &selection, variable->kind, &selected, &selected_length);
-        if (!proved)
-          return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                               : SHELL_DEP_EPARSE;
+        if (selection.op == 'R') {
+          if (variable->kind != SHELL_DEP_SCALAR_EXACT || !selected)
+            return SHELL_DEP_EPARSE;
+          shell_dep_error_t status =
+              dep_for_replacement_plan(&selection.replacement, selected,
+                                       selected_length, plan, &emitted_length);
+          if (status != SHELL_DEP_OK)
+            return status;
+          replacement = true;
+        } else {
+          bool proved =
+              variable->kind == SHELL_DEP_SCALAR_EXACT
+                  ? dep_for_resolve_parameter_from_value(
+                        &selection, &selected, &selected_length, decimal)
+                  : dep_for_resolve_parameter_from_fact(
+                        &selection, variable->kind, &selected,
+                        &selected_length);
+          if (!proved)
+            return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                                 : SHELL_DEP_EPARSE;
+        }
       }
     } else if (parameter.kind == SHELL_WORD_FRAGMENT_ARITHMETIC) {
       size_t start, length, after;
@@ -19909,9 +19980,11 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
                                        selected, selected_length)))
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
-    if (selected_length > SIZE_MAX - plan->payload)
+    if (!replacement)
+      emitted_length = selected_length;
+    if (emitted_length > SIZE_MAX - plan->payload)
       return SHELL_DEP_ETRUNC;
-    plan->payload += selected_length;
+    plan->payload += emitted_length;
     size_t i = plan->count++;
     plan->fragments[i] = parameter;
     plan->values[i] = selected;
@@ -19941,7 +20014,15 @@ static SHELL_NONNULL(1, 2, 3) void dep_for_emit_composed_field(
     (void)dep_for_decode_composition_literals(
         word->start, cursor, fragment->start, &quote, &quoted_word, &length,
         emit, context);
-    emit(plan->values[i], plan->lengths[i], context);
+    const dep_loop_replacement_plan_t *r = &plan->replacements[i];
+    size_t consumed = 0;
+    for (size_t j = 0; j < r->count; ++j) {
+      size_t at = plan->match_offsets[r->first_match + j];
+      emit(plan->values[i] + consumed, at - consumed, context);
+      emit(r->replacement, r->replacement_length, context);
+      consumed = at + r->pattern_length;
+    }
+    emit(plan->values[i] + consumed, plan->lengths[i] - consumed, context);
     cursor = fragment->after;
   }
   (void)dep_for_decode_composition_literals(word->start, cursor, word->len,

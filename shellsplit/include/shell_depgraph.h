@@ -1499,7 +1499,11 @@ typedef struct {
  * Trim patterns use inert ASCII literals, stars, question marks and explicit
  * bracket sets, including !-negation. Wildcard patterns are limited to 65
  * source bytes. Ranges, character classes, escapes and expanded patterns are
- * excluded. Substring indices are signed decimal literals with magnitude at
+ * excluded. Literal replacement admits first, all, prefix and suffix
+ * matches against a known ASCII value. The nonempty pattern has at most
+ * 64 bytes. Replacement text may be empty. A composed word can replace up
+ * to 64 disjoint matches. Unquoted replacement requires an inert original
+ * value. Substring indices are signed decimal literals with magnitude at
  * most UINT32_MAX. A signed offset requires whitespace after the colon. A
  * negative length marks an endpoint relative to the end of the original value.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
@@ -1549,7 +1553,7 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * default IFS, stable command lookup and no unmodeled shell option/trap
  * effects). A reached guard must have a proved outcome. Counted scalar tests
  * can compare signed decimal operands and evaluate quoted default, alternate,
- * trim and substring expansions. Bounded recursive tests admit
+ * trim, replacement and substring expansions. Bounded recursive tests admit
  * pure scalar groups and Boolean predicates with static operators and
  * presence-query names. Resolved data operands must be single fields with no
  * test-operator role. The grammar admits at most 4096 bytes of source argv.
@@ -1563,7 +1567,7 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * commands and their bytes from the supplied entry facts, which may describe
  * several entry states. Explicitly absent variables may be used with the
  * supported default/alternate operators, not direct expansion or substring,
- * length or trim operators. A loop assignment replaces the fact.
+ * length, trim or replacement operators. A loop assignment replaces the fact.
  * The combined number of entry names and reached assigned names is bounded by
  * SHELL_MAX_GROUPS. An explicit for list may contain words proved to yield one
  * field, evaluated against the state before any iteration assignment. Values,

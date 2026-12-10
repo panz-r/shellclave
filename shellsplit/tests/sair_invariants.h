@@ -177,6 +177,31 @@ inline std::string trim_reference(const std::string &value,
                 : value.substr(0, value.size() - removed);
 }
 
+/* The independent reference uses string find/replace on the evolving
+ * result; advancing past inserted bytes makes global matches nonoverlapping
+ * and never treats the inserted value as a fresh match. */
+inline std::string replacement_reference(std::string value,
+                                         const std::string &pattern,
+                                         const std::string &replacement,
+                                         char mode) {
+  if (pattern.empty() || value.size() < pattern.size())
+    return value;
+  if (mode == '#' || mode == '%') {
+    size_t pos = mode == '#' ? 0 : value.size() - pattern.size();
+    if (!value.compare(pos, pattern.size(), pattern))
+      value.replace(pos, pattern.size(), replacement);
+    return value;
+  }
+  size_t pos = 0;
+  while ((pos = value.find(pattern, pos)) != std::string::npos) {
+    value.replace(pos, pattern.size(), replacement);
+    if (mode != '/')
+      break;
+    pos += replacement.size();
+  }
+  return value;
+}
+
 inline int scalar_word(const char *word, size_t length,
                        const shell_dep_scalar_assignment_t *const *state,
                        const shell_dep_scalar_fact_kind_t *kinds,
@@ -246,6 +271,8 @@ inline int scalar_word(const char *word, size_t length,
       bool colon = false, bounded = false, longest = false;
       char op = measure ? 'L' : 0;
       size_t operand_start = p, operand_length = 0;
+      size_t replacement_start = p, replacement_length = 0;
+      char replacement_mode = 0;
       int64_t slice_start = 0, slice_length = 0;
       // Independent signed decimal conversion, with bounded magnitudes.
       auto index = [&](int64_t &n) {
@@ -290,30 +317,48 @@ inline int scalar_word(const char *word, size_t length,
                 longest = true;
                 ++p;
               }
+            } else if (!colon && op == '/') {
+              op = 'R';
+              if (p < end && strchr("/#%", word[p]))
+                replacement_mode = word[p++];
+              operand_start = p;
+              while (p < end && word[p] != '/' && plain(word[p]))
+                ++p;
+              operand_length = p - operand_start;
+              if (!operand_length || operand_length > 64)
+                return 0;
+              if (p < end && word[p] == '/')
+                ++p;
+              replacement_start = p;
+              while (p < end && plain(word[p]))
+                ++p;
+              replacement_length = p - replacement_start;
             } else if (op != '-' && op != '+') {
               return 0;
             }
-            operand_start = p;
-            while (p < end) {
-              bool trim = op == '#' || op == '%';
-              if (trim && (word[p] == '*' || word[p] == '?'))
-                ++p;
-              else if (trim && word[p] == '[') {
-                ++p;
-                if (p < end && word[p] == '!')
+            if (op != 'R') {
+              operand_start = p;
+              while (p < end) {
+                bool trim = op == '#' || op == '%';
+                if (trim && (word[p] == '*' || word[p] == '?'))
                   ++p;
-                size_t first = p;
-                while (p < end && plain(word[p]) && word[p] != '-')
+                else if (trim && word[p] == '[') {
                   ++p;
-                if (p == first || p == end || word[p] != ']')
-                  return 0;
-                ++p;
-              } else if (plain(word[p]))
-                ++p;
-              else
-                break;
+                  if (p < end && word[p] == '!')
+                    ++p;
+                  size_t first = p;
+                  while (p < end && plain(word[p]) && word[p] != '-')
+                    ++p;
+                  if (p == first || p == end || word[p] != ']')
+                    return 0;
+                  ++p;
+                } else if (plain(word[p]))
+                  ++p;
+                else
+                  break;
+              }
+              operand_length = p - operand_start;
             }
-            operand_length = p - operand_start;
           }
         }
         if (p == end || word[p++] != '}')
@@ -392,7 +437,8 @@ inline int scalar_word(const char *word, size_t length,
           selected_length = operand_length;
         } else if (op == '+') {
           selected_length = 0;
-        } else if (op == 'L' || op == 'S' || op == '#' || op == '%') {
+        } else if (op == 'L' || op == 'S' || op == '#' || op == '%' ||
+                   op == 'R') {
           if (!((op == '#' || op == '%') && longest &&
                 all_stars(std::string(word + operand_start, operand_length))) &&
               !std::all_of(selected, selected + selected_length,
@@ -417,6 +463,16 @@ inline int scalar_word(const char *word, size_t length,
               selected += start;
               selected_length = static_cast<size_t>(stop - start);
             }
+          } else if (op == 'R') {
+            if (selected_length > 512 || replacement_length > 512)
+              return 0;
+            decimal = replacement_reference(
+                std::string(selected, selected_length),
+                std::string(word + operand_start, operand_length),
+                std::string(word + replacement_start, replacement_length),
+                replacement_mode);
+            selected = decimal.data();
+            selected_length = decimal.size();
           } else {
             std::string pattern(word + operand_start, operand_length);
             if ((selected_length > 512 &&
@@ -1106,6 +1162,53 @@ inline example generate_star_guards(uint8_t form, uint8_t values,
     ex.command(
         {"cat", std::string((!selected.empty() != negate) ? "p/" : "q/") +
                     trim_reference(v, pattern, op < 2, op & 1)});
+  }
+  return ex;
+}
+
+/* Compose two independently computed transforms and consume one in a guard.
+ * Include adjacent stars, negated sets, no-match, deletion, overlapping
+ * candidate matches and replacement text that contains the search pattern. */
+inline example generate_pattern_replacements(uint8_t form, uint8_t values,
+                                             uint8_t counts) {
+  static const char *const patterns[] = {"?",    "*/*/",      "a*b*c", "[ab]",
+                                         "[!a]", "[ab]*[bc]", "**",    "?*?"};
+  static const char *const pool[] = {"",       "a/b/c", "aababa", "ababc",
+                                     "main.c", "a b",   "a/*/b",  "aa"};
+  static const char *const ops[] = {"#", "##", "%", "%%"};
+  static const char *const replacements[] = {"", "q", "aa", "p/q"};
+  static const char *const searches[] = {"a", "ab", ".c", "z"};
+  unsigned op = form & 3;
+  char mode = " /#%"[(form >> 2) & 3];
+  if (mode == ' ')
+    mode = 0;
+  const char *pattern = patterns[(values / 3 + counts) % 8];
+  const char *search = searches[(values >> 3) & 3];
+  const char *replacement = replacements[(form >> 4) & 3];
+  bool guard_replacement = form & 64;
+  example ex;
+  std::vector<std::string> items;
+  ex.source = "for x in";
+  for (unsigned i = 0; i < 1u + counts % 4; ++i) {
+    items.emplace_back(pool[(values + (form & 128 ? 0 : i)) % 8]);
+    ex.source += " " + quote(items.back());
+  }
+  std::string trim = std::string("${x") + ops[op] + pattern + "}";
+  std::string replace = std::string("${x/") +
+                        (mode ? std::string(1, mode) : "") + search + "/" +
+                        replacement + "}";
+  ex.source += "; do if test -n \"" + (guard_replacement ? replace : trim) +
+               "\"; then cat \"p/" + trim + "-" + replace +
+               "\"; else cat \"q/" + replace + "-" + trim + "\"; fi; done";
+  for (const auto &v : items) {
+    ex.assign("x", v);
+    std::string trimmed = trim_reference(v, pattern, op < 2, op & 1);
+    std::string replaced = replacement_reference(v, search, replacement, mode);
+    std::string guard = guard_replacement ? replaced : trimmed;
+    ex.reads.emplace_back(ex.argv.size(), "x");
+    ex.command({"test", "-n", guard});
+    ex.command({"cat", guard.empty() ? "q/" + replaced + "-" + trimmed
+                                     : "p/" + trimmed + "-" + replaced});
   }
   return ex;
 }
