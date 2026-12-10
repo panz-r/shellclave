@@ -20178,10 +20178,11 @@ static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
   return DEP_LOOP_TEST_INVALID;
 }
 
-/* General static test expressions use the shared Bash grammar, rather than
- * guessing operator roles from token spellings. Keep this new slice bounded
- * and require all words to be source-static: a dynamic word can otherwise
- * change the counted/group grammar after expansion. */
+/* Compile the shared Bash grammar with either ordinary source observations
+ * or an lowered test template. In a template, replace dynamic words by an
+ * inert, nonidentifier data marker. The pure grammar excludes dynamic lookup
+ * targets and operator positions. Actual resolved data must have no operator
+ * roles: that preserves the grammar (including counted group boundaries). */
 #define DEP_STATIC_TEST_BYTES 4096u
 #define DEP_STATIC_TEST_SCRATCH 16384u
 
@@ -20191,9 +20192,9 @@ static void dep_loop_check_presence(const char *name, size_t length,
   *admitted &= dep_loop_scalar_name_allowed(name, length);
 }
 
-static SHELL_NONNULL(1, 3) bool dep_static_test_program(
+static SHELL_NONNULL(1, 3) bool dep_compile_test_program(
     const dep_token_t *tokens, uint32_t count, shell_test_program_t *program,
-    bool static_only) {
+    bool use_template) {
   if (!count || count > SHELL_DEP_MAX_TOKENS ||
       !dep_loop_is_test_command(tokens))
     return false;
@@ -20209,17 +20210,22 @@ static SHELL_NONNULL(1, 3) bool dep_static_test_program(
     return false;
   for (uint32_t i = 1; i < count; ++i) {
     if (!shell_test_prepare_value(tokens[i].start, tokens[i].len,
-                                  &words[i - 1]) ||
-        (static_only && !words[i - 1].known))
+                                  &words[i - 1]))
       return false;
+    if (use_template && !words[i - 1].known) {
+      if (!shell_source_argument_has_dynamic_syntax(tokens[i].start,
+                                                    tokens[i].len))
+        return false;
+      shell_test_set_value(&words[i - 1], ".", 1);
+    }
   }
   return shell_test_compile(words, count - 1,
                             dep_token_static_equals(tokens, "["), program);
 }
 
-static SHELL_NONNULL(1, 3) bool dep_loop_static_test_program(
+static SHELL_NONNULL(1, 3) bool dep_loop_template_test_program(
     const dep_token_t *tokens, uint32_t count, shell_test_program_t *program) {
-  if (!dep_static_test_program(tokens, count, program, true) ||
+  if (!dep_compile_test_program(tokens, count, program, true) ||
       !shell_test_is_pure_scalar(program))
     return false;
   bool admitted = true;
@@ -20227,9 +20233,9 @@ static SHELL_NONNULL(1, 3) bool dep_loop_static_test_program(
   return admitted;
 }
 
-/* The existing counted dynamic-operand subset is unchanged. For the
- * additional source-static forms, prepare the shared grammar once in
- * temporary scratch; neither decoded values nor program escape this check. */
+/* The counted subset is unchanged. For recursive forms prepare a grammar
+ * template in temporary scratch. Resolved operands undergo the separate
+ * role check during lowering and public graph validation. */
 static SHELL_NONNULL(1) bool dep_loop_test_admitted(const dep_token_t *tokens,
                                                     uint32_t count) {
   uint32_t left, right;
@@ -20239,9 +20245,18 @@ static SHELL_NONNULL(1) bool dep_loop_test_admitted(const dep_token_t *tokens,
     return true;
   size_t mark = shell_source_scratch_mark();
   shell_test_program_t program;
-  bool admitted = dep_loop_static_test_program(tokens, count, &program);
+  bool admitted = dep_loop_template_test_program(tokens, count, &program);
   shell_source_scratch_release(mark);
   return admitted;
+}
+
+static SHELL_NONNULL(1) bool dep_loop_test_requires_data(
+    const dep_token_t *tokens, uint32_t count) {
+  uint32_t left, right;
+  bool negated;
+  return dep_loop_is_test_command(tokens) &&
+         dep_loop_classify_test_argv(tokens, count, &left, &right, &negated) ==
+             DEP_LOOP_TEST_INVALID;
 }
 
 typedef enum {
@@ -20264,6 +20279,7 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
   /* Keep the token inventory local. Only actual argument expansions
    * need entries in the arena retained across lowered segments. */
   dep_token_t dynamic[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
+  bool data_only[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
   size_t count = 0;
   shell_dep_error_t error = SHELL_DEP_EPARSE;
   for (uint32_t i = 0; i < plan->body.count; ++i) {
@@ -20314,12 +20330,16 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
     } else if (!dep_for_stable_command(&tokens.tokens[0])) {
       goto failed;
     }
+    bool require_data =
+        dep_loop_test_requires_data(tokens.tokens, tokens.count);
     for (uint32_t word = 1; word < tokens.count; ++word) {
       const dep_token_t *arg = &tokens.tokens[word];
       if (classify_redirect(arg) != DEP_REDIRECT_NONE)
         goto failed;
-      if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len))
+      if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len)) {
+        data_only[count] = require_data;
         dynamic[count++] = *arg;
+      }
     }
   }
   shell_analysis_argument_t *entries = NULL;
@@ -20335,6 +20355,12 @@ static SHELL_NONNULL(1, 2, 3, 7) shell_dep_error_t
           &dynamic[i], variables, default_ifs, cache, &entries[i].value);
       if (resolved != SHELL_DEP_OK) {
         error = resolved;
+        goto failed;
+      }
+      if (data_only[i] &&
+          shell_test_static_roles(entries[i].value->first,
+                                  entries[i].value->first_length)) {
+        error = SHELL_DEP_EUNMODELED;
         goto failed;
       }
       entries[i].word = dynamic[i].start;
@@ -23027,13 +23053,40 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     size_t mark = shell_source_scratch_mark();
     shell_test_program_t program;
     unsigned outcomes = 0;
-    if (dep_loop_static_test_program(tokens->tokens, tokens->count, &program))
-      outcomes = shell_test_evaluate(&program, dep_loop_test_lookup, script);
+    shell_dep_error_t status = SHELL_DEP_EUNMODELED;
+    if (dep_loop_template_test_program(tokens->tokens, tokens->count,
+                                       &program)) {
+      status = SHELL_DEP_OK;
+      for (uint32_t i = 0; i < program.word_count; ++i) {
+        const dep_token_t *word = &tokens->tokens[i + 1];
+        if (!shell_source_argument_has_dynamic_syntax(word->start, word->len))
+          continue;
+        const char *bytes;
+        size_t length;
+        status = dep_loop_resolve_guard_operand(script, word, &bytes, &length);
+        if (status != SHELL_DEP_OK)
+          break;
+        if (shell_test_static_roles(bytes, length)) {
+          status = SHELL_DEP_EUNMODELED;
+          break;
+        }
+        if (!shell_source_work_charge(length)) {
+          status = SHELL_DEP_ETRUNC;
+          break;
+        }
+        shell_test_set_value(&program.words[i], bytes, length);
+      }
+      if (status == SHELL_DEP_OK && shell_test_refresh(&program) &&
+          shell_test_is_pure_scalar(&program))
+        outcomes = shell_test_evaluate(&program, dep_loop_test_lookup, script);
+    }
     shell_source_scratch_release(mark);
     if (shell_source_work_exhausted() || shell_source_structural_exhausted())
       return SHELL_DEP_ETRUNC;
     if (shell_source_scratch_exhausted())
       return SHELL_DEP_EWORKSPACE;
+    if (status != SHELL_DEP_OK)
+      return status;
     if (outcomes != SHELL_TEST_TRUE && outcomes != SHELL_TEST_FALSE)
       return SHELL_DEP_EUNMODELED;
     *success = outcomes == SHELL_TEST_TRUE;
@@ -27116,6 +27169,7 @@ static void dep_match_parameter_read(const char *name, size_t length,
  * the absence of an observation after application-provided resolution. */
 static bool dep_validation_test_program(const dep_token_t *tokens,
                                         uint32_t count, bool admission,
+                                        bool lowered,
                                         shell_test_presence_observer_t observer,
                                         void *context) {
   if (!count || count > SHELL_DEP_MAX_TOKENS)
@@ -27145,9 +27199,9 @@ static bool dep_validation_test_program(const dep_token_t *tokens,
   shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
       source, length, scratch, sizeof(scratch));
   shell_test_program_t program;
-  bool proved = admission
-                    ? dep_loop_static_test_program(copy, count, &program)
-                    : dep_static_test_program(copy, count, &program, false);
+  bool proved = lowered
+                    ? dep_loop_template_test_program(copy, count, &program)
+                    : dep_compile_test_program(copy, count, &program, false);
   proved &= !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
   if (proved && !admission) {
     if (program.uncertain)
@@ -27379,8 +27433,9 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           if (proved)
             dep_match_parameter_read(name.start, name.len, &replay);
         } else if (form == DEP_LOOP_TEST_INVALID) {
-          proved = dep_validation_test_program(
-              argv, count, false, dep_match_parameter_read, &replay);
+          proved =
+              dep_validation_test_program(argv, count, false, lowered_test,
+                                          dep_match_parameter_read, &replay);
         }
         presence_known = proved && replay.expected != expected;
       }
@@ -27529,6 +27584,7 @@ typedef struct {
   const shell_dep_doc_t *doc;
   size_t position;
   bool path_like, matches;
+  char role_bytes[3]; /* test operators occupy at most three bytes. */
 } dep_lowered_path_match_t;
 
 static SHELL_NONNULL(1,
@@ -27537,6 +27593,9 @@ static SHELL_NONNULL(1,
                                                              void *context) {
   dep_lowered_path_match_t *field = context;
   field->path_like |= dep_bytes_look_like_path(bytes, length);
+  if (field->position < sizeof(field->role_bytes) &&
+      length <= sizeof(field->role_bytes) - field->position)
+    memcpy(field->role_bytes + field->position, bytes, length);
   if (field->matches && field->doc &&
       (field->position > field->doc->value_len ||
        length > field->doc->value_len - field->position ||
@@ -27621,6 +27680,16 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       path_by_token[token_by_arg_edge[e]] = &g->nodes[doc].doc;
     }
     const shell_dep_cmd_t *cmd = &node->cmd;
+    dep_token_t command = {cmd->tokens[0], cmd->token_lens[0]};
+    bool require_data = false;
+    if (dep_loop_is_test_command(&command)) {
+      dep_token_list_t argv;
+      if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv)) {
+        dep_validation_error(r, "CMD node %u: malformed lowered test argv", i);
+        break;
+      }
+      require_data = dep_loop_test_requires_data(argv.tokens, argv.count);
+    }
     for (uint32_t w = 1; w < cmd->token_count; ++w) {
       const char *word = cmd->tokens[w];
       size_t length = cmd->token_lens[w];
@@ -27647,6 +27716,12 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       dep_lowered_path_match_t field = {.doc = doc, .matches = true};
       dep_for_emit_composed_field(&token, &plan,
                                   dep_match_lowered_path_fragment, &field);
+      if (require_data && field.position <= sizeof(field.role_bytes) &&
+          shell_test_static_roles(field.role_bytes, field.position)) {
+        dep_validation_error(
+            r, "CMD node %u: lowered test data changes grammar", i);
+        break;
+      }
       if (field.path_like != (doc != NULL) || !field.matches ||
           (doc && field.position != doc->value_len)) {
         dep_validation_error(r, "CMD node %u: inconsistent lowered argument %u",
@@ -28315,8 +28390,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 !index.pipe_predecessor_node[i] &&
                 !index.pipe_successor_node[i] &&
                 dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-                dep_validation_test_program(argv.tokens, argv.count, true, NULL,
-                                            NULL);
+                dep_validation_test_program(argv.tokens, argv.count, true, true,
+                                            NULL, NULL);
           } else {
             admitted = dep_for_stable_command(&word);
           }

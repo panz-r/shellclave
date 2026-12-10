@@ -1437,7 +1437,8 @@ bool entry_partition_pairs() {
   auto run = [&](const std::string &script,
                  const shell_dep_entry_scalar_t *facts, size_t fact_count,
                  shell_dep_error_t wanted,
-                 const std::vector<unsigned> &expected) {
+                 const std::vector<unsigned> &expected,
+                 bool transformed = false) {
     memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
     size_t count = SIZE_MAX;
     auto status = shell_dep_graph_parse_entry_partition_pair(
@@ -1474,7 +1475,7 @@ bool entry_partition_pairs() {
       }
       if (a > 2 || b > 2 || 3 * a + b != expected[i])
         return fail("pair refinement or order", script);
-      bool both = a && b;
+      bool both = transformed ? a == 2 && b != 0 : a && b;
       std::vector<std::string> paths, wanted_paths;
       for (const char *x : {"a", "b"}) {
         std::string path = both ? "/workspace/p/both/" : "/workspace/p/other/";
@@ -1515,6 +1516,13 @@ bool entry_partition_pairs() {
     return true;
   };
   if (!run(source, nullptr, 0, SHELL_DEP_OK, {0, 1, 2, 3, 4, 5, 6, 7, 8}))
+    return false;
+  const std::string transformed =
+      "for x in a b; do if test \"${MODE:+build}\" = build -a -v REGION; then "
+      "cat \"p/both/$x/m${MODE:+1}r${REGION:+1}\"; else "
+      "cat \"p/other/$x/m${MODE+1}r${REGION+1}\"; fi; done";
+  if (!run(transformed, nullptr, 0, SHELL_DEP_OK, {0, 1, 2, 3, 4, 5, 6, 7, 8},
+           true))
     return false;
   const shell_dep_entry_scalar_t facts[] = {
       {"KEEP", "keep", 4, 4, SHELL_DEP_SCALAR_EXACT},
@@ -1760,6 +1768,8 @@ bool test_argument_read_mutations(arena &workspace) {
   return true;
 }
 
+// Exact and abstract entry facts can resolve recursive data operands without
+// changing the grammar. Unknown data still takes source-only fallback.
 bool dynamic_entry_guards(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
@@ -1773,6 +1783,42 @@ bool dynamic_entry_guards(arena &workspace) {
     std::vector<std::pair<size_t, std::string>> reads;
   };
   const fixture cases[] = {
+      {"test \"$MODE\" = build -a -v REGION",
+       "build",
+       "p/yes",
+       SHELL_DEP_SCALAR_EXACT,
+       {"test", "build", "=", "build", "-a", "-v", "REGION"},
+       {{0, "MODE"}, {0, "REGION"}}},
+      {"test \"$MODE\" = build -a -v REGION",
+       "dev",
+       "p/no",
+       SHELL_DEP_SCALAR_EXACT,
+       {"test", "dev", "=", "build", "-a", "-v", "REGION"},
+       {{0, "MODE"}, {0, "REGION"}}},
+      {"[ '(' \"${MODE: -2}\" = ld ')' ]",
+       "build",
+       "p/yes",
+       SHELL_DEP_SCALAR_EXACT,
+       {"[", "(", "ld", "=", "ld", ")", "]"},
+       {{0, "MODE"}}},
+      {"test -z \"${MODE:17:0}\" -a -v REGION",
+       nullptr,
+       "p/yes",
+       SHELL_DEP_SCALAR_PRESENT,
+       {"test", "-z", "", "-a", "-v", "REGION"},
+       {{0, "MODE"}, {0, "REGION"}}},
+      {"test -n \"${MODE:+configured}\" -a -v REGION",
+       nullptr,
+       "p/yes",
+       SHELL_DEP_SCALAR_NONEMPTY,
+       {"test", "-n", "configured", "-a", "-v", "REGION"},
+       {{0, "MODE"}, {0, "REGION"}}},
+      {"test -n \"${MODE:-build}\" -a -v REGION",
+       nullptr,
+       "p/yes",
+       SHELL_DEP_SCALAR_NULLISH,
+       {"test", "-n", "build", "-a", "-v", "REGION"},
+       {{0, "MODE"}, {0, "REGION"}}},
       {"test \"${MODE:0:-1}\" = buil",
        "build",
        "p/yes",
@@ -1842,8 +1888,29 @@ bool dynamic_entry_guards(arena &workspace) {
     if (!yes || !no || reads != 1)
       return fail("unknown slice coverage", source);
   }
+  // The new recursive slice is not allowed to use resolved data to choose
+  // an operator, a delimiter or a presence-query target. Even if the actual
+  // expression could be evaluated, it falls outside this grammar proof.
   for (const std::string guard :
-       {"test -n \"${MODE:1+1}\"", "test -n \"${MODE:01}\"",
+       {"test '(' \"$MODE\" ')'", "test \"$MODE\" = a -a yes",
+        "test -v \"$MODE\" -a yes", "test yes \"$MODE\" yes -a yes"}) {
+    for (const char *v : {"!", ")", "-a", "-v", "="}) {
+      const std::string source =
+          "if " + guard + "; then cat p/yes; else cat p/no; fi";
+      shell_dep_entry_scalar_t fact = {"MODE", v, 4,
+                                       static_cast<uint32_t>(strlen(v)),
+                                       SHELL_DEP_SCALAR_EXACT};
+      if (shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                         "/workspace", &limits, &fact, 1,
+                                         &graph, &ir) == SHELL_DEP_OK ||
+          graph.node_count || graph.edge_count || graph.entry_scalars ||
+          ir.count)
+        return fail("operator-like dynamic data admitted", source);
+    }
+  }
+  for (const std::string guard :
+       {"test -v \"$MODE\" -a yes", "test yes \"$MODE\" yes -a yes",
+        "test -n \"${MODE:1+1}\"", "test -n \"${MODE:01}\"",
         "test -n \"${MODE:2:-4}\""}) {
     const std::string source =
         "if " + guard + "; then cat p/yes; else cat p/no; fi";
@@ -1855,6 +1922,21 @@ bool dynamic_entry_guards(arena &workspace) {
         graph.node_count || graph.edge_count || graph.entry_scalars || ir.count)
       return fail("unsafe recursive or slice grammar admitted", source);
   }
+  // A genuine graph for a role-free data word must not validate after its
+  // retained scalar fact changes the same occurrence into an operator.
+  const std::string source =
+      "if test '(' \"$MODE\" ')'; then cat p/yes; else cat p/no; fi";
+  shell_dep_entry_scalar_t fact = {"MODE", "a", 4, 1, SHELL_DEP_SCALAR_EXACT};
+  if (shell_dep_graph_parse_entry_ir(source.data(), source.size(), "/workspace",
+                                     &limits, &fact, 1, &graph,
+                                     &ir) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("dynamic grammar mutation fixture", source);
+  auto changed = fact;
+  changed.value = ")";
+  graph.entry_scalars = &changed;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("validator accepted role-changing scalar", source);
   return true;
 }
 
@@ -1901,7 +1983,11 @@ int main() {
     auto stars = sair_test::generate_star_guards(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(signed_numeric, workspace, true) ||
+    auto dynamic = sair_test::generate_dynamic_predicates(
+        static_cast<uint8_t>(form), static_cast<uint8_t>(form),
+        static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(dynamic, workspace, true) ||
+        !sair_test::generated(signed_numeric, workspace, true) ||
         !sair_test::generated(stars, workspace, true) ||
         !sair_test::static_predicate_case(static_cast<uint8_t>(form),
                                           static_cast<uint8_t>(form),
@@ -1920,6 +2006,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (2816 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (3072 generated cases and fixed boundaries)");
   return 0;
 }

@@ -1,0 +1,1 @@
+for x in a b; do if test -v x -a "$x" = a; then cat "p/$x"; else cat "q/$x"; fi; done
