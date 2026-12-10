@@ -948,6 +948,17 @@ void shell_test_observe_comparisons(const shell_test_program_t *program,
   }
 }
 
+void shell_test_observe_string_equalities(const shell_test_program_t *program,
+    void (*observer)(const shell_test_value_t *, const shell_test_value_t *, void *),
+    void *context) {
+  if (!shell_test_is_pure_scalar(program)) return;
+  for (uint16_t i = 0; i < program->count; ++i) {
+    shell_test_node_t n = program->nodes[i];
+    if (n.operation == TEST_EQUAL || n.operation == TEST_NOT_EQUAL)
+      observer(&program->words[n.left], &program->words[n.right], context);
+  }
+}
+
 void shell_test_observe_presence(const shell_test_program_t *program,
                                  shell_test_presence_observer_t observer,
                                  void *context) {

@@ -1627,7 +1627,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * itself (including identical affixes) or a literal it excludes. Literal
  * affixes also establish disjoint strings and minimum lengths; uncertain
  * literal alternate selectors and nullish non-colon defaults have a finite
- * two-value domain. A default fallback is included in exclusion proofs.
+ * two-value domain. Identical literal transformations preserve correlation
+ * even without entry facts. Finite selectors compare all feasible pairs,
+ * correlating choices only for the same scalar and operator. A default
+ * fallback is included in exclusion proofs.
  * Partial operands are restricted to the
  * final command of a sequential guard. Longer recursive expressions admit
  * only one abstract final -n/-z or right-hand string comparison operand,
@@ -1783,6 +1786,28 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
     size_t literal_count,
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
     size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 11, 12);
+
+/* Discover comparison hints for one caller-selected ordinary scalar from
+ * the final test/[ command in qualified if/elif/while/until guards. Supports
+ * direct quoted references and literal default operators with inert affixes,
+ * either operand orientation, and admitted recursive pure test templates.
+ * Comparison bytes must borrow a contiguous literal source span (unquoted or
+ * wholly quoted); empty comparisons use the existing category partition.
+ * Hints may come from unreachable or rebound guards. They only subdivide
+ * the original domain; each alternative still requires a complete analysis.
+ * No hint is a branch proof. Unrecognized syntax is not assumed irrelevant;
+ * if any resulting alternative cannot be analyzed, fail transactionally.
+ * Deduplicate hints, respect existing exclusions, and fail closed beyond
+ * the bounded domain. Exact and NULLISH facts require no literal discovery.
+ * Same workspace, lifetime and shared-budget contract as value_partition.
+ * With no discovered literals, use the absent/empty/nonempty partition. */
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count,
+    const char *name, uint32_t name_len,
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
+    size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 10);
 
 /* Build from the unchanged strict result of shell_parse_fast(), or the
  * qualified prefix result of shell_parse_draft(). cmd and cmd_len must be
