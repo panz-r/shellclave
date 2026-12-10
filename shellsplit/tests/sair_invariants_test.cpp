@@ -3596,6 +3596,12 @@ bool operation_ownership(arena &workspace) {
     graph.sair_operation_count = count;
     return result;
   };
+  for (const auto &op : pristine)
+    if (op.kind != SHELL_SAIR_PREDICATE_EVALUATION &&
+        op.kind != SHELL_SAIR_BRANCH_SELECTION)
+      ops.push_back(op);
+  if (!rejected())
+    return fail("removed predicate/branch history accepted", source);
   ops = pristine;
   for (auto &op : ops)
     if (op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
@@ -3622,6 +3628,20 @@ bool operation_ownership(arena &workspace) {
     return fail("unowned composition accepted", source);
   if (!shell_dep_graph_validate(&graph).valid)
     return fail("restored journal", source);
+  // Reached guards need their selection even when no body runs and the
+  // predicate is the final command.
+  const std::string tail = "if false; then cat p/no; fi";
+  if (parse(tail) != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid)
+    return fail("empty branch journal fixture", tail);
+  ops.clear();
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind != SHELL_SAIR_PREDICATE_EVALUATION &&
+        graph.sair_operations[j].kind != SHELL_SAIR_BRANCH_SELECTION)
+      ops.push_back(graph.sair_operations[j]);
+  graph.sair_operations = ops.data();
+  graph.sair_operation_count = ops.size();
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("missing final branch history", tail);
   // A dynamic list snapshot is ordered and complete before its first
   // assignment.
   const std::string header =
