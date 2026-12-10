@@ -19533,20 +19533,9 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   }
   parameter->operand = text + at;
   parameter->operand_length = end - at;
-  if (op == '#' || op == '%') {
-    /* A single unescaped star, with bounded literal flanks. Keep literal
-     * matching independent of locale and forbid all other pattern syntax.
-     * Long literal-only patterns retain their previous admission. */
-    const char *star =
-        memchr(parameter->operand, '*', parameter->operand_length);
-    if (star) {
-      size_t prefix = (size_t)(star - parameter->operand);
-      return parameter->operand_length <= 65 &&
-             dep_for_bytes_are_inert_unquoted(parameter->operand, prefix) &&
-             dep_for_bytes_are_inert_unquoted(
-                 star + 1, parameter->operand_length - prefix - 1);
-    }
-  }
+  if (op == '#' || op == '%')
+    return shell_scalar_trim_pattern(parameter->operand,
+                                     parameter->operand_length);
   return dep_for_bytes_are_inert_unquoted(parameter->operand,
                                           parameter->operand_length);
 }
@@ -19625,10 +19614,100 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_trim_single_star_pattern(
   }
 }
 
+/* Parse an already admitted pattern into byte atoms. Suffix matching runs
+ * the same automaton over reversed atoms and input bytes. No range, locale
+ * classes, extglob, escape processing or host filesystem access is needed. */
+typedef struct {
+  unsigned char kind; /* '*', '?', '[', or 0 for literal */
+  unsigned char literal;
+  bool negate;
+  const char *set;
+  size_t set_length;
+} dep_trim_atom_t;
+
+static SHELL_NONNULL(1, 2, 3) bool dep_for_pattern_trim(
+    const dep_loop_parameter_t *parameter, const char **value, size_t *length) {
+  dep_trim_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count = 0;
+  const char *pattern = parameter->operand;
+  for (size_t i = 0; i < parameter->operand_length; ++i) {
+    unsigned char c = (unsigned char)pattern[i];
+    dep_trim_atom_t atom = {0};
+    if (c == '*' || c == '?')
+      atom.kind = c;
+    else if (c == '[') {
+      atom.kind = c;
+      ++i;
+      atom.negate = pattern[i] == '!';
+      i += atom.negate;
+      atom.set = pattern + i;
+      while (pattern[i] != ']')
+        ++i; /* shared admission established framing */
+      atom.set_length = (size_t)(pattern + i - atom.set);
+    } else
+      atom.literal = c;
+    atoms[count++] = atom;
+  }
+  bool prefix = parameter->op == '#';
+  /* states[j] means the first j atoms matched the consumed bytes. Star
+   * epsilon transitions are computed left to right, including adjacent stars.
+   * One row suffices; preserve the previous row's diagonal while updating. */
+  bool states[SHELL_SCALAR_PATTERN_BYTES + 1] = {true};
+  size_t step_cost = count + 1;
+  for (size_t j = 0; j < count; ++j) {
+    const dep_trim_atom_t *a = &atoms[prefix ? j : count - j - 1];
+    states[j + 1] = states[j] && a->kind == '*';
+    step_cost += a->set_length;
+  }
+  bool found = states[count];
+  size_t matched = 0;
+  for (size_t n = 0; n < *length && (!found || parameter->longest); ++n) {
+    if (!shell_source_work_charge(step_cost))
+      return false;
+    unsigned char c = (unsigned char)(*value)[prefix ? n : *length - n - 1];
+    bool diagonal = states[0];
+    states[0] = false;
+    bool live = false;
+    for (size_t j = 0; j < count; ++j) {
+      const dep_trim_atom_t *a = &atoms[prefix ? j : count - j - 1];
+      bool old = states[j + 1];
+      if (a->kind == '*')
+        states[j + 1] = old || states[j];
+      else {
+        bool match =
+            a->kind == '?' ||
+            (a->kind == '['
+                 ? (memchr(a->set, c, a->set_length) != NULL) != a->negate
+                 : a->literal == c);
+        states[j + 1] = diagonal && match;
+      }
+      live |= states[j + 1];
+      diagonal = old;
+    }
+    if (states[count]) {
+      found = true;
+      matched = n + 1;
+    }
+    if (!live)
+      break;
+  }
+  if (found) {
+    if (prefix)
+      *value += matched;
+    *length -= matched;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1) bool dep_for_pattern_trims_entire_value(
     const dep_loop_parameter_t *parameter) {
-  return (parameter->op == '#' || parameter->op == '%') && parameter->longest &&
-         parameter->operand_length == 1 && parameter->operand[0] == '*';
+  if ((parameter->op != '#' && parameter->op != '%') || !parameter->longest ||
+      !parameter->operand_length)
+    return false;
+  for (size_t i = 0; i < parameter->operand_length; ++i)
+    if (parameter->operand[i] != '*')
+      return false;
+  return true;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
@@ -19683,6 +19762,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_from_value(
     } else {
       size_t n = parameter->operand_length;
       const char *star = memchr(parameter->operand, '*', n);
+      bool general =
+          memchr(parameter->operand, '?', n) ||
+          memchr(parameter->operand, '[', n) ||
+          (star &&
+           memchr(star + 1, '*', n - (size_t)(star - parameter->operand) - 1));
+      if (general)
+        return dep_for_pattern_trim(parameter, value, length);
       if (star)
         return dep_for_trim_single_star_pattern(parameter, star, value, length);
       if (n <= *length && !memcmp(*value + (op == '%' ? *length - n : 0),

@@ -91,12 +91,48 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
   return true;
 }
 
+/* The scalar pattern alphabet is deliberately byte-oriented. Bracket sets
+ * contain explicit inert characters, not locale-dependent ranges/classes,
+ * collating symbols or escapes. The matcher supports ASCII scalar values. */
+#define SHELL_SCALAR_PATTERN_BYTES 65u
+static inline bool shell_scalar_inert_byte(unsigned char c) {
+  return shell_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '/';
+}
+
+static inline SHELL_NONNULL(1) bool shell_scalar_trim_pattern(const char *text,
+                                                              size_t length) {
+  bool wildcard = false;
+  for (size_t i = 0; i < length; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (c == '*' || c == '?') {
+      wildcard = true;
+    } else if (c == '[') {
+      wildcard = true;
+      ++i;
+      if (i < length && text[i] == '!')
+        ++i;
+      size_t first = i;
+      while (i < length && text[i] != ']') {
+        /* '-' could create a range; exclude even its literal positions. */
+        if (!shell_scalar_inert_byte((unsigned char)text[i]) || text[i] == '-')
+          return false;
+        ++i;
+      }
+      if (i == first || i == length)
+        return false;
+    } else if (!shell_scalar_inert_byte(c)) {
+      return false;
+    }
+  }
+  return !wildcard || length <= SHELL_SCALAR_PATTERN_BYTES;
+}
+
 /* test/[ need a one-argument proof, not a concrete expansion value. A
- * quoted named parameter with an inert literal default/alternate or trim
- * operand, or bounded decimal substring indices, is scalar when expansion
- * succeeds even when its entry value is unknown. Do not admit
- * nested expansions, assignment/error operators, list/indirect selectors,
- * or dynamic lookup targets. This extra grammar is test-specific. */
+ * quoted named parameter with an admitted default/alternate, trim,
+ * or bounded decimal substring indices is scalar when
+ * expansion succeeds even when its entry value is unknown. Do not admit nested
+ * expansions, assignment/error operators, list/indirect selectors, or dynamic
+ * lookup targets. This extra grammar is test-specific. */
 static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
     const char *word, size_t length) {
   if (length < 5 || word[0] != '$' || word[1] != '{' ||
@@ -129,22 +165,19 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   }
   char op = word[p++];
   bool trim = !colon && (op == '#' || op == '%');
-  if (!trim && op != '+' && op != '-')
-    return false;
   if (trim && p < end && word[p] == op)
     ++p;
-  bool star = false;
-  for (; p < end; ++p) {
-    unsigned char c = (unsigned char)word[p];
-    if (trim && c == '*' && !star) {
-      star = true;
-    } else if (!(shell_ascii_alnum(c) || c == '_' || c == '-' || c == '.' ||
-                 c == '/')) {
-      return false;
-    }
-  }
   SHELL_SOURCE_WORD_SCAN(length);
-  return !shell_source_work_exhausted();
+  if (shell_source_work_exhausted())
+    return false;
+  if (trim)
+    return shell_scalar_trim_pattern(word + p, end - p);
+  if (op != '+' && op != '-')
+    return false;
+  for (; p < end; ++p)
+    if (!shell_scalar_inert_byte((unsigned char)word[p]))
+      return false;
+  return true;
 }
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(

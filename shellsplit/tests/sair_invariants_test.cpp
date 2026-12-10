@@ -393,8 +393,8 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do cat \"${x:1:-1}\"; done",
       "for x in a; do cat \"${x:0:1+1}\"; done",
       "for x in a; do cat \"${x:x=1}\"; done",
-      "for x in a; do cat \"${x##**}\"; done",
-      "for x in a; do cat \"${x%?}\"; done",
+      "for x in a; do cat \"${x##a[0-9]c}\"; done",
+      "for x in a; do cat \"${x%[[:alpha:]]}\"; done",
       "for x in a; do cat \"${x#${x}}\"; done",
       "for x in a; do cat ${x:1}; done",
       "for x in 'a b'; do cat ${x:0}; done",
@@ -1589,7 +1589,14 @@ bool transformed_entry_guards(arena &workspace) {
       {"${MODE%%*}", SHELL_DEP_SCALAR_NONEMPTY, nullptr, ""},
       {"${MODE##*/}", SHELL_DEP_SCALAR_EXACT, "a/b/c", "c"},
       {"${MODE%%.*}", SHELL_DEP_SCALAR_EXACT, "a.b.c", "a"},
-      {"${MODE##*}", SHELL_DEP_SCALAR_EXACT, "\xc3\xa9", ""}};
+      {"${MODE##*}", SHELL_DEP_SCALAR_EXACT, "\xc3\xa9", ""},
+      {"${MODE##**}", SHELL_DEP_SCALAR_PRESENT, nullptr, ""},
+      {"${MODE%%***}", SHELL_DEP_SCALAR_NONEMPTY, nullptr, ""},
+      {"${MODE##**}", SHELL_DEP_SCALAR_EXACT, "\xc3\xa9", ""},
+      {"${MODE##*/*/}", SHELL_DEP_SCALAR_EXACT, "a/b/c", "c"},
+      {"${MODE#?}", SHELL_DEP_SCALAR_EXACT, "abc", "bc"},
+      {"${MODE%%[ab]*}", SHELL_DEP_SCALAR_EXACT, "xaaba", "x"},
+      {"${MODE%[!z]}", SHELL_DEP_SCALAR_EXACT, "abc", "ab"}};
   for (const auto &f : fixtures) {
     shell_dep_entry_scalar_t fact = {
         "MODE", f.value, 4,
@@ -1621,7 +1628,7 @@ bool transformed_entry_guards(arena &workspace) {
   }
   for (const std::string expression :
        {"${MODE-default}", "${MODE:-default}", "${MODE+yes}", "${MODE:+yes}",
-        "${MODE##*/}"}) {
+        "${MODE##*/}", "${MODE##*/[ab]*}", "${MODE#?}"}) {
     const std::string source =
         "if test -n \"" + expression + "\"; then cat p/yes; else cat p/no; fi";
     shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;
@@ -1656,9 +1663,8 @@ bool transformed_entry_guards(arena &workspace) {
   // More complicated pattern or operand syntax and unknown lookup targets
   // are not admitted by the new cardinality proof.
   for (const std::string source :
-       {"for x in a; do cat \"${x#a*b*c}\"; done",
-        "for x in a; do cat \"${x#?}\"; done",
-        "for x in a; do cat \"${x#[a]}\"; done",
+       {"for x in a; do cat \"${x#[a-z]}\"; done",
+        "for x in a; do cat \"${x#[[:alpha:]]}\"; done",
         "for x in a; do if test -v \"${x:-MODE}\"; then :; fi; done",
         "if test -n \"${MODE:-$(echo a)}\"; then :; fi",
         "if test -n \"${MODE:=a}\"; then :; fi"}) {
@@ -1738,7 +1744,8 @@ bool test_argument_read_mutations(arena &workspace) {
        {"test -n \"$MODE\"", "test \"$MODE\" = build", "[ -z \"$MODE\" ]",
         "test \"$MODE\" = \"$REGION\"", "command test -n \"$MODE\"",
         "test -n \"${MODE:-a}\"", "test \"$MODE\" = a -a -n yes",
-        "test \"$MODE\" = a -a -v REGION", "test \"$MODE\" = \"$MODE\""}) {
+        "test \"$MODE\" = a -a -v REGION", "test \"$MODE\" = \"$MODE\"",
+        "test -n \"${MODE##*[ab]?}\""}) {
     if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
                               &limits, &graph) != SHELL_DEP_OK ||
         !shell_dep_graph_validate(&graph).valid)
