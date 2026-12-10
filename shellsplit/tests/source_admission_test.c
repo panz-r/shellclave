@@ -4516,6 +4516,12 @@ static void source_empty_timed_headers(void) {
   } cases[] = {
       {"time", 1, 1, {"time"}, {0}, {0}},
       {"time -p", 1, 1, {"time -p"}, {0}, {0}},
+      /* The physical extent must not bisect a removed backslash-LF. */
+      {"time\\\n", 1, 1, {"time\\\n"}, {0}, {0}},
+      {"time -p\\\n  ", 1, 1, {"time -p\\\n"}, {0}, {0}},
+      {"time !\\\n", 1, 1, {"time !\\\n"}, {0}, {0}},
+      {"time \\\n  ", 1, 1, {"time"}, {0}, {0}},
+      {"time\\\n ; echo ok", 2, 2, {"time\\\n", "echo ok"}, {0, 0}, {0, 2}},
       {"! time", 1, 1, {"! time"}, {0}, {0}},
       {"time; echo ok", 2, 2, {"time", "echo ok"}, {0, 0}, {0, 2}},
       {"time & echo ok", 2, 2, {"time", "echo ok"}, {0, 0}, {0, 2}},

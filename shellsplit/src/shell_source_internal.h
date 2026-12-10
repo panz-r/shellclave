@@ -144,6 +144,7 @@ static SHELL_NONNULL(1) inline bool shell_source_match_pipeline_negator(
 
 typedef struct {
   size_t prefix_start;
+  size_t modifier_end; /* Physical end of the last accepted modifier. */
   size_t stage_start;
   uint32_t negation_count;
   shell_pipeline_time_mode_t time_mode;
@@ -301,6 +302,8 @@ static SHELL_NONNULL(1) inline shell_source_pipeline_prefix_t
     }
     if (step == SHELL_PIPE_PREFIX_NOT_ACCEPTED)
       break;
+    result.modifier_end =
+        shell_source_skip_escaped_line_endings(input, end, after);
     position = shell_source_skip_pipeline_negator_gap(input, end, after);
 
     if (position >= end || input[position] == '\n' ||
