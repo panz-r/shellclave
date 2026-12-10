@@ -624,6 +624,8 @@ struct example {
   std::vector<assignment> assignments;
   std::vector<uint32_t> negations;
   std::vector<std::pair<size_t, std::string>> reads;
+  // Literal argv loses parameter reads, but a literal -v still reads presence.
+  std::vector<std::pair<size_t, std::string>> literal_reads;
   bool transfer = false;
 
   void assign(const std::string &name, const std::string &value) {
@@ -1047,6 +1049,117 @@ inline example generate_star_guards(uint8_t form, uint8_t values,
   return ex;
 }
 
+/* Independent truth tables for recursive predicates with resolved data.
+ * The reference lists literal argv; direct presence reads remain present in
+ * that projection, unlike parameter reads. Vary quoting, negation, rebinding
+ * and signed slicing without calling the production predicate evaluator. */
+inline example generate_dynamic_predicates(uint8_t form, uint8_t values,
+                                           uint8_t counts) {
+  static const char *const pool[] = {"a", "b", "", "a b", "a/b", "1", "0", "z"};
+  static const char *const number_pool[] = {"-1", "0",   "1",   "2",
+                                            "3",  "+01", "003", "10"};
+  unsigned op = form & 7;
+  bool bracket = form & 8, negate = form & 16, repeat = form & 32;
+  bool slice = form & 64, negative = form & 128;
+  example ex;
+  std::vector<std::string> items;
+  ex.source = "for x in";
+  for (unsigned i = 0; i < 1u + counts % 4; ++i) {
+    items.emplace_back(
+        (op == 7 ? number_pool : pool)[(values + (repeat ? 0 : i)) % 8]);
+    ex.source += " " + quote(items.back());
+  }
+  std::string word = "\"$x\"";
+  if (slice && op != 7)
+    word = negative ? "\"${x: -1:1}\"" : "\"${x:1:2}\"";
+  std::string guard;
+  switch (op) {
+  case 0:
+    guard = word + " = a -a -n yes";
+    break;
+  case 1:
+    guard = word + " = a -o " + word + " = b";
+    break;
+  case 2:
+    guard = "'(' " + word + " ')'";
+    break;
+  case 3:
+    guard = "'(' " + word + " = a ')'";
+    break;
+  case 4:
+    guard = "! '(' " + word + " = a ')'";
+    break;
+  case 5:
+    guard = "-v x -a " + word + " = a";
+    break;
+  case 6:
+    guard = "-n " + word + " -o ''";
+    break;
+  default:
+    guard = word + " -gt 0 -a " + word + " -lt 3";
+    break;
+  }
+  ex.source += std::string("; do if ") + (negate ? "! " : "") +
+               (bracket ? "[ " : "test ") + guard + (bracket ? " ]" : "") +
+               "; then cat \"yes/$x\"; else cat \"no/$x\"; fi; done";
+  for (const auto &v : items) {
+    ex.assign("x", v);
+    auto data = !slice || op == 7 ? v
+                : negative        ? (v.empty() ? "" : v.substr(v.size() - 1))
+                                  : (v.empty() ? "" : v.substr(1, 2));
+    bool result = false;
+    std::vector<std::string> args = {bracket ? "[" : "test"};
+    std::vector<std::string> tail;
+    auto occurrence = ex.argv.size();
+    ex.reads.emplace_back(occurrence, "x");
+    switch (op) {
+    case 0:
+      tail = {data, "=", "a", "-a", "-n", "yes"};
+      result = data == "a";
+      break;
+    case 1:
+      tail = {data, "=", "a", "-o", data, "=", "b"};
+      ex.reads.emplace_back(occurrence, "x");
+      result = data == "a" || data == "b";
+      break;
+    case 2:
+      tail = {"(", data, ")"};
+      result = !data.empty();
+      break;
+    case 3:
+      tail = {"(", data, "=", "a", ")"};
+      result = data == "a";
+      break;
+    case 4:
+      tail = {"!", "(", data, "=", "a", ")"};
+      result = data != "a";
+      break;
+    case 5:
+      tail = {"-v", "x", "-a", data, "=", "a"};
+      result = data == "a";
+      ex.reads.emplace_back(occurrence, "x");
+      ex.literal_reads.emplace_back(occurrence, "x");
+      break;
+    case 6:
+      tail = {"-n", data, "-o", ""};
+      result = !data.empty();
+      break;
+    default:
+      tail = {data, "-gt", "0", "-a", data, "-lt", "3"};
+      ex.reads.emplace_back(occurrence, "x");
+      // Independent values, including leading-zero decimal spellings.
+      result = data == "1" || data == "2" || data == "+01";
+      break;
+    }
+    args.insert(args.end(), tail.begin(), tail.end());
+    if (bracket)
+      args.emplace_back("]");
+    ex.command(std::move(args), false, false, negate);
+    ex.command({"cat", std::string(result != negate ? "yes/" : "no/") + v});
+  }
+  return ex;
+}
+
 /* The branch reference enumerator compares its original values, not the
  * lowered state or a production test evaluator. Different visits may reach
  * different numbers of stages or end the enclosing loop. */
@@ -1432,7 +1545,7 @@ inline bool generated(const example &ex, arena &workspace,
             ex.literal.data(), ex.literal.size(), status, &graph, &limits) ||
         !project(graph, nullptr, literal) || literal.argv != ex.argv ||
         literal.negations != lowered.negations ||
-        literal.edges != lowered.edges || !literal.reads.empty())
+        literal.edges != lowered.edges || literal.reads != ex.literal_reads)
       return fail("literal dependency projection differs", ex.source);
     // The typed anomaly signature is source-sensitive for literal quoted
     // words (STR) but classifies resolved values as data (e.g. RP). Only

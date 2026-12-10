@@ -63,8 +63,8 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_conditional_transfer.txt
   sair_constant_arithmetic.txt
   sair_dynamic_header.txt
+  sair_dynamic_predicate.txt
   sair_elif_break_both.txt
-  sair_empty_unquoted_tail.txt
   sair_negated_guard.txt
   sair_nested_replay.txt
   sair_presence_fallback.txt
