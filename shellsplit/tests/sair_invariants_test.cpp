@@ -3570,6 +3570,80 @@ bool retained_case_operations(arena &workspace) {
   return true;
 }
 
+/* Operation ownership mutations. Retain the graph and its
+ * source, changing only the externally supplied operation inventory. */
+bool operation_ownership(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const std::string source =
+      "for x in a; do if true; then cat p/yes; else cat p/no; fi; done; echo x";
+  auto parse = [&](const std::string &text) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        text.data(), text.size(), "/workspace", &limits, nullptr, 0, &graph);
+  };
+  if (parse(source) != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid)
+    return fail("journal ownership fixture", source);
+  const auto *original = graph.sair_operations;
+  const uint32_t count = graph.sair_operation_count;
+  std::vector<shell_sair_operation_t> pristine(original, original + count), ops;
+  auto rejected = [&]() {
+    graph.sair_operations = ops.data();
+    graph.sair_operation_count = static_cast<uint32_t>(ops.size());
+    bool result = !shell_dep_graph_validate(&graph).valid;
+    graph.sair_operations = original;
+    graph.sair_operation_count = count;
+    return result;
+  };
+  ops = pristine;
+  for (auto &op : ops)
+    if (op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
+      op.source_offset = static_cast<uint32_t>(source.size() - 1);
+      break;
+    }
+  if (!rejected())
+    return fail("assignment at unrelated word accepted", source);
+  ops = pristine;
+  shell_sair_operation_t orphan = {};
+  orphan.kind = SHELL_SAIR_SCALAR_READ;
+  orphan.before_ordinal = pristine.back().before_ordinal + 1;
+  orphan.source_offset = static_cast<uint32_t>(source.size() - 1);
+  orphan.source_length = 1;
+  orphan.value = "Z";
+  orphan.value_len = 1;
+  ops.push_back(orphan);
+  if (!rejected())
+    return fail("unowned scalar read accepted", source);
+  ops.back().kind = SHELL_SAIR_VALUE_COMPOSITION;
+  ops.back().value_kind = SHELL_SAIR_VALUE_EXACT;
+  ops.back().value = "x";
+  if (!rejected())
+    return fail("unowned composition accepted", source);
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored journal", source);
+  // A dynamic list snapshot is ordered and complete before its first
+  // assignment.
+  const std::string header =
+      "for x in a; do for y in \"$x\" p; do :; done; done";
+  if (parse(header) != SHELL_DEP_OK || !shell_dep_graph_validate(&graph).valid)
+    return fail("header snapshot fixture", header);
+  ops.assign(graph.sair_operations,
+             graph.sair_operations + graph.sair_operation_count);
+  for (auto it = ops.begin(); it != ops.end(); ++it) {
+    if (it->kind == SHELL_SAIR_VALUE_COMPOSITION && it->value_len == 1 &&
+        it->value[0] == 'p') {
+      ops.erase(it);
+      break;
+    }
+  }
+  graph.sair_operations = ops.data();
+  graph.sair_operation_count = ops.size();
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("incomplete header snapshot accepted", header);
+  return true;
+}
+
 bool loop_history_validation(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
@@ -3915,7 +3989,7 @@ int main() {
       !finite_value_partitions() || !automatic_value_partitions() ||
       !automatic_pair_partitions() || !correlated_state_boundaries(workspace) ||
       !case_operations(workspace) || !extended_case_dispatch(workspace) ||
-      !retained_case_operations(workspace) ||
+      !retained_case_operations(workspace) || !operation_ownership(workspace) ||
       !loop_history_validation(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
