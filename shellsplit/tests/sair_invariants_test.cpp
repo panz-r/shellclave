@@ -3570,6 +3570,113 @@ bool retained_case_operations(arena &workspace) {
   return true;
 }
 
+bool loop_history_validation(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto parse = [&](const std::string &source) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+               source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+               &graph) == SHELL_DEP_OK &&
+           shell_dep_graph_validate(&graph).valid;
+  };
+  const std::string header =
+      "for x in a; do for y in \"$x\" p; do :; done; done";
+  if (!parse(header))
+    return fail("loop history fixture", header);
+  const auto *original_ops = graph.sair_operations;
+  const auto *original_assignments = graph.scalar_assignments;
+  auto op_count = graph.sair_operation_count;
+  const auto assignment_count = graph.scalar_assignment_count;
+  if (assignment_count != 3)
+    return fail("loop history assignment census", header);
+  std::vector<shell_sair_operation_t> pristine(original_ops,
+                                               original_ops + op_count),
+      ops;
+  std::vector<shell_dep_scalar_assignment_t> assignments(
+      original_assignments,
+      original_assignments + graph.scalar_assignment_count);
+  auto rejected = [&]() {
+    graph.sair_operations = ops.data();
+    graph.sair_operation_count = ops.size();
+    graph.scalar_assignments = assignments.data();
+    graph.scalar_assignment_count = assignments.size();
+    bool result = !shell_dep_graph_validate(&graph).valid;
+    graph.sair_operations = original_ops;
+    graph.sair_operation_count = op_count;
+    graph.scalar_assignments = original_assignments;
+    graph.scalar_assignment_count = assignment_count;
+    return result;
+  };
+  for (const auto &op : pristine)
+    if (op.kind != SHELL_SAIR_SCALAR_READ &&
+        op.kind != SHELL_SAIR_VALUE_COMPOSITION)
+      ops.push_back(op);
+  if (!rejected())
+    return fail("entire dynamic snapshot missing", header);
+  ops = pristine;
+  assignments[2].value = "q";
+  for (auto &op : ops)
+    if (op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT && op.index == 2)
+      op.value = "q";
+  if (!rejected())
+    return fail("forged later dynamic assignment", header);
+  ops = pristine;
+  assignments[2].value = "p";
+  assignments[0].value = "z";
+  assignments[1].value = "z";
+  for (auto &op : ops) {
+    if (op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT && op.index < 2)
+      op.value = "z";
+    if (op.kind == SHELL_SAIR_VALUE_COMPOSITION && op.value_len == 1 &&
+        op.value[0] == 'a')
+      op.value = "z";
+  }
+  if (!rejected())
+    return fail("coordinated forged literal assignment", header);
+  ops = pristine;
+  assignments.assign(original_assignments, original_assignments + 3);
+  assignments.pop_back();
+  ops.erase(std::remove_if(ops.begin(), ops.end(),
+                           [](const shell_sair_operation_t &op) {
+                             return op.kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
+                                    op.index == 2;
+                           }),
+            ops.end());
+  if (!rejected())
+    return fail("incomplete loop assignment history", header);
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored loop history", header);
+  const std::string constant_body = "for x in a b; do :; done";
+  if (!parse(constant_body))
+    return fail("constant loop body fixture", constant_body);
+  ops.clear();
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind != SHELL_SAIR_SCALAR_ASSIGNMENT)
+      ops.push_back(graph.sair_operations[j]);
+  graph.sair_operations = ops.data();
+  graph.sair_operation_count = ops.size();
+  graph.scalar_assignments = nullptr;
+  graph.scalar_assignment_count = 0;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("loop body without assignments", constant_body);
+  // Fresh visits, repeated values, zero-command bodies, and early breaks
+  // must not be mistaken for missing snapshot values.
+  const char *valid[] = {
+      "for x in a b; do for y in \"$x\" p; do :; done; done",
+      "for x in a a; do for y in \"$x\" \"$x\"; do break; done; done",
+      "for x in a b; do for x in \"$x\" p; do continue; done; done",
+      "for x in a b; do case \"$x\" in a) ;; b) ;; esac; done",
+      "for x in a b; do for y in; do :; done; done; :",
+      "for x in a b; do if true; then break; fi; done; :",
+  };
+  for (const char *text : valid)
+    if (!parse(text))
+      return fail("valid loop history", text);
+  return true;
+}
+
 bool abstract_wildcard_boundaries(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
@@ -3809,6 +3916,7 @@ int main() {
       !automatic_pair_partitions() || !correlated_state_boundaries(workspace) ||
       !case_operations(workspace) || !extended_case_dispatch(workspace) ||
       !retained_case_operations(workspace) ||
+      !loop_history_validation(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
