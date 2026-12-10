@@ -20922,6 +20922,50 @@ TEST(loop_reuses_immutable_segment_plans) {
   pass_count++;
 }
 
+/* A shared directory is checked at the pool boundary; each reference must
+ * still identify an in-bounds entry, even on a truncated graph. */
+TEST(validation_shared_cwd_reference_bounds) {
+  static shell_dep_graph_t graph;
+  char cwd[12006];
+  cwd[0] = '/';
+  memset(cwd + 1, 'a', sizeof(cwd) - 2);
+  cwd[sizeof(cwd) - 1] = 0;
+  ASSERT(parse_cwd("cat /a; cat /b; cat /c", cwd, &graph) == SHELL_DEP_OK);
+  ASSERT(graph.status == 0 && graph.cwd_buf.len == sizeof(cwd));
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t cmd = UINT32_MAX, file = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    if (graph.nodes[i].type == SHELL_NODE_CMD)
+      cmd = i;
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_FILE)
+      file = i;
+  }
+  ASSERT(cmd != UINT32_MAX && file != UINT32_MAX);
+  ASSERT(graph.nodes[cmd].cmd.cwd_offset == 0 &&
+         graph.nodes[file].doc.cwd_known &&
+         graph.nodes[file].doc.cwd_offset == 0);
+  for (unsigned truncated = 0; truncated < 2; ++truncated) {
+    graph.status = truncated ? SHELL_DEP_STATUS_TRUNCATED : 0;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    const uint32_t invalid[] = {1, (uint32_t)graph.cwd_buf.len - 1,
+                                (uint32_t)graph.cwd_buf.len, UINT32_MAX};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+      graph.nodes[cmd].cmd.cwd_offset = invalid[i];
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      graph.nodes[cmd].cmd.cwd_offset = 0;
+      graph.nodes[file].doc.cwd_offset = invalid[i];
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      graph.nodes[file].doc.cwd_offset = 0;
+    }
+    graph.cwd_buf.data[graph.cwd_buf.len - 1] = 'x';
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.cwd_buf.data[graph.cwd_buf.len - 1] = 0;
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -20941,6 +20985,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_nonadjacent_pipe_list_escape);
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(loop_reuses_immutable_segment_plans);
+  RUN(validation_shared_cwd_reference_bounds);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);
