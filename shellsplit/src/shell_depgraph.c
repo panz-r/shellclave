@@ -19516,6 +19516,79 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
   return NULL;
 }
 
+/* SAIR owns the scalar binding table and can compare a continued spelling
+ * directly, unlike the name-only resolver callback which requires contiguous
+ * bytes. The fragment scanner has already isolated a complete parameter. */
+static SHELL_NONNULL(1, 3, 4, 5) bool dep_for_plain_parameter_name(
+    const char *text, size_t length, const char **name, size_t *raw_length,
+    size_t *logical_length) {
+  if (shell_source_word_parameter_name(text, length, name, raw_length)) {
+    *logical_length = *raw_length;
+    return true;
+  }
+  if (shell_source_work_exhausted())
+    return false;
+  size_t start = shell_source_logical_following(text, length, 0), end = length;
+  if (start < end && text[start] == '{') {
+    if (text[end - 1] != '}')
+      return false;
+    --end;
+    start = shell_source_logical_following(text, end, start);
+  }
+  if (start == end ||
+      !(shell_ascii_alpha((unsigned char)text[start]) || text[start] == '_'))
+    return false;
+  size_t count = 0;
+  for (size_t at = start; at < end;
+       at = shell_source_logical_following(text, end, at)) {
+    if (!(shell_ascii_alnum((unsigned char)text[at]) || text[at] == '_') ||
+        !shell_source_work_charge(1))
+      return false;
+    ++count;
+  }
+  *name = text + start;
+  *raw_length = end - start;
+  *logical_length = count;
+  return !shell_source_work_exhausted();
+}
+
+/* The AVL table is ordered by logical name length, then unsigned bytes.
+ * Retain that ordering for a physical name span without allocating a copy
+ * or changing source offsets. */
+static SHELL_NONNULL(1, 2) const dep_loop_variable_t
+    *dep_for_find_bound_parameter(const dep_loop_variable_view_t *variables,
+                                  const char *name, size_t raw_length,
+                                  size_t logical_length) {
+  if (raw_length == logical_length)
+    return dep_for_find_bound_variable(variables, name, logical_length);
+  uint32_t root = variables->root;
+  while (root) {
+    const dep_loop_variable_t *variable = &variables->values[root - 1];
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_ROUTE_LOOKUP);
+    int order = 0;
+    if (variable->name_length != logical_length) {
+      order = variable->name_length < logical_length ? -1 : 1;
+    } else {
+      if (!shell_source_work_charge(raw_length))
+        return NULL;
+      size_t at = 0;
+      for (size_t i = 0; i < logical_length; ++i) {
+        order = (unsigned char)variable->name[i] - (unsigned char)name[at];
+        if (order)
+          break;
+        at = shell_source_logical_following(name, raw_length, at);
+      }
+    }
+    if (shell_source_work_exhausted())
+      return NULL;
+    if (!order)
+      return variable->value ? variable : NULL;
+    root = order > 0 ? variables->links[root - 1].left
+                     : variables->links[root - 1].right;
+  }
+  return NULL;
+}
+
 /* A composition may concatenate ordinary quoted and unquoted fragments.
  * Every unprotected literal byte and unquoted substituted byte must be
  * inert under default IFS and pathname expansion. No substituted bytes
@@ -19577,7 +19650,7 @@ static SHELL_NONNULL(1, 4, 5, 6) bool dep_for_decode_composition_literals(
  * substring index to Bash arithmetic or treat an unknown binding as unset. */
 typedef struct {
   const char *name, *operand;
-  size_t name_length, operand_length, offset, limit;
+  size_t name_length, name_logical_length, operand_length, offset, limit;
   char op;
   bool bounded, negative_offset, negative_limit, longest;
   shell_scalar_replacement_t replacement;
@@ -19586,8 +19659,9 @@ typedef struct {
 static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
     const char *text, size_t length, dep_loop_parameter_t *parameter) {
   *parameter = (dep_loop_parameter_t){0};
-  if (shell_source_word_parameter_name(text, length, &parameter->name,
-                                       &parameter->name_length))
+  if (dep_for_plain_parameter_name(text, length, &parameter->name,
+                                   &parameter->name_length,
+                                   &parameter->name_logical_length))
     return true;
   if (length < 5 || text[0] != '$' || text[1] != '{' || text[length - 1] != '}')
     return false;
@@ -19602,7 +19676,7 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
          (shell_ascii_alnum((unsigned char)text[at]) || text[at] == '_'))
     ++at;
   parameter->name = text + start;
-  parameter->name_length = at - start;
+  parameter->name_length = parameter->name_logical_length = at - start;
   if (measure) {
     parameter->op = 'L';
     return at == end;
@@ -20006,8 +20080,9 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
                                              &selection))
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;
-      const dep_loop_variable_t *variable = dep_for_find_bound_variable(
-          variables, selection.name, selection.name_length);
+      const dep_loop_variable_t *variable = dep_for_find_bound_parameter(
+          variables, selection.name, selection.name_length,
+          selection.name_logical_length);
       if (!variable) {
         /* Both possible selections of an empty alternate operand are empty,
          * independently of presence, nullness, or nounset. Do not invent a
@@ -20206,14 +20281,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t parameter, extra;
   const char *name;
-  size_t name_length;
+  size_t name_length, logical_length;
   if (!shell_source_next_word_fragment(word->start, word->len, &scan,
                                        &parameter))
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
   if (parameter.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-      !shell_source_word_parameter_name(word->start + parameter.start,
-                                        parameter.after - parameter.start,
-                                        &name, &name_length))
+      !dep_for_plain_parameter_name(word->start + parameter.start,
+                                    parameter.after - parameter.start, &name,
+                                    &name_length, &logical_length))
     return dep_for_resolve_composed_argument(word, variables, default_ifs,
                                              cache, value);
   size_t quoted_end = 0;
@@ -20227,8 +20302,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     return dep_for_resolve_composed_argument(word, variables, default_ifs,
                                              cache, value);
 
-  const dep_loop_variable_t *variable =
-      dep_for_find_bound_variable(variables, name, name_length);
+  const dep_loop_variable_t *variable = dep_for_find_bound_parameter(
+      variables, name, name_length, logical_length);
   const shell_dep_for_binding_t *binding = variable ? variable->value : NULL;
   if (!binding || !binding->word.first)
     return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
