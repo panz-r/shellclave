@@ -9499,6 +9499,80 @@ static bool conditional_angle_punctuation_boundary(void) {
   return ok;
 }
 
+/* An unsupported semantic predicate does not prove a closing delimiter.
+ * The raw iterator exposes framing independently of strict list admission. */
+static bool unsupported_conditional_closing_state(void) {
+  static const struct {
+    const char *source;
+    bool open, invalid, admitted, diagnostic;
+  } cases[] = {
+      {"[[ x", true, false, false, true},
+      {"[[ x ]]", false, false, true, true},
+      {"[[ -o foo", true, false, false, false},
+      {"[[ -o foo ]]", false, false, true, true},
+      {"[[ x > y", true, false, false, false},
+      {"[[ x > y ]]", false, false, true, true},
+      {"[[ -v $x", true, false, false, false},
+      {"[[ -v $x ]]", false, false, true, true},
+      {"[[ x == $y", true, false, false, false},
+      {"[[ x == $y ]]", false, false, true, true},
+      {"[[ x =~ a", true, false, false, false},
+      {"[[ x =~ a ]]", false, false, true, true},
+      {"[[ x =~ a && b", true, false, false, false},
+      {"[[ x =~ a && b ]]", false, false, true, true},
+      {"[[ x =~ (a) ]]", true, false, false, false},
+      {"[[ x =~ ]]", true, false, false, false},
+      {"[[ x =~ ]] ", false, true, false, false},
+      {"[[ x y ]]", false, true, false, false},
+  };
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  shell_parse_result_t result;
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].source;
+    size_t n = strlen(source);
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, n, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.type == SHELL_TOKEN_CONDITIONAL_COMMAND &&
+          token.start == source && token.length == n);
+    if (state.in_conditional != cases[i].open ||
+        state.conditional_invalid != cases[i].invalid) {
+      fprintf(stderr, "conditional framing state: %s (%d %d)\n", source,
+              state.in_conditional, state.conditional_invalid);
+      ok = false;
+    }
+    CHECK(!shell_tokenizer_next(&state, &token) &&
+          token.type == SHELL_TOKEN_END && !state.heredoc_error);
+    CHECK(shell_parse_fast(source, n, &limits, &result) ==
+          (cases[i].admitted ? SHELL_OK : SHELL_EPARSE));
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, n, &commands, &count);
+    bool correct = cases[i].diagnostic
+                       ? status == SHELL_TOKENIZE_OK && count == 1 &&
+                             commands[0].ends_group == !cases[i].open
+                       : status == SHELL_TOKENIZE_EPARSE && !commands && !count;
+    shell_commands_free(commands, count);
+    CHECK(correct);
+  }
+  /* A proven unsupported envelope must not swallow a following command. */
+  static const char followed[] = "[[ -o foo ]]; echo";
+  shell_tokenizer_state_t state;
+  shell_token_t token;
+  CHECK(shell_tokenizer_init(&state, followed, sizeof(followed) - 1, NULL));
+  CHECK(shell_tokenizer_next(&state, &token) &&
+        token.type == SHELL_TOKEN_CONDITIONAL_COMMAND && !state.in_conditional);
+  CHECK(shell_tokenizer_next(&state, &token) &&
+        token.type == SHELL_TOKEN_SEMICOLON);
+  CHECK(shell_tokenizer_next(&state, &token) && token.length == 4 &&
+        memcmp(token.start, "echo", 4) == 0);
+  return ok;
+}
+
 /* A conditional opener retains its complete logical spelling at EOF. */
 static bool audit_conditional_opener_eof(void) {
   static const char *const sources[] = {"[[", "[[\\\n", "[\\\n["};
@@ -15184,6 +15258,8 @@ int main(void) {
       {"compound assignment prefix retained",
        compound_assignment_prefix_retained},
       {"loop pathname word roles", loop_pathname_word_roles},
+      {"unsupported conditional closing state",
+       unsupported_conditional_closing_state},
       {"empty compound pipeline background",
        empty_compound_pipeline_background},
       {"round18 conditional single quote", round18_conditional_single_quote},
