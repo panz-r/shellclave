@@ -30432,6 +30432,64 @@ static bool dep_sair_validate_command_ops(const shell_dep_graph_t *g,
   return cursor == i;
 }
 
+/* Verify loop values independently of the assignment table. A dynamic
+ * header has one complete snapshot per lexical visit, taken before its
+ * first assignment. Subsequent assignments consume that snapshot in order;
+ * literal lists consume their actual source words. */
+typedef struct {
+  bool active, broken;
+  size_t word_cursor;
+  uint32_t snapshot_next, snapshot_end, visits;
+} dep_sair_loop_state_t;
+
+static SHELL_NONNULL(1, 2, 3) bool dep_sair_loop_complete(
+    const char *source, const shell_loop_span_t *owner,
+    const dep_sair_loop_state_t *state) {
+  if (!state->active || state->broken)
+    return true;
+  if (!owner->literal)
+    return state->snapshot_next == state->snapshot_end;
+  size_t start, end;
+  return shell_tokenizer_for_list_word(source, owner->words_end,
+                                       state->word_cursor, &start, &end) &&
+         start == end;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_sair_loop_assignment(
+    const shell_dep_graph_t *g, const shell_loop_span_t *owner,
+    dep_sair_loop_state_t *state, const shell_dep_scalar_assignment_t *event) {
+  if (state->broken || ++state->visits > DEP_SCRIPT_UNROLL_LIMIT)
+    return false;
+  if (owner->literal) {
+    size_t start, end, decoded;
+    dep_sair_value_check_t check = {
+        .bytes = event->value, .length = event->value_len, .matches = true};
+    if (!shell_tokenizer_for_list_word(g->sair_source, owner->words_end,
+                                       state->word_cursor, &start, &end) ||
+        start == end ||
+        shell_process_visit_word_value(g->sair_source + start, end - start,
+                                       dep_sair_validate_byte, &check,
+                                       &decoded) != SHELL_PROCESS_OK ||
+        !check.matches || decoded != event->value_len)
+      return false;
+    state->word_cursor = end;
+    return true;
+  }
+  while (state->snapshot_next < state->snapshot_end &&
+         g->sair_operations[state->snapshot_next].kind ==
+             SHELL_SAIR_SCALAR_READ)
+    ++state->snapshot_next;
+  if (state->snapshot_next == state->snapshot_end)
+    return false;
+  const shell_sair_operation_t *value =
+      &g->sair_operations[state->snapshot_next++];
+  return value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+         value->value_kind == SHELL_SAIR_VALUE_EXACT &&
+         value->value_len == event->value_len &&
+         shell_source_work_charge(event->value_len) &&
+         !memcmp(value->value, event->value, event->value_len);
+}
+
 static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                                          shell_dep_graph_validation_t *result,
                                          uint32_t command_count,
@@ -30536,6 +30594,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
   uint32_t last_command_op = UINT32_MAX;
   bool seen_case = false, seen_abstract_case = false;
   size_t selected_arm[SHELL_MAX_GROUPS];
+  dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
   for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
     selected_arm[i] = SIZE_MAX;
   for (uint32_t i = 0; i < graph->sair_operation_count && result->valid; ++i) {
@@ -30544,6 +30603,19 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
     bool ok = true;
     for (size_t j = 0; j < span_count; ++j) {
       const shell_loop_span_t *owner = &spans[j];
+      if (owner->kind == SHELL_LOOP_FOR_LIST) {
+        dep_sair_loop_state_t *state = &loop_state[j];
+        if (op->source_offset < owner->start ||
+            op->source_offset >= owner->end) {
+          if (state->active) {
+            ok &= dep_sair_loop_complete(graph->sair_source, owner, state);
+            state->active = state->broken = false;
+          }
+        } else if (op->source_offset >= owner->body_start &&
+                   op->source_offset < owner->body_end) {
+          ok &= state->active && !state->broken;
+        }
+      }
       if (owner->kind != SHELL_LOOP_CASE)
         continue;
       if (op->source_offset < owner->start || op->source_offset >= owner->end) {
@@ -30613,6 +30685,66 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                                            dep_sair_validate_byte, &name,
                                            &decoded) == SHELL_PROCESS_OK &&
             name.matches && decoded == event->name_len;
+      size_t owner = 0;
+      while (owner < span_count &&
+             (spans[owner].kind != SHELL_LOOP_FOR_LIST ||
+              spans[owner].name_start != op->source_offset ||
+              spans[owner].name_end - spans[owner].name_start !=
+                  op->source_length))
+        ++owner;
+      if (owner == span_count) {
+        ok = false;
+        break;
+      }
+      const shell_loop_span_t *loop = &spans[owner];
+      dep_sair_loop_state_t *state = &loop_state[owner];
+      uint32_t first = dep_sair_command_prefix(graph, i);
+      if (!state->active) {
+        state->active = true;
+        state->word_cursor = loop->words_start;
+        state->snapshot_next = first;
+        state->snapshot_end = i;
+        ok &= loop->literal ? first == i : first != i;
+        size_t word_cursor = loop->words_start;
+        for (uint32_t cursor = first; ok && cursor < i; ++cursor) {
+          uint32_t read_start = cursor;
+          while (cursor < i &&
+                 graph->sair_operations[cursor].kind == SHELL_SAIR_SCALAR_READ)
+            ++cursor;
+          if (cursor == i) {
+            ok = false;
+            break;
+          }
+          const shell_sair_operation_t *value = &graph->sair_operations[cursor];
+          size_t start, end;
+          uint32_t actual_first;
+          ok =
+              value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+              value->value_kind == SHELL_SAIR_VALUE_EXACT &&
+              value->before_ordinal == op->before_ordinal &&
+              dep_sair_validate_word_reads(graph, cursor, &actual_first) &&
+              actual_first == read_start &&
+              shell_tokenizer_for_list_word(graph->sair_source, loop->words_end,
+                                            word_cursor, &start, &end) &&
+              start != end && value->source_offset == start &&
+              value->source_length == end - start;
+          if (ok)
+            word_cursor = end;
+        }
+        if (ok && !loop->literal) {
+          size_t start, end;
+          ok =
+              shell_tokenizer_for_list_word(graph->sair_source, loop->words_end,
+                                            word_cursor, &start, &end) &&
+              start == end;
+        }
+      } else {
+        ok &= first == i;
+      }
+      if (!ok || !dep_sair_loop_assignment(graph, loop, state, event)) {
+        ok = false;
+        break;
+      }
       uint32_t variable = event->variable_index;
       bindings[variable].word.first = event->value;
       bindings[variable].word.first_length = event->value_len;
@@ -30805,6 +30937,9 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
               dep_token_static_equals(
                   &name, op->detail == SHELL_SAIR_TRANSFER_BREAK ? "break"
                                                                  : "continue");
+        if (ok && owner->kind == SHELL_LOOP_FOR_LIST &&
+            op->detail == SHELL_SAIR_TRANSFER_BREAK)
+          loop_state[owner - spans].broken = true;
       }
       break;
     default:
@@ -30815,6 +30950,10 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       dep_validation_error(result, "inconsistent SAIR operation %u (kind %u)",
                            i, op->kind);
   }
+  for (size_t j = 0; j < span_count && result->valid; ++j)
+    if (spans[j].kind == SHELL_LOOP_FOR_LIST &&
+        !dep_sair_loop_complete(graph->sair_source, &spans[j], &loop_state[j]))
+      dep_validation_error(result, "incomplete SAIR loop assignment history");
   if (commands != command_count ||
       assignment != graph->scalar_assignment_count || seen_case != case_graph ||
       seen_abstract_case != abstract_case || shell_source_work_exhausted() ||
