@@ -5,7 +5,7 @@
 /* Hard variants end at the concrete parser's current `end`. Soft variants
  * still see the following connector or enclosing ')' as lookahead. A small
  * group's counted dispatch preserves that lookahead if it falls back to the
- * general grammar. All eight states fit in the chart/visited byte per interval.
+ * general grammar. All eight states fit in one byte per interval.
  */
 enum {
   PROJECT_TERM = 1,
@@ -26,13 +26,9 @@ typedef struct {
 typedef struct {
   shell_builtin_test_word_t words[SHELL_DEP_MAX_TOKENS];
   shell_test_program_t *program;
-  uint8_t *chart, *visited;
+  uint8_t *chart, *reached;
   size_t count, stride;
 } test_projection_t;
-
-static SHELL_NONNULL(1) void project_visit(test_projection_t *p,
-                                           test_projection_ref_t ref,
-                                           bool collect);
 
 static SHELL_NONNULL(1) void project_comparison(test_projection_t *p,
                                                 size_t op) {
@@ -75,9 +71,9 @@ static SHELL_NONNULL(1) void project_rule(
   if (roles)
     p->program->operand_roles[operand] |= roles;
   if (a.kind)
-    project_visit(p, a, true);
+    p->reached[a.first * p->stride + a.last] |= (uint8_t)a.kind;
   if (b.kind)
-    project_visit(p, b, true);
+    p->reached[b.first * p->stride + b.last] |= (uint8_t)b.kind;
 }
 
 /* Bash searches for a small group's closer from its second interior word.
@@ -113,12 +109,6 @@ static SHELL_NONNULL(1) void project_visit(test_projection_t *p,
   bool hard_end = ref.kind >= PROJECT_HARD_TERM;
   unsigned kind = hard_end ? ref.kind >> 4 : ref.kind;
   test_projection_ref_t none = {0};
-  if (collect) {
-    uint8_t *visited = &p->visited[first * p->stride + last];
-    if ((*visited & ref.kind) || !project_has(p, ref))
-      return;
-    *visited |= (uint8_t)ref.kind;
-  }
   if (kind == PROJECT_COUNTED) {
     shell_test_dispatch_t dispatch =
         shell_test_dispatch(p->words + first, count, p->count >= 4);
@@ -264,7 +254,7 @@ static SHELL_NONNULL(1) bool project_program(shell_test_program_t *program,
          program->word_count * sizeof(*program->operand_roles));
   test_projection_t projection = {.program = program,
                                   .chart = chart,
-                                  .visited = chart + cells,
+                                  .reached = chart + cells,
                                   .count = count,
                                   .stride = stride};
   for (size_t i = 0; i < count; ++i) {
@@ -286,9 +276,24 @@ static SHELL_NONNULL(1) bool project_program(shell_test_program_t *program,
             &projection,
             (test_projection_ref_t){kinds[kind], first, first + length}, false);
   test_projection_ref_t root = {PROJECT_HARD_COUNTED, 0, count};
-  if (project_has(&projection, root))
-    project_visit(&projection, root, true);
-  else
+  if (project_has(&projection, root)) {
+    projection.reached[count] = PROJECT_HARD_COUNTED;
+    /* A rule reaches a shorter interval or an earlier kind within the same
+     * interval. Reverse the chart's construction order to visit every
+     * reachable state after all its parents. */
+    for (size_t length = count + 1; length-- > 0;)
+      for (size_t first = 0; first + length <= count; ++first) {
+        size_t last = first + length;
+        size_t cell = first * stride + last;
+        if (!projection.reached[cell])
+          continue;
+        for (size_t kind = sizeof(kinds) / sizeof(*kinds); kind-- > 0;)
+          if (projection.reached[cell] & kinds[kind])
+            project_visit(&projection,
+                          (test_projection_ref_t){kinds[kind], first, last},
+                          true);
+      }
+  } else
     program->proven_error = true;
   shell_source_scratch_release(mark);
   return true;

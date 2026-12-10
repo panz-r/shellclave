@@ -10,6 +10,13 @@ execute_process(
   COMMAND "${CMAKE_COMMAND}" -E env "BASH_ENV=" "ENV=" "PATH=" "LC_ALL=C"
           "${SHELLCLAVE_BASH}" --noprofile --norc -p -c [=[
 set -e
+# These proofs allocate specific descriptors: {fd} takes the lowest free one
+# at or above 10, and read -u11 needs 11. A test runner can hand down
+# descriptors of its own, so the fixture closes everything at or above 10
+# before proving anything about the ones Bash opens.
+for ((fd = 10; fd < 64; fd++)); do
+  exec {fd}<&- 2>/dev/null || :
+done
 (
   exec 3<&- 11<<<inherited
   read -u11 value {fd}<<<payload

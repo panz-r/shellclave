@@ -12,8 +12,8 @@ extern "C" {
 #endif
 
 /**
- * Fast shell parser: zero-copy ranges in a fixed-size result. It performs no
- * dynamic allocation. See shell_tokenizer_full.h for allocating tokenization.
+ * The fast shell parser writes zero-copy ranges into a caller-owned,
+ * fixed-size result. Traversal can allocate temporary storage.
  *
  * Threads: Shellsplit keeps its parse state per thread, so distinct threads
  * may parse concurrently. Results, drafts and workspaces belong to the caller
@@ -36,6 +36,7 @@ typedef enum {
   SHELL_EINPUT = -1, // Invalid input
   SHELL_ETRUNC = -2, // Truncated - caller should use fallback
   SHELL_EPARSE = -3, // Parse error
+  SHELL_ENOMEM = -4, // Temporary parser storage could not be allocated
 } shell_error_t;
 
 /**
@@ -414,10 +415,12 @@ typedef struct {
 /* --- FAST PARSER API --- */
 
 /**
- * Fast shell command parser - zero-copy, no malloc
+ * Fast shell command parser with zero-copy results
  *
  * Parses command string and extracts subcommand ranges.
- * Uses caller-provided result buffer - no dynamic allocation.
+ * Writes ranges into the caller-provided result buffer and borrows the input.
+ * Nested source traversal may allocate temporary frames, released before
+ * return.
  *
  * @param cmd       Input command string
  * @param cmd_len   Length of command string
@@ -433,10 +436,12 @@ typedef struct {
  * normalization is performed. Only backslash-LF is a continuation.
  * Zero-length input and input over UINT32_MAX bytes are SHELL_EINPUT, with an
  * empty result whose status is SHELL_STATUS_ERROR. Truncation returns
- * SHELL_ETRUNC and sets SHELL_STATUS_TRUNCATED. Range/output exhaustion can
- * retain completed ranges. Syntax-analysis exhaustion, including conditional
- * expression limits, leaves ranges and groups empty because no structural
- * prefix is qualified. In strict_mode, complete-source syntax validation
+ * SHELL_ETRUNC and sets SHELL_STATUS_TRUNCATED. A temporary traversal
+ * allocation failure returns SHELL_ENOMEM with an empty error result.
+ * Range/output exhaustion can retain completed ranges. Syntax-analysis
+ * exhaustion, including conditional expression limits, leaves ranges and
+ * groups empty because no structural prefix is qualified. In strict_mode,
+ * complete-source syntax validation
  * precedes range/group capacity checks: a malformed suffix is SHELL_EPARSE, not
  * SHELL_ETRUNC. Non-strict parsing retains diagnostic tolerance for unfinished
  * source; its ranges are not a guarantee that the source can be modeled

@@ -14,7 +14,7 @@
  * Design principles:
  * - Zero-copy: tokens point into original input string
  * - Bounded memory: caller provides output buffer with limits
- * - No dynamic allocation
+ * - Temporary traversal frames can use heap storage
  */
 
 #ifndef SHELL_DEPGRAPH_H
@@ -75,7 +75,8 @@ typedef enum {
    * source-scratch reservation overflowed. Workspace supports compound-group
    * descriptor snapshots, descriptor-route resolution and source analysis,
    * including compiled conditional programs, pattern evaluation and
-   * builtin-test programs. */
+   * builtin-test programs. This status also covers failure to allocate
+   * temporary traversal frames. */
   SHELL_DEP_EWORKSPACE = -4,
   /* The expansion callback failed or returned malformed canonical bytes. */
   SHELL_DEP_EEXPAND = -5,
@@ -357,7 +358,8 @@ typedef enum {
  * and lifetimes appropriate to their roles; no writable span may overlap a
  * borrowed input or another writable object. A NULL, misaligned, or undersized
  * workspace causes (for nonempty executable source, including cd)
- * SHELL_DEP_EWORKSPACE rather than a hidden allocation. Storage aliasing is
+ * SHELL_DEP_EWORKSPACE. Heap traversal storage cannot substitute for the
+ * required workspace. Storage aliasing is
  * invalid API use and is not checked at runtime.
  */
 typedef struct {
@@ -1817,7 +1819,10 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_or_source(
  * Output storage must not overlap input, workspace or other output storage.
  * Source, names, exact values, cases and all used arenas must remain alive
  * and immutable while any resulting graph is used. Do not move cases:
- * each graph borrows its own facts array. No allocation or execution. */
+ * each graph borrows its own facts array. Nothing is executed, and no
+ * storage becomes the library's: graphs and facts are caller-owned output.
+ * Building them takes temporary traversal frames, which may use heap
+ * storage; a failed allocation is SHELL_DEP_EWORKSPACE. */
 #define SHELL_DEP_ENTRY_MAX_PARTITIONS 3u
 
 typedef struct {

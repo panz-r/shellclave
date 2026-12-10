@@ -546,18 +546,22 @@ shell_transform_status_t
 shell_transform_command(const shell_command_t *cmd,
                         const shell_transform_limits_t *limits,
                         shell_transformed_command_t **transformed_cmd) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *transformed_cmd = NULL;
   const shell_token_t *first = &cmd->tokens[0];
   const char *source = first->start - (first->position - cmd->start_pos);
   size_t length = cmd->end_pos - cmd->start_pos;
-  if (!shell_source_operation_begin_owned(source, length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, source, length))
     return SHELL_TRANSFORM_ENOMEM;
   shell_transform_status_t status =
       transform_command_body(cmd, limits, transformed_cmd);
-  if (transform_scan_exhausted()) {
+  bool allocation_failed = shell_source_allocation_failed();
+  if (allocation_failed || transform_scan_exhausted()) {
     shell_transformed_command_free(*transformed_cmd);
     *transformed_cmd = NULL;
-    status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+    status = allocation_failed ? SHELL_TRANSFORM_ENOMEM
+                               : SHELL_TRANSFORM_EOUTPUT_LIMIT;
   }
   shell_source_operation_end();
   return status;
@@ -650,18 +654,23 @@ shell_transform_command_line(const char *command_line, size_t command_length,
                              const shell_transform_limits_t *limits,
                              shell_transformed_command_t ***transformed_cmds,
                              size_t *transformed_count) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *transformed_cmds = NULL;
   *transformed_count = 0;
-  if (!shell_source_operation_begin_owned(command_line, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
+                                          command_length))
     return SHELL_TRANSFORM_ENOMEM;
   shell_transform_status_t status =
       transform_command_line(command_line, command_length, limits,
                              transformed_cmds, transformed_count);
-  if (shell_source_work_exhausted()) {
+  bool allocation_failed = shell_source_allocation_failed();
+  if (allocation_failed || shell_source_work_exhausted()) {
     shell_transformed_command_list_free(*transformed_cmds, *transformed_count);
     *transformed_cmds = NULL;
     *transformed_count = 0;
-    status = SHELL_TRANSFORM_EOUTPUT_LIMIT;
+    status = allocation_failed ? SHELL_TRANSFORM_ENOMEM
+                               : SHELL_TRANSFORM_EOUTPUT_LIMIT;
   }
   shell_source_operation_end();
   return status;

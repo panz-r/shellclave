@@ -1021,70 +1021,102 @@ static SHELL_NONNULL(1, 2) uint32_t
   return dep_allocation_key_slot(journal, &key, create);
 }
 
+typedef struct dep_process_guard_frame {
+  struct dep_process_guard_frame *next;
+  shell_source_stack_mark_t mark;
+  const dep_process_guard_t *guard;
+  uint32_t key;
+} dep_process_guard_frame_t;
+
 /* One source operand makes one decision per version. Parent guards dominate
- * nested operands; repeated substitutions and indexed replay reuse that
+ * nested operands; repeated substitutions and loop iterations reuse that
  * decision instead of independently forking or reviving a skipped pipe. */
 static SHELL_NONNULL(1, 2, 3) bool dep_process_guard_prepare(
     dep_route_state_t *state, dep_route_journal_t *journal,
     const dep_process_guard_t *guard) {
-  uint32_t key = dep_process_guard_key(journal, guard, true);
-  if (key == SHELL_DEP_FD_NONE)
-    return false;
-  dep_route_iterator_t iterator = dep_route_iterator(state);
-  uint32_t root;
-  bool pending = false, mixed = false;
-  while (dep_route_next(&iterator, journal, &root)) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
-    dep_route_state_t one = dep_route_state_single(root);
-    dep_route_set_t fact = dep_fd_raw_fact(&one, journal, dep_fd_numeric(key),
-                                           DEP_FD_ACCESS_PROCESS_SLOT);
-    pending |= !fact.count;
-    mixed |= fact.count > 1;
-  }
-  if (!pending && !mixed)
-    return true;
-  uint32_t parent_key = SHELL_DEP_FD_NONE;
-  if (pending && guard->parent) {
-    if (!dep_process_guard_prepare(state, journal, guard->parent))
-      return false;
-    parent_key = dep_process_guard_key(journal, guard->parent, false);
-  }
-  dep_route_state_t result = {0};
-  bool first = true;
-  iterator = dep_route_iterator(state);
-  while (dep_route_next(&iterator, journal, &root)) {
-    dep_route_state_t one = dep_route_state_single(root);
-    dep_route_set_t fact = dep_fd_raw_fact(&one, journal, dep_fd_numeric(key),
-                                           DEP_FD_ACCESS_PROCESS_SLOT);
-    bool parent = fact.count || !guard->parent ||
-                  dep_fd_raw_fact(&one, journal, dep_fd_numeric(parent_key),
-                                  DEP_FD_ACCESS_PROCESS_SLOT)
-                      .routes[0]
-                      .value;
-    unsigned count = fact.count ? fact.count : parent ? 2 : 1;
-    for (unsigned choice = 0; choice < count; choice++) {
+  shell_source_stack_mark_t root_mark = shell_source_stack_mark();
+  dep_process_guard_frame_t *frames = NULL;
+  for (const dep_process_guard_t *current = guard; current;
+       current = current->parent) {
+    uint32_t key = dep_process_guard_key(journal, current, true);
+    if (key == SHELL_DEP_FD_NONE)
+      goto failed;
+    dep_route_iterator_t iterator = dep_route_iterator(state);
+    uint32_t root;
+    bool pending = false, mixed = false;
+    while (dep_route_next(&iterator, journal, &root)) {
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
-      dep_route_state_t branch = one;
-      if (fact.count != 1) {
-        dep_route_set_t decision = {.ready = true};
-        dep_route_set_set(
-            &decision,
-            (dep_fd_route_t){DEP_ROUTE_INHERITED,
-                             fact.count ? fact.routes[choice].value : choice});
-        if (!dep_route_state_store_access(&branch, journal, dep_fd_numeric(key),
-                                          DEP_FD_ACCESS_PROCESS_SLOT, decision))
-          return false;
-      }
-      if (first) {
-        result = branch;
-        first = false;
-      } else if (!dep_route_state_add_root(&result, journal, branch.root))
-        return false;
+      dep_route_state_t one = dep_route_state_single(root);
+      dep_route_set_t fact = dep_fd_raw_fact(&one, journal, dep_fd_numeric(key),
+                                             DEP_FD_ACCESS_PROCESS_SLOT);
+      pending |= !fact.count;
+      mixed |= fact.count > 1;
     }
+    if (!pending && !mixed)
+      break;
+    shell_source_stack_mark_t mark = shell_source_stack_mark();
+    dep_process_guard_frame_t *frame = shell_source_stack_push(
+        sizeof(*frame), _Alignof(dep_process_guard_frame_t));
+    if (!frame)
+      goto failed;
+    *frame = (dep_process_guard_frame_t){frames, mark, current, key};
+    frames = frame;
+    if (!pending || !current->parent)
+      break;
   }
-  dep_route_state_inherit(&result, state);
-  *state = result;
+  while (frames) {
+    const dep_process_guard_t *current = frames->guard;
+    uint32_t key = frames->key;
+    uint32_t parent_key =
+        current->parent ? dep_process_guard_key(journal, current->parent, false)
+                        : SHELL_DEP_FD_NONE;
+    dep_route_state_t result = {0};
+    bool first = true;
+    dep_route_iterator_t iterator = dep_route_iterator(state);
+    uint32_t root;
+    while (dep_route_next(&iterator, journal, &root)) {
+      dep_route_state_t one = dep_route_state_single(root);
+      dep_route_set_t fact = dep_fd_raw_fact(&one, journal, dep_fd_numeric(key),
+                                             DEP_FD_ACCESS_PROCESS_SLOT);
+      bool parent = fact.count || !current->parent ||
+                    dep_fd_raw_fact(&one, journal, dep_fd_numeric(parent_key),
+                                    DEP_FD_ACCESS_PROCESS_SLOT)
+                        .routes[0]
+                        .value;
+      unsigned count = fact.count ? fact.count : parent ? 2 : 1;
+      for (unsigned choice = 0; choice < count; choice++) {
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
+        dep_route_state_t branch = one;
+        if (fact.count != 1) {
+          dep_route_set_t decision = {.ready = true};
+          dep_route_set_set(
+              &decision, (dep_fd_route_t){DEP_ROUTE_INHERITED,
+                                          fact.count ? fact.routes[choice].value
+                                                     : choice});
+          if (!dep_route_state_store_access(
+                  &branch, journal, dep_fd_numeric(key),
+                  DEP_FD_ACCESS_PROCESS_SLOT, decision))
+            goto failed;
+        }
+        if (first) {
+          result = branch;
+          first = false;
+        } else if (!dep_route_state_add_root(&result, journal, branch.root))
+          goto failed;
+      }
+    }
+    dep_route_state_inherit(&result, state);
+    *state = result;
+    shell_source_stack_mark_t mark = frames->mark;
+    frames = frames->next;
+    shell_source_stack_rewind(mark);
+  }
+  shell_source_stack_rewind(root_mark);
   return true;
+
+failed:
+  shell_source_stack_rewind(root_mark);
+  return false;
 }
 
 /* Keep versions in which no enclosing operand guard proves the substitution
@@ -7803,16 +7835,14 @@ bool shellsplit_test_process_guard_selection_contract(void *workspace) {
   return true;
 }
 
-bool shellsplit_test_process_partial_cleanup_contract(void *workspace) {
-  dep_route_workspace_t *w = workspace;
-  dep_test_fresh_workspace(workspace);
+static bool dep_test_process_partial_cleanup(dep_route_workspace_t *w,
+                                             dep_process_route_map_t *map) {
   dep_route_journal_t *j = &w->journal;
-  dep_process_route_map_t map = {0};
-  map.first[0] = 1;
-  map.track[0] = true;
-  map.entries[0] =
+  map->first[0] = 1;
+  map->track[0] = true;
+  map->entries[0] =
       (dep_process_route_t){.position = 8, .source = "pipe", .temporary = true};
-  dep_parse_context_t context = {.process_routes = &map};
+  dep_parse_context_t context = {.process_routes = map};
   dep_fd_op_t op = {.pos = 8, .fd_name = "pipe"};
   uint32_t key = dep_process_key(j, &op, true);
   dep_route_state_t left = {0}, right = {0};
@@ -7838,6 +7868,18 @@ bool shellsplit_test_process_partial_cleanup_contract(void *workspace) {
                             12) &&
          dep_test_has_route(&left, j, 10, DEP_FD_ACCESS_WRITE, DEP_ROUTE_CLOSED,
                             UINT32_MAX);
+}
+
+bool shellsplit_test_process_partial_cleanup_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  /* The map's tables are traversal storage that the parser allocates. This
+   * contract builds its own one-node map and releases it with the walk. */
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  dep_process_route_map_t map;
+  bool held = dep_process_route_map_allocate(&map, 1, 1, 8) &&
+              dep_test_process_partial_cleanup(workspace, &map);
+  shell_source_stack_rewind(mark);
+  return held;
 }
 
 bool shellsplit_test_snapshot_sweep_work_contract(void *workspace) {
@@ -7936,19 +7978,17 @@ bool shellsplit_test_process_pending_join_contract(void *workspace) {
   return !dep_fd_join(&joined, &pending, j);
 }
 
-bool shellsplit_test_process_guard_retirement_contract(void *workspace) {
-  dep_route_workspace_t *w = workspace;
-  dep_test_fresh_workspace(workspace);
+static bool dep_test_process_guard_retirement(dep_route_workspace_t *w,
+                                              dep_process_route_map_t *map) {
   dep_route_journal_t *j = &w->journal;
   dep_process_guard_t parent = {.source = "parent", .depth = 1};
   dep_process_guard_t child = {
       .source = "child", .parent = &parent, .depth = 2};
-  dep_process_route_map_t map = {0};
-  map.first[0] = 1;
-  map.track[0] = true;
-  map.entries[0] = (dep_process_route_t){
+  map->first[0] = 1;
+  map->track[0] = true;
+  map->entries[0] = (dep_process_route_t){
       .position = 8, .source = "pipe", .temporary = true, .guard = &child};
-  dep_parse_context_t context = {.process_routes = &map};
+  dep_parse_context_t context = {.process_routes = map};
   uint32_t pk = dep_process_guard_key(j, &parent, true);
   dep_route_state_t one = {0};
   if (!dep_test_store_word(&one, j, pk, DEP_FD_ACCESS_PROCESS_SLOT,
@@ -7969,6 +8009,16 @@ bool shellsplit_test_process_guard_retirement_contract(void *workspace) {
          !dep_fd_raw_fact(&one, j, dep_fd_numeric(pk),
                           DEP_FD_ACCESS_PROCESS_SLOT)
               .count;
+}
+
+bool shellsplit_test_process_guard_retirement_contract(void *workspace) {
+  dep_test_fresh_workspace(workspace);
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  dep_process_route_map_t map;
+  bool held = dep_process_route_map_allocate(&map, 1, 1, 8) &&
+              dep_test_process_guard_retirement(workspace, &map);
+  shell_source_stack_rewind(mark);
+  return held;
 }
 
 bool shellsplit_test_collection_census_work_contract(void *workspace) {

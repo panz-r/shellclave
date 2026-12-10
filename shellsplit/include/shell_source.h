@@ -156,58 +156,58 @@ typedef struct {
   bool header_complete, body_started, complete, delimiter_prefix;
 } shell_source_heredoc_t;
 
-/* Fixed-capacity retained product. Allocate separately from small call stacks;
- * no heap allocation is performed by shell_parse_draft(). Source spans borrow
- * the caller's immutable input for the result lifetime. Retain the returned
- * status alongside this product; record presence alone is not qualification.
- * prefix describes EXACTLY source[0..prefix_length), with strict syntax
- * established, and can be
- * passed unchanged to shell_dep_graph_parse_with_fast(). Zero prefix length
- * means there is no graph input. A syntactically qualified prefix can still
- * contain unsupported semantics, which graph construction rejects normally.
- * tail_start marks the unqualified tail, possibly including leading trivia.
- * incomplete_at locates its unfinished word, operator, or group (not
- * necessarily the quote character inside that word); need distinguishes its
- * missing grammar.
- * After a closed compound, an EOF numeric or {name} redirector prefix can
- * still acquire its operator. The compound then remains incomplete, with
- * no invented words, child groups or redirect records; closed children and
- * existing redirects remain intact. NEEDS_REDIRECT locates that prefix, or
- * NEEDS_ESCAPE locates a final backslash awaiting LF. Received whitespace,
- * invalid identifier spelling or numeric overflow commits an invalid tail.
- * A non-heredoc redirect with no operand marks its header incomplete and needs
- * a redirect word at received EOF, not an invented substitution. A committed
- * newline, separator or comment before that word makes the draft INVALID.
- * INVALID is a proven grammar error in a context the parser can classify.
- * UNSUPPORTED leaves syntax unclassified, rather than asserting validity.
- * This includes standalone empty negation and compound-array assignments in
- * lexical assignment/declaration positions. A compound-array form in an
- * ordinary argument or redirect-operand position is instead a grammar error.
- * Leading indexed assignments retain their balanced subscript and whole RHS as
- * one word, including subscript spaces/operators and quoted/expanded values.
- * Parameter and process substitutions own their internal brackets and
- * parentheses. Thus a[1 + 2]=x a=(y) is UNSUPPORTED, not a misplaced argument.
- * The framing is lexical, not subscript evaluation: fully framed indexed
- * assignments can be COMPLETE while semantic consumers reject their
- * unsupported array execution semantics.
- * Unresolved leading indexed candidates such as a[1 + ( are UNSUPPORTED,
- * not proven syntax errors; array recovery does not qualify a prefix.
- * A final backslash after the subscript can still join a following assignment
- * operator through a physical continuation and remains unclassified too.
- * Array-looking text in ordinary argument/redirect positions and scalar-looking
- * declaration operands has ordinary word boundaries: declare a[1 + 2]=x
- * contains four words. Compound-array declaration syntax remains UNSUPPORTED.
- * A later &>> after a leading redirect and before any assignment or command
- * word has Bash's special subscript lexing. Unresolved subscripts and balanced
- * subscripts that would cross ordinary redirect-word boundaries are
- * UNSUPPORTED rather than qualifying incorrectly framed records.
- * Document fragments do not reopen command positions:
- * : <<<x { has a literal brace argument, not a group opener.
+/* Caller-owned, fixed-capacity result. Allocate separately from small call
+ * stacks. Draft parsing can allocate temporary traversal storage. Source spans
+ * borrow the caller's immutable input for the result lifetime. Retain the
+ * returned status alongside this product; record presence alone is not
+ * qualification. prefix describes EXACTLY source[0..prefix_length), with strict
+ * syntax established, and can be passed unchanged to
+ * shell_dep_graph_parse_with_fast(). Zero prefix length means there is no graph
+ * input. A syntactically qualified prefix can still contain unsupported
+ * semantics, which graph construction rejects normally. tail_start marks the
+ * unqualified tail, possibly including leading trivia. incomplete_at locates
+ * its unfinished word, operator, or group (not necessarily the quote character
+ * inside that word); need distinguishes its missing grammar. After a closed
+ * compound, an EOF numeric or {name} redirector prefix can still acquire its
+ * operator. The compound then remains incomplete, with no invented words, child
+ * groups or redirect records; closed children and existing redirects remain
+ * intact. NEEDS_REDIRECT locates that prefix, or NEEDS_ESCAPE locates a final
+ * backslash awaiting LF. Received whitespace, invalid identifier spelling or
+ * numeric overflow commits an invalid tail. A non-heredoc redirect with no
+ * operand marks its header incomplete and needs a redirect word at received
+ * EOF, not an invented substitution. A committed newline, separator or comment
+ * before that word makes the draft INVALID. INVALID is a proven grammar error
+ * in a context the parser can classify. UNSUPPORTED leaves syntax unclassified,
+ * rather than asserting validity. This includes standalone empty negation and
+ * compound-array assignments in lexical assignment/declaration positions. A
+ * compound-array form in an ordinary argument or redirect-operand position is
+ * instead a grammar error. Leading indexed assignments retain their balanced
+ * subscript and whole RHS as one word, including subscript spaces/operators and
+ * quoted/expanded values. Parameter and process substitutions own their
+ * internal brackets and parentheses. Thus a[1 + 2]=x a=(y) is UNSUPPORTED, not
+ * a misplaced argument. The framing is lexical, not subscript evaluation: fully
+ * framed indexed assignments can be COMPLETE while semantic consumers reject
+ * their unsupported array execution semantics. Unresolved leading indexed
+ * candidates such as a[1 + ( are UNSUPPORTED, not proven syntax errors; array
+ * recovery does not qualify a prefix. A final backslash after the subscript can
+ * still join a following assignment operator through a physical continuation
+ * and remains unclassified too. Array-looking text in ordinary
+ * argument/redirect positions and scalar-looking declaration operands has
+ * ordinary word boundaries: declare a[1 + 2]=x contains four words.
+ * Compound-array declaration syntax remains UNSUPPORTED. A later &>> after a
+ * leading redirect and before any assignment or command word has Bash's special
+ * subscript lexing. Unresolved subscripts and balanced subscripts that would
+ * cross ordinary redirect-word boundaries are UNSUPPORTED rather than
+ * qualifying incorrectly framed records. Document fragments do not reopen
+ * command positions: : <<<x { has a literal brace argument, not a group opener.
  * Reserved time follows the reference Bash lexical context. After |, one LF
  * leaves time an ordinary command name; after |& and LF, or | and two LFs,
  * reserved time is misplaced pipeline syntax and the draft is INVALID.
  * INVALID_INPUT rejects embedded NUL. These outcomes and TRUNCATED clear
- * prefix qualification and every header's completeness.
+ * prefix qualification and every header's completeness. TRUNCATED also covers
+ * temporary traversal storage that could not be allocated at any draft
+ * stage: the strict validation of the qualified prefix, or a later draft
+ * stage that resumes the walk.
  *
  * Explaining a strict rejection: strict parsing reports only EPARSE, and keeps
  * no per-token bookkeeping to say why, so valid input pays nothing for
@@ -237,7 +237,9 @@ typedef struct shell_source_result {
 /* Source validation boundary for one immutable received draft, not an
  * incremental append state or an execution API. Required source is readable
  * for length bytes, including length zero; output is distinct writable storage
- * and need not be initialized. Unrepresentable lengths return TRUNCATED; NUL
+ * and need not be initialized. The result is about 230 KiB, so a caller whose
+ * native stack is constrained provides it in static or heap storage, not as
+ * an automatic variable. Unrepresentable lengths return TRUNCATED; NUL
  * returns INVALID_INPUT. Unsupported byte domains and grammar return
  * UNSUPPORTED, not a syntax-error claim. Distinguish append-repairable input
  * from a complete or invalid source. Retain complete top-level list units

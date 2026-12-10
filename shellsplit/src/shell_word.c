@@ -46,8 +46,10 @@ static SHELL_NONNULL(1, 5) shell_process_status_t
 /* Standalone allocating adapters need the same lexical backing as a complete
  * source parse. Internal semantic consumers already own their operation. */
 static shell_process_status_t finish_word_scope(shell_process_status_t status) {
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted())
+  if (shell_source_allocation_failed())
+    status = SHELL_PROCESS_ENOMEM;
+  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+           shell_source_structural_exhausted())
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   shell_source_operation_end();
   return status;
@@ -72,9 +74,12 @@ static bool visit_application_byte(unsigned char byte, size_t offset,
  */
 static bool begin_public_word_visit(const char *text, size_t length,
                                     shell_decoded_word_visitor_t visitor,
-                                    shell_source_index_t **index) {
+                                    shell_source_index_t **index,
+                                    max_align_t *storage,
+                                    size_t storage_words) {
   *index = NULL;
-  if (!shell_source_operation_begin_owned(text, length))
+  if (!shell_source_operation_begin_owned_with(text, length, storage,
+                                               storage_words))
     return false;
   if (visitor) {
     *index = malloc(sizeof(**index));
@@ -93,7 +98,11 @@ shell_visit_decoded_word(const char *text, size_t length,
                          size_t *decoded_length) {
   *decoded_length = 0;
   shell_source_index_t *index;
-  if (!begin_public_word_visit(text, length, visitor, &index))
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+  const size_t inline_storage_words =
+      sizeof inline_storage / sizeof *inline_storage;
+  if (!begin_public_word_visit(text, length, visitor, &index, inline_storage,
+                               inline_storage_words))
     return SHELL_PROCESS_ENOMEM;
   public_word_visitor_t visit = {visitor, context};
   shell_process_status_t status =
@@ -131,7 +140,11 @@ bool shell_visit_static_word(const char *text, size_t length,
                              void *context, size_t *decoded_length) {
   *decoded_length = 0;
   shell_source_index_t *index;
-  if (!begin_public_word_visit(text, length, visitor, &index))
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+  const size_t inline_storage_words =
+      sizeof inline_storage / sizeof *inline_storage;
+  if (!begin_public_word_visit(text, length, visitor, &index, inline_storage,
+                               inline_storage_words))
     return false;
   public_word_visitor_t visit = {visitor, context};
   /* This public predicate establishes that the entire span is one word,
@@ -203,8 +216,10 @@ shell_process_status_t shell_write_decoded_word(const char *text, size_t length,
                                                 char *destination,
                                                 size_t destination_size,
                                                 size_t *written) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *written = 0;
-  if (!shell_source_operation_begin_owned(text, length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, text, length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = finish_word_scope(write_decoded_word_body(
       text, length, destination, destination_size, written));
@@ -251,8 +266,10 @@ render_processed_word(const char *text, size_t length, char *destination,
 shell_process_status_t shell_measure_processed_word(const char *text,
                                                     size_t length,
                                                     size_t *processed_length) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *processed_length = 0;
-  if (!shell_source_operation_begin_owned(text, length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, text, length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = finish_word_scope(
       render_processed_word(text, length, NULL, 0, processed_length));
@@ -264,9 +281,11 @@ shell_process_status_t shell_measure_processed_word(const char *text,
 shell_process_status_t
 shell_write_processed_word(const char *text, size_t length, char *destination,
                            size_t destination_size, size_t *written) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *written = 0;
 
-  if (!shell_source_operation_begin_owned(text, length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, text, length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = finish_word_scope(render_processed_word(
       text, length, destination, destination_size, written));
@@ -314,9 +333,11 @@ static shell_process_status_t decode_word_body(const char *text, size_t length,
 shell_process_status_t shell_decode_word(const char *text, size_t length,
                                          char **decoded,
                                          size_t *decoded_length) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *decoded = NULL;
   *decoded_length = 0;
-  if (!shell_source_operation_begin_owned(text, length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, text, length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = finish_word_scope(
       decode_word_body(text, length, decoded, decoded_length));

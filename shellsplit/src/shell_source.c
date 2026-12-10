@@ -35,6 +35,12 @@ typedef struct {
   shell_source_draft_state_t grammar;
 } source_body_t;
 
+typedef struct {
+  shell_source_header_t headers[SHELL_SOURCE_MAX_HEADERS];
+  shell_source_heredoc_t heredocs[SHELL_SOURCE_MAX_HEREDOCS];
+  source_body_t root;
+} source_child_collection_storage_t;
+
 /* at is a root-relative position inside this body's source span. Collection
  * and projection preserve its first unfinished construct independently of
  * any child body's more local recovery needs. */
@@ -133,161 +139,335 @@ typedef enum {
   SOURCE_EXPANSION_CASE_SELECTOR,
 } source_expansion_context_t;
 
-static SHELL_NONNULL(1, 2) bool collect_expansions(
-    source_collector_t *collector, source_body_t *owner, size_t base,
+typedef enum {
+  SOURCE_EXPANSION_WALK_IDLE,
+  SOURCE_EXPANSION_WALK_SCAN,
+  SOURCE_EXPANSION_WALK_CLOSED_CHILD,
+  SOURCE_EXPANSION_WALK_RAW_OPEN_CHILD,
+  SOURCE_EXPANSION_WALK_OPEN_CHILD,
+  SOURCE_EXPANSION_WALK_DONE,
+  SOURCE_EXPANSION_WALK_FAILED,
+} source_expansion_walk_phase_t;
+
+typedef struct {
+  shell_source_substitution_scan_t scan;
+  source_body_t child;
+  source_body_t *owner;
+  size_t base, length, depth;
+  size_t child_length;
+  shell_source_draft_end_t child_end;
+  source_expansion_context_t context;
+  source_expansion_walk_phase_t phase;
+  shell_source_scan_status_t terminal;
+  shell_source_status_t child_status;
+  uint32_t headers, redirects, heredocs, header;
+  shell_redirect_word_t redirect_word;
+  shell_source_status_t previous_failure;
+  uint32_t previous_invalid_at;
+  bool previous_invalid_located;
+  bool unfinished, child_ready, raw_process_only;
+} source_expansion_walk_t;
+
+typedef enum {
+  SOURCE_EXPANSION_STEP_DONE,
+  SOURCE_EXPANSION_STEP_CHILD,
+  SOURCE_EXPANSION_STEP_FAILED,
+} source_expansion_step_t;
+
+typedef struct {
+  source_body_t *body;
+  size_t length, depth;
+  shell_source_draft_end_t end_context;
+} source_collect_child_t;
+
+static SHELL_NONNULL(1, 2) void source_expansion_walk_begin(
+    source_expansion_walk_t *walk, source_body_t *owner, size_t base,
     size_t length, size_t depth, source_expansion_context_t context,
     bool unfinished) {
+  memset(walk, 0, sizeof(*walk));
   bool heredoc = context == SOURCE_EXPANSION_HEREDOC;
   bool arithmetic = context == SOURCE_EXPANSION_ARITHMETIC;
-  const char *word = collector->source + base;
-  shell_source_substitution_scan_t scan = {
-      .scope = {.heredoc = heredoc,
-                .suppress_process = heredoc || arithmetic,
-                .arithmetic_scope = arithmetic},
-      .inspect_raw_process = !heredoc && !arithmetic};
-  size_t start, after;
-  shell_source_substitution_kind_t kind;
-  shell_source_scan_status_t terminal;
-  while ((terminal = shell_source_next_executable_substitution(
-              word, length, &scan, &start, &after, &kind)) ==
-         SHELL_SOURCE_SCAN_FOUND) {
-    if (scan.has_backtick_escapes)
-      return false;
-    size_t body = start + 1, open = 0;
-    if (kind != SHELL_SOURCE_SUBST_BACKTICK) {
-      if (kind == SHELL_SOURCE_SUBST_COMMAND)
-        shell_source_dollar_parentheses_open(word, length, start, &open);
-      else
-        shell_source_process_substitution_open(word, length, start, &open);
-      body = open + 1;
-    }
-    source_body_t child = {.base = base + body};
-    uint32_t headers = collector->header_count;
-    uint32_t redirects = collector->redirect_count;
-    uint32_t heredocs = collector->heredoc_count;
-    uint32_t header = collector->header;
-    shell_redirect_word_t redirect_word = collector->redirect_word;
-    shell_source_status_t previous_failure = collector->failure;
-    bool previous_invalid_located = collector->invalid_located;
-    uint32_t previous_invalid_at = collector->invalid_at;
-    shell_source_status_t status = collect(
-        collector, &child, after - body - 1, depth + 1,
-        kind == SHELL_SOURCE_SUBST_BACKTICK ? SHELL_SOURCE_END_BACKTICK
-                                            : SHELL_SOURCE_END_PARENTHESIZED);
-    if (scan.raw_process_only) {
-      /* The raw lexical child is parsed even where process execution is
-       * suppressed. Do not retain its headers as executable dependencies. */
-      collector->header_count = headers;
-      collector->redirect_count = redirects;
-      collector->heredoc_count = heredocs;
-      collector->header = header;
-      collector->redirect_word = redirect_word;
-      if (status == SHELL_SOURCE_UNSUPPORTED) {
-        /* Unsupported projection (for example, an array assignment in
-         * literal process spelling) does not preclude lexical admission. */
-        shell_error_t syntax = shell_tokenizer_closed_process_syntax_status(
-            word + body, after - body - 1, depth + 1);
-        if (syntax == SHELL_OK)
-          status = SHELL_SOURCE_COMPLETE;
-        else if (syntax == SHELL_ETRUNC)
-          status = SHELL_SOURCE_TRUNCATED;
-      }
-      if (status == SHELL_SOURCE_COMPLETE) {
-        collector->failure = previous_failure;
-        collector->invalid_located = previous_invalid_located;
-        collector->invalid_at = previous_invalid_at;
-      }
-    }
-    if (status != SHELL_SOURCE_COMPLETE) {
-      collector->failure = status;
-      if (status == SHELL_SOURCE_INVALID && child.grammar.invalid_located)
-        invalid(collector, child.base + child.grammar.invalid_at);
-      return false;
-    }
-  }
-  if (scan.exhausted) {
-    collector->failure = SHELL_SOURCE_TRUNCATED;
-    return false;
-  }
-  if (unfinished && scan.raw_open_body_start && !scan.has_backtick_escapes &&
-      (terminal == SHELL_SOURCE_SCAN_INCOMPLETE ||
-       terminal == SHELL_SOURCE_SCAN_DONE)) {
-    size_t body = scan.raw_open_body_start;
-    source_body_t child = {.base = base + body};
-    uint32_t headers = collector->header_count;
-    uint32_t redirects = collector->redirect_count;
-    uint32_t heredocs = collector->heredoc_count;
-    uint32_t header = collector->header;
-    shell_redirect_word_t redirect_word = collector->redirect_word;
-    shell_source_status_t previous_failure = collector->failure;
-    bool previous_invalid_located = collector->invalid_located;
-    uint32_t previous_invalid_at = collector->invalid_at;
-    shell_source_status_t status =
-        collect(collector, &child, length - body, depth + 1,
-                SHELL_SOURCE_END_OPEN_CHILD);
-    collector->header_count = headers;
-    collector->redirect_count = redirects;
-    collector->heredoc_count = heredocs;
-    collector->header = header;
-    collector->redirect_word = redirect_word;
-    if (status == SHELL_SOURCE_UNSUPPORTED) {
-      /* Unsupported projection may have stopped before a malformed list.
-       * Preserve a conservative rejection when grammar-only inspection also
-       * fails, instead of hiding it behind the parent's incomplete word. */
-      shell_error_t syntax = shell_tokenizer_received_child_fallback(
-          word + body, length - body, depth + 1);
-      if (syntax != SHELL_OK) {
-        collector->failure = syntax == SHELL_ETRUNC ? SHELL_SOURCE_TRUNCATED
-                                                    : SHELL_SOURCE_UNSUPPORTED;
-        return false;
-      }
-    }
-    if (status == SHELL_SOURCE_INVALID || status == SHELL_SOURCE_TRUNCATED) {
-      collector->failure = status;
-      if (status == SHELL_SOURCE_INVALID && child.grammar.invalid_located)
-        invalid(collector, child.base + child.grammar.invalid_at);
-      return false;
-    }
-    /* Do not publish headers or unsupported semantic projection from a raw
-     * child. The semantic walk still retains its active nested expansions. */
-    collector->failure = previous_failure;
-    collector->invalid_located = previous_invalid_located;
-    collector->invalid_at = previous_invalid_at;
-  }
-  if (terminal == SHELL_SOURCE_SCAN_MALFORMED ||
-      terminal == SHELL_SOURCE_SCAN_UNSUPPORTED || scan.has_backtick_escapes)
-    return false;
-  if (context == SOURCE_EXPANSION_CASE_SELECTOR && !unfinished &&
-      (scan.has_arrays || scan.has_list_parameter))
-    return false;
-  if (unfinished) {
-    bool quoted =
-        scan.scope.in_single_quote || scan.scope.in_double_quote ||
-        (scan.position < length && word[scan.position] == '$' &&
-         shell_source_logical_next_is(word, length, scan.position, '\'', NULL));
-    need(owner,
-         quoted                               ? SHELL_SOURCE_NEEDS_QUOTE
-         : length && word[length - 1] == '\\' ? SHELL_SOURCE_NEEDS_ESCAPE
-                                              : SHELL_SOURCE_NEEDS_SUBSTITUTION,
-         base);
-  } else if (!heredoc) {
-    return terminal == SHELL_SOURCE_SCAN_DONE;
-  }
-  if (scan.unfinished.body_start) {
-    size_t body = scan.unfinished.body_start;
-    size_t received = scan.unfinished.body_length;
-    source_body_t child = {.base = base + body};
-    shell_source_status_t status = collect(
-        collector, &child, received, depth + 1, SHELL_SOURCE_END_OPEN_CHILD);
-    if (status != SHELL_SOURCE_COMPLETE && status != SHELL_SOURCE_INCOMPLETE) {
-      collector->failure = status;
-      if (status == SHELL_SOURCE_INVALID && child.grammar.invalid_located)
-        invalid(collector, child.base + child.grammar.invalid_at);
-      return false;
-    }
-  }
-  return true;
+  walk->scan.scope.heredoc = heredoc;
+  walk->scan.scope.suppress_process = heredoc || arithmetic;
+  walk->scan.scope.arithmetic_scope = arithmetic;
+  walk->scan.inspect_raw_process = !heredoc && !arithmetic;
+  walk->base = base;
+  walk->length = length;
+  walk->depth = depth;
+  walk->owner = owner;
+  walk->context = context;
+  walk->unfinished = unfinished;
+  walk->phase = SOURCE_EXPANSION_WALK_SCAN;
 }
+
+static SHELL_NONNULL(1, 2) void source_expansion_snapshot(
+    source_expansion_walk_t *walk, const source_collector_t *collector) {
+  walk->headers = collector->header_count;
+  walk->redirects = collector->redirect_count;
+  walk->heredocs = collector->heredoc_count;
+  walk->header = collector->header;
+  walk->redirect_word = collector->redirect_word;
+  walk->previous_failure = collector->failure;
+  walk->previous_invalid_located = collector->invalid_located;
+  walk->previous_invalid_at = collector->invalid_at;
+}
+
+static SHELL_NONNULL(1, 2) void source_expansion_restore_records(
+    const source_expansion_walk_t *walk, source_collector_t *collector) {
+  collector->header_count = walk->headers;
+  collector->redirect_count = walk->redirects;
+  collector->heredoc_count = walk->heredocs;
+  collector->header = walk->header;
+  collector->redirect_word = walk->redirect_word;
+}
+
+static SHELL_NONNULL(1, 2, 3) source_expansion_step_t
+    source_expansion_walk_step(source_expansion_walk_t *walk,
+                               source_collector_t *collector,
+                               source_collect_child_t *request) {
+  bool heredoc = walk->context == SOURCE_EXPANSION_HEREDOC;
+  const char *word = collector->source + walk->base;
+  for (;;) {
+    if (walk->phase == SOURCE_EXPANSION_WALK_CLOSED_CHILD) {
+      if (!walk->child_ready)
+        return SOURCE_EXPANSION_STEP_CHILD;
+      shell_source_status_t status = walk->child_status;
+      walk->child_ready = false;
+      if (walk->raw_process_only) {
+        source_expansion_restore_records(walk, collector);
+        if (status == SHELL_SOURCE_UNSUPPORTED) {
+          shell_error_t syntax = shell_tokenizer_closed_process_syntax_status(
+              word + (walk->child.base - walk->base), walk->child_length,
+              walk->depth + 1);
+          if (syntax == SHELL_OK)
+            status = SHELL_SOURCE_COMPLETE;
+          else if (syntax == SHELL_ETRUNC || syntax == SHELL_ENOMEM)
+            status = SHELL_SOURCE_TRUNCATED;
+        }
+        if (status == SHELL_SOURCE_COMPLETE) {
+          collector->failure = walk->previous_failure;
+          collector->invalid_located = walk->previous_invalid_located;
+          collector->invalid_at = walk->previous_invalid_at;
+        }
+      }
+      if (status != SHELL_SOURCE_COMPLETE) {
+        collector->failure = status;
+        if (status == SHELL_SOURCE_INVALID &&
+            walk->child.grammar.invalid_located)
+          invalid(collector, walk->child.base + walk->child.grammar.invalid_at);
+        walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+        return SOURCE_EXPANSION_STEP_FAILED;
+      }
+      walk->phase = SOURCE_EXPANSION_WALK_SCAN;
+    } else if (walk->phase == SOURCE_EXPANSION_WALK_RAW_OPEN_CHILD) {
+      if (!walk->child_ready)
+        return SOURCE_EXPANSION_STEP_CHILD;
+      shell_source_status_t status = walk->child_status;
+      walk->child_ready = false;
+      source_expansion_restore_records(walk, collector);
+      if (status == SHELL_SOURCE_UNSUPPORTED) {
+        size_t body = walk->child.base - walk->base;
+        shell_error_t syntax = shell_tokenizer_received_child_fallback(
+            word + body, walk->child_length, walk->depth + 1);
+        /* A resource stop is never a verdict about the grammar. */
+        if (syntax != SHELL_OK) {
+          collector->failure = syntax == SHELL_ETRUNC || syntax == SHELL_ENOMEM
+                                   ? SHELL_SOURCE_TRUNCATED
+                                   : SHELL_SOURCE_UNSUPPORTED;
+          walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+          return SOURCE_EXPANSION_STEP_FAILED;
+        }
+      }
+      if (status == SHELL_SOURCE_INVALID || status == SHELL_SOURCE_TRUNCATED) {
+        collector->failure = status;
+        if (status == SHELL_SOURCE_INVALID &&
+            walk->child.grammar.invalid_located)
+          invalid(collector, walk->child.base + walk->child.grammar.invalid_at);
+        walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+        return SOURCE_EXPANSION_STEP_FAILED;
+      }
+      collector->failure = walk->previous_failure;
+      collector->invalid_located = walk->previous_invalid_located;
+      collector->invalid_at = walk->previous_invalid_at;
+      walk->scan.raw_open_body_start = 0;
+      goto terminal_checks;
+    } else if (walk->phase == SOURCE_EXPANSION_WALK_OPEN_CHILD) {
+      if (!walk->child_ready)
+        return SOURCE_EXPANSION_STEP_CHILD;
+      shell_source_status_t status = walk->child_status;
+      walk->child_ready = false;
+      if (status != SHELL_SOURCE_COMPLETE &&
+          status != SHELL_SOURCE_INCOMPLETE) {
+        collector->failure = status;
+        if (status == SHELL_SOURCE_INVALID &&
+            walk->child.grammar.invalid_located)
+          invalid(collector, walk->child.base + walk->child.grammar.invalid_at);
+        walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+        return SOURCE_EXPANSION_STEP_FAILED;
+      }
+      walk->phase = SOURCE_EXPANSION_WALK_DONE;
+      return SOURCE_EXPANSION_STEP_DONE;
+    }
+
+    size_t start = 0, after = 0;
+    shell_source_substitution_kind_t kind;
+    shell_source_scan_status_t terminal;
+    while ((terminal = shell_source_next_executable_substitution(
+                word, walk->length, &walk->scan, &start, &after, &kind)) ==
+           SHELL_SOURCE_SCAN_FOUND) {
+      if (walk->scan.has_backtick_escapes) {
+        walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+        return SOURCE_EXPANSION_STEP_FAILED;
+      }
+      size_t body = start + 1, open = 0;
+      if (kind != SHELL_SOURCE_SUBST_BACKTICK) {
+        if (kind == SHELL_SOURCE_SUBST_COMMAND)
+          shell_source_dollar_parentheses_open(word, walk->length, start,
+                                               &open);
+        else
+          shell_source_process_substitution_open(word, walk->length, start,
+                                                 &open);
+        body = open + 1;
+      }
+      memset(&walk->child, 0, sizeof(walk->child));
+      walk->child.base = walk->base + body;
+      walk->child_length = after - body - 1;
+      walk->child_end = kind == SHELL_SOURCE_SUBST_BACKTICK
+                            ? SHELL_SOURCE_END_BACKTICK
+                            : SHELL_SOURCE_END_PARENTHESIZED;
+      source_expansion_snapshot(walk, collector);
+      walk->raw_process_only = walk->scan.raw_process_only;
+      walk->phase = SOURCE_EXPANSION_WALK_CLOSED_CHILD;
+      *request = (source_collect_child_t){&walk->child, walk->child_length,
+                                          walk->depth + 1, walk->child_end};
+      return SOURCE_EXPANSION_STEP_CHILD;
+    }
+    walk->terminal = terminal;
+  terminal_checks:
+    if (walk->scan.exhausted) {
+      collector->failure = SHELL_SOURCE_TRUNCATED;
+      walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+      return SOURCE_EXPANSION_STEP_FAILED;
+    }
+    if (walk->unfinished && walk->scan.raw_open_body_start &&
+        !walk->scan.has_backtick_escapes &&
+        (walk->terminal == SHELL_SOURCE_SCAN_INCOMPLETE ||
+         walk->terminal == SHELL_SOURCE_SCAN_DONE)) {
+      size_t body = walk->scan.raw_open_body_start;
+      memset(&walk->child, 0, sizeof(walk->child));
+      walk->child.base = walk->base + body;
+      walk->child_length = walk->length - body;
+      walk->child_end = SHELL_SOURCE_END_OPEN_CHILD;
+      source_expansion_snapshot(walk, collector);
+      walk->phase = SOURCE_EXPANSION_WALK_RAW_OPEN_CHILD;
+      *request = (source_collect_child_t){&walk->child, walk->child_length,
+                                          walk->depth + 1, walk->child_end};
+      return SOURCE_EXPANSION_STEP_CHILD;
+    }
+    if (walk->terminal == SHELL_SOURCE_SCAN_MALFORMED ||
+        walk->terminal == SHELL_SOURCE_SCAN_UNSUPPORTED ||
+        walk->scan.has_backtick_escapes ||
+        (walk->context == SOURCE_EXPANSION_CASE_SELECTOR && !walk->unfinished &&
+         (walk->scan.has_arrays || walk->scan.has_list_parameter))) {
+      walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+      return SOURCE_EXPANSION_STEP_FAILED;
+    }
+    if (walk->unfinished) {
+      bool quoted = walk->scan.scope.in_single_quote ||
+                    walk->scan.scope.in_double_quote ||
+                    (walk->scan.position < walk->length &&
+                     word[walk->scan.position] == '$' &&
+                     shell_source_logical_next_is(
+                         word, walk->length, walk->scan.position, '\'', NULL));
+      need(walk->owner,
+           quoted ? SHELL_SOURCE_NEEDS_QUOTE
+           : walk->length && word[walk->length - 1] == '\\'
+               ? SHELL_SOURCE_NEEDS_ESCAPE
+               : SHELL_SOURCE_NEEDS_SUBSTITUTION,
+           walk->base);
+    } else if (!heredoc && walk->terminal != SHELL_SOURCE_SCAN_DONE) {
+      walk->phase = SOURCE_EXPANSION_WALK_FAILED;
+      return SOURCE_EXPANSION_STEP_FAILED;
+    }
+    if (walk->scan.unfinished.body_start) {
+      size_t body = walk->scan.unfinished.body_start;
+      memset(&walk->child, 0, sizeof(walk->child));
+      walk->child.base = walk->base + body;
+      walk->child_length = walk->scan.unfinished.body_length;
+      walk->child_end = SHELL_SOURCE_END_OPEN_CHILD;
+      walk->phase = SOURCE_EXPANSION_WALK_OPEN_CHILD;
+      *request = (source_collect_child_t){&walk->child, walk->child_length,
+                                          walk->depth + 1, walk->child_end};
+      return SOURCE_EXPANSION_STEP_CHILD;
+    }
+    walk->phase = SOURCE_EXPANSION_WALK_DONE;
+    return SOURCE_EXPANSION_STEP_DONE;
+  }
+}
+
+typedef enum {
+  SOURCE_BODY_SCAN,
+  SOURCE_BODY_CASE_PATTERN,
+  SOURCE_BODY_LOOP_NAME,
+  SOURCE_BODY_LOOP_WORD,
+  SOURCE_BODY_LOOP_OPEN_WORD,
+  SOURCE_BODY_CASE_SELECTOR,
+  SOURCE_BODY_ARITHMETIC,
+  SOURCE_BODY_REDIRECT_OPEN_WORD,
+  SOURCE_BODY_REDIRECT_WORD,
+  SOURCE_BODY_OPEN_WORD,
+  SOURCE_BODY_WORD,
+  SOURCE_BODY_CONDITIONAL,
+  SOURCE_BODY_HEREDOC,
+} source_body_phase_t;
+
+typedef enum {
+  SOURCE_HEREDOC_RESUME_SCAN,
+  SOURCE_HEREDOC_RESUME_LOOP_HEADER,
+  SOURCE_HEREDOC_RESUME_CASE_HEADER,
+} source_heredoc_resume_t;
+
+/* Fixed-capacity state belongs to the source traversal, not to the native
+ * call stack. The operation stack keeps nested body collection from retaining
+ * tokenizer, group and heredoc arrays in native frames. */
+typedef struct {
+  shell_tokenizer_state_t lexer;
+  uint32_t groups[SHELL_MAX_GROUPS];
+  uint32_t documents[SHELL_SOURCE_MAX_HEREDOCS];
+  uint8_t group_kind[SHELL_MAX_GROUPS];
+  bool case_pending[SHELL_MAX_GROUPS];
+  uint16_t case_arms[SHELL_MAX_GROUPS];
+  bool group_has_stage[SHELL_MAX_GROUPS];
+  uint8_t group_role[SHELL_MAX_GROUPS];
+  uint8_t group_arm[SHELL_MAX_GROUPS];
+  uint32_t current;
+  size_t group_count, document_count, covered;
+  size_t pending_redirect_operand;
+  size_t empty_time_start, empty_time_end, pending_prefix_stage;
+  bool allow_prefix, continuation, empty_time;
+  shell_token_t token;
+  source_expansion_walk_t expansion;
+  source_body_phase_t phase;
+  source_collect_child_t child_request;
+  source_body_t pattern_body;
+  shell_source_case_arm_t case_arm;
+  shell_source_case_arm_boundary_t case_boundary;
+  shell_source_case_header_t case_header;
+  shell_source_case_header_status_t case_status;
+  shell_loop_span_t loop_header;
+  shell_source_status_t loop_status;
+  shell_conditional_projection_t *conditional;
+  shell_source_stack_mark_t conditional_mark;
+  size_t conditional_start, conditional_depth;
+  unsigned conditional_region;
+  uint32_t conditional_header;
+  size_t heredoc_index, heredoc_body_start, heredoc_after;
+  size_t case_top, loop_cursor, resume_end;
+  uint32_t loop_header_id;
+  source_heredoc_resume_t heredoc_resume;
+  bool heredoc_complete;
+  bool initialized, yielded;
+} source_body_storage_t;
 
 static SHELL_NONNULL(1) void header_finish(source_collector_t *collector,
                                            uint32_t id, size_t end) {
@@ -358,160 +538,48 @@ static SHELL_NONNULL(1) void header_retain_received_extents(
   }
 }
 
-/* Retain deferred data at its declaring command, even when a case header
- * has already started by the time the data arrives. */
-static SHELL_NONNULL(1, 2, 3) bool collect_heredoc_bodies(
-    source_collector_t *collector, source_body_t *body,
-    const uint32_t *documents, size_t document_count, size_t length,
-    size_t body_start) {
+static SHELL_NONNULL(1, 2,
+                     5) bool collect_body_run(source_collector_t *collector,
+                                              source_body_t *body,
+                                              size_t length, size_t depth,
+                                              source_body_storage_t *storage);
+
+static SHELL_NONNULL(1, 2,
+                     5) bool collect_body_run(source_collector_t *collector,
+                                              source_body_t *body,
+                                              size_t length, size_t depth,
+                                              source_body_storage_t *storage) {
   size_t base = body->base;
   const char *source = collector->source + base;
-  for (size_t h = 0; h < document_count; h++)
-    collector->heredocs[documents[h]].header_complete = true;
-  for (size_t h = 0; h < document_count; h++) {
-    shell_source_heredoc_t *doc = &collector->heredocs[documents[h]];
-    shell_source_pending_heredoc_t pending = {
-        .word = collector->source + doc->delimiter_word.start,
-        .word_length = doc->delimiter_word.length,
-        .strip_tabs =
-            (doc->content.flags & SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS) != 0};
-    doc->body_started = true;
-    shell_source_heredoc_frame_t frame =
-        shell_source_frame_heredoc(source, length, body_start, &pending);
-    doc->body_start = (uint32_t)(base + body_start);
-    doc->content.value = source + body_start;
-    doc->content.value_len = (uint32_t)(frame.body_end - body_start);
-    doc->confirmed_length = (uint32_t)(frame.confirmed_end - body_start);
-    doc->complete = frame.complete;
-    doc->delimiter_prefix = frame.delimiter_prefix;
-    if (frame.complete)
-      doc->closing_delimiter = (shell_source_span_t){
-          (uint32_t)(base + frame.delimiter_start),
-          (uint32_t)(frame.delimiter_end - frame.delimiter_start)};
-    else {
-      body->grammar.heredoc_eof = true;
-      need(body, SHELL_SOURCE_NEEDS_HEREDOC_BODY, doc->declaration.start);
-    }
-    /* Keep raw received content above, but publish children only from
-     * confirmed data. Appending may finish the candidate delimiter. The
-     * body arrives after its owner: the substitutions sit at the depth
-     * of the owning header, not of the groups open where the body is. */
-    if (!(doc->content.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) &&
-        !collect_expansions(collector, body, base + body_start,
-                            frame.confirmed_end - body_start,
-                            collector->headers[doc->header].group_depth,
-                            SOURCE_EXPANSION_HEREDOC, false))
-      return false;
-    body_start = frame.after;
-    if (!frame.complete)
-      break;
+  shell_tokenizer_state_t *lexer = &storage->lexer;
+  if (!storage->initialized) {
+    shell_tokenizer_init_prechecked(lexer, source, length);
+    storage->initialized = true;
   }
-  return true;
-}
-
-/* A recursive source-body frame must not retain the conditional parser's
- * fixed-size tree and operand array unless it is collecting a conditional. */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static SHELL_NONNULL(1, 2, 3, 8) bool collect_conditional(
-    source_collector_t *collector, source_body_t *body, const char *source,
-    size_t length, size_t start, size_t depth, uint32_t current,
-    size_t *covered) {
-  size_t base = body->base;
-  shell_conditional_projection_t projection;
-  shell_conditional_project(source, length, start, &projection);
-  const shell_conditional_primary_t *condition = &projection.summary;
-  shell_source_header_t *header = &collector->headers[current];
-  header->kind = SHELL_COMMAND_CONDITIONAL;
-  header->compound = true;
-  if (condition->frame == SHELL_CONDITIONAL_LIMIT) {
-    header_finish(collector, current, base + condition->after);
-    collector->failure = SHELL_SOURCE_TRUNCATED;
-    return false;
-  }
-  /* Rejected expressions can still have received operand spans and
-   * completed executable children. Retain them before returning their
-   * grammar outcome, just as for other malformed compound commands. */
-  header->conditional_expression =
-      (shell_source_span_t){(uint32_t)(base + condition->content),
-                            (uint32_t)(condition->end - condition->content)};
-  header->conditional_operand_count = condition->operand_count;
-  header->conditional_predicate = condition->predicate;
-  header->conditional_negated = condition->negated;
-  for (unsigned operand = 0; operand < condition->operand_count; ++operand)
-    header->conditional_operands[operand] =
-        (shell_source_span_t){(uint32_t)(base + condition->operands[operand]),
-                              (uint32_t)condition->operand_lengths[operand]};
-  if (condition->frame == SHELL_CONDITIONAL_INCOMPLETE) {
-    header->complete = false;
-    need(body,
-         condition->content == length ? SHELL_SOURCE_NEEDS_COMMAND
-                                      : SHELL_SOURCE_NEEDS_CONDITIONAL,
-         base + start);
-  }
-  for (unsigned operand = 0; operand < projection.regions.count; ++operand) {
-    const shell_token_region_t *region = &projection.regions.regions[operand];
-    if (region->length &&
-        !collect_expansions(
-            collector, body, base + (size_t)(region->text - source),
-            region->length, depth, SOURCE_EXPANSION_WORD,
-            condition->frame == SHELL_CONDITIONAL_INCOMPLETE ||
-                (condition->frame == SHELL_CONDITIONAL_UNSUPPORTED &&
-                 projection.pending_frame == SHELL_CONDITIONAL_INCOMPLETE))) {
-      header_finish(collector, current, base + condition->after);
-      if (condition->frame == SHELL_CONDITIONAL_INVALID &&
-          collector->failure != SHELL_SOURCE_TRUNCATED &&
-          collector->failure != SHELL_SOURCE_INVALID) {
-        collector->failure = SHELL_SOURCE_INVALID;
-        invalid(collector, base + start);
-      }
-      return false;
-    }
-  }
-  if (condition->frame == SHELL_CONDITIONAL_INVALID ||
-      condition->frame == SHELL_CONDITIONAL_UNSUPPORTED) {
-    header_finish(collector, current, base + condition->after);
-    collector->failure = condition->frame == SHELL_CONDITIONAL_INVALID
-                             ? SHELL_SOURCE_INVALID
-                             : SHELL_SOURCE_UNSUPPORTED;
-    if (condition->frame == SHELL_CONDITIONAL_INVALID)
-      invalid(collector, base + start);
-    return false;
-  }
-  *covered = condition->after;
-  return true;
-}
-
-static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
-                                             source_body_t *body, size_t length,
-                                             size_t depth) {
-  if (depth >= SHELL_MAX_GROUPS) {
-    collector->failure = SHELL_SOURCE_TRUNCATED;
-    return false;
-  }
-  size_t base = body->base;
-  const char *source = collector->source + base;
-  shell_tokenizer_state_t lexer;
-  shell_tokenizer_init_prechecked(&lexer, source, length);
-  uint32_t current = UINT32_MAX, groups[SHELL_MAX_GROUPS];
+  uint32_t *groups = storage->groups;
   /* Per open group: which reserved-word compound owns its current list. */
   enum { SOURCE_GROUP_LOOP = SHELL_GROUP_CASE << 1 };
-  uint8_t group_kind[SHELL_MAX_GROUPS];
-  bool case_pending[SHELL_MAX_GROUPS];
-  uint16_t case_arms[SHELL_MAX_GROUPS];
-  bool group_has_stage[SHELL_MAX_GROUPS] = {false};
-  uint8_t group_role[SHELL_MAX_GROUPS] = {0}, group_arm[SHELL_MAX_GROUPS] = {0};
-  uint32_t documents[SHELL_SOURCE_MAX_HEREDOCS];
-  size_t group_count = 0, document_count = 0, covered = 0;
-  size_t pending_redirect_operand = SIZE_MAX;
-  bool allow_prefix = true, continuation = false;
-  /* A timed pipeline that has no command yet: its modifier text, which is the
-   * source of its argv-less header if none follows. */
-  bool empty_time = false;
-  size_t empty_time_start = 0, empty_time_end = 0;
-  size_t pending_prefix_stage = SIZE_MAX;
-  shell_token_t token;
+  uint8_t *group_kind = storage->group_kind;
+  bool *case_pending = storage->case_pending;
+  uint16_t *case_arms = storage->case_arms;
+  bool *group_has_stage = storage->group_has_stage;
+  uint8_t *group_role = storage->group_role;
+  uint8_t *group_arm = storage->group_arm;
+  uint32_t *documents = storage->documents;
+#define current storage->current
+#define group_count storage->group_count
+#define document_count storage->document_count
+#define covered storage->covered
+#define pending_redirect_operand storage->pending_redirect_operand
+#define allow_prefix storage->allow_prefix
+#define continuation storage->continuation
+#define empty_time storage->empty_time
+#define empty_time_start storage->empty_time_start
+#define empty_time_end storage->empty_time_end
+#define pending_prefix_stage storage->pending_prefix_stage
+#define token storage->token
+  /* A timed pipeline that has no command yet retains its modifier text, which
+   * becomes the source of its argv-less header if no command follows. */
   /* A new header inherits its enclosing group's list role. */
 #define PLACE_IN_LIST(id)                                                      \
   do {                                                                         \
@@ -537,18 +605,287 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     empty_time = false;                                                        \
   } while (0)
   for (;;) {
+    if (storage->phase != SOURCE_BODY_SCAN) {
+      source_body_phase_t completed = storage->phase;
+      source_expansion_step_t step = source_expansion_walk_step(
+          &storage->expansion, collector, &storage->child_request);
+      if (step == SOURCE_EXPANSION_STEP_CHILD) {
+        storage->yielded = true;
+        return false;
+      }
+      if (step == SOURCE_EXPANSION_STEP_FAILED) {
+        if (completed == SOURCE_BODY_ARITHMETIC)
+          header_finish(collector, current, base + storage->resume_end);
+        if (completed == SOURCE_BODY_CONDITIONAL) {
+          const shell_conditional_primary_t *condition =
+              &storage->conditional->summary;
+          header_finish(collector, storage->conditional_header,
+                        base + condition->after);
+          if (condition->frame == SHELL_CONDITIONAL_INVALID &&
+              collector->failure != SHELL_SOURCE_TRUNCATED &&
+              collector->failure != SHELL_SOURCE_INVALID) {
+            collector->failure = SHELL_SOURCE_INVALID;
+            invalid(collector, base + storage->conditional_start);
+          }
+          shell_source_stack_rewind(storage->conditional_mark);
+          storage->conditional = NULL;
+        }
+        return false;
+      }
+      storage->phase = SOURCE_BODY_SCAN;
+      switch (completed) {
+      case SOURCE_BODY_CASE_PATTERN:
+        goto case_pattern_complete;
+      case SOURCE_BODY_LOOP_NAME:
+        goto loop_words;
+      case SOURCE_BODY_LOOP_WORD:
+        goto loop_words;
+      case SOURCE_BODY_LOOP_OPEN_WORD:
+        goto loop_header_complete;
+      case SOURCE_BODY_CASE_SELECTOR:
+        goto case_selector_complete;
+      case SOURCE_BODY_ARITHMETIC:
+      case SOURCE_BODY_REDIRECT_WORD:
+      case SOURCE_BODY_WORD:
+        covered = storage->resume_end;
+        continue;
+      case SOURCE_BODY_REDIRECT_OPEN_WORD:
+      case SOURCE_BODY_OPEN_WORD:
+        goto scan_done;
+      case SOURCE_BODY_CONDITIONAL:
+        storage->conditional_region++;
+        goto conditional_next_region;
+      case SOURCE_BODY_HEREDOC:
+        goto heredoc_advance;
+      default:
+        return false;
+      }
+    }
+    goto scan_phase;
+
+  case_pattern_complete: {
+    size_t top = storage->case_top;
+    shell_source_case_arm_t arm = storage->case_arm;
+    shell_source_case_arm_boundary_t boundary = storage->case_boundary;
+    if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
+      goto scan_done; /* List grammar classifies the unclosed header. */
+    if (boundary == SHELL_SOURCE_CASE_ARM_END) {
+      current = groups[--group_count];
+      header_finish(collector, current, base + arm.end);
+    } else {
+      shell_case_match_t match =
+          shell_case_clause_match(source, arm.patterns_start, arm.end, NULL, 0);
+      if (match == SHELL_CASE_MATCH_LIMIT)
+        collector->failure = SHELL_SOURCE_TRUNCATED;
+      if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
+          match == SHELL_CASE_MATCH_LIMIT)
+        return false;
+      if (case_arms[top] == SHELL_MAX_CASE_CLAUSES) {
+        collector->failure = SHELL_SOURCE_TRUNCATED;
+        return false;
+      }
+      group_role[top] = SHELL_RANGE_ROLE_CASE;
+      group_arm[top] = (uint8_t)case_arms[top]++;
+      case_pending[top] = false;
+    }
+    bool starts_body = boundary == SHELL_SOURCE_CASE_ARM_BODY;
+    covered = arm.end;
+    shell_tokenizer_case_boundary(lexer, covered, starts_body);
+    allow_prefix = starts_body;
+    continuation = false;
+    continue;
+  }
+
+  conditional_next_region: {
+    shell_conditional_projection_t *projection = storage->conditional;
+    const shell_conditional_primary_t *condition = &projection->summary;
+    while (storage->conditional_region < projection->regions.count) {
+      const shell_token_region_t *region =
+          &projection->regions.regions[storage->conditional_region];
+      if (!region->length) {
+        storage->conditional_region++;
+        continue;
+      }
+      source_expansion_walk_begin(
+          &storage->expansion, body, base + (size_t)(region->text - source),
+          region->length, storage->conditional_depth, SOURCE_EXPANSION_WORD,
+          condition->frame == SHELL_CONDITIONAL_INCOMPLETE ||
+              (condition->frame == SHELL_CONDITIONAL_UNSUPPORTED &&
+               projection->pending_frame == SHELL_CONDITIONAL_INCOMPLETE));
+      storage->phase = SOURCE_BODY_CONDITIONAL;
+      break;
+    }
+    if (storage->phase == SOURCE_BODY_CONDITIONAL)
+      continue;
+    if (condition->frame == SHELL_CONDITIONAL_INVALID ||
+        condition->frame == SHELL_CONDITIONAL_UNSUPPORTED) {
+      header_finish(collector, storage->conditional_header,
+                    base + condition->after);
+      collector->failure = condition->frame == SHELL_CONDITIONAL_INVALID
+                               ? SHELL_SOURCE_INVALID
+                               : SHELL_SOURCE_UNSUPPORTED;
+      if (condition->frame == SHELL_CONDITIONAL_INVALID)
+        invalid(collector, base + storage->conditional_start);
+      shell_source_stack_rewind(storage->conditional_mark);
+      storage->conditional = NULL;
+      return false;
+    }
+    covered = condition->after;
+    shell_source_stack_rewind(storage->conditional_mark);
+    storage->conditional = NULL;
+    continue;
+  }
+
+  loop_header_expansions: {
+    shell_loop_span_t *header = &storage->loop_header;
+    collector->header = storage->loop_header_id;
+    storage->loop_cursor = header->words_start;
+    /* Bash's grammar permits a word in the name slot, even if execution
+     * would reject its spelling. Inspect its executable children, too. */
+    if (header->name_end > header->name_start) {
+      size_t end;
+      bool unfinished = storage->loop_status == SHELL_SOURCE_INCOMPLETE &&
+                        header->name_end == length &&
+                        (!shell_source_skip_shell_word(
+                             source, length, header->name_start, &end) ||
+                         end != header->name_end);
+      source_expansion_walk_begin(
+          &storage->expansion, body, base + header->name_start,
+          header->name_end - header->name_start, depth + group_count - 1,
+          SOURCE_EXPANSION_WORD, unfinished);
+      storage->phase = SOURCE_BODY_LOOP_NAME;
+      continue;
+    }
+  }
+  loop_words: {
+    shell_loop_span_t *header = &storage->loop_header;
+    size_t cursor = storage->loop_cursor;
+    if (cursor >= header->words_end)
+      goto loop_header_complete;
+    size_t word = cursor, word_end = cursor;
+    if (!shell_tokenizer_for_list_word(source, header->words_end, cursor, &word,
+                                       &word_end)) {
+      /* A received unfinished list word can already contain closed or open
+       * executable children. Inspect that tail just as we do for unfinished
+       * argv and case selector words. */
+      if (storage->loop_status == SHELL_SOURCE_INCOMPLETE &&
+          header->words_end == length) {
+        source_expansion_walk_begin(&storage->expansion, body, base + word,
+                                    length - word, depth + group_count - 1,
+                                    SOURCE_EXPANSION_WORD, true);
+        storage->phase = SOURCE_BODY_LOOP_OPEN_WORD;
+        continue;
+      }
+      goto loop_header_complete;
+    }
+    if (word == word_end)
+      goto loop_header_complete;
+    storage->loop_cursor = word_end;
+    source_expansion_walk_begin(
+        &storage->expansion, body, base + word, word_end - word,
+        depth + group_count - 1, SOURCE_EXPANSION_WORD,
+        storage->loop_status == SHELL_SOURCE_INCOMPLETE && word_end == length);
+    storage->phase = SOURCE_BODY_LOOP_WORD;
+    continue;
+  }
+  loop_header_complete:
+    if (storage->loop_status != SHELL_SOURCE_COMPLETE)
+      goto scan_done; /* List grammar classifies the received header. */
+    covered = storage->loop_header.body_start;
+    continue;
+
+  case_selector_complete:
+    if (storage->case_header.document_start && document_count) {
+      for (size_t h = 0; h < document_count; h++)
+        collector->heredocs[documents[h]].header_complete = true;
+      storage->heredoc_index = 0;
+      storage->heredoc_body_start = storage->case_header.document_start;
+      storage->heredoc_resume = SOURCE_HEREDOC_RESUME_CASE_HEADER;
+      goto heredoc_next;
+    }
+  case_header_complete:
+    if (storage->case_status == SHELL_SOURCE_CASE_INCOMPLETE)
+      goto scan_done;
+    covered = storage->case_header.end;
+    shell_tokenizer_case_boundary(lexer, covered, true);
+    continue;
+
+  heredoc_advance:
+    storage->heredoc_body_start = storage->heredoc_after;
+    storage->heredoc_index++;
+    if (!storage->heredoc_complete)
+      storage->heredoc_index = document_count;
+  heredoc_next:
+    if (storage->heredoc_index == document_count) {
+      document_count = 0;
+      switch (storage->heredoc_resume) {
+      case SOURCE_HEREDOC_RESUME_SCAN:
+        continue;
+      case SOURCE_HEREDOC_RESUME_LOOP_HEADER:
+        goto loop_header_expansions;
+      case SOURCE_HEREDOC_RESUME_CASE_HEADER:
+        goto case_header_complete;
+      }
+      return false;
+    }
+    {
+      shell_source_heredoc_t *doc =
+          &collector->heredocs[documents[storage->heredoc_index]];
+      shell_source_pending_heredoc_t pending = {
+          .word = collector->source + doc->delimiter_word.start,
+          .word_length = doc->delimiter_word.length,
+          .strip_tabs = (doc->content.flags &
+                         SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS) != 0};
+      size_t body_start = storage->heredoc_body_start;
+      doc->body_started = true;
+      shell_source_heredoc_frame_t frame =
+          shell_source_frame_heredoc(source, length, body_start, &pending);
+      doc->body_start = (uint32_t)(base + body_start);
+      doc->content.value = source + body_start;
+      doc->content.value_len = (uint32_t)(frame.body_end - body_start);
+      doc->confirmed_length = (uint32_t)(frame.confirmed_end - body_start);
+      doc->complete = frame.complete;
+      doc->delimiter_prefix = frame.delimiter_prefix;
+      storage->heredoc_after = frame.after;
+      storage->heredoc_complete = frame.complete;
+      if (frame.complete)
+        doc->closing_delimiter = (shell_source_span_t){
+            (uint32_t)(base + frame.delimiter_start),
+            (uint32_t)(frame.delimiter_end - frame.delimiter_start)};
+      else {
+        body->grammar.heredoc_eof = true;
+        need(body, SHELL_SOURCE_NEEDS_HEREDOC_BODY, doc->declaration.start);
+      }
+      /* Keep raw received content above, but publish children only from
+       * confirmed data. Appending may finish the candidate delimiter. The
+       * body arrives after its owner, so its substitutions use the owning
+       * header's depth rather than the groups open when the body arrives. */
+      if (!(doc->content.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) {
+        source_expansion_walk_begin(&storage->expansion, body,
+                                    base + body_start,
+                                    frame.confirmed_end - body_start,
+                                    collector->headers[doc->header].group_depth,
+                                    SOURCE_EXPANSION_HEREDOC, false);
+        storage->phase = SOURCE_BODY_HEREDOC;
+        continue;
+      }
+      goto heredoc_advance;
+    }
+
+  scan_phase:;
     size_t top = group_count ? group_count - 1 : 0;
     bool inside_case = group_count && group_kind[top] == SHELL_GROUP_CASE;
-    if (inside_case && case_pending[top] && lexer.position < length) {
+    if (inside_case && case_pending[top] && lexer->position < length) {
       size_t position = shell_source_skip_inline_continuations(source, length,
-                                                               lexer.position);
+                                                               lexer->position);
       bool awaits_document =
           document_count && position < length &&
           (source[position] == '\n' || source[position] == '#');
       if (!awaits_document) {
-        shell_source_case_arm_t arm;
-        shell_source_case_arm_boundary_t boundary =
-            shell_source_case_arm_boundary(source, length, position, &arm);
+        storage->case_boundary = shell_source_case_arm_boundary(
+            source, length, position, &storage->case_arm);
+        shell_source_case_arm_boundary_t boundary = storage->case_boundary;
+        shell_source_case_arm_t arm = storage->case_arm;
         if (boundary == SHELL_SOURCE_CASE_ARM_BODY ||
             boundary == SHELL_SOURCE_CASE_ARM_INCOMPLETE) {
           /* Static pattern admission is separate from child grammar. Inspect
@@ -557,52 +894,30 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
            * pattern-local recovery separate from the owning case diagnostic. */
           bool unfinished = boundary == SHELL_SOURCE_CASE_ARM_INCOMPLETE;
           size_t pattern_end = arm.end - (unfinished ? 0 : 1);
-          source_body_t pattern = {.base = base};
-          if (pattern_end > arm.patterns_start &&
-              !collect_expansions(
-                  collector, &pattern, base + arm.patterns_start,
-                  pattern_end - arm.patterns_start, depth + group_count - 1,
-                  SOURCE_EXPANSION_WORD, unfinished))
-            return false;
-        }
-        if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
-          break; /* List grammar classifies the unclosed header. */
-        if (boundary == SHELL_SOURCE_CASE_ARM_END) {
-          current = groups[--group_count];
-          header_finish(collector, current, base + arm.end);
-        } else {
-          shell_case_match_t match = shell_case_clause_match(
-              source, arm.patterns_start, arm.end, NULL, 0);
-          if (match == SHELL_CASE_MATCH_LIMIT)
-            collector->failure = SHELL_SOURCE_TRUNCATED;
-          if (match == SHELL_CASE_UNSUPPORTED_PATTERN ||
-              match == SHELL_CASE_MATCH_LIMIT)
-            return false;
-          if (case_arms[top] == SHELL_MAX_CASE_CLAUSES) {
-            collector->failure = SHELL_SOURCE_TRUNCATED;
-            return false;
+          if (pattern_end > arm.patterns_start) {
+            storage->pattern_body = (source_body_t){.base = base};
+            storage->case_top = top;
+            source_expansion_walk_begin(
+                &storage->expansion, &storage->pattern_body,
+                base + arm.patterns_start, pattern_end - arm.patterns_start,
+                depth + group_count - 1, SOURCE_EXPANSION_WORD, unfinished);
+            storage->phase = SOURCE_BODY_CASE_PATTERN;
+            continue;
           }
-          group_role[top] = SHELL_RANGE_ROLE_CASE;
-          group_arm[top] = (uint8_t)case_arms[top]++;
-          case_pending[top] = false;
         }
-        bool starts_body = boundary == SHELL_SOURCE_CASE_ARM_BODY;
-        covered = arm.end;
-        shell_tokenizer_case_boundary(&lexer, covered, starts_body);
-        allow_prefix = starts_body;
-        continuation = false;
-        continue;
+        storage->case_top = top;
+        goto case_pattern_complete;
       }
     }
     /* Save the forward lexical role before next() consumes the word. A
      * command-position subscript may own punctuation which the diagnostic
      * iterator emits as separate tokens when its closing bracket is absent. */
-    bool pending_command = shell_tokenizer_pending_command(&lexer);
+    bool pending_command = shell_tokenizer_pending_command(lexer);
     bool contextual_subscript =
-        pending_command || shell_tokenizer_contextual_prefix(&lexer);
-    bool redirect_operand = !pending_command && lexer.lexical_redirect_operand;
-    size_t previous_word = pending_command ? 0 : lexer.lexical_operand_end;
-    if (!shell_tokenizer_next_unstructured(&lexer, &token))
+        pending_command || shell_tokenizer_contextual_prefix(lexer);
+    bool redirect_operand = !pending_command && lexer->lexical_redirect_operand;
+    size_t previous_word = pending_command ? 0 : lexer->lexical_operand_end;
+    if (!shell_tokenizer_next_unstructured(lexer, &token))
       break;
     size_t start = token.position, end = start + token.length;
     if (start < covered)
@@ -711,10 +1026,12 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       }
       current = UINT32_MAX;
       if (newline && document_count) {
-        if (!collect_heredoc_bodies(collector, body, documents, document_count,
-                                    length, end))
-          return false;
-        document_count = 0;
+        for (size_t h = 0; h < document_count; h++)
+          collector->heredocs[documents[h]].header_complete = true;
+        storage->heredoc_index = 0;
+        storage->heredoc_body_start = end;
+        storage->heredoc_resume = SOURCE_HEREDOC_RESUME_SCAN;
+        goto heredoc_next;
       }
       continue;
     }
@@ -789,62 +1106,22 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       if (!for_list)
         continue;
 
-      shell_loop_span_t header;
       size_t document_start;
       bool case_open = false;
       for (size_t i = 0; i < group_count; ++i)
         case_open |= group_kind[i] == SHELL_GROUP_CASE;
-      shell_source_status_t status = shell_source_draft_for_header(
-          &lexer, &header, &document_start, case_open);
+      storage->loop_status = shell_source_draft_for_header(
+          lexer, &storage->loop_header, &document_start, case_open);
+      storage->loop_header_id = id;
       if (document_start && document_count) {
-        if (!collect_heredoc_bodies(collector, body, documents, document_count,
-                                    length, document_start))
-          return false;
-        document_count = 0;
+        for (size_t h = 0; h < document_count; h++)
+          collector->heredocs[documents[h]].header_complete = true;
+        storage->heredoc_index = 0;
+        storage->heredoc_body_start = document_start;
+        storage->heredoc_resume = SOURCE_HEREDOC_RESUME_LOOP_HEADER;
+        goto heredoc_next;
       }
-      collector->header = id;
-      /* Bash's grammar permits a word in the name slot, even if execution
-       * would reject its spelling. Inspect its executable children, too. */
-      if (header.name_end > header.name_start) {
-        size_t end;
-        bool unfinished =
-            status == SHELL_SOURCE_INCOMPLETE && header.name_end == length &&
-            (!shell_source_skip_shell_word(source, length, header.name_start,
-                                           &end) ||
-             end != header.name_end);
-        if (!collect_expansions(collector, body, base + header.name_start,
-                                header.name_end - header.name_start,
-                                depth + group_count - 1, SOURCE_EXPANSION_WORD,
-                                unfinished))
-          return false;
-      }
-      for (size_t cursor = header.words_start; cursor < header.words_end;) {
-        size_t word, word_end;
-        if (!shell_tokenizer_for_list_word(source, header.words_end, cursor,
-                                           &word, &word_end)) {
-          /* A received unfinished list word can already contain closed or
-           * open executable children. Inspect that tail just as we do for
-           * unfinished argv and case selector words. */
-          if (status == SHELL_SOURCE_INCOMPLETE && header.words_end == length &&
-              !collect_expansions(collector, body, base + word, length - word,
-                                  depth + group_count - 1,
-                                  SOURCE_EXPANSION_WORD, true))
-            return false;
-          break;
-        }
-        if (word == word_end)
-          break;
-        if (!collect_expansions(collector, body, base + word, word_end - word,
-                                depth + group_count - 1, SOURCE_EXPANSION_WORD,
-                                status == SHELL_SOURCE_INCOMPLETE &&
-                                    word_end == length))
-          return false;
-        cursor = word_end;
-      }
-      if (status != SHELL_SOURCE_COMPLETE)
-        break; /* List grammar classifies the received header. */
-      covered = header.body_start;
-      continue;
+      goto loop_header_expansions;
     }
     if (structure && inside_loop &&
         (structure->kind == SHELL_KEYWORD_DO ||
@@ -868,7 +1145,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         group_has_stage[top] = false;
       }
       covered = keyword_end;
-      shell_tokenizer_case_boundary(&lexer, covered, !closing);
+      shell_tokenizer_case_boundary(lexer, covered, !closing);
       allow_prefix = true;
       continuation = false;
       continue;
@@ -881,7 +1158,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       current = groups[--group_count];
       header_finish(collector, current, base + keyword_end);
       covered = keyword_end;
-      shell_tokenizer_case_boundary(&lexer, covered, false);
+      shell_tokenizer_case_boundary(lexer, covered, false);
       continue;
     }
     if (structure && structure->kind == SHELL_KEYWORD_CASE &&
@@ -890,10 +1167,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
       }
-      shell_source_case_header_t header;
-      shell_source_case_header_status_t status =
-          shell_tokenizer_case_header(&lexer, keyword_end, &header);
-      if (status == SHELL_SOURCE_CASE_INVALID)
+      storage->case_status = shell_tokenizer_case_header(lexer, keyword_end,
+                                                         &storage->case_header);
+      if (storage->case_status == SHELL_SOURCE_CASE_INVALID)
         break;
       uint32_t id =
           header_new(collector, base + start, depth + group_count, true);
@@ -908,27 +1184,21 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       header_finish(collector, id, base + length);
       groups[group_count++] = id;
       collector->header = id;
-      if (header.selector_end != header.selector_start) {
-        size_t selector = base + header.selector_start;
-        size_t size = header.selector_end - header.selector_start;
+      if (storage->case_header.selector_end !=
+          storage->case_header.selector_start) {
+        size_t selector = base + storage->case_header.selector_start;
+        size_t size = storage->case_header.selector_end -
+                      storage->case_header.selector_start;
         collector->headers[id].case_selector =
             (shell_source_span_t){(uint32_t)selector, (uint32_t)size};
-        if (!collect_expansions(
-                collector, body, selector, size, depth + group_count - 1,
-                SOURCE_EXPANSION_CASE_SELECTOR, !header.selector_complete))
-          return false;
+        source_expansion_walk_begin(&storage->expansion, body, selector, size,
+                                    depth + group_count - 1,
+                                    SOURCE_EXPANSION_CASE_SELECTOR,
+                                    !storage->case_header.selector_complete);
+        storage->phase = SOURCE_BODY_CASE_SELECTOR;
+        continue;
       }
-      if (header.document_start && document_count) {
-        if (!collect_heredoc_bodies(collector, body, documents, document_count,
-                                    length, header.document_start))
-          return false;
-        document_count = 0;
-      }
-      if (status == SHELL_SOURCE_CASE_INCOMPLETE)
-        break;
-      covered = header.end;
-      shell_tokenizer_case_boundary(&lexer, covered, true);
-      continue;
+      goto case_selector_complete;
     }
     bool keyword_escape;
     if (current != UINT32_MAX && collector->headers[current].compound &&
@@ -1038,15 +1308,57 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
     }
     collector->header = current;
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-      if (!collect_conditional(collector, body, source, length, start,
-                               depth + group_count, current, &covered))
+      storage->conditional_mark = shell_source_stack_mark();
+      storage->conditional =
+          shell_source_stack_push(sizeof(*storage->conditional),
+                                  _Alignof(shell_conditional_projection_t));
+      if (!storage->conditional) {
+        collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
-      continue;
+      }
+      shell_conditional_project(source, length, start, storage->conditional);
+      const shell_conditional_primary_t *condition =
+          &storage->conditional->summary;
+      shell_source_header_t *header = &collector->headers[current];
+      header->kind = SHELL_COMMAND_CONDITIONAL;
+      header->compound = true;
+      if (condition->frame == SHELL_CONDITIONAL_LIMIT) {
+        header_finish(collector, current, base + condition->after);
+        collector->failure = SHELL_SOURCE_TRUNCATED;
+        shell_source_stack_rewind(storage->conditional_mark);
+        storage->conditional = NULL;
+        return false;
+      }
+      /* Rejected expressions can still have received operand spans and
+       * completed executable children. Retain them before returning their
+       * grammar outcome, just as for other malformed compound commands. */
+      header->conditional_expression = (shell_source_span_t){
+          (uint32_t)(base + condition->content),
+          (uint32_t)(condition->end - condition->content)};
+      header->conditional_operand_count = condition->operand_count;
+      header->conditional_predicate = condition->predicate;
+      header->conditional_negated = condition->negated;
+      for (unsigned operand = 0; operand < condition->operand_count; ++operand)
+        header->conditional_operands[operand] = (shell_source_span_t){
+            (uint32_t)(base + condition->operands[operand]),
+            (uint32_t)condition->operand_lengths[operand]};
+      if (condition->frame == SHELL_CONDITIONAL_INCOMPLETE) {
+        header->complete = false;
+        need(body,
+             condition->content == length ? SHELL_SOURCE_NEEDS_COMMAND
+                                          : SHELL_SOURCE_NEEDS_CONDITIONAL,
+             base + start);
+      }
+      storage->conditional_start = start;
+      storage->conditional_depth = depth + group_count;
+      storage->conditional_region = 0;
+      storage->conditional_header = current;
+      goto conditional_next_region;
     }
     if (token.type == SHELL_TOKEN_ARITHMETIC_COMMAND) {
       const char *expression;
       size_t expression_length;
-      shell_tokenizer_arithmetic_content(&token, !lexer.in_arithmetic,
+      shell_tokenizer_arithmetic_content(&token, !lexer->in_arithmetic,
                                          &expression, &expression_length);
       size_t content = (size_t)(expression - source);
       size_t after = start + token.length;
@@ -1054,18 +1366,16 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       collector->headers[current].compound = true;
       collector->headers[current].arithmetic_expression = (shell_source_span_t){
           (uint32_t)(base + content), (uint32_t)expression_length};
-      if (lexer.in_arithmetic) {
+      if (lexer->in_arithmetic) {
         collector->headers[current].complete = false;
         need(body, SHELL_SOURCE_NEEDS_ARITHMETIC, base + start);
       }
-      if (!collect_expansions(collector, body, base + content,
-                              expression_length, depth + group_count,
-                              SOURCE_EXPANSION_ARITHMETIC,
-                              lexer.in_arithmetic)) {
-        header_finish(collector, current, base + after);
-        return false;
-      }
-      covered = after;
+      source_expansion_walk_begin(&storage->expansion, body, base + content,
+                                  expression_length, depth + group_count,
+                                  SOURCE_EXPANSION_ARITHMETIC,
+                                  lexer->in_arithmetic);
+      storage->phase = SOURCE_BODY_ARITHMETIC;
+      storage->resume_end = after;
       continue;
     }
     /* A leading process substitution is a word fragment, not a redirect.
@@ -1111,7 +1421,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
                                                &operator_after);
         shell_source_pending_heredoc_t pending;
         /* The redirect visitor already established the operand span. A
-         * failed delimiter replay leaves pending.word_length at received EOF,
+         * failed delimiter parse leaves pending.word_length at received EOF,
          * not the extent of the admitted word. Do not publish that spelling
          * or pass it to the complete-word quote scanner. */
         if (!shell_source_parse_heredoc_delimiter(source, length,
@@ -1134,16 +1444,20 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
            * so a separator/comment cannot hide behind a fabricated unfinished
            * substitution; EOF alone can still acquire its redirect word. */
           if (word.start != word.end) {
-            if (!collect_expansions(collector, body, word.start,
-                                    word.end - word.start, depth + group_count,
-                                    SOURCE_EXPANSION_WORD, true))
-              return false;
-            break;
+            source_expansion_walk_begin(
+                &storage->expansion, body, word.start, word.end - word.start,
+                depth + group_count, SOURCE_EXPANSION_WORD, true);
+            storage->phase = SOURCE_BODY_REDIRECT_OPEN_WORD;
+            continue;
           }
-        } else if (!collect_expansions(
-                       collector, body, word.start, word.end - word.start,
-                       depth + group_count, SOURCE_EXPANSION_WORD, false))
-          return false;
+        } else {
+          source_expansion_walk_begin(
+              &storage->expansion, body, word.start, word.end - word.start,
+              depth + group_count, SOURCE_EXPANSION_WORD, false);
+          storage->phase = SOURCE_BODY_REDIRECT_WORD;
+          storage->resume_end = redirect_end;
+          continue;
+        }
       }
       covered = redirect_end;
       continue;
@@ -1165,8 +1479,8 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           collector->failure = SHELL_SOURCE_INVALID;
           invalid(collector, base + start);
         } else if (delimiter_status == SHELL_HEREDOC_WORD_COMPLETE &&
-                   lexer.heredoc_error &&
-                   lexer.pending_heredoc_count == SHELL_MAX_SUBCOMMANDS)
+                   lexer->heredoc_error &&
+                   lexer->pending_heredoc_count == SHELL_MAX_SUBCOMMANDS)
           collector->failure = SHELL_SOURCE_TRUNCATED;
         return false;
       }
@@ -1237,10 +1551,11 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       /* Retain the received spelling before inspecting children: a malformed
        * closed substitution can abort collection before the EOF finalizer. */
       header_finish(collector, current, base + length);
-      if (!collect_expansions(collector, body, base + start, length - start,
-                              depth + group_count, SOURCE_EXPANSION_WORD, true))
-        return false;
-      break;
+      source_expansion_walk_begin(&storage->expansion, body, base + start,
+                                  length - start, depth + group_count,
+                                  SOURCE_EXPANSION_WORD, true);
+      storage->phase = SOURCE_BODY_OPEN_WORD;
+      continue;
     }
     if (header->word_count == 0 && header->redirect_count == 0 &&
         shell_source_function_declarator_after(source, length, word_end))
@@ -1279,11 +1594,14 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       header->assignment_count++;
     header->words[header->word_count++] = (shell_source_span_t){
         (uint32_t)(base + start), (uint32_t)(word_end - start)};
-    if (!collect_expansions(collector, body, base + start, word_end - start,
-                            depth + group_count, SOURCE_EXPANSION_WORD, false))
-      return false;
-    covered = word_end;
+    source_expansion_walk_begin(&storage->expansion, body, base + start,
+                                word_end - start, depth + group_count,
+                                SOURCE_EXPANSION_WORD, false);
+    storage->phase = SOURCE_BODY_WORD;
+    storage->resume_end = word_end;
+    continue;
   }
+scan_done:
   for (size_t h = 0; h < document_count; h++) {
     body->grammar.heredoc_eof = true;
     need(body, SHELL_SOURCE_NEEDS_HEREDOC_HEADER,
@@ -1301,6 +1619,18 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
   }
   return true;
 }
+#undef current
+#undef group_count
+#undef document_count
+#undef covered
+#undef pending_redirect_operand
+#undef allow_prefix
+#undef continuation
+#undef empty_time
+#undef empty_time_start
+#undef empty_time_end
+#undef pending_prefix_stage
+#undef token
 
 /* Every body follows the same collection/projection path exactly once.
  * Closed children commit their final word: local recovery information still
@@ -1308,14 +1638,13 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
  * body has its source base and zero-initialized grammar on entry; it is
  * distinct from the enclosing body's frame throughout this invocation. */
 static SHELL_NONNULL(1, 2) shell_source_status_t
-    collect(source_collector_t *collector, source_body_t *body, size_t length,
-            size_t depth, shell_source_draft_end_t end_context) {
+    collect_body_status(source_collector_t *collector, source_body_t *body,
+                        size_t length, shell_source_draft_end_t end_context,
+                        uint32_t first_header, uint32_t first_heredoc,
+                        bool body_complete) {
   const char *source = collector->source + body->base;
-  shell_source_scope_t previous = shell_source_scope_begin(source, length);
   shell_source_status_t status;
-  uint32_t first_header = collector->header_count;
-  uint32_t first_heredoc = collector->heredoc_count;
-  if (collect_body(collector, body, length, depth)) {
+  if (body_complete) {
     status =
         shell_source_draft_grammar(source, length, end_context, &body->grammar);
   } else {
@@ -1348,8 +1677,91 @@ static SHELL_NONNULL(1, 2) shell_source_status_t
      * Its framing is not modeled; inability to append is not a syntax proof. */
     status = body->grammar.heredoc_eof ? SHELL_SOURCE_UNSUPPORTED
                                        : SHELL_SOURCE_INVALID;
-  shell_source_scope_end(previous);
   return status;
+}
+
+typedef struct source_collect_frame {
+  struct source_collect_frame *parent;
+  shell_source_stack_mark_t mark;
+  shell_source_scope_t previous_scope;
+  source_body_storage_t storage;
+  source_body_t *body;
+  size_t length, depth;
+  shell_source_draft_end_t end_context;
+  uint32_t first_header, first_heredoc;
+} source_collect_frame_t;
+
+static SHELL_NONNULL(1, 3) void source_collect_frame_init(
+    source_collect_frame_t *frame, source_collect_frame_t *parent,
+    source_body_t *body, size_t length, size_t depth,
+    shell_source_draft_end_t end_context, source_collector_t *collector,
+    shell_source_stack_mark_t mark) {
+  memset(frame, 0, sizeof(*frame));
+  frame->parent = parent;
+  frame->mark = mark;
+  frame->body = body;
+  frame->length = length;
+  frame->depth = depth;
+  frame->end_context = end_context;
+  frame->first_header = collector->header_count;
+  frame->first_heredoc = collector->heredoc_count;
+  frame->storage.current = UINT32_MAX;
+  frame->storage.pending_redirect_operand = SIZE_MAX;
+  frame->storage.allow_prefix = true;
+  frame->storage.pending_prefix_stage = SIZE_MAX;
+  frame->previous_scope =
+      shell_source_scope_begin(collector->source + body->base, length);
+}
+
+static SHELL_NONNULL(1, 2) shell_source_status_t
+    collect(source_collector_t *collector, source_body_t *body, size_t length,
+            size_t depth, shell_source_draft_end_t end_context) {
+  shell_source_stack_mark_t root_mark = shell_source_stack_mark();
+  source_collect_frame_t *frame =
+      shell_source_stack_push(sizeof(*frame), _Alignof(source_collect_frame_t));
+  if (!frame) {
+    collector->failure = SHELL_SOURCE_TRUNCATED;
+    return collector->failure;
+  }
+  source_collect_frame_init(frame, NULL, body, length, depth, end_context,
+                            collector, root_mark);
+  for (;;) {
+    frame->storage.yielded = false;
+    bool complete = false;
+    if (frame->depth >= SHELL_MAX_GROUPS)
+      collector->failure = SHELL_SOURCE_TRUNCATED;
+    else
+      complete = collect_body_run(collector, frame->body, frame->length,
+                                  frame->depth, &frame->storage);
+    if (frame->storage.yielded) {
+      source_collect_child_t child = frame->storage.child_request;
+      shell_source_stack_mark_t child_mark = shell_source_stack_mark();
+      source_collect_frame_t *nested = shell_source_stack_push(
+          sizeof(*nested), _Alignof(source_collect_frame_t));
+      if (!nested) {
+        collector->failure = SHELL_SOURCE_TRUNCATED;
+        complete = false;
+      } else {
+        source_collect_frame_init(nested, frame, child.body, child.length,
+                                  child.depth, child.end_context, collector,
+                                  child_mark);
+        frame = nested;
+        continue;
+      }
+    }
+    shell_source_status_t status = collect_body_status(
+        collector, frame->body, frame->length, frame->end_context,
+        frame->first_header, frame->first_heredoc, complete);
+    shell_source_scope_end(frame->previous_scope);
+    source_collect_frame_t *parent = frame->parent;
+    shell_source_stack_mark_t frame_mark = frame->mark;
+    shell_source_stack_rewind(frame_mark);
+    if (!parent)
+      return status;
+    parent->storage.expansion.child_status = status;
+    parent->storage.expansion.child_ready = true;
+    frame = parent;
+  }
 }
 
 /* Only the tolerant allocating parser uses this additional projection. The
@@ -1364,24 +1776,32 @@ shell_source_status_t shell_source_received_child_status(const char *source,
    * never publishes redirect records or a fast-prefix result. Do not put
    * those large fixed-capacity arrays on the caller's stack. Both fast and
    * allocating syntax validation can use this path without allocating. */
-  shell_source_header_t headers[SHELL_SOURCE_MAX_HEADERS];
-  shell_source_heredoc_t heredocs[SHELL_SOURCE_MAX_HEREDOCS];
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  source_child_collection_storage_t *storage = shell_source_stack_push(
+      sizeof(*storage), _Alignof(source_child_collection_storage_t));
+  if (!storage)
+    return SHELL_SOURCE_TRUNCATED;
   source_collector_t collector = {.source = source,
-                                  .headers = headers,
-                                  .heredocs = heredocs,
+                                  .headers = storage->headers,
+                                  .heredocs = storage->heredocs,
                                   .failure = SHELL_SOURCE_UNSUPPORTED};
-  source_body_t root = {0};
-  return collect(&collector, &root, length, depth, SHELL_SOURCE_END_OPEN_CHILD);
+  memset(&storage->root, 0, sizeof(storage->root));
+  shell_source_status_t status = collect(&collector, &storage->root, length,
+                                         depth, SHELL_SOURCE_END_OPEN_CHILD);
+  shell_source_stack_rewind(mark);
+  return status;
 }
 
 shell_source_status_t shell_parse_draft(const char *source, size_t length,
                                         const shell_limits_t *limits,
                                         shell_source_result_t *out) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   memset(out, 0, sizeof(*out));
   out->invalid_at = UINT32_MAX;
   if (length > UINT32_MAX)
     return SHELL_SOURCE_TRUNCATED;
-  shell_source_operation_begin(source, length);
+  SHELL_SOURCE_OPERATION_BEGIN(inline_storage, source, length);
   shell_source_workspace_scope_t previous = shell_source_workspace_begin(
       source, length, limits ? limits->workspace : NULL,
       limits ? limits->workspace_size : 0);
@@ -1416,9 +1836,11 @@ shell_source_status_t shell_parse_draft(const char *source, size_t length,
         shell_tokenizer_syntax_status(source, out->prefix_length, true);
     if (syntax != SHELL_OK) {
       /* The diagnostic grammar already classified every modeled context.
-       * Failure of this coarser strict boundary is not a new syntax proof. */
-      status = syntax == SHELL_ETRUNC ? SHELL_SOURCE_TRUNCATED
-                                      : SHELL_SOURCE_UNSUPPORTED;
+       * Failure of this coarser strict boundary is not a new syntax proof.
+       * Traversal storage that could not be allocated is a resource stop,
+       * never a grammar judgment. */
+      status = syntax == SHELL_EPARSE ? SHELL_SOURCE_UNSUPPORTED
+                                      : SHELL_SOURCE_TRUNCATED;
       goto done;
     }
     shell_limits_t strict = limits ? *limits : SHELL_LIMITS_DEFAULT;
@@ -1426,8 +1848,8 @@ shell_source_status_t shell_parse_draft(const char *source, size_t length,
     shell_error_t error = shell_parse_prevalidated(source, out->prefix_length,
                                                    &strict, &out->prefix);
     if (error != SHELL_OK) {
-      status = error == SHELL_ETRUNC ? SHELL_SOURCE_TRUNCATED
-                                     : SHELL_SOURCE_UNSUPPORTED;
+      status = error == SHELL_EPARSE ? SHELL_SOURCE_UNSUPPORTED
+                                     : SHELL_SOURCE_TRUNCATED;
       goto done;
     }
   }

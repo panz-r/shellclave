@@ -19,7 +19,14 @@ typedef struct {
 bool shell_tokenizer_collect_heredoc_body_spans(
     const char *cmd, uint32_t length, shell_heredoc_body_span_t *spans,
     uint32_t capacity, uint32_t *span_count, bool collect_features,
-    uint32_t feature_mode) SHELL_NONNULL(1, 3, 5);
+    uint32_t feature_mode, uint32_t *combined_features) SHELL_NONNULL(1, 3, 5);
+
+/* combined_features may be NULL. With NULL, an unquoted body's detected
+ * features are stored in its span, for the walk that reaches it. Otherwise
+ * they go only into *combined_features at collection time, so a document
+ * body counts for the command whether or not a later walk reaches its
+ * span; the span then keeps feature_mode alone. Read only when
+ * collect_features is true. */
 
 /* Private bits in the existing iterator byte; no additional public state.
  * Assignment eligibility survives prefix assignments and leading redirects,
@@ -139,7 +146,9 @@ bool shell_tokenizer_word_end(const char *source, size_t length,
  * list within the current source operation. This is the metadata counterpart
  * of prevalidated token construction, used for operational group-I/O limits.
  * The caller supplies the root boundary's complete/diagnostic guarantee;
- * range/group capacities and representation limits are still enforced. */
+ * range/group capacities and representation limits are still enforced. A
+ * temporary traversal allocation failure returns SHELL_ENOMEM with the same
+ * empty error result as shell_parse_fast. */
 shell_error_t shell_parse_prevalidated(const char *input, size_t input_length,
                                        const shell_limits_t *limits,
                                        shell_parse_result_t *result)
@@ -191,8 +200,9 @@ bool shell_tokenizer_complete_syntax_valid(const char *input,
                                            size_t input_length);
 
 /* Same validation boundary and diagnostic/strict acceptance as above. Return
- * SHELL_ETRUNC when bounded syntax analysis cannot finish; no prefix is
- * qualified. SHELL_EPARSE remains coarse rejection, not a Bash-invalid proof.
+ * SHELL_ETRUNC when bounded syntax analysis cannot finish and SHELL_ENOMEM
+ * when temporary traversal storage cannot be allocated; neither qualifies a
+ * prefix. SHELL_EPARSE remains coarse rejection, not a Bash-invalid proof.
  * NULL input is accepted for rejection. No second diagnostic parse is needed.
  */
 shell_error_t shell_tokenizer_syntax_status(const char *input,
@@ -200,9 +210,14 @@ shell_error_t shell_tokenizer_syntax_status(const char *input,
                                             bool require_complete);
 
 /* Grammar-only admission for a closed raw process child. The caller has
- * already admitted the containing immutable source's byte domain. */
-shell_error_t shell_tokenizer_closed_process_syntax_status(
-    const char *input, size_t length, size_t recursion_depth) SHELL_NONNULL(1);
+ * already admitted the containing immutable source's byte domain. Returns
+ * SHELL_OK or SHELL_EPARSE for the grammar, SHELL_ETRUNC when bounded syntax
+ * analysis cannot finish and SHELL_ENOMEM when temporary traversal storage
+ * cannot be allocated. */
+shell_error_t shell_tokenizer_closed_process_syntax_status(const char *input,
+                                                           size_t length,
+                                                           size_t nesting_depth)
+    SHELL_NONNULL(1);
 
 /* Check received child grammar after unsupported draft projection. EPARSE
  * remains a coarse rejection, not a proof of invalid Bash syntax. */
@@ -252,7 +267,8 @@ typedef struct {
  *
  * spans provides capacity records (NULL if capacity is zero), and count
  * points to separate writable storage. Failure, including SHELL_ETRUNC on
- * insufficient capacity, sets count to zero and qualifies no records. */
+ * insufficient capacity or SHELL_ENOMEM for traversal storage, sets count to
+ * zero and qualifies no records. */
 shell_error_t shell_tokenizer_loop_spans(const char *input, size_t input_length,
                                          shell_loop_span_t *spans,
                                          size_t capacity, size_t *count)
@@ -300,7 +316,9 @@ bool shell_tokenizer_compound_prefix_span(const char *input,
  * `|&`. Validation precedes allocation and is performed with the selected
  * grammar policy rather than by a second caller-side scan. On success,
  * optional closed_group reports whether a closing compound delimiter was
- * encountered, including a compound with no retained command records. */
+ * encountered, including a compound with no retained command records. A
+ * temporary traversal allocation failure returns SHELL_TOKENIZE_ENOMEM,
+ * with NULL and 0 outputs. */
 shell_tokenize_status_t shell_tokenize_supported_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     bool require_complete, shell_command_t **commands, size_t *command_count,

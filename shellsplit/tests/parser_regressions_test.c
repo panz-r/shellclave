@@ -5,6 +5,7 @@
 #include "../src/shell_builtin_word_internal.h"
 #include "../src/shell_conditional_internal.h"
 #include "../src/shell_processor_internal.h"
+#include "../src/shell_semantics_internal.h"
 #include "../src/shell_source_admission_internal.h"
 #include "../src/shell_source_internal.h"
 #include "../src/shell_token_context_internal.h"
@@ -1143,6 +1144,82 @@ static bool arithmetic_cache_child_depth(void) {
   return true;
 }
 
+/* A cached child must consume the same mixed nesting budget as a cold walk. */
+typedef struct {
+  const char *open, *close;
+} mixed_expansion_frame_t;
+
+static bool mixed_expansion_depth_case(const mixed_expansion_frame_t *frames,
+                                       size_t frame_count) {
+  char source[16 * (SHELL_MAX_SUBCOMMANDS + 1) + 1];
+  for (size_t levels = SHELL_MAX_SUBCOMMANDS;
+       levels <= SHELL_MAX_SUBCOMMANDS + 1; ++levels) {
+    size_t length = 0;
+    for (size_t level = 0; level < levels; ++level) {
+      const char *open = frames[level % frame_count].open;
+      size_t count = strlen(open);
+      memcpy(source + length, open, count);
+      length += count;
+    }
+    source[length++] = '1';
+    for (size_t level = levels; level; --level) {
+      const char *close = frames[(level - 1) % frame_count].close;
+      size_t count = strlen(close);
+      memcpy(source + length, close, count);
+      length += count;
+    }
+    for (unsigned warm = 0; warm < 2; ++warm) {
+      size_t after = 0;
+      CHECK(shell_source_operation_begin_owned(source, length));
+      bool inner = !warm || (shell_source_skip_parameter_expansion(
+                                 source, length - 1, 1, &after) &&
+                             after == length - 1);
+      after = 0;
+      bool outer =
+          shell_source_skip_complete_double_quote(source, length, 0, &after);
+      size_t outer_after = after;
+      bool recovered = shell_source_skip_parameter_expansion(source, length - 1,
+                                                             1, &after) &&
+                       after == length - 1;
+      shell_source_operation_end();
+      CHECK(inner);
+      CHECK(outer == (levels == SHELL_MAX_SUBCOMMANDS));
+      CHECK(outer_after == (outer ? length : 0));
+      CHECK(recovered);
+    }
+  }
+  return true;
+}
+
+static bool mixed_expansion_depth(void) {
+  static const mixed_expansion_frame_t arithmetic[] = {
+      {"\"", "\""}, {"${v:-", "}"}, {"$((", "))"}};
+  static const mixed_expansion_frame_t subscripts[] = {
+      {"\"", "\""}, {"${a[", "]}"}, {"$(echo ", ")"}, {"@(", ")"}};
+  static const mixed_expansion_frame_t assignments[] = {
+      {"\"", "\""}, {"${v:-", "}"}, {"$(v=", ")"}};
+  static const mixed_expansion_frame_t case_selectors[] = {
+      {"\"", "\""}, {"${v:-", "}"}, {"$(case ", " in esac)"}};
+  CHECK(mixed_expansion_depth_case(arithmetic,
+                                   sizeof(arithmetic) / sizeof(*arithmetic)));
+  CHECK(mixed_expansion_depth_case(subscripts,
+                                   sizeof(subscripts) / sizeof(*subscripts)));
+
+  CHECK(mixed_expansion_depth_case(assignments,
+                                   sizeof(assignments) / sizeof(*assignments)));
+  CHECK(mixed_expansion_depth_case(
+      case_selectors, sizeof(case_selectors) / sizeof(*case_selectors)));
+
+  /* A subscript can start an operation while its enclosing scanner has
+   * live heap frames. Ending that operation must preserve those frames. */
+  static const char standalone[] = "(echo \"${a[$(echo x)]}\")";
+  size_t after = 0;
+  CHECK(shell_source_find_balanced_parentheses(
+      standalone, sizeof(standalone) - 1, 0, &after));
+  CHECK(after == sizeof(standalone) - 1);
+  return true;
+}
+
 static bool bracket_features(const char *word, bool glob, bool is_static) {
   char source[256];
   int count = snprintf(source, sizeof(source), "echo %s", word);
@@ -1382,6 +1459,53 @@ static bool literal_fragment_cache_extent(void) {
         position <= length - 1;
     shell_source_operation_end();
     CHECK(complete && short_view);
+  }
+  return true;
+}
+
+/* Parameter selectors in a delimiter are literal, even when the enclosing
+ * command substitution needs the delimiter to locate its closing parenthesis.
+ */
+static bool nested_literal_delimiter(void) {
+  static const char *const sources[] = {
+      "echo $(cat <<${a[}\nhello\n${a[}\n)",
+      "echo $(<<${a[1} cat\nhello\n${a[1}\n)",
+      "echo $(cat <<$(echo ${a[})\nhello\n$(echo ${a[})\n)",
+      "echo $(cat <<$(a[x y] z)\nhello\n$(a[x y] z)\n)",
+      "echo $(cat <<$(a[$(printf x)] z)\nhello\n$(a[$(printf x)] z)\n)"};
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    CHECK(shell_source_workspace_size(length, &strict.workspace_size));
+    strict.workspace = malloc(strict.workspace_size);
+    CHECK(strict.workspace);
+    shell_source_status_t status =
+        shell_parse_draft(source, length, &strict, &draft);
+    shell_error_t fast =
+        shell_parse_fast(source, length, &strict, &draft.prefix);
+    free(strict.workspace);
+    CHECK(status == SHELL_SOURCE_COMPLETE && fast == SHELL_OK);
+    CHECK(draft.prefix.count == 1 && draft.prefix.cmds[0].len == length);
+  }
+  return true;
+}
+
+/* An unfinished body has no cached closing line. Feature collection must
+ * charge the work of printing its nested delimiter even on a second scan. */
+static bool nested_delimiter_feature_work(void) {
+  static const char source[] = "cat <<$(echo $(echo $(echo x)))\n";
+  for (unsigned enough = 0; enough < 2; ++enough) {
+    CHECK(shell_source_operation_begin_owned(source, sizeof(source) - 1));
+    shell_source_work_limit(enough ? 4096 : 800);
+    uint32_t features =
+        shell_tokenizer_body_features(source, sizeof(source) - 1);
+    bool exhausted = shell_source_work_exhausted();
+    shell_source_operation_end();
+    CHECK(exhausted == !enough);
+    if (enough)
+      CHECK(features & SHELL_FEAT_HEREDOC);
   }
   return true;
 }
@@ -8966,7 +9090,7 @@ static bool audit_combined_redirect_gap_work(void) {
   memcpy(source, "echo &>", 7);
   memset(source + 7, ' ', 1000);
   source[1007] = 'f';
-  return audit_fast_extra_work(source, sizeof(source), 21300,
+  return audit_fast_extra_work(source, sizeof(source), 20900,
                                SHELL_FEAT_COMBINED_REDIRECT);
 }
 
@@ -9277,6 +9401,114 @@ static bool allocating_parser_work_cutoffs(void) {
       }
       CHECK(reached_success);
     }
+  }
+  return true;
+}
+
+static bool syntax_status_within(const char *source, size_t length,
+                                 size_t budget, shell_error_t *error) {
+  CHECK(shell_source_operation_begin_owned(source, length));
+  shell_source_work_limit(budget);
+  *error = shell_tokenizer_syntax_status(source, length, 1);
+  shell_source_operation_end();
+  return true;
+}
+
+/* The smallest budget at which a status first appears, or `cap` + 1. */
+static bool first_budget_with_status(const char *source, size_t length,
+                                     shell_error_t status, size_t cap,
+                                     size_t *budget) {
+  for (*budget = 0; *budget <= cap; ++*budget) {
+    shell_error_t error;
+    CHECK(syntax_status_within(source, length, *budget, &error));
+    if (error == status)
+      break;
+  }
+  return true;
+}
+
+/* `echo <child>; echo '` followed by `tail` letters and a closing quote. */
+static size_t tailed_list(char *source, size_t capacity, const char *child,
+                          size_t tail) {
+  size_t length = (size_t)snprintf(source, capacity, "echo %s; echo '", child);
+  memset(source + length, 'x', tail);
+  source[length + tail] = '\'';
+  return length + tail + 1;
+}
+
+/* A parent's scan continues after it queues a child, but a depth-first walk
+ * would run the child at its queue point. The child must run on the work
+ * budget of that moment: a longer tail costs it only the tail's own byte scan,
+ * and its scan work is still charged once the child passes. A child that
+ * queues a valid descendant and then fails is judged at its own position in
+ * the same way. The public call is nested in an operation solely to inject a
+ * deterministic work budget. */
+static bool queued_child_keeps_depth_first_work_budget(void) {
+  /* The last three queue a valid descendant before they fail. */
+  static const char *const failing[] = {
+      "$( { )",
+      "$( echo ok ) $( { )",
+      "$( echo $( { ) )",
+      "$( echo $( echo ok ); { )",
+      "$( $( echo ok ) | { )",
+      "$( echo $( echo $( echo ok ); { ) )",
+  };
+  static char source[4200];
+  for (size_t i = 0; i < sizeof(failing) / sizeof(*failing); ++i) {
+    size_t head = tailed_list(source, sizeof(source), failing[i], 0);
+    size_t error_budget;
+    CHECK(first_budget_with_status(source, head, SHELL_EPARSE, 4096,
+                                   &error_budget));
+    CHECK(error_budget <= 4096);
+    for (size_t tail = 1000; tail <= 3000; tail += 2000) {
+      size_t length = tailed_list(source, sizeof(source), failing[i], tail);
+      shell_error_t error;
+      CHECK(syntax_status_within(source, length, error_budget + tail, &error));
+      CHECK(error == SHELL_EPARSE);
+      CHECK(syntax_status_within(source, length, error_budget + tail - 1,
+                                 &error));
+      CHECK(error == SHELL_ETRUNC);
+    }
+  }
+  /* A child that passes leaves the parent's later scan to be paid for. */
+  size_t head = tailed_list(source, sizeof(source), "$( echo ok )", 0);
+  size_t ok_budget;
+  CHECK(first_budget_with_status(source, head, SHELL_OK, 4096, &ok_budget));
+  CHECK(ok_budget <= 4096);
+  size_t length = tailed_list(source, sizeof(source), "$( echo ok )", 3000);
+  shell_error_t error;
+  CHECK(syntax_status_within(source, length, ok_budget + 3000, &error));
+  CHECK(error == SHELL_ETRUNC);
+  CHECK(syntax_status_within(source, length, 64 * length, &error));
+  CHECK(error == SHELL_OK);
+  return true;
+}
+
+/* A validation body's draft collector queues the tasks of the children it
+ * receives from inside its own frames. Those tasks wait on the enclosing
+ * worklist, which runs them after the collector has rewound past the place
+ * they were queued at, so their storage must outlive that rewind. Each
+ * unfinished child below queues such a task and a sibling follows it. The
+ * verdicts stay those of every unfinished substitution: a syntax error to
+ * the strict scans, tolerated by the diagnostic one, never a truncation. */
+static bool queued_task_outlives_collecting_walk(void) {
+  static const char *const sources[] = {"$($([[ \"$()\" ]])$([[ \"$()\" ]])$(e",
+                                        "$($([[ \"$()\"\"$()\" ]])<\"\")$(e"};
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    const char *source = sources[i];
+    size_t length = strlen(source);
+    shell_parse_result_t result;
+    CHECK(shell_parse_fast(source, length, &limits, &result) == SHELL_EPARSE);
+    CHECK(shell_parse_fast(source, length, &strict, &result) == SHELL_EPARSE);
+    CHECK(shell_tokenizer_syntax_status(source, length, false) == SHELL_OK);
+    CHECK(shell_tokenizer_syntax_status(source, length, true) == SHELL_EPARSE);
+    CHECK(shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_INCOMPLETE);
+    CHECK(shell_parse_fast(source, length, &limits, &draft.prefix) ==
+          SHELL_EPARSE);
   }
   return true;
 }
@@ -14548,15 +14780,24 @@ static bool test_closed_case_in_diagnostic_source(void) {
   return true;
 }
 
-/* Nested substitution validation must reach its existing syntax limits on a
- * bounded application stack, rather than faulting while both validation
- * phases retain their fixed-capacity arrays. Use a child process so a stack
- * overflow is a test failure instead of terminating the entire suite. */
+/* Nested substitution validation must reach its syntax limits without making
+ * native-stack use proportional to source depth. Use a child process so a
+ * stack overflow is a test failure instead of terminating the entire suite. */
 static bool nested_substitution_stack(void) {
 #if defined(__linux__)
   struct rlimit stack;
   CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
-  const rlim_t budget = 1536 * 1024;
+#if defined(__SANITIZE_ADDRESS__)
+  const rlim_t budget = 512 * 1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+  const rlim_t budget = 512 * 1024;
+#else
+  const rlim_t budget = 256 * 1024;
+#endif
+#else
+  const rlim_t budget = 256 * 1024;
+#endif
   if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
     return true;
   pid_t child = fork();
@@ -14569,6 +14810,31 @@ static bool nested_substitution_stack(void) {
     shell_limits_t strict = SHELL_LIMITS_DEFAULT;
     strict.strict_mode = true;
     shell_parse_result_t parsed;
+    size_t semantic_length = 0;
+    for (unsigned i = 0; i < SHELL_SOURCE_MAX_EXECUTABLE_NESTING; ++i) {
+      memcpy(source + semantic_length, "echo $(", 7);
+      semantic_length += 7;
+    }
+    source[semantic_length++] = ':';
+    memset(source + semantic_length, ')', SHELL_SOURCE_MAX_EXECUTABLE_NESTING);
+    semantic_length += SHELL_SOURCE_MAX_EXECUTABLE_NESTING;
+    if (shell_tokenizer_has_unsupported_semantics(source, semantic_length))
+      _exit(EXIT_FAILURE);
+    size_t byte_length = 0;
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS - 1; ++i) {
+      memcpy(source + byte_length, "echo $(", 7);
+      byte_length += 7;
+    }
+    memcpy(source + byte_length, "echo '\xc3\xa9'", 9);
+    byte_length += 9;
+    memset(source + byte_length, ')', SHELL_MAX_SUBCOMMANDS - 1);
+    byte_length += SHELL_MAX_SUBCOMMANDS - 1;
+    shell_source_operation_begin(source, byte_length);
+    shell_source_status_t byte_status =
+        shell_source_bytes_status(source, byte_length);
+    shell_source_operation_end();
+    if (byte_status != SHELL_SOURCE_COMPLETE)
+      _exit(EXIT_FAILURE);
     for (unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
          depth <= SHELL_MAX_SUBCOMMANDS + 1; ++depth) {
       size_t length = 0;
@@ -14609,15 +14875,144 @@ static bool nested_substitution_stack(void) {
   return true;
 }
 
+/* Contextual names, redirect operands and heredoc delimiters must use the
+ * delimiter worklist too. Each fragment below contains the next substitution;
+ * a nested word or delimiter probe would restore depth-proportional calls. */
+static bool nested_contextual_scanner_stack(void) {
+#if defined(__linux__)
+  struct rlimit stack;
+  CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
+#if defined(__SANITIZE_ADDRESS__)
+  const rlim_t budget = 512 * 1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+  const rlim_t budget = 512 * 1024;
+#else
+  const rlim_t budget = 64 * 1024;
+#endif
+#else
+  const rlim_t budget = 64 * 1024;
+#endif
+  if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
+    return true;
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    stack.rlim_cur = budget;
+    if (setrlimit(RLIMIT_STACK, &stack) != 0)
+      _exit(EXIT_FAILURE);
+    char source[12 * (SHELL_MAX_SUBCOMMANDS + 1) + 1];
+    size_t length = 0;
+    memcpy(source + length, "echo $(", 7);
+    length += 7;
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, "coproc n$(", 10);
+      length += 10;
+    }
+    source[length++] = ':';
+    memset(source + length, ')', SHELL_MAX_SUBCOMMANDS + 1);
+    length += SHELL_MAX_SUBCOMMANDS + 1;
+    bool ok = shell_parse_draft(source, length, NULL, &draft) ==
+              SHELL_SOURCE_TRUNCATED;
+    length = 0;
+    memcpy(source + length, "echo $(", 7);
+    length += 7;
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, ">$(", 3);
+      length += 3;
+    }
+    source[length++] = ':';
+    memset(source + length, ')', SHELL_MAX_SUBCOMMANDS + 1);
+    length += SHELL_MAX_SUBCOMMANDS + 1;
+    ok &= shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_TRUNCATED;
+    length = 0;
+    memcpy(source + length, "echo $(", 7);
+    length += 7;
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, "<<@($(", 6);
+      length += 6;
+    }
+    source[length++] = ':';
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, "))", 2);
+      length += 2;
+    }
+    source[length++] = ')';
+    ok &= shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_TRUNCATED;
+    length = 0;
+    memcpy(source + length, "echo $(", 7);
+    length += 7;
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, "for f$(", 7);
+      length += 7;
+    }
+    source[length++] = ':';
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, ") do", 4);
+      length += 4;
+    }
+    source[length++] = ')';
+    ok &= shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_TRUNCATED;
+    length = 0;
+    memcpy(source + length, "echo $(coproc n ", 16);
+    length += 16;
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, "a[$(", 4);
+      length += 4;
+    }
+    source[length++] = ':';
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, ")]", 2);
+      length += 2;
+    }
+    source[length++] = ')';
+    ok &= shell_parse_draft(source, length, NULL, &draft) ==
+          SHELL_SOURCE_TRUNCATED;
+    /* Each unfinished delimiter asks the enclosing substitution scanner
+     * to frame a subscript containing the next declaration. */
+    static const char open[] = "$(cat <<$(a[";
+    length = 0;
+    for (unsigned i = 0; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+      memcpy(source + length, open, sizeof(open) - 1);
+      length += sizeof(open) - 1;
+    }
+    if (!shell_source_operation_begin_owned(source, length))
+      _exit(EXIT_FAILURE);
+    size_t after = 0;
+    ok &= !shell_source_find_balanced_parentheses(source, length, 1, &after);
+    ok &= !shell_source_scratch_exhausted();
+    shell_source_operation_end();
+    _exit(ok ? EXIT_SUCCESS : EXIT_FAILURE);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#endif
+  return true;
+}
+
 /* Conditional preflight and indexed-assignment feature extraction exercise
- * different recursive paths from ordinary command substitutions. Check both
- * on the same bounded stack, using sufficient source workspace rather than
- * letting an unrelated scratch limit prevent the recursive walk. */
+ * different frame types from ordinary command substitutions. Check both on
+ * the same bounded native stack, using sufficient source workspace rather
+ * than letting an unrelated scratch limit stop the traversal. */
 static bool nested_extended_stack(bool conditional) {
 #if defined(__linux__)
   struct rlimit stack;
   CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
-  const rlim_t budget = 1536 * 1024;
+#if defined(__SANITIZE_ADDRESS__)
+  const rlim_t budget = 512 * 1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+  const rlim_t budget = 512 * 1024;
+#else
+  const rlim_t budget = 256 * 1024;
+#endif
+#else
+  const rlim_t budget = 256 * 1024;
+#endif
   if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
     return true;
   pid_t child = fork();
@@ -14669,6 +15064,23 @@ static bool nested_extended_stack(bool conditional) {
               ? tokenized == SHELL_TOKENIZE_EOVERFLOW && !commands && !count
               : tokenized == SHELL_TOKENIZE_OK && count == 1;
     shell_commands_free(commands, count);
+    if (conditional) {
+      length = 0;
+      memcpy(source + length, "[[ ", 3);
+      length += 3;
+      const size_t group_count = SHELL_CONDITIONAL_MAX_NODES - 1;
+      memset(source + length, '(', group_count);
+      length += group_count;
+      source[length++] = 'x';
+      memset(source + length, ')', group_count);
+      length += group_count;
+      memcpy(source + length, " ]]", 3);
+      length += 3;
+      shell_conditional_t condition =
+          shell_conditional_parse(source, length, 0);
+      ok &= condition.frame == SHELL_CONDITIONAL_COMPLETE &&
+            condition.count == 1 && condition.root == 0;
+    }
     free(strict.workspace);
     _exit(ok ? EXIT_SUCCESS : EXIT_FAILURE);
   }
@@ -14885,15 +15297,39 @@ static bool nested_received_child_stack(void) {
   return true;
 }
 
+static bool nested_arithmetic_frame_limit(void) {
+  char source[2 * SHELL_MAX_SUBCOMMANDS + 1];
+  for (size_t depth = SHELL_MAX_SUBCOMMANDS - 1; depth <= SHELL_MAX_SUBCOMMANDS;
+       ++depth) {
+    memset(source, '(', depth);
+    source[depth] = '7';
+    memset(source + depth + 1, ')', depth);
+    shell_arithmetic_result_t result =
+        shell_arithmetic_analyze(source, 2 * depth + 1);
+    if (depth < SHELL_MAX_SUBCOMMANDS)
+      CHECK(result.supported && result.known && result.value == 7);
+    else
+      CHECK(!result.supported);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"nested arithmetic frame limit", nested_arithmetic_frame_limit},
       {"allocating parser work cutoffs", allocating_parser_work_cutoffs},
+      {"queued child keeps depth-first work budget",
+       queued_child_keeps_depth_first_work_budget},
+      {"queued task outlives the walk that queued it",
+       queued_task_outlives_collecting_walk},
       {"case for first esac", test_case_for_first_esac},
       {"case for first esac received", test_case_for_first_esac_received},
       {"nested received child bounded stack", nested_received_child_stack},
+      {"nested contextual scanner bounded stack",
+       nested_contextual_scanner_stack},
       {"nested substitution bounded stack", nested_substitution_stack},
       {"nested conditional bounded stack", nested_conditional_stack},
       {"nested indexed assignment bounded stack",
@@ -15891,10 +16327,13 @@ int main(void) {
       {"parameter value bracket scratch", parameter_value_bracket_scratch},
       {"legacy bracket extglob target", legacy_bracket_extglob_target},
       {"literal fragment cache extent", literal_fragment_cache_extent},
+      {"nested literal delimiter", nested_literal_delimiter},
+      {"nested delimiter feature work", nested_delimiter_feature_work},
       {"literal fragment cache depth", literal_fragment_cache_depth},
       {"arithmetic cache bounded view", arithmetic_cache_view_extent},
       {"depth-limited negative cache", depth_limited_negative_cache},
       {"arithmetic cache child depth", arithmetic_cache_child_depth},
+      {"mixed expansion depth", mixed_expansion_depth},
       {"bracket logical head", bracket_logical_head},
       {"bracket empty quote members", bracket_empty_quote_members},
       {"bracket overlapping candidates", bracket_overlapping_candidates},

@@ -11917,6 +11917,10 @@ void test_layer1_error_handling(void) {
               err == SHELL_EINPUT && result.count == 0 &&
                   result.status == SHELL_STATUS_ERROR);
 #endif
+
+  parser_test("Temporary parser allocation errors have a stable description",
+              strcmp(shell_error_string(SHELL_ENOMEM),
+                     "Temporary parser allocation failed") == 0);
 }
 
 void test_dialect_oracle(void) {

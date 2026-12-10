@@ -14,6 +14,42 @@ static _Thread_local shell_source_operation_t source_operation;
 static _Thread_local shell_source_index_t default_index;
 static _Thread_local unsigned default_generation;
 static _Thread_local bool default_index_borrowed;
+/* Heap blocks come in pages of this size. A frame larger than a page gets a
+ * block rounded up to whole pages: the frame alone would leave a block
+ * exactly full, and every small frame pushed after it would then need a
+ * block of its own. */
+#define SHELL_SOURCE_STACK_PAGE 4096u
+
+struct shell_source_stack_block {
+  shell_source_stack_block_t *next;
+  size_t capacity;
+  _Alignas(max_align_t) unsigned char data[];
+};
+
+/* The capacity of the block a frame or record of this size needs, or zero
+ * when the block header would not fit beside it. */
+static size_t source_block_capacity(size_t size) {
+  size_t capacity = SHELL_SOURCE_STACK_PAGE;
+  if (size > SHELL_SOURCE_STACK_PAGE) {
+    capacity = size + (SHELL_SOURCE_STACK_PAGE - 1);
+    if (capacity < size)
+      return 0;
+    capacity &= ~(size_t)(SHELL_SOURCE_STACK_PAGE - 1);
+  }
+  return capacity <= SIZE_MAX - sizeof(shell_source_stack_block_t) ? capacity
+                                                                   : 0;
+}
+
+static void source_stack_release_empty(void) {
+  if (source_operation.depth || source_operation.stack_top.block ||
+      source_operation.stack_top.used)
+    return;
+  while (source_operation.stack_blocks) {
+    shell_source_stack_block_t *block = source_operation.stack_blocks;
+    source_operation.stack_blocks = block->next;
+    free(block);
+  }
+}
 
 /* Shared source arena bound. Printer pieces, live nested delimiter values,
  * decoded subjects, conditional patterns, compiled conditional programs and
@@ -22,7 +58,7 @@ static _Thread_local bool default_index_borrowed;
  * pattern units, a literal run's size_t prefix table, a decoded subject,
  * conditional program nodes, prepared test arguments/nodes and one bounded
  * ambiguous-grammar chart with alignment.
- * These programs borrow this arena through recursive analysis; chart storage
+ * These programs borrow this arena through nested analysis; chart storage
  * is released on return.
  * This bounds storage independently of syntax/depth/output capacities and
  * does not inspect source bytes. */
@@ -81,10 +117,45 @@ void shell_source_work_limit(size_t units) {
     source_work.remaining = units;
 }
 
+static SHELL_NONNULL(1) void source_operation_begin(const char *input,
+                                                    size_t length,
+                                                    unsigned char *storage,
+                                                    size_t storage_size);
+static SHELL_NONNULL(1) bool source_operation_begin_owned(
+    const char *input, size_t length, unsigned char *storage,
+    size_t storage_size);
+
+bool shell_source_operation_active(void) { return source_operation.depth != 0; }
+
 void shell_source_operation_begin(const char *input, size_t length) {
+  source_operation_begin(input, length, NULL, 0);
+}
+
+void shell_source_operation_begin_with(const char *input, size_t length,
+                                       max_align_t *storage,
+                                       size_t storage_words) {
+  /* One word is the placeholder a nested entry declares. */
+  source_operation_begin(input, length, (unsigned char *)storage,
+                         storage_words > 1 ? storage_words * sizeof(*storage)
+                                           : 0);
+}
+
+/* storage is NULL for an operation without frame storage. */
+static SHELL_NONNULL(1) void source_operation_begin(const char *input,
+                                                    size_t length,
+                                                    unsigned char *storage,
+                                                    size_t storage_size) {
   shell_source_work_begin(length);
   if (source_operation.depth++ != 0)
     return;
+  source_operation.inline_storage = storage;
+  source_operation.inline_capacity = storage_size;
+  source_operation.inline_live = 0;
+  source_operation.record_end = storage_size;
+  source_operation.record_blocks = NULL;
+  source_operation.record_block = NULL;
+  source_operation.record_used = 0;
+  source_operation.record_walks = 0;
   source_operation.begin = (uintptr_t)input;
   source_operation.end = (uintptr_t)input + length;
   source_operation.scope = (shell_source_scope_t){
@@ -107,6 +178,7 @@ void shell_source_operation_begin(const char *input, size_t length) {
   source_operation.workspace_size = source_operation.scratch_used = 0;
   source_operation.scratch_exhausted = false;
   source_operation.structural_exhausted = false;
+  source_operation.allocation_failed = false;
   source_operation.owned_workspace = NULL;
   source_operation.arrays = (shell_source_array_index_t){0};
 }
@@ -116,7 +188,23 @@ void shell_source_operation_prechecked(void) {
 }
 
 bool shell_source_operation_begin_owned(const char *input, size_t length) {
-  shell_source_operation_begin(input, length);
+  return source_operation_begin_owned(input, length, NULL, 0);
+}
+
+bool shell_source_operation_begin_owned_with(const char *input, size_t length,
+                                             max_align_t *storage,
+                                             size_t storage_words) {
+  return source_operation_begin_owned(
+      input, length, (unsigned char *)storage,
+      storage_words > 1 ? storage_words * sizeof(*storage) : 0);
+}
+
+/* The sizing scan and the workspace reservation above the private scratch
+ * belong to the outermost operation. storage is NULL without frame storage. */
+static SHELL_NONNULL(1) bool source_operation_begin_owned(
+    const char *input, size_t length, unsigned char *storage,
+    size_t storage_size) {
+  source_operation_begin(input, length, storage, storage_size);
   if (source_operation.depth != 1)
     return true;
   /* One conservative sizing scan, not another syntax pass. Conditional words
@@ -182,6 +270,24 @@ void shell_source_operation_end(void) {
   if (--source_operation.depth == 0) {
     free(source_operation.owned_workspace);
     source_operation.owned_workspace = NULL;
+    /* A lexical scope can end inside a traversal. Its frames belong to
+     * the code that pushed them, including when a subscript opened the scope.
+     * Its frame storage is no longer referenced. */
+    source_stack_release_empty();
+    source_operation.inline_storage = NULL;
+    source_operation.inline_capacity = 0;
+    source_operation.inline_live = 0;
+    /* The frame buffer ends with the operation, and so do its records. */
+    source_operation.record_end = 0;
+    while (source_operation.record_blocks) {
+      shell_source_stack_block_t *block = source_operation.record_blocks;
+      source_operation.record_blocks = block->next;
+      free(block);
+    }
+    source_operation.record_block = NULL;
+    source_operation.record_used = 0;
+    source_operation.record_walks = 0;
+    source_operation.free_metadata_tasks = NULL;
     if (source_operation.owns_default_index)
       default_index_borrowed = false;
     source_operation.owns_default_index = false;
@@ -191,6 +297,7 @@ void shell_source_operation_end(void) {
     /* Resource failures belong to the operation that has just ended. Leaf
      * graph readers also decode retained words outside a source operation. */
     source_operation.scratch_exhausted = false;
+    source_operation.allocation_failed = false;
   }
 }
 
@@ -199,12 +306,19 @@ shell_source_operation_t shell_source_operation_suspend(void) {
   previous.suspended_work = source_work;
   source_work = (shell_source_work_t){0};
   source_operation = (shell_source_operation_t){0};
+  /* The suspended operation keeps ownership but lends the default index to
+   * the isolated operation, which otherwise runs without any index and reads
+   * as exhausted. That operation has ended by the restore below. */
+  if (previous.owns_default_index)
+    default_index_borrowed = false;
   return previous;
 }
 
 void shell_source_operation_restore(shell_source_operation_t previous) {
   source_work = previous.suspended_work;
   source_operation = previous;
+  if (previous.owns_default_index)
+    default_index_borrowed = true;
 }
 
 void shell_source_operation_index(shell_source_index_t *index) {
@@ -341,7 +455,150 @@ void shell_source_scratch_release(size_t mark) {
 
 bool shell_source_scratch_exhausted(void) {
   return source_operation.scratch_exhausted ||
+         source_operation.allocation_failed ||
          (source_operation.depth && !source_operation.index);
+}
+
+bool shell_source_allocation_failed(void) {
+  return source_operation.depth && source_operation.allocation_failed;
+}
+
+shell_source_stack_mark_t shell_source_stack_mark(void) {
+  return source_operation.stack_top;
+}
+
+void *shell_source_stack_push(size_t size, size_t alignment) {
+  shell_source_stack_mark_t *top = &source_operation.stack_top;
+  shell_source_stack_block_t *block = top->block;
+  size_t used = top->used, padding = -used & (alignment - 1);
+  /* In the frame buffer a frame stops short of the records at its end. */
+  size_t capacity = block ? block->capacity : source_operation.record_end;
+  if (capacity && padding <= capacity - used &&
+      size <= capacity - used - padding) {
+    top->used += padding + size;
+    return block ? block->data + used + padding
+                 : source_operation.inline_storage + used + padding;
+  }
+  shell_source_stack_block_t **next =
+      block ? &block->next : &source_operation.stack_blocks;
+  if (!*next || size > (*next)->capacity) {
+    /* A large frame gets its own block. Do not propagate its size to the
+     * next block: consecutive large frames would double the reservation at
+     * each level even when the requested frame size stays constant. */
+    size_t capacity = source_block_capacity(size);
+    if (!capacity)
+      goto exhausted;
+    bool fresh = !*next;
+    shell_source_stack_block_t *grown =
+        realloc(*next, sizeof(*grown) + capacity);
+    if (!grown)
+      goto exhausted;
+    if (fresh)
+      grown->next = NULL;
+    grown->capacity = capacity;
+    *next = grown;
+  }
+  /* The frames continue in a block: the frame buffer stays live up to here,
+   * and a record must stay above that. */
+  if (!block)
+    source_operation.inline_live = used;
+  *top = (shell_source_stack_mark_t){*next, size};
+  return (*next)->data;
+exhausted:
+  source_operation.allocation_failed = true;
+  source_operation.scratch_exhausted = true;
+  return NULL;
+}
+
+void shell_source_stack_rewind(shell_source_stack_mark_t mark) {
+  source_operation.stack_top = mark;
+  if (!mark.block)
+    source_operation.inline_live = mark.used;
+  source_stack_release_empty();
+}
+
+shell_source_record_mark_t shell_source_record_mark(void) {
+  return (shell_source_record_mark_t){source_operation.record_end,
+                                      source_operation.record_block,
+                                      source_operation.record_used};
+}
+
+shell_source_record_mark_t shell_source_record_walk(void) {
+  source_operation.record_walks++;
+  return shell_source_record_mark();
+}
+
+struct word_region_metadata_task **shell_source_metadata_free_list(void) {
+  return &source_operation.free_metadata_tasks;
+}
+
+void *shell_source_record_push(size_t size, size_t alignment) {
+  /* Above the frames, down from the end of the frame buffer. An operation
+   * without one is past that already. */
+  size_t end = source_operation.record_end;
+  size_t live = source_operation.stack_top.block
+                    ? source_operation.inline_live
+                    : source_operation.stack_top.used;
+  if (end && end >= size) {
+    size_t begin = (end - size) & ~(alignment - 1);
+    if (begin >= live) {
+      source_operation.record_end = begin;
+      return source_operation.inline_storage + begin;
+    }
+  }
+  /* Past the frames' reach, in blocks of their own. */
+  shell_source_stack_block_t *block = source_operation.record_block;
+  size_t used = source_operation.record_used,
+         padding = block ? -used & (alignment - 1) : 0;
+  if (block && padding <= block->capacity - used &&
+      size <= block->capacity - used - padding) {
+    source_operation.record_used = used + padding + size;
+    return block->data + used + padding;
+  }
+  /* Blocks after the current one are what earlier walks left; the operation
+   * keeps them for the next. */
+  shell_source_stack_block_t **link =
+      block ? &block->next : &source_operation.record_blocks;
+  if (!*link || size > (*link)->capacity) {
+    size_t capacity = source_block_capacity(size);
+    if (!capacity)
+      goto exhausted;
+    shell_source_stack_block_t *fresh = malloc(sizeof(*fresh) + capacity);
+    if (!fresh)
+      goto exhausted;
+    fresh->next = *link;
+    fresh->capacity = capacity;
+    *link = fresh;
+  }
+  source_operation.record_block = *link;
+  source_operation.record_used = size;
+  return (*link)->data;
+exhausted:
+  source_operation.allocation_failed = true;
+  source_operation.scratch_exhausted = true;
+  return NULL;
+}
+
+void shell_source_record_release(shell_source_record_mark_t mark) {
+  /* A nested walk leaves its records: an outer walk may have queued a task
+   * from inside it, above this mark. The outermost walk frees them all. */
+  if (--source_operation.record_walks)
+    return;
+  source_operation.free_metadata_tasks = NULL;
+  source_operation.record_end = mark.end;
+  source_operation.record_block = mark.block;
+  source_operation.record_used = mark.used;
+  /* An operation keeps the blocks above the mark for its next walk; outside
+   * one nothing does. */
+  if (source_operation.depth)
+    return;
+  shell_source_stack_block_t **link =
+      mark.block ? &mark.block->next : &source_operation.record_blocks;
+  while (*link) {
+    shell_source_stack_block_t *next = (*link)->next;
+    free(*link);
+    *link = next;
+  }
 }
 
 void shell_source_structural_fail(void) {
@@ -351,6 +608,27 @@ void shell_source_structural_fail(void) {
 
 bool shell_source_structural_exhausted(void) {
   return source_operation.depth && source_operation.structural_exhausted;
+}
+
+shell_source_limits_t shell_source_limits_save(void) {
+  shell_source_limits_t limits = {source_work.remaining, source_work.exhausted,
+                                  0};
+  limits.limits = (unsigned char)((source_operation.structural_exhausted
+                                       ? SHELL_SOURCE_LIMIT_STRUCTURAL
+                                       : 0) |
+                                  (source_operation.scratch_exhausted
+                                       ? SHELL_SOURCE_LIMIT_SCRATCH
+                                       : 0));
+  return limits;
+}
+
+void shell_source_limits_restore(shell_source_limits_t limits) {
+  source_work.remaining = limits.work_remaining;
+  source_work.exhausted = limits.work_exhausted;
+  source_operation.structural_exhausted =
+      (limits.limits & SHELL_SOURCE_LIMIT_STRUCTURAL) != 0;
+  source_operation.scratch_exhausted =
+      (limits.limits & SHELL_SOURCE_LIMIT_SCRATCH) != 0;
 }
 
 /* Reserve persistent facts from the arena's tail. Temporary source-scratch

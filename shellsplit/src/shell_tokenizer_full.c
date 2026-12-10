@@ -381,6 +381,64 @@ static bool word_region_has_escape(const char *input, size_t start, size_t end,
                                    bool inherited_double, bool parameter_word,
                                    bool heredoc, unsigned depth);
 
+typedef struct word_region_metadata_task {
+  struct word_region_metadata_task *next;
+  const char *input;
+  size_t start, end;
+  /* An array body walks one element per worklist turn and re-queues itself
+   * with this resume state. previous also marks a resumed cursor: a walked
+   * element always ends at a positive offset. */
+  shell_source_array_elements_t elements;
+  size_t previous;
+  unsigned depth, requested;
+  bool inherited_double, parameter_word, heredoc, array_body;
+} word_region_metadata_task_t;
+
+/* Reuse the local root within this walk. Additional tasks must survive
+ * frame rewinds and can serve successive words in the enclosing walk. */
+typedef struct word_region_metadata_work {
+  word_region_metadata_task_t *discovered_head, *discovered_tail;
+  word_region_metadata_task_t *local;
+  word_region_metadata_task_t **free_tasks;
+} word_region_metadata_work_t;
+
+static _Thread_local word_region_metadata_work_t *word_metadata_work;
+
+static SHELL_NONNULL(1) word_region_metadata_task_t *word_metadata_take_task(
+    word_region_metadata_work_t *work) {
+  word_region_metadata_task_t *task = work->local;
+  if (task) {
+    work->local = NULL;
+    return task;
+  }
+  if (!work->free_tasks)
+    work->free_tasks = shell_source_metadata_free_list();
+  task = *work->free_tasks;
+  if (task) {
+    *work->free_tasks = task->next;
+    return task;
+  }
+  return shell_source_record_push(sizeof(*task),
+                                  _Alignof(word_region_metadata_task_t));
+}
+
+static SHELL_NONNULL(1, 2, 3) void word_metadata_recycle_task(
+    word_region_metadata_work_t *work, word_region_metadata_task_t *task,
+    word_region_metadata_task_t *root) {
+  if (task == root) {
+    work->local = root;
+    return;
+  }
+  task->next = *work->free_tasks;
+  *work->free_tasks = task;
+}
+
+static unsigned word_region_metadata(const char *input, size_t start,
+                                     size_t end, bool inherited_double,
+                                     bool parameter_word, bool heredoc,
+                                     unsigned depth, unsigned requested,
+                                     bool array_body);
+
 static bool expansion_has_escape(const char *input, size_t start, size_t after,
                                  bool in_double, unsigned depth) {
   if (!shell_source_find_byte(input + start, '\\', after - start))
@@ -426,48 +484,72 @@ static SHELL_NONNULL(1) unsigned unfinished_parameter_metadata(
     const char *input, size_t start, size_t end, bool in_double, unsigned depth,
     unsigned requested);
 
-static unsigned word_region_metadata(const char *input, size_t start,
-                                     size_t end, bool inherited_double,
-                                     bool parameter_word, bool heredoc,
-                                     unsigned depth, unsigned requested,
-                                     bool array_body) {
+static unsigned word_region_metadata_one(
+    const char *input, size_t start, size_t end, bool inherited_double,
+    bool parameter_word, bool heredoc, unsigned depth, unsigned requested,
+    bool array_body, shell_source_array_elements_t elements, size_t previous) {
   if (start >= end)
     return 0;
-  if (!shell_source_find_byte(input + start, '\\', end - start))
+  /* An array body has no backslash to find: its request is reduced by the
+   * driver, which also owns the walk's stopping condition. */
+  if (!array_body && !shell_source_find_byte(input + start, '\\', end - start))
     requested &= ~WORD_REGION_ESCAPED;
   unsigned flags = 0;
   if (array_body) {
     /* The element walker distinguishes an index's literal '#' from a
-     * comment between words. Only the latter is omitted from metadata. */
+     * comment between words. Only the latter is omitted from metadata.
+     * One element per turn lets the driver's accumulated flags end the
+     * walk where the former recursion stopped, instead of queuing every
+     * remaining element after the request is already satisfied. */
     const char *body = input + start;
-    size_t length = end - start, previous = 0;
-    shell_source_array_elements_t elements = {0};
+    size_t length = end - start;
     shell_source_array_element_t element;
-    while ((flags & requested) != requested) {
-      bool have_element =
-          shell_source_next_array_element(body, length, &elements, &element);
-      size_t trivia_end = have_element ? element.start : length;
-      /* Erased continuations between elements belong to the outer token,
-       * but backslashes inside actual comments do not. */
-      for (size_t pos = previous; pos < trivia_end;) {
-        SHELL_SOURCE_WORD_SCAN(1);
-        if (body[pos] == '#') {
-          pos = shell_source_line_end(body, trivia_end, pos);
-        } else if (body[pos] == '\\' && pos + 1 < trivia_end &&
-                   body[pos + 1] == '\n') {
-          flags |= WORD_REGION_ESCAPED;
-          pos += 2;
-        } else {
-          pos++;
-        }
+    bool have_element =
+        shell_source_next_array_element(body, length, &elements, &element);
+    size_t trivia_end = have_element ? element.start : length;
+    /* Erased continuations between elements belong to the outer token,
+     * but backslashes inside actual comments do not. */
+    for (size_t pos = previous; pos < trivia_end;) {
+      SHELL_SOURCE_WORD_SCAN(1);
+      if (body[pos] == '#') {
+        pos = shell_source_line_end(body, trivia_end, pos);
+      } else if (body[pos] == '\\' && pos + 1 < trivia_end &&
+                 body[pos + 1] == '\n') {
+        flags |= WORD_REGION_ESCAPED;
+        pos += 2;
+      } else {
+        pos++;
       }
-      if (!have_element)
-        break;
-      flags |=
-          word_region_metadata(body, element.start, element.end, false, false,
-                               false, depth, requested & ~flags, false);
-      previous = element.end;
     }
+    if (!have_element)
+      return flags;
+    flags |=
+        word_region_metadata(body, element.start, element.end, false, false,
+                             false, depth, requested & ~flags, false);
+    /* The cursor follows this element's discovered tasks, preserving the
+     * depth-first order. The driver owns the active traversal. */
+    word_region_metadata_work_t *active = word_metadata_work;
+    word_region_metadata_task_t *cursor = word_metadata_take_task(active);
+    if (!cursor)
+      return flags;
+    *cursor = (word_region_metadata_task_t){
+        .input = input,
+        .start = start,
+        .end = end,
+        .elements = elements,
+        .previous = element.end,
+        .depth = depth,
+        .requested = requested,
+        .inherited_double = inherited_double,
+        .parameter_word = parameter_word,
+        .heredoc = heredoc,
+        .array_body = true,
+    };
+    if (active->discovered_tail)
+      active->discovered_tail->next = cursor;
+    else
+      active->discovered_head = cursor;
+    active->discovered_tail = cursor;
     return flags;
   }
   char quote = 0;
@@ -583,6 +665,85 @@ static unsigned word_region_metadata(const char *input, size_t start,
     }
     pos++;
   }
+  return flags;
+}
+
+static unsigned word_region_metadata(const char *input, size_t start,
+                                     size_t end, bool inherited_double,
+                                     bool parameter_word, bool heredoc,
+                                     unsigned depth, unsigned requested,
+                                     bool array_body) {
+  word_region_metadata_work_t *active = word_metadata_work;
+  if (active) {
+    word_region_metadata_task_t *task = word_metadata_take_task(active);
+    if (!task)
+      return 0;
+    *task = (word_region_metadata_task_t){
+        .input = input,
+        .start = start,
+        .end = end,
+        .depth = depth,
+        .requested = requested,
+        .inherited_double = inherited_double,
+        .parameter_word = parameter_word,
+        .heredoc = heredoc,
+        .array_body = array_body,
+    };
+    if (active->discovered_tail)
+      active->discovered_tail->next = task;
+    else
+      active->discovered_head = task;
+    active->discovered_tail = task;
+    return 0;
+  }
+
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  shell_source_record_mark_t records = shell_source_record_walk();
+  word_region_metadata_task_t root = {
+      .input = input,
+      .start = start,
+      .end = end,
+      .depth = depth,
+      .requested = requested,
+      .inherited_double = inherited_double,
+      .parameter_word = parameter_word,
+      .heredoc = heredoc,
+      .array_body = array_body,
+  };
+  word_region_metadata_task_t *pending = &root;
+  word_region_metadata_work_t work = {0};
+  word_metadata_work = &work;
+  /* The stopping condition uses the request an array body can still satisfy.
+   * Without a backslash anywhere in it, no element can supply the escape. */
+  unsigned required = requested;
+  if (array_body && !shell_source_find_byte(input + start, '\\', end - start))
+    required &= ~WORD_REGION_ESCAPED;
+  unsigned flags = 0;
+  while (pending && (flags & required) != required) {
+    word_region_metadata_task_t *record = pending;
+    word_region_metadata_task_t task = *record;
+    pending = task.next;
+    word_metadata_recycle_task(&work, record, &root);
+    work.discovered_head = work.discovered_tail = NULL;
+    flags |= word_region_metadata_one(
+        task.input, task.start, task.end, task.inherited_double,
+        task.parameter_word, task.heredoc, task.depth,
+        task.requested & ~flags & required, task.array_body, task.elements,
+        task.previous);
+    if (work.discovered_tail) {
+      work.discovered_tail->next = pending;
+      pending = work.discovered_head;
+    }
+  }
+  /* Finding all requested flags can leave operands and array cursors queued. */
+  while (pending) {
+    word_region_metadata_task_t *record = pending;
+    pending = record->next;
+    word_metadata_recycle_task(&work, record, &root);
+  }
+  word_metadata_work = NULL;
+  shell_source_record_release(records);
+  shell_source_stack_rewind(mark);
   return flags;
 }
 
@@ -1307,7 +1468,7 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
     }
     if (state->position >= state->length) {
       /* A final escaped byte is a complete literal word. In particular,
-       * bounded recursive parses may end at `\\)`, whose closing parenthesis
+       * bounded nested parses may end at `\\)`, whose closing parenthesis
        * belongs to the enclosing substitution and is outside this slice. */
       token->type = SHELL_TOKEN_ARGUMENT;
       token->start = state->input + start_pos;
@@ -1419,7 +1580,10 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
      * retain diagnostic operands. Public iteration has no such limit token:
      * report the same exhaustion as other bounded lexical scanners. */
     if (public_diagnostics && condition.frame == SHELL_CONDITIONAL_LIMIT) {
-      shell_source_structural_fail();
+      /* A parse that stopped for lack of traversal storage is a resource
+       * stop, reported through its own flag; it is no structural limit. */
+      if (!shell_source_allocation_failed())
+        shell_source_structural_fail();
       return false;
     }
     if (condition.frame != SHELL_CONDITIONAL_NONE) {
@@ -2481,9 +2645,11 @@ bool shell_tokenizer_next_unstructured(shell_tokenizer_state_t *state,
  * whitespace/punctuation guesses. */
 bool shell_source_token_boundary(const char *input, size_t length,
                                  size_t target) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   if (!target)
     return true;
-  shell_source_operation_begin(input, length);
+  SHELL_SOURCE_OPERATION_BEGIN(inline_storage, input, length);
   shell_tokenizer_state_t state;
   shell_tokenizer_init_prechecked(&state, input, length);
   shell_token_t token;
@@ -3467,20 +3633,96 @@ typedef struct {
   bool analysis, collect_cases, has_heredoc;
 } shell_loop_spans_t;
 
+typedef enum {
+  SHELL_LIST_VALIDATE_SYNTAX,
+  SHELL_LIST_VALIDATE_RECEIVED_CHILD,
+  SHELL_LIST_VALIDATE_ERROR,
+} shell_list_validation_kind_t;
+
+typedef struct shell_list_validation_task {
+  struct shell_list_validation_task *next;
+  const char *input;
+  size_t length, depth;
+  shell_list_end_context_t end_context;
+  shell_loop_spans_t *loops;
+  bool *parsed_case;
+  shell_error_t error;
+  shell_list_validation_kind_t kind;
+  bool require_complete;
+  /* The limits when the parent queued this task; the work its parent and
+   * every ancestor did after that, the limits they reached after that and its
+   * queue order. Depth-first, all of that follows it. */
+  shell_source_limits_t queued;
+  size_t later, order;
+  unsigned char later_limits;
+} shell_list_validation_task_t;
+
+typedef struct shell_list_validation_work {
+  struct shell_list_validation_work *previous;
+  shell_list_validation_task_t *discovered_head, *discovered_tail;
+  shell_list_validation_task_t *free_tasks;
+  /* Rises with every task queued. */
+  size_t queued;
+} shell_list_validation_work_t;
+
+static _Thread_local shell_list_validation_work_t *shell_list_validation_work;
+
 static shell_error_t shell_tokenizer_list_syntax_status_impl(
     const char *input, size_t input_length,
-    shell_list_end_context_t end_context, size_t recursion_depth,
+    shell_list_end_context_t end_context, size_t nesting_depth,
     bool require_complete, bool *parsed_case, shell_loop_spans_t *loops);
 
+static shell_error_t shell_list_validation_schedule(
+    const char *input, size_t length, shell_list_end_context_t end_context,
+    size_t depth, bool require_complete, shell_list_validation_kind_t kind);
+
+static shell_error_t shell_list_validation_run(
+    const char *input, size_t length, shell_list_end_context_t end_context,
+    size_t depth, bool require_complete, bool *parsed_case,
+    shell_loop_spans_t *loops, shell_list_validation_kind_t kind);
+
+static shell_error_t shell_list_validation_schedule(
+    const char *input, size_t length, shell_list_end_context_t end_context,
+    size_t depth, bool require_complete, shell_list_validation_kind_t kind) {
+  shell_list_validation_work_t *work = shell_list_validation_work;
+  if (!work)
+    return shell_list_validation_run(input, length, end_context, depth,
+                                     require_complete, NULL, NULL, kind);
+  shell_list_validation_task_t *task = work->free_tasks;
+  if (task)
+    work->free_tasks = task->next;
+  else
+    task = shell_source_record_push(sizeof(*task),
+                                    _Alignof(shell_list_validation_task_t));
+  if (!task)
+    return SHELL_ENOMEM;
+  *task = (shell_list_validation_task_t){
+      .input = input,
+      .length = length,
+      .depth = depth,
+      .end_context = end_context,
+      .kind = kind,
+      .require_complete = require_complete,
+      .queued = shell_source_limits_save(),
+      .order = ++work->queued,
+  };
+  if (work->discovered_tail)
+    work->discovered_tail->next = task;
+  else
+    work->discovered_head = task;
+  work->discovered_tail = task;
+  return SHELL_OK;
+}
+
 static shell_error_t shell_list_validate_substitutions(
-    const char *input, size_t input_length, size_t recursion_depth,
+    const char *input, size_t input_length, size_t nesting_depth,
     bool require_complete, bool validate_received_structure,
     shell_list_end_context_t end_context, shell_loop_spans_t *loops,
     bool *framed_cases);
 
 static shell_error_t shell_list_validate_substitution_content(
     const char *input, size_t input_length, size_t start, size_t after,
-    shell_source_substitution_kind_t kind, size_t recursion_depth) {
+    shell_source_substitution_kind_t kind, size_t nesting_depth) {
   if (!input || start >= after || after > input_length)
     return SHELL_EPARSE;
   size_t content_start = start + 1;
@@ -3503,22 +3745,23 @@ static shell_error_t shell_list_validate_substitution_content(
   shell_list_end_context_t nested_context = kind == SHELL_SOURCE_SUBST_BACKTICK
                                                 ? SHELL_LIST_END_TOP_LEVEL
                                                 : SHELL_LIST_END_PARENTHESIZED;
-  return shell_tokenizer_list_syntax_status_impl(
-      input + content_start, content_length, nested_context,
-      recursion_depth + 1, true, NULL, NULL);
+  return shell_list_validation_schedule(input + content_start, content_length,
+                                        nested_context, nesting_depth + 1, true,
+                                        SHELL_LIST_VALIDATE_SYNTAX);
 }
 
 shell_error_t
 shell_tokenizer_closed_process_syntax_status(const char *input, size_t length,
-                                             size_t recursion_depth) {
-  return shell_tokenizer_list_syntax_status_impl(
-      input, length, SHELL_LIST_END_PARENTHESIZED, recursion_depth, true, NULL,
+                                             size_t nesting_depth) {
+  shell_error_t error = shell_tokenizer_list_syntax_status_impl(
+      input, length, SHELL_LIST_END_PARENTHESIZED, nesting_depth, true, NULL,
       NULL);
+  return shell_source_allocation_failed() ? SHELL_ENOMEM : error;
 }
 
-shell_error_t shell_tokenizer_received_child_fallback(const char *body,
-                                                      size_t length,
-                                                      size_t depth) {
+static shell_error_t
+shell_tokenizer_received_child_fallback_one(const char *body, size_t length,
+                                            size_t depth) {
   shell_source_scope_t previous = shell_source_scope_begin(body, length);
   shell_error_t error = shell_list_validate_substitutions(
       body, length, depth, false, true, SHELL_LIST_END_RECEIVED_CHILD, NULL,
@@ -3526,18 +3769,28 @@ shell_error_t shell_tokenizer_received_child_fallback(const char *body,
   if (error == SHELL_OK &&
       !full_redirect_operands_have_inline_boundaries(body, length, true))
     error = SHELL_EPARSE;
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted())
+  if (shell_source_allocation_failed())
+    error = SHELL_ENOMEM;
+  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+           shell_source_structural_exhausted())
     error = SHELL_ETRUNC;
   shell_source_scope_end(previous);
   return error;
 }
 
+shell_error_t shell_tokenizer_received_child_fallback(const char *body,
+                                                      size_t length,
+                                                      size_t depth) {
+  return shell_list_validation_schedule(
+      body, length, SHELL_LIST_END_RECEIVED_CHILD, depth, false,
+      SHELL_LIST_VALIDATE_RECEIVED_CHILD);
+}
+
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_received_child(const char *body, size_t length,
-                                       size_t recursion_depth) {
+                                       size_t nesting_depth) {
   shell_source_status_t child =
-      shell_source_received_child_status(body, length, recursion_depth + 1);
+      shell_source_received_child_status(body, length, nesting_depth + 1);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
       shell_source_structural_exhausted())
     return SHELL_ETRUNC;
@@ -3549,19 +3802,20 @@ static SHELL_NONNULL(1) shell_error_t
     /* The draft may stop before a malformed control header or body.
      * Validate received structural roles, without requiring the open
      * child to finish its last command or compound. */
-    return shell_tokenizer_received_child_fallback(body, length,
-                                                   recursion_depth + 1);
+    return shell_list_validation_schedule(
+        body, length, SHELL_LIST_END_RECEIVED_CHILD, nesting_depth + 1, false,
+        SHELL_LIST_VALIDATE_RECEIVED_CHILD);
   }
   return SHELL_OK;
 }
 
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_expansion_span(const char *input, size_t input_length,
-                                       size_t recursion_depth,
+                                       size_t nesting_depth,
                                        bool require_complete, bool heredoc,
                                        bool arithmetic,
                                        bool inspect_open_child) {
-  if (recursion_depth >= SHELL_MAX_SUBCOMMANDS)
+  if (nesting_depth >= SHELL_MAX_SUBCOMMANDS)
     return SHELL_ETRUNC;
   shell_source_substitution_scan_t scan = {
       .scope = {.heredoc = heredoc,
@@ -3591,7 +3845,7 @@ static SHELL_NONNULL(1) shell_error_t
     if (kind == SHELL_SOURCE_EXPANSION_SUBSTRING)
       continue;
     shell_error_t error = shell_list_validate_substitution_content(
-        input, input_length, start, after, kind, recursion_depth);
+        input, input_length, start, after, kind, nesting_depth);
     if (error != SHELL_OK)
       return error;
   }
@@ -3613,7 +3867,7 @@ static SHELL_NONNULL(1) shell_error_t
       scan.raw_open_body_start && !scan.has_backtick_escapes) {
     shell_error_t error = shell_list_validate_received_child(
         input + scan.raw_open_body_start,
-        input_length - scan.raw_open_body_start, recursion_depth);
+        input_length - scan.raw_open_body_start, nesting_depth);
     if (error != SHELL_OK)
       return error;
   }
@@ -3622,7 +3876,7 @@ static SHELL_NONNULL(1) shell_error_t
       scan.unfinished.body_start && !scan.unfinished.backtick_escapes) {
     shell_error_t error = shell_list_validate_received_child(
         input + scan.unfinished.body_start, scan.unfinished.body_length,
-        recursion_depth);
+        nesting_depth);
     if (error != SHELL_OK)
       return error;
   }
@@ -3634,27 +3888,25 @@ static SHELL_NONNULL(1) shell_error_t
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_substitution_span(const char *input,
                                           size_t input_length,
-                                          size_t recursion_depth,
+                                          size_t nesting_depth,
                                           bool require_complete) {
-  return shell_list_validate_expansion_span(input, input_length,
-                                            recursion_depth, require_complete,
-                                            false, false, true);
+  return shell_list_validate_expansion_span(
+      input, input_length, nesting_depth, require_complete, false, false, true);
 }
 
 /* Only the root quoting policy differs; nested operands retain scoped syntax.
- * No complete parameter suffix is balanced and then recursively revisited. */
+ * No complete parameter suffix is balanced and then traversed again. */
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_heredoc_body_substitutions(const char *input,
                                                    size_t input_length,
-                                                   size_t recursion_depth,
+                                                   size_t nesting_depth,
                                                    bool require_complete) {
-  return shell_list_validate_expansion_span(input, input_length,
-                                            recursion_depth, require_complete,
-                                            true, false, true);
+  return shell_list_validate_expansion_span(
+      input, input_length, nesting_depth, require_complete, true, false, true);
 }
 
 typedef struct {
-  size_t recursion_depth;
+  size_t nesting_depth;
   bool require_complete;
   shell_error_t error;
 } shell_list_heredoc_validation_t;
@@ -3670,7 +3922,7 @@ static bool shell_list_validate_heredoc_body(const char *input,
   if (delimiter_quoted)
     return true;
   validation->error = shell_list_validate_heredoc_body_substitutions(
-      input + body_start, body_length, validation->recursion_depth,
+      input + body_start, body_length, validation->nesting_depth,
       validation->require_complete);
   return validation->error == SHELL_OK;
 }
@@ -4089,15 +4341,15 @@ static SHELL_NONNULL(1, 3) shell_source_status_t
   return SHELL_SOURCE_COMPLETE;
 }
 
-/* Keep conditional-only storage out of ordinary recursive list preflight.
- * Otherwise every nested substitution retains a full conditional tree and
- * operand array even when no conditional syntax occurs in the source. */
+/* Keep conditional-only storage out of ordinary list preflight. Otherwise
+ * every nested substitution retains a full conditional tree and operand array
+ * even when no conditional syntax occurs in the source. */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
 static SHELL_NONNULL(1) shell_error_t
     shell_list_validate_conditional(const char *input, size_t input_length,
-                                    size_t position, size_t recursion_depth,
+                                    size_t position, size_t nesting_depth,
                                     bool require_complete,
                                     bool validate_operands,
                                     bool inspect_open_child,
@@ -4126,8 +4378,8 @@ static SHELL_NONNULL(1) shell_error_t
     const shell_token_region_t *region = &projection.regions.regions[operand];
     if (region->length) {
       shell_error_t error = shell_list_validate_expansion_span(
-          region->text, region->length, recursion_depth, require_complete,
-          false, false, inspect_open_child);
+          region->text, region->length, nesting_depth, require_complete, false,
+          false, inspect_open_child);
       if (error != SHELL_OK)
         return error;
     }
@@ -4136,13 +4388,13 @@ static SHELL_NONNULL(1) shell_error_t
 }
 
 static shell_error_t shell_list_validate_substitutions(
-    const char *input, size_t input_length, size_t recursion_depth,
+    const char *input, size_t input_length, size_t nesting_depth,
     bool require_complete, bool validate_received_structure,
     shell_list_end_context_t end_context, shell_loop_spans_t *loops,
     bool *framed_cases) {
   if (!input)
     return SHELL_EPARSE;
-  if (recursion_depth >= SHELL_MAX_SUBCOMMANDS)
+  if (nesting_depth >= SHELL_MAX_SUBCOMMANDS)
     return SHELL_ETRUNC;
   shell_tokenizer_state_t tokenizer;
   if (!shell_tokenizer_init(&tokenizer, input, input_length, NULL))
@@ -4222,7 +4474,7 @@ static shell_error_t shell_list_validate_substitutions(
       if (!validate_expansions || !spans[i].length)
         continue;
       shell_error_t error = shell_list_validate_substitution_span(
-          input + spans[i].start, spans[i].length, recursion_depth,
+          input + spans[i].start, spans[i].length, nesting_depth,
           require_complete);
       if (error != SHELL_OK)
         return error;
@@ -4460,11 +4712,11 @@ static shell_error_t shell_list_validate_substitutions(
           if (!shell_source_find_balanced_parentheses(input, input_length, open,
                                                       &after)) {
             shell_error_t error = shell_list_validate_substitution_span(
-                input + token.position, open - token.position, recursion_depth,
+                input + token.position, open - token.position, nesting_depth,
                 false);
             if (error == SHELL_OK)
               error = shell_list_validate_array_body(
-                  input + open + 1, input_length - open - 1, recursion_depth,
+                  input + open + 1, input_length - open - 1, nesting_depth,
                   false, false);
             if (error != SHELL_OK)
               return error;
@@ -4906,8 +5158,8 @@ static shell_error_t shell_list_validate_substitutions(
       continue;
     if (token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
       shell_error_t error = shell_list_validate_conditional(
-          input, input_length, token.position, recursion_depth,
-          require_complete, true, true, NULL);
+          input, input_length, token.position, nesting_depth, require_complete,
+          true, true, NULL);
       if (error != SHELL_OK)
         return error;
       continue;
@@ -4918,22 +5170,22 @@ static shell_error_t shell_list_validate_substitutions(
       shell_tokenizer_arithmetic_content(&token, !tokenizer.in_arithmetic,
                                          &content, &content_length);
       shell_error_t error = shell_list_validate_expansion_span(
-          content, content_length, recursion_depth, require_complete, false,
-          true, true);
+          content, content_length, nesting_depth, require_complete, false, true,
+          true);
       if (error != SHELL_OK)
         return error;
       continue;
     }
     if (token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT) {
       shell_error_t error = shell_list_validate_array_substitutions(
-          &token, recursion_depth, require_complete);
+          &token, nesting_depth, require_complete);
       if (error != SHELL_OK)
         return error;
       continue;
     }
     if (token.type != SHELL_TOKEN_HEREDOC) {
       shell_error_t error = shell_list_validate_substitution_span(
-          token.start, token.length, recursion_depth, require_complete);
+          token.start, token.length, nesting_depth, require_complete);
       if (error != SHELL_OK)
         return error;
       continue;
@@ -4944,7 +5196,7 @@ static shell_error_t shell_list_validate_substitutions(
     size_t after = input_length;
     bool complete = false;
     shell_list_heredoc_validation_t validation = {
-        .recursion_depth = recursion_depth,
+        .nesting_depth = nesting_depth,
         .require_complete = require_complete,
         .error = SHELL_OK,
     };
@@ -5068,11 +5320,11 @@ static SHELL_NONNULL(1) bool diagnostic_recovery_case_rejected(
   return cases.invalid;
 }
 
-/* Keep the fixed-capacity list/group frames out of the recursive substitution
- * preflight. The syntax walk needs them only after that preflight completes. */
+/* Keep fixed-capacity list/group frames out of nested-substitution preflight.
+ * The syntax walk needs them only after that preflight completes. */
 static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_walk(
     const char *input, size_t input_length,
-    shell_list_end_context_t end_context, size_t recursion_depth,
+    shell_list_end_context_t end_context, size_t nesting_depth,
     bool require_complete, bool validate_operands,
     shell_source_draft_state_t *draft, bool *parsed_case) {
   bool can_append = end_context == SHELL_LIST_END_RECEIVED ||
@@ -5597,8 +5849,8 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_walk(
         return list_invalid_at(draft, token.position);
       shell_conditional_primary_t condition;
       shell_error_t operand_error = shell_list_validate_conditional(
-          input, input_length, token.position, recursion_depth,
-          require_complete, validate_operands, false, &condition);
+          input, input_length, token.position, nesting_depth, require_complete,
+          validate_operands, false, &condition);
       if (condition.frame == SHELL_CONDITIONAL_LIMIT) {
         if (draft)
           draft->failure = SHELL_SOURCE_TRUNCATED;
@@ -5659,7 +5911,7 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_walk(
         shell_tokenizer_arithmetic_content(&token, true, &content,
                                            &content_length);
         shell_error_t error = shell_list_validate_expansion_span(
-            content, content_length, recursion_depth, require_complete, false,
+            content, content_length, nesting_depth, require_complete, false,
             true, !draft);
         if (error != SHELL_OK)
           return error;
@@ -6142,12 +6394,12 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_walk(
 
 static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
     const char *input, size_t input_length,
-    shell_list_end_context_t end_context, size_t recursion_depth,
+    shell_list_end_context_t end_context, size_t nesting_depth,
     bool require_complete, shell_source_draft_state_t *draft, bool *parsed_case,
     shell_loop_spans_t *loops) {
   if (!draft) {
     shell_error_t error = shell_list_validate_substitutions(
-        input, input_length, recursion_depth, require_complete, false,
+        input, input_length, nesting_depth, require_complete, false,
         end_context, loops, require_complete ? NULL : parsed_case);
     if (error != SHELL_OK)
       return error;
@@ -6171,14 +6423,14 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
       return control == SHELL_CONTROL_SYNTAX_COMPLETE ? SHELL_OK : SHELL_EPARSE;
     shell_source_draft_state_t diagnostic = {0};
     shell_error_t error = shell_tokenizer_list_syntax_walk(
-        input, input_length, SHELL_LIST_END_RECEIVED, recursion_depth, false,
+        input, input_length, SHELL_LIST_END_RECEIVED, nesting_depth, false,
         false, &diagnostic, NULL);
     if (error == SHELL_ETRUNC || diagnostic.failure == SHELL_SOURCE_TRUNCATED)
       return SHELL_ETRUNC;
     if (diagnostic.failure == SHELL_SOURCE_UNSUPPORTED ||
         (error == SHELL_OK && diagnostic.need != SHELL_SOURCE_NEEDS_NONE))
       return shell_list_validate_substitutions(input, input_length,
-                                               recursion_depth, false, true,
+                                               nesting_depth, false, true,
                                                end_context, NULL, NULL);
     return diagnostic.case_reserved_recovery &&
                    !diagnostic_recovery_case_rejected(input, input_length,
@@ -6195,13 +6447,13 @@ static SHELL_NONNULL(1) shell_error_t shell_tokenizer_list_syntax_status_body(
    * nested validation and can exhaust the application stack. Only the draft
    * grammar walk has not run that preflight. */
   return shell_tokenizer_list_syntax_walk(input, input_length, end_context,
-                                          recursion_depth, require_complete,
+                                          nesting_depth, require_complete,
                                           draft != NULL, draft, parsed_case);
 }
 
-static shell_error_t shell_tokenizer_list_syntax_status_impl(
+static shell_error_t shell_tokenizer_list_syntax_status_one(
     const char *input, size_t input_length,
-    shell_list_end_context_t end_context, size_t recursion_depth,
+    shell_list_end_context_t end_context, size_t nesting_depth,
     bool require_complete, bool *parsed_case, shell_loop_spans_t *loops) {
   if (!input)
     return SHELL_EPARSE;
@@ -6210,10 +6462,169 @@ static shell_error_t shell_tokenizer_list_syntax_status_impl(
 #endif
   shell_source_scope_t previous = shell_source_scope_begin(input, input_length);
   shell_error_t error = shell_tokenizer_list_syntax_status_body(
-      input, input_length, end_context, recursion_depth, require_complete, NULL,
+      input, input_length, end_context, nesting_depth, require_complete, NULL,
       parsed_case, loops);
   shell_source_scope_end(previous);
   return error;
+}
+
+/* Validation tasks discovered while walking one body run before its later
+ * siblings. This preserves the former depth-first error order without using
+ * the native call stack for nested command and process substitutions.
+ *
+ * A parent finishes its scan before any child runs. Each child still runs on
+ * the limits a depth-first walk would have given it: the work up to its queue
+ * point, without the later scan of its parent and ancestors. A child's syntax
+ * error therefore keeps its place ahead of a limit that later scan reaches,
+ * the child's own scan stops where a depth-first walk's would, and the walk
+ * leaves behind the limits of the point where it stops.
+ *
+ * A task record is a record, not a frame. A body's draft collector and the
+ * walks inside it queue tasks from within their own frames and then rewind
+ * past them, so the records live in record storage, which no rewind
+ * releases, until the outermost walk ends. */
+static shell_error_t shell_list_validation_run(
+    const char *input, size_t length, shell_list_end_context_t end_context,
+    size_t depth, bool require_complete, bool *parsed_case,
+    shell_loop_spans_t *loops, shell_list_validation_kind_t kind) {
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  shell_source_record_mark_t records = shell_source_record_walk();
+  shell_source_limits_t limits = shell_source_limits_save();
+  shell_list_validation_task_t root = {
+      .input = input,
+      .length = length,
+      .depth = depth,
+      .end_context = end_context,
+      .loops = loops,
+      .parsed_case = parsed_case,
+      .kind = kind,
+      .require_complete = require_complete,
+      .queued = limits,
+      .order = 1,
+  };
+  shell_list_validation_task_t *pending = &root;
+  shell_list_validation_work_t work = {
+      .previous = shell_list_validation_work,
+      .queued = 1,
+  };
+  shell_list_validation_work = &work;
+  size_t budget = limits.work_remaining;
+  /* Work of every body run so far on the depth-first walk this order keeps.
+   * A body's `later` is the only part of it that follows a queued child. */
+  size_t used = 0;
+  /* Queue order of the first body whose scan exhausted the budget, 0 while
+   * none has. A depth-first walk stops inside that body, after every task
+   * queued before it. */
+  size_t stop_order = 0;
+  /* The walk's limits where no queued child precedes it: the limits every body
+   * reached, and the work of all of them. */
+  shell_source_limits_t walk = limits;
+  shell_error_t error = SHELL_OK;
+  while (pending) {
+    shell_list_validation_task_t *record = pending;
+    shell_list_validation_task_t task = *record;
+    pending = task.next;
+    record->next = work.free_tasks;
+    work.free_tasks = record;
+    work.discovered_head = work.discovered_tail = NULL;
+    /* Work and limits before this task on the depth-first walk. */
+    size_t before = used - task.later;
+    bool exhausted = task.queued.work_exhausted || task.order < stop_order ||
+                     before > budget;
+    shell_source_limits_t start = task.queued;
+    start.work_remaining = exhausted ? 0 : budget - before;
+    start.work_exhausted = exhausted;
+    start.limits = walk.limits & (unsigned char)~task.later_limits;
+    shell_source_limits_restore(start);
+    shell_source_limits_t after;
+    if (task.kind == SHELL_LIST_VALIDATE_ERROR) {
+      /* A depth-first walk would have exhausted the budget before the
+       * parent's scan reached its failure. The walk stops at the failure. */
+      error = exhausted ? SHELL_ETRUNC : task.error;
+      walk = start;
+      break;
+    }
+    if (task.kind == SHELL_LIST_VALIDATE_RECEIVED_CHILD)
+      error = shell_tokenizer_received_child_fallback_one(
+          task.input, task.length, task.depth);
+    else
+      error = shell_tokenizer_list_syntax_status_one(
+          task.input, task.length, task.end_context, task.depth,
+          task.require_complete, task.parsed_case, task.loops);
+    after = shell_source_limits_save();
+    walk.limits |= after.limits;
+    /* What this body scanned, and the limits it reached, after queueing a
+     * child follow that child's own scan on a depth-first walk. */
+    for (shell_list_validation_task_t *child = work.discovered_head; child;
+         child = child->next) {
+      /* An exhausted scan did at least all that remained at the queue point. */
+      size_t scanned_after =
+          after.work_exhausted
+              ? child->queued.work_remaining + 1
+              : child->queued.work_remaining - after.work_remaining;
+      child->later += task.later + scanned_after;
+      child->later_limits |=
+          task.later_limits |
+          (unsigned char)(after.limits & ~child->queued.limits);
+    }
+    if (after.work_exhausted) {
+      used += start.work_remaining + 1;
+      if (!stop_order || task.order < stop_order)
+        stop_order = task.order;
+    } else
+      used += start.work_remaining - after.work_remaining;
+    walk.work_remaining = used > budget ? 0 : budget - used;
+    walk.work_exhausted = used > budget;
+    if (error != SHELL_OK && work.discovered_tail) {
+      shell_list_validation_task_t *failure = work.free_tasks;
+      if (failure)
+        work.free_tasks = failure->next;
+      else
+        failure = shell_source_record_push(
+            sizeof(*failure), _Alignof(shell_list_validation_task_t));
+      if (!failure) {
+        /* The body's error waits behind its discovered siblings, so without
+         * the marker only the allocation failure itself can be reported. */
+        error = SHELL_ENOMEM;
+        break;
+      }
+      /* The record keeps the body's own depth-first position: what its
+       * ancestors did after queueing it follows its failure as well. */
+      *failure =
+          (shell_list_validation_task_t){.error = error,
+                                         .kind = SHELL_LIST_VALIDATE_ERROR,
+                                         .queued = task.queued,
+                                         .later = task.later,
+                                         .order = task.order,
+                                         .later_limits = task.later_limits};
+      work.discovered_tail->next = failure;
+      work.discovered_tail = failure;
+      error = SHELL_OK;
+    }
+    if (error != SHELL_OK) {
+      /* The walk stops inside this body, on the limits it reached. */
+      walk = after;
+      break;
+    }
+    if (work.discovered_tail) {
+      work.discovered_tail->next = pending;
+      pending = work.discovered_head;
+    }
+  }
+  shell_list_validation_work = work.previous;
+  shell_source_record_release(records);
+  shell_source_stack_rewind(mark);
+  shell_source_limits_restore(walk);
+  return shell_source_allocation_failed() ? SHELL_ENOMEM : error;
+}
+
+static shell_error_t shell_tokenizer_list_syntax_status_impl(
+    const char *input, size_t input_length,
+    shell_list_end_context_t end_context, size_t nesting_depth,
+    bool require_complete, bool *parsed_case, shell_loop_spans_t *loops) {
+  return shell_list_validation_run(input, input_length, end_context,
+                                   nesting_depth, require_complete, parsed_case,
+                                   loops, SHELL_LIST_VALIDATE_SYNTAX);
 }
 
 shell_source_status_t
@@ -6239,14 +6650,17 @@ shell_source_draft_grammar(const char *source, size_t length,
                                                  : SHELL_SOURCE_INCOMPLETE;
 }
 
-/* Preserve resource exhaustion across recursive validation. Boolean adapters
+/* Preserve resource exhaustion across nested validation. Boolean adapters
  * below deliberately discard the distinction for bounded acceptance queries. */
 static shell_error_t tokenizer_syntax_status(const char *input,
                                              size_t input_length,
                                              bool require_complete,
                                              bool *parsed_case,
                                              shell_loop_spans_t *loops) {
-  shell_source_operation_begin(input ? input : "", input_length);
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
+  SHELL_SOURCE_OPERATION_BEGIN(inline_storage, input ? input : "",
+                               input_length);
   shell_error_t error = SHELL_EPARSE;
   if (input) {
     shell_source_status_t bytes =
@@ -6258,8 +6672,10 @@ static shell_error_t tokenizer_syntax_status(const char *input,
           input, input_length, SHELL_LIST_END_TOP_LEVEL, 0, require_complete,
           parsed_case, loops);
   }
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted())
+  if (shell_source_allocation_failed())
+    error = SHELL_ENOMEM;
+  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+           shell_source_structural_exhausted())
     error = SHELL_ETRUNC;
   shell_source_operation_end();
   return error;
@@ -6353,7 +6769,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool full_commands_start_record(
 }
 
 /* The complete case projection is needed only after a semantic finding.
- * Do not retain its fixed-capacity result during ordinary recursive syntax
+ * Do not retain its fixed-capacity result during ordinary nested syntax
  * validation, particularly the received-child recovery walk. */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
@@ -6365,6 +6781,8 @@ static SHELL_NONNULL(1) shell_tokenize_status_t
   shell_limits_t strict = SHELL_LIMITS_DEFAULT;
   strict.strict_mode = true;
   shell_error_t error = shell_parse_fast(input, input_length, &strict, &parsed);
+  if (error == SHELL_ENOMEM)
+    return SHELL_TOKENIZE_ENOMEM;
   if (error == SHELL_ETRUNC)
     return preflight == SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED
                ? SHELL_TOKENIZE_EPARSE
@@ -6417,6 +6835,8 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
     }
   }
   if (syntax != SHELL_OK) {
+    if (syntax == SHELL_ENOMEM)
+      return SHELL_TOKENIZE_ENOMEM;
     /* A fixed-range syntax walk can stop before later unsupported semantics.
      * Unsupported source is a semantic rejection, not an arithmetic overflow;
      * preserve that classification even when grammar metadata hit capacity. */
@@ -7937,7 +8357,10 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
                                                 size_t input_length,
                                                 shell_command_t **commands,
                                                 size_t *command_count) {
-  if (!shell_source_operation_begin_owned(input, input_length)) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, input,
+                                          input_length)) {
     *commands = NULL;
     *command_count = 0;
     return SHELL_TOKENIZE_ENOMEM;
@@ -7945,12 +8368,14 @@ shell_tokenize_status_t shell_tokenize_commands(const char *input,
   shell_tokenize_status_t status =
       shell_tokenize_commands_impl(input, input_length, commands, command_count,
                                    true, false, false, NULL, NULL);
+  bool allocation_failed = shell_source_allocation_failed();
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
       shell_source_structural_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
     *command_count = 0;
-    status = SHELL_TOKENIZE_EOVERFLOW;
+    status =
+        allocation_failed ? SHELL_TOKENIZE_ENOMEM : SHELL_TOKENIZE_EOVERFLOW;
   }
   shell_source_operation_end();
   return status;
@@ -7960,7 +8385,10 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
     const char *input, size_t input_length, bool allow_initial_time,
     bool require_complete, shell_command_t **commands, size_t *command_count,
     bool *closed_group) {
-  if (!shell_source_operation_begin_owned(input, input_length)) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, input,
+                                          input_length)) {
     *commands = NULL;
     *command_count = 0;
     return SHELL_TOKENIZE_ENOMEM;
@@ -7969,14 +8397,19 @@ shell_tokenize_status_t shell_tokenize_supported_commands(
   shell_tokenize_status_t status = shell_tokenize_commands_impl(
       input, input_length, commands, command_count, allow_initial_time,
       require_complete, true, closed_group, &semantic_rejected);
+  bool allocation_failed = shell_source_allocation_failed();
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
       shell_source_structural_exhausted()) {
     shell_commands_free(*commands, *command_count);
     *commands = NULL;
     *command_count = 0;
-    /* A definitive semantic rejection outranks syntax-work exhaustion. */
-    if (status != SHELL_TOKENIZE_EPARSE || !semantic_rejected)
-      status = SHELL_TOKENIZE_EOVERFLOW;
+    /* A definitive semantic rejection outranks syntax-work exhaustion. A
+     * traversal allocation failure outranks both: the scan that rejected may
+     * itself have run without storage. */
+    if (allocation_failed || status != SHELL_TOKENIZE_EPARSE ||
+        !semantic_rejected)
+      status =
+          allocation_failed ? SHELL_TOKENIZE_ENOMEM : SHELL_TOKENIZE_EOVERFLOW;
   }
   shell_source_operation_end();
   return status;

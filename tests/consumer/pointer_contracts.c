@@ -147,17 +147,19 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   arithmetic_parser_t parser = {.source = "1", .length = 1, .valid = true};
   (void)match(&parser, NULL);
 #elif TEST_BAD == 32
-  (void)primary(NULL, 1);
+  arithmetic_value_t value;
+  (void)primary(NULL, &value);
 #elif TEST_BAD == 33
-  (void)unary(NULL, 1);
+  unary_prefix(NULL);
 #elif TEST_BAD == 34
-  (void)parse_binary(NULL, 1, 1);
+  (void)next_operator(NULL, &start, 1);
 #elif TEST_BAD == 35
   (void)multiply(1, 1, NULL);
 #elif TEST_BAD == 36
-  (void)conditional(NULL, 1);
+  arithmetic_parser_t parser = {.source = "1", .length = 1, .valid = true};
+  arithmetic_push(&parser, NULL, ARITHMETIC_COMMA, 0, 0);
 #elif TEST_BAD == 37
-  (void)parse_comma(NULL, 1);
+  (void)parse_comma(NULL);
 #elif TEST_BAD == 38
   (void)shell_arithmetic_analyze(NULL, 0);
 #elif TEST_BAD == 39
@@ -194,13 +196,15 @@ void pointer_contracts(sg_gate_t *gate, st_policy_t *policy) {
   (void)shell_tokenize_prevalidated_commands("echo", 4, true, &commands, NULL,
                                              true, NULL, NULL);
 #elif TEST_BAD == 51
-  rebase_tokens(NULL, 0, 0, NULL);
+  shell_command_t command = {0};
+  shell_command_info_t info = {0};
+  (void)process_single_command(&command, NULL, &info);
 #elif TEST_BAD == 52
   shell_command_info_t info = {0};
-  own_token_text(NULL, &info);
+  record_expression_metadata(NULL, &info);
 #elif TEST_BAD == 53
   shell_command_t command = {0};
-  own_token_text(&command, NULL);
+  record_expression_metadata(&command, NULL);
 #elif TEST_BAD == 54
   shell_parse_result_t parsed;
   (void)shell_parse_prevalidated(NULL, 0, NULL, &parsed);

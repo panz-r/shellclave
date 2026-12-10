@@ -56,7 +56,7 @@ typedef struct {
  * parent is temporary linkage for the iterative matching walk. */
 typedef struct shell_source_array_boundary {
   uintptr_t key, after, failed_end;
-  /* Maximum recursive child heights; raw brackets are iterative. Keep
+  /* Maximum nested-child heights; raw brackets are iterative. Keep
    * committed facts separate from a walk of a clipped source view. */
   size_t height, failed_height, walk_height;
   struct shell_source_array_boundary *parent;
@@ -77,6 +77,27 @@ typedef struct {
   bool exhausted;
 } shell_source_work_t;
 
+typedef struct shell_source_stack_block shell_source_stack_block_t;
+typedef struct {
+  shell_source_stack_block_t *block;
+  size_t used;
+} shell_source_stack_mark_t;
+typedef struct {
+  size_t end;
+  shell_source_stack_block_t *block;
+  size_t used;
+} shell_source_record_mark_t;
+
+/* The traversal stack is a list of buffers. Its first node is the frame
+ * buffer below, on the stack of the top-level entry; when a frame no longer
+ * fits, pushes continue in heap blocks chained after it, and when a rewind
+ * returns into it they go back to it. One draft collector body takes about
+ * 9.8 KiB. Records grow down from the other end of the buffer. Frames and
+ * records spill into separate heap blocks when they run out of room. */
+#define SHELL_SOURCE_INLINE_STACK (16u * 1024u)
+#define SHELL_SOURCE_INLINE_WORDS                                              \
+  ((SHELL_SOURCE_INLINE_STACK + sizeof(max_align_t) - 1) / sizeof(max_align_t))
+
 typedef struct {
   uintptr_t begin, end;
   shell_source_scope_t scope;
@@ -87,8 +108,29 @@ typedef struct {
   void *workspace;
   uintptr_t workspace_begin, workspace_end;
   size_t workspace_size, scratch_used;
-  bool scratch_exhausted, structural_exhausted;
+  bool scratch_exhausted, structural_exhausted, allocation_failed;
   void *owned_workspace;
+  /* The traversal stack: NULL denotes the frame buffer, a block denotes
+   * itself. Blocks are chained in allocation order. */
+  shell_source_stack_block_t *stack_blocks;
+  shell_source_stack_mark_t stack_top;
+  /* The frame buffer of the outermost operation; NULL without one. */
+  unsigned char *inline_storage;
+  size_t inline_capacity;
+  /* How far live frames reach into the frame buffer while the top is in a
+   * block. A record must stay above them. */
+  size_t inline_live;
+  /* Records: end is the frame buffer offset of the lowest one. Past the
+   * frames they take blocks, which the operation keeps until it ends. The
+   * chain leads from the first one through the current one to the ones
+   * after it; the current one is filled from its start. */
+  size_t record_end;
+  shell_source_stack_block_t *record_blocks;
+  shell_source_stack_block_t *record_block;
+  size_t record_used;
+  /* Walks that hold records. The outermost one's release frees them. */
+  unsigned record_walks;
+  struct word_region_metadata_task *free_metadata_tasks;
   shell_source_array_index_t arrays;
   shell_source_array_boundary_t inline_arrays[SHELL_SOURCE_INLINE_ARRAYS];
   shell_source_work_t suspended_work;
@@ -107,14 +149,37 @@ bool shell_source_work_exhausted(void);
 void shell_source_work_fail(void);
 /* Reduce an active scope's remaining allowance. */
 void shell_source_work_limit(size_t units);
-
+/* True while a source operation is active: one begun now would be nested. */
+bool shell_source_operation_active(void);
+/* Declares the frame buffer for the operation begun next. Only a top-level
+ * entry declares it: nested code shares the enclosing operation's. A nested
+ * entry declares one word instead and its buffer is not used. The buffer
+ * needs no initialization: a frame initializes what it reads. Its block must
+ * not end before the operation does. Use in C sources only. */
+#define SHELL_SOURCE_INLINE_STORAGE(name)                                      \
+  max_align_t                                                                  \
+      name[shell_source_operation_active() ? 1u : SHELL_SOURCE_INLINE_WORDS]
+/* Begin the operation on the buffer `name` so declared. */
+#define SHELL_SOURCE_OPERATION_BEGIN(name, input, length)                      \
+  shell_source_operation_begin_with((input), (length), (name),                 \
+                                    sizeof(name) / sizeof *(name))
+#define SHELL_SOURCE_OPERATION_BEGIN_OWNED(name, input, length)                \
+  shell_source_operation_begin_owned_with((input), (length), (name),           \
+                                          sizeof(name) / sizeof *(name))
+/* storage takes the frames of the operation while they fit, when this is the
+ * outermost operation; a nested one shares its parent's buffer and ignores
+ * it. */
+void shell_source_operation_begin_with(const char *input, size_t length,
+                                       max_align_t *storage,
+                                       size_t storage_words)
+    SHELL_NONNULL(1, 3);
 void shell_source_operation_begin(const char *input, size_t length)
     SHELL_NONNULL(1);
 /* The root graph adapter already has a successful strict parse or qualified
  * draft prefix for exactly this operation's immutable root. Transfer its
  * byte-admission guarantee without traversing the source. Error/truncated
  * results establish no such guarantee. Independent callbacks do not inherit
- * it; recursive implementation views share their root's proof. */
+ * it; nested implementation views share their root's proof. */
 void shell_source_operation_prechecked(void);
 void shell_source_operation_end(void);
 /* Allocating adapters reserve one operation-owned arena, reused by internal
@@ -124,6 +189,12 @@ void shell_source_operation_end(void);
  * call this. */
 bool shell_source_operation_begin_owned(const char *input, size_t length)
     SHELL_NONNULL(1);
+/* As shell_source_operation_begin_with, for the allocating adapter. False
+ * means allocation failure and leaves no active operation, as above. */
+bool shell_source_operation_begin_owned_with(const char *input, size_t length,
+                                             max_align_t *storage,
+                                             size_t storage_words)
+    SHELL_NONNULL(1, 3);
 /* Internal consumers explicitly share this operation. Application callbacks
  * suspend it instead: their public calls are independent validation domains,
  * even when their input overlaps the enclosing source. No cache is copied. */
@@ -172,12 +243,57 @@ void *shell_source_scratch_take_array(size_t count, size_t element_size,
                                       size_t alignment);
 void shell_source_scratch_release(size_t mark);
 bool shell_source_scratch_exhausted(void);
+/* Temporary traversal storage is internal. Operations can distinguish its
+ * allocation failure from workspace and structural-capacity limits. */
+bool shell_source_allocation_failed(void);
+/* Traversal frames share inline storage and heap spill blocks. The caller
+ * supplies positive size and power-of-two alignment at most
+ * _Alignof(max_align_t). Push returns aligned storage. Rewind to a mark from
+ * the current traversal, at or below its current top. A nested walk rewinds
+ * before returning, including on failure. A lexical scope can end with frames
+ * still live. Allocation failure returns NULL and is sticky during an active
+ * source operation. */
+shell_source_stack_mark_t shell_source_stack_mark(void);
+void *shell_source_stack_push(size_t size, size_t alignment);
+void shell_source_stack_rewind(shell_source_stack_mark_t mark);
+/* A record is traversal storage that no rewind releases, so a task queued
+ * from inside a nested walk outlives that walk's rewind. A walk takes a mark
+ * with shell_source_record_walk() and ends with shell_source_record_release()
+ * at that mark. Walks nest, and a task may be queued for an outer walk from
+ * inside a nested one: a nested walk therefore keeps its records until the
+ * outermost walk ends. Size, alignment, the returned storage and failure are
+ * as for a frame push. The blocks records take are the operation's until it
+ * ends; a release leaves them for the next walk. Outside an operation no
+ * walk is nested, so a release frees the blocks at once. */
+shell_source_record_mark_t shell_source_record_walk(void);
+/* Metadata walks within one outer walk share a free list. Only records
+ * allocated by shell_source_record_push may join it. */
+struct word_region_metadata_task **shell_source_metadata_free_list(void);
+void *shell_source_record_push(size_t size, size_t alignment);
+void shell_source_record_release(shell_source_record_mark_t mark);
+/* The records of the current traversal: for a check that a call leaves them
+ * where it found them. */
+shell_source_record_mark_t shell_source_record_mark(void);
 /* Structural capacity is independent of the shared work and scratch budgets.
  * A failed bounded probe is not a proof of missing or malformed syntax. Keep
  * the refusal sticky through the enclosing public analysis, but allow other
  * lexical probes to finish without poisoning their delimiter cache facts. */
 void shell_source_structural_fail(void);
 bool shell_source_structural_exhausted(void);
+/* The limits every scan of one operation shares: the work budget and the
+ * structural and scratch limits. A walk that defers part of itself saves them
+ * when it defers and restores them when that part runs, so the part sees the
+ * limits of the earlier moment. Work depth and allocation failure
+ * are never restored. */
+enum { SHELL_SOURCE_LIMIT_STRUCTURAL = 1, SHELL_SOURCE_LIMIT_SCRATCH = 2 };
+typedef struct {
+  size_t work_remaining;
+  bool work_exhausted;
+  /* SHELL_SOURCE_LIMIT_* that are exhausted. */
+  unsigned char limits;
+} shell_source_limits_t;
+shell_source_limits_t shell_source_limits_save(void);
+void shell_source_limits_restore(shell_source_limits_t limits);
 /* Enter one borrowed lexical body, restoring its enclosing body on exit.
  * Index capacity belongs to this active scope and its ancestors, not to facts
  * from arbitrary siblings inspected earlier in the operation. */

@@ -524,9 +524,11 @@ static SHELL_NONNULL(1) shell_token_type_t
 }
 
 shell_token_type_t shell_classify_raw_token(const char *text, size_t len) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   /* Framing a standalone substitution can need source-sized heredoc scratch.
    * This enum-only diagnostic API has no resource-error result. */
-  if (!shell_source_operation_begin_owned(text, len))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, text, len))
     return SHELL_TOKEN_ARGUMENT;
   shell_token_type_t type = classify_raw_token(text, len);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
@@ -1997,12 +1999,20 @@ abstract_command_parse(const char *command, size_t command_length,
 shell_abstract_status_t
 shell_abstract_command_parse(const char *command, size_t command_length,
                              shell_abstract_command_t **out) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *out = NULL;
-  if (!shell_source_operation_begin_owned(command, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command,
+                                          command_length))
     return SHELL_ABSTRACT_ENOMEM;
   shell_abstract_status_t status =
       abstract_command_parse(command, command_length, out);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+  if (shell_source_allocation_failed()) {
+    shell_abstract_command_free(*out);
+    *out = NULL;
+    status = SHELL_ABSTRACT_ENOMEM;
+  } else if (shell_source_work_exhausted() ||
+             shell_source_scratch_exhausted()) {
     shell_abstract_command_free(*out);
     *out = NULL;
     status = SHELL_ABSTRACT_EOVERFLOW;
@@ -2472,6 +2482,33 @@ static SHELL_NONNULL(1) size_t
   return stage->kind != SHELL_COMMAND_SIMPLE ? 8 : 3;
 }
 
+/* A retained stage may be rendered after its collecting source operation has
+ * ended. Reestablish an operation over the command's immutable source span so
+ * its word traversals share temporary frames and report allocation failure at
+ * this rendering boundary. Empty structural stages do not inspect source. */
+static SHELL_NONNULL(1) bool stage_source_operation_begin(
+    const shell_command_t *stage) {
+  if (!stage->token_count)
+    return false;
+  const shell_token_t *first = &stage->tokens[0];
+  const char *source = first->start - (first->position - stage->start_pos);
+  shell_source_operation_begin(source, stage->end_pos - stage->start_pos);
+  return true;
+}
+
+static shell_process_status_t
+stage_source_operation_end(bool active, shell_process_status_t status) {
+  if (!active)
+    return status;
+  if (shell_source_allocation_failed())
+    status = SHELL_PROCESS_ENOMEM;
+  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+           shell_source_structural_exhausted())
+    status = SHELL_PROCESS_EOUTPUT_LIMIT;
+  shell_source_operation_end();
+  return status;
+}
+
 /* Measure one typed signature and the matching raw executable record. All
  * source scanners can exhaust their operation budget, even after collection
  * has completed. Never publish results derived from a failed scan. */
@@ -2567,6 +2604,8 @@ write_stage_signature(const shell_command_t *stage,
       written += framed;
     }
   }
+  if (shell_source_allocation_failed())
+    return SHELL_PROCESS_ENOMEM;
   return written != capacity || shell_source_work_exhausted() ||
                  shell_source_scratch_exhausted()
              ? SHELL_PROCESS_EOUTPUT_LIMIT
@@ -2589,9 +2628,11 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
   shell_process_status_t status = SHELL_PROCESS_OK;
   char *raw = NULL, *typed = NULL;
   for (size_t c = 0; c < stage_count; ++c) {
+    bool source_operation = stage_source_operation_begin(&stages->commands[c]);
     status = measure_stage_signature(&stages->commands[c],
                                      arguments ? arguments[c] : NULL,
                                      &raw_lengths[c], &inner_lengths[c]);
+    status = stage_source_operation_end(source_operation, status);
     if (status != SHELL_PROCESS_OK)
       goto fail;
     size_t framed = 0;
@@ -2641,9 +2682,11 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
                                        typed_total - typed_offset,
                                        inner_lengths[c], &prefix);
     char *payload = typed + typed_offset + prefix;
+    bool source_operation = stage_source_operation_begin(&stages->commands[c]);
     status = write_stage_signature(&stages->commands[c],
                                    arguments ? arguments[c] : NULL, payload,
                                    inner_lengths[c], raw_lengths[c]);
+    status = stage_source_operation_end(source_operation, status);
     if (status != SHELL_PROCESS_OK)
       goto fail;
     payload[inner_lengths[c]] = ',';
@@ -2652,6 +2695,10 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
       memcpy(raw + raw_offset, payload, raw_lengths[c]);
       raw_offset += raw_lengths[c];
     }
+  }
+  if (shell_source_allocation_failed()) {
+    status = SHELL_PROCESS_ENOMEM;
+    goto fail;
   }
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
@@ -2671,6 +2718,8 @@ build_typed_stages(const shell_anomaly_stages_t *stages,
 fail:
   free(raw);
   free(typed);
+  if (shell_source_allocation_failed())
+    return SHELL_PROCESS_ENOMEM;
   return shell_source_work_exhausted() || shell_source_scratch_exhausted()
              ? SHELL_PROCESS_EOUTPUT_LIMIT
              : status;
@@ -2767,6 +2816,7 @@ static SHELL_NONNULL(1, 6) shell_process_status_t build_loop_anomaly_sequences(
                       NULL, &ir);
     bool retry = error == SHELL_DEP_EWORKSPACE && attempt < 4 &&
                  source_size <= (SIZE_MAX - graph_size) / 2 &&
+                 !shell_source_allocation_failed() &&
                  !shell_source_work_exhausted() &&
                  !shell_source_structural_exhausted();
     if (!retry) {
@@ -2797,8 +2847,10 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
                             shell_netstring_buffer_t *command,
                             shell_netstring_buffer_t *type,
                             size_t *subcommand_count) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
   *subcommand_count = 0;
-  if (!shell_source_operation_begin_owned(command_line, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
+                                          command_length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status;
   /* Classify invalid source bytes before selecting the graph-backed path.
@@ -2824,7 +2876,13 @@ static SHELL_NONNULL(1, 6) shell_process_status_t
                           &stages, limits, command, subcommand_count);
     shell_anomaly_stages_free(&stages);
   }
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+  if (shell_source_allocation_failed()) {
+    shell_netstring_buffer_free(command);
+    shell_netstring_buffer_free(type);
+    *subcommand_count = 0;
+    status = SHELL_PROCESS_ENOMEM;
+  } else if (shell_source_work_exhausted() ||
+             shell_source_scratch_exhausted()) {
     shell_netstring_buffer_free(command);
     shell_netstring_buffer_free(type);
     *subcommand_count = 0;
@@ -2864,16 +2922,21 @@ shell_process_status_t shell_build_anomaly_netseqs_with_entry_scalars(
     const shell_process_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_netstring_buffer_t *command,
     shell_netstring_buffer_t *type, size_t *subcommand_count) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *subcommand_count = 0;
   if (!command_length || command_length > UINT32_MAX ||
       entry_count > SHELL_MAX_GROUPS || (entry != NULL) != (entry_count != 0))
     return SHELL_PROCESS_EINPUT;
-  if (!shell_source_operation_begin_owned(command_line, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
+                                          command_length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = build_loop_anomaly_sequences(
       command_line, command_length, limits, command, type, subcommand_count,
       true, entry, entry_count);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+  if (shell_source_allocation_failed())
+    status = SHELL_PROCESS_ENOMEM;
+  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   if (status != SHELL_PROCESS_OK) {
     shell_netstring_buffer_free(command);

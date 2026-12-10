@@ -58,10 +58,11 @@ static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
   if (found)
     return found;
   uint32_t candidate = map->guard_count + 1, match = 0;
-  map->guard_root =
-      shell_avl_insert(map->guard_index, map->guard_root, candidate,
-                       sizeof(map->guards) / sizeof(map->guards[0]),
-                       dep_process_guard_compare, map, source, &match);
+  if (candidate > map->guard_capacity)
+    return NULL;
+  map->guard_root = shell_avl_insert(
+      map->guard_index, map->guard_root, candidate, map->guard_capacity,
+      dep_process_guard_compare, map, source, &match);
   if (!match)
     return NULL;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
@@ -71,174 +72,315 @@ static SHELL_NONNULL(1, 2) const dep_process_guard_t *dep_condition_guard(
                             .depth = parent ? parent->depth + 1 : 1};
   return &map->guards[match - 1];
 }
+typedef struct {
+  const shell_conditional_primary_t *primary;
+  const dep_process_guard_t *guard;
+  shell_conditional_value_t values[2];
+  dep_file_comparison_operand_t operands[2];
+  dep_expansion_operation_t expansion;
+  shell_source_stack_mark_t expansion_mark;
+  uint16_t index;
+  unsigned operand;
+  bool active, arithmetic_unresolved, expansion_pending, initialized;
+} dep_condition_primary_operation_t;
 
-static SHELL_NONNULL(1, 5) shell_dep_error_t
-    dep_evaluate_condition(dep_condition_context_t *ctx, uint16_t index,
-                           bool active, const dep_process_guard_t *guard,
-                           dep_condition_result_t *result) {
-  const shell_condition_node_t *node = &ctx->condition->nodes[index];
-  shell_dep_error_t error;
-  if (node->operation != SHELL_CONDITION_PRIMARY) {
-    dep_condition_result_t left;
-    error = dep_evaluate_condition(ctx, node->left, active, guard, &left);
-    if (error != SHELL_DEP_OK)
-      return error;
-    if (node->operation == SHELL_CONDITION_NOT) {
-      result->end = left.end;
-      result->status =
-          ((left.status & DEP_STATUS_MAY_SUCCEED) ? DEP_STATUS_MAY_FAIL : 0) |
-          ((left.status & DEP_STATUS_MAY_FAIL) ? DEP_STATUS_MAY_SUCCEED : 0);
-      return SHELL_DEP_OK;
-    }
-    bool executes = node->operation == SHELL_CONDITION_AND
-                        ? (left.status & DEP_STATUS_MAY_SUCCEED) != 0
-                        : (left.status & DEP_STATUS_MAY_FAIL) != 0;
-    const dep_process_guard_t *right_guard = guard;
-    bool conditional = active && executes && left.status == DEP_STATUS_EITHER;
-    if (conditional) {
-      uint16_t first = node->right;
-      while (ctx->condition->nodes[first].operation != SHELL_CONDITION_PRIMARY)
-        first = ctx->condition->nodes[first].left;
-      right_guard = dep_condition_guard(
-          ctx, ctx->context->cmd + ctx->condition->nodes[first].primary.content,
-          guard);
-      if (!right_guard)
-        return SHELL_DEP_ETRUNC;
-    }
-    dep_condition_result_t right;
-    error = dep_evaluate_condition(ctx, node->right, active && executes,
-                                   right_guard, &right);
-    if (error != SHELL_DEP_OK)
-      return error;
-    result->end = right.end;
-    result->status =
-        node->operation == SHELL_CONDITION_AND
-            ? (left.status & DEP_STATUS_MAY_FAIL) |
-                  ((left.status & DEP_STATUS_MAY_SUCCEED) ? right.status : 0)
-            : (left.status & DEP_STATUS_MAY_SUCCEED) |
-                  ((left.status & DEP_STATUS_MAY_FAIL) ? right.status : 0);
-    if (conditional) {
-      error = dep_publish_substitution_completion(
-          ctx->graph, ctx->streams, ctx->context, ctx->owner, UINT32_MAX,
-          result->end, DEP_SNAPSHOT_BODY_WORD, false, DEP_EXPANSION_INCOMING,
-          NULL, guard);
-      if (error != SHELL_DEP_OK)
-        return error;
-    }
+static SHELL_NONNULL(1, 2) void dep_condition_primary_begin(
+    dep_condition_primary_operation_t *operation,
+    const dep_condition_context_t *ctx, uint16_t index, bool active,
+    const dep_process_guard_t *guard) {
+  memset(operation, 0, sizeof(*operation));
+  operation->primary = &ctx->condition->nodes[index].primary;
+  operation->guard = guard;
+  operation->index = index;
+  operation->active = active;
+  operation->initialized = true;
+}
 
-  } else {
-    const shell_conditional_primary_t *primary = &node->primary;
-    result->end = (uint32_t)primary->end;
-    shell_conditional_value_t values[2] = {0};
-    dep_file_comparison_operand_t operands[2] = {0};
-    bool arithmetic_unresolved = false;
-    for (unsigned i = 0; i < primary->operand_count; ++i) {
-      operands[i].source =
-          (dep_token_t){ctx->context->cmd + primary->operands[i],
-                        (uint32_t)primary->operand_lengths[i]};
-      bool reached = dep_condition_qualified(ctx, active, primary->operands[i]);
+static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
+    dep_condition_primary_run(dep_condition_primary_operation_t *operation,
+                              dep_condition_context_t *ctx,
+                              dep_condition_result_t *result, bool *yielded) {
+  const shell_conditional_primary_t *primary = operation->primary;
+  *yielded = false;
+  while (operation->operand < primary->operand_count) {
+    unsigned i = operation->operand;
+    dep_file_comparison_operand_t *operand = &operation->operands[i];
+    if (!operation->expansion_pending) {
+      operand->source = (dep_token_t){ctx->context->cmd + primary->operands[i],
+                                      (uint32_t)primary->operand_lengths[i]};
+      bool reached =
+          dep_condition_qualified(ctx, operation->active, primary->operands[i]);
       if (reached && primary->predicate != SHELL_CONDITIONAL_VARIABLE_SET) {
-        error = dep_resolve_word(ctx->graph, ctx->context, &operands[i].source,
-                                 ctx->cwd, ctx->owner,
-                                 shell_conditional_numeric(primary->predicate)
-                                     ? SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC
-                                     : SHELL_EXPAND_WORD_CONDITIONAL,
-                                 true, UINT32_MAX, &operands[i].value);
+        shell_dep_error_t error = dep_resolve_word(
+            ctx->graph, ctx->context, &operand->source, ctx->cwd, ctx->owner,
+            shell_conditional_numeric(primary->predicate)
+                ? SHELL_EXPAND_WORD_CONDITIONAL_ARITHMETIC
+                : SHELL_EXPAND_WORD_CONDITIONAL,
+            true, UINT32_MAX, &operand->value);
         if (error != SHELL_DEP_OK)
           return error;
-        const shell_dep_word_value_t *value = operands[i].value;
-        operands[i].dynamic =
+        const shell_dep_word_value_t *value = operand->value;
+        operand->dynamic =
             value ? value->dynamic
-                  : shell_conditional_word_dynamic(operands[i].source.start,
-                                                   operands[i].source.len);
+                  : shell_conditional_word_dynamic(operand->source.start,
+                                                   operand->source.len);
         if (value && value->resolved)
-          values[i] = (shell_conditional_value_t){value->first,
-                                                  value->first_length, true};
+          operation->values[i] = (shell_conditional_value_t){
+              value->first, value->first_length, true};
         if (!shell_conditional_numeric(primary->predicate) &&
-            (!value || !value->resolved) && operands[i].dynamic)
+            (!value || !value->resolved) && operand->dynamic)
           ctx->graph->nodes[ctx->owner].cmd.conditional_unresolved = true;
-        if (!shell_conditional_visit_parameters(operands[i].source.start,
-                                                operands[i].source.len,
+        if (!shell_conditional_visit_parameters(operand->source.start,
+                                                operand->source.len,
                                                 dep_condition_reference, ctx))
           return SHELL_DEP_ETRUNC;
         if (shell_conditional_numeric(primary->predicate)) {
           shell_arithmetic_scalar_result_t source_facts =
               shell_conditional_arithmetic_operand(
-                  operands[i].source.start, operands[i].source.len, NULL, 0,
-                  false, dep_condition_reference, ctx);
-          bool unresolved = !values[i].known && (source_facts.references ||
-                                                 source_facts.unresolved);
-          if (!values[i].known && source_facts.unresolved)
+                  operand->source.start, operand->source.len, NULL, 0, false,
+                  dep_condition_reference, ctx);
+          bool unresolved =
+              !operation->values[i].known &&
+              (source_facts.references || source_facts.unresolved);
+          if (!operation->values[i].known && source_facts.unresolved)
             ctx->graph->nodes[ctx->owner].cmd.conditional_unresolved = true;
-          arithmetic_unresolved |= unresolved;
+          operation->arithmetic_unresolved |= unresolved;
         }
       }
-      error = dep_analyze_expansions(
-          ctx->graph, ctx->max_nodes, ctx->max_edges, ctx->cwd_size,
-          ctx->streams, &operands[i].source, ctx->cwd, ctx->limits, ctx->depth,
-          ctx->context, ctx->owner, UINT32_MAX, DEP_SNAPSHOT_BODY_WORD,
-          ctx->owner, DEP_SUBST_SHELL_WORD, false, !reached, guard);
-      if (error != SHELL_DEP_OK)
+      operation->expansion_mark = shell_source_stack_mark();
+      shell_dep_error_t error = dep_expansion_operation_begin(
+          &operation->expansion, &operand->source, ctx->cwd, ctx->context,
+          ctx->owner, UINT32_MAX, DEP_SNAPSHOT_BODY_WORD, ctx->owner,
+          DEP_SUBST_SHELL_WORD, false, !reached, operation->guard);
+      if (error != SHELL_DEP_OK) {
+        dep_expansion_walk_end(&operation->expansion.walk, ctx->context);
+        shell_source_stack_rewind(operation->expansion_mark);
         return error;
+      }
+      operation->expansion_pending = true;
     }
-    /* Bash expands both operands before interpreting either arithmetic
-     * value. The coverage barrier starts after those visible effects. */
-    if (arithmetic_unresolved) {
-      ctx->graph->nodes[ctx->owner].cmd.conditional_arithmetic_unresolved =
-          true;
-      dep_record_arithmetic_status(ctx->graph);
-      shell_test_forget_condition_presence(ctx->program);
-      dep_lower_coverage_boundary(ctx->context, (uint32_t)primary->end);
-    }
-    /* A nested substitution can introduce a barrier while expanding either
-     * operand. Recheck coverage before publishing predicate observations. */
-    bool qualified = dep_condition_qualified(ctx, active, primary->end);
-    if (active && !qualified)
-      shell_test_forget_condition_presence(ctx->program);
-    if (qualified) {
-      if (primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
-          primary->predicate <= SHELL_CONDITIONAL_FILE_SAME) {
-        for (unsigned i = 0; i < 2; ++i) {
-          if (values[i].known)
-            operands[i].empty = values[i].length == 0;
-          else if (!operands[i].dynamic) {
-            bool static_empty;
-            operands[i].empty = shell_conditional_static_empty(
-                                    operands[i].source.start,
-                                    operands[i].source.len, &static_empty) &&
-                                static_empty;
-          }
-        }
-        dep_add_file_comparison(
-            ctx->graph, ctx->max_nodes, ctx->max_edges, ctx->owner, operands,
-            SHELL_FILE_COMPARE_NEWER
-                << (primary->predicate - SHELL_CONDITIONAL_FILE_NEWER),
-            ctx->context->unresolved_paths);
-      } else
-        dep_observe_conditional_file(ctx->graph, ctx->context, ctx->max_nodes,
-                                     ctx->max_edges, ctx->owner,
-                                     &operands[0].source, operands[0].value,
-                                     primary->predicate);
-    }
-    bool truth = false;
-    bool known = qualified && shell_conditional_evaluate(
-                                  ctx->context->cmd, primary, values, &truth);
-    shell_test_set_condition_result(ctx->program, index, known, truth);
-    if (shell_source_scratch_exhausted())
-      return SHELL_DEP_ETRUNC;
-    if (primary->predicate == SHELL_CONDITIONAL_VARIABLE_SET && qualified) {
-      const shell_test_value_t *name = &ctx->program->words[index];
-      if (name->known &&
-          shell_word_scalar_name(name->value, name->value_length))
-        dep_condition_reference(name->value, name->value_length, ctx);
-      if (ctx->graph->status & SHELL_DEP_STATUS_TRUNCATED)
-        return SHELL_DEP_ETRUNC;
-      return dep_test_body_status_at(ctx->graph, ctx->streams, ctx->context,
-                                     ctx->owner, index, true, &result->status);
-    }
-    result->status = known
-                         ? truth ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_MAY_FAIL
-                         : DEP_STATUS_EITHER;
+    shell_dep_error_t error = dep_expansion_operation_run(
+        &operation->expansion, ctx->graph, ctx->max_nodes, ctx->max_edges,
+        ctx->cwd_size, ctx->streams, ctx->context, yielded);
+    if (error != SHELL_DEP_OK || *yielded)
+      return error;
+    dep_expansion_walk_end(&operation->expansion.walk, ctx->context);
+    shell_source_stack_rewind(operation->expansion_mark);
+    operation->expansion_pending = false;
+    operation->operand++;
   }
+  result->end = (uint32_t)primary->end;
+  /* Bash expands both operands before interpreting either arithmetic
+   * value. The coverage barrier starts after those visible effects. */
+  if (operation->arithmetic_unresolved) {
+    ctx->graph->nodes[ctx->owner].cmd.conditional_arithmetic_unresolved = true;
+    dep_record_arithmetic_status(ctx->graph);
+    shell_test_forget_condition_presence(ctx->program);
+    dep_lower_coverage_boundary(ctx->context, (uint32_t)primary->end);
+  }
+  /* A nested substitution can introduce a barrier while expanding either
+   * operand. Recheck coverage before publishing predicate observations. */
+  bool qualified =
+      dep_condition_qualified(ctx, operation->active, primary->end);
+  if (operation->active && !qualified)
+    shell_test_forget_condition_presence(ctx->program);
+  if (qualified) {
+    if (primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+        primary->predicate <= SHELL_CONDITIONAL_FILE_SAME) {
+      for (unsigned i = 0; i < 2; ++i) {
+        if (operation->values[i].known)
+          operation->operands[i].empty = operation->values[i].length == 0;
+        else if (!operation->operands[i].dynamic) {
+          bool static_empty;
+          operation->operands[i].empty =
+              shell_conditional_static_empty(
+                  operation->operands[i].source.start,
+                  operation->operands[i].source.len, &static_empty) &&
+              static_empty;
+        }
+      }
+      dep_add_file_comparison(
+          ctx->graph, ctx->max_nodes, ctx->max_edges, ctx->owner,
+          operation->operands,
+          SHELL_FILE_COMPARE_NEWER
+              << (primary->predicate - SHELL_CONDITIONAL_FILE_NEWER),
+          ctx->context->unresolved_paths);
+    } else
+      dep_observe_conditional_file(
+          ctx->graph, ctx->context, ctx->max_nodes, ctx->max_edges, ctx->owner,
+          &operation->operands[0].source, operation->operands[0].value,
+          primary->predicate);
+  }
+  bool truth = false;
+  bool known =
+      qualified && shell_conditional_evaluate(ctx->context->cmd, primary,
+                                              operation->values, &truth);
+  shell_test_set_condition_result(ctx->program, operation->index, known, truth);
+  if (shell_source_scratch_exhausted())
+    return SHELL_DEP_ETRUNC;
+  if (primary->predicate == SHELL_CONDITIONAL_VARIABLE_SET && qualified) {
+    const shell_test_value_t *name = &ctx->program->words[operation->index];
+    if (name->known && shell_word_scalar_name(name->value, name->value_length))
+      dep_condition_reference(name->value, name->value_length, ctx);
+    if (ctx->graph->status & SHELL_DEP_STATUS_TRUNCATED)
+      return SHELL_DEP_ETRUNC;
+    return dep_test_body_status_at(ctx->graph, ctx->streams, ctx->context,
+                                   ctx->owner, operation->index, true,
+                                   &result->status);
+  }
+  result->status = known ? truth ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_MAY_FAIL
+                         : DEP_STATUS_EITHER;
   return SHELL_DEP_OK;
+}
+
+typedef enum {
+  DEP_CONDITION_LEFT,
+  DEP_CONDITION_RIGHT,
+  DEP_CONDITION_GUARDED_RIGHT,
+} dep_condition_step_t;
+
+typedef struct dep_condition_frame {
+  struct dep_condition_frame *parent;
+  shell_source_stack_mark_t mark;
+  const dep_process_guard_t *guard;
+  const shell_condition_node_t *node;
+  dep_condition_step_t step;
+  bool active;
+  uint8_t left_status;
+} dep_condition_frame_t;
+
+typedef struct {
+  dep_condition_context_t context;
+  dep_condition_result_t result;
+  dep_condition_primary_operation_t primary;
+  dep_condition_frame_t *top;
+  shell_source_stack_mark_t base;
+  const dep_process_guard_t *guard;
+  uint16_t first_primary[SHELL_CONDITIONAL_MAX_NODES];
+  uint16_t index;
+  bool active;
+} dep_condition_operation_t;
+
+static SHELL_NONNULL(1, 2) void dep_condition_operation_begin(
+    dep_condition_operation_t *operation,
+    const dep_condition_context_t *context, uint16_t index, bool active,
+    const dep_process_guard_t *guard) {
+  memset(operation, 0, sizeof(*operation));
+  operation->context = *context;
+  operation->index = index;
+  operation->active = active;
+  operation->guard = guard;
+  operation->base = shell_source_stack_mark();
+  /* The parser appends each operator after its children. Index each
+   * subtree's first primary once for short-circuit guard creation. */
+  for (uint16_t i = 0; i < context->condition->count; ++i) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
+    const shell_condition_node_t *node = &context->condition->nodes[i];
+    operation->first_primary[i] = node->operation == SHELL_CONDITION_PRIMARY
+                                      ? i
+                                      : operation->first_primary[node->left];
+  }
+}
+
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_condition_operation_run(dep_condition_operation_t *operation,
+                                bool *yielded, dep_condition_result_t *result) {
+  dep_condition_context_t *ctx = &operation->context;
+  const shell_conditional_t *condition = ctx->condition;
+  shell_dep_error_t error = SHELL_DEP_OK;
+  *yielded = false;
+  for (;;) {
+    if (!operation->primary.initialized) {
+      const shell_condition_node_t *node = &condition->nodes[operation->index];
+      if (node->operation != SHELL_CONDITION_PRIMARY) {
+        shell_source_stack_mark_t mark = shell_source_stack_mark();
+        dep_condition_frame_t *frame = shell_source_stack_push(
+            sizeof(*frame), _Alignof(dep_condition_frame_t));
+        if (!frame)
+          return SHELL_DEP_EWORKSPACE;
+        *frame = (dep_condition_frame_t){.parent = operation->top,
+                                         .mark = mark,
+                                         .guard = operation->guard,
+                                         .node = node,
+                                         .step = DEP_CONDITION_LEFT,
+                                         .active = operation->active};
+        operation->top = frame;
+        operation->index = node->left;
+        continue;
+      }
+      dep_condition_primary_begin(&operation->primary, ctx, operation->index,
+                                  operation->active, operation->guard);
+    }
+    error = dep_condition_primary_run(&operation->primary, ctx,
+                                      &operation->result, yielded);
+    if (error != SHELL_DEP_OK || *yielded)
+      return error;
+    operation->primary.initialized = false;
+
+    bool descend = false;
+    while (operation->top) {
+      dep_condition_frame_t *top = operation->top;
+      shell_condition_operation_t node_operation = top->node->operation;
+      if (node_operation == SHELL_CONDITION_NOT) {
+        uint8_t status = operation->result.status;
+        operation->result.status =
+            ((status & DEP_STATUS_MAY_SUCCEED) ? DEP_STATUS_MAY_FAIL : 0) |
+            ((status & DEP_STATUS_MAY_FAIL) ? DEP_STATUS_MAY_SUCCEED : 0);
+      } else {
+        bool conjunction = node_operation == SHELL_CONDITION_AND;
+        uint8_t enter =
+            conjunction ? DEP_STATUS_MAY_SUCCEED : DEP_STATUS_MAY_FAIL;
+        uint8_t skip =
+            conjunction ? DEP_STATUS_MAY_FAIL : DEP_STATUS_MAY_SUCCEED;
+        if (top->step == DEP_CONDITION_LEFT) {
+          top->left_status = operation->result.status;
+          operation->index = top->node->right;
+          operation->active = top->active && (operation->result.status & enter);
+          operation->guard = top->guard;
+          top->step = DEP_CONDITION_RIGHT;
+          if (operation->active &&
+              operation->result.status == DEP_STATUS_EITHER) {
+            uint16_t first = operation->first_primary[operation->index];
+            operation->guard = dep_condition_guard(
+                ctx,
+                ctx->context->cmd + condition->nodes[first].primary.content,
+                operation->guard);
+            if (!operation->guard)
+              return SHELL_DEP_ETRUNC;
+            top->step = DEP_CONDITION_GUARDED_RIGHT;
+          }
+          descend = true;
+          break;
+        }
+        operation->result.status =
+            (top->left_status & skip) |
+            ((top->left_status & enter) ? operation->result.status : 0);
+        if (top->step == DEP_CONDITION_GUARDED_RIGHT) {
+          error = dep_publish_substitution_completion(
+              ctx->graph, ctx->streams, ctx->context, ctx->owner, UINT32_MAX,
+              operation->result.end, DEP_SNAPSHOT_BODY_WORD, false,
+              DEP_EXPANSION_INCOMING, NULL, top->guard);
+          if (error != SHELL_DEP_OK)
+            return error;
+        }
+      }
+      shell_source_stack_mark_t mark = top->mark;
+      operation->top = top->parent;
+      shell_source_stack_rewind(mark);
+    }
+    if (descend)
+      continue;
+    if (!operation->top)
+      break;
+  }
+  *result = operation->result;
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1) void dep_condition_operation_end(
+    dep_condition_operation_t *operation) {
+  if (operation->primary.expansion_pending)
+    dep_expansion_walk_end(&operation->primary.expansion.walk,
+                           operation->context.context);
+  shell_source_stack_rewind(operation->base);
 }

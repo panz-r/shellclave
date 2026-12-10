@@ -223,18 +223,20 @@ static arithmetic_value_t binary_value(arithmetic_operator_t op,
   return (arithmetic_value_t){0};
 }
 
-static SHELL_NONNULL(1) arithmetic_value_t
-    parse_comma(arithmetic_parser_t *p, size_t depth);
+typedef enum { PRIMARY_VALUE, PRIMARY_GROUP, PRIMARY_EXPANSION } primary_kind_t;
 
-static SHELL_NONNULL(1) arithmetic_value_t
-    primary(arithmetic_parser_t *p, size_t depth) {
+static SHELL_NONNULL(1, 2) primary_kind_t
+    primary(arithmetic_parser_t *p, arithmetic_value_t *out) {
+  *out = (arithmetic_value_t){0};
   skip_space(p);
-  if (!p->valid || depth > SHELL_MAX_SUBCOMMANDS || p->position == p->length) {
+  if (!p->valid || p->position == p->length) {
     p->valid = false;
-    return (arithmetic_value_t){0};
+    return PRIMARY_VALUE;
   }
-  if (shell_ascii_digit((unsigned char)p->source[p->position]))
-    return number(p);
+  if (shell_ascii_digit((unsigned char)p->source[p->position])) {
+    *out = number(p);
+    return PRIMARY_VALUE;
+  }
   if (p->scalar_names &&
       (shell_ascii_alpha((unsigned char)p->source[p->position]) ||
        p->source[p->position] == '_')) {
@@ -243,7 +245,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
       SHELL_SOURCE_WORD_SCAN(1);
       if (shell_source_work_exhausted()) {
         p->valid = false;
-        return (arithmetic_value_t){0};
+        return PRIMARY_VALUE;
       }
       ++p->position;
     } while (p->position < p->length &&
@@ -252,44 +254,35 @@ static SHELL_NONNULL(1) arithmetic_value_t
     size_t after = p->position;
     skip_space(p);
     if (!p->valid)
-      return (arithmetic_value_t){0};
+      return PRIMARY_VALUE;
     /* Bash recognizes adjacent signs after a scalar token as postfix
      * mutation, even when more expression bytes follow (count++1). */
     if (match(p, "++") || match(p, "--")) {
       p->mutation = true;
       p->valid = false;
-      return (arithmetic_value_t){0};
+      return PRIMARY_VALUE;
     }
     if (!p->valid)
-      return (arithmetic_value_t){0};
+      return PRIMARY_VALUE;
     p->position = after;
     p->references |= p->evaluating;
     if (p->visitor && p->evaluating)
       p->visitor(p->source + first, p->position - first, p->context);
-    return (arithmetic_value_t){0};
+    return PRIMARY_VALUE;
   }
   bool nested = match(p, "$((");
   if (!nested && !match(p, "(")) {
     p->valid = false;
-    return (arithmetic_value_t){0};
+    return PRIMARY_VALUE;
   }
   skip_space(p);
-  arithmetic_value_t value;
-  if (nested && match(p, ")"))
-    value = known(0);
-  else {
-    value = parse_comma(p, depth + 1);
-    skip_space(p);
+  if (nested && match(p, ")")) {
     if (!match(p, ")"))
       p->valid = false;
+    *out = known(0);
+    return PRIMARY_VALUE;
   }
-  if (nested && !match(p, ")"))
-    p->valid = false;
-  /* Arithmetic expansion happens before the enclosing expression, including
-   * when a logical or conditional operator would skip this operand. */
-  if (nested && !value.known)
-    p->uncertain_expansion = true;
-  return value;
+  return nested ? PRIMARY_EXPANSION : PRIMARY_GROUP;
 }
 
 /* Consume unary chains forward and apply their operators backwards once,
@@ -298,13 +291,11 @@ static SHELL_NONNULL(1) arithmetic_value_t
  * In scalar mode, adjacent signs followed by optional whitespace and a name
  * are prefix mutation tokens. Reject them independently of branch execution;
  * separated signs and pairs before numeric literals remain pure operators. */
-static SHELL_NONNULL(1) arithmetic_value_t
-    unary(arithmetic_parser_t *p, size_t depth) {
-  size_t start = p->position;
+static SHELL_NONNULL(1) void unary_prefix(arithmetic_parser_t *p) {
   for (;;) {
     skip_space(p);
     if (!p->valid)
-      return (arithmetic_value_t){0};
+      return;
     if (p->scalar_names && p->position < p->length &&
         (p->source[p->position] == '+' || p->source[p->position] == '-')) {
       size_t saved = p->position;
@@ -315,7 +306,7 @@ static SHELL_NONNULL(1) arithmetic_value_t
              p->source[p->position] == '_')) {
           p->mutation = true;
           p->valid = false;
-          return (arithmetic_value_t){0};
+          return;
         }
       }
       p->position = saved;
@@ -323,8 +314,11 @@ static SHELL_NONNULL(1) arithmetic_value_t
     if (!match(p, "+") && !match(p, "-") && !match(p, "!") && !match(p, "~"))
       break;
   }
-  size_t end = p->position;
-  arithmetic_value_t value = primary(p, depth);
+}
+
+static SHELL_NONNULL(1) arithmetic_value_t
+    unary_value(arithmetic_parser_t *p, size_t start, size_t end,
+                arithmetic_value_t value) {
   /* Visit unary source backwards once; physical continuations contain no
    * operator bytes. This preserves exact operator order without a stack. */
   for (size_t i = end; value.known && i > start;) {
@@ -347,86 +341,215 @@ static SHELL_NONNULL(1) arithmetic_value_t
   return value;
 }
 
-static SHELL_NONNULL(1) arithmetic_value_t
-    parse_binary(arithmetic_parser_t *p, unsigned minimum, size_t depth) {
+typedef enum {
+  ARITHMETIC_COMMA,
+  ARITHMETIC_CONDITIONAL,
+  ARITHMETIC_BINARY,
+} arithmetic_parse_kind_t;
+
+typedef enum {
+  ARITHMETIC_START,
+  ARITHMETIC_COMMA_LEFT,
+  ARITHMETIC_COMMA_RIGHT,
+  ARITHMETIC_CONDITION,
+  ARITHMETIC_YES,
+  ARITHMETIC_NO,
+  ARITHMETIC_GROUP,
+  ARITHMETIC_EXPANSION,
+  ARITHMETIC_BINARY_NEXT,
+  ARITHMETIC_BINARY_RIGHT,
+} arithmetic_parse_step_t;
+
+typedef struct arithmetic_frame {
+  struct arithmetic_frame *parent;
+  shell_source_stack_mark_t mark;
+  arithmetic_value_t left, yes;
+  size_t depth, unary_start, unary_end;
+  unsigned minimum;
+  arithmetic_operator_t op;
+  arithmetic_parse_kind_t kind;
+  arithmetic_parse_step_t step;
+  bool evaluating;
+} arithmetic_frame_t;
+
+/* Failure keeps *top unchanged and invalidates the parser; every caller
+ * continues from p->valid. */
+static SHELL_NONNULL(1, 2) void arithmetic_push(arithmetic_parser_t *p,
+                                                arithmetic_frame_t **top,
+                                                arithmetic_parse_kind_t kind,
+                                                size_t depth,
+                                                unsigned minimum) {
   if (depth > SHELL_MAX_SUBCOMMANDS) {
     p->valid = false;
-    return (arithmetic_value_t){0};
+    return;
   }
-  arithmetic_value_t left = unary(p, depth);
-  while (p->valid) {
-    skip_space(p);
-    size_t saved = p->position, selected = 0;
-    bool found = false;
-    for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); ++i) {
-      if (match(p, operators[i].text)) {
-        selected = i;
-        found = true;
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  arithmetic_frame_t *frame =
+      shell_source_stack_push(sizeof(*frame), _Alignof(arithmetic_frame_t));
+  if (!frame) {
+    p->valid = false;
+    return;
+  }
+  *frame = (arithmetic_frame_t){.parent = *top,
+                                .mark = mark,
+                                .depth = depth,
+                                .kind = kind,
+                                .minimum = minimum};
+  *top = frame;
+}
+
+static bool short_circuit(arithmetic_operator_t op, arithmetic_value_t left) {
+  return left.known &&
+         ((op == OP_AND && !left.value) || (op == OP_OR && left.value));
+}
+
+static SHELL_NONNULL(1, 2) bool next_operator(arithmetic_parser_t *p,
+                                              size_t *selected,
+                                              unsigned minimum) {
+  skip_space(p);
+  size_t saved = p->position;
+  for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); ++i) {
+    if (match(p, operators[i].text)) {
+      if (operators[i].precedence >= minimum) {
+        *selected = i;
+        return true;
+      }
+      break;
+    }
+  }
+  p->position = saved;
+  return false;
+}
+
+/* Each grammar step runs until it returns a value or needs a child. A
+ * child writes its result into value and the parent resumes at its step. */
+static SHELL_NONNULL(1) arithmetic_value_t parse_comma(arithmetic_parser_t *p) {
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  arithmetic_frame_t *top = NULL;
+  arithmetic_value_t value = {0};
+  bool evaluating = p->evaluating;
+  arithmetic_push(p, &top, ARITHMETIC_COMMA, 1, 0);
+  while (top && p->valid) {
+    arithmetic_frame_t *frame = top;
+    size_t depth = frame->depth, selected;
+    switch (frame->step) {
+    case ARITHMETIC_START: {
+      if (frame->kind == ARITHMETIC_COMMA) {
+        frame->step = ARITHMETIC_COMMA_LEFT;
+        arithmetic_push(p, &top, ARITHMETIC_CONDITIONAL, depth, 0);
+        continue;
+      }
+      if (frame->kind == ARITHMETIC_CONDITIONAL) {
+        frame->step = ARITHMETIC_CONDITION;
+        arithmetic_push(p, &top, ARITHMETIC_BINARY, depth, 1);
+        continue;
+      }
+      frame->unary_start = p->position;
+      unary_prefix(p);
+      frame->unary_end = p->position;
+      primary_kind_t kind = primary(p, &value);
+      if (kind != PRIMARY_VALUE) {
+        frame->step =
+            kind == PRIMARY_GROUP ? ARITHMETIC_GROUP : ARITHMETIC_EXPANSION;
+        arithmetic_push(p, &top, ARITHMETIC_COMMA, depth + 1, 0);
+        continue;
+      }
+      goto finish_unary;
+    }
+    case ARITHMETIC_GROUP:
+    case ARITHMETIC_EXPANSION:
+      skip_space(p);
+      if (!match(p, ")"))
+        p->valid = false;
+      if (frame->step == ARITHMETIC_EXPANSION) {
+        if (!match(p, ")"))
+          p->valid = false;
+        /* Arithmetic expansion happens before the enclosing expression,
+         * including when a logical or conditional operator would skip this
+         * operand, so the expansion can be uncertain even then. */
+        p->uncertain_expansion |= !value.known;
+      }
+    finish_unary:
+      frame->left = unary_value(p, frame->unary_start, frame->unary_end, value);
+      frame->step = ARITHMETIC_BINARY_NEXT;
+      continue;
+    case ARITHMETIC_BINARY_NEXT:
+      if (!next_operator(p, &selected, frame->minimum)) {
+        value = frame->left;
         break;
       }
+      frame->op = operators[selected].op;
+      frame->evaluating = p->evaluating;
+      p->evaluating &= !short_circuit(operators[selected].op, frame->left);
+      frame->step = ARITHMETIC_BINARY_RIGHT;
+      arithmetic_push(p, &top, ARITHMETIC_BINARY, depth + 1,
+                      operators[selected].precedence +
+                          !operators[selected].right);
+      continue;
+    case ARITHMETIC_BINARY_RIGHT: {
+      arithmetic_operator_t op = frame->op;
+      p->evaluating = frame->evaluating;
+      frame->left = short_circuit(op, frame->left)
+                        ? known(op == OP_OR)
+                        : binary_value(op, frame->left, value);
+      frame->step = ARITHMETIC_BINARY_NEXT;
+      continue;
     }
-    if (!found || operators[selected].precedence < minimum) {
-      p->position = saved;
-      return left;
+    case ARITHMETIC_CONDITION:
+      skip_space(p);
+      if (!p->valid || !match(p, "?"))
+        break;
+      frame->left = value;
+      frame->evaluating = p->evaluating;
+      p->evaluating &= !value.known || value.value != 0;
+      frame->step = ARITHMETIC_YES;
+      arithmetic_push(p, &top, ARITHMETIC_COMMA, depth + 1, 0);
+      continue;
+    case ARITHMETIC_YES:
+      skip_space(p);
+      if (!match(p, ":")) {
+        p->valid = false;
+        break;
+      }
+      frame->yes = value;
+      p->evaluating =
+          frame->evaluating && (!frame->left.known || frame->left.value == 0);
+      frame->step = ARITHMETIC_NO;
+      arithmetic_push(p, &top, ARITHMETIC_CONDITIONAL, depth + 1, 0);
+      continue;
+    case ARITHMETIC_NO:
+      p->evaluating = frame->evaluating;
+      value = !frame->left.known  ? (arithmetic_value_t){0}
+              : frame->left.value ? frame->yes
+                                  : value;
+      break;
+    case ARITHMETIC_COMMA_RIGHT:
+      if (!frame->left.known)
+        value = (arithmetic_value_t){0};
+      /* Fall through to the next comma. */
+      /* fall through */
+    case ARITHMETIC_COMMA_LEFT:
+      skip_space(p);
+      if (!p->valid || !match(p, ","))
+        break;
+      frame->left = value;
+      frame->step = ARITHMETIC_COMMA_RIGHT;
+      arithmetic_push(p, &top, ARITHMETIC_CONDITIONAL, depth, 0);
+      continue;
     }
-    arithmetic_operator_t op = operators[selected].op;
-    bool evaluating = p->evaluating;
-    if (left.known &&
-        ((op == OP_AND && !left.value) || (op == OP_OR && left.value)))
-      p->evaluating = false;
-    arithmetic_value_t right = parse_binary(
-        p, operators[selected].precedence + !operators[selected].right,
-        depth + 1);
-    p->evaluating = evaluating;
-    if (left.known &&
-        ((op == OP_AND && !left.value) || (op == OP_OR && left.value)))
-      left = known(op == OP_OR);
-    else
-      left = binary_value(op, left, right);
+    top = frame->parent;
+    shell_source_stack_rewind(frame->mark);
   }
-  return left;
-}
-
-static SHELL_NONNULL(1) arithmetic_value_t
-    conditional(arithmetic_parser_t *p, size_t depth) {
-  arithmetic_value_t condition = parse_binary(p, 1, depth);
-  skip_space(p);
-  if (!p->valid || !match(p, "?"))
-    return condition;
-  bool evaluating = p->evaluating;
-  if (condition.known && !condition.value)
-    p->evaluating = false;
-  arithmetic_value_t yes = parse_comma(p, depth + 1);
   p->evaluating = evaluating;
-  skip_space(p);
-  if (!match(p, ":"))
-    p->valid = false;
-  if (condition.known && condition.value)
-    p->evaluating = false;
-  arithmetic_value_t no = conditional(p, depth + 1);
-  p->evaluating = evaluating;
-  return condition.known ? (condition.value ? yes : no)
-                         : (arithmetic_value_t){0};
-}
-
-static SHELL_NONNULL(1) arithmetic_value_t
-    parse_comma(arithmetic_parser_t *p, size_t depth) {
-  arithmetic_value_t value = conditional(p, depth);
-  for (;;) {
-    skip_space(p);
-    if (!p->valid || !match(p, ","))
-      return value;
-    arithmetic_value_t next = conditional(p, depth);
-    value = value.known ? next : (arithmetic_value_t){0};
-  }
+  shell_source_stack_rewind(mark);
+  return value;
 }
 
 shell_arithmetic_result_t shell_arithmetic_analyze(const char *source,
                                                    size_t length) {
   arithmetic_parser_t p = {.source = source, .length = length, .valid = true};
   skip_space(&p);
-  arithmetic_value_t value =
-      p.position == length ? known(0) : parse_comma(&p, 1);
+  arithmetic_value_t value = p.position == length ? known(0) : parse_comma(&p);
   skip_space(&p);
   bool supported = p.valid && p.position == length;
   value.known = value.known && !p.uncertain_expansion;
@@ -454,8 +577,7 @@ shell_arithmetic_analyze_scalar(const char *source, size_t length,
                            .visitor = visitor,
                            .context = context};
   skip_space(&p);
-  arithmetic_value_t value =
-      p.position == length ? known(0) : parse_comma(&p, 1);
+  arithmetic_value_t value = p.position == length ? known(0) : parse_comma(&p);
   skip_space(&p);
   bool supported = p.valid && p.position == length;
   bool proved =
@@ -470,14 +592,14 @@ bool shell_arithmetic_substring_supported(const char *source, size_t length) {
   arithmetic_parser_t p = {.source = source, .length = length, .valid = true};
   skip_space(&p);
   if (p.position < length && source[p.position] != ':')
-    (void)parse_comma(&p, 1);
+    (void)parse_comma(&p);
   skip_space(&p);
   if (p.valid && p.position < length) {
     if (!match(&p, ":"))
       return false;
     skip_space(&p);
     if (p.position < length)
-      (void)parse_comma(&p, 1);
+      (void)parse_comma(&p);
     skip_space(&p);
   }
   return p.valid && p.position == length;

@@ -2485,6 +2485,10 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
                         .workspace = buf,
                         .workspace_size = buf_size};
   shell_error_t ferr = shell_parse_fast(cmd, cmd_len, &lim, &fast);
+  if (ferr == SHELL_ENOMEM) {
+    out->verdict = SG_VERDICT_UNDETERMINED;
+    return SG_ERR_MEMORY;
+  }
   bool parse_truncated = ferr == SHELL_ETRUNC;
   /* Syntax capacity can stop validation before any ranges are qualified.
    * There is no complete analysis to inspect, score or classify by policy. */
@@ -2713,8 +2717,11 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     stage_limits.workspace = (char *)dep_workspace + sizeof(*graph_index);
     stage_limits.workspace_size = dep_workspace_size - sizeof(*graph_index);
     /* Keep lexical facts and source scratch alive through both collection
-     * and rendering; nested words are still inspected by the renderers. */
-    shell_source_operation_begin(cmd, cmd_len);
+     * and rendering; nested words are still inspected by the renderers.
+     * Reserve the frame buffer here: only this collection uses it, so an
+     * evaluation without anomaly scoring keeps it off the stack. */
+    SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+    SHELL_SOURCE_OPERATION_BEGIN(inline_storage, cmd, cmd_len);
     shell_source_workspace_scope_t previous_source =
         shell_source_workspace_begin(cmd, cmd_len, stage_limits.workspace,
                                      stage_limits.workspace_size);

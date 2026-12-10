@@ -175,6 +175,9 @@ shell_conditional_t shell_conditional_parse_prefix(const char *source,
     SHELL_NONNULL(1);
 shell_conditional_t shell_conditional_parse(const char *source, size_t length,
                                             size_t start) SHELL_NONNULL(1);
+void shell_conditional_parse_into(const char *source, size_t length,
+                                  size_t start, shell_conditional_t *result)
+    SHELL_NONNULL(1, 4);
 
 /* Complete conditional operand, without splitting/globbing/brace expansion.
  * Static values use the shared effective fragment decoder. Dynamic values

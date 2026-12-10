@@ -85,7 +85,8 @@ bool shell_test_compile(shell_test_value_t *words, size_t count, bool bracket,
                         shell_test_program_t *program) SHELL_NONNULL(4);
 /* Refresh a program produced by shell_test_compile in its reserved storage
  * after prepared values change. Call before body snapshots read it; words
- * retain their source-token map. Returns false only on scratch exhaustion. */
+ * retain their source-token map. Returns false when a traversal frame or
+ * scratch could not be obtained. */
 bool shell_test_refresh(shell_test_program_t *program) SHELL_NONNULL(1);
 /* Admission has proved that every grammar path ends in an argument error. */
 void shell_test_prove_error(shell_test_program_t *program) SHELL_NONNULL(1);
