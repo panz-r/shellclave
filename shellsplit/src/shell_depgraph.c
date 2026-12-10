@@ -20923,13 +20923,56 @@ static unsigned dep_partial_lookup(const char *name, size_t length,
              : SHELL_TEST_FALSE;
 }
 
+/* These transformations leave every present scalar unchanged. Shortest
+ * removal with an empty/all-star pattern always chooses the empty match;
+ * literal substitution by the very same bytes cannot change the string.
+ * Do not apply this to an absent scalar (nounset). */
+static SHELL_NONNULL(1) bool dep_partial_identity_transform(
+    const dep_loop_parameter_t *p) {
+  if (p->op == 'S')
+    return !p->offset && !p->bounded;
+  if (p->op == '#' || p->op == '%') {
+    if (!p->operand_length)
+      return true;
+    if (p->longest || !shell_source_work_charge(p->operand_length))
+      return false;
+    for (size_t i = 0; i < p->operand_length; ++i)
+      if (p->operand[i] != '*')
+        return false;
+    return true;
+  }
+  if (p->op == 'R') {
+    const shell_scalar_replacement_t *r = &p->replacement;
+    return r->pattern_length == r->replacement_length &&
+           shell_source_work_charge(r->pattern_length) &&
+           !memcmp(r->pattern, r->replacement, r->pattern_length);
+  }
+  return false;
+}
+
+/* A literal trim can produce empty from a nonempty value only when the
+ * entire value equals its pattern. Wildcards are intentionally excluded. */
+static SHELL_NONNULL(1) bool dep_partial_trim_excluded(
+    const dep_loop_parameter_t *p, const shell_dep_entry_scalar_t *fact) {
+  if (!fact || !p->operand_length ||
+      !dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length))
+    return false;
+  shell_dep_scalar_literal_t literal = {p->operand,
+                                        (uint32_t)p->operand_length};
+  for (size_t i = 0; i < dep_fact_exclusion_count(fact); ++i)
+    if (dep_scalar_literal_equal(literal, dep_fact_exclusion(fact, i), true))
+      return true;
+  return false;
+}
+
 /* Classify one already parsed side-effect-free parameter fragment. A
  * missing fact is unknown, not absent; a direct reference or a transform
  * that can fail under nounset remains outside the proof. */
-static shell_dep_scalar_fact_kind_t
-dep_partial_parameter(dep_loop_parameter_t parameter,
-                      const dep_loop_variable_view_t *variables,
-                      shell_test_abstract_constraint_t *constraint) {
+static SHELL_NONNULL(2, 4) shell_dep_scalar_fact_kind_t
+    dep_partial_parameter(dep_loop_parameter_t parameter,
+                          const dep_loop_variable_view_t *variables,
+                          shell_dep_scalar_literal_t spelling,
+                          shell_test_abstract_constraint_t *constraint) {
   const dep_loop_variable_t *var = dep_for_find_bound_variable(
       variables, parameter.name, parameter.name_length);
   shell_dep_scalar_fact_kind_t kind =
@@ -20942,7 +20985,8 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
   bool unchanged =
       present &&
       (!parameter.op || parameter.op == '-' ||
-       (parameter.op == 'D' && (nonempty || !parameter.operand_length)));
+       (parameter.op == 'D' && (nonempty || !parameter.operand_length)) ||
+       dep_partial_identity_transform(&parameter));
   /* An uncertain alternate has exactly two possible middle strings: empty
    * or the literal operand. Nullish non-colon defaults have the same finite
    * domain. Deterministic selections still use the ordinary exact planner. */
@@ -20967,6 +21011,28 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
        * the locale-dependent character count. */
       nonempty = true;
       constraint->decimal_nonzero = kind == SHELL_DEP_SCALAR_NONEMPTY;
+    } else if (parameter.op == 'S' && present && !parameter.negative_limit) {
+      /* Constant nonnegative lengths never produce substring errors.
+       * A zero offset or a one-character negative offset retains at
+       * least one character of every nonempty input, if the length is
+       * unbounded or positive. Other offsets may produce empty. */
+      if (parameter.bounded && !parameter.limit)
+        return SHELL_DEP_SCALAR_EXACT;
+      bool last = parameter.negative_offset && parameter.offset == 1;
+      nonempty = nonempty && (!parameter.offset || last);
+      if (last)
+        constraint->middle_max_chars = 1;
+      else if (parameter.bounded)
+        constraint->middle_max_chars = (uint32_t)parameter.limit;
+      else if (parameter.negative_offset)
+        constraint->middle_max_chars = (uint32_t)parameter.offset;
+    } else if ((parameter.op == '#' || parameter.op == '%') && nonempty &&
+               dep_partial_trim_excluded(&parameter, var->exclusion)) {
+      /* No whole-value match: even a longest literal trim leaves data. */
+    } else if (parameter.op == 'R' && present &&
+               parameter.replacement.replacement_length) {
+      /* Replacing nonempty literal matches by nonempty literals cannot
+       * erase the last character, including global/anchored modes. */
     } else if (parameter.op == 'D') {
       if (kind == SHELL_DEP_SCALAR_NULLISH)
         return SHELL_DEP_SCALAR_EXACT;
@@ -20992,6 +21058,11 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
   constraint->transform_operand = (shell_dep_scalar_literal_t){
       parameter.operand, (uint32_t)parameter.operand_length};
   constraint->transform = parameter.op;
+  /* Operand alone omits substring indices, trim greediness and replacement
+   * mode/bytes. Preserve full spelling for new transform identities. */
+  if (parameter.op == 'S' || parameter.op == '#' || parameter.op == '%' ||
+      parameter.op == 'R')
+    constraint->transform_operand = spelling;
   constraint->middle_nonempty = nonempty;
   return nonempty ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_PRESENT;
 }
@@ -21054,7 +21125,11 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
       nonempty |= fragment.start != cursor;
     shell_test_abstract_constraint_t part = {0};
     shell_dep_scalar_fact_kind_t kind =
-        dep_partial_parameter(parameter, variables, &part);
+        dep_partial_parameter(parameter, variables,
+                              (shell_dep_scalar_literal_t){
+                                  word->start + fragment.start,
+                                  (uint32_t)(fragment.after - fragment.start)},
+                              &part);
     if (kind == SHELL_DEP_SCALAR_EXACT) {
       /* The exact planner is also allocation-free. Use it for deterministic
        * selections, concrete transforms and constant-length slices. */
@@ -21112,8 +21187,11 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
   dep_loop_parameter_t parameter;
   if (!dep_partial_parse_fragment(word, &fragment, &parameter))
     return SHELL_DEP_SCALAR_EXACT;
-  shell_dep_scalar_fact_kind_t kind =
-      dep_partial_parameter(parameter, variables, constraint);
+  shell_dep_scalar_fact_kind_t kind = dep_partial_parameter(
+      parameter, variables,
+      (shell_dep_scalar_literal_t){word->start + fragment.start,
+                                   (uint32_t)(fragment.after - fragment.start)},
+      constraint);
   if (kind == SHELL_DEP_SCALAR_EXACT)
     return kind;
   constraint->prefix = (shell_dep_scalar_literal_t){
@@ -24845,6 +24923,33 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
       dep_case_anchor_conflict(atoms, count, c->suffix, true, extra,
                                middle_char))
     return DEP_CASE_CANNOT_MATCH;
+  /* Bash may fall back to byte matching for a malformed multibyte
+   * string. A slice of at most one character, with only ASCII affixes,
+   * is either valid or contains a single invalid byte; a longer slice
+   * can mix valid multibyte characters and invalid bytes. Do not apply
+   * its character-count upper bound to wildcard matching. */
+  if (c->middle_max_chars == 1) {
+    uint64_t maximum = (uint64_t)c->prefix.value_len + c->suffix.value_len +
+                       c->middle_max_chars;
+    if (required > maximum)
+      return DEP_CASE_CANNOT_MATCH;
+    if (!has_star && minimum == maximum && required == maximum) {
+      /* Exactly one unconstrained middle character and fixed ASCII flanks.
+       * Prove each pattern atom universally, without using a witness byte. */
+      for (size_t j = 0; j < count; ++j) {
+        if (!shell_source_work_charge(10u * (atoms[j].set_length + 1u)))
+          return DEP_CASE_MAY_MATCH;
+        int ch =
+            j < c->prefix.value_len ? (unsigned char)c->prefix.value[j]
+            : j == c->prefix.value_len
+                ? middle_char
+                : (unsigned char)c->suffix.value[j - c->prefix.value_len - 1];
+        if (!dep_case_atom_character(&atoms[j], ch, true))
+          return DEP_CASE_MAY_MATCH;
+      }
+      return DEP_CASE_MUST_MATCH;
+    }
+  }
   if (!has_star)
     return DEP_CASE_MAY_MATCH;
   /* Choose a star to absorb all unconstrained characters. The portions

@@ -130,7 +130,8 @@ typedef struct {
    * Used only for identical transformations / correlated finite selectors. */
   shell_dep_scalar_literal_t scalar_name, transform_operand;
   char transform;
-  bool decimal_nonzero; /* Length of a proved-nonempty scalar. */
+  bool decimal_nonzero;      /* Length of a proved-nonempty scalar. */
+  uint32_t middle_max_chars; /* Nonzero bound in executor characters. */
   /* Identical complete, total, side-effect-free multi-fragment expressions
    * at the same scalar state have identical output, even without facts. */
   shell_dep_scalar_literal_t stable_word;

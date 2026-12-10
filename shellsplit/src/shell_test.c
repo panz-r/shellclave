@@ -564,6 +564,21 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
                                        (uint32_t)middle_length};
   if (c->middle_nonempty && !middle.value_len)
     return false;
+  if (c->middle_max_chars && middle.value_len > c->middle_max_chars) {
+    /* Bytes are not characters for UTF-8. An ASCII literal has the same
+     * length in both admitted locale families. For other literals, leave
+     * the equality possible. */
+    if (!shell_source_work_charge(middle.value_len))
+      return true;
+    bool ascii = true;
+    for (size_t i = 0; i < middle.value_len; ++i)
+      if ((unsigned char)middle.value[i] >= 128) {
+        ascii = false;
+        break;
+      }
+    if (ascii)
+      return false;
+  }
   if (c->transform == 'L') {
     /* Character count is locale-dependent, but its canonical decimal
      * spelling is not. Never claim its exact magnitude from presence. */
