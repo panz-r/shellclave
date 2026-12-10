@@ -5450,23 +5450,23 @@ static void semantics_test_unfinished_word_metadata(void) {
 static void semantics_test_unfinished_expansion_scope(void) {
   static const struct {
     const char *word;
-    bool escaped, open_parameter;
+    bool quoted, escaped, open_parameter;
     shell_tokenize_status_t status;
   } cases[] = {
-      {"`printf x; echo y", false, false, SHELL_TOKENIZE_OK},
-      {"`printf x | cat", false, false, SHELL_TOKENIZE_OK},
-      {"`printf x\necho y", false, false, SHELL_TOKENIZE_OK},
-      {"$(printf x; echo y", false, false, SHELL_TOKENIZE_OK},
-      {"$(\\\n(1", true, false, SHELL_TOKENIZE_OK},
-      {"$((1", false, false, SHELL_TOKENIZE_OK},
-      {"<(printf x; echo y", false, false, SHELL_TOKENIZE_EPARSE},
-      {">(printf x | cat", false, false, SHELL_TOKENIZE_EPARSE},
-      {"<\\\n(printf x; echo y", true, false, SHELL_TOKENIZE_EPARSE},
-      {"${v:-a; echo y", false, true, SHELL_TOKENIZE_EPARSE},
-      {"x${v:-a; echo y", false, true, SHELL_TOKENIZE_EPARSE},
-      {"x${v:-\"a\"", false, true, SHELL_TOKENIZE_EPARSE},
-      {"x$\\\n{v:-a; echo y", true, true, SHELL_TOKENIZE_EPARSE},
-      {"${v:-a | cat", false, true, SHELL_TOKENIZE_EPARSE},
+      {"`printf x; echo y", false, false, false, SHELL_TOKENIZE_OK},
+      {"`printf x | cat", false, false, false, SHELL_TOKENIZE_OK},
+      {"`printf x\necho y", false, false, false, SHELL_TOKENIZE_OK},
+      {"$(printf x; echo y", false, false, false, SHELL_TOKENIZE_OK},
+      {"$(\\\n(1", false, true, false, SHELL_TOKENIZE_OK},
+      {"$((1", false, false, false, SHELL_TOKENIZE_OK},
+      {"<(printf x; echo y", false, false, false, SHELL_TOKENIZE_EPARSE},
+      {">(printf x | cat", false, false, false, SHELL_TOKENIZE_EPARSE},
+      {"<\\\n(printf x; echo y", false, true, false, SHELL_TOKENIZE_EPARSE},
+      {"${v:-a; echo y", false, false, true, SHELL_TOKENIZE_EPARSE},
+      {"x${v:-a; echo y", false, false, true, SHELL_TOKENIZE_EPARSE},
+      {"x${v:-\"a\"", true, false, true, SHELL_TOKENIZE_EPARSE},
+      {"x$\\\n{v:-a; echo y", false, true, true, SHELL_TOKENIZE_EPARSE},
+      {"${v:-a | cat", false, false, true, SHELL_TOKENIZE_EPARSE},
   };
   const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
                                  .strict_mode = true};
@@ -5480,8 +5480,9 @@ static void semantics_test_unfinished_expansion_scope(void) {
     CHECK(shell_tokenizer_next(&state, &token));
     CHECK(shell_tokenizer_next(&state, &token));
     CHECK(token.position == 5 && token.length == strlen(cases[i].word));
-    CHECK(!token.is_quoted && token.is_escaped == cases[i].escaped &&
-          token.group_depth == 0 && state.paren_depth == 0 &&
+    CHECK(token.is_quoted == cases[i].quoted &&
+          token.is_escaped == cases[i].escaped && token.group_depth == 0 &&
+          state.paren_depth == 0 &&
           (state.brace_depth != 0) == cases[i].open_parameter);
     CHECK(!shell_tokenizer_next(&state, &token));
     shell_command_t *commands = NULL;

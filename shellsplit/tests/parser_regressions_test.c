@@ -12010,6 +12010,111 @@ static bool round12_contextual_word_escape(void) {
                                true);
 }
 
+/* An unfinished parameter's selector and word operand already own their
+ * classified quotes and escapes. Its executable and arithmetic children do
+ * not. The raw iterator exposes these prefixes without admitting them. */
+static bool received_parameter_word_metadata(void) {
+  static const struct {
+    const char *word;
+    bool quoted, escaped;
+  } cases[] = {
+      {"${x:-\"q\"", true, false},
+      {"${x:-'q'", true, false},
+      {"${x:=\"q\"", true, false},
+      {"${x:+\"q\"", true, false},
+      {"${x:?\"q\"", true, false},
+      {"${x-\"q\"", true, false},
+      {"${x#'q'", true, false},
+      {"${x##\"q\"", true, false},
+      {"${x%\"q\"", true, false},
+      {"${x%%\"q\"", true, false},
+      {"${x/a/'q'", true, false},
+      {"${x//a/\"q\"", true, false},
+      {"${x^'q'", true, false},
+      {"${x,,\"q\"", true, false},
+      {"${x:-a\\ b", false, true},
+      {"${x:-\"a\\$\"", true, true},
+      {"${x:-$'\\n'", true, true},
+      {"${x:-'q", true, false},
+      {"${x:-\"q", true, false},
+      {"${x:-a\\}", false, true},
+      {"${x\\\n", false, true},
+      {"${\\\nx", false, true},
+      {"${x\\\ny", false, true},
+      {"${12\\\n3", false, true},
+      {"${#\\\nx", false, true},
+      {"${!\\\nx", false, true},
+      {"${x[0]\\\n", false, true},
+      {"${!x*\\\n", false, true},
+      {"${!x@\\\n", false, true},
+      {"${x:\\\n-", false, true},
+      {"${x#\\\n#", false, true},
+      {"${x/\\\n/", false, true},
+      {"${x:-\\\n", false, true},
+      {"${x:-a${y:-\"q\"", true, false},
+      {"${x:-a${y:-\\ b", false, true},
+      {"${x:-a${y\\\n", false, true},
+      {"@(${x:-\"q\"", true, false},
+      {"@(${x:-a\\ b", false, true},
+      {"@(${x[0]\\\n", false, true},
+      {"a[${x:-\"q\"", true, false},
+      {"a[${x:-a\\ b", false, true},
+      {"\"${x:-a\\\n", true, true},
+      {"\"${x:-a\\$", true, true},
+      {"\"${x\\\n", true, true},
+      {"\"${x#\\ q", true, true},
+      {"pre${x:-a\\ b", false, true},
+      /* Do not attribute opaque child syntax to the enclosing parameter. */
+      {"${x:-$(echo \"q\"", false, false},
+      {"${x:-$(echo \\x)", false, false},
+      {"${x:-<(echo \\x", false, false},
+      {"${x:-`echo \\x", false, false},
+      {"${x:-$((1\\\n", false, false},
+      {"${x:1+\\\n", false, false},
+      {"${x[0\\\n", false, false},
+      {"${x[0\\\n]", false, false},
+      {"${x:-'a\\b'", true, false},
+      {"${x:-\"a\\q\"", true, false},
+      {"\"${x:-a\\q", true, false},
+      {"\"${x:-`{x\\ y", true, false},
+      {"@(${x:-$(echo \\x", false, false},
+      {"${x:-${y:-$(echo \\x", false, false},
+      {"${x", false, false},
+      /* Completed words retain their existing metadata. */
+      {"${x:-\"q\"}", true, false},
+      {"${x:-a\\ b}", false, true},
+      {"${x[0]\\\n}", false, true},
+      {"${x:-$(echo \\x)}", false, false},
+      {"${x:-'a\\b'}", true, false},
+      {"\"${x:-a\\q}\"", true, false},
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    char source[128];
+    int n = snprintf(source, sizeof(source), "echo %s", cases[i].word);
+    CHECK(n > 0 && (size_t)n < sizeof(source));
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, source, (size_t)n, NULL));
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.position == 0 && token.length == 4);
+    CHECK(shell_tokenizer_next(&state, &token));
+    CHECK(token.start == source + 5 && token.position == 5 &&
+          token.length == (size_t)n - 5);
+    if (token.is_quoted != cases[i].quoted ||
+        token.is_escaped != cases[i].escaped) {
+      fprintf(stderr,
+              "received parameter metadata case %zu: %s "
+              "(quote=%d escape=%d, expected %d/%d)\n",
+              i + 1, cases[i].word, token.is_quoted, token.is_escaped,
+              cases[i].quoted, cases[i].escaped);
+      ok = false;
+    }
+    CHECK(!shell_tokenizer_next(&state, &token));
+  }
+  return ok;
+}
+
 static bool parameter_metadata_controls(void) {
   bool ok = true;
   ok &= round12_word_metadata("echo ${x:-${y:}$(echo \"q\")}", 5, 22,
@@ -14831,6 +14936,7 @@ int main(void) {
       {"round12 contextual word quote", round12_contextual_word_quote},
       {"round12 contextual word escape", round12_contextual_word_escape},
       {"parameter metadata controls", parameter_metadata_controls},
+      {"received parameter word metadata", received_parameter_word_metadata},
       {"round12 encoded fragment pipe", round12_encoded_fragment_pipe},
       {"round12 encoded fragment prefix", round12_encoded_fragment_prefix},
       {"round12 encoded fragment redirect", round12_encoded_fragment_redirect},
