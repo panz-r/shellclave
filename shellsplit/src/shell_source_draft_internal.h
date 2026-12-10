@@ -32,11 +32,12 @@ typedef enum {
  * ordinary word-list grammar and stop after `do`; arithmetic headers remain
  * unclassified. Report the explicit list's received word span for collection.
  * Optional document_start records the first heredoc body skipped by the
- * iterator. All writable objects are distinct. */
+ * iterator. case_open indicates an enclosing case in this list grammar.
+ * All writable objects are distinct. */
 shell_source_status_t
 shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
-                              shell_loop_span_t *header, size_t *document_start)
-    SHELL_NONNULL(1, 2);
+                              shell_loop_span_t *header, size_t *document_start,
+                              bool case_open) SHELL_NONNULL(1, 2);
 
 /* Diagnostic projection of the existing list grammar. Framing collection has
  * already identified this body's unfinished words/documents in result, with

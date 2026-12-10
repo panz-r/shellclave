@@ -14042,11 +14042,83 @@ static bool fast_closed_case_diagnostic_prefix(void) {
   return true;
 }
 
+/* Bash's special ESAC token rule applies after any IN while the parser
+ * has an open case, including a nested for/select list. It does not apply
+ * to quoted words, later list words, or a separate substitution parser. */
+static bool test_case_for_first_esac(void) {
+  static const char *const invalid[] = {
+      "case x in x) for i in esac; do :; done;; esac",
+      "case x in x) select i in esac; do :; done;; esac",
+      "case x in x) (for i in esac; do :; done);; esac",
+      "case x in x) { for i in esac; do :; done; };; esac",
+      "case x in x) for i in e\\\nsac; do :; done;; esac",
+      "case x in x) for i in \\\nesac; do :; done;; esac",
+      "case x in x) for i in esac\\\n; do :; done;; esac",
+      "case x in x) case y in esac; for i in esac; do :; done;; esac",
+      "case x in x) :;; y) for i in esac; do :; done;; esac",
+      "echo $(case x in x) for i in esac; do :; done;; esac)",
+  };
+  static const char *const valid[] = {
+      "for i in esac; do :; done",
+      "select i in esac; do :; done",
+      "case x in x) for i in a esac; do :; done;; esac",
+      "case x in x) for i in 'esac'; do :; done;; esac",
+      "case x in x) for i in \"esac\"; do :; done;; esac",
+      "case x in x) for i in e\\sac; do :; done;; esac",
+      "case x in x) for i in esac\"\"; do :; done;; esac",
+      "case x in x) for i in esacx; do :; done;; esac",
+      "case x in x) for i in esac<(echo y); do :; done;; esac",
+      "case x in x) echo $(for i in esac; do :; done);; esac",
+      "case x in x) :;; esac; for i in esac; do :; done",
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    ok &= round3_admission(invalid[i], false);
+    /* select remains outside the draft's supported grammar. */
+    if (i != 1)
+      ok &= shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
+            SHELL_SOURCE_INVALID;
+  }
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    ok &= round3_admission(valid[i], true);
+    if (i != 1)
+      ok &= shell_parse_draft(valid[i], strlen(valid[i]), NULL, &draft) ==
+            SHELL_SOURCE_COMPLETE;
+  }
+  CHECK(ok);
+  return true;
+}
+
+static bool test_case_for_first_esac_received(void) {
+  static const char *const incomplete[] = {
+      "case x in x) for i in esac",     "case x in x) for i in e\\\nsac",
+      "case x in x) for i in esac\\\n", "case x in x) for i in esac<",
+      "case x in x) for i in esac>\\",  "echo $(case x in x) for i in esac<",
+  };
+  static const char *const invalid[] = {
+      "case x in x) for i in esac ",
+      "case x in x) for i in esac\n",
+      "case x in x) for i in esac;",
+      "case x in x) for i in e\\\nsac ",
+  };
+  for (size_t i = 0; i < sizeof(incomplete) / sizeof(*incomplete); ++i) {
+    CHECK(shell_parse_draft(incomplete[i], strlen(incomplete[i]), NULL,
+                            &draft) == SHELL_SOURCE_INCOMPLETE);
+  }
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    CHECK(shell_parse_draft(invalid[i], strlen(invalid[i]), NULL, &draft) ==
+          SHELL_SOURCE_INVALID);
+  }
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
     bool (*run)(void);
   } cases[] = {
+      {"case for first esac", test_case_for_first_esac},
+      {"case for first esac received", test_case_for_first_esac_received},
       {"nested substitution bounded stack", nested_substitution_stack},
       {"round19 condition extra_word", round19_condition_extra_word},
       {"round19 condition semicolon", round19_condition_semicolon},

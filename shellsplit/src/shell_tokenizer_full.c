@@ -3789,14 +3789,15 @@ static SHELL_NONNULL(1, 3) bool list_for_header_step(
 
 shell_source_status_t
 shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
-                              shell_loop_span_t *header,
-                              size_t *document_start) {
+                              shell_loop_span_t *header, size_t *document_start,
+                              bool case_open) {
   *header = (shell_loop_span_t){0};
   if (document_start)
     *document_start = 0;
   const char *input = lexer->input;
   size_t length = lexer->length;
   list_for_phase_t phase = LIST_FOR_NAME;
+  bool first_for_word = false;
   size_t word_end = 0;
   shell_token_t token;
   for (;;) {
@@ -3816,8 +3817,16 @@ shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
           token.start[0] == '(')
         return SHELL_SOURCE_INCOMPLETE;
     }
+    size_t keyword_end;
     const shell_keyword_t *keyword =
-        shell_source_keyword(input, length, token.position, NULL);
+        shell_source_keyword(input, length, token.position, &keyword_end);
+    /* Bash recognizes a bare esac immediately after IN whenever a case
+     * is open, including IN in a nested for header. A received-final word
+     * can still grow into an ordinary list word. */
+    if (case_open && first_for_word && keyword &&
+        keyword->kind == SHELL_KEYWORD_ESAC && keyword_end != length &&
+        !shell_source_pending_process_opener(input, length, keyword_end))
+      return SHELL_SOURCE_INVALID;
     bool continues =
         word_end && shell_tokenizer_token_continues_word(&token, word_end);
     list_for_phase_t prior = phase;
@@ -3863,6 +3872,7 @@ shell_source_draft_for_header(shell_tokenizer_state_t *lexer,
       }
       return SHELL_SOURCE_INVALID;
     }
+    first_for_word = prior != LIST_FOR_WORDS && phase == LIST_FOR_WORDS;
     if (phase == LIST_FOR_NONE) {
       header->body_start = end;
       return SHELL_SOURCE_COMPLETE;
@@ -4045,7 +4055,7 @@ static shell_error_t shell_list_validate_substitutions(
   size_t if_count = 0, group_depth = 0;
   list_for_phase_t for_phase = LIST_FOR_NONE;
   shell_loop_span_t for_header_span = {0};
-  bool arithmetic_for = false;
+  bool arithmetic_for = false, first_for_word = false;
   shell_token_t token;
   for (;;) {
     shell_tokenizer_case_words_t words = {0};
@@ -4152,9 +4162,11 @@ static shell_error_t shell_list_validate_substitutions(
                                              &token, prior_word_end);
       bool at_command = (prior_command || words.header.length) && !continues &&
                         !prior_redirect;
+      size_t keyword_end = token.position;
       const shell_keyword_t *facts =
           control_token_is_word(&token)
-              ? shell_source_keyword(input, input_length, token.position, NULL)
+              ? shell_source_keyword(input, input_length, token.position,
+                                     &keyword_end)
               : NULL;
       shell_keyword_kind_t word = facts ? facts->kind : SHELL_KEYWORD_NONE;
       shell_keyword_kind_t reserved =
@@ -4274,6 +4286,16 @@ static shell_error_t shell_list_validate_substitutions(
           token.type == SHELL_TOKEN_ARITHMETIC_COMMAND &&
           !tokenizer.in_arithmetic && !list_arithmetic_for_separators(&token))
         return shell_source_work_exhausted() ? SHELL_ETRUNC : SHELL_EPARSE;
+      /* A plain esac after IN is reserved while a case is open, even
+       * when the IN belongs to a nested for/select list. Later list
+       * words and quoted spellings are ordinary words. */
+      if (for_header && first_for_word && prior_case_depth &&
+          word == SHELL_KEYWORD_ESAC &&
+          (!validate_received_structure ||
+           (keyword_end != input_length &&
+            !shell_source_pending_process_opener(input, input_length,
+                                                 keyword_end))))
+        return SHELL_EPARSE;
       if (for_header && !list_for_header_step(&for_phase, arithmetic_for,
                                               &token, word, continues)) {
         if (validate_received_structure &&
@@ -4286,6 +4308,8 @@ static shell_error_t shell_list_validate_substitutions(
           break;
         return SHELL_EPARSE;
       }
+      first_for_word =
+          previous_for_phase != LIST_FOR_WORDS && for_phase == LIST_FOR_WORDS;
       if (validate_received_structure && for_header &&
           for_phase == LIST_FOR_NONE && word == SHELL_KEYWORD_DO &&
           loop_count) {
@@ -5070,8 +5094,11 @@ static SHELL_NONNULL(1) shell_error_t
         saw_token = true;
         if (for_list) {
           shell_loop_span_t header;
-          shell_source_status_t status =
-              shell_source_draft_for_header(&tokenizer, &header, NULL);
+          bool case_open = false;
+          for (size_t i = 0; i < group_count; ++i)
+            case_open |= groups[i].case_phase != LIST_CASE_NONE;
+          shell_source_status_t status = shell_source_draft_for_header(
+              &tokenizer, &header, NULL, case_open);
           if (status == SHELL_SOURCE_INCOMPLETE)
             break;
           if (status != SHELL_SOURCE_COMPLETE) {
