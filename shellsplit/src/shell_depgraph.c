@@ -27501,6 +27501,7 @@ typedef struct {
   /* Each single conditional primary has at most one filesystem observation. */
   uint16_t conditional_observations[SHELL_DEP_MAX_NODES];
   uint32_t file_capture_consumers[SHELL_DEP_MAX_NODES];
+  uint32_t file_capture_inputs[SHELL_DEP_MAX_NODES];
   uint32_t comparison_owner_cmd[SHELL_DEP_MAX_NODES];
   uint32_t comparison_operand_count[SHELL_DEP_MAX_NODES];
   uint32_t list_incoming_edge_count[SHELL_DEP_MAX_NODES];
@@ -27883,6 +27884,7 @@ static SHELL_NONNULL(1, 2) void dep_validation_index_build(
       /* Bash's file-reading command substitution opens its source FILE. */
       index->doc_opened[edge->from] = true;
       index->file_capture_consumers[edge->from]++;
+      index->file_capture_inputs[edge->to]++;
     }
     if (edge->type == SHELL_EDGE_CWD)
       index->cwd_transitions[edge->from]++;
@@ -28894,15 +28896,21 @@ dep_validate_capture_producer_scope(const shell_dep_graph_t *g,
   return true;
 }
 
-/* Match the pathname span of a direct file substitution in a word or
- * heredoc body. Nested ordinary command substitutions have their own
- * execution owners. A resource limit leaves the match possible. */
-static SHELL_NONNULL(1, 3) bool dep_source_may_contain_file_capture(
-    const char *word, uint32_t length, const shell_dep_doc_t *doc,
-    bool heredoc) {
-  if (!doc->path || doc->path_len >= length ||
-      !dep_validation_span_contains(word, length, doc->path, doc->path_len))
-    return false;
+/* Match direct shortcut operands, not arbitrary substrings of ordinary
+ * substitutions. Each direct operand is in source order. The most recent
+ * word inventory covers multiple captures without restarting its scanner.
+ * A bounded inventory overflow falls back to the original exact scan. */
+typedef struct {
+  const char *word;
+  uint32_t length, count;
+  bool heredoc, limited, overflow;
+  dep_token_t paths[SHELL_DEP_MAX_NODES];
+} dep_file_capture_inventory_t;
+
+static SHELL_NONNULL(1, 3) bool dep_validation_file_capture_scan(
+    const char *word, uint32_t length, const shell_dep_doc_t *doc, bool heredoc,
+    dep_file_capture_inventory_t *inventory) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_FILE_CAPTURE_SCAN);
   _Alignas(max_align_t) unsigned char scratch[16384];
   shell_source_operation_t previous = shell_source_operation_suspend();
   shell_source_operation_begin(word, length);
@@ -28920,12 +28928,23 @@ static SHELL_NONNULL(1, 3) bool dep_source_may_contain_file_capture(
     const char *content =
         dep_extract_substitution_body(&substitution, &content_len);
     const char *path = NULL;
-    if (content &&
-        dep_extract_file_substitution_operand(content, content_len, &path,
-                                              &path_len) &&
-        path == doc->path && path_len == doc->path_len) {
+    if (!content || !dep_extract_file_substitution_operand(content, content_len,
+                                                           &path, &path_len))
+      continue;
+    if (path == doc->path && path_len == doc->path_len) {
       matched = true;
-      break;
+      if (!inventory)
+        break;
+    }
+    if (inventory) {
+      if (inventory->count == SHELL_DEP_MAX_NODES ||
+          (inventory->count &&
+           (uintptr_t)path <=
+               (uintptr_t)inventory->paths[inventory->count - 1].start)) {
+        inventory->overflow = true;
+      } else if (!inventory->overflow) {
+        inventory->paths[inventory->count++] = (dep_token_t){path, path_len};
+      }
     }
   }
   bool limited =
@@ -28933,19 +28952,59 @@ static SHELL_NONNULL(1, 3) bool dep_source_may_contain_file_capture(
   shell_source_workspace_end(scope);
   shell_source_operation_end();
   shell_source_operation_restore(previous);
+  if (inventory)
+    inventory->limited = limited;
   return matched || limited;
 }
 
+static SHELL_NONNULL(1, 3) bool dep_source_may_contain_file_capture(
+    const char *word, uint32_t length, const shell_dep_doc_t *doc, bool heredoc,
+    dep_file_capture_inventory_t *inventory) {
+  if (!doc->path || doc->path_len >= length ||
+      !dep_validation_span_contains(word, length, doc->path, doc->path_len))
+    return false;
+  if (!inventory)
+    return dep_validation_file_capture_scan(word, length, doc, heredoc, NULL);
+  if (inventory->word != word || inventory->length != length ||
+      inventory->heredoc != heredoc) {
+    inventory->word = word;
+    inventory->length = length;
+    inventory->heredoc = heredoc;
+    inventory->count = 0;
+    inventory->overflow = inventory->limited = false;
+    return dep_validation_file_capture_scan(word, length, doc, heredoc,
+                                            inventory);
+  }
+  if (inventory->overflow)
+    return dep_validation_file_capture_scan(word, length, doc, heredoc, NULL);
+  if (inventory->limited)
+    return true;
+  uint32_t lo = 0, hi = inventory->count;
+  uintptr_t key = (uintptr_t)doc->path;
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if ((uintptr_t)inventory->paths[mid].start < key)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo < inventory->count && inventory->paths[lo].start == doc->path &&
+         inventory->paths[lo].len == doc->path_len;
+}
+
 static SHELL_NONNULL(1, 3) bool dep_word_may_contain_file_capture(
-    const char *word, uint32_t length, const shell_dep_doc_t *doc) {
-  return dep_source_may_contain_file_capture(word, length, doc, false);
+    const char *word, uint32_t length, const shell_dep_doc_t *doc,
+    dep_file_capture_inventory_t *inventory) {
+  return dep_source_may_contain_file_capture(word, length, doc, false,
+                                             inventory);
 }
 
 /* Document consumers retain the exact expansion source, even when their
  * owner command's argv or redirection metadata is incomplete. */
 static SHELL_NONNULL(1, 2, 4) bool dep_validate_file_capture_into_document(
     const shell_dep_graph_t *g, const dep_validation_index_t *index,
-    uint32_t document, const shell_dep_doc_t *file) {
+    uint32_t document, const shell_dep_doc_t *file,
+    dep_file_capture_inventory_t *inventory) {
   const shell_dep_doc_t *consumer = &g->nodes[document].doc;
   if (consumer->kind == SHELL_DOC_FILE)
     return consumer->cwd_known == file->cwd_known &&
@@ -28953,7 +29012,7 @@ static SHELL_NONNULL(1, 2, 4) bool dep_validate_file_capture_into_document(
            (!file->cwd_known || consumer->cwd_offset == file->cwd_offset) &&
            consumer->path &&
            dep_word_may_contain_file_capture(consumer->path, consumer->path_len,
-                                             file);
+                                             file, inventory);
   /* Inline documents do not store CWD themselves. Use their unique opening
    * owner, or the unique effective reader when setup has been elided. Do
    * not infer an opener from one of several inherited read routes. */
@@ -28970,13 +29029,14 @@ static SHELL_NONNULL(1, 2, 4) bool dep_validate_file_capture_into_document(
   }
   return consumer->value && dep_source_may_contain_file_capture(
                                 consumer->value, consumer->value_len, file,
-                                consumer->kind == SHELL_DOC_HEREDOC);
+                                consumer->kind == SHELL_DOC_HEREDOC, inventory);
 }
 
 /* Match potentially reached primary operands rather than any substring of
  * the expression, whose right subtrees may be statically skipped. */
 static SHELL_NONNULL(1, 2) bool dep_validate_file_capture_in_conditional_operands(
-    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc) {
+    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc,
+    dep_file_capture_inventory_t *inventory) {
   if (!dep_validation_span_contains(cmd->conditional_expression,
                                     cmd->conditional_expression_length,
                                     doc->path, doc->path_len))
@@ -29000,7 +29060,7 @@ static SHELL_NONNULL(1, 2) bool dep_validate_file_capture_in_conditional_operand
               cmd->conditional_expression_length - (offset - 3) &&
           dep_word_may_contain_file_capture(
               cmd->conditional_expression + (offset - 3),
-              node->primary.operand_lengths[side], doc))
+              node->primary.operand_lengths[side], doc, inventory))
         return true;
     }
   }
@@ -29012,7 +29072,8 @@ static SHELL_NONNULL(1, 2) bool dep_validate_file_capture_in_conditional_operand
  * argv establishes its lexical owner, not merely that some word expands. */
 static SHELL_NONNULL(1, 2, 4) bool dep_validate_file_capture_into_command(
     const shell_dep_graph_t *g, const dep_validation_index_t *index,
-    uint32_t owner, const shell_dep_doc_t *doc) {
+    uint32_t owner, const shell_dep_doc_t *doc,
+    dep_file_capture_inventory_t *inventory) {
   const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
   if (!dep_file_cwd_matches_command(cmd, doc))
     return false;
@@ -29025,18 +29086,20 @@ static SHELL_NONNULL(1, 2, 4) bool dep_validate_file_capture_into_command(
         if (cmd->conditional_operands[i] &&
             dep_word_may_contain_file_capture(
                 cmd->conditional_operands[i],
-                cmd->conditional_operand_lengths[i], doc))
+                cmd->conditional_operand_lengths[i], doc, inventory))
           return true;
       return false;
     }
-    return dep_validate_file_capture_in_conditional_operands(cmd, doc);
+    return dep_validate_file_capture_in_conditional_operands(cmd, doc,
+                                                             inventory);
   }
   if (cmd->kind != SHELL_COMMAND_SIMPLE ||
       cmd->token_count > SHELL_DEP_MAX_TOKENS)
     return false;
   for (uint32_t i = 0; i < cmd->token_count; ++i)
-    if (cmd->tokens[i] && dep_word_may_contain_file_capture(
-                              cmd->tokens[i], cmd->token_lens[i], doc))
+    if (cmd->tokens[i] &&
+        dep_word_may_contain_file_capture(cmd->tokens[i], cmd->token_lens[i],
+                                          doc, inventory))
       return true;
   return false;
 }
@@ -30697,6 +30760,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   dep_validation_spans_t file_spans;
   file_spans.root = file_spans.count = 0;
   uint8_t consumer_facts[DEP_CONSUMER_CONTEXTS][SHELL_DEP_MAX_NODES] = {{0}};
+  dep_file_capture_inventory_t capture_inventory = {0};
   dep_group_ancestry_t group_ancestry[SHELL_DEP_MAX_NODES] = {0};
   bool descriptor_exec[SHELL_DEP_MAX_NODES] = {false};
   if (!(g->status & SHELL_DEP_STATUS_TRUNCATED))
@@ -32342,14 +32406,16 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              index.list_predecessor_node[e->from] == e->to + 1))
           ok = false;
         if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD)
-          ok = dep_validate_file_capture_into_command(g, &index, e->to,
-                                                      &g->nodes[e->from].doc);
+          ok = dep_validate_file_capture_into_command(
+              g, &index, e->to, &g->nodes[e->from].doc,
+              index.file_capture_inputs[e->to] > 1 ? &capture_inventory : NULL);
         if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_GROUP &&
             !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
           const shell_dep_group_t *group = &g->nodes[e->to].group;
-          ok = dep_word_may_contain_file_capture(group->case_selector,
-                                                 group->case_selector_length,
-                                                 &g->nodes[e->from].doc);
+          ok = dep_word_may_contain_file_capture(
+              group->case_selector, group->case_selector_length,
+              &g->nodes[e->from].doc,
+              index.file_capture_inputs[e->to] > 1 ? &capture_inventory : NULL);
         }
       } else {
         /* Unflagged SUBST represents process-substitution descriptor routing.
@@ -32382,8 +32448,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            ft == SHELL_NODE_TIME))
         ok = dep_validate_capture_producer_scope(g, &index, e->from, e->to);
       if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_DOC)
-        ok = dep_validate_file_capture_into_document(g, &index, e->to,
-                                                     &g->nodes[e->from].doc);
+        ok = dep_validate_file_capture_into_document(
+            g, &index, e->to, &g->nodes[e->from].doc,
+            index.file_capture_inputs[e->to] > 1 ? &capture_inventory : NULL);
       break;
     case SHELL_EDGE_SEQ:
     case SHELL_EDGE_AND:
