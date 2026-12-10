@@ -610,9 +610,11 @@ test_constraint_same_middle(const shell_test_abstract_constraint_t *a,
 static SHELL_NONNULL(1, 2) bool test_constraint_same(
     const shell_test_abstract_constraint_t *a,
     const shell_test_abstract_constraint_t *b) {
-  return test_constraint_same_middle(a, b) &&
-         test_literal_equal(a->prefix, b->prefix) &&
-         test_literal_equal(a->suffix, b->suffix);
+  return (a->stable_word.value_len &&
+          test_literal_equal(a->stable_word, b->stable_word)) ||
+         (test_constraint_same_middle(a, b) &&
+          test_literal_equal(a->prefix, b->prefix) &&
+          test_literal_equal(a->suffix, b->suffix));
 }
 
 /* Compare the two possible finite-selector outputs without allocating or

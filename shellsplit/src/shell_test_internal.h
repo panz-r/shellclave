@@ -130,6 +130,9 @@ typedef struct {
    * Used only for identical transformations / correlated finite selectors. */
   shell_dep_scalar_literal_t scalar_name, transform_operand;
   char transform;
+  /* Identical complete, total, side-effect-free multi-fragment expressions
+   * at the same scalar state have identical output, even without facts. */
+  shell_dep_scalar_literal_t stable_word;
 } shell_test_abstract_constraint_t;
 enum {
   SHELL_TEST_SCALAR_ABSENT = 1u,

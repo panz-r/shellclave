@@ -1707,14 +1707,19 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * The exact entry API remains unchanged. This API can establish the reached
  * commands, argument cardinality and actual predicate/file effects when
  * a stable pure test/[ grammar and unique Boolean outcome are proved for
- * single double-quoted scalar references, optionally with inert affixes or
- * literal defaults. A known-present unchanged scalar can be compared with
+ * double-quoted ordinary scalar references and literal default/alternate
+ * operators, including compositions of up to 16 total fragments. Each
+ * fragment must be safe over all represented states, or exactly resolved.
+ * Quoted literal gaps may include ASCII punctuation and whitespace, but
+ * not quote transitions, escapes, or expansion introducers. A known-present
+ * unchanged scalar can be compared with
  * itself (including identical affixes) or a literal it excludes. Literal
  * affixes also establish disjoint strings and minimum lengths; uncertain
  * literal alternate selectors and nullish non-colon defaults have a finite
  * two-value domain. Identical literal transformations preserve correlation
- * even without entry facts. Finite selectors compare all feasible pairs,
- * correlating choices only for the same scalar and operator. A default
+ * even without entry facts, including identical total composed expressions.
+ * Finite selectors compare all feasible
+ * pairs, correlating choices only for the same scalar and operator. A default
  * fallback is included in exclusion proofs.
  * Partial operands are restricted to the
  * final command of a sequential guard. Longer recursive expressions admit
@@ -1724,7 +1729,8 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * results with unknown operand bytes. The per-command masks above identify the
  * unavailable argument bytes (including any heuristic pathname-shaped data).
  * No concrete anomaly signature is available for those graphs. Abstract
- * case selectors may retain unknown bytes when earlier patterns are excluded
+ * case selectors (including inert unquoted compositions, which do not split
+ * or glob) may retain unknown bytes when earlier patterns are excluded
  * or when all feasible finite values select the same arm or all miss. A
  * finite selector has at most two values of up to 256 bytes each. For unknown
  * strings, ASCII affixes and a guaranteed middle character can prove that

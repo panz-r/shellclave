@@ -20911,112 +20911,13 @@ static unsigned dep_partial_lookup(const char *name, size_t length,
              : SHELL_TEST_FALSE;
 }
 
-/* A whole double-quoted word made of inert gaps and multiple ordinary
- * known-present scalar references has one field. Any nonempty gap or
- * known-nonempty contribution proves nonemptiness. Do not retain a single
- * scalar identity for a composition with several variable contributions. */
+/* Classify one already parsed side-effect-free parameter fragment. A
+ * missing fact is unknown, not absent; a direct reference or a transform
+ * that can fail under nounset remains outside the proof. */
 static shell_dep_scalar_fact_kind_t
-dep_partial_composed_operand(const dep_token_t *word,
-                             const dep_loop_variable_view_t *variables,
-                             shell_test_abstract_constraint_t *constraint) {
-  shell_word_fragment_scan_t scan = {0};
-  shell_word_fragment_view_t fragment;
-  size_t cursor = 1, fragments = 0;
-  bool abstract = false, nonempty = false;
-  while (shell_source_next_word_fragment(word->start, word->len, &scan,
-                                         &fragment)) {
-    if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
-        fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        fragment.quote != '"' || fragment.start < cursor ||
-        fragment.after >= word->len ||
-        !dep_for_bytes_are_inert_unquoted(word->start + cursor,
-                                          fragment.start - cursor))
-      return SHELL_DEP_SCALAR_EXACT;
-    if (fragments == 1)
-      constraint->prefix = (shell_dep_scalar_literal_t){
-          word->start + cursor, (uint32_t)(fragment.start - cursor)};
-    else
-      nonempty |= fragment.start != cursor;
-    dep_loop_parameter_t parameter;
-    if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
-                                           fragment.after - fragment.start,
-                                           &parameter) ||
-        parameter.op ||
-        !dep_loop_scalar_name_allowed(parameter.name, parameter.name_length))
-      return SHELL_DEP_SCALAR_EXACT;
-    const dep_loop_variable_t *var = dep_for_find_bound_variable(
-        variables, parameter.name, parameter.name_length);
-    if (!var)
-      return SHELL_DEP_SCALAR_EXACT;
-    switch (dep_fact_category(var->kind)) {
-    case SHELL_DEP_SCALAR_EXACT:
-      if (!var->value->word.first)
-        return SHELL_DEP_SCALAR_EXACT;
-      nonempty |= var->value->word.first_length != 0;
-      break;
-    case SHELL_DEP_SCALAR_NONEMPTY:
-      nonempty = true;
-      /* fall through */
-    case SHELL_DEP_SCALAR_PRESENT:
-      abstract = true;
-      break;
-    default:
-      return SHELL_DEP_SCALAR_EXACT;
-    }
-    cursor = fragment.after;
-  }
-  if (fragments < 2 || !abstract || scan.position != word->len ||
-      !dep_for_bytes_are_inert_unquoted(word->start + cursor,
-                                        word->len - cursor - 1))
-    return SHELL_DEP_SCALAR_EXACT;
-  constraint->suffix = (shell_dep_scalar_literal_t){
-      word->start + cursor, (uint32_t)(word->len - cursor - 1)};
-  /* Several references have no single identity. Retain their common
-   * exterior literals and the nonemptiness of the intervening middle. */
-  constraint->middle_nonempty = nonempty;
-  return nonempty || constraint->prefix.value_len ||
-                 constraint->suffix.value_len
-             ? SHELL_DEP_SCALAR_NONEMPTY
-             : SHELL_DEP_SCALAR_PRESENT;
-}
-
-/* Prove one field with abstract bytes, not a surrogate concrete value.
- * Admit double-quoted ordinary parameters and inert literal affixes.
- * A default operator can guarantee nonemptiness even with no entry fact.
- * Do not turn a deterministic expansion into an abstract one. Only an
- * unchanged, known-present scalar can carry its identity proof. Literal
- * affixes, exclusions and finite selector results constrain equality. */
-static shell_dep_scalar_fact_kind_t dep_partial_operand(
-    const dep_token_t *word, const dep_loop_variable_view_t *variables,
-    shell_test_abstract_constraint_t *constraint, bool case_word) {
-  bool quoted = word->len >= 4 && word->start[0] == '"' &&
-                word->start[word->len - 1] == '"';
-  if ((!quoted && !case_word) || !shell_source_work_charge(word->len))
-    return SHELL_DEP_SCALAR_EXACT;
-  size_t begin = quoted ? 1 : 0, end = word->len - begin;
-  shell_word_fragment_scan_t scan = {0};
-  shell_word_fragment_view_t fragment, extra;
-  if (!shell_source_next_word_fragment(word->start, word->len, &scan,
-                                       &fragment) ||
-      fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-      fragment.quote != (quoted ? '"' : 0) || fragment.start < begin ||
-      fragment.after > end ||
-      !dep_for_bytes_are_inert_unquoted(word->start + begin,
-                                        fragment.start - begin))
-    return SHELL_DEP_SCALAR_EXACT;
-  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
-    return quoted ? dep_partial_composed_operand(word, variables, constraint)
-                  : SHELL_DEP_SCALAR_EXACT;
-  if (!dep_for_bytes_are_inert_unquoted(word->start + fragment.after,
-                                        end - fragment.after))
-    return SHELL_DEP_SCALAR_EXACT;
-  dep_loop_parameter_t parameter;
-  if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
-                                         fragment.after - fragment.start,
-                                         &parameter) ||
-      parameter.name_length != parameter.name_logical_length ||
-      !dep_loop_scalar_name_allowed(parameter.name, parameter.name_length))
-    return SHELL_DEP_SCALAR_EXACT;
+dep_partial_parameter(dep_loop_parameter_t parameter,
+                      const dep_loop_variable_view_t *variables,
+                      shell_test_abstract_constraint_t *constraint) {
   const dep_loop_variable_t *var = dep_for_find_bound_variable(
       variables, parameter.name, parameter.name_length);
   shell_dep_scalar_fact_kind_t kind =
@@ -21069,10 +20970,6 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
     } else
       return SHELL_DEP_SCALAR_EXACT;
   }
-  constraint->prefix = (shell_dep_scalar_literal_t){
-      word->start + begin, (uint32_t)(fragment.start - begin)};
-  constraint->suffix = (shell_dep_scalar_literal_t){
-      word->start + fragment.after, (uint32_t)(end - fragment.after)};
   if (unchanged) {
     constraint->identity = var;
     constraint->exclusions = var->exclusion;
@@ -21083,7 +20980,134 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
       parameter.operand, (uint32_t)parameter.operand_length};
   constraint->transform = parameter.op;
   constraint->middle_nonempty = nonempty;
+  return nonempty ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_PRESENT;
+}
+
+/* A double-quoted gap can include literal punctuation/whitespace, but no
+ * quote transitions, escape processing, or possible expansion introducers.
+ * In unquoted case words keep the original inert alphabet. The result
+ * points directly into immutable source and needs no scratch lifetime. */
+static bool dep_partial_gap(const char *bytes, size_t length, bool quoted) {
+  if (!quoted)
+    return dep_for_bytes_are_inert_unquoted(bytes, length);
+  if (!shell_source_work_charge(length))
+    return false;
+  for (size_t i = 0; i < length; ++i) {
+    unsigned char c = (unsigned char)bytes[i];
+    if (!c || c >= 128 || c == '"' || c == '\\' || c == '$' || c == '`')
+      return false;
+  }
+  return true;
+}
+
+static bool dep_partial_parse_fragment(const dep_token_t *word,
+                                       const shell_word_fragment_view_t *f,
+                                       dep_loop_parameter_t *parameter) {
+  return f->kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+         dep_for_parse_parameter_expansion(word->start + f->start,
+                                           f->after - f->start, parameter) &&
+         parameter->name_length == parameter->name_logical_length &&
+         dep_loop_scalar_name_allowed(parameter->name, parameter->name_length);
+}
+
+/* A composition has one field in a complete double quote, or in a case
+ * selector (which never splits/globs). Each contribution must independently
+ * be total over the supplied domain. The exterior literal affixes and an
+ * overall minimum length survive; no single-scalar identity is invented for
+ * the middle. Identical total source expressions do share a value at the
+ * same scalar state. */
+static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    shell_test_abstract_constraint_t *constraint, bool quoted) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  size_t begin = quoted ? 1 : 0, end = word->len - begin;
+  size_t cursor = begin, fragments = 0;
+  bool abstract = false, nonempty = false;
+  while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                         &fragment)) {
+    dep_loop_parameter_t parameter;
+    if (++fragments > DEP_LOOP_WORD_FRAGMENT_LIMIT ||
+        fragment.quote != (quoted ? '"' : 0) || fragment.start < cursor ||
+        fragment.after > end ||
+        !dep_partial_gap(word->start + cursor, fragment.start - cursor,
+                         quoted) ||
+        !dep_partial_parse_fragment(word, &fragment, &parameter))
+      return SHELL_DEP_SCALAR_EXACT;
+    if (fragments == 1)
+      constraint->prefix = (shell_dep_scalar_literal_t){
+          word->start + cursor, (uint32_t)(fragment.start - cursor)};
+    else
+      nonempty |= fragment.start != cursor;
+    shell_test_abstract_constraint_t part = {0};
+    shell_dep_scalar_fact_kind_t kind =
+        dep_partial_parameter(parameter, variables, &part);
+    if (kind == SHELL_DEP_SCALAR_EXACT) {
+      /* The exact planner is also allocation-free. Use it for deterministic
+       * selections, concrete transforms and constant-length slices. */
+      dep_token_t token = {word->start + fragment.start,
+                           (uint32_t)(fragment.after - fragment.start)};
+      dep_loop_composition_t plan;
+      if (dep_for_plan_scalar_composition(&token, variables, true, true,
+                                          &plan) != SHELL_DEP_OK)
+        return SHELL_DEP_SCALAR_EXACT;
+      nonempty |= plan.payload != 0;
+    } else {
+      abstract = true;
+      nonempty |= kind == SHELL_DEP_SCALAR_NONEMPTY;
+    }
+    cursor = fragment.after;
+  }
+  if (fragments < 2 || !abstract || scan.position != word->len ||
+      !dep_partial_gap(word->start + cursor, end - cursor, quoted))
+    return SHELL_DEP_SCALAR_EXACT;
+  constraint->suffix = (shell_dep_scalar_literal_t){word->start + cursor,
+                                                    (uint32_t)(end - cursor)};
+  constraint->middle_nonempty = nonempty;
+  constraint->stable_word =
+      (shell_dep_scalar_literal_t){word->start, word->len};
   return nonempty || constraint->prefix.value_len ||
+                 constraint->suffix.value_len
+             ? SHELL_DEP_SCALAR_NONEMPTY
+             : SHELL_DEP_SCALAR_PRESENT;
+}
+
+/* A single scalar transform can retain stronger relational information
+ * than a general composition. Quoting/case context proves one field. */
+static shell_dep_scalar_fact_kind_t dep_partial_operand(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    shell_test_abstract_constraint_t *constraint, bool case_word) {
+  bool quoted = word->len >= 4 && word->start[0] == '"' &&
+                word->start[word->len - 1] == '"';
+  if ((!quoted && !case_word) || !shell_source_work_charge(word->len))
+    return SHELL_DEP_SCALAR_EXACT;
+  size_t begin = quoted ? 1 : 0, end = word->len - begin;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment, extra;
+  if (!shell_source_next_word_fragment(word->start, word->len, &scan,
+                                       &fragment) ||
+      fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+      fragment.quote != (quoted ? '"' : 0) || fragment.start < begin ||
+      fragment.after > end ||
+      !dep_partial_gap(word->start + begin, fragment.start - begin, quoted))
+    return SHELL_DEP_SCALAR_EXACT;
+  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
+    return dep_partial_composed_operand(word, variables, constraint, quoted);
+  if (!dep_partial_gap(word->start + fragment.after, end - fragment.after,
+                       quoted))
+    return SHELL_DEP_SCALAR_EXACT;
+  dep_loop_parameter_t parameter;
+  if (!dep_partial_parse_fragment(word, &fragment, &parameter))
+    return SHELL_DEP_SCALAR_EXACT;
+  shell_dep_scalar_fact_kind_t kind =
+      dep_partial_parameter(parameter, variables, constraint);
+  if (kind == SHELL_DEP_SCALAR_EXACT)
+    return kind;
+  constraint->prefix = (shell_dep_scalar_literal_t){
+      word->start + begin, (uint32_t)(fragment.start - begin)};
+  constraint->suffix = (shell_dep_scalar_literal_t){
+      word->start + fragment.after, (uint32_t)(end - fragment.after)};
+  return kind == SHELL_DEP_SCALAR_NONEMPTY || constraint->prefix.value_len ||
                  constraint->suffix.value_len
              ? SHELL_DEP_SCALAR_NONEMPTY
              : SHELL_DEP_SCALAR_PRESENT;
