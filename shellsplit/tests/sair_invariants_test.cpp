@@ -4337,7 +4337,7 @@ bool unknown_compositions_and_repeated_guards(arena &workspace) {
 /* Transform proofs are properties of the entire represented domain, not
  * concrete witnesses. Check admission, selected commands, publication and
  * independent validation against each representative exact state. */
-bool abstract_scalar_transforms(arena &workspace) {
+bool abstract_transforms_and_partitions(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(8192, limits))
     return false;
@@ -4476,6 +4476,70 @@ bool abstract_scalar_transforms(arena &workspace) {
   altered[0].entry_scalars = &present;
   if (shell_dep_graph_validate(&altered[0]).valid)
     return fail("slice proof survived nullness weakening", slice);
+
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  struct partition_fixture {
+    std::string source;
+    const char *paths[4];
+  };
+  const partition_fixture partitions[] = {
+      {branch("test \"label: ${X-}\" = 'label: abc'"),
+       {"cat p/no", "cat p/no", "cat p/yes", "cat p/no"}},
+      {"if test -v X; then " + branch("test \"${X:0}\" = abc") +
+           "; else cat p/absent; fi",
+       {"cat p/absent", "cat p/no", "cat p/yes", "cat p/no"}},
+      {"if test -v X; then " + branch("test -n \"${X##abc}\"") +
+           "; else cat p/absent; fi",
+       {"cat p/absent", "cat p/no", "cat p/no", "cat p/yes"}},
+  };
+  for (const auto &f : partitions) {
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            f.source.data(), f.source.size(), "/workspace", caps, nullptr, 0,
+            "X", 1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != 4)
+      return fail("automatic transform partition", f.source);
+    for (size_t i = 0; i < count; ++i) {
+      const auto &item = cases[i];
+      const auto &fact = item.facts[0];
+      if (item.graph.entry_scalars != item.facts ||
+          !selected(f.source, item.graph, f.paths[i]) ||
+          fact.kind != (i == 3 ? SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES
+                               : SHELL_DEP_SCALAR_EXACT) ||
+          (i == 0   ? fact.value != nullptr
+           : i == 1 ? !fact.value || fact.value_len != 0
+                    : !fact.value || fact.value_len != 3 ||
+                          memcmp(fact.value, "abc", 3)))
+        return fail("incorrect transform partition refinement", f.source);
+      if (i >= 2) {
+        uintptr_t begin = reinterpret_cast<uintptr_t>(f.source.data());
+        uintptr_t at = reinterpret_cast<uintptr_t>(fact.value);
+        if (at < begin || at > begin + f.source.size() ||
+            fact.value_len > begin + f.source.size() - at)
+          return fail("transform partition hint not source-backed", f.source);
+      }
+    }
+  }
+  // Discovery does not grant presence: an unguarded transform must fail
+  // for the absent alternative, and cannot publish the remaining cases.
+  const std::string absent = branch("test -n \"${X##abc}\"");
+  size_t count = 42;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          absent.data(), absent.size(), "/workspace", caps, nullptr, 0, "X", 1,
+          cases.data(), &count) == SHELL_DEP_OK ||
+      count)
+    return fail("transform partition assumed absence safe", absent);
+  for (const auto &item : cases)
+    if (item.graph.node_count || item.graph.edge_count ||
+        item.graph.sair_operations || item.graph.entry_scalars ||
+        item.graph.scalar_assignments)
+      return fail("partial transform partition published", absent);
   return true;
 }
 
@@ -4504,7 +4568,7 @@ int main() {
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
-      !abstract_scalar_transforms(workspace) ||
+      !abstract_transforms_and_partitions(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

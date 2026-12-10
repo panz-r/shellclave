@@ -1899,8 +1899,10 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
 
 /* Discover comparison hints for one caller-selected ordinary scalar from
  * the final test/[ command in qualified if/elif/while/until guards. Supports
- * direct quoted references and literal default operators with inert affixes,
- * either operand orientation, and admitted recursive pure test templates.
+ * direct quoted references, identity transforms and literal default operators
+ * with context-admitted affixes, either operand orientation, and admitted
+ * recursive pure test templates. Counted unary string predicates on a
+ * quoted literal trim also discover the full-match literal as a hint.
  * Comparison bytes must borrow a contiguous literal source span (unquoted or
  * wholly quoted); empty comparisons use the existing category partition.
  * Hints may come from unreachable or rebound guards. They only subdivide
