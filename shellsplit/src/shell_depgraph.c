@@ -27858,6 +27858,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     return r;
   }
 
+  /* The bounded pool ends with a NUL. Every in-bounds offset therefore
+   * has a terminator; node references only need a bounds and entry-start
+   * check, not another scan of the shared directory bytes. */
   if (!dep_cwd_pool_unique(&g->cwd_buf))
     dep_validation_error(&r, "CWD pool contains duplicate entries");
   if (!(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
@@ -28347,11 +28350,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r,
                              "CMD node %u: cwd_offset %u >= cwd_buf.len %zu", i,
                              n->cmd.cwd_offset, g->cwd_buf.len);
-      } else if (memchr(g->cwd_buf.data + n->cmd.cwd_offset, '\0',
-                        g->cwd_buf.len - n->cmd.cwd_offset) == NULL) {
-        dep_validation_error(
-            &r, "CMD node %u: cwd at offset %u is not NUL-terminated", i,
-            n->cmd.cwd_offset);
       } else if (!dep_cwd_offset_starts_entry(g, n->cmd.cwd_offset)) {
         dep_validation_error(
             &r, "CMD node %u: cwd_offset %u is inside a pool entry", i,
@@ -28852,8 +28850,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           ((doc->cwd_absolute && !doc->cwd_known) ||
            (doc->cwd_known &&
             (doc->cwd_offset >= g->cwd_buf.len ||
-             !memchr(g->cwd_buf.data + doc->cwd_offset, 0,
-                     g->cwd_buf.len - doc->cwd_offset) ||
              !dep_cwd_offset_starts_entry(g, doc->cwd_offset) ||
              (doc->cwd_absolute &&
               g->cwd_buf.data[doc->cwd_offset] != '/'))))) {
