@@ -19473,41 +19473,6 @@ typedef struct {
   bool bounded, negative_offset, negative_limit, longest;
 } dep_loop_parameter_t;
 
-static SHELL_NONNULL(1, 3, 4) bool dep_for_parse_decimal_substring_index(
-    const char *text, size_t end, size_t *at, size_t *value) {
-  size_t start = *at;
-  if (start == end || !shell_ascii_digit((unsigned char)text[start]))
-    return false;
-  size_t n = 0;
-  do {
-    unsigned digit = (unsigned)(text[(*at)++] - '0');
-    if (n > (UINT32_MAX - digit) / 10u)
-      return false;
-    n = 10u * n + digit;
-  } while (*at < end && shell_ascii_digit((unsigned char)text[*at]));
-  /* Bash evaluates indices arithmetically: leading zero denotes octal.
-   * Admit only canonical decimal literals, not arithmetic expressions. */
-  if (*at - start > 1 && text[start] == '0')
-    return false;
-  *value = n;
-  return true;
-}
-
-/* A sign immediately after the first colon is a selection operator.
- * Whitespace disambiguates a signed offset; a length can have a direct sign. */
-static SHELL_NONNULL(1, 3, 4, 5) bool dep_for_parse_signed_substring_index(
-    const char *text, size_t end, size_t *at, size_t *value, bool *negative) {
-  while (*at < end && (text[*at] == ' ' || text[*at] == '\t'))
-    ++*at;
-  bool minus = *at < end && text[*at] == '-';
-  if (*at < end && (minus || text[*at] == '+'))
-    ++*at;
-  if (!dep_for_parse_decimal_substring_index(text, end, at, value))
-    return false;
-  *negative = minus && *value != 0;
-  return true;
-}
-
 static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
     const char *text, size_t length, dep_loop_parameter_t *parameter) {
   *parameter = (dep_loop_parameter_t){0};
@@ -19542,14 +19507,14 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   if (colon &&
       (shell_ascii_digit((unsigned char)op) || op == ' ' || op == '\t')) {
     parameter->op = 'S';
-    if (!dep_for_parse_signed_substring_index(
-            text, end, &at, &parameter->offset, &parameter->negative_offset))
+    if (!shell_builtin_signed_index(text, end, &at, &parameter->offset,
+                                    &parameter->negative_offset))
       return false;
     if (at < end && text[at] == ':') {
       ++at;
       parameter->bounded = true;
-      if (!dep_for_parse_signed_substring_index(
-              text, end, &at, &parameter->limit, &parameter->negative_limit))
+      if (!shell_builtin_signed_index(text, end, &at, &parameter->limit,
+                                      &parameter->negative_limit))
         return false;
     }
     return at == end;

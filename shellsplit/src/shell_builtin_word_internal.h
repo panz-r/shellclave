@@ -56,9 +56,45 @@ static inline SHELL_NONNULL(1) bool shell_builtin_parameter_is_scalar(
   return true;
 }
 
+static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_decimal_index(
+    const char *text, size_t end, size_t *at, size_t *value) {
+  size_t start = *at;
+  if (start == end || !shell_ascii_digit((unsigned char)text[start]))
+    return false;
+  size_t n = 0;
+  do {
+    unsigned digit = (unsigned)(text[(*at)++] - '0');
+    if (n > (UINT32_MAX - digit) / 10u)
+      return false;
+    n = 10u * n + digit;
+  } while (*at < end && shell_ascii_digit((unsigned char)text[*at]));
+  /* Bash evaluates indices arithmetically: leading zero denotes octal.
+   * Admit only canonical decimal literals, not arithmetic expressions. */
+  if (*at - start > 1 && text[start] == '0')
+    return false;
+  *value = n;
+  return true;
+}
+
+/* A sign immediately after the first colon is a selection operator.
+ * Whitespace disambiguates a signed offset; a length can have a direct sign. */
+static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
+    const char *text, size_t end, size_t *at, size_t *value, bool *negative) {
+  while (*at < end && (text[*at] == ' ' || text[*at] == '\t'))
+    ++*at;
+  bool minus = *at < end && text[*at] == '-';
+  if (*at < end && (minus || text[*at] == '+'))
+    ++*at;
+  if (!shell_builtin_decimal_index(text, end, at, value))
+    return false;
+  *negative = minus && *value != 0;
+  return true;
+}
+
 /* test/[ need a one-argument proof, not a concrete expansion value. A
  * quoted named parameter with an inert literal default/alternate or trim
- * operand is scalar even when its entry value is unknown. Do not admit
+ * operand, or bounded decimal substring indices, is scalar when expansion
+ * succeeds even when its entry value is unknown. Do not admit
  * nested expansions, assignment/error operators, list/indirect selectors,
  * or dynamic lookup targets. This extra grammar is test-specific. */
 static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
@@ -77,6 +113,20 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   p += colon;
   if (p == end)
     return false;
+  if (colon && (shell_ascii_digit((unsigned char)word[p]) || word[p] == ' ' ||
+                word[p] == '\t')) {
+    size_t index;
+    bool negative;
+    if (!shell_builtin_signed_index(word, end, &p, &index, &negative))
+      return false;
+    if (p < end && word[p] == ':') {
+      ++p;
+      if (!shell_builtin_signed_index(word, end, &p, &index, &negative))
+        return false;
+    }
+    SHELL_SOURCE_WORD_SCAN(length);
+    return p == end && !shell_source_work_exhausted();
+  }
   char op = word[p++];
   bool trim = !colon && (op == '#' || op == '%');
   if (!trim && op != '+' && op != '-')
