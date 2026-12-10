@@ -1596,7 +1596,12 @@ bool transformed_entry_guards(arena &workspace) {
       {"${MODE##*/*/}", SHELL_DEP_SCALAR_EXACT, "a/b/c", "c"},
       {"${MODE#?}", SHELL_DEP_SCALAR_EXACT, "abc", "bc"},
       {"${MODE%%[ab]*}", SHELL_DEP_SCALAR_EXACT, "xaaba", "x"},
-      {"${MODE%[!z]}", SHELL_DEP_SCALAR_EXACT, "abc", "ab"}};
+      {"${MODE%[!z]}", SHELL_DEP_SCALAR_EXACT, "abc", "ab"},
+      {"${MODE/a/q}", SHELL_DEP_SCALAR_EXACT, "aaba", "qaba"},
+      {"${MODE//a/q}", SHELL_DEP_SCALAR_EXACT, "aaba", "qqbq"},
+      {"${MODE/#a/p/q}", SHELL_DEP_SCALAR_EXACT, "aaba", "p/qaba"},
+      {"${MODE/%a/q}", SHELL_DEP_SCALAR_EXACT, "aaba", "aabq"},
+      {"${MODE//aa}", SHELL_DEP_SCALAR_EXACT, "aaaaa", "a"}};
   for (const auto &f : fixtures) {
     shell_dep_entry_scalar_t fact = {
         "MODE", f.value, 4,
@@ -1628,7 +1633,7 @@ bool transformed_entry_guards(arena &workspace) {
   }
   for (const std::string expression :
        {"${MODE-default}", "${MODE:-default}", "${MODE+yes}", "${MODE:+yes}",
-        "${MODE##*/}", "${MODE##*/[ab]*}", "${MODE#?}"}) {
+        "${MODE##*/}", "${MODE//a/b}", "${MODE##*/[ab]*}", "${MODE#?}"}) {
     const std::string source =
         "if test -n \"" + expression + "\"; then cat p/yes; else cat p/no; fi";
     shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;
@@ -1665,6 +1670,9 @@ bool transformed_entry_guards(arena &workspace) {
   for (const std::string source :
        {"for x in a; do cat \"${x#[a-z]}\"; done",
         "for x in a; do cat \"${x#[[:alpha:]]}\"; done",
+        "for x in a; do cat \"${x/a/&}\"; done",
+        "for x in a; do cat \"${x/*/z}\"; done",
+        "for x in a; do cat \"${x/a/$x}\"; done",
         "for x in a; do if test -v \"${x:-MODE}\"; then :; fi; done",
         "if test -n \"${MODE:-$(echo a)}\"; then :; fi",
         "if test -n \"${MODE:=a}\"; then :; fi"}) {
@@ -1745,7 +1753,7 @@ bool test_argument_read_mutations(arena &workspace) {
         "test \"$MODE\" = \"$REGION\"", "command test -n \"$MODE\"",
         "test -n \"${MODE:-a}\"", "test \"$MODE\" = a -a -n yes",
         "test \"$MODE\" = a -a -v REGION", "test \"$MODE\" = \"$MODE\"",
-        "test -n \"${MODE##*[ab]?}\""}) {
+        "test -n \"${MODE//a/b}\"", "test -n \"${MODE##*[ab]?}\""}) {
     if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
                               &limits, &graph) != SHELL_DEP_OK ||
         !shell_dep_graph_validate(&graph).valid)
@@ -1947,6 +1955,45 @@ bool dynamic_entry_guards(arena &workspace) {
   return true;
 }
 
+bool replacement_limits(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  const std::string a64(64, 'a'), a65(65, 'a'), a32(32, 'a');
+  auto script = [](const std::string &v, const std::string &word) {
+    return "for x in " + quote(v) + "; do cat \"p/" + word + "\"; done";
+  };
+  if (!expect_status(script(a64, "${x//a/b}"), limits, SHELL_DEP_OK, 1) ||
+      !expect_status(script(a65, "${x//a/b}"), limits, SHELL_DEP_EUNMODELED) ||
+      !expect_status(script(a32, "${x//a/b}${x//a/c}"), limits, SHELL_DEP_OK,
+                     1) ||
+      !expect_status(script(a32 + "a", "${x//a/b}${x//a/c}"), limits,
+                     SHELL_DEP_EUNMODELED) ||
+      !expect_status("for x in a; do cat ${x/a}; done", limits,
+                     SHELL_DEP_EPARSE) ||
+      !expect_status("for x in a; do cat p/${x/a}; done", limits, SHELL_DEP_OK,
+                     1))
+    return false;
+  // Match inventory is part of the proof, not a cached trusted output.
+  const std::string source = "for x in aaba; do cat \"p/${x//a/b}\"; done";
+  shell_dep_graph_t graph;
+  if (shell_dep_graph_parse(source.data(), source.size(), "/workspace", &limits,
+                            &graph) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("replacement mutation fixture", source);
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    auto &node = graph.nodes[i];
+    if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_FILE &&
+        node.doc.value) {
+      node.doc.value = "p/aaaa";
+      node.doc.value_len = 6;
+      return !shell_dep_graph_validate(&graph).valid ||
+             fail("stale replaced path accepted", source);
+    }
+  }
+  return fail("replacement mutation missing document", source);
+}
+
 } // namespace
 
 int main() {
@@ -1960,7 +2007,8 @@ int main() {
       !static_predicate_rejections(workspace) || !entry_partition_pairs() ||
       !transformed_entry_guards(workspace) ||
       !compound_read_mutations(workspace) || !dynamic_entry_guards(workspace) ||
-      !test_argument_read_mutations(workspace))
+      !test_argument_read_mutations(workspace) ||
+      !replacement_limits(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
@@ -1993,7 +2041,11 @@ int main() {
     auto dynamic = sair_test::generate_dynamic_predicates(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(dynamic, workspace, true) ||
+    auto patterns = sair_test::generate_pattern_replacements(
+        static_cast<uint8_t>(form), static_cast<uint8_t>(form),
+        static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(patterns, workspace, true) ||
+        !sair_test::generated(dynamic, workspace, true) ||
         !sair_test::generated(signed_numeric, workspace, true) ||
         !sair_test::generated(stars, workspace, true) ||
         !sair_test::static_predicate_case(static_cast<uint8_t>(form),
@@ -2013,6 +2065,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (3072 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (3328 generated cases and fixed boundaries)");
   return 0;
 }

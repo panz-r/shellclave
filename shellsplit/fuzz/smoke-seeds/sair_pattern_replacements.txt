@@ -1,0 +1,1 @@
+for x in a/b/c aaba; do if test -n "${x##*/*/}"; then cat "p/${x//a/q}-${x%%[ab]*}"; fi; done
