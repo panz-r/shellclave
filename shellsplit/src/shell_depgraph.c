@@ -28726,6 +28726,78 @@ static void dep_validate_static_containment(const shell_dep_graph_t *g,
   }
 }
 
+/* FILE documents can share a physical spelling (multiple resolver fields)
+ * or a decoded payload (lowered loops). Cache context-independent checks by
+ * the complete borrowed span, not merely its address or textual equality. */
+enum {
+  DEP_SPAN_WORD_VALID = 1u,
+  DEP_SPAN_DYNAMIC = 2u,
+  DEP_SPAN_NUL_FREE = 4u,
+  DEP_SPAN_PATH_LIKE = 8u,
+  DEP_VALIDATION_SPAN_CAPACITY = 2 * SHELL_DEP_MAX_NODES,
+};
+typedef struct {
+  const char *bytes;
+  uint32_t length;
+  uint8_t known, facts;
+} dep_validation_span_t;
+typedef struct {
+  uint32_t root, count;
+  shell_avl_node_t links[DEP_VALIDATION_SPAN_CAPACITY];
+  dep_validation_span_t spans[DEP_VALIDATION_SPAN_CAPACITY];
+} dep_validation_spans_t;
+
+static int dep_validation_span_compare(const void *context, uint32_t index,
+                                       const void *pending) {
+  const dep_validation_spans_t *cache = context;
+  const dep_validation_span_t *a = &cache->spans[index], *b = pending;
+  uintptr_t left = (uintptr_t)a->bytes, right = (uintptr_t)b->bytes;
+  if (left != right)
+    return left < right ? -1 : 1;
+  return a->length < b->length ? -1 : a->length != b->length;
+}
+
+static bool dep_validation_span_fact(dep_validation_spans_t *cache,
+                                     const char *bytes, uint32_t length,
+                                     uint8_t fact) {
+  dep_validation_span_t key = {.bytes = bytes, .length = length};
+  uint32_t candidate = cache->count + 1, match = 0;
+  cache->root = shell_avl_insert(
+      cache->links, cache->root, candidate, DEP_VALIDATION_SPAN_CAPACITY,
+      dep_validation_span_compare, cache, &key, &match);
+  /* At most two distinct spans per retained FILE node are queried. */
+  if (!match)
+    return false;
+  dep_validation_span_t *entry = &cache->spans[match - 1];
+  if (match == candidate) {
+    *entry = key;
+    ++cache->count;
+  }
+  if (!(entry->known & fact)) {
+    bool result = false;
+    switch (fact) {
+    case DEP_SPAN_WORD_VALID:
+      result = dep_source_word_span_valid(bytes, length);
+      break;
+    case DEP_SPAN_DYNAMIC:
+      result = dep_file_name_flags(bytes, length) != 0;
+      break;
+    case DEP_SPAN_NUL_FREE:
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_VALIDATION_VALUE_SCAN);
+      result = memchr(bytes, 0, length) == NULL;
+      break;
+    case DEP_SPAN_PATH_LIKE:
+      DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_VALIDATION_VALUE_SCAN);
+      result = dep_bytes_look_like_path(bytes, length);
+      break;
+    }
+    entry->known |= fact;
+    if (result)
+      entry->facts |= fact;
+  }
+  return (entry->facts & fact) != 0;
+}
+
 static shell_dep_graph_validation_t
 dep_validate_graph(const shell_dep_graph_t *g) {
   shell_dep_graph_validation_t r = {0};
@@ -28861,6 +28933,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
 
   dep_validation_index_t index;
   dep_validation_index_build(g, &index);
+  dep_validation_spans_t file_spans;
+  file_spans.root = file_spans.count = 0;
   bool descriptor_exec[SHELL_DEP_MAX_NODES] = {false};
   if (!(g->status & SHELL_DEP_STATUS_TRUNCATED))
     for (uint32_t i = 0; i < g->node_count; ++i)
@@ -29601,12 +29675,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                    ? doc->value == NULL && doc->value_len == 0
                    : doc->value != NULL && doc->value_len > 0 &&
                          !(doc->flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) &&
-                         memchr(doc->value, 0, doc->value_len) == NULL);
+                         dep_validation_span_fact(&file_spans, doc->value,
+                                                  doc->value_len,
+                                                  DEP_SPAN_NUL_FREE));
           /* A literal nonempty pathname cannot fail filename expansion.
            * Opening that pathname can fail, but that is a different fact. */
           if (shape_valid &&
               (doc->flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED) &&
-              !dep_file_name_flags(doc->path, doc->path_len)) {
+              !dep_validation_span_fact(&file_spans, doc->path, doc->path_len,
+                                        DEP_SPAN_DYNAMIC)) {
             size_t decoded = 0;
             if (shell_process_measure_word_value(
                     doc->path, doc->path_len, &decoded) == SHELL_PROCESS_OK &&
@@ -29633,10 +29710,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           if (shape_valid &&
               (index.doc_opened[i] || index.argument_owner_count[i]) &&
               !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
-            if (!dep_source_word_span_valid(doc->path, doc->path_len))
+            if (!dep_validation_span_fact(&file_spans, doc->path, doc->path_len,
+                                          DEP_SPAN_WORD_VALID))
               shape_valid = false;
-            bool dynamic_source =
-                dep_file_name_flags(doc->path, doc->path_len) != 0;
+            bool dynamic_source = dep_validation_span_fact(
+                &file_spans, doc->path, doc->path_len, DEP_SPAN_DYNAMIC);
             if ((dynamic_source &&
                  !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                                  SHELL_DEP_DOC_FLAG_RESOLVED_PATH))) ||
@@ -29652,7 +29730,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           if (shape_valid &&
               (doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                              SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) &&
-              !dep_file_name_flags(doc->path, doc->path_len) &&
+              !dep_validation_span_fact(&file_spans, doc->path, doc->path_len,
+                                        DEP_SPAN_DYNAMIC) &&
               !shell_conditional_word_dynamic(doc->path, doc->path_len) &&
               !dep_static_predicate_path_valid(doc))
             shape_valid = false;
@@ -29662,10 +29741,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           if (shape_valid && !operand_uses && !index.doc_opened[i] &&
               !(doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
             if (!(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
-                !dep_source_word_span_valid(doc->path, doc->path_len))
+                !dep_validation_span_fact(&file_spans, doc->path, doc->path_len,
+                                          DEP_SPAN_WORD_VALID))
               shape_valid = false;
-            bool ordinary_dynamic =
-                dep_file_name_flags(doc->path, doc->path_len);
+            bool ordinary_dynamic = dep_validation_span_fact(
+                &file_spans, doc->path, doc->path_len, DEP_SPAN_DYNAMIC);
             bool conditional_dynamic =
                 shell_conditional_word_dynamic(doc->path, doc->path_len);
             if (ordinary_dynamic && conditional_dynamic &&
@@ -30800,7 +30880,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         }
         if (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH) {
           ok = doc->value && doc->value_len &&
-               dep_bytes_look_like_path(doc->value, doc->value_len);
+               dep_validation_span_fact(&file_spans, doc->value, doc->value_len,
+                                        DEP_SPAN_PATH_LIKE);
         } else {
           const dep_token_t word = {doc->path, doc->path_len};
           ok = doc->path && doc->path_len && token_looks_like_path(&word);
