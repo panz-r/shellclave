@@ -505,6 +505,82 @@ void shell_test_prove_error(shell_test_program_t *program) {
   program->proven_error = true;
 }
 
+/* All spans are already validated by the scalar planner. Compare only the
+ * relevant bytes, charging them even for an impossible equality proof. */
+static bool test_span_equal(const char *a, const char *b, size_t length) {
+  return !length || (shell_source_work_charge(length) && !memcmp(a, b, length));
+}
+
+static bool test_literal_equal(shell_dep_scalar_literal_t a,
+                               shell_dep_scalar_literal_t b) {
+  return a.value_len == b.value_len &&
+         test_span_equal(a.value, b.value, a.value_len);
+}
+
+/* A literal can equal a composed value only if its affixes match, and its
+ * middle is in the operand's abstract domain. In a default expression the
+ * fallback is an additional possible middle, not an excluded value. */
+static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
+    const shell_test_abstract_constraint_t *c,
+    const shell_test_value_t *literal) {
+  size_t length = literal->value_length;
+  if (c->prefix.value_len > length ||
+      c->suffix.value_len > length - c->prefix.value_len ||
+      !test_span_equal(c->prefix.value, literal->value, c->prefix.value_len) ||
+      !test_span_equal(c->suffix.value,
+                       literal->value + length - c->suffix.value_len,
+                       c->suffix.value_len))
+    return false;
+  size_t middle_length = length - c->prefix.value_len - c->suffix.value_len;
+  /* The proof adapter limits concrete operands to its argv budget. */
+  if (middle_length > UINT32_MAX)
+    return true;
+  shell_dep_scalar_literal_t middle = {literal->value + c->prefix.value_len,
+                                       (uint32_t)middle_length};
+  if (c->middle_nonempty && !middle.value_len)
+    return false;
+  if (c->alternate.value && test_literal_equal(middle, c->alternate))
+    return true;
+  if (c->finite)
+    return middle.value_len == 0;
+  if (c->exclusions) {
+    const shell_dep_entry_scalar_t *fact = c->exclusions;
+    if (test_literal_equal(
+            middle, (shell_dep_scalar_literal_t){fact->value, fact->value_len}))
+      return false;
+    for (size_t i = 0; i < fact->additional_exclusion_count; ++i)
+      if (test_literal_equal(middle, fact->additional_exclusions[i]))
+        return false;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 2) bool test_constraint_same(
+    const shell_test_abstract_constraint_t *a,
+    const shell_test_abstract_constraint_t *b) {
+  return a->identity && a->identity == b->identity &&
+         test_literal_equal(a->prefix, b->prefix) &&
+         test_literal_equal(a->suffix, b->suffix);
+}
+
+/* Distinct overlapping literal prefixes (or suffixes) cannot occur on
+ * the same string, even when the underlying scalar identities differ. */
+static SHELL_NONNULL(1, 2) bool test_constraint_conflict(
+    const shell_test_abstract_constraint_t *a,
+    const shell_test_abstract_constraint_t *b) {
+  size_t prefix = a->prefix.value_len < b->prefix.value_len
+                      ? a->prefix.value_len
+                      : b->prefix.value_len;
+  size_t suffix = a->suffix.value_len < b->suffix.value_len
+                      ? a->suffix.value_len
+                      : b->suffix.value_len;
+  return !test_span_equal(a->prefix.value, b->prefix.value, prefix) ||
+         (suffix &&
+          !test_span_equal(a->suffix.value + a->suffix.value_len - suffix,
+                           b->suffix.value + b->suffix.value_len - suffix,
+                           suffix));
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
     const shell_test_program_t *p, shell_test_lookup_t lookup, void *context,
     unsigned *results, uint64_t nonempty,
@@ -542,25 +618,21 @@ static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
                             !b->value_length) ||
                            ((nonempty & (UINT64_C(1) << n.right)) && a->known &&
                             !a->value_length);
-      /* Only facts tied to an actual scalar identity can correlate two
-       * unknown operands. A literal exclusion never supplies actual bytes. */
+      /* Relational proofs never supply concrete operand bytes. */
       bool same = false, excluded = false;
       if (constraints) {
         const shell_test_abstract_constraint_t *ca = &constraints[n.left];
         const shell_test_abstract_constraint_t *cb = &constraints[n.right];
-        same = ca->identity && ca->identity == cb->identity;
-        if (b->known && ca->excluded &&
-            ca->excluded_length == b->value_length) {
-          if (!shell_source_work_charge(b->value_length))
-            return SHELL_TEST_ERROR_RESULT;
-          excluded = !memcmp(ca->excluded, b->value, b->value_length);
+        if (!a->known && !b->known) {
+          same = test_constraint_same(ca, cb);
+          excluded = test_constraint_conflict(ca, cb);
+        } else if (!a->known && b->known) {
+          excluded = !test_constraint_may_equal(ca, b);
+        } else if (a->known && !b->known) {
+          excluded = !test_constraint_may_equal(cb, a);
         }
-        if (a->known && cb->excluded &&
-            cb->excluded_length == a->value_length) {
-          if (!shell_source_work_charge(a->value_length))
-            return SHELL_TEST_ERROR_RESULT;
-          excluded |= !memcmp(cb->excluded, a->value, a->value_length);
-        }
+        if (shell_source_work_exhausted())
+          return SHELL_TEST_ERROR_RESULT;
       }
       result =
           same

@@ -1,0 +1,1 @@
+if test "${MODE:+enabled}" != disabled; then cat p/yes; else cat p/no; fi

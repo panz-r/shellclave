@@ -19386,6 +19386,44 @@ static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
   return true;
 }
 
+static SHELL_NONNULL(1) size_t
+    dep_fact_exclusion_count(const shell_dep_entry_scalar_t *fact) {
+  return dep_fact_excludes(fact->kind) ? 1u + fact->additional_exclusion_count
+                                       : 0u;
+}
+
+static SHELL_NONNULL(1) shell_dep_scalar_literal_t
+    dep_fact_exclusion(const shell_dep_entry_scalar_t *fact, size_t index) {
+  return index ? fact->additional_exclusions[index - 1]
+               : (shell_dep_scalar_literal_t){fact->value, fact->value_len};
+}
+
+static bool dep_scalar_literal_equal(shell_dep_scalar_literal_t a,
+                                     shell_dep_scalar_literal_t b,
+                                     bool charge) {
+  return a.value_len == b.value_len &&
+         (!charge || shell_source_work_charge(a.value_len)) &&
+         (!a.value_len || !memcmp(a.value, b.value, a.value_len));
+}
+
+static bool
+dep_scalar_literals_valid(const shell_dep_scalar_literal_t *literals,
+                          size_t count, bool charge) {
+  for (size_t i = 0; i < count; ++i) {
+    const shell_dep_scalar_literal_t literal = literals[i];
+    if (!literal.value || !literal.value_len ||
+        (charge && !shell_source_work_charge(literal.value_len)) ||
+        memchr(literal.value, '\0', literal.value_len))
+      return false;
+    for (size_t j = 0; j < i; ++j)
+      if (dep_scalar_literal_equal(literal, literals[j], charge))
+        return false;
+    if (charge && shell_source_work_exhausted())
+      return false;
+  }
+  return true;
+}
+
 /* Only plain ordinary scalar names can carry entry facts. The absence of a
  * fact is not a proof of absence. Names are unique; no process ENV lookup. */
 static bool dep_entry_scalars_valid(const shell_dep_entry_scalar_t *entry,
@@ -19397,16 +19435,23 @@ static bool dep_entry_scalars_valid(const shell_dep_entry_scalar_t *entry,
     if (!fact->name || !fact->name_len ||
         !(shell_ascii_alpha((unsigned char)fact->name[0]) ||
           fact->name[0] == '_') ||
-        (!fact->value && fact->value_len))
+        (!fact->value && fact->value_len) ||
+        fact->additional_exclusion_count >= SHELL_DEP_SCALAR_MAX_EXCLUSIONS ||
+        (fact->additional_exclusion_count && !dep_fact_excludes(fact->kind)))
       return false;
     switch (fact->kind) {
     case SHELL_DEP_SCALAR_EXACT:
       break;
     case SHELL_DEP_SCALAR_EXCLUDES:
-    case SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES:
-      if (!fact->value || !fact->value_len)
+    case SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES: {
+      shell_dep_scalar_literal_t exclusions[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+      size_t n = dep_fact_exclusion_count(fact);
+      for (size_t j = 0; j < n; ++j)
+        exclusions[j] = dep_fact_exclusion(fact, j);
+      if (!dep_scalar_literals_valid(exclusions, n, charge))
         return false;
       break;
+    }
     case SHELL_DEP_SCALAR_PRESENT:
     case SHELL_DEP_SCALAR_NONEMPTY:
     case SHELL_DEP_SCALAR_NULLISH:
@@ -19417,14 +19462,16 @@ static bool dep_entry_scalars_valid(const shell_dep_entry_scalar_t *entry,
       return false;
     }
     if (charge && (!shell_source_work_charge(fact->name_len) ||
-                   !shell_source_work_charge(fact->value_len)))
+                   (!dep_fact_excludes(fact->kind) &&
+                    !shell_source_work_charge(fact->value_len))))
       return false;
     for (size_t j = 1; j < fact->name_len; ++j)
       if (!(shell_ascii_alnum((unsigned char)fact->name[j]) ||
             fact->name[j] == '_'))
         return false;
     if (!dep_loop_scalar_name_allowed(fact->name, fact->name_len) ||
-        (fact->value && memchr(fact->value, '\0', fact->value_len)))
+        (fact->kind == SHELL_DEP_SCALAR_EXACT && fact->value &&
+         memchr(fact->value, '\0', fact->value_len)))
       return false;
     for (size_t j = 0; j < i; ++j) {
       if (entry[j].name_len != fact->name_len)
@@ -20652,7 +20699,8 @@ static unsigned dep_partial_lookup(const char *name, size_t length,
  * Admit a single double-quoted ordinary parameter and inert literal affixes.
  * A default operator can guarantee nonemptiness even with no entry fact.
  * Do not turn a deterministic expansion into an abstract one. Only an
- * unchanged, known-present scalar can carry its identity/exclusion proof. */
+ * unchanged, known-present scalar can carry its identity proof. Literal
+ * affixes, exclusions and finite selector results constrain equality. */
 static shell_dep_scalar_fact_kind_t
 dep_partial_operand(const dep_token_t *word,
                     const dep_loop_variable_view_t *variables,
@@ -20691,11 +20739,29 @@ dep_partial_operand(const dep_token_t *word,
       present &&
       (!parameter.op || parameter.op == '-' ||
        (parameter.op == 'D' && (nonempty || !parameter.operand_length)));
+  /* An uncertain alternate has exactly two possible middle strings: empty
+   * or the literal operand. Nullish non-colon defaults have the same finite
+   * domain. Deterministic selections still use the ordinary exact planner. */
+  bool finite =
+      parameter.operand_length &&
+      ((parameter.op == '+' && !present) ||
+       (parameter.op == 'A' && !nonempty && kind != SHELL_DEP_SCALAR_NULLISH) ||
+       (parameter.op == '-' && kind == SHELL_DEP_SCALAR_NULLISH));
   if (!unchanged) {
-    if (parameter.op == 'D') {
+    if (finite) {
+      constraint->finite = true;
+      constraint->alternate = (shell_dep_scalar_literal_t){
+          parameter.operand, (uint32_t)parameter.operand_length};
+      nonempty = false;
+    } else if (parameter.op == 'D') {
       if (kind == SHELL_DEP_SCALAR_NULLISH)
         return SHELL_DEP_SCALAR_EXACT;
       nonempty = parameter.operand_length != 0;
+      if (var && var->exclusion) {
+        constraint->exclusions = var->exclusion;
+        constraint->alternate = (shell_dep_scalar_literal_t){
+            parameter.operand, (uint32_t)parameter.operand_length};
+      }
     } else if (parameter.op == '-') {
       if (kind == SHELL_DEP_SCALAR_NULLISH && !parameter.operand_length)
         return SHELL_DEP_SCALAR_EXACT;
@@ -20703,16 +20769,19 @@ dep_partial_operand(const dep_token_t *word,
     } else
       return SHELL_DEP_SCALAR_EXACT;
   }
-  bool affixed = fragment.start != 1 || fragment.after != word->len - 1;
-  if (unchanged && !affixed) {
+  constraint->prefix = (shell_dep_scalar_literal_t){
+      word->start + 1, (uint32_t)(fragment.start - 1)};
+  constraint->suffix = (shell_dep_scalar_literal_t){
+      word->start + fragment.after, (uint32_t)(word->len - fragment.after - 1)};
+  if (unchanged) {
     constraint->identity = var;
-    if (var->exclusion) {
-      constraint->excluded = var->exclusion->value;
-      constraint->excluded_length = var->exclusion->value_len;
-    }
+    constraint->exclusions = var->exclusion;
   }
-  return nonempty || affixed ? SHELL_DEP_SCALAR_NONEMPTY
-                             : SHELL_DEP_SCALAR_PRESENT;
+  constraint->middle_nonempty = nonempty;
+  return nonempty || constraint->prefix.value_len ||
+                 constraint->suffix.value_len
+             ? SHELL_DEP_SCALAR_NONEMPTY
+             : SHELL_DEP_SCALAR_PRESENT;
 }
 
 /* First establish the source-static pure template. Then erase the marker
@@ -24520,24 +24589,23 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_or_source(
 /* Each output owns its fact array and borrows only its own workspace.
  * Enumerate at most two independent refinement axes; do not publish a
  * partial Cartesian product or combine mutually exclusive command traces. */
-enum {
-  DEP_PART_ABSENT = 1u,
-  DEP_PART_EMPTY = 2u,
-  DEP_PART_EQUAL = 4u,
-  DEP_PART_NONEMPTY = 8u
-};
+enum { DEP_PART_ABSENT = 1u, DEP_PART_EMPTY = 2u, DEP_PART_NONEMPTY = 4u };
 typedef struct {
   size_t slot;
   unsigned mask, count;
   bool exact;
-  dep_token_t exclusion;
+  shell_dep_scalar_literal_t exclusions[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+  shell_dep_scalar_literal_t matches[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+  size_t exclusion_count, match_count;
 } dep_partition_axis_t;
 
 static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
     dep_partition_axis(const shell_dep_entry_partition_key_t *key,
                        const shell_dep_entry_scalar_t *entry,
                        size_t entry_count, size_t *count,
-                       dep_partition_axis_t *axis, const dep_token_t *equal) {
+                       dep_partition_axis_t *axis,
+                       const shell_dep_scalar_literal_t *literals,
+                       size_t literal_count) {
   *axis = (dep_partition_axis_t){.slot = entry_count,
                                  .mask = DEP_PART_ABSENT | DEP_PART_EMPTY |
                                          DEP_PART_NONEMPTY};
@@ -24580,27 +24648,31 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
     default:
       return SHELL_DEP_EINPUT;
     }
-    if (dep_fact_excludes(fact->kind))
-      axis->exclusion = (dep_token_t){fact->value, fact->value_len};
+    axis->exclusion_count = dep_fact_exclusion_count(fact);
+    for (size_t j = 0; j < axis->exclusion_count; ++j)
+      axis->exclusions[j] = dep_fact_exclusion(fact, j);
   }
-  if (equal && !axis->exact && (axis->mask & DEP_PART_NONEMPTY)) {
-    if (axis->exclusion.start) {
-      /* Do not discard an existing exclusion or claim an overlapping
-       * partition. Two different exclusions need a richer value domain. */
-      if (axis->exclusion.len != equal->len)
-        return SHELL_DEP_EUNMODELED;
-      if (!shell_source_work_charge(equal->len))
+  if (!axis->exact && (axis->mask & DEP_PART_NONEMPTY)) {
+    for (size_t i = 0; i < literal_count; ++i) {
+      bool excluded = false;
+      for (size_t j = 0; j < axis->exclusion_count; ++j)
+        if (dep_scalar_literal_equal(axis->exclusions[j], literals[i], true)) {
+          excluded = true;
+          break;
+        }
+      if (shell_source_work_exhausted())
         return SHELL_DEP_ETRUNC;
-      if (memcmp(axis->exclusion.start, equal->start, equal->len))
+      if (excluded)
+        continue;
+      if (axis->exclusion_count == SHELL_DEP_SCALAR_MAX_EXCLUSIONS)
         return SHELL_DEP_EUNMODELED;
-    } else {
-      axis->exclusion = *equal;
-      axis->mask |= DEP_PART_EQUAL;
+      axis->matches[axis->match_count++] = literals[i];
+      axis->exclusions[axis->exclusion_count++] = literals[i];
     }
   }
-  axis->count =
-      !!(axis->mask & DEP_PART_ABSENT) + !!(axis->mask & DEP_PART_EMPTY) +
-      !!(axis->mask & DEP_PART_EQUAL) + !!(axis->mask & DEP_PART_NONEMPTY);
+  axis->count = !!(axis->mask & DEP_PART_ABSENT) +
+                !!(axis->mask & DEP_PART_EMPTY) + axis->match_count +
+                !!(axis->mask & DEP_PART_NONEMPTY);
   return SHELL_DEP_OK;
 }
 
@@ -24610,29 +24682,35 @@ static SHELL_NONNULL(1, 2, 4) void dep_partition_refine(
     shell_dep_entry_scalar_t *facts) {
   if (axis->exact)
     return;
-  unsigned bit = DEP_PART_ABSENT;
-  for (; bit <= DEP_PART_NONEMPTY; bit <<= 1) {
-    if (axis->mask & bit) {
-      if (!index)
-        break;
-      --index;
-    }
-  }
   shell_dep_entry_scalar_t fact = {.name = key->name,
                                    .name_len = key->name_len};
-  if (bit == DEP_PART_EMPTY)
-    fact.value = "";
-  else if (bit == DEP_PART_EQUAL) {
-    fact.value = axis->exclusion.start;
-    fact.value_len = axis->exclusion.len;
-  } else if (bit == DEP_PART_NONEMPTY) {
+  if (axis->mask & DEP_PART_ABSENT) {
+    if (!index)
+      goto publish;
+    --index;
+  }
+  if (axis->mask & DEP_PART_EMPTY) {
+    if (!index) {
+      fact.value = "";
+      goto publish;
+    }
+    --index;
+  }
+  if (index < axis->match_count) {
+    fact.value = axis->matches[index].value;
+    fact.value_len = axis->matches[index].value_len;
+  } else {
     fact.kind = SHELL_DEP_SCALAR_NONEMPTY;
-    if (axis->exclusion.start) {
+    if (axis->exclusion_count) {
       fact.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
-      fact.value = axis->exclusion.start;
-      fact.value_len = axis->exclusion.len;
+      fact.value = axis->exclusions[0].value;
+      fact.value_len = axis->exclusions[0].value_len;
+      fact.additional_exclusion_count = (uint32_t)(axis->exclusion_count - 1);
+      for (size_t j = 1; j < axis->exclusion_count; ++j)
+        fact.additional_exclusions[j - 1] = axis->exclusions[j];
     }
   }
+publish:
   facts[axis->slot] = fact;
 }
 
@@ -24641,7 +24719,8 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, const shell_dep_entry_partition_key_t *keys,
     size_t key_count, shell_dep_entry_partition_t *cases, size_t capacity,
-    size_t *case_count, bool allow_abstract, const dep_token_t *equal) {
+    size_t *case_count, bool allow_abstract,
+    const shell_dep_scalar_literal_t *literals, size_t literal_count) {
   *case_count = 0;
   for (size_t i = 0; i < capacity; ++i) {
     cases[i].graph.status = 0;
@@ -24654,14 +24733,15 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
   shell_dep_error_t status = SHELL_DEP_EINPUT;
   if (!dep_entry_scalars_valid(entry, entry_count, true))
     goto finish;
-  if (equal && (!equal->len || !shell_source_work_charge(equal->len) ||
-                memchr(equal->start, '\0', equal->len)))
+  if ((literals &&
+       (!literal_count || literal_count > SHELL_DEP_SCALAR_MAX_EXCLUSIONS)) ||
+      !dep_scalar_literals_valid(literals, literal_count, true))
     goto finish;
   dep_partition_axis_t axes[2];
   size_t count = entry_count, needed = 1;
   for (size_t i = 0; i < key_count; ++i) {
     status = dep_partition_axis(&keys[i], entry, entry_count, &count, &axes[i],
-                                equal);
+                                literals, literal_count);
     if (status != SHELL_DEP_OK)
       goto finish;
     needed *= axes[i].count;
@@ -24719,7 +24799,7 @@ shell_dep_error_t shell_dep_graph_parse_entry_partition(
   const shell_dep_entry_partition_key_t key = {name, name_len};
   return dep_graph_partition(
       cmd, cmd_len, initial_cwd, limits, entry, entry_count, &key, 1, cases,
-      SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, false, NULL);
+      SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, false, NULL, 0);
 }
 
 shell_dep_error_t shell_dep_graph_parse_entry_partition_pair(
@@ -24731,7 +24811,7 @@ shell_dep_error_t shell_dep_graph_parse_entry_partition_pair(
     size_t *case_count) {
   return dep_graph_partition(
       cmd, cmd_len, initial_cwd, limits, entry, entry_count, keys, 2, cases,
-      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, false, NULL);
+      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, false, NULL, 0);
 }
 
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition(
@@ -24744,7 +24824,7 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition(
   const shell_dep_entry_partition_key_t key = {name, name_len};
   return dep_graph_partition(
       cmd, cmd_len, initial_cwd, limits, entry, entry_count, &key, 1, cases,
-      SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, true, NULL);
+      SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, true, NULL, 0);
 }
 
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition_pair(
@@ -24756,7 +24836,7 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition_pair(
     size_t *case_count) {
   return dep_graph_partition(
       cmd, cmd_len, initial_cwd, limits, entry, entry_count, keys, 2, cases,
-      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, true, NULL);
+      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, true, NULL, 0);
 }
 
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_equality_partition(
@@ -24767,10 +24847,25 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_equality_partition(
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS],
     size_t *case_count) {
   const shell_dep_entry_partition_key_t key = {name, name_len};
-  const dep_token_t equal = {literal, literal_len};
+  const shell_dep_scalar_literal_t equal = {literal, literal_len};
   return dep_graph_partition(
       cmd, cmd_len, initial_cwd, limits, entry, entry_count, &key, 1, cases,
-      SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS, case_count, true, &equal);
+      SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS, case_count, true, &equal, 1);
+}
+
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len, const shell_dep_scalar_literal_t *literals,
+    size_t literal_count,
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
+    size_t *case_count) {
+  const shell_dep_entry_partition_key_t key = {name, name_len};
+  return dep_graph_partition(cmd, cmd_len, initial_cwd, limits, entry,
+                             entry_count, &key, 1, cases,
+                             SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, case_count,
+                             true, literals, literal_count);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_fast(
@@ -24883,9 +24978,9 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
       break;
     case SHELL_DEP_SCALAR_EXCLUDES:
     case SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES:
-      fprintf(fp, " = <%s, excludes %u-byte literal>\n",
+      fprintf(fp, " = <%s, excludes %zu literal(s)>\n",
               fact->kind == SHELL_DEP_SCALAR_EXCLUDES ? "set" : "nonempty",
-              fact->value_len);
+              dep_fact_exclusion_count(fact));
       break;
     case SHELL_DEP_SCALAR_EXACT:
       if (!fact->value)

@@ -905,7 +905,8 @@ typedef struct {
 /* Abstract entry facts constrain the same ordinary scalar domain. EXACT
  * retains the original byte-span convention; the other kinds require NULL
  * value and zero length, except EXCLUDES kinds which carry one excluded
- * nonempty literal. No abstract fact supplies a substitute byte string. */
+ * nonempty literal and optional additional distinct exclusions. No abstract
+ * fact supplies a substitute byte string. */
 typedef enum {
   SHELL_DEP_SCALAR_EXACT = 0, /* Known bytes, or explicitly absent. */
   SHELL_DEP_SCALAR_PRESENT,   /* Set, contents (including empty) unknown. */
@@ -916,13 +917,23 @@ typedef enum {
   SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, /* Set, nonempty, not equal to literal. */
 } shell_dep_scalar_fact_kind_t;
 
+/* The first excluded literal retains the value/value_len convention. Extra
+ * exclusions are inline spans, all distinct, nonempty and NUL-free. */
+#define SHELL_DEP_SCALAR_MAX_EXCLUSIONS 4u
+typedef struct {
+  const char *value;
+  uint32_t value_len;
+} shell_dep_scalar_literal_t;
+
 /* An application-proved scalar fact at the shell entry boundary (after
  * shell startup), not a script assignment. name and value are byte spans.
  * For EXACT, NULL with value_len == 0 explicitly establishes absence; a
  * non-NULL zero-length value establishes a set but empty scalar. For other
  * kinds, value must be NULL and value_len zero, except EXCLUDES and
  * NONEMPTY_EXCLUDES: value/value_len specify a nonempty excluded literal,
- * NOT the scalar bytes. Omitted names are UNKNOWN,
+ * NOT the scalar bytes. Only exclusion kinds admit additional exclusions.
+ * All structures must be zero-initialized or fully initialized; the spans
+ * are borrowed and immutable for the graph lifetime. Omitted names are UNKNOWN,
  * never implicitly unset. Only ordinary scalar identifiers are admitted;
  * variable attributes and shell startup effects are not inferred. */
 typedef struct {
@@ -931,6 +942,9 @@ typedef struct {
   uint32_t name_len;
   uint32_t value_len;
   shell_dep_scalar_fact_kind_t kind; /* Zero preserves exact fact semantics. */
+  uint32_t additional_exclusion_count;
+  shell_dep_scalar_literal_t
+      additional_exclusions[SHELL_DEP_SCALAR_MAX_EXCLUSIONS - 1u];
 } shell_dep_entry_scalar_t;
 
 typedef struct {
@@ -1610,7 +1624,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * a stable pure test/[ grammar and unique Boolean outcome are proved for
  * single double-quoted scalar references, optionally with inert affixes or
  * literal defaults. A known-present unchanged scalar can be compared with
- * itself or a literal it excludes. Partial operands are restricted to the
+ * itself (including identical affixes) or a literal it excludes. Literal
+ * affixes also establish disjoint strings and minimum lengths; uncertain
+ * literal alternate selectors and nullish non-colon defaults have a finite
+ * two-value domain. A default fallback is included in exclusion proofs.
+ * Partial operands are restricted to the
  * final command of a sequential guard. Longer recursive expressions admit
  * only one abstract final -n/-z or right-hand string comparison operand,
  * without grouping. Earlier guard commands require concrete argv. No unknown
@@ -1736,7 +1754,8 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition_pair(
  * same transactional, shared-budget, arena and lifetime contract as the
  * other partition APIs applies. The literal is a required borrowed byte
  * span and must remain live and immutable while any result borrows it.
- * An existing exclusion of a different literal returns SHELL_DEP_EUNMODELED.
+ * Retain existing exclusions and return SHELL_DEP_EUNMODELED if the union
+ * exceeds SHELL_DEP_SCALAR_MAX_EXCLUSIONS.
  * This API does not discover literals or prove the absence of nounset. */
 #define SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS 4u
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_equality_partition(
@@ -1745,6 +1764,24 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_equality_partition(
     const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
     uint32_t name_len, const char *literal, uint32_t literal_len,
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS],
+    size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 11, 12);
+
+/* Refine one scalar against 1..SHELL_DEP_SCALAR_MAX_EXCLUSIONS distinct
+ * nonempty literals. Return absent, empty, each feasible exact literal in
+ * caller order, then the remaining nonempty values, omitting impossible
+ * states. Existing exclusions constrain every alternative; a residual
+ * requiring more than the bounded number of exclusions fails closed.
+ * All output slots are writable; only used limits slots require arenas.
+ * Same transactional/lifetime contract as equality_partition. */
+#define SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS                                   \
+  (SHELL_DEP_SCALAR_MAX_EXCLUSIONS + 3u)
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len, const shell_dep_scalar_literal_t *literals,
+    size_t literal_count,
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
     size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 11, 12);
 
 /* Build from the unchanged strict result of shell_parse_fast(), or the
