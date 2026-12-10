@@ -27457,18 +27457,37 @@ typedef struct {
  * any other kind is reported by its own node check and leaves the command
  * without an expectation (*kinds becomes UINT8_MAX). Also collect retained
  * asynchronous ancestors, independently of missing outer ancestry. */
+typedef struct {
+  uint32_t depth;
+  uint8_t kinds;
+  bool backgrounded;
+} dep_group_ancestry_t;
+
 static bool dep_command_ancestry(const shell_dep_graph_t *g,
                                  const dep_validation_index_t *index,
                                  uint32_t command, uint32_t *depth,
-                                 uint8_t *kinds, bool *backgrounded) {
+                                 uint8_t *kinds, bool *backgrounded,
+                                 dep_group_ancestry_t *cache) {
   *depth = 0;
   *kinds = 0;
   *backgrounded = false;
   uint32_t group = index->command_group[command];
-  for (uint32_t steps = 0; group != 0; steps++) {
+  uint32_t chain[SHELL_DEP_MAX_NODES], count = 0;
+  dep_group_ancestry_t summary = {0};
+  while (group) {
     uint32_t node = group - 1;
-    if (steps >= g->node_count || g->nodes[node].type != SHELL_NODE_GROUP)
+    if (count >= g->node_count || node >= g->node_count ||
+        g->nodes[node].type != SHELL_NODE_GROUP)
       return false;
+    if (cache[node].depth) {
+      summary = cache[node];
+      *depth += summary.depth;
+      *kinds |= summary.kinds;
+      *backgrounded |= summary.backgrounded;
+      break;
+    }
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_GROUP_ANCESTRY_STEP);
+    chain[count++] = node;
     ++*depth;
     *backgrounded |= (index->list_outgoing_connector_mask[node] &
                       (1u << (SHELL_EDGE_BACKGROUND - SHELL_EDGE_SEQ))) != 0;
@@ -27482,6 +27501,22 @@ static bool dep_command_ancestry(const shell_dep_graph_t *g,
                 : g->nodes[node].group.parent + 1;
     if (group - 1 >= g->node_count && group != 0)
       return false;
+  }
+  /* Publish only complete, root-terminated chains. The partial walk above
+   * still reports retained background ancestry for malformed graphs. */
+  while (count) {
+    uint32_t node = chain[--count];
+    uint8_t kind = (uint8_t)g->nodes[node].group.kind;
+    ++summary.depth;
+    summary.kinds |= kind == SHELL_GROUP_BRACE ||
+                             kind == SHELL_GROUP_SUBSHELL ||
+                             kind == SHELL_GROUP_IF || kind == SHELL_GROUP_CASE
+                         ? kind
+                         : UINT8_MAX;
+    summary.backgrounded |=
+        (index->list_outgoing_connector_mask[node] &
+         (1u << (SHELL_EDGE_BACKGROUND - SHELL_EDGE_SEQ))) != 0;
+    cache[node] = summary;
   }
   return true;
 }
@@ -30345,6 +30380,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   dep_validation_index_build(g, &index);
   dep_validation_spans_t file_spans;
   file_spans.root = file_spans.count = 0;
+  dep_group_ancestry_t group_ancestry[SHELL_DEP_MAX_NODES] = {0};
   bool descriptor_exec[SHELL_DEP_MAX_NODES] = {false};
   if (!(g->status & SHELL_DEP_STATUS_TRUNCATED))
     for (uint32_t i = 0; i < g->node_count; ++i)
@@ -30863,7 +30899,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       bool ancestor_backgrounded = false;
       bool ancestry_known =
           dep_command_ancestry(g, &index, i, &expected_depth, &expected_kinds,
-                               &ancestor_backgrounded);
+                               &ancestor_backgrounded, group_ancestry);
       if (ancestor_backgrounded && !n->cmd.backgrounded)
         dep_validation_error(&r, "CMD node %u: foreground in background group",
                              i);

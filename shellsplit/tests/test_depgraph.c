@@ -21314,6 +21314,32 @@ TEST(validation_cwd_uniqueness_uses_lengths) {
   pass_count++;
 }
 
+TEST(validation_memoizes_group_ancestry) {
+  static shell_dep_graph_t graph;
+  const char *source =
+      "{ { { { cat; cat; cat; cat; cat; cat; cat; cat; }; }; }; }";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  unsigned commands = 0, groups = 0;
+  uint32_t last = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    if (graph.nodes[i].type == SHELL_NODE_CMD) {
+      ++commands;
+      ASSERT(graph.nodes[i].cmd.group_depth == 4);
+      last = i;
+    }
+    groups += graph.nodes[i].type == SHELL_NODE_GROUP;
+  }
+  ASSERT(commands == 8 && groups == 4);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  check_validation_work(&graph, SHELLSPLIT_TEST_WORK_GROUP_ANCESTRY_STEP, 4);
+#else
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#endif
+  graph.nodes[last].cmd.group_depth = 3;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21321,6 +21347,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_memoizes_group_ancestry);
   RUN(validation_cwd_uniqueness_uses_lengths);
   RUN(validation_rejects_missing_async_pipeline_entry);
   RUN(validation_rejects_missing_mixed_async_routes);
