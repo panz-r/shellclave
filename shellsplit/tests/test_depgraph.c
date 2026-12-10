@@ -21340,6 +21340,26 @@ TEST(validation_memoizes_group_ancestry) {
   pass_count++;
 }
 
+TEST(validation_reuses_lowered_path_checks) {
+  static shell_dep_graph_t graph;
+  ASSERT(parse("for x in a b c d e f g h; do cat /some/long/path \"$x\"; done",
+               &graph) == SHELL_DEP_OK);
+  unsigned files = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_FILE) {
+      ASSERT(graph.nodes[i].execution_ordinal != 0);
+      ++files;
+    }
+  ASSERT(files == 8);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  check_validation_work(&graph, SHELLSPLIT_TEST_WORK_LOWERED_PATH_CHECK, 2);
+#else
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#endif
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21347,6 +21367,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_reuses_lowered_path_checks);
   RUN(validation_memoizes_group_ancestry);
   RUN(validation_cwd_uniqueness_uses_lengths);
   RUN(validation_rejects_missing_async_pipeline_entry);
