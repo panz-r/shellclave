@@ -20817,6 +20817,20 @@ static SHELL_NONNULL(1, 3, 4, 5) dep_loop_test_t
 #define DEP_STATIC_TEST_BYTES 4096u
 #define DEP_STATIC_TEST_SCRATCH 16384u
 
+/* The counted shortcuts must obey the same source-argv bound as the
+ * recursive grammar. Otherwise a valid constructor can publish a guard that
+ * the independent bounded validator cannot even decode. */
+static bool dep_loop_test_source_bounded(const dep_token_t *tokens,
+                                         uint32_t count) {
+  size_t bytes = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (tokens[i].len > DEP_STATIC_TEST_BYTES - bytes)
+      return false;
+    bytes += tokens[i].len;
+  }
+  return true;
+}
+
 static void dep_loop_check_presence(const char *name, size_t length,
                                     void *context) {
   bool *admitted = context;
@@ -20829,12 +20843,8 @@ static SHELL_NONNULL(1, 3) bool dep_compile_test_program(
   if (!count || count > SHELL_DEP_MAX_TOKENS ||
       !dep_loop_is_test_command(tokens))
     return false;
-  size_t bytes = 0;
-  for (uint32_t i = 0; i < count; ++i) {
-    if (tokens[i].len > DEP_STATIC_TEST_BYTES - bytes)
-      return false;
-    bytes += tokens[i].len;
-  }
+  if (!dep_loop_test_source_bounded(tokens, count))
+    return false;
   shell_test_value_t *words = shell_source_scratch_take_array(
       count - 1, sizeof(*words), _Alignof(shell_test_value_t));
   if (!words && count > 1)
@@ -20869,6 +20879,8 @@ static SHELL_NONNULL(1, 3) bool dep_loop_template_test_program(
  * role check during lowering and public graph validation. */
 static SHELL_NONNULL(1) bool dep_loop_test_admitted(const dep_token_t *tokens,
                                                     uint32_t count) {
+  if (!dep_loop_test_source_bounded(tokens, count))
+    return false;
   uint32_t left, right;
   bool negated;
   if (dep_loop_classify_test_argv(tokens, count, &left, &right, &negated) !=
@@ -24205,6 +24217,8 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
                                  const dep_token_list_t *tokens,
                                  const shell_sair_operation_t *const *retained,
                                  bool *success) {
+  if (!dep_loop_test_source_bounded(tokens->tokens, tokens->count))
+    return SHELL_DEP_EUNMODELED;
   uint32_t left, right;
   bool negated;
   dep_loop_test_t form = dep_loop_classify_test_argv(
@@ -29757,7 +29771,8 @@ static bool dep_validation_test_program(const dep_token_t *tokens,
                                         bool lowered,
                                         shell_test_presence_observer_t observer,
                                         void *context) {
-  if (!count || count > SHELL_DEP_MAX_TOKENS)
+  if (!count || count > SHELL_DEP_MAX_TOKENS ||
+      (lowered && !dep_loop_test_source_bounded(tokens, count)))
     return false;
   if (admission) {
     uint32_t left, right;
@@ -30445,6 +30460,10 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       dep_token_list_t argv;
       if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv)) {
         dep_validation_error(r, "CMD node %u: malformed lowered test argv", i);
+        break;
+      }
+      if (!dep_loop_test_source_bounded(argv.tokens, argv.count)) {
+        dep_validation_error(r, "CMD node %u: lowered test source limit", i);
         break;
       }
       require_data = dep_loop_test_requires_data(argv.tokens, argv.count);
