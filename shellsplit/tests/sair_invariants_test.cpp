@@ -1755,7 +1755,12 @@ bool test_argument_read_mutations(arena &workspace) {
         "test \"$MODE\" = \"$REGION\"", "command test -n \"$MODE\"",
         "test -n \"${MODE:-a}\"", "test \"$MODE\" = a -a -n yes",
         "test \"$MODE\" = a -a -v REGION", "test \"$MODE\" = \"$MODE\"",
-        "test -n \"${MODE//a/b}\"", "test -n \"${MODE##*[ab]?}\""}) {
+        "test -n \"${MODE//a/b}\"", "test -n \"${MODE##*[ab]?}\"",
+        "[[ -n \"$MODE\" && -n \"$REGION\" ]]",
+        "[[ \"$MODE\" = production || -v REGION ]]",
+        "[[ -v MODE && -n \"$REGION\" ]]",
+        "[[ \"$MODE\" = \"$REGION\" && a == a ]]",
+        "[[ -e \"$MODE\" && -v REGION ]]"}) {
     if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
                               &limits, &graph) != SHELL_DEP_OK ||
         !shell_dep_graph_validate(&graph).valid)
