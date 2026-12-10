@@ -26036,9 +26036,60 @@ static bool dep_discovery_literal(const shell_test_value_t *word,
   return true;
 }
 
-/* Invert a single ordinary scalar or literal-default expansion with inert
- * affixes. For nonempty scalar values the default operators are identities;
- * absent and empty states are always separate partition categories. */
+/* Retain only distinct, feasible nonempty source-backed hints. */
+static SHELL_NONNULL(1) void dep_discover_add_literal(
+    dep_discovered_values_t *discovery, shell_dep_scalar_literal_t literal) {
+  if (!literal.value_len || discovery->overflow ||
+      shell_source_work_exhausted())
+    return;
+  if (discovery->fact)
+    for (size_t i = 0; i < dep_fact_exclusion_count(discovery->fact); ++i)
+      if (dep_scalar_literal_equal(
+              literal, dep_fact_exclusion(discovery->fact, i), true))
+        return;
+  for (size_t i = 0; i < discovery->count; ++i)
+    if (dep_scalar_literal_equal(literal, discovery->literals[i], true))
+      return;
+  if (discovery->count == SHELL_DEP_SCALAR_MAX_EXCLUSIONS) {
+    discovery->overflow = true;
+    return;
+  }
+  discovery->literals[discovery->count++] = literal;
+}
+
+/* A literal trim is empty precisely for the empty scalar or the whole
+ * literal match. A unary predicate therefore supplies a useful partition
+ * hint even though it has no explicit equality comparison. The subsequent
+ * per-alternative analysis must still prove presence and the guard. */
+static SHELL_NONNULL(1, 2) void dep_discover_trim_empty(
+    const dep_token_t *word, dep_discovered_values_t *discovery) {
+  if (word->len < 4 || word->start[0] != '"' ||
+      word->start[word->len - 1] != '"')
+    return;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment, extra;
+  dep_loop_parameter_t p;
+  if (!shell_source_next_word_fragment(word->start, word->len, &scan,
+                                       &fragment) ||
+      fragment.start != 1 || fragment.after != word->len - 1 ||
+      fragment.quote != '"' ||
+      shell_source_next_word_fragment(word->start, word->len, &scan, &extra) ||
+      !dep_partial_parse_fragment(word, &fragment, &p) ||
+      (p.op != '#' && p.op != '%') || !p.operand_length ||
+      p.name_length != discovery->key->name_len ||
+      !shell_source_work_charge(p.name_length) ||
+      memcmp(p.name, discovery->key->name, p.name_length) ||
+      !dep_for_bytes_are_inert_unquoted(p.operand, p.operand_length))
+    return;
+  dep_discover_add_literal(
+      discovery,
+      (shell_dep_scalar_literal_t){p.operand, (uint32_t)p.operand_length});
+}
+
+/* Invert a single ordinary scalar, identity transform or literal-default
+ * expansion with context-admitted affixes. For nonempty scalar values the
+ * default operators are identities; absent and empty states are separate
+ * partition categories. */
 static void dep_discover_equality(const shell_test_value_t *dynamic,
                                   const shell_test_value_t *other,
                                   dep_discovered_values_t *discovery,
@@ -26065,14 +26116,15 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
   dep_loop_parameter_t parameter;
   if (!dep_for_parse_parameter_expansion(
           word + fragment.start, fragment.after - fragment.start, &parameter) ||
-      (parameter.op && parameter.op != '-' && parameter.op != 'D') ||
+      (parameter.op && parameter.op != '-' && parameter.op != 'D' &&
+       !dep_partial_identity_transform(&parameter)) ||
       parameter.name_length != discovery->key->name_len ||
       !shell_source_work_charge(parameter.name_length) ||
       memcmp(parameter.name, discovery->key->name, parameter.name_length))
     return;
   size_t prefix = fragment.start - begin, suffix = end - fragment.after;
-  if (!dep_for_bytes_are_inert_unquoted(word + begin, prefix) ||
-      !dep_for_bytes_are_inert_unquoted(word + fragment.after, suffix) ||
+  if (!dep_partial_gap(word + begin, prefix, quoted) ||
+      !dep_partial_gap(word + fragment.after, suffix, quoted) ||
       prefix > literal.value_len || suffix >= literal.value_len - prefix ||
       !shell_source_work_charge(prefix + suffix) ||
       memcmp(word + begin, literal.value, prefix) ||
@@ -26081,19 +26133,7 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
     return;
   literal.value += prefix;
   literal.value_len -= (uint32_t)(prefix + suffix);
-  if (discovery->fact)
-    for (size_t i = 0; i < dep_fact_exclusion_count(discovery->fact); ++i)
-      if (dep_scalar_literal_equal(
-              literal, dep_fact_exclusion(discovery->fact, i), true))
-        return;
-  for (size_t i = 0; i < discovery->count; ++i)
-    if (dep_scalar_literal_equal(literal, discovery->literals[i], true))
-      return;
-  if (discovery->count == SHELL_DEP_SCALAR_MAX_EXCLUSIONS) {
-    discovery->overflow = true;
-    return;
-  }
-  discovery->literals[discovery->count++] = literal;
+  dep_discover_add_literal(discovery, literal);
 }
 
 static void dep_discover_comparison(const shell_test_value_t *a,
@@ -26188,6 +26228,9 @@ dep_discover_values(const char *cmd, size_t length,
             shell_test_prepare_value(tokens.tokens[right].start,
                                      tokens.tokens[right].len, &b))
           dep_discover_comparison(&a, &b, discovery);
+      } else if (form == DEP_LOOP_TEST_NONEMPTY ||
+                 form == DEP_LOOP_TEST_EMPTY) {
+        dep_discover_trim_empty(&tokens.tokens[left], discovery);
       } else if (form == DEP_LOOP_TEST_INVALID) {
         shell_test_program_t program;
         if (dep_loop_template_test_program(tokens.tokens, tokens.count,
