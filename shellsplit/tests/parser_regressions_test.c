@@ -2974,6 +2974,95 @@ static bool nested_case_array_features(void) {
   return true;
 }
 
+/* The root feature frame is not an executable child. Arrays introduce two
+ * feature frames per level, while a case pattern adds an operand frame. */
+static bool feature_recursion_boundary(void) {
+  static const struct {
+    const char *open, *close, *active, *inactive;
+    size_t depth;
+    uint32_t required;
+  } fixtures[] = {
+      {"a=($(", "))", "echo *", "echo '*'", SHELL_MAX_SUBCOMMANDS / 2,
+       SHELL_FEAT_ARRAY | SHELL_FEAT_SUBSHELL},
+      {"echo $(", ")", "case x in *) :;; esac", "case x in x) :;; esac",
+       SHELL_MAX_SUBCOMMANDS - 1, SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL}};
+  char source[STRUCTURAL_TEST_SIZE];
+  for (size_t i = 0; i < sizeof(fixtures) / sizeof(*fixtures); ++i) {
+    for (unsigned active = 0; active < 2; ++active) {
+      size_t n = 0;
+      append_spelling(source, &n, fixtures[i].open, fixtures[i].depth);
+      append_spelling(source, &n,
+                      active ? fixtures[i].active : fixtures[i].inactive, 1);
+      append_spelling(source, &n, fixtures[i].close, fixtures[i].depth);
+      size_t workspace_size;
+      CHECK(shell_source_workspace_size(n, &workspace_size));
+      void *workspace = malloc(workspace_size);
+      CHECK(workspace);
+      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+      limits.strict_mode = true;
+      limits.workspace = workspace;
+      limits.workspace_size = workspace_size;
+      shell_parse_result_t fast;
+      shell_error_t fs = shell_parse_fast(source, n, &limits, &fast);
+      free(workspace);
+      CHECK(fs == SHELL_OK && fast.count == 1);
+      CHECK((fast.cmds[0].features & fixtures[i].required) ==
+            fixtures[i].required);
+      CHECK(!!(fast.cmds[0].features & SHELL_FEAT_GLOBS) == !!active);
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      shell_tokenize_status_t ts =
+          shell_tokenize_commands(source, n, &commands, &count);
+      bool correct = ts == SHELL_TOKENIZE_OK && count == 1 &&
+                     commands[0].has_globs == !!active;
+      shell_commands_free(commands, count);
+      CHECK(correct);
+    }
+  }
+  return true;
+}
+
+/* A case selector adds a feature scope to its enclosing executable child.
+ * Their combined depth can exceed the feature budget even when lexical
+ * framing succeeds. Neither tokenizer may publish a partial feature mask. */
+static bool feature_recursion_exhaustion(void) {
+  char source[STRUCTURAL_TEST_SIZE];
+  size_t depth = SHELL_MAX_SUBCOMMANDS / 2 - 2;
+  size_t n = 0;
+  append_spelling(source, &n, "echo $(case $(", depth);
+  append_spelling(source, &n, "echo *", 1);
+  append_spelling(source, &n, ") in x) :;; esac)", depth);
+  size_t workspace_size;
+  CHECK(shell_source_workspace_size(n, &workspace_size));
+  void *workspace = malloc(workspace_size);
+  CHECK(workspace);
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  limits.workspace = workspace;
+  limits.workspace_size = workspace_size;
+  shell_parse_result_t fast;
+  shell_error_t fs = shell_parse_fast(source, n, &limits, &fast);
+  free(workspace);
+  CHECK(fs == SHELL_ETRUNC && fast.status == SHELL_STATUS_TRUNCATED &&
+        !fast.count && !fast.group_count && !fast.case_clause_count);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  shell_tokenize_status_t ts =
+      shell_tokenize_commands(source, n, &commands, &count);
+  bool cleared = !commands && !count;
+  shell_commands_free(commands, count);
+  CHECK(ts == SHELL_TOKENIZE_EOVERFLOW && cleared);
+  CHECK(shell_parse_fast("echo *", 6, NULL, &fast) == SHELL_OK &&
+        fast.count == 1 && (fast.cmds[0].features & SHELL_FEAT_GLOBS));
+  commands = NULL;
+  count = 0;
+  ts = shell_tokenize_commands("echo *", 6, &commands, &count);
+  bool correct = ts == SHELL_TOKENIZE_OK && count == 1 && commands[0].has_globs;
+  shell_commands_free(commands, count);
+  CHECK(correct);
+  return true;
+}
+
 static bool named_fd_after_brace(void) {
   static const char *const sources[] = {"{ :; }{fd}>x",
                                         "cat <<Q\n{ }{fd}>x\nQ\n:"};
@@ -14426,6 +14515,8 @@ int main(void) {
       {"compound array conditional words", compound_array_conditional_words},
       {"compound array word globs", compound_array_word_globs},
       {"nested case array features", nested_case_array_features},
+      {"feature recursion boundary", feature_recursion_boundary},
+      {"feature recursion exhaustion", feature_recursion_exhaustion},
       {"named fd after brace", named_fd_after_brace},
       {"negative parentheses budget", negative_parentheses_budget},
       {"negative arithmetic command budget",
