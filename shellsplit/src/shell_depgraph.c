@@ -26828,6 +26828,21 @@ static SHELL_NONNULL(1) bool dep_operand_before_successor(
   return start < end && doc->path_len <= end - start;
 }
 
+/* Validation has established that retained argv spans are in source order. */
+static SHELL_NONNULL(1) uint32_t
+    dep_argv_span_lower_bound(const shell_dep_cmd_t *owner, uint32_t first,
+                              uintptr_t address) {
+  uint32_t end = owner->token_count;
+  while (first < end) {
+    uint32_t mid = first + (end - first) / 2;
+    if ((uintptr_t)owner->tokens[mid] < address)
+      first = mid + 1;
+    else
+      end = mid;
+  }
+  return first;
+}
+
 /* The modeled test/[ projection keeps the complete original argv spelling
  * for each operand, even when one expanded word supplies multiple fields.
  * Complete retained argv therefore establishes the operand's source owner
@@ -26850,84 +26865,66 @@ static bool dep_test_operand_span_valid(const shell_dep_graph_t *graph,
   if (!truncated &&
       (!owner->effective_command_known || target >= owner->token_count))
     return false;
-  /* Truncation can omit whole argv words, not change their source spans. */
-  bool matched = false;
+  /* At most the two spans bordering the insertion point can overlap. */
+  if (target >= owner->token_count || !doc->path || !doc->path_len)
+    return truncated;
   uintptr_t start = (uintptr_t)doc->path;
-  for (uint32_t token = target + 1; token < owner->token_count; ++token) {
-    if (!owner->tokens[token] || !owner->token_lens[token])
-      continue;
-    uintptr_t word = (uintptr_t)owner->tokens[token];
-    size_t length = owner->token_lens[token];
-    if (start == word && doc->path_len == length)
-      matched = true;
-    else if (doc->path && doc->path_len &&
-             (start <= word ? word - start < doc->path_len
-                            : start - word < length))
+  uint32_t token = dep_argv_span_lower_bound(owner, target + 1, start);
+  if (token > target + 1 && start - (uintptr_t)owner->tokens[token - 1] <
+                                owner->token_lens[token - 1])
+    return false;
+  if (token < owner->token_count) {
+    uintptr_t next = (uintptr_t)owner->tokens[token];
+    if (next == start)
+      return doc->path_len == owner->token_lens[token];
+    if (next - start < doc->path_len)
       return false;
   }
-  return matched || truncated;
+  return truncated;
 }
 
-/* An observation on fully static builtin argv must agree with the grammar,
- * not merely borrow an arbitrary argument of the right command. A bounded
- * private projection leaves dynamic argv (including callback field expansion)
- * and inputs beyond this verification budget conservative. */
+/* Retain the filesystem observations of a bounded static test grammar. */
 typedef struct {
   const shell_dep_cmd_t *owner;
-  const shell_dep_doc_t *left, *right;
-  unsigned predicates;
-  bool matched;
-  uint32_t matched_token;
-  uint64_t expected_files, expected_comparisons;
-} dep_test_observation_match_t;
+  bool prepared;
+  uint64_t files, comparisons;
+  unsigned file_predicates[SHELL_DEP_MAX_TOKENS];
+  unsigned comparison_predicates[SHELL_DEP_MAX_TOKENS];
+  uint32_t right[SHELL_DEP_MAX_TOKENS];
+} dep_test_observation_inventory_t;
 
-static bool
-dep_test_observation_word_matches(const dep_test_observation_match_t *match,
-                                  const shell_test_value_t *word,
-                                  const shell_dep_doc_t *doc) {
-  return doc && doc->path == match->owner->tokens[word->token] &&
-         doc->path_len == match->owner->token_lens[word->token];
-}
-
-static void dep_match_test_file(const shell_test_value_t *word, unsigned tests,
+static void dep_index_test_file(const shell_test_value_t *word, unsigned tests,
                                 void *context) {
-  dep_test_observation_match_t *match = context;
-  if (word->value_length)
-    match->expected_files |= UINT64_C(1) << word->token;
-  if (tests == match->predicates &&
-      dep_test_observation_word_matches(match, word, match->left)) {
-    match->matched = true;
-    match->matched_token = word->token;
+  dep_test_observation_inventory_t *inventory = context;
+  if (word->value_length) {
+    inventory->files |= UINT64_C(1) << word->token;
+    inventory->file_predicates[word->token] = tests;
   }
 }
 
-static void dep_match_test_comparison(const shell_test_value_t *left,
+static void dep_index_test_comparison(const shell_test_value_t *left,
                                       const shell_test_value_t *right,
                                       unsigned predicates, void *context) {
-  dep_test_observation_match_t *match = context;
-  match->expected_comparisons |= UINT64_C(1) << left->token;
-  if (predicates == match->predicates &&
-      dep_test_observation_word_matches(match, left, match->left) &&
-      dep_test_observation_word_matches(match, right, match->right)) {
-    match->matched = true;
-    match->matched_token = left->token;
-  }
+  dep_test_observation_inventory_t *inventory = context;
+  inventory->comparisons |= UINT64_C(1) << left->token;
+  inventory->comparison_predicates[left->token] = predicates;
+  inventory->right[left->token] = right->token;
 }
 
-static bool dep_static_test_observation_valid(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *owner,
-    const shell_dep_doc_t *left, const shell_dep_doc_t *right,
-    unsigned predicates, uint64_t *used_operands,
-    const uint64_t *used_comparisons) {
+static void
+dep_prepare_test_observations(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *owner,
+                              dep_test_observation_inventory_t *inventory) {
+  *inventory = (dep_test_observation_inventory_t){.owner = owner};
   if (owner->kind != SHELL_COMMAND_SIMPLE ||
       (graph->status & SHELL_DEP_STATUS_TRUNCATED) ||
       !owner->effective_command_known ||
       owner->token_count > SHELL_DEP_MAX_TOKENS ||
       owner->effective_command_token >= owner->token_count)
-    return true;
+    return;
   uint32_t target = owner->effective_command_token;
   if (!owner->tokens[target] || !owner->token_lens[target])
-    return true;
+    return;
   bool bracket = shell_source_static_builtin_kind(owner->tokens[target],
                                                   owner->token_lens[target]) ==
                  SHELL_SOURCE_BUILTIN_BRACKET;
@@ -26939,7 +26936,7 @@ static bool dep_static_test_observation_valid(
     size_t size = owner->token_lens[token];
     if (!owner->tokens[token] || !size || size >= sizeof(source) - length ||
         shell_source_argument_has_dynamic_syntax(owner->tokens[token], size))
-      return true;
+      return;
     offsets[i] = length;
     memcpy(source + length, owner->tokens[token], size);
     length += size;
@@ -26962,37 +26959,49 @@ static bool dep_static_test_observation_valid(
     words[i].token = first + i;
   }
   shell_test_program_t program;
-  dep_test_observation_match_t match = {
-      .owner = owner, .left = left, .right = right, .predicates = predicates};
   if (prepared && shell_test_compile(words, count, bracket, &program)) {
-    if (right || !left)
-      shell_test_observe_comparisons(&program, dep_match_test_comparison,
-                                     &match);
-    if (!right)
-      shell_test_observe_files(&program, dep_match_test_file, &match);
+    shell_test_observe_comparisons(&program, dep_index_test_comparison,
+                                   inventory);
+    shell_test_observe_files(&program, dep_index_test_file, inventory);
   } else {
     prepared = false;
   }
-  prepared &=
-      !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
+  inventory->prepared = prepared && !shell_source_scratch_exhausted() &&
+                        !shell_source_work_exhausted();
   shell_source_workspace_end(scope);
   shell_source_operation_end();
   shell_source_operation_restore(previous);
-  if (!prepared)
+}
+
+static bool dep_static_test_observation_valid(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *owner,
+    const shell_dep_doc_t *left, const shell_dep_doc_t *right,
+    unsigned predicates, uint32_t token, uint64_t *used_operands,
+    const uint64_t *used_comparisons,
+    dep_test_observation_inventory_t *inventory) {
+  if (inventory->owner != owner)
+    dep_prepare_test_observations(graph, owner, inventory);
+  if (!inventory->prepared)
     return true;
-  /* A null left operand requests a completeness proof: compare the
-   * grammar's observed occurrences against the already validated edges. */
   if (!left)
-    return !(match.expected_files & ~*used_operands) &&
-           !(match.expected_comparisons & ~*used_comparisons);
-  if (!match.matched)
+    return !(inventory->files & ~*used_operands) &&
+           !(inventory->comparisons & ~*used_comparisons);
+  if (token >= owner->token_count)
     return false;
-  /* A fully static test grammar visits each operand occurrence only once
-   * per observation kind. Dynamic field expansion can share a source span,
-   * and is deliberately excluded by the preparation checks above. */
-  uint64_t bit = UINT64_C(1) << match.matched_token;
-  if (*used_operands & bit)
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_STATIC_TEST_MATCH);
+  uint64_t bit = UINT64_C(1) << token;
+  uint64_t candidates = right ? inventory->comparisons : inventory->files;
+  const unsigned *expected =
+      right ? inventory->comparison_predicates : inventory->file_predicates;
+  if (!(candidates & bit) || expected[token] != predicates ||
+      (*used_operands & bit))
     return false;
+  if (right) {
+    uint32_t other = inventory->right[token];
+    if (right->path != owner->tokens[other] ||
+        right->path_len != owner->token_lens[other])
+      return false;
+  }
   *used_operands |= bit;
   return true;
 }
@@ -27000,20 +27009,22 @@ static bool dep_static_test_observation_valid(
 /* A retained static unary operand or comparison left operand contributes
  * at most one observation of its kind, even without reparsing the expression.
  * Dynamic fields can share a source occurrence. */
-static SHELL_NONNULL(1, 2, 3) bool dep_static_test_operand_occurrence_valid(
-    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc, uint64_t *used) {
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_static_test_operand_occurrence_valid(
+    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *doc, uint64_t *used,
+    uint32_t *token) {
+  *token = UINT32_MAX;
   if (cmd->token_count > SHELL_DEP_MAX_TOKENS || !doc->path ||
       shell_source_argument_has_dynamic_syntax(doc->path, doc->path_len))
     return true;
-  for (uint32_t i = 0; i < cmd->token_count; ++i) {
-    if (cmd->tokens[i] != doc->path || cmd->token_lens[i] != doc->path_len)
-      continue;
-    uint64_t bit = UINT64_C(1) << i;
-    if (*used & bit)
-      return false;
-    *used |= bit;
-    break;
-  }
+  uint32_t i = dep_argv_span_lower_bound(cmd, 0, (uintptr_t)doc->path);
+  if (i == cmd->token_count || cmd->tokens[i] != doc->path ||
+      cmd->token_lens[i] != doc->path_len)
+    return true;
+  uint64_t bit = UINT64_C(1) << i;
+  if (*used & bit)
+    return false;
+  *used |= bit;
+  *token = i;
   return true;
 }
 
@@ -27568,53 +27579,89 @@ static SHELL_NONNULL(1, 2, 3) bool dep_conditional_summary_valid(
   return true;
 }
 
-/* Every retained compound observation must correspond to a primary of the
- * appropriate kind and to its source operands. Short-circuiting can omit
- * observations; it cannot invent a different primary. */
-static SHELL_NONNULL(1, 2, 5) bool dep_compound_file_observation_valid(
-    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *left,
-    const shell_dep_doc_t *right, uint32_t predicates, uint64_t *used) {
+typedef struct {
+  const shell_dep_cmd_t *owner;
+  bool prepared;
   shell_conditional_t condition;
-  if (!dep_reparse_retained_conditional(cmd, &condition))
-    return true;
-  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
-      condition.after != cmd->conditional_expression_length + 6)
-    return false;
-  bool reachable[SHELL_CONDITIONAL_MAX_NODES];
-  dep_mark_potentially_reached_condition_nodes(cmd, &condition, reachable);
-  for (unsigned i = 0; i < condition.count; ++i) {
-    const shell_condition_node_t *node = &condition.nodes[i];
-    if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY)
-      continue;
-    const shell_conditional_primary_t *primary = &node->primary;
-    shell_conditional_predicate_t predicate = primary->predicate;
-    uint32_t expected = 0;
-    if (right && predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
-        predicate <= SHELL_CONDITIONAL_FILE_SAME)
-      expected = (uint32_t)SHELL_FILE_COMPARE_NEWER
-                 << (predicate - SHELL_CONDITIONAL_FILE_NEWER);
-    else if (!right && shell_conditional_file(predicate))
-      expected = (uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
-                 << (predicate - SHELL_CONDITIONAL_FILE_EXISTS);
-    if (!expected || predicates != expected ||
-        primary->operand_count != (right ? 2 : 1))
-      continue;
-    if (primary->operands[0] >= 3 &&
-        left->path ==
-            cmd->conditional_expression + (primary->operands[0] - 3) &&
-        left->path_len == primary->operand_lengths[0] &&
-        (!right || (primary->operands[1] >= 3 &&
-                    right->path == cmd->conditional_expression +
-                                       (primary->operands[1] - 3) &&
-                    right->path_len == primary->operand_lengths[1]))) {
-      uint64_t bit = UINT64_C(1) << (i % 64);
-      if (used[i / 64] & bit)
-        return false;
-      used[i / 64] |= bit;
-      return true;
+  uint16_t primary_indices[SHELL_CONDITIONAL_MAX_NODES];
+  uint16_t primary_count;
+} dep_compound_observation_inventory_t;
+
+/* A filesystem observation must match a reachable primary and its operands. */
+static SHELL_NONNULL(1, 2, 5, 6) bool dep_compound_file_observation_valid(
+    const shell_dep_cmd_t *cmd, const shell_dep_doc_t *left,
+    const shell_dep_doc_t *right, uint32_t predicates, uint64_t *used,
+    dep_compound_observation_inventory_t *inventory) {
+  const shell_conditional_t *condition = &inventory->condition;
+  if (inventory->owner != cmd) {
+    inventory->owner = cmd;
+    inventory->primary_count = 0;
+    inventory->prepared =
+        dep_reparse_retained_conditional(cmd, &inventory->condition);
+    if (inventory->prepared && condition->frame == SHELL_CONDITIONAL_COMPLETE &&
+        condition->after == cmd->conditional_expression_length + 6) {
+      bool reachable[SHELL_CONDITIONAL_MAX_NODES];
+      dep_mark_potentially_reached_condition_nodes(cmd, condition, reachable);
+      /* The parser emits primaries in lexical order. */
+      for (uint16_t i = 0; i < condition->count; ++i) {
+        const shell_condition_node_t *node = &condition->nodes[i];
+        if (reachable[i] && node->operation == SHELL_CONDITION_PRIMARY &&
+            node->primary.operand_count &&
+            (shell_conditional_file(node->primary.predicate) ||
+             (node->primary.predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+              node->primary.predicate <= SHELL_CONDITIONAL_FILE_SAME)))
+          inventory->primary_indices[inventory->primary_count++] = i;
+      }
     }
   }
-  return false;
+  if (!inventory->prepared)
+    return true;
+  if (condition->frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition->after != cmd->conditional_expression_length + 6)
+    return false;
+  uintptr_t base = (uintptr_t)cmd->conditional_expression;
+  uintptr_t address = (uintptr_t)left->path;
+  if (address < base || address - base > cmd->conditional_expression_length)
+    return false;
+  size_t offset = address - base + 3;
+  unsigned lo = 0, hi = inventory->primary_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2;
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_COMPOUND_PRIMARY_MATCH);
+    if (condition->nodes[inventory->primary_indices[mid]].primary.operands[0] <
+        offset)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (lo == inventory->primary_count)
+    return false;
+  unsigned i = inventory->primary_indices[lo];
+  const shell_conditional_primary_t *primary = &condition->nodes[i].primary;
+  shell_conditional_predicate_t predicate = primary->predicate;
+  uint32_t expected = 0;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_COMPOUND_PRIMARY_MATCH);
+  if (right && predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+      predicate <= SHELL_CONDITIONAL_FILE_SAME)
+    expected = (uint32_t)SHELL_FILE_COMPARE_NEWER
+               << (predicate - SHELL_CONDITIONAL_FILE_NEWER);
+  else if (!right && shell_conditional_file(predicate))
+    expected = (uint32_t)SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS
+               << (predicate - SHELL_CONDITIONAL_FILE_EXISTS);
+  if (!expected || predicates != expected ||
+      primary->operand_count != (right ? 2 : 1) ||
+      primary->operands[0] != offset ||
+      left->path_len != primary->operand_lengths[0] ||
+      (right && (primary->operands[1] < 3 ||
+                 right->path !=
+                     cmd->conditional_expression + (primary->operands[1] - 3) ||
+                 right->path_len != primary->operand_lengths[1])))
+    return false;
+  uint64_t bit = UINT64_C(1) << (i % 64);
+  if (used[i / 64] & bit)
+    return false;
+  used[i / 64] |= bit;
+  return true;
 }
 
 /* Require the initial literal filesystem observation independently of
@@ -31376,10 +31423,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   uint64_t used_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
   uint64_t physical_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
   uint64_t resolved_argument_tokens[SHELL_DEP_MAX_NODES] = {0};
+  dep_test_observation_inventory_t test_inventory = {0};
   uint64_t physical_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t physical_test_compare_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_file_operands[SHELL_DEP_MAX_NODES] = {0};
   uint64_t used_test_compare_operands[SHELL_DEP_MAX_NODES] = {0};
+  dep_compound_observation_inventory_t compound_inventory = {0};
   uint64_t used_conditional_observations[SHELL_DEP_MAX_NODES]
                                         [(SHELL_CONDITIONAL_MAX_NODES + 63) /
                                          64] = {{0}};
@@ -33368,14 +33417,17 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           !g->nodes[e->from].cmd.conditional_operand_count)
         ok = dep_compound_file_observation_valid(
             &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL, e->flags,
-            used_conditional_observations[e->from]);
-      if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE)
+            used_conditional_observations[e->from], &compound_inventory);
+      if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE) {
+        uint32_t token;
         ok = dep_static_test_operand_occurrence_valid(
                  &g->nodes[e->from].cmd, &g->nodes[e->to].doc,
-                 &physical_test_file_operands[e->from]) &&
+                 &physical_test_file_operands[e->from], &token) &&
              dep_static_test_observation_valid(
                  g, &g->nodes[e->from].cmd, &g->nodes[e->to].doc, NULL,
-                 e->flags, &used_test_file_operands[e->from], NULL);
+                 e->flags, token, &used_test_file_operands[e->from], NULL,
+                 &test_inventory);
+      }
       if (ok) {
         /* An empty pathname is false without observing the filesystem.
          * Keep unresolved dynamic names conservative. */
@@ -33438,21 +33490,23 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                  &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
                  &g->nodes[right - 1].doc,
                  g->nodes[e->to].file_comparison.predicates,
-                 used_conditional_observations[e->from]);
+                 used_conditional_observations[e->from], &compound_inventory);
       }
       if (ok && g->nodes[e->from].cmd.kind == SHELL_COMMAND_SIMPLE) {
         uint32_t left = index.comparison_left_doc[e->to];
         uint32_t right = index.comparison_right_doc[e->to];
         if (left && right && g->nodes[left - 1].type == SHELL_NODE_DOC &&
-            g->nodes[right - 1].type == SHELL_NODE_DOC)
+            g->nodes[right - 1].type == SHELL_NODE_DOC) {
+          uint32_t token;
           ok = dep_static_test_operand_occurrence_valid(
                    &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
-                   &physical_test_compare_operands[e->from]) &&
+                   &physical_test_compare_operands[e->from], &token) &&
                dep_static_test_observation_valid(
                    g, &g->nodes[e->from].cmd, &g->nodes[left - 1].doc,
                    &g->nodes[right - 1].doc,
-                   g->nodes[e->to].file_comparison.predicates,
-                   &used_test_compare_operands[e->from], NULL);
+                   g->nodes[e->to].file_comparison.predicates, token,
+                   &used_test_compare_operands[e->from], NULL, &test_inventory);
+        }
       }
       break;
     case SHELL_EDGE_FILE_LEFT:
@@ -33702,8 +33756,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           !cmd->group_depth && !index.command_assignment[sole]) {
         if (dep_file_observer_valid(cmd, false) &&
             !dep_static_test_observation_valid(
-                g, cmd, NULL, NULL, 0, &used_test_file_operands[sole],
-                &used_test_compare_operands[sole]))
+                g, cmd, NULL, NULL, 0, UINT32_MAX,
+                &used_test_file_operands[sole],
+                &used_test_compare_operands[sole], &test_inventory))
           dep_validation_error(
               &r, "CMD node %u: missing test filesystem observation", sole);
       }
