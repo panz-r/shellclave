@@ -11361,10 +11361,19 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   // A non-zero helper result represents a violated parser invariant. Returning
   // success here would make libFuzzer discard the finding.
   bool failed = false;
-  auto run_check = [&failed](const char *name, int result) {
+  auto run_check = [&failed, &cmd, span, input](const char *name, int result) {
     if (result) {
       failed = true;
       fprintf(stderr, "shellsplit fuzz invariant failed: %s\n", name);
+    }
+    // Both source views are borrowed, read-only inputs. Check at each
+    // boundary so a later consumer cannot hide an earlier mutation, and
+    // report the responsible operation rather than a secondary parse failure.
+    if (memcmp(span, cmd.data(), cmd.size()) != 0 ||
+        memcmp(input, cmd.data(), cmd.size()) != 0 ||
+        input[cmd.size()] != '\0') {
+      fprintf(stderr, "shellsplit fuzz input modified by: %s\n", name);
+      abort();
     }
   };
   run_check("fast parser", test_fast_parser(span, cmd.size()));
