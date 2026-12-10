@@ -4322,6 +4322,15 @@ bool unknown_compositions_and_repeated_guards(arena &workspace) {
   if (!reject("while test -n \"${X-}\"; do for X in ''; do :; done; done" +
               tail))
     return false;
+  // The documented limit counts source argv bytes, not resolved entry bytes.
+  for (size_t n : {4088u, 4089u, 70000u}) {
+    std::string script =
+        branch("test '" + std::string(n, 'x') + "' = z", false);
+    if (!workspace.limits(script.size() + 8192, limits))
+      return false;
+    if (n == 4088 ? !check(script, nullptr, 0, false) : !reject(script))
+      return false;
+  }
   return true;
 }
 
