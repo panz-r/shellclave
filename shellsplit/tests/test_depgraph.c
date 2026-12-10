@@ -21680,6 +21680,29 @@ TEST(validation_indexes_static_test_matches) {
   pass_count++;
 }
 
+TEST(validation_rejects_pipe_across_redirected_list_stages) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {"cat >a; cat <b", "cat >a; cat; cat <b"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t from = find_nth_cmd(&graph, 0), to = find_nth_cmd(&graph, j + 1);
+    ASSERT(from < graph.node_count && to < graph.node_count);
+    ASSERT(graph.edge_count < SHELL_DEP_MAX_EDGES);
+    graph.edges[graph.edge_count++] =
+        (shell_dep_edge_t){.from = from,
+                           .to = to,
+                           .type = SHELL_EDGE_PIPE,
+                           .dir = SHELL_DIR_FORWARD,
+                           .source_fd = 1,
+                           .target_fd = 0};
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("cat | { cat; cat; }; cat", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21692,6 +21715,7 @@ int main(int argc, char **argv) {
   RUN(validation_reuses_conditional_node_grammar);
   RUN(validation_indexes_compound_primary_matches);
   RUN(validation_indexes_static_test_matches);
+  RUN(validation_rejects_pipe_across_redirected_list_stages);
   RUN(validation_compound_initial_read_independent);
   RUN(validation_reached_case_selector_read_completeness);
   RUN(validation_redirected_test_argument_reads);
