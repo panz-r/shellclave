@@ -52,11 +52,11 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   process_substitution_multiple.txt
   quoted_heredoc.txt
   sair_affix_relations.txt
-  sair_ambiguous_predicate.txt
   sair_conditional_transfer.txt
   sair_constant_arithmetic.txt
-  sair_correlated_selectors.txt
   sair_dynamic_header.txt
+  sair_correlated_selectors.txt
+  sair_discovered_values.txt
   sair_dynamic_predicate.txt
   sair_elif_break_both.txt
   sair_nested_replay.txt

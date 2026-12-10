@@ -1,0 +1,1 @@
+for file in a b; do if test "${MODE:-default}" = build; then cat "build/$file"; elif test "p/${MODE-default}/s" = p/test/s; then cat "test/$file"; else cat "other/$file"; fi; done
