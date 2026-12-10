@@ -4143,10 +4143,15 @@ static shell_error_t shell_list_validate_substitutions(
           span->body_end = token.position;
           span->end = cases.closed_case ? token.position
                                         : token.position + token.length;
-          span->case_terminated = cases.closed_case ||
-                                  (cases.case_terminator && token.length == 2 &&
-                                   input[token.position] == ';' &&
-                                   input[token.position + 1] == ';');
+          size_t token_end = token.position + token.length;
+          size_t second = shell_source_skip_inline_continuations(
+              input, token_end, token.position + 1);
+          span->case_terminated =
+              cases.closed_case ||
+              (cases.case_terminator && input[token.position] == ';' &&
+               second < token_end && input[second] == ';' &&
+               shell_source_skip_inline_continuations(input, token_end,
+                                                      second + 1) == token_end);
           loops->arm_indices[owner] = SIZE_MAX;
         }
         if (cases.closed_case) {

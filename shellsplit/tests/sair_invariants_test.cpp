@@ -3664,6 +3664,29 @@ bool operation_ownership(arena &workspace) {
   return true;
 }
 
+bool source_journal_validation(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const std::string continued = "case x in x) : ;\\\n; esac";
+  if (shell_dep_graph_parse_with_abstract_predicates(
+          continued.data(), continued.size(), "/workspace", &limits, nullptr, 0,
+          &graph) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid ||
+      graph.sair_operation_count != 4 ||
+      graph.sair_operations[3].kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+    return fail("continued case terminator", continued);
+  const char *fallthrough[] = {"case x in x) : ;\\\n;& y) : ;; esac",
+                               "case x in x) : ;\\\n& y) : ;; esac"};
+  for (const char *source : fallthrough)
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            source, strlen(source), "/workspace", &limits, nullptr, 0,
+            &graph) == SHELL_DEP_OK)
+      return fail("continued fallthrough admitted", source);
+  return true;
+}
+
 bool loop_history_validation(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
@@ -4011,6 +4034,7 @@ int main() {
       !case_operations(workspace) || !extended_case_dispatch(workspace) ||
       !retained_case_operations(workspace) || !operation_ownership(workspace) ||
       !loop_history_validation(workspace) ||
+      !source_journal_validation(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
