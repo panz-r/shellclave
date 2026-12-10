@@ -31,6 +31,9 @@ struct literal_piece {
 enum {
   SHELL_HEREDOC_PIECE_FACTOR =
       2 * (sizeof(literal_piece_t) + _Alignof(literal_piece_t) - 1),
+  /* At most one queue entry per document declaration. Allow arbitrary
+   * alignment, independently of the printer piece reservations. */
+  SHELL_HEREDOC_PENDING_FACTOR = 64,
 };
 
 #endif

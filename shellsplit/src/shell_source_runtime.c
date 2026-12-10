@@ -28,6 +28,7 @@ static _Thread_local bool default_index_borrowed;
  * does not inspect source bytes. */
 bool shell_source_workspace_size(size_t length, size_t *size) {
   const size_t factor = SHELL_HEREDOC_PIECE_FACTOR +
+                        SHELL_HEREDOC_PENDING_FACTOR +
                         SHELL_SOURCE_VALUE_SCRATCH_FACTOR +
                         sizeof(shell_source_array_boundary_t) + 64;
   *size = 0;
