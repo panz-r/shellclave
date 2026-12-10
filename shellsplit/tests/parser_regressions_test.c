@@ -2086,6 +2086,58 @@ static bool truncated_pipeline_open_first_range(void) {
   return true;
 }
 
+/* Received EOF in an unfinished parenthesized group is a supported
+ * diagnostic boundary. Closed child descriptors are private normalization
+ * input even though the public result cannot retain them without a parent. */
+static bool diagnostic_open_parent_pipeline_metadata(void) {
+  static const struct {
+    const char *complete;
+    uint32_t retained_groups, index, negations;
+    shell_pipeline_time_mode_t time_mode;
+  } cases[] = {
+      {"(! { a; } | b)", 0, 1, 1, SHELL_PIPE_TIME_NONE},
+      {"(time -p { a; } | b)", 0, 1, 0, SHELL_PIPE_TIME_POSIX},
+      {"(! a | (b); c)", 0, 1, 0, SHELL_PIPE_TIME_NONE},
+      {"(time -p a | { b; }; c)", 0, 1, 0, SHELL_PIPE_TIME_NONE},
+      {"(! ! { a; } |& b | c)", 0, 2, 2, SHELL_PIPE_TIME_NONE},
+      {"(a | if time; then :; fi)", 0, 1, 0, SHELL_PIPE_TIME_DEFAULT},
+      {"(time -p ! { a; } <<<x | b)", 0, 1, 1, SHELL_PIPE_TIME_POSIX},
+      {"(:); (! (a) | b)", 1, 2, 1, SHELL_PIPE_TIME_NONE},
+      {"(! { a; } | (b); c)", 0, 1, 0, SHELL_PIPE_TIME_NONE},
+      {"(! { a; } | b; c)", 0, 2, 0, SHELL_PIPE_TIME_NONE},
+      {"(time -p { a; } | b; c)", 0, 2, 0, SHELL_PIPE_TIME_NONE},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    const char *source = cases[i].complete;
+    size_t length = strlen(source);
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    shell_parse_result_t complete, prefix;
+    CHECK(shell_parse_fast(source, length, &limits, &complete) == SHELL_OK);
+    CHECK(cases[i].index < complete.count);
+    CHECK(complete.cmds[cases[i].index].pipeline_negation_count ==
+              cases[i].negations &&
+          complete.cmds[cases[i].index].pipeline_time_mode ==
+              cases[i].time_mode);
+    limits.strict_mode = false;
+    CHECK(shell_parse_fast(source, length - 1, &limits, &prefix) == SHELL_OK);
+    CHECK(prefix.count == complete.count &&
+          prefix.group_count == cases[i].retained_groups &&
+          prefix.case_clause_count == 0);
+    for (uint32_t j = 0; j < complete.count; ++j) {
+      const shell_range_t *a = &complete.cmds[j], *b = &prefix.cmds[j];
+      if (memcmp(a, b, sizeof(*a)) != 0) {
+        fprintf(stderr, "diagnostic compound range %u: %s\n", j, source);
+        CHECK(false);
+      }
+    }
+    for (uint32_t j = 0; j < prefix.group_count; ++j)
+      CHECK(memcmp(&complete.groups[j], &prefix.groups[j],
+                   sizeof(complete.groups[j])) == 0);
+  }
+  return true;
+}
+
 static bool diagnostic_completed_heredoc_prefix(void) {
   static const char source[] = "cat <<'Q'\n$X\nQ\ncat <<'R'\n";
   shell_parse_result_t result;
@@ -14732,6 +14784,8 @@ int main(void) {
       {"truncated pipeline open successor", truncated_pipeline_open_successor},
       {"truncated pipeline open first range",
        truncated_pipeline_open_first_range},
+      {"diagnostic open parent pipeline metadata",
+       diagnostic_open_parent_pipeline_metadata},
       {"diagnostic completed heredoc prefix",
        diagnostic_completed_heredoc_prefix},
       {"diagnostic unfinished heredoc body",
