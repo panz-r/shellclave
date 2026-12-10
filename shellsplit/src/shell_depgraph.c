@@ -29264,11 +29264,33 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
 
 /* CWD identities are interned strings, not just terminated slices. The
  * caller has checked the fixed pool bound and its terminating NUL. */
+/* A unique pool can contain at most one empty entry; every other entry
+ * occupies at least two bytes. Allow one final duplicate empty entry for
+ * the rejecting lookup. Compact ordinal keys also avoid reserving an AVL
+ * node for every byte of the pool. */
+enum { DEP_VALIDATION_CWD_ENTRIES = SHELL_DEP_CWD_BUF_SIZE / 2 + 1 };
+typedef struct {
+  uint16_t offset, length;
+} dep_validation_cwd_entry_t;
+typedef struct {
+  const shell_dep_cwd_buf_t *pool;
+  dep_validation_cwd_entry_t entries[DEP_VALIDATION_CWD_ENTRIES];
+} dep_validation_cwd_index_t;
+
+_Static_assert(SHELL_DEP_CWD_BUF_SIZE <= UINT16_MAX,
+               "CWD entry length fits the validation index");
+
 static SHELL_NONNULL(1, 3) int dep_cwd_entry_compare(const void *context,
-                                                     uint32_t offset,
-                                                     const void *key) {
-  const shell_dep_cwd_buf_t *pool = context;
-  return strcmp(pool->data + offset, key);
+                                                     uint32_t ordinal,
+                                                     const void *pending) {
+  const dep_validation_cwd_index_t *index = context;
+  const dep_token_t *key = pending;
+  const dep_validation_cwd_entry_t *entry = &index->entries[ordinal];
+  uint32_t length = entry->length;
+  if (length != key->len)
+    return length < key->len ? -1 : 1;
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CWD_PAYLOAD_COMPARE);
+  return memcmp(index->pool->data + entry->offset, key->start, length);
 }
 
 /* Complete graphs contain normalized lexical CWD identities. An empty
@@ -29307,16 +29329,26 @@ static SHELL_NONNULL(1) bool dep_cwd_pool_normalized(
 
 static SHELL_NONNULL(1) bool dep_cwd_pool_unique(
     const shell_dep_cwd_buf_t *pool) {
-  shell_avl_node_t entries[SHELL_DEP_CWD_BUF_SIZE];
-  uint32_t root = 0;
+  shell_avl_node_t entries[DEP_VALIDATION_CWD_ENTRIES];
+  dep_validation_cwd_index_t index;
+  index.pool = pool;
+  uint32_t root = 0, count = 0;
   for (uint32_t offset = 0; offset < pool->len;) {
+    if (count == DEP_VALIDATION_CWD_ENTRIES)
+      return false;
     uint32_t match = 0;
     const char *entry = pool->data + offset;
-    root = shell_avl_insert(entries, root, offset + 1, SHELL_DEP_CWD_BUF_SIZE,
-                            dep_cwd_entry_compare, pool, entry, &match);
-    if (match != offset + 1)
+    uint32_t length = (uint32_t)strlen(entry);
+    index.entries[count] =
+        (dep_validation_cwd_entry_t){(uint16_t)offset, (uint16_t)length};
+    dep_token_t key = {entry, length};
+    uint32_t candidate = ++count;
+    root =
+        shell_avl_insert(entries, root, candidate, DEP_VALIDATION_CWD_ENTRIES,
+                         dep_cwd_entry_compare, &index, &key, &match);
+    if (match != candidate)
       return false;
-    offset += (uint32_t)strlen(entry) + 1;
+    offset += length + 1;
   }
   return true;
 }
