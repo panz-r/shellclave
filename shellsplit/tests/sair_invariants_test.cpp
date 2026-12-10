@@ -3303,8 +3303,8 @@ bool case_operations(arena &workspace) {
   const char *rejected[] = {
       "case \"$MODE\" in build) cat p/a ;& *) cat p/b ;; esac",
       "case \"$MODE\" in build) cat p/a ;;& *) cat p/b ;; esac",
-      "case \"$MODE\" in b?) cat p/a ;; *) cat p/b ;; esac",
-      "case \"$MODE\" in [ab]) cat p/a ;; *) cat p/b ;; esac",
+      "case \"$MODE\" in [a-z]) cat p/a ;; *) cat p/b ;; esac",
+      "case \"$MODE\" in [[:alpha:]]) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in $PATTERN) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in build) : ;; *) if true; then : ;; esac",
       "case \"$MODE\" in build) : ;; esac > p/out",
@@ -3387,6 +3387,11 @@ bool extended_case_dispatch(arena &workspace) {
     const char *source, *value, *path;
   };
   const example examples[] = {
+      {"case \"$MODE\" in a*?*[bc]) cat p/yes ;; *) cat p/no ;; esac", "axc",
+       "p/yes"},
+      {"case \"$MODE\" in a*?*[bc]) cat p/yes ;; *) cat p/no ;; esac", "ac",
+       "p/no"},
+      {"case \"$MODE\" in ?) cat p/no ;; *) cat p/yes ;; esac", "", "p/yes"},
       {"case \"$MODE\" in b*) cat p/yes ;; *) cat p/no ;; esac", "build",
        "p/yes"},
       {"case \"$MODE\" in *ild) cat p/yes ;; *) cat p/no ;; esac", "build",
@@ -3457,7 +3462,7 @@ bool extended_case_dispatch(arena &workspace) {
   if (parse(split) == SHELL_DEP_OK || graph.node_count ||
       graph.sair_operation_count)
     return fail("finite selector chose inconsistent arms", split);
-  const std::string bad = "case x in *) cat p/yes ;; a?b) cat p/no ;; esac";
+  const std::string bad = "case x in *) cat p/yes ;; [a-z]) cat p/no ;; esac";
   if (parse(bad) == SHELL_DEP_OK || graph.node_count ||
       graph.sair_operation_count)
     return fail("unsupported skipped pattern accepted", bad);
