@@ -190,7 +190,35 @@ bool extra_words(arena &workspace) {
     ex.assign("y", "");
     ex.command({"echo", "", v});
   }
-  return generated(ex, workspace, true);
+  if (!generated(ex, workspace, true))
+    return false;
+
+  // Physical line continuations do not change a scalar identifier. Use two
+  // equal-length names to exercise logical byte ordering in the binding AVL
+  // tree, as well as a shorter name and both argument-resolution paths.
+  example continued;
+  continued.source =
+      "for item in a b; do for itam in c; do for i in d; do "
+      "cat $it\\\nem ${i\\\ntam} \"$\\\nitem\" \"${\\\nitam}suffix\" "
+      "\"p/${it\\\nem}/${it\\\nam}/$i\" \"$\\\n{item\\\n}\"; "
+      "done; done; done";
+  for (const std::string v : {"a", "b"}) {
+    continued.assign("item", v);
+    continued.assign("itam", "c");
+    continued.assign("i", "d");
+    continued.command({"cat", v, "c", v, "csuffix", "p/" + v + "/c/d", v});
+  }
+  if (!generated(continued, workspace, true))
+    return false;
+  // Continuation removal is not a license to invent a binding or interpret
+  // special parameters as ordinary scalar names.
+  shell_dep_limits_t limits;
+  if (!workspace.limits(256, limits))
+    return false;
+  return expect_status("for item in a; do cat \"$it\\\nunknown\"; done", limits,
+                       SHELL_DEP_EPARSE) &&
+         expect_status("for item in a; do cat \"$\\\n?\"; done", limits,
+                       SHELL_DEP_EPARSE);
 }
 bool next_boundaries(arena &workspace) {
   // Empty list does not overwrite the outer binding; a reached inner break
@@ -2051,7 +2079,11 @@ int main() {
     auto patterns = sair_test::generate_pattern_replacements(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::generated(patterns, workspace, true) ||
+    auto continued_names = sair_test::generate_continued_names(
+        static_cast<uint8_t>(form), static_cast<uint8_t>(form),
+        static_cast<uint8_t>(form % 9));
+    if (!sair_test::generated(continued_names, workspace, true) ||
+        !sair_test::generated(patterns, workspace, true) ||
         !sair_test::generated(dynamic, workspace, true) ||
         !sair_test::generated(signed_numeric, workspace, true) ||
         !sair_test::generated(stars, workspace, true) ||
@@ -2072,6 +2104,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (3328 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (3584 generated cases and fixed boundaries)");
   return 0;
 }

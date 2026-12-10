@@ -837,6 +837,42 @@ inline example generate(uint8_t form, uint8_t values, uint8_t counts) {
   return ex;
 }
 
+/* Insert physical continuations only at logical identifier boundaries.
+ * The expected argv and assignments are generated from the logical names
+ * and values, not from either parser's reported source spans. */
+inline example generate_continued_names(uint8_t form, uint8_t values,
+                                        uint8_t counts) {
+  static const char *const pool[] = {"a", "p/b", "z-c", "", "a b", "*", "$x"};
+  bool bare = form & 1;
+  size_t nvalues = bare ? 3 : sizeof(pool) / sizeof(*pool);
+  std::string first = pool[values % nvalues];
+  std::string second = pool[(values + 1) % nvalues];
+  std::string inner = pool[(values + 2) % nvalues];
+  auto reference = [&](const std::string &name, bool braced, unsigned choice) {
+    std::string word = braced ? "${" + name + "}" : "$" + name;
+    size_t positions = word.size() - (braced ? 1 : 0);
+    word.insert(1 + choice % positions, (form & 2) ? "\\\n\\\n" : "\\\n");
+    return word;
+  };
+  std::string a = reference("item", form & 4, form >> 3);
+  std::string b = reference("itam", form & 8, counts);
+  std::string combined = "p/" + reference("item", true, counts >> 2) + "/" +
+                         reference("itam", true, form) + ".c";
+  auto field = [&](const std::string &word) {
+    return bare ? word : "\"" + word + "\"";
+  };
+  example ex;
+  ex.source = "for item in " + quote(first) + " " + quote(second) +
+              "; do for itam in " + quote(inner) + "; do cat " + field(a) +
+              " " + field(b) + " " + field(combined) + "; done; done";
+  for (const auto &v : {first, second}) {
+    ex.assign("item", v);
+    ex.assign("itam", inner);
+    ex.command({"cat", v, inner, "p/" + v + "/" + inner + ".c"});
+  }
+  return ex;
+}
+
 /* Independently enumerate the new bounded forms. Every generated source
  * starts with a literal for, and its expected visits are determined by the
  * selector, not by inspecting the lowerer's spans or assignment table. */
