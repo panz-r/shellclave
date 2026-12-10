@@ -20954,6 +20954,7 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
       /* A decimal length always has at least one byte, regardless of
        * the locale-dependent character count. */
       nonempty = true;
+      constraint->decimal_nonzero = kind == SHELL_DEP_SCALAR_NONEMPTY;
     } else if (parameter.op == 'D') {
       if (kind == SHELL_DEP_SCALAR_NULLISH)
         return SHELL_DEP_SCALAR_EXACT;

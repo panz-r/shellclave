@@ -564,6 +564,18 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
                                        (uint32_t)middle_length};
   if (c->middle_nonempty && !middle.value_len)
     return false;
+  if (c->transform == 'L') {
+    /* Character count is locale-dependent, but its canonical decimal
+     * spelling is not. Never claim its exact magnitude from presence. */
+    if (!middle.value_len || (middle.value[0] == '0' &&
+                              (c->decimal_nonzero || middle.value_len != 1)))
+      return false;
+    if (!shell_source_work_charge(middle.value_len))
+      return true;
+    for (size_t i = 0; i < middle.value_len; ++i)
+      if (!shell_ascii_digit((unsigned char)middle.value[i]))
+        return false;
+  }
   if (c->finite) {
     unsigned possible = test_selector_outcomes(c);
     return ((possible & SHELL_TEST_TRUE) &&

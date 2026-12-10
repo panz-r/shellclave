@@ -1718,7 +1718,8 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * literal alternate selectors and nullish non-colon defaults have a finite
  * two-value domain. Identical literal transformations preserve correlation
  * even without entry facts, including identical total composed expressions.
- * Finite selectors compare all feasible
+ * Abstract scalar lengths are canonical decimal strings and exclude zero
+ * when the scalar is known nonempty. Finite selectors compare all feasible
  * pairs, correlating choices only for the same scalar and operator. A default
  * fallback is included in exclusion proofs.
  * Partial operands are restricted to the

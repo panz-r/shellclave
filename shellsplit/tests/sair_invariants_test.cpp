@@ -4155,6 +4155,10 @@ bool abstract_operand_compositions(arena &workspace) {
   if (!workspace.limits(8192, limits))
     return false;
   shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
   const shell_dep_entry_scalar_t exact = {
       "X", "abc", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
   auto branch = [](const std::string &guard, bool truth = true) {
@@ -4202,6 +4206,9 @@ bool abstract_operand_compositions(arena &workspace) {
       {branch("test -n \"label: ${X-}\""), nullptr},
       {branch("test \"port: ${X-}\" = bad", false), nullptr},
       {branch("test \"${X-a}${Y+b}\" = \"${X-a}${Y+b}\""), nullptr},
+      {branch("test \"${#X}\" = bogus", false), &present},
+      {branch("test \"${#X}\" = 01", false), &present},
+      {branch("test \"${#X}\" = 0", false), &nonempty},
       {"case \"${X-} / ${Y-}\" in ?*) cat p/yes;; *) cat p/no;; esac", nullptr},
   };
   const char *samples[] = {nullptr, "", "a", "-n", "=", "a b", "*"};
@@ -4209,6 +4216,10 @@ bool abstract_operand_compositions(arena &workspace) {
     if (!check(f.script, f.fact, f.fact ? 1 : 0, true))
       return false;
     for (const char *x : samples) {
+      if (f.fact &&
+          ((f.fact->kind == SHELL_DEP_SCALAR_PRESENT && !x) ||
+           (f.fact->kind == SHELL_DEP_SCALAR_NONEMPTY && (!x || !*x))))
+        continue;
       if (f.fact && f.fact->kind == SHELL_DEP_SCALAR_EXACT)
         x = f.fact->value;
       for (const char *y : samples) {
@@ -4249,6 +4260,18 @@ bool abstract_operand_compositions(arena &workspace) {
         std::string("case ${X-}${Y-} in ?*) cat p/yes;; *) cat p/no;; esac")})
     if (!reject(script))
       return false;
+  if (!reject(branch("test \"${#X}\" = 0"), &present) ||
+      !reject(branch("test -n \"p${#X}${Y-}\"")))
+    return false;
+  // The precision proof is tied to the caller's entry assumptions.
+  auto weakened = nonempty;
+  const std::string length = branch("test \"${#X}\" = 0", false);
+  if (!check(length, &weakened, 1, true))
+    return false;
+  weakened.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("weakened length proof accepted", length);
+
   // Explicit fallback may retain both arms, but may not claim an exact
   // reached sequence or borrow discarded entry assumptions.
   const std::string ambiguous = branch("test -n \"${X-}${Y-}\"");
