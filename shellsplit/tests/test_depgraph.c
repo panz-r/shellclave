@@ -21056,6 +21056,74 @@ resolve_many_graph_paths(const shell_expand_word_request_t *request,
   return SHELL_EXPAND_RESOLVED;
 }
 
+/* The resolver classifies the original word once. Its immutable source span
+ * must not be reclassified independently for every resolved pathname. */
+TEST(resolved_argument_field_publication_scaling) {
+  static shell_dep_graph_t graph;
+  char source[4103];
+  memcpy(source, "cat ", 4);
+  memset(source + 4, 'a', 4096);
+  memcpy(source + 4100, "$x", 3);
+  many_resolved_paths_t paths = {0};
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t first_work = 0;
+#endif
+  for (unsigned fields = 1; fields <= 64; fields *= 64) {
+    size_t at = 0;
+    memcpy(paths.payload + at, "4098:", 5);
+    at += 5;
+    memset(paths.payload + at, 'a', 4096);
+    at += 4096;
+    memcpy(paths.payload + at, "/a,", 3);
+    at += 3;
+    for (unsigned i = 1; i < fields; ++i) {
+      memcpy(paths.payload + at, "2:/b,", 5);
+      at += 5;
+    }
+    paths.length = at;
+    paths.calls = 0;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(shell_dep_graph_parse_resolved(
+               source, strlen(source), "/base", &limits, &graph,
+               resolve_many_graph_paths, &paths, NULL) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    size_t work = shellsplit_test_source_scan_work();
+    if (fields == 1)
+      first_work = work;
+    else
+      ASSERT(work <= first_work + 4096);
+#endif
+    ASSERT(paths.calls == 1 && graph.status == 0);
+    unsigned seen = 0, args = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE)
+        continue;
+      ASSERT(node->doc.flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
+      ASSERT(!(node->doc.flags & SHELL_DEP_DOC_FLAG_DYNAMIC_NAME));
+      ASSERT(node->doc.path == source + 4 && node->doc.path_len == 4098);
+      ASSERT(node->doc.cwd_known && node->doc.cwd_absolute);
+      ASSERT_STR_EQ(get_cwd_str(&graph, node->doc.cwd_offset), "/base");
+      if (seen == 0) {
+        ASSERT(node->doc.value == paths.payload + 5);
+        ASSERT(node->doc.value_len == 4098);
+      } else {
+        ASSERT_STRN_EQ(node->doc.value, node->doc.value_len, "/b");
+      }
+      ++seen;
+    }
+    for (uint32_t i = 0; i < graph.edge_count; ++i)
+      args += graph.edges[i].type == SHELL_EDGE_ARG;
+    ASSERT(seen == fields && args == fields);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21077,6 +21145,7 @@ int main(int argc, char **argv) {
   RUN(loop_reuses_immutable_segment_plans);
   RUN(validation_shared_cwd_reference_bounds);
   RUN(cwd_multiple_parent_transition_scaling);
+  RUN(resolved_argument_field_publication_scaling);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);

@@ -3584,17 +3584,22 @@ static SHELL_NONNULL(1, 5, 8) bool dep_add_argument_document(
     return false;
   }
   uint32_t document = graph->node_count++;
-  dep_init_file_document(&graph->nodes[document], source->start, source->len);
-  shell_dep_doc_t *doc = &graph->nodes[document].doc;
-  doc->cwd_offset = command->cwd_known ? command->cwd_offset : 0;
-  doc->cwd_known = command->cwd_known;
-  doc->cwd_absolute = command->cwd_absolute;
-  if (decoded) {
-    doc->value = decoded;
-    doc->value_len = decoded_length;
-    doc->flags = (uint8_t)((doc->flags & ~SHELL_DEP_DOC_FLAG_DYNAMIC_NAME) |
-                           SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
-  }
+  shell_dep_node_t *node = &graph->nodes[document];
+  node->type = SHELL_NODE_DOC;
+  node->execution_ordinal = 0;
+  /* Resolved records already have an authoritative name classification.
+   * Do not scan the same source word again for every expanded field. */
+  node->doc = (shell_dep_doc_t){
+      .kind = SHELL_DOC_FILE,
+      .path = source->start,
+      .path_len = source->len,
+      .flags = decoded ? SHELL_DEP_DOC_FLAG_RESOLVED_PATH
+                       : dep_file_name_flags(source->start, source->len),
+      .value = decoded,
+      .value_len = decoded_length,
+      .cwd_offset = command->cwd_known ? command->cwd_offset : 0,
+      .cwd_known = command->cwd_known,
+      .cwd_absolute = command->cwd_absolute};
   dep_init_edge(&graph->edges[graph->edge_count++], owner, document,
                 SHELL_EDGE_ARG, SHELL_DIR_UNDIR, SHELL_DEP_FD_NONE,
                 SHELL_DEP_FD_NONE);
