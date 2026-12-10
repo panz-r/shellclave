@@ -27466,6 +27466,51 @@ static bool dep_test_argument_reads_complete(const char *word, size_t length) {
          !shell_source_scratch_exhausted();
 }
 
+/* The first primary of an isolated compound is evaluated before any
+ * Boolean choice. Its direct ordinary scalar reads form a lower bound even
+ * when later primaries can be pruned by correlated facts or unknown status.
+ * Do not turn the entire conservative reachability walk into a completeness
+ * requirement. Limit this proof to side-effect-free, single-field words. */
+static bool dep_compound_first_reads(const shell_dep_cmd_t *cmd,
+                                     dep_parameter_read_replay_t *replay) {
+  shell_conditional_t condition;
+  if (!dep_reparse_retained_conditional(cmd, &condition) ||
+      condition.frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition.after != cmd->conditional_expression_length + 6)
+    return false;
+  unsigned n = condition.root;
+  while (condition.nodes[n].operation != SHELL_CONDITION_PRIMARY)
+    n = condition.nodes[n].left;
+  const shell_conditional_primary_t *p = &condition.nodes[n].primary;
+  if (shell_conditional_numeric(p->predicate))
+    return false;
+  bool presence = p->predicate == SHELL_CONDITIONAL_VARIABLE_SET;
+  for (unsigned side = 0; side < p->operand_count; ++side) {
+    size_t offset = p->operands[side], length = p->operand_lengths[side];
+    if (offset < 3 || offset - 3 > cmd->conditional_expression_length ||
+        length > cmd->conditional_expression_length - (offset - 3))
+      return false;
+    const char *word = cmd->conditional_expression + offset - 3;
+    if (presence) {
+      if (!dep_logical_env_name_valid(word, length) ||
+          !dep_loop_scalar_name_allowed(word, length))
+        return false;
+      dep_match_parameter_read(word, length, replay);
+    } else {
+      shell_source_operation_begin(word, length);
+      bool proved = dep_test_argument_reads_complete(word, length) &&
+                    shell_conditional_visit_parameters(
+                        word, length, dep_match_parameter_read, replay) &&
+                    !shell_source_work_exhausted() &&
+                    !shell_source_scratch_exhausted();
+      shell_source_operation_end();
+      if (!proved)
+        return false;
+    }
+  }
+  return true;
+}
+
 /* Called only after endpoint, name and operand metadata have been checked.
  * Separate roots allow the same logical name at different owners. Each
  * retained observation document has exactly one ENV_READ edge. */
@@ -27535,6 +27580,18 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
         !index->command_assignment[i] && !index->unowned_assignment &&
         !(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC);
     if (compound) {
+      if (i == entry_command && !cmd->has_redirections && !cmd->group_depth &&
+          !index->command_assignment[i] && !index->unowned_assignment &&
+          !(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC)) {
+        uint16_t first_remaining[SHELL_DEP_MAX_NODES];
+        memcpy(first_remaining, remaining, sizeof(first_remaining));
+        dep_parameter_read_replay_t first = replay;
+        first.remaining = first_remaining;
+        if (dep_compound_first_reads(cmd, &first) &&
+            first.matched != first.expected)
+          dep_validation_error(
+              result, "CMD node %u: missing first compound parameter read", i);
+      }
       proved = dep_visit_compound_reads(cmd, dep_match_parameter_read, &replay);
       count = 0;
     }
