@@ -52,10 +52,13 @@ typedef struct {
   size_t length, count, display_length;
   const char *first;
   size_t first_length;
-  bool resolved;
-  bool dynamic;
+  bool resolved : 1;
+  bool dynamic : 1;
   /* Set by bounded-loop binding decoding; not a callback-resolution fact. */
-  bool loop_plain;
+  bool loop_plain : 1;
+  /* A lowered single-field value is classified during display measurement. */
+  bool loop_path_known : 1;
+  bool loop_path : 1;
   /* Private SAIR one-field abstract value. Zero for all concrete/resolver
    * values. If nonzero, resolved is false and byte spans are NULL/zero. */
   shell_dep_scalar_fact_kind_t abstract_kind;

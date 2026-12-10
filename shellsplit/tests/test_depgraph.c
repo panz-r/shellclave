@@ -21126,6 +21126,58 @@ TEST(resolved_argument_field_publication_scaling) {
   pass_count++;
 }
 
+static void make_shared_argument_source(char *source, unsigned refs) {
+  size_t at = 9;
+  memcpy(source, "for x in ", at);
+  memset(source + at, 'a', 8192);
+  source[at + 8191] = '/';
+  at += 8192;
+  memcpy(source + at, "; do cat", 8);
+  at += 8;
+  for (unsigned r = 0; r < refs; ++r) {
+    memcpy(source + at, " \"$x\"", 5);
+    at += 5;
+  }
+  memcpy(source + at, "; done", 7);
+}
+
+TEST(loop_shared_argument_path_classification) {
+  static shell_dep_graph_t graph;
+  char source[9216];
+  for (unsigned refs = 1; refs <= 32; refs *= 32) {
+    make_shared_argument_source(source, refs);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(parse(source, &graph) == SHELL_DEP_OK && graph.status == 0);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    ASSERT(shellsplit_test_metadata_work(
+               SHELLSPLIT_TEST_WORK_ARGUMENT_PATH_CLASSIFICATION) == 1);
+#endif
+    unsigned files = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE)
+        continue;
+      ASSERT(node->doc.value == graph.scalar_assignments[0].value);
+      ASSERT(node->doc.value_len == 8192);
+      ++files;
+    }
+    ASSERT(files == refs && shell_dep_graph_validate(&graph).valid);
+  }
+  /* Dot, empty, whitespace, and ANSI-C truncation retain their original
+   * pathname classification. Composed values also use the prepared fact. */
+  const char *literal =
+      "for x in . '' 'a b' $'a\\0/b' /a; do cat \"$x\" \"pre$x\"; done";
+  ASSERT(parse(literal, &graph) == SHELL_DEP_OK);
+  unsigned files = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    files += graph.nodes[i].type == SHELL_NODE_DOC &&
+             graph.nodes[i].doc.kind == SHELL_DOC_FILE;
+  ASSERT(files == 4 && shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21148,6 +21200,7 @@ int main(int argc, char **argv) {
   RUN(validation_shared_cwd_reference_bounds);
   RUN(cwd_multiple_parent_transition_scaling);
   RUN(resolved_argument_field_publication_scaling);
+  RUN(loop_shared_argument_path_classification);
   RUN(recursive_stream_frame_reinitialization);
   RUN(graph_initialization_without_bulk_clear);
   RUN(startup_candidate_join_propagation);

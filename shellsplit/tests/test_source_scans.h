@@ -151,6 +151,7 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_PIPE_PUBLICATION,
   /* Preparation of an immutable bounded-loop segment plan. */
   SHELLSPLIT_TEST_WORK_LOOP_BODY_PREPARATION,
+  SHELLSPLIT_TEST_WORK_ARGUMENT_PATH_CLASSIFICATION,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

@@ -61,6 +61,7 @@
     shell_source_work_charge(1);                                               \
     shellsplit_test_metadata_charge(kind);                                     \
   } while (0)
+#define DEP_METADATA_EVENT(kind) shellsplit_test_metadata_charge(kind)
 #define DEP_TRACE(kind, outcome) shellsplit_test_trace(kind, outcome)
 /* The position of an access kind's bit, for a decision event: at most 31, and
  * 31 for no bit or one that high. */
@@ -70,6 +71,7 @@
        : 31u)
 #else
 #define DEP_METADATA_WORK(kind) ((void)shell_source_work_charge(1))
+#define DEP_METADATA_EVENT(kind) ((void)0)
 #define DEP_TRACE(kind, outcome) ((void)0)
 #endif
 
@@ -19132,17 +19134,20 @@ static SHELL_NONNULL(2, 3) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-static SHELL_NONNULL(1) void dep_for_measure_display(
-    shell_dep_word_value_t *word, bool *plain) {
-  bool inert = true;
+static SHELL_NONNULL(1) bool dep_for_measure_display(
+    shell_dep_word_value_t *word) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_ARGUMENT_PATH_CLASSIFICATION);
+  bool inert = true, path = false, nul_free = true;
   for (size_t i = 0; i < word->first_length; ++i) {
     unsigned char byte = (unsigned char)word->first[i];
     word->display_length += shell_expand_display_byte_plain(byte) ? 1 : 4;
-    if (plain)
-      inert &= dep_for_unquoted_byte_is_inert(byte);
+    path |= byte == '/' || byte == '.';
+    nul_free &= byte != 0;
+    inert &= dep_for_unquoted_byte_is_inert(byte);
   }
-  if (plain)
-    *plain = inert;
+  word->loop_path_known = true;
+  word->loop_path = path && nul_free;
+  return inert;
 }
 
 static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
@@ -19186,7 +19191,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       goto failed;
     binding->source_start = start;
     binding->source_end = end;
-    dep_for_measure_display(&binding->word, &binding->word.loop_plain);
+    binding->word.loop_plain = dep_for_measure_display(&binding->word);
     cursor = end;
   }
   if (shell_source_work_exhausted() || shell_source_structural_exhausted() ||
@@ -20280,7 +20285,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     return error;
   dep_for_emit_composed_field(word, &plan, dep_for_copy_composed_field_bytes,
                               &bytes);
-  dep_for_measure_display(entry, NULL);
+  (void)dep_for_measure_display(entry);
   if (cached)
     cached->value = entry;
   *value = entry;
@@ -20389,7 +20394,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   (void)dep_for_decode_double_quoted_literal(
       word->start, parameter.after, end - 1,
       bytes + prefix + binding->word.first_length);
-  dep_for_measure_display(entry, NULL);
+  (void)dep_for_measure_display(entry);
   if (cached)
     cached->value = entry;
   *value = entry;
@@ -22650,9 +22655,18 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           shell_netstring_view_t view;
           while (shell_netstring_iter_next(&iter, &view) ==
                  SHELL_NETSTRING_OK) {
-            if (!dep_bytes_look_like_path((const char *)view.payload,
-                                          view.payload_length) ||
-                memchr(view.payload, 0, view.payload_length))
+            /* A lowered word is a single immutable field whose bytes were
+             * already classified during value preparation. Callback words
+             * can have many fields and retain per-field filtering. */
+            bool path = value->loop_path;
+            if (!value->loop_path_known) {
+              DEP_METADATA_WORK(
+                  SHELLSPLIT_TEST_WORK_ARGUMENT_PATH_CLASSIFICATION);
+              path = dep_bytes_look_like_path((const char *)view.payload,
+                                              view.payload_length) &&
+                     !memchr(view.payload, 0, view.payload_length);
+            }
+            if (!path)
               continue;
             if (view.payload_length > UINT32_MAX)
               return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
@@ -23443,7 +23457,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
       if (status != SHELL_DEP_OK)
         return status;
       memcpy(bytes, fact->value, fact->value_len);
-      dep_for_measure_display(&values[i].word, &values[i].word.loop_plain);
+      values[i].word.loop_plain = dep_for_measure_display(&values[i].word);
     }
     script->variables[i] = (dep_loop_variable_t){
         fact->name, fact->name_len, &values[i], fact->kind,
@@ -23956,7 +23970,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
                                          &written) != SHELL_PROCESS_OK ||
           written != payload)
         return SHELL_DEP_EPARSE;
-      dep_for_measure_display(&binding->word, &binding->word.loop_plain);
+      binding->word.loop_plain = dep_for_measure_display(&binding->word);
     }
     cursor = end;
   }
