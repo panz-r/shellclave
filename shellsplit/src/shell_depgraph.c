@@ -23921,9 +23921,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
 }
 
 /* Match the sequential guard grammar for both discovery and lowering. */
-static SHELL_NONNULL(1, 3, 4) shell_dep_error_t dep_loop_guard_argv(
-    const char *source, size_t guard, const shell_dep_for_plan_t *plan,
-    dep_token_list_t *tokens) {
+static SHELL_NONNULL(1, 3, 4) shell_dep_error_t
+    dep_loop_guard_argv(const char *source, size_t guard,
+                        const shell_dep_for_plan_t *plan,
+                        dep_token_list_t *tokens) {
   if (!plan->body.count || plan->event_count != plan->body.count ||
       plan->body.group_count)
     return SHELL_DEP_EUNMODELED;
@@ -23946,15 +23947,16 @@ static SHELL_NONNULL(1, 3, 4) shell_dep_error_t dep_loop_guard_argv(
   return SHELL_DEP_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t dep_loop_guard_tokens(
-    const char *source, const shell_loop_span_t *span, size_t *guard,
-    shell_dep_for_plan_t *plan, dep_token_list_t *tokens) {
+static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t
+    dep_loop_guard_tokens(const char *source, const shell_loop_span_t *span,
+                          size_t *guard, shell_dep_for_plan_t *plan,
+                          dep_token_list_t *tokens) {
   if (!span->body_start)
     return SHELL_DEP_EPARSE;
   *guard =
       shell_source_skip_list_trivia(source, span->guard_end, span->guard_start);
-  shell_dep_error_t status = dep_loop_parse_segment(
-      source, *guard, span->guard_end - *guard, plan);
+  shell_dep_error_t status =
+      dep_loop_parse_segment(source, *guard, span->guard_end - *guard, plan);
   if (status != SHELL_DEP_OK)
     return status;
   return dep_loop_guard_argv(source, *guard, plan, tokens);
@@ -24861,25 +24863,30 @@ static bool dep_discovery_literal(const shell_test_value_t *word,
 static void dep_discover_equality(const shell_test_value_t *dynamic,
                                   const shell_test_value_t *other,
                                   dep_discovered_values_t *discovery) {
-  if (discovery->overflow || shell_source_work_exhausted()) return;
+  if (discovery->overflow || shell_source_work_exhausted())
+    return;
   shell_dep_scalar_literal_t literal;
-  if (!dep_discovery_literal(other, &literal)) return;
+  if (!dep_discovery_literal(other, &literal))
+    return;
   const char *word = dynamic->source;
   size_t length = dynamic->length;
-  if (length < 4 || word[0] != '"' || word[length - 1] != '"') return;
+  if (length < 4 || word[0] != '"' || word[length - 1] != '"')
+    return;
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment, extra;
   if (!shell_source_next_word_fragment(word, length, &scan, &fragment) ||
       fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote != '"' ||
       !fragment.start || fragment.after >= length ||
-      shell_source_next_word_fragment(word, length, &scan, &extra)) return;
+      shell_source_next_word_fragment(word, length, &scan, &extra))
+    return;
   dep_loop_parameter_t parameter;
-  if (!dep_for_parse_parameter_expansion(word + fragment.start,
-                                  fragment.after - fragment.start, &parameter) ||
+  if (!dep_for_parse_parameter_expansion(
+          word + fragment.start, fragment.after - fragment.start, &parameter) ||
       (parameter.op && parameter.op != '-' && parameter.op != 'D') ||
       parameter.name_length != discovery->key->name_len ||
       !shell_source_work_charge(parameter.name_length) ||
-      memcmp(parameter.name, discovery->key->name, parameter.name_length)) return;
+      memcmp(parameter.name, discovery->key->name, parameter.name_length))
+    return;
   size_t prefix = fragment.start - 1, suffix = length - fragment.after - 1;
   if (!dep_for_bytes_are_inert_unquoted(word + 1, prefix) ||
       !dep_for_bytes_are_inert_unquoted(word + fragment.after, suffix) ||
@@ -24887,15 +24894,18 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
       !shell_source_work_charge(prefix + suffix) ||
       memcmp(word + 1, literal.value, prefix) ||
       memcmp(word + fragment.after, literal.value + literal.value_len - suffix,
-             suffix)) return;
+             suffix))
+    return;
   literal.value += prefix;
   literal.value_len -= (uint32_t)(prefix + suffix);
   if (discovery->fact)
     for (size_t i = 0; i < dep_fact_exclusion_count(discovery->fact); ++i)
-      if (dep_scalar_literal_equal(literal, dep_fact_exclusion(discovery->fact, i), true))
+      if (dep_scalar_literal_equal(
+              literal, dep_fact_exclusion(discovery->fact, i), true))
         return;
   for (size_t i = 0; i < discovery->count; ++i)
-    if (dep_scalar_literal_equal(literal, discovery->literals[i], true)) return;
+    if (dep_scalar_literal_equal(literal, discovery->literals[i], true))
+      return;
   if (discovery->count == SHELL_DEP_SCALAR_MAX_EXCLUSIONS) {
     discovery->overflow = true;
     return;
@@ -24904,40 +24914,48 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
 }
 
 static void dep_discover_comparison(const shell_test_value_t *a,
-                                    const shell_test_value_t *b, void *context) {
+                                    const shell_test_value_t *b,
+                                    void *context) {
   dep_discover_equality(a, b, context);
   dep_discover_equality(b, a, context);
 }
 
-static shell_dep_error_t dep_discover_values(
-    const char *cmd, size_t length, const shell_dep_limits_t *limits,
-    dep_discovered_values_t *discovery) {
+static shell_dep_error_t
+dep_discover_values(const char *cmd, size_t length,
+                    const shell_dep_limits_t *limits,
+                    dep_discovered_values_t *discovery) {
   const shell_dep_entry_scalar_t *fact = discovery->fact;
   if (fact && (fact->kind == SHELL_DEP_SCALAR_EXACT ||
-               fact->kind == SHELL_DEP_SCALAR_NULLISH)) return SHELL_DEP_OK;
+               fact->kind == SHELL_DEP_SCALAR_NULLISH))
+    return SHELL_DEP_OK;
   shell_dep_limits_t prepared = dep_prepare_limits(limits);
-  if (!prepared.workspace) return SHELL_DEP_EWORKSPACE;
-  shell_source_workspace_scope_t scope = dep_source_workspace(cmd, length, &prepared);
+  if (!prepared.workspace)
+    return SHELL_DEP_EWORKSPACE;
+  shell_source_workspace_scope_t scope =
+      dep_source_workspace(cmd, length, &prepared);
   shell_loop_span_t spans[SHELL_MAX_GROUPS];
   size_t count;
   bool heredoc;
   shell_error_t parsed = shell_tokenizer_analysis_spans(
       cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc);
-  shell_dep_error_t status = parsed == SHELL_OK ? SHELL_DEP_OK :
-      parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
-  if (status == SHELL_DEP_OK && heredoc) status = SHELL_DEP_EUNMODELED;
+  shell_dep_error_t status = parsed == SHELL_OK       ? SHELL_DEP_OK
+                             : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC
+                                                      : SHELL_DEP_EPARSE;
+  if (status == SHELL_DEP_OK && heredoc)
+    status = SHELL_DEP_EUNMODELED;
   for (size_t i = 0; status == SHELL_DEP_OK && i < count; ++i) {
-    if (spans[i].kind == SHELL_LOOP_FOR_LIST) continue;
+    if (spans[i].kind == SHELL_LOOP_FOR_LIST)
+      continue;
     size_t mark = shell_source_scratch_mark(), guard;
     shell_dep_for_plan_t plan;
     dep_token_list_t tokens;
-    shell_dep_error_t qualified = dep_loop_guard_tokens(cmd, &spans[i], &guard,
-                                                         &plan, &tokens);
+    shell_dep_error_t qualified =
+        dep_loop_guard_tokens(cmd, &spans[i], &guard, &plan, &tokens);
     if (qualified == SHELL_DEP_OK && dep_loop_is_test_command(tokens.tokens)) {
       uint32_t left, right;
       bool negated;
-      dep_loop_test_t form = dep_loop_classify_test_argv(tokens.tokens, tokens.count,
-                                                &left, &right, &negated);
+      dep_loop_test_t form = dep_loop_classify_test_argv(
+          tokens.tokens, tokens.count, &left, &right, &negated);
       if (form == DEP_LOOP_TEST_EQUAL || form == DEP_LOOP_TEST_UNEQUAL) {
         shell_test_value_t a, b;
         if (shell_test_prepare_value(tokens.tokens[left].start,
@@ -24947,20 +24965,25 @@ static shell_dep_error_t dep_discover_values(
           dep_discover_comparison(&a, &b, discovery);
       } else if (form == DEP_LOOP_TEST_INVALID) {
         shell_test_program_t program;
-        if (dep_loop_template_test_program(tokens.tokens, tokens.count, &program))
-          shell_test_observe_string_equalities(&program, dep_discover_comparison,
-                                                discovery);
+        if (dep_loop_template_test_program(tokens.tokens, tokens.count,
+                                           &program))
+          shell_test_observe_string_equalities(
+              &program, dep_discover_comparison, discovery);
       }
-    } else if (qualified == SHELL_DEP_ETRUNC || qualified == SHELL_DEP_EWORKSPACE) {
+    } else if (qualified == SHELL_DEP_ETRUNC ||
+               qualified == SHELL_DEP_EWORKSPACE) {
       status = qualified;
     }
     shell_source_scratch_release(mark);
-    if (discovery->overflow) status = SHELL_DEP_EUNMODELED;
-    if (shell_source_scratch_exhausted()) status = SHELL_DEP_EWORKSPACE;
+    if (discovery->overflow)
+      status = SHELL_DEP_EUNMODELED;
+    if (shell_source_scratch_exhausted())
+      status = SHELL_DEP_EWORKSPACE;
     if (shell_source_work_exhausted() || shell_source_structural_exhausted())
       status = SHELL_DEP_ETRUNC;
   }
-  if (shell_source_scratch_exhausted()) status = SHELL_DEP_EWORKSPACE;
+  if (shell_source_scratch_exhausted())
+    status = SHELL_DEP_EWORKSPACE;
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     status = SHELL_DEP_ETRUNC;
   shell_source_workspace_end(scope);
@@ -24987,44 +25010,56 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
   shell_dep_error_t status = SHELL_DEP_EINPUT;
   if (!dep_entry_scalars_valid(entry, entry_count, true))
     goto finish;
-  if ((literals &&
-       (!literal_count || literal_count > SHELL_DEP_SCALAR_MAX_EXCLUSIONS)) ||
+  if ((literals == NULL) != (literal_count == 0) ||
+      literal_count > SHELL_DEP_SCALAR_MAX_EXCLUSIONS ||
       !dep_scalar_literals_valid(literals, literal_count, true))
     goto finish;
-  dep_discovered_values_t discovered = {.key = &keys[0]};
-  if (discover) {
-    if (!shell_source_work_charge(keys[0].name_len) ||
-        !dep_logical_env_name_valid(keys[0].name, keys[0].name_len) ||
-        !dep_loop_scalar_name_allowed(keys[0].name, keys[0].name_len)) goto finish;
-    for (size_t i = 0; i < entry_count; ++i) {
-      if (entry[i].name_len != keys[0].name_len) continue;
-      if (!shell_source_work_charge(keys[0].name_len)) goto finish;
-      if (!memcmp(entry[i].name, keys[0].name, keys[0].name_len)) {
-        discovered.fact = &entry[i];
-        break;
-      }
-    }
-    status = dep_discover_values(cmd, cmd_len, limits, &discovered);
-    if (status != SHELL_DEP_OK) goto finish;
-    literals = discovered.literals;
-    literal_count = discovered.count;
-  }
+  if (key_count == 2 && keys[0].name_len == keys[1].name_len &&
+      (!keys[0].name || !keys[1].name ||
+       !shell_source_work_charge(keys[0].name_len) ||
+       !memcmp(keys[0].name, keys[1].name, keys[0].name_len)))
+    goto finish;
+  dep_discovered_values_t discovered[2] = {0};
   dep_partition_axis_t axes[2];
   size_t count = entry_count, needed = 1;
   for (size_t i = 0; i < key_count; ++i) {
-    status = dep_partition_axis(&keys[i], entry, entry_count, &count, &axes[i],
-                                literals, literal_count);
+    const shell_dep_entry_partition_key_t *key = &keys[i];
+    const shell_dep_scalar_literal_t *axis_literals = literals;
+    size_t axis_count = literal_count;
+    if (discover) {
+      status = SHELL_DEP_EINPUT;
+      if (!shell_source_work_charge(key->name_len) ||
+          !dep_logical_env_name_valid(key->name, key->name_len) ||
+          !dep_loop_scalar_name_allowed(key->name, key->name_len))
+        goto finish;
+      discovered[i].key = key;
+      for (size_t j = 0; j < entry_count; ++j) {
+        if (entry[j].name_len != key->name_len)
+          continue;
+        if (!shell_source_work_charge(key->name_len))
+          goto finish;
+        if (!memcmp(entry[j].name, key->name, key->name_len)) {
+          discovered[i].fact = &entry[j];
+          break;
+        }
+      }
+      status = dep_discover_values(cmd, cmd_len, limits, &discovered[i]);
+      if (status != SHELL_DEP_OK)
+        goto finish;
+      axis_literals = discovered[i].literals;
+      axis_count = discovered[i].count;
+    }
+    status = dep_partition_axis(key, entry, entry_count, &count, &axes[i],
+                                axis_literals, axis_count);
     if (status != SHELL_DEP_OK)
       goto finish;
     needed *= axes[i].count;
   }
+  if (needed > capacity) {
+    status = SHELL_DEP_EUNMODELED;
+    goto finish;
+  }
   status = SHELL_DEP_EINPUT;
-  if (needed > capacity)
-    goto finish;
-  if (key_count == 2 && keys[0].name_len == keys[1].name_len &&
-      (!shell_source_work_charge(keys[0].name_len) ||
-       !memcmp(keys[0].name, keys[1].name, keys[0].name_len)))
-    goto finish;
   for (size_t n = 0; n < needed; ++n) {
     shell_dep_entry_partition_t *item = &cases[n];
     if (entry_count)
@@ -25120,9 +25155,10 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_equality_partition(
     size_t *case_count) {
   const shell_dep_entry_partition_key_t key = {name, name_len};
   const shell_dep_scalar_literal_t equal = {literal, literal_len};
-  return dep_graph_partition(
-      cmd, cmd_len, initial_cwd, limits, entry, entry_count, &key, 1, cases,
-      SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS, case_count, true, &equal, 1, false);
+  return dep_graph_partition(cmd, cmd_len, initial_cwd, limits, entry,
+                             entry_count, &key, 1, cases,
+                             SHELL_DEP_ENTRY_EQUALITY_MAX_PARTITIONS,
+                             case_count, true, &equal, 1, false);
 }
 
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
@@ -25143,14 +25179,27 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
 shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t limits[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
-    const shell_dep_entry_scalar_t *entry, size_t entry_count,
-    const char *name, uint32_t name_len,
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len,
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS],
     size_t *case_count) {
   const shell_dep_entry_partition_key_t key = {name, name_len};
-  return dep_graph_partition(cmd, cmd_len, initial_cwd, limits, entry, entry_count,
-      &key, 1, cases, SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, case_count, true,
-      NULL, 0, true);
+  return dep_graph_partition(
+      cmd, cmd_len, initial_cwd, limits, entry, entry_count, &key, 1, cases,
+      SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS, case_count, true, NULL, 0, true);
+}
+
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count,
+    const shell_dep_entry_partition_key_t keys[2],
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS],
+    size_t *case_count) {
+  return dep_graph_partition(cmd, cmd_len, initial_cwd, limits, entry,
+                             entry_count, keys, 2, cases,
+                             SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS,
+                             case_count, true, NULL, 0, true);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_fast(
