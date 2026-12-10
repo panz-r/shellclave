@@ -1,0 +1,1 @@
+for file in a b; do case ${MODE-default} in ''|?*) cat "selected/$file" ;; *) cat p/no ;; esac; done

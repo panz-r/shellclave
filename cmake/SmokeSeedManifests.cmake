@@ -59,8 +59,8 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_discovered_values.txt
   sair_correlated_presence.txt
   sair_abstract_compositions.txt
-  sair_case_wildcards.txt
-  sair_case_finite_selector.txt
+  sair_case_general_patterns.txt
+  sair_case_abstract_union.txt
   sair_dynamic_predicate.txt
   sair_elif_break_both.txt
   sair_nested_replay.txt

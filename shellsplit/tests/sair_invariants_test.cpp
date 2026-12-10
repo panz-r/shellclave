@@ -4050,7 +4050,13 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::extended_case_lowering(
+    if (!sair_test::general_case_lowering(static_cast<uint8_t>(form),
+                                          static_cast<uint8_t>(form),
+                                          workspace) ||
+        !sair_test::abstract_wildcard_lowering(static_cast<uint8_t>(form),
+                                               static_cast<uint8_t>(form),
+                                               workspace) ||
+        !sair_test::extended_case_lowering(
             static_cast<uint8_t>(form), static_cast<uint8_t>(form), workspace))
       return 1;
     if (!sair_test::literal_case_lowering(static_cast<uint8_t>(form),
@@ -4093,6 +4099,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (5120 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (5632 generated cases and fixed boundaries)");
   return 0;
 }

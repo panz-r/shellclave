@@ -3354,5 +3354,204 @@ inline bool extended_case_lowering(uint8_t form, uint8_t values,
          fail("extended case anomaly projection", source);
 }
 
+/* Whole-string case patterns use the independent recursive matcher above.
+ * Include empty subjects (not the same as a successful zero-byte trim),
+ * first-match ordering, and finite unknown selectors. */
+inline bool general_case_lowering(uint8_t form, uint8_t values,
+                                  arena &workspace) {
+  const char *modes[] = {"",     "a",       "b",  "c",  "abc", "axbxxc",
+                         "a.c",  "bb",      "ab", "*",  "a b", "ba",
+                         "zbcx", "enabled", "bc", "-eq"};
+  const char *patterns[] = {"a*b*c",      "?",    "[ab]",  "[!ab]",
+                            "[ab]*[bc]?", "a?*c", "*a*b*", "?*?"};
+  bool finite = (form & 8u) != 0, unquoted = (form & 16u) != 0;
+  bool implicit = (form & 32u) != 0, early = (form & 64u) != 0;
+  bool repeat = (form & 128u) != 0;
+  std::string mode = modes[values % 16];
+  std::string pattern = patterns[form & 7u];
+  std::string selector = finite ? "${MODE:+enabled}" : "$MODE";
+  if (!unquoted)
+    selector = "\"" + selector + "\"";
+  // In the finite case both possible results belong to the same arm.
+  // A broad extended pattern is still evaluated for each finite value.
+  std::string alternatives = finite ? "''|enabled|" + pattern : pattern;
+  std::string family = early                                     ? "first"
+                       : finite || trim_candidate(mode, pattern) ? "yes"
+                                                                 : "no";
+  std::string source =
+      std::string("for file in a") + (repeat ? " b c" : " b") + "; do case " +
+      selector + " in " + (early ? "*) cat \"first/$file\" ;; " : "") +
+      alternatives + ") cat \"yes/$file\" ;; *) cat \"no/$file\"" +
+      (implicit ? "; esac" : " ;; esac") + "; done";
+  shell_dep_entry_scalar_t fact = {"MODE",
+                                   mode.data(),
+                                   4,
+                                   static_cast<uint32_t>(mode.size()),
+                                   SHELL_DEP_SCALAR_EXACT,
+                                   0,
+                                   {}};
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  auto status = shell_dep_graph_parse_abstract_entry_ir(
+      source.data(), source.size(), "/workspace", &limits,
+      finite ? nullptr : &fact, finite ? 0 : 1, &graph, &ir);
+  if (status != SHELL_DEP_OK ||
+      graph.status != (SHELL_DEP_STATUS_SAIR_CASE |
+                       (finite ? SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE : 0)) ||
+      !shellsplit_test_depgraph_invariants(source.data(), source.size(), status,
+                                           &graph, &limits) ||
+      ir.has_abstract_arguments)
+    return fail("general case admission", source);
+  std::vector<std::vector<std::string>> argv;
+  std::vector<std::string> paths, observed;
+  for (size_t j = 0; j < (repeat ? 3u : 2u); ++j) {
+    std::string path = family + "/" + char('a' + j);
+    argv.push_back({"cat", path});
+    paths.push_back("/workspace/" + path);
+  }
+  projection lowered;
+  if (!project(graph, &ir, lowered) || lowered.argv != argv ||
+      !predicate_paths(graph, observed) || observed != paths)
+    return fail("general case dependency projection", source);
+  sequences signature;
+  return (from_ir(source.data(), source.size(), ir, nullptr, signature) ==
+              SHELL_PROCESS_OK &&
+          signature.matches_argv(argv)) ||
+         fail("general case anomaly projection", source);
+}
+
+/* Abstract wildcard inclusion and disjointness. The witness checks use the
+ * independent recursive matcher; the production abstract proof is not used
+ * to enumerate expected branches. All witnesses here are ASCII; the fixed
+ * executor locale and non-ASCII cases are exercised by the Bash oracle. */
+inline bool abstract_wildcard_lowering(uint8_t form, uint8_t values,
+                                       arena &workspace) {
+  struct example {
+    const char *selector, *pattern, *prefix, *suffix;
+    bool matches, nonempty, length, second, default_value;
+  };
+  static const example examples[] = {
+      {"production/$MODE", "production/*", "production/", "", true, false,
+       false, false, false},
+      {"$MODE.c", "*.c", "", ".c", true, false, false, false, false},
+      {"src/$MODE.c", "src/*.c", "src/", ".c", true, false, false, false,
+       false},
+      {"src/$MODE", "build/*", "src/", "", false, false, false, false, false},
+      {"$MODE.c", "*.o", "", ".c", false, false, false, false, false},
+      {"src/$MODE", "[st]r?/*", "src/", "", true, false, false, false, false},
+      {"p/$MODE/s", "???", "p/", "/s", false, false, false, false, false},
+      {"$MODE", "?*", "", "", true, true, false, false, false},
+      {"$MODE", "''|?*", "", "", true, false, false, false, false},
+      {"${#MODE}", "[0123456789]*", "", "", true, false, true, false, false},
+      {"ab/$MODE/xy", "a*/*/x?", "ab/", "/xy", true, false, false, false,
+       false},
+      {"p/$MODE/$REGION/s", "p/*/s", "p/", "/s", true, false, false, true,
+       false},
+      {"p/${MODE:-fallback}", "p/?*", "p/", "", true, false, false, false,
+       true},
+      {"${#MODE}", "[!0123456789]*", "", "", false, false, true, false, false},
+      {"ab/$MODE", "[!ab]*", "ab/", "", false, false, false, false, false},
+      {"p/$MODE/s", "p/?*/s", "p/", "/s", true, true, false, false, false},
+  };
+  const auto &ex = examples[form & 15u];
+  bool unquoted = (form & 16u) && !ex.second, repeat = (form & 32u) != 0;
+  bool implicit = (form & 64u) != 0;
+  // Only a guaranteed nonempty prefix can rule out this earlier arm.
+  bool skip_earlier = (form & 128u) && *ex.prefix;
+  std::string selector = ex.selector;
+  if (!unquoted)
+    selector = "\"" + selector + "\"";
+  const std::string family = ex.matches ? "yes" : "no";
+  std::string source =
+      std::string("for file in a") + (repeat ? " b c" : " b") + "; do case " +
+      selector + " in " + (skip_earlier ? "Z*) cat p/unreachable ;; " : "") +
+      ex.pattern + ") cat \"yes/$file\" ;; *) cat \"no/$file\"" +
+      (implicit ? "; esac" : " ;; esac") + "; done";
+  shell_dep_entry_scalar_t facts[] = {
+      {"MODE",
+       nullptr,
+       4,
+       0,
+       ex.nonempty ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_PRESENT,
+       0,
+       {}},
+      {"REGION", nullptr, 6, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
+  size_t count = ex.default_value ? 0 : ex.second ? 2 : 1;
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  std::vector<std::vector<std::string>> argv;
+  std::vector<std::string> paths;
+  for (size_t j = 0; j < (repeat ? 3u : 2u); ++j) {
+    std::string path = family + "/" + char('a' + j);
+    argv.push_back({"cat", path});
+    paths.push_back("/workspace/" + path);
+  }
+  auto check = [&](const shell_dep_entry_scalar_t *entry, size_t n,
+                   bool abstract) {
+    auto status = shell_dep_graph_parse_abstract_entry_ir(
+        source.data(), source.size(), "/workspace", &limits, entry, n, &graph,
+        &ir);
+    if (status != SHELL_DEP_OK ||
+        graph.status !=
+            (SHELL_DEP_STATUS_SAIR_CASE |
+             (abstract ? SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE : 0)) ||
+        !shellsplit_test_depgraph_invariants(source.data(), source.size(),
+                                             status, &graph, &limits) ||
+        ir.has_abstract_arguments)
+      return false;
+    projection lowered;
+    std::vector<std::string> observed;
+    if (!project(graph, &ir, lowered) || lowered.argv != argv ||
+        !predicate_paths(graph, observed) || observed != paths)
+      return false;
+    sequences signature;
+    return from_ir(source.data(), source.size(), ir, nullptr, signature) ==
+               SHELL_PROCESS_OK &&
+           signature.matches_argv(argv);
+  };
+  if (!check(count ? facts : nullptr, count, true))
+    return fail("abstract wildcard proof", source);
+  static const char *const witnesses[] = {
+      "",  "a",   "ab",  "a b",     "*", "?",  "[ab]", "a/b",
+      "0", "-eq", "xyz", "enabled", "c", "p/", "aa",   "\t"};
+  const char *value = witnesses[values % 16];
+  if (ex.nonempty && !*value)
+    value = "a";
+  const char *other = witnesses[(values >> 4) % 16];
+  bool absent = ex.default_value && (values & 128u);
+  std::string middle = ex.length ? std::to_string(strlen(value))
+                       : ex.default_value && (absent || !*value) ? "fallback"
+                                                                 : value;
+  if (ex.second)
+    middle += std::string("/") + other;
+  std::string subject = std::string(ex.prefix) + middle + ex.suffix;
+  bool matches =
+      !strcmp(ex.pattern, "''|?*") || trim_candidate(subject, ex.pattern);
+  if (matches != ex.matches)
+    return fail("wildcard concrete witness contradicted proof", source);
+  facts[0] = {"MODE",
+              absent ? nullptr : value,
+              4,
+              absent ? 0u : static_cast<uint32_t>(strlen(value)),
+              SHELL_DEP_SCALAR_EXACT,
+              0,
+              {}};
+  facts[1] = {"REGION",
+              other,
+              6,
+              static_cast<uint32_t>(strlen(other)),
+              SHELL_DEP_SCALAR_EXACT,
+              0,
+              {}};
+  return check(facts, ex.second ? 2 : 1, false) ||
+         fail("wildcard concrete refinement", source);
+}
+
 } // namespace sair_test
 #endif
