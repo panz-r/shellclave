@@ -29750,7 +29750,11 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
         dep_validation_effective_token(&node->cmd, &target) &&
         dep_loop_is_test_command(&target);
     bool lowered_test = direct_test && node->execution_ordinal;
-    if (!roots[i] && !lowered_test &&
+    bool reached_case = node->type == SHELL_NODE_GROUP &&
+                        node->group.kind == SHELL_GROUP_CASE &&
+                        node->group.case_selector_unresolved &&
+                        !(graph->status & SHELL_DEP_STATUS_TRUNCATED);
+    if (!roots[i] && !lowered_test && !reached_case &&
         (i != entry_command || node->type != SHELL_NODE_CMD ||
          (node->cmd.kind != SHELL_COMMAND_CONDITIONAL && !direct_test)))
       continue;
@@ -29781,6 +29785,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                                           roots[i], 0,     0};
     shell_source_operation_t previous = shell_source_operation_suspend();
     bool proved = true;
+    bool selector_reads_complete = reached_case;
     bool argument_reads_complete =
         i == entry_command && direct_test && simple && !lowered_test &&
         !cmd->has_redirections && !cmd->group_depth &&
@@ -29818,6 +29823,9 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
       if (argument_reads_complete)
         argument_reads_complete =
             dep_test_argument_reads_complete(word, length);
+      if (selector_reads_complete)
+        selector_reads_complete =
+            dep_test_argument_reads_complete(word, length);
       if (numeric) {
         shell_arithmetic_scalar_result_t facts =
             shell_conditional_arithmetic_operand(word, length, NULL, 0, false,
@@ -29835,6 +29843,8 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
       shell_source_operation_end();
     }
+    if (selector_reads_complete && proved && replay.matched != replay.expected)
+      dep_validation_error(result, "GROUP node %u: missing selector read", i);
     /* Argument expansions happen before test parses the expanded grammar.
      * Require at least these observations even if presence-query grammar
      * cannot be proved. Presence observations may add to this inventory. */

@@ -21592,6 +21592,28 @@ TEST(validation_compound_initial_read_independent) {
   pass_count++;
 }
 
+TEST(validation_reached_case_selector_read_completeness) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {
+      "case \"$x\" in a) cat;; esac",
+      "case \"$x$x\" in a) cat;; esac",
+  };
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX);
+    ASSERT(graph.nodes[graph.edges[edge].to].group.case_selector_unresolved);
+    /* The fixture has no nested group or timing indices to remap. */
+    round8_remove_node(&graph, graph.edges[edge].from);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("false && case \"$x\" in a) cat;; esac", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21603,6 +21625,7 @@ int main(int argc, char **argv) {
   RUN(validation_static_total_predicates_preserve_file_inventory);
   RUN(validation_reuses_conditional_node_grammar);
   RUN(validation_compound_initial_read_independent);
+  RUN(validation_reached_case_selector_read_completeness);
   RUN(construction_reuses_unchanged_composed_bindings);
   RUN(validation_checks_compound_read_inventory_once);
   RUN(validation_indexes_file_capture_word);
