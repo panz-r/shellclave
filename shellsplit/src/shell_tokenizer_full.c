@@ -422,6 +422,10 @@ static bool parameter_operand_has_quote(const char *input, size_t start,
                                         size_t after, bool in_double,
                                         unsigned depth);
 
+static SHELL_NONNULL(1) unsigned unfinished_parameter_metadata(
+    const char *input, size_t start, size_t end, bool in_double, unsigned depth,
+    unsigned requested);
+
 static unsigned word_region_metadata(const char *input, size_t start,
                                      size_t end, bool inherited_double,
                                      bool parameter_word, bool heredoc,
@@ -545,6 +549,12 @@ static unsigned word_region_metadata(const char *input, size_t start,
       pos = after;
       continue;
     }
+    if (!heredoc && c == '$' &&
+        shell_source_logical_next_is(input, end, pos, '{', NULL)) {
+      flags |= unfinished_parameter_metadata(input, pos, end, in_double, depth,
+                                             requested & ~flags);
+      break;
+    }
     bool recognized = false;
     if (c == '$' || c == '`') {
       bool complete = shell_source_skip_double_quote_expansion(
@@ -573,6 +583,69 @@ static unsigned word_region_metadata(const char *input, size_t start,
     }
     pos++;
   }
+  return flags;
+}
+
+/* An unfinished parameter is not an opaque executable or arithmetic child.
+ * Retain metadata from its classified selector and word operand, stopping
+ * at unclassified syntax and leaving subscript/substring bodies opaque. */
+static SHELL_NONNULL(1) unsigned unfinished_parameter_metadata(
+    const char *input, size_t start, size_t end, bool in_double, unsigned depth,
+    unsigned requested) {
+  /* The caller has established the dollar/brace introducer. Avoid walking
+   * selectors or nested operands when no requested syntax byte is present. */
+  if ((requested & WORD_REGION_ESCAPED) &&
+      !shell_source_find_byte(input + start, '\\', end - start))
+    requested &= ~WORD_REGION_ESCAPED;
+  if ((requested & WORD_REGION_QUOTED) &&
+      !shell_source_find_byte(input + start, '\'', end - start) &&
+      !shell_source_find_byte(input + start, '"', end - start))
+    requested &= ~WORD_REGION_QUOTED;
+  size_t brace = shell_source_logical_following(input, end, start);
+  unsigned flags = 0;
+  if ((requested & WORD_REGION_ESCAPED) && brace != start + 1)
+    flags |= WORD_REGION_ESCAPED;
+  if (depth >= SHELL_MAX_SUBCOMMANDS || (flags & requested) == requested)
+    return flags;
+  size_t head;
+  bool indirect, length_operator;
+  shell_source_parameter_status_t status = shell_source_skip_parameter_head(
+      input, end, brace + 1, &head, &indirect, &length_operator);
+  if ((requested & WORD_REGION_ESCAPED) &&
+      shell_source_find_byte(input + brace + 1, '\\', head - brace - 1))
+    flags |= WORD_REGION_ESCAPED;
+  if (status != SHELL_SOURCE_PARAMETER_COMPLETE)
+    return flags;
+  size_t op = shell_source_skip_escaped_line_endings(input, end, head);
+  if (op != head)
+    flags |= requested & WORD_REGION_ESCAPED;
+  if (op < end && input[op] == '[') {
+    size_t after;
+    if (!shell_source_skip_array_subscript(input, end, op, &after))
+      return flags;
+    op = shell_source_skip_escaped_line_endings(input, end, after);
+    if (op != after)
+      flags |= requested & WORD_REGION_ESCAPED;
+  }
+  if (op == end || (flags & requested) == requested)
+    return flags;
+  size_t operand;
+  if (!shell_source_parameter_word_operator(input, end, op, &operand)) {
+    /* An unfinished indirect name enumeration has no word operand. */
+    if (indirect && input[op] == '*' &&
+        shell_source_logical_following(input, end, op) == end && op + 1 != end)
+      flags |= requested & WORD_REGION_ESCAPED;
+    return flags;
+  }
+  if ((requested & WORD_REGION_ESCAPED) &&
+      shell_source_find_byte(input + op, '\\', operand - op))
+    flags |= WORD_REGION_ESCAPED;
+  shell_source_parameter_operand_t kind =
+      shell_source_parameter_operand(input, end, op);
+  if (kind != SHELL_SOURCE_PARAMETER_SUBSTRING)
+    flags |= word_region_metadata(
+        input, operand, end, in_double && kind == SHELL_SOURCE_PARAMETER_WORD,
+        true, false, depth + 1, requested & ~flags, false);
   return flags;
 }
 
@@ -1054,9 +1127,10 @@ static bool consume_quoted_expansion(shell_tokenizer_state_t *state,
   bool recognized = false;
   size_t after = 0;
   bool complete;
-  if (state->input[state->position] == '$' &&
-      shell_source_logical_next_is(state->input, state->length, state->position,
-                                   '{', NULL)) {
+  bool parameter = state->input[state->position] == '$' &&
+                   shell_source_logical_next_is(state->input, state->length,
+                                                state->position, '{', NULL);
+  if (parameter) {
     recognized = true;
     complete = shell_source_frame_parameter_expansion(
                    state->input, state->length, state->position, &after) !=
@@ -1072,8 +1146,14 @@ static bool consume_quoted_expansion(shell_tokenizer_state_t *state,
         expansion_has_escape(state->input, state->position, after, true, 0);
     state->position = after;
   } else {
-    *escaped |= unfinished_expansion_has_escape(state->input, state->position,
-                                                state->length);
+    if (parameter)
+      *escaped |= (unfinished_parameter_metadata(state->input, state->position,
+                                                 state->length, true, 0,
+                                                 WORD_REGION_ESCAPED) &
+                   WORD_REGION_ESCAPED) != 0;
+    else
+      *escaped |= unfinished_expansion_has_escape(state->input, state->position,
+                                                  state->length);
     state->position = state->length;
   }
   return true;
@@ -1781,8 +1861,11 @@ ordinary_word:
                                          state->position, '{', NULL)) {
           /* An unfinished braced expansion owns the remaining source. Its
            * operand cannot supply outer operators or complete outer quotes. */
-          word_had_escapes |= unfinished_expansion_has_escape(
-              state->input, state->position, state->length);
+          unsigned metadata = unfinished_parameter_metadata(
+              state->input, state->position, state->length, false, 0,
+              WORD_REGION_ESCAPED | WORD_REGION_QUOTED);
+          word_had_escapes |= (metadata & WORD_REGION_ESCAPED) != 0;
+          word_had_quotes |= (metadata & WORD_REGION_QUOTED) != 0;
           state->brace_depth++;
           state->position = state->length;
           break;
