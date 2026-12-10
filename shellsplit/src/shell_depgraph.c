@@ -27380,10 +27380,9 @@ static SHELL_NONNULL(1, 2, 5) bool dep_compound_file_observation_valid(
   return false;
 }
 
-/* Only literal filesystem primaries are admitted here. Their truth is
- * either statically determined by empty operands or runtime-dependent;
- * neither an expansion failure nor a prefix assignment can change which
- * operands the bounded source replay establishes as potentially reached. */
+/* Require the initial literal filesystem observation independently of
+ * later predicates. A total expression also permits checking the remaining
+ * reachable literal filesystem operands. */
 static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
                                                const uint64_t *used) {
   shell_conditional_t condition;
@@ -27391,7 +27390,40 @@ static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
       condition.frame != SHELL_CONDITIONAL_COMPLETE ||
       condition.after != cmd->conditional_expression_length + 6)
     return true;
+  /* The first primary is reached independently of later unresolved or
+   * nonfilesystem predicates. Check its literal observation before the
+   * stronger whole-expression proof, which may have to decline. */
+  unsigned first = condition.root;
+  while (condition.nodes[first].operation != SHELL_CONDITION_PRIMARY)
+    first = condition.nodes[first].left;
+  const shell_conditional_primary_t *initial = &condition.nodes[first].primary;
+  bool initial_unary = shell_conditional_file(initial->predicate);
+  bool initial_binary = initial->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
+                        initial->predicate <= SHELL_CONDITIONAL_FILE_SAME;
+  if ((initial_unary || initial_binary) &&
+      initial->operand_count == (initial_binary ? 2u : 1u)) {
+    bool required_initial = true;
+    for (unsigned side = 0; side < initial->operand_count; ++side) {
+      bool empty;
+      if (initial->operands[side] < 3 ||
+          initial->operands[side] - 3 > cmd->conditional_expression_length ||
+          initial->operand_lengths[side] > cmd->conditional_expression_length -
+                                               (initial->operands[side] - 3) ||
+          !shell_conditional_static_empty(
+              cmd->conditional_expression + initial->operands[side] - 3,
+              initial->operand_lengths[side], &empty) ||
+          (initial_unary && empty)) {
+        required_initial = false;
+        break;
+      }
+    }
+    if (required_initial && !(used[first / 64] & (UINT64_C(1) << (first % 64))))
+      return false;
+  }
+  if (cmd->conditional_unresolved)
+    return true;
   bool required[SHELL_CONDITIONAL_MAX_NODES] = {false};
+  bool other_primary = false;
   for (unsigned i = 0; i < condition.count; ++i) {
     const shell_condition_node_t *node = &condition.nodes[i];
     if (node->operation != SHELL_CONDITION_PRIMARY)
@@ -27400,8 +27432,9 @@ static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
     bool unary = shell_conditional_file(primary->predicate);
     bool binary = primary->predicate >= SHELL_CONDITIONAL_FILE_NEWER &&
                   primary->predicate <= SHELL_CONDITIONAL_FILE_SAME;
-    if ((!unary && !binary) || primary->operand_count != (unary ? 1u : 2u))
+    if ((unary || binary) && primary->operand_count != (binary ? 2u : 1u))
       return true;
+    other_primary |= !unary && !binary;
     required[i] = binary;
     for (unsigned side = 0; side < primary->operand_count; ++side) {
       if (primary->operands[side] < 3 ||
@@ -27429,7 +27462,7 @@ static bool dep_compound_static_files_complete(const shell_dep_cmd_t *cmd,
       !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
   shell_source_operation_end();
   shell_source_operation_restore(previous);
-  if (!proved)
+  if (!proved || (other_primary && !total))
     return true;
   for (unsigned i = 0; i < condition.count; ++i)
     if (required[i] && reachable[i] &&
@@ -33222,8 +33255,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               &r, "TIME node %u: inconsistent initial report route", timer);
       }
       if (cmd->kind == SHELL_COMMAND_CONDITIONAL && !cmd->has_redirections &&
-          !cmd->group_depth && !cmd->conditional_unresolved &&
-          !cmd->conditional_operand_count &&
+          !cmd->group_depth && !cmd->conditional_operand_count &&
           !dep_compound_static_files_complete(
               cmd, used_conditional_observations[sole]))
         dep_validation_error(
