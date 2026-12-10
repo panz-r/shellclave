@@ -21382,6 +21382,30 @@ TEST(validation_reuses_substitution_consumer_admission) {
   pass_count++;
 }
 
+TEST(validation_indexes_file_capture_word) {
+  static shell_dep_graph_t graph;
+  const char *source = "echo \"z$(<a)$(<b)$(<c)$(<d)\"";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  uint32_t last = UINT32_MAX;
+  unsigned captures = 0;
+  for (uint32_t i = 0; i < graph.edge_count; ++i)
+    if (graph.edges[i].type == SHELL_EDGE_SUBST &&
+        graph.nodes[graph.edges[i].from].type == SHELL_NODE_DOC) {
+      ++captures;
+      last = graph.edges[i].from;
+    }
+  ASSERT(captures == 4 && last != UINT32_MAX);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  check_validation_work(&graph, SHELLSPLIT_TEST_WORK_FILE_CAPTURE_SCAN, 1);
+#else
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#endif
+  graph.nodes[last].doc.path = strchr(source, 'z');
+  ASSERT(graph.nodes[last].doc.path_len == 1);
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21389,6 +21413,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_indexes_file_capture_word);
   RUN(validation_reuses_substitution_consumer_admission);
   RUN(validation_reuses_lowered_path_checks);
   RUN(validation_memoizes_group_ancestry);
