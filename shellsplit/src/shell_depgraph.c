@@ -30505,6 +30505,14 @@ static SHELL_NONNULL(1) bool dep_sair_claim_observations(bool *claimed,
   return true;
 }
 
+typedef enum {
+  DEP_SAIR_GUARD_NONE,
+  DEP_SAIR_GUARD_PENDING,
+  DEP_SAIR_GUARD_BODY,
+  DEP_SAIR_GUARD_ELSE,
+  DEP_SAIR_GUARD_SKIPPED
+} dep_sair_guard_state_t;
+
 static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                                          shell_dep_graph_validation_t *result,
                                          uint32_t command_count,
@@ -30610,6 +30618,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
   bool seen_case = false, seen_abstract_case = false;
   size_t selected_arm[SHELL_MAX_GROUPS];
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
+  dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
   bool claimed[SHELL_SAIR_MAX_OPERATIONS] = {false};
   for (size_t i = 0; i < SHELL_MAX_GROUPS; ++i)
     selected_arm[i] = SIZE_MAX;
@@ -30631,6 +30640,33 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                    op->source_offset < owner->body_end) {
           ok &= state->active && !state->broken;
         }
+      }
+      if (owner->kind == SHELL_LOOP_IF || owner->kind == SHELL_LOOP_WHILE ||
+          owner->kind == SHELL_LOOP_UNTIL) {
+        if (op->source_offset < owner->start ||
+            op->source_offset >= owner->end) {
+          ok &= guard_state[j] != DEP_SAIR_GUARD_PENDING;
+          guard_state[j] = DEP_SAIR_GUARD_NONE;
+        } else if (op->kind == SHELL_SAIR_BRANCH_SELECTION &&
+                   op->source_offset == owner->start &&
+                   op->source_length == owner->end - owner->start) {
+          ok &= guard_state[j] == DEP_SAIR_GUARD_PENDING;
+          guard_state[j] = op->index == owner->body_start ? DEP_SAIR_GUARD_BODY
+                           : owner->else_start && op->index == owner->else_start
+                               ? DEP_SAIR_GUARD_ELSE
+                               : DEP_SAIR_GUARD_SKIPPED;
+        } else if (op->source_offset >= owner->guard_start &&
+                   op->source_offset < owner->guard_end) {
+          guard_state[j] = DEP_SAIR_GUARD_PENDING;
+        } else if (op->source_offset >= owner->body_start &&
+                   op->source_offset < owner->body_end) {
+          ok &= guard_state[j] == DEP_SAIR_GUARD_BODY;
+        } else if (owner->else_start &&
+                   op->source_offset >= owner->else_start &&
+                   op->source_offset < owner->else_end) {
+          ok &= guard_state[j] == DEP_SAIR_GUARD_ELSE;
+        }
+        continue;
       }
       if (owner->kind != SHELL_LOOP_CASE)
         continue;
@@ -30974,6 +31010,9 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                            i, op->kind);
   }
   for (size_t j = 0; j < span_count && result->valid; ++j) {
+    if (guard_state[j] == DEP_SAIR_GUARD_PENDING)
+      dep_validation_error(result,
+                           "missing SAIR predicate or branch selection");
     if (spans[j].kind == SHELL_LOOP_FOR_LIST &&
         !dep_sair_loop_complete(graph->sair_source, &spans[j], &loop_state[j]))
       dep_validation_error(result, "incomplete SAIR loop assignment history");
