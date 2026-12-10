@@ -25393,15 +25393,57 @@ dep_discover_values(const char *cmd, size_t length,
   size_t count;
   bool heredoc;
   shell_error_t parsed = shell_tokenizer_analysis_spans(
-      cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc, false);
+      cmd, length, spans, SHELL_MAX_GROUPS, &count, &heredoc, true);
   shell_dep_error_t status = parsed == SHELL_OK       ? SHELL_DEP_OK
                              : parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC
                                                       : SHELL_DEP_EPARSE;
   if (status == SHELL_DEP_OK && heredoc)
     status = SHELL_DEP_EUNMODELED;
   for (size_t i = 0; status == SHELL_DEP_OK && i < count; ++i) {
-    if (spans[i].kind == SHELL_LOOP_FOR_LIST)
+    if (spans[i].kind == SHELL_LOOP_FOR_LIST ||
+        spans[i].kind == SHELL_LOOP_CASE)
       continue;
+    if (spans[i].kind == SHELL_LOOP_CASE_ARM) {
+      const shell_loop_span_t *arm = &spans[i];
+      const shell_loop_span_t *owner = &spans[arm->case_parent - 1];
+      size_t mark = shell_source_scratch_mark();
+      shell_test_value_t selector;
+      if (shell_test_prepare_value(cmd + owner->words_start,
+                                   owner->words_end - owner->words_start,
+                                   &selector)) {
+        for (size_t cursor = arm->words_start; cursor < arm->words_end;) {
+          size_t end;
+          if (!shell_source_skip_shell_word(cmd, arm->words_end, cursor,
+                                            &end) ||
+              end <= cursor)
+            break;
+          unsigned char storage[SHELL_CASE_LOCAL_BYTES];
+          shell_case_pattern_t pattern;
+          bool catchall;
+          if (dep_sair_case_pattern(cmd, cursor, end, storage, &pattern,
+                                    &catchall) == SHELL_DEP_OK &&
+              !catchall) {
+            shell_test_value_t literal;
+            if (shell_test_prepare_value(cmd + cursor, end - cursor, &literal))
+              dep_discover_equality(&selector, &literal, discovery);
+          }
+          size_t next =
+              shell_source_skip_inline_continuations(cmd, arm->words_end, end);
+          if (next == arm->words_end || cmd[next] != '|')
+            break;
+          cursor = shell_source_skip_inline_continuations(cmd, arm->words_end,
+                                                          next + 1);
+        }
+      }
+      shell_source_scratch_release(mark);
+      if (discovery->overflow)
+        status = SHELL_DEP_EUNMODELED;
+      if (shell_source_scratch_exhausted())
+        status = SHELL_DEP_EWORKSPACE;
+      if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+        status = SHELL_DEP_ETRUNC;
+      continue;
+    }
     size_t mark = shell_source_scratch_mark(), guard;
     shell_dep_for_plan_t plan;
     dep_token_list_t tokens;
