@@ -21569,6 +21569,29 @@ TEST(validation_reuses_conditional_node_grammar) {
   pass_count++;
 }
 
+TEST(validation_compound_initial_read_independent) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {
+      "[[ -t \"$x\" && \"$y\" -eq 1 ]]",
+      "[[ x -eq 1 && -t 1 ]]",
+      "[[ x -eq 1 && \"$y\" -eq 1 ]]",
+      "[[ -t \"$x\" && ( 2 -eq 1 || \"$y\" -eq 1 ) ]]",
+  };
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX);
+    ASSERT(graph.nodes[graph.edges[edge].from].doc.name[0] == 'x');
+    round8_remove_node(&graph, graph.edges[edge].from);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ '' && x -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_ENV) == UINT32_MAX);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21579,6 +21602,7 @@ int main(int argc, char **argv) {
   RUN(validation_compound_initial_file_independent);
   RUN(validation_static_total_predicates_preserve_file_inventory);
   RUN(validation_reuses_conditional_node_grammar);
+  RUN(validation_compound_initial_read_independent);
   RUN(construction_reuses_unchanged_composed_bindings);
   RUN(validation_checks_compound_read_inventory_once);
   RUN(validation_indexes_file_capture_word);

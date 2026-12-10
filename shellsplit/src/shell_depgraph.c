@@ -29683,8 +29683,7 @@ static bool dep_compound_first_reads(const shell_dep_cmd_t *cmd,
   while (condition.nodes[n].operation != SHELL_CONDITION_PRIMARY)
     n = condition.nodes[n].left;
   const shell_conditional_primary_t *p = &condition.nodes[n].primary;
-  if (shell_conditional_numeric(p->predicate))
-    return false;
+  bool numeric = shell_conditional_numeric(p->predicate);
   bool presence = p->predicate == SHELL_CONDITIONAL_VARIABLE_SET;
   for (unsigned side = 0; side < p->operand_count; ++side) {
     size_t offset = p->operands[side], length = p->operand_lengths[side];
@@ -29704,6 +29703,13 @@ static bool dep_compound_first_reads(const shell_dep_cmd_t *cmd,
                         word, length, dep_match_parameter_read, replay) &&
                     !shell_source_work_exhausted() &&
                     !shell_source_scratch_exhausted();
+      if (proved && numeric && !shell_conditional_word_dynamic(word, length)) {
+        shell_arithmetic_scalar_result_t facts =
+            shell_conditional_arithmetic_operand(
+                word, length, NULL, 0, false, dep_match_parameter_read, replay);
+        proved = facts.result.supported && !shell_source_work_exhausted() &&
+                 !shell_source_scratch_exhausted();
+      }
       shell_source_operation_end();
       if (!proved)
         return false;
@@ -29783,8 +29789,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
     if (compound) {
       DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_COMPOUND_READ_CHECK);
       if (i == entry_command && !cmd->has_redirections && !cmd->group_depth &&
-          !index->command_assignment[i] && !index->unowned_assignment &&
-          !(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC)) {
+          !index->command_assignment[i] && !index->unowned_assignment) {
         uint16_t first_remaining[SHELL_DEP_MAX_NODES];
         memcpy(first_remaining, remaining, sizeof(first_remaining));
         dep_parameter_read_replay_t first = replay;
