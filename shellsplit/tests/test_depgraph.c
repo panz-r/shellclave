@@ -21429,6 +21429,70 @@ TEST(validation_checks_compound_read_inventory_once) {
   pass_count++;
 }
 
+TEST(construction_reuses_unchanged_composed_bindings) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {
+      "for x in a; do for y in 1 2 3 4 5 6 7 8; do cat \"./$x\"; done; done",
+      "for x in a; do for y in 1 2 3 4 5 6 7 8; do cat \"./$x/${x}\"; done; "
+      "done",
+  };
+  const char *paths[] = {"./a", "./a/a"};
+  for (unsigned j = 0; j < 2; ++j) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_source_scan_reset();
+#endif
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    size_t work = shellsplit_test_metadata_work(
+        SHELLSPLIT_TEST_WORK_LOOP_ARGUMENT_PREPARATION);
+    if (verbose)
+      printf("loop argument preparations: %zu\n", work);
+    ASSERT(work == 1);
+#endif
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned seen = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i)
+      if (graph.nodes[i].type == SHELL_NODE_DOC &&
+          graph.nodes[i].doc.kind == SHELL_DOC_FILE) {
+        ASSERT(graph.nodes[i].doc.value_len == strlen(paths[j]) &&
+               !memcmp(graph.nodes[i].doc.value, paths[j], strlen(paths[j])));
+        ++seen;
+      }
+    ASSERT(seen == 8);
+  }
+  ASSERT(
+      parse("for x in a b; do for y in 1 2; do cat \"./$x/${x}\"; done; done",
+            &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned seen = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_FILE) {
+      const char *path = seen < 2 ? "./a/a" : "./b/b";
+      ASSERT(graph.nodes[i].doc.value_len == 5 &&
+             !memcmp(graph.nodes[i].doc.value, path, 5));
+      ++seen;
+    }
+  ASSERT(seen == 4);
+  ASSERT(parse("for x in a b; do for y in 1 2; do cat ./$x/$y; done; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  seen = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_DOC &&
+        graph.nodes[i].doc.kind == SHELL_DOC_FILE) {
+      const char expected[] = {'.', '/', (char)('a' + seen / 2), '/',
+                               (char)('1' + seen % 2)};
+      ASSERT(graph.nodes[i].doc.value_len == sizeof(expected) &&
+             !memcmp(graph.nodes[i].doc.value, expected, sizeof(expected)));
+      ++seen;
+    }
+  ASSERT(seen == 4);
+  ASSERT(parse("for x in a 'bad field'; do cat ./$x/$x; done", &graph) ==
+         SHELL_DEP_EPARSE);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21436,6 +21500,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(construction_reuses_unchanged_composed_bindings);
   RUN(validation_checks_compound_read_inventory_once);
   RUN(validation_indexes_file_capture_word);
   RUN(validation_reuses_substitution_consumer_admission);
