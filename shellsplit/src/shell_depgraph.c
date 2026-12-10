@@ -30731,7 +30731,283 @@ typedef enum {
   DEP_SAIR_GUARD_SKIPPED
 } dep_sair_guard_state_t;
 
+/* The per-operation checks establish values and ownership, not that every
+ * reachable lexical occurrence is represented exactly once. Replay only the
+ * bounded control/list skeleton, consuming the already checked journal. This
+ * does not resolve values, construct a graph, or execute shell commands. */
+typedef struct {
+  const shell_dep_graph_t *graph;
+  const dep_validation_index_t *index;
+  const shell_loop_span_t *spans;
+  size_t span_count, next_span;
+  uint32_t cursor, ordinal;
+  bool stderr_piped[SHELL_DEP_MAX_NODES];
+} dep_sair_journal_t;
+
+static SHELL_NONNULL(1) const shell_sair_operation_t *dep_sair_journal_take(
+    dep_sair_journal_t *r, shell_sair_operation_kind_t kind, size_t start,
+    size_t end, bool observations) {
+  const shell_dep_graph_t *g = r->graph;
+  while (observations && r->cursor < g->sair_operation_count) {
+    const shell_sair_operation_t *op = &g->sair_operations[r->cursor];
+    if (op->kind != SHELL_SAIR_SCALAR_READ &&
+        (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+         kind == SHELL_SAIR_VALUE_COMPOSITION))
+      break;
+    if (op->before_ordinal != r->ordinal)
+      return NULL;
+    ++r->cursor;
+  }
+  if (r->cursor == g->sair_operation_count || !shell_source_work_charge(1))
+    return NULL;
+  const shell_sair_operation_t *op = &g->sair_operations[r->cursor];
+  if (op->kind != kind || op->before_ordinal != r->ordinal ||
+      op->source_offset != start || op->source_length != end - start)
+    return NULL;
+  ++r->cursor;
+  return op;
+}
+
+static SHELL_NONNULL(1) void dep_sair_journal_skip(dep_sair_journal_t *r,
+                                                   size_t end) {
+  while (r->next_span < r->span_count && r->spans[r->next_span].start < end)
+    ++r->next_span;
+}
+
+/* The admitted ordinary segments have one simple command per parser range.
+ * A sequential guard with a partial proof is the one exception to segment
+ * framing: its final predicate gets its own ordinal. */
+static SHELL_NONNULL(1) bool dep_sair_journal_segment(
+    dep_sair_journal_t *r, size_t start, size_t end, bool guard,
+    dep_loop_transfer_t transfer, size_t loop_target) {
+  const char *source = r->graph->sair_source;
+  start = shell_source_skip_list_trivia(source, end, start);
+  if (start == end)
+    return !guard && transfer == DEP_LOOP_TRANSFER_NONE;
+  const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                 .strict_mode = true};
+  shell_parse_result_t parsed;
+  shell_source_scope_t scope =
+      shell_source_scope_begin(source + start, end - start);
+  shell_error_t status =
+      shell_parse_fast(source + start, end - start, &strict, &parsed);
+  shell_source_scope_end(scope);
+  if (status != SHELL_OK || !parsed.count || parsed.group_count)
+    return false;
+  const shell_sair_operation_t *last = NULL;
+  for (uint32_t j = 0; j < parsed.count; ++j) {
+    const shell_range_t *range = &parsed.cmds[j];
+    dep_token_list_t tokens;
+    if (range->kind != SHELL_COMMAND_SIMPLE ||
+        (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+        range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (range->type != SHELL_TYPE_SIMPLE &&
+         range->type != SHELL_TYPE_SEMICOLON &&
+         (guard || range->type != SHELL_TYPE_PIPELINE)) ||
+        scan_tokens(source + start, range->start, range->len, range->kind,
+                    &tokens) ||
+        tokens.malformed || !tokens.count)
+      return false;
+    /* Find the next command without consuming its observation prefix yet. */
+    uint32_t k = r->cursor;
+    while (k < r->graph->sair_operation_count &&
+           (r->graph->sair_operations[k].kind == SHELL_SAIR_SCALAR_READ ||
+            r->graph->sair_operations[k].kind == SHELL_SAIR_VALUE_COMPOSITION))
+      ++k;
+    if (k == r->graph->sair_operation_count)
+      return false;
+    const shell_sair_operation_t *candidate = &r->graph->sair_operations[k];
+    if (candidate->kind != SHELL_SAIR_COMMAND_OCCURRENCE ||
+        candidate->index >= r->graph->node_count ||
+        r->graph->nodes[candidate->index].type != SHELL_NODE_CMD)
+      return false;
+    const shell_dep_cmd_t *cmd = &r->graph->nodes[candidate->index].cmd;
+    uint32_t predecessor = r->index->pipe_predecessor_node[candidate->index];
+    if (range->type == SHELL_TYPE_PIPELINE) {
+      if (!last || predecessor != last->index + 1 ||
+          r->stderr_piped[last->index] !=
+              (range->pipe_input_mode == SHELL_PIPE_MODE_STDOUT_AND_STDERR))
+        return false;
+    } else if (predecessor ||
+               (last && r->index->pipe_successor_node[last->index])) {
+      return false;
+    }
+    if (guard && j && j + 1 == parsed.count &&
+        cmd->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
+      ++r->ordinal;
+    if (cmd->token_count != tokens.count ||
+        cmd->pipeline_negation_count != range->pipeline_negation_count)
+      return false;
+    for (uint32_t t = 0; t < tokens.count; ++t)
+      if (cmd->tokens[t] != tokens.tokens[t].start ||
+          cmd->token_lens[t] != tokens.tokens[t].len)
+        return false;
+    const dep_token_t *tail = &tokens.tokens[tokens.count - 1];
+    last =
+        dep_sair_journal_take(r, SHELL_SAIR_COMMAND_OCCURRENCE,
+                              (size_t)(tokens.tokens[0].start - source),
+                              (size_t)(tail->start - source) + tail->len, true);
+    if (!last)
+      return false;
+  }
+  if (r->index->pipe_successor_node[last->index])
+    return false;
+  ++r->ordinal;
+  if (transfer == DEP_LOOP_TRANSFER_NONE)
+    return true;
+  const shell_sair_operation_t *op =
+      dep_sair_journal_take(r, SHELL_SAIR_LOOP_TRANSFER, last->source_offset,
+                            last->source_offset + last->source_length, false);
+  return op && op->index == loop_target &&
+         op->detail == (transfer == DEP_LOOP_TRANSFER_BREAK
+                            ? SHELL_SAIR_TRANSFER_BREAK
+                            : SHELL_SAIR_TRANSFER_CONTINUE);
+}
+
+static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
+    dep_sair_journal_t *r, size_t start, size_t end, size_t break_end,
+    size_t continue_end, size_t loop_target, dep_loop_transfer_t *transfer);
+
+static SHELL_NONNULL(1, 4) bool dep_sair_journal_compound(
+    dep_sair_journal_t *r, size_t owner, size_t loop_target,
+    dep_loop_transfer_t *transfer) {
+  const shell_loop_span_t *span = &r->spans[owner];
+  *transfer = DEP_LOOP_TRANSFER_NONE;
+  if (span->kind == SHELL_LOOP_FOR_LIST) {
+    size_t count = span->literal_word_count;
+    if (!span->literal) {
+      size_t cursor = span->words_start;
+      count = 0;
+      for (;;) {
+        size_t start, end;
+        if (!shell_tokenizer_for_list_word(
+                r->graph->sair_source, span->words_end, cursor, &start, &end))
+          return false;
+        if (start == end)
+          break;
+        if (++count > DEP_FOR_ITERATION_LIMIT ||
+            !dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION, start, end,
+                                   true))
+          return false;
+        cursor = end;
+      }
+    }
+    size_t body_index = r->next_span;
+    for (size_t i = 0; i < count; ++i) {
+      if (!dep_sair_journal_take(r, SHELL_SAIR_SCALAR_ASSIGNMENT,
+                                 span->name_start, span->name_end, false))
+        return false;
+      r->next_span = body_index;
+      dep_loop_transfer_t body;
+      if (!dep_sair_journal_list(r, span->body_start, span->body_end,
+                                 span->break_end, span->continue_end,
+                                 span->start, &body))
+        return false;
+      if (body == DEP_LOOP_TRANSFER_BREAK)
+        break;
+    }
+    dep_sair_journal_skip(r, span->end);
+    return true;
+  }
+  const shell_sair_operation_t *selection;
+  if (span->kind == SHELL_LOOP_CASE) {
+    if (!dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
+                               span->words_start, span->words_end, true))
+      return false;
+    selection = dep_sair_journal_take(r, SHELL_SAIR_CASE_SELECTION, span->start,
+                                      span->end, false);
+    const shell_sair_operation_t *branch = dep_sair_journal_take(
+        r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
+    if (!selection || !branch)
+      return false;
+    if (selection->index != SHELL_SAIR_NO_SELECTION) {
+      size_t arm = owner + 1;
+      while (arm < r->span_count && r->spans[arm].start < span->end &&
+             (r->spans[arm].kind != SHELL_LOOP_CASE_ARM ||
+              r->spans[arm].case_parent != owner + 1 ||
+              r->spans[arm].start != selection->index))
+        ++arm;
+      if (arm == r->span_count || r->spans[arm].start >= span->end)
+        return false;
+      const shell_loop_span_t *a = &r->spans[arm];
+      r->next_span = arm + 1;
+      if (!dep_sair_journal_list(r, a->body_start, a->body_end, a->break_end,
+                                 a->continue_end, loop_target, transfer))
+        return false;
+    }
+  } else {
+    if (span->kind == SHELL_LOOP_CASE_ARM ||
+        !dep_sair_journal_segment(r, span->guard_start, span->guard_end, true,
+                                  DEP_LOOP_TRANSFER_NONE, loop_target) ||
+        !dep_sair_journal_take(r, SHELL_SAIR_PREDICATE_EVALUATION,
+                               span->guard_start, span->guard_end, false))
+      return false;
+    selection = dep_sair_journal_take(r, SHELL_SAIR_BRANCH_SELECTION,
+                                      span->start, span->end, false);
+    if (!selection)
+      return false;
+    if (selection->index == span->body_start) {
+      bool loop = span->kind != SHELL_LOOP_IF;
+      if (!dep_sair_journal_list(r, span->body_start, span->body_end,
+                                 span->break_end, span->continue_end,
+                                 loop ? span->start : loop_target, transfer))
+        return false;
+      if (loop) {
+        if (*transfer != DEP_LOOP_TRANSFER_BREAK)
+          return false;
+        *transfer = DEP_LOOP_TRANSFER_NONE;
+      }
+    } else if (span->else_start && selection->index == span->else_start) {
+      dep_sair_journal_skip(r, span->body_end);
+      if (!dep_sair_journal_list(r, span->else_start, span->else_end,
+                                 span->else_break_end, span->else_continue_end,
+                                 loop_target, transfer))
+        return false;
+    }
+  }
+  dep_sair_journal_skip(r, span->end);
+  return true;
+}
+
+static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
+    dep_sair_journal_t *r, size_t start, size_t end, size_t break_end,
+    size_t continue_end, size_t loop_target, dep_loop_transfer_t *transfer) {
+  size_t reached = break_end ? break_end : continue_end ? continue_end : end;
+  *transfer = DEP_LOOP_TRANSFER_NONE;
+  size_t cursor = start;
+  while (r->next_span < r->span_count &&
+         r->spans[r->next_span].start < reached) {
+    size_t owner = r->next_span++;
+    const shell_loop_span_t *child = &r->spans[owner];
+    if (child->start < cursor || child->end > reached ||
+        !dep_sair_journal_segment(r, cursor, child->start, false,
+                                  DEP_LOOP_TRANSFER_NONE, loop_target) ||
+        !dep_sair_journal_compound(r, owner, loop_target, transfer))
+      return false;
+    cursor = shell_source_skip_inline_continuations(r->graph->sair_source,
+                                                    reached, child->end);
+    if (cursor < reached && r->graph->sair_source[cursor] == ';')
+      ++cursor;
+    else if (cursor < reached && r->graph->sair_source[cursor] != '\n' &&
+             r->graph->sair_source[cursor] != '#')
+      return false;
+    if (*transfer != DEP_LOOP_TRANSFER_NONE) {
+      dep_sair_journal_skip(r, end);
+      return true;
+    }
+  }
+  *transfer = break_end      ? DEP_LOOP_TRANSFER_BREAK
+              : continue_end ? DEP_LOOP_TRANSFER_CONTINUE
+                             : DEP_LOOP_TRANSFER_NONE;
+  if (!dep_sair_journal_segment(r, cursor, reached, false, *transfer,
+                                loop_target))
+    return false;
+  dep_sair_journal_skip(r, end);
+  return true;
+}
+
 static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
+                                         const dep_validation_index_t *index,
                                          shell_dep_graph_validation_t *result,
                                          uint32_t command_count,
                                          uint32_t final_ordinal) {
@@ -31252,6 +31528,24 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
          kind == SHELL_SAIR_VALUE_COMPOSITION) &&
         !claimed[j])
       dep_validation_error(result, "unowned SAIR observation %u", j);
+  }
+  if (result->valid) {
+    dep_sair_journal_t journal = {.graph = graph,
+                                  .index = index,
+                                  .spans = spans,
+                                  .span_count = span_count,
+                                  .ordinal = 1};
+    for (uint32_t e = 0; e < graph->edge_count; ++e)
+      if (graph->edges[e].type == SHELL_EDGE_PIPE &&
+          graph->edges[e].source_fd == 2)
+        journal.stderr_piped[graph->edges[e].from] = true;
+    dep_loop_transfer_t transfer;
+    if (!dep_sair_journal_list(&journal, 0, graph->sair_source_len, 0, 0,
+                               SHELL_SAIR_NO_SELECTION, &transfer) ||
+        transfer != DEP_LOOP_TRANSFER_NONE || journal.next_span != span_count ||
+        journal.cursor != graph->sair_operation_count ||
+        journal.ordinal != final_ordinal + 1)
+      dep_validation_error(result, "SAIR journal does not follow source lists");
   }
   if (commands != command_count ||
       assignment != graph->scalar_assignment_count || seen_case != case_graph ||
@@ -33986,7 +34280,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED))
     dep_validate_static_containment(g, &index, &r);
   if (r.valid)
-    dep_validate_sair_operations(g, &r, lowered_command_count,
+    dep_validate_sair_operations(g, &index, &r, lowered_command_count,
                                  previous_command_ordinal);
   if (r.valid && lowered_command_count) {
     for (uint32_t i = 0; i < g->node_count; ++i) {

@@ -3664,18 +3664,135 @@ bool operation_ownership(arena &workspace) {
   return true;
 }
 
+/* The source is still immutable during validation. Each negative fixture
+ * describes a separate externally supplied journal with live borrowed spans.
+ * Check lexical multiplicity and order as well as local value/owner checks. */
 bool source_journal_validation(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
     return false;
   shell_dep_graph_t graph;
+  std::vector<shell_sair_operation_t> pristine, ops;
+  std::vector<shell_dep_scalar_assignment_t> assignments;
+  auto parse = [&](const std::string &source) {
+    if (shell_dep_graph_parse_with_abstract_predicates(
+            source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+            &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid || !graph.sair_operation_count)
+      return false;
+    pristine.assign(graph.sair_operations,
+                    graph.sair_operations + graph.sair_operation_count);
+    ops = pristine;
+    assignments.clear();
+    if (graph.scalar_assignment_count)
+      assignments.assign(graph.scalar_assignments,
+                         graph.scalar_assignments +
+                             graph.scalar_assignment_count);
+    return true;
+  };
+  auto rejected = [&]() {
+    const auto *old_ops = graph.sair_operations;
+    const auto *old_assignments = graph.scalar_assignments;
+    uint32_t old_count = graph.sair_operation_count;
+    graph.sair_operations = ops.data();
+    graph.sair_operation_count = static_cast<uint32_t>(ops.size());
+    if (!assignments.empty())
+      graph.scalar_assignments = assignments.data();
+    bool result = !shell_dep_graph_validate(&graph).valid;
+    graph.sair_operations = old_ops;
+    graph.sair_operation_count = old_count;
+    graph.scalar_assignments = old_assignments;
+    return result;
+  };
+  const std::string siblings = "case x in x) ;; esac; case y in y) ;; esac";
+  if (!parse(siblings) || ops.size() != 6)
+    return fail("sibling case fixture", siblings);
+  ops.resize(3);
+  if (!rejected())
+    return fail("missing reached case", siblings);
+  ops = pristine;
+  std::rotate(ops.begin(), ops.begin() + 3, ops.end());
+  if (!rejected())
+    return fail("reversed sibling cases", siblings);
+  const std::string single = "case x in x) ;; esac";
+  if (!parse(single) || ops.size() != 3)
+    return fail("single case fixture", single);
+  ops.insert(ops.end(), pristine.begin(), pristine.end());
+  if (!rejected())
+    return fail("duplicate single case", single);
+  const std::string repeated = "for x in a b; do case x in x) ;; esac; done";
+  if (!parse(repeated) || ops.size() != 8)
+    return fail("repeated empty case fixture", repeated);
+  ops.erase(ops.begin() + 1, ops.begin() + 4);
+  if (!rejected())
+    return fail("missing case in first iteration", repeated);
+  ops = pristine;
+  std::rotate(ops.begin() + 1, ops.begin() + 4, ops.end());
+  if (!rejected())
+    return fail("both case visits in second iteration", repeated);
+  const std::string case_ordinal = ":; case x in x) ;; esac; :";
+  if (!parse(case_ordinal) || ops.size() != 5)
+    return fail("case ordinal fixture", case_ordinal);
+  for (auto &op : ops)
+    if (op.kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+      op.before_ordinal = 1;
+  if (!rejected())
+    return fail("case retroactive ordinal", case_ordinal);
+  const std::string assignment_ordinal = ":; for x in a; do :; done";
+  if (!parse(assignment_ordinal) || ops.size() != 3 || assignments.size() != 1)
+    return fail("assignment ordinal fixture", assignment_ordinal);
+  ops[1].before_ordinal = assignments[0].before_ordinal = 1;
+  if (!rejected())
+    return fail("assignment retroactive ordinal", assignment_ordinal);
+  const std::string iterations = "for x in a b; do :; done";
+  if (!parse(iterations) || ops.size() != 4 || assignments.size() != 2)
+    return fail("iteration order fixture", iterations);
+  std::swap(ops[1], ops[2]);
+  ops[1].before_ordinal = assignments[1].before_ordinal = 1;
+  if (!rejected())
+    return fail("assignment advanced ahead of first body", iterations);
+  /* Model an external graph with valid source-backed argv, but a guard whose
+   * truth is not established by the supported fixed-status/pure-test rules. */
+  std::string guard = "if true; then :; fi";
+  if (!parse(guard))
+    return fail("guard proof fixture", guard);
+  memcpy(&guard[3], "echo", 4);
+  if (!rejected())
+    return fail("unproved guard truth accepted", guard);
+  std::string negation = "if ! true; then :; else :; fi";
+  if (!parse(negation))
+    return fail("negated guard fixture", negation);
+  negation[3] = ' ';
+  if (!rejected())
+    return fail("guard negation not present in source", negation);
+  std::string guard_pipe = "if :; true; then :; fi";
+  if (!parse(guard_pipe))
+    return fail("sequential guard fixture", guard_pipe);
+  guard_pipe[4] = '|';
+  if (!rejected())
+    return fail("unsupported pipeline guard", guard_pipe);
+  std::string body_pipe = "for x in a; do echo a; cat; done";
+  if (!parse(body_pipe))
+    return fail("sequential body fixture", body_pipe);
+  body_pipe[body_pipe.find("a; cat") + 1] = '|';
+  if (!rejected())
+    return fail("pipe presented as sequential commands", body_pipe);
+  const std::string hidden_case = ":; case x in x) ;; esac; :";
+  if (!parse(hidden_case))
+    return fail("case publication fixture", hidden_case);
+  ops.erase(std::remove_if(ops.begin(), ops.end(),
+                           [](const shell_sair_operation_t &op) {
+                             return op.kind != SHELL_SAIR_COMMAND_OCCURRENCE;
+                           }),
+            ops.end());
+  graph.status &= ~SHELL_DEP_STATUS_SAIR_CASE;
+  if (!rejected())
+    return fail("reached case hidden by status flag", hidden_case);
+  /* The second semicolon is a logical byte, not necessarily adjacent in
+   * physical source. Do not admit either fallthrough terminator. */
   const std::string continued = "case x in x) : ;\\\n; esac";
-  if (shell_dep_graph_parse_with_abstract_predicates(
-          continued.data(), continued.size(), "/workspace", &limits, nullptr, 0,
-          &graph) != SHELL_DEP_OK ||
-      !shell_dep_graph_validate(&graph).valid ||
-      graph.sair_operation_count != 4 ||
-      graph.sair_operations[3].kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+  if (!parse(continued) || ops.size() != 4 ||
+      ops.back().kind != SHELL_SAIR_COMMAND_OCCURRENCE)
     return fail("continued case terminator", continued);
   /* A graph built with a caller-provided larger workspace must remain
    * admissible with the validator's fixed scratch storage. The dynamic
