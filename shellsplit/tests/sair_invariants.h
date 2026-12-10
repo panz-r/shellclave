@@ -2167,7 +2167,7 @@ inline bool abstract_predicate_case(uint8_t form, uint8_t values,
  * word can be conservatively rejected by the exact grammar-role check. */
 inline bool refined_predicate_case(uint8_t form, uint8_t values,
                                    arena &workspace) {
-  bool negate = (form & 16) != 0, truth = true, unknown = false;
+  bool negate = (form & 16) != 0, truth = true, unknown = false, prefix = false;
   bool project_present = (values & 1) != 0;
   shell_dep_scalar_fact_kind_t kind = SHELL_DEP_SCALAR_PRESENT;
   uint64_t present = 0, nonempty = 0;
@@ -2249,6 +2249,7 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
     guard = "test -n \"$X\"";
     kind = SHELL_DEP_SCALAR_NONEMPTY;
     nonempty = 4;
+    prefix = true;
     break;
   case 14:
     guard = "test -n \"p/${X-default}\"";
@@ -2263,6 +2264,8 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
   }
   if (negate)
     guard = "! " + guard;
+  if (prefix)
+    guard = (values & 2 ? "echo p/check; " : "echo p/check\n# guard\n") + guard;
   size_t iterations = 1 + ((values >> 2) % 3);
   std::string source = "for file in";
   std::vector<std::string> paths;
@@ -2289,12 +2292,12 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
           source.data(), source.size(), "/workspace", &limits, facts,
           unknown ? 1 : 2, &graph, &ir) != SHELL_DEP_OK ||
       graph.status != SHELL_DEP_STATUS_ABSTRACT_ARGV ||
-      !ir.has_abstract_arguments || ir.count != 2 * iterations ||
+      !ir.has_abstract_arguments || ir.count != (prefix ? 3 : 2) * iterations ||
       graph.scalar_assignment_count != iterations ||
       !shellsplit_test_depgraph_invariants(source.data(), source.size(),
                                            SHELL_DEP_OK, &graph, &limits))
     return fail("refined abstract predicate construction", source);
-  unsigned guards = 0, cats = 0, read_x = 0, read_project = 0;
+  unsigned guards = 0, cats = 0, checks = 0, read_x = 0, read_project = 0;
   auto wanted_truth = truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
   for (uint32_t n = 0; n < graph.node_count; ++n) {
     const auto &node = graph.nodes[n];
@@ -2340,13 +2343,15 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
         return fail("refined predicate metadata leaked", source);
       if (command == "cat")
         ++cats;
+      else if (command == "echo")
+        ++checks;
       else
         return fail("unexpected command", source);
     }
   }
   std::vector<std::string> observed;
   if (guards != iterations || cats != iterations ||
-      read_x != reads * iterations ||
+      checks != (prefix ? iterations : 0) || read_x != reads * iterations ||
       read_project != project_reads * iterations ||
       !predicate_paths(graph, observed) || observed != paths)
     return fail("refined dependency projection", source);

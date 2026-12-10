@@ -1610,13 +1610,14 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * a stable pure test/[ grammar and unique Boolean outcome are proved for
  * single double-quoted scalar references, optionally with inert affixes or
  * literal defaults. A known-present unchanged scalar can be compared with
- * itself or a literal it excludes. Partial operands are restricted to
- * single-command guards. Longer recursive expressions admit only one abstract
- * final -n/-z or right-hand string comparison operand, without grouping. No
- * unknown bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes
- * such results with unknown operand bytes. The per-command masks above identify
- * the unavailable argument bytes (including any heuristic pathname-shaped
- * data). No concrete anomaly signature is available for those graphs. All entry
+ * itself or a literal it excludes. Partial operands are restricted to the
+ * final command of a sequential guard. Longer recursive expressions admit
+ * only one abstract final -n/-z or right-hand string comparison operand,
+ * without grouping. Earlier guard commands require concrete argv. No unknown
+ * bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes such
+ * results with unknown operand bytes. The per-command masks above identify the
+ * unavailable argument bytes (including any heuristic pathname-shaped data).
+ * No concrete anomaly signature is available for those graphs. All entry
  * fact, workspace, failure and executor contracts of the exact API apply. */
 shell_dep_error_t shell_dep_graph_parse_with_abstract_predicates(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
