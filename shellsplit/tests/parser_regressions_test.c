@@ -1920,6 +1920,85 @@ static bool isolated_word_structural_limit(void) {
   return true;
 }
 
+/* Deferred documents belong to their declaration, not their data position
+ * or the availability of a range slot for the declaration. */
+static bool check_truncated_group_document_features(const char *source,
+                                                    uint32_t expected) {
+  const uint32_t body_mask = SHELL_FEAT_VARS | SHELL_FEAT_GLOBS |
+                             SHELL_FEAT_SUBSHELL | SHELL_FEAT_ARITH |
+                             SHELL_FEAT_BACKGROUND | SHELL_FEAT_LOOPS |
+                             SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_SUBSHELL_FILE;
+  for (unsigned strict = 0; strict <= 1; ++strict) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = strict;
+    shell_parse_result_t complete, prefix;
+    CHECK(shell_parse_fast(source, strlen(source), &limits, &complete) ==
+          SHELL_OK);
+    CHECK(complete.group_count > 0);
+    CHECK((complete.groups[0].features & body_mask) == expected);
+    CHECK((complete.groups[0].features &
+           (SHELL_FEAT_GROUP | SHELL_FEAT_HEREDOC)) ==
+          (SHELL_FEAT_GROUP | SHELL_FEAT_HEREDOC));
+    bool retained = false;
+    for (uint32_t cap = 0; cap < complete.count; ++cap) {
+      limits.max_subcommands = cap;
+      CHECK(shell_parse_fast(source, strlen(source), &limits, &prefix) ==
+                SHELL_ETRUNC &&
+            prefix.count == cap && prefix.group_count <= complete.group_count);
+      for (uint32_t i = 0; i < prefix.group_count; ++i) {
+        retained = true;
+        CHECK(prefix.groups[i].start == complete.groups[i].start &&
+              prefix.groups[i].end == complete.groups[i].end &&
+              prefix.groups[i].features == complete.groups[i].features);
+      }
+    }
+    CHECK(retained);
+  }
+  return true;
+}
+
+static bool truncated_group_document_features(void) {
+  static const char *const groups[] = {"{ a; }", "( a )", "if :; then a; fi",
+                                       "case x in x) a;; esac"};
+  static const struct {
+    const char *delimiter, *body;
+    uint32_t features;
+  } bodies[] = {
+      {"E", "$x", SHELL_FEAT_VARS},
+      {"E", "$(echo x)", SHELL_FEAT_SUBSHELL},
+      {"E", "$((1))", SHELL_FEAT_ARITH},
+      {"E", "$(echo x &)", SHELL_FEAT_SUBSHELL | SHELL_FEAT_BACKGROUND},
+      {"E", "$(echo *)", SHELL_FEAT_SUBSHELL | SHELL_FEAT_GLOBS},
+      {"E", "$(while :; do :; done)", SHELL_FEAT_SUBSHELL | SHELL_FEAT_LOOPS},
+      {"E", "$(echo <(:))", SHELL_FEAT_SUBSHELL | SHELL_FEAT_PROCESS_SUB},
+      {"E", "$(<file)", SHELL_FEAT_SUBSHELL | SHELL_FEAT_SUBSHELL_FILE},
+      {"E", "literal & *", 0},
+      {"E", "\\$x \\$(echo x &)", 0},
+      {"'E'", "$x $(echo x &) $((1))", 0},
+  };
+  bool ok = true;
+  for (size_t g = 0; g < sizeof(groups) / sizeof(*groups); ++g) {
+    for (size_t b = 0; b < sizeof(bodies) / sizeof(*bodies); ++b) {
+      char source[256];
+      int n = snprintf(source, sizeof(source), "%s <<%s\n%s\nE\n", groups[g],
+                       bodies[b].delimiter, bodies[b].body);
+      CHECK(n > 0 && (size_t)n < sizeof(source));
+      if (!check_truncated_group_document_features(source,
+                                                   bodies[b].features)) {
+        fprintf(stderr, "document source: %s\n", source);
+        ok = false;
+      }
+    }
+  }
+  ok &= check_truncated_group_document_features(
+      "{ a; } <<A <<B\n$x\nA\n$((1))\nB\n", SHELL_FEAT_VARS | SHELL_FEAT_ARITH);
+  ok &= check_truncated_group_document_features(
+      "{ { a; } <<A; } <<B\n$x\nA\n$((1))\nB\n", SHELL_FEAT_ARITH);
+  ok &= check_truncated_group_document_features(
+      "{ a; } <<A; { b; } <<B\n$x\nA\n$(c &)\nB\n", SHELL_FEAT_VARS);
+  return ok;
+}
+
 static bool truncated_complete_groups_only(void) {
   static const char *const sources[] = {"echo a; { :; :; }", "{ { :; }; :; }",
                                         "{ :; }; { :; :; }"};
@@ -15692,6 +15771,7 @@ int main(void) {
        structural_literal_delimiter_nesting},
       {"structural document span table", structural_document_span_table},
       {"isolated word structural limit", isolated_word_structural_limit},
+      {"truncated group document features", truncated_group_document_features},
       {"truncated complete groups only", truncated_complete_groups_only},
       {"truncated complete case clauses only",
        truncated_complete_case_clauses_only},
