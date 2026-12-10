@@ -3699,6 +3699,16 @@ static SHELL_NONNULL(1, 4, 5, 6) inline shell_source_parameter_status_t
       *after = next;
       return SHELL_SOURCE_PARAMETER_COMPLETE;
     }
+    /* A special length target has not committed to an operator on $#
+     * until a non-closer byte arrives. Preserve the appendable ${#X} form
+     * even when X cannot be an operator. */
+    if (shell_source_parameter_is_special((unsigned char)input[next])) {
+      size_t following = shell_source_logical_following(input, length, next);
+      if (shell_source_parameter_at_eof(input, length, following)) {
+        *after = following;
+        return SHELL_SOURCE_PARAMETER_INCOMPLETE;
+      }
+    }
     if (shell_source_parameter_hash_is_length(input, length, next)) {
       position = next;
       *length_operator = true;
