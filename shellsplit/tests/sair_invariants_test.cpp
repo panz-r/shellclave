@@ -3416,6 +3416,9 @@ bool extended_case_dispatch(arena &workspace) {
       {"case \"${UNKNOWN:+enabled}\" in ''|enabled) cat p/yes ;; *) cat p/no "
        ";; esac",
        nullptr, "p/yes"},
+      {"case ${UNKNOWN:+enabled} in ''|enabled) cat p/yes ;; *) cat p/no "
+       ";; esac",
+       nullptr, "p/yes"},
       {"case \"p/${UNKNOWN+enabled}\" in p/*) cat p/yes ;; *) cat p/no ;; esac",
        nullptr, "p/yes"},
       {"case \"${UNKNOWN:+enabled}\" in **|no) cat p/yes ;; esac", nullptr,
@@ -3651,6 +3654,24 @@ bool automatic_case_partitions() {
       std::string(cases[3].facts[0].value, cases[3].facts[0].value_len) !=
           "test")
     return fail("case inverse affix discovery", affix);
+  const std::string unquoted = "for file in a b; do case p/${MODE:-default}/s "
+                               "in 'p/build/s'|'p/test/s') cat \"yes/$file\" "
+                               ";; *) cat \"no/$file\" ;; esac; done";
+  if (parse(unquoted) != SHELL_DEP_OK || count != 5 ||
+      std::string(cases[2].facts[0].value, cases[2].facts[0].value_len) !=
+          "build" ||
+      std::string(cases[3].facts[0].value, cases[3].facts[0].value_len) !=
+          "test")
+    return fail("unquoted selector discovery", unquoted);
+  for (size_t i = 0; i < count; ++i) {
+    std::vector<std::string> paths;
+    std::string family = i == 2 || i == 3 ? "yes" : "no";
+    if (!shell_dep_graph_validate(&cases[i].graph).valid ||
+        !predicate_paths(cases[i].graph, paths) ||
+        paths != std::vector<std::string>{"/workspace/" + family + "/a",
+                                          "/workspace/" + family + "/b"})
+      return fail("unquoted partition projection", unquoted);
+  }
   const std::string late = source + "; cat \"${MODE:-default}\"";
   if (parse(late) == SHELL_DEP_OK || count || !empty())
     return fail("case partition late semantic failure", late);

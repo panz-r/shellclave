@@ -20861,25 +20861,29 @@ dep_partial_composed_operand(const dep_token_t *word,
  * Do not turn a deterministic expansion into an abstract one. Only an
  * unchanged, known-present scalar can carry its identity proof. Literal
  * affixes, exclusions and finite selector results constrain equality. */
-static shell_dep_scalar_fact_kind_t
-dep_partial_operand(const dep_token_t *word,
-                    const dep_loop_variable_view_t *variables,
-                    shell_test_abstract_constraint_t *constraint) {
-  if (word->len < 4 || word->start[0] != '"' ||
-      word->start[word->len - 1] != '"' || !shell_source_work_charge(word->len))
+static shell_dep_scalar_fact_kind_t dep_partial_operand(
+    const dep_token_t *word, const dep_loop_variable_view_t *variables,
+    shell_test_abstract_constraint_t *constraint, bool case_word) {
+  bool quoted = word->len >= 4 && word->start[0] == '"' &&
+                word->start[word->len - 1] == '"';
+  if ((!quoted && !case_word) || !shell_source_work_charge(word->len))
     return SHELL_DEP_SCALAR_EXACT;
+  size_t begin = quoted ? 1 : 0, end = word->len - begin;
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment, extra;
   if (!shell_source_next_word_fragment(word->start, word->len, &scan,
                                        &fragment) ||
-      fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote != '"' ||
-      !fragment.start || fragment.after >= word->len ||
-      !dep_for_bytes_are_inert_unquoted(word->start + 1, fragment.start - 1))
+      fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+      fragment.quote != (quoted ? '"' : 0) || fragment.start < begin ||
+      fragment.after > end ||
+      !dep_for_bytes_are_inert_unquoted(word->start + begin,
+                                        fragment.start - begin))
     return SHELL_DEP_SCALAR_EXACT;
   if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
-    return dep_partial_composed_operand(word, variables, constraint);
+    return quoted ? dep_partial_composed_operand(word, variables, constraint)
+                  : SHELL_DEP_SCALAR_EXACT;
   if (!dep_for_bytes_are_inert_unquoted(word->start + fragment.after,
-                                        word->len - fragment.after - 1))
+                                        end - fragment.after))
     return SHELL_DEP_SCALAR_EXACT;
   dep_loop_parameter_t parameter;
   if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
@@ -20941,9 +20945,9 @@ dep_partial_operand(const dep_token_t *word,
       return SHELL_DEP_SCALAR_EXACT;
   }
   constraint->prefix = (shell_dep_scalar_literal_t){
-      word->start + 1, (uint32_t)(fragment.start - 1)};
+      word->start + begin, (uint32_t)(fragment.start - begin)};
   constraint->suffix = (shell_dep_scalar_literal_t){
-      word->start + fragment.after, (uint32_t)(word->len - fragment.after - 1)};
+      word->start + fragment.after, (uint32_t)(end - fragment.after)};
   if (unchanged) {
     constraint->identity = var;
     constraint->exclusions = var->exclusion;
@@ -20985,8 +20989,8 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
   }
   shell_test_abstract_constraint_t constraints[SHELL_DEP_MAX_TOKENS] = {0};
   for (uint32_t t = 1; t < end; ++t) {
-    shell_dep_scalar_fact_kind_t kind =
-        dep_partial_operand(&tokens->tokens[t], variables, &constraints[t - 1]);
+    shell_dep_scalar_fact_kind_t kind = dep_partial_operand(
+        &tokens->tokens[t], variables, &constraints[t - 1], false);
     uint64_t bit = UINT64_C(1) << t;
     if (kind == SHELL_DEP_SCALAR_PRESENT)
       proof->present |= bit;
@@ -24498,7 +24502,7 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
       (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE))
     return status;
   shell_dep_scalar_fact_kind_t kind =
-      dep_partial_operand(&word, &variables, &selector->constraint);
+      dep_partial_operand(&word, &variables, &selector->constraint, true);
   if (kind != SHELL_DEP_SCALAR_PRESENT && kind != SHELL_DEP_SCALAR_NONEMPTY)
     return SHELL_DEP_EUNMODELED;
   selector->kind = dep_sair_value_kind(kind);
@@ -25522,7 +25526,8 @@ static bool dep_discovery_literal(const shell_test_value_t *word,
  * absent and empty states are always separate partition categories. */
 static void dep_discover_equality(const shell_test_value_t *dynamic,
                                   const shell_test_value_t *other,
-                                  dep_discovered_values_t *discovery) {
+                                  dep_discovered_values_t *discovery,
+                                  bool case_word) {
   if (discovery->overflow || shell_source_work_exhausted())
     return;
   shell_dep_scalar_literal_t literal;
@@ -25530,13 +25535,16 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
     return;
   const char *word = dynamic->source;
   size_t length = dynamic->length;
-  if (length < 4 || word[0] != '"' || word[length - 1] != '"')
+  bool quoted = length >= 4 && word[0] == '"' && word[length - 1] == '"';
+  if (!quoted && !case_word)
     return;
+  size_t begin = quoted ? 1 : 0, end = length - begin;
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment, extra;
   if (!shell_source_next_word_fragment(word, length, &scan, &fragment) ||
-      fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote != '"' ||
-      !fragment.start || fragment.after >= length ||
+      fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+      fragment.quote != (quoted ? '"' : 0) || fragment.start < begin ||
+      fragment.after > end ||
       shell_source_next_word_fragment(word, length, &scan, &extra))
     return;
   dep_loop_parameter_t parameter;
@@ -25547,12 +25555,12 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
       !shell_source_work_charge(parameter.name_length) ||
       memcmp(parameter.name, discovery->key->name, parameter.name_length))
     return;
-  size_t prefix = fragment.start - 1, suffix = length - fragment.after - 1;
-  if (!dep_for_bytes_are_inert_unquoted(word + 1, prefix) ||
+  size_t prefix = fragment.start - begin, suffix = end - fragment.after;
+  if (!dep_for_bytes_are_inert_unquoted(word + begin, prefix) ||
       !dep_for_bytes_are_inert_unquoted(word + fragment.after, suffix) ||
       prefix > literal.value_len || suffix >= literal.value_len - prefix ||
       !shell_source_work_charge(prefix + suffix) ||
-      memcmp(word + 1, literal.value, prefix) ||
+      memcmp(word + begin, literal.value, prefix) ||
       memcmp(word + fragment.after, literal.value + literal.value_len - suffix,
              suffix))
     return;
@@ -25576,8 +25584,8 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
 static void dep_discover_comparison(const shell_test_value_t *a,
                                     const shell_test_value_t *b,
                                     void *context) {
-  dep_discover_equality(a, b, context);
-  dep_discover_equality(b, a, context);
+  dep_discover_equality(a, b, context, false);
+  dep_discover_equality(b, a, context, false);
 }
 
 static shell_dep_error_t
@@ -25629,7 +25637,7 @@ dep_discover_values(const char *cmd, size_t length,
               !extended && !pattern.has_star) {
             shell_test_value_t literal;
             if (shell_test_prepare_value(cmd + cursor, end - cursor, &literal))
-              dep_discover_equality(&selector, &literal, discovery);
+              dep_discover_equality(&selector, &literal, discovery, true);
           }
           size_t next =
               shell_source_skip_inline_continuations(cmd, arm->words_end, end);
@@ -30051,7 +30059,7 @@ static bool dep_sair_validate_value(const char *source,
       .value = op->value, .length = op->value_len, .kind = op->value_kind};
   if (op->value_kind != SHELL_SAIR_VALUE_EXACT) {
     shell_dep_scalar_fact_kind_t kind =
-        dep_partial_operand(&word, variables, &selector->constraint);
+        dep_partial_operand(&word, variables, &selector->constraint, case_word);
     return (kind == SHELL_DEP_SCALAR_PRESENT ||
             kind == SHELL_DEP_SCALAR_NONEMPTY) &&
            dep_sair_value_kind(kind) == op->value_kind;
