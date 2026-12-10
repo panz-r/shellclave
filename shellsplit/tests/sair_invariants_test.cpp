@@ -2246,6 +2246,100 @@ bool partial_predicate_boundaries(arena &workspace) {
          fail("exact anomaly API published partial signature", simple);
 }
 
+bool partial_predicate_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  shell_dep_entry_partition_key_t keys[2] = {{"TOKEN", 5}, {"PROJECT", 7}};
+  const std::string source =
+      "for file in a b; do if test -v TOKEN; then "
+      "if test -v PROJECT -a -n \"$TOKEN\"; then cat \"authenticated/$file\"; "
+      "else cat \"anonymous/$file\"; fi; else cat \"absent/$file\"; fi; done";
+  size_t count = 42;
+  auto empty = [&]() {
+    for (const auto &item : cases) {
+      const auto &g = item.graph;
+      if (g.node_count || g.edge_count || g.entry_scalars ||
+          g.scalar_assignments || g.cwd_buf.len ||
+          (g.status & SHELL_DEP_STATUS_ABSTRACT_ARGV))
+        return false;
+    }
+    return true;
+  };
+  auto pair = [&](const std::string &script, const shell_dep_limits_t *caps,
+                  const shell_dep_entry_scalar_t *facts, size_t fact_count) {
+    memset(cases.data(), 0xa5, cases.size() * sizeof(cases[0]));
+    count = 42;
+    return shell_dep_graph_parse_abstract_entry_partition_pair(
+        script.data(), script.size(), "/workspace", caps, facts, fact_count,
+        keys, cases.data(), &count);
+  };
+  auto check = [&](const shell_dep_graph_t &g, unsigned a, unsigned b) {
+    const bool partial = a == 2;
+    std::string branch = !a            ? "absent"
+                         : a == 2 && b ? "authenticated"
+                                       : "anonymous";
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid &&
+           g.status == (partial ? SHELL_DEP_STATUS_ABSTRACT_ARGV
+                                : SHELL_DEP_STATUS_OK) &&
+           predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{"/workspace/" + branch + "/a",
+                                             "/workspace/" + branch + "/b"};
+  };
+  if (pair(source, limits, nullptr, 0) != SHELL_DEP_OK || count != capacity)
+    return fail("partial pair did not cover all alternatives", source);
+  for (size_t n = 0; n < count; ++n) {
+    const auto &item = cases[n];
+    auto category = [](const shell_dep_entry_scalar_t &f) -> unsigned {
+      return f.kind == SHELL_DEP_SCALAR_NONEMPTY ? 2
+             : !f.value                          ? 0
+             : f.value_len                       ? 2
+                                                 : 1;
+    };
+    if (item.graph.entry_scalars != item.facts ||
+        item.graph.entry_scalar_count != 2 ||
+        category(item.facts[0]) != n / 3 || category(item.facts[1]) != n % 3 ||
+        !check(item.graph, n / 3, n % 3))
+      return fail("partial pair mixed traces", source);
+  }
+  const shell_dep_entry_scalar_t project = {"PROJECT", nullptr, 7, 0,
+                                            SHELL_DEP_SCALAR_PRESENT};
+  if (pair(source, limits, &project, 1) != SHELL_DEP_OK || count != 6)
+    return fail("partial pair refinement product", source);
+  for (size_t n = 0; n < count; ++n)
+    if (!check(cases[n].graph, n / 2, n % 2 + 1))
+      return fail("partial reduced pair", source);
+  // Single-axis API uses the same proof with a fixed fact on the other axis.
+  if (shell_dep_graph_parse_abstract_entry_partition(
+          source.data(), source.size(), "/workspace", limits, &project, 1,
+          "TOKEN", 5, cases.data(), &count) != SHELL_DEP_OK ||
+      count != 3)
+    return fail("partial single partition", source);
+  for (size_t n = 0; n < count; ++n)
+    if (!check(cases[n].graph, n, 1))
+      return fail("partial single trace", source);
+  if (shell_dep_graph_parse_entry_partition_pair(
+          source.data(), source.size(), "/workspace", limits, nullptr, 0, keys,
+          cases.data(), &count) == SHELL_DEP_OK ||
+      count || !empty())
+    return fail("old partition API accepted abstract alternative", source);
+  const std::string late =
+      "if test -v TOKEN; then cat \"$TOKEN\"; else cat p/absent; fi";
+  if (pair(late, limits, nullptr, 0) == SHELL_DEP_OK || count || !empty())
+    return fail("partial pair published incomplete alternatives", late);
+  shell_dep_limits_t caps[capacity];
+  memcpy(caps, limits, sizeof(caps));
+  caps[8].max_nodes = 1;
+  if (pair(source, caps, nullptr, 0) != SHELL_DEP_ETRUNC || count || !empty())
+    return fail("partial pair late capacity publication", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -2261,7 +2355,8 @@ int main() {
       !compound_read_mutations(workspace) || !dynamic_entry_guards(workspace) ||
       !test_argument_read_mutations(workspace) ||
       !replacement_limits(workspace) ||
-      !partial_predicate_boundaries(workspace))
+      !partial_predicate_boundaries(workspace) ||
+      !partial_predicate_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),

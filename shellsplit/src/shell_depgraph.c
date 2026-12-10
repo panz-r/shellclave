@@ -24493,7 +24493,7 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, const shell_dep_entry_partition_key_t *keys,
     size_t key_count, shell_dep_entry_partition_t *cases, size_t capacity,
-    size_t *case_count) {
+    size_t *case_count, bool allow_abstract) {
   *case_count = 0;
   for (size_t i = 0; i < capacity; ++i) {
     cases[i].graph.status = 0;
@@ -24527,9 +24527,9 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
                            item->facts);
       rank /= axes[i].count;
     }
-    status = shell_dep_graph_parse_with_entry_scalars(cmd, cmd_len, initial_cwd,
-                                                      &limits[n], item->facts,
-                                                      count, &item->graph);
+    status = dep_graph_parse_root(cmd, cmd_len, initial_cwd, &limits[n], NULL,
+                                  &item->graph, NULL, NULL, NULL, true,
+                                  item->facts, count, allow_abstract);
     if (status != SHELL_DEP_OK)
       goto finish;
   }
@@ -24563,7 +24563,7 @@ shell_dep_error_t shell_dep_graph_parse_entry_partition(
   const shell_dep_entry_partition_key_t key = {name, name_len};
   return dep_graph_partition(cmd, cmd_len, initial_cwd, limits, entry,
                              entry_count, &key, 1, cases,
-                             SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count);
+                             SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, false);
 }
 
 shell_dep_error_t shell_dep_graph_parse_entry_partition_pair(
@@ -24573,9 +24573,34 @@ shell_dep_error_t shell_dep_graph_parse_entry_partition_pair(
     const shell_dep_entry_partition_key_t keys[2],
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
     size_t *case_count) {
+  return dep_graph_partition(
+      cmd, cmd_len, initial_cwd, limits, entry, entry_count, keys, 2, cases,
+      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, false);
+}
+
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len,
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_MAX_PARTITIONS],
+    size_t *case_count) {
+  const shell_dep_entry_partition_key_t key = {name, name_len};
   return dep_graph_partition(cmd, cmd_len, initial_cwd, limits, entry,
-                             entry_count, keys, 2, cases,
-                             SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count);
+                             entry_count, &key, 1, cases,
+                             SHELL_DEP_ENTRY_MAX_PARTITIONS, case_count, true);
+}
+
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition_pair(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count,
+    const shell_dep_entry_partition_key_t keys[2],
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
+    size_t *case_count) {
+  return dep_graph_partition(
+      cmd, cmd_len, initial_cwd, limits, entry, entry_count, keys, 2, cases,
+      SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS, case_count, true);
 }
 
 shell_dep_error_t shell_dep_graph_parse_with_fast(
