@@ -1595,7 +1595,10 @@ typedef struct {
  * `if` and `elif` are sequential lists ending in `true`, `false`, `:` or
  * a supported `test` or `[` expression with a provable result. The guard may
  * negate its final command. An entering `while` or `until` body must reach a
- * `break`. Reached branches can transfer control to their nearest loop with
+ * `break` or make a scalar assignment, after which the guard is proved again
+ * in the updated state. Every reached guard and termination must be proved
+ * within the existing visit and stage bounds. Reached branches can transfer
+ * control to their nearest loop with
  * `break` or `continue`, optionally with a static decimal level equal to one.
  * Reached commands must preserve parent shell state. A word may concatenate
  * literal text and up to 16 expansion fragments under ordinary quoting. Known
