@@ -18576,9 +18576,8 @@ static SHELL_NONNULL(1, 3) bool dep_partial_stage_complete(
       retained_end = tail;
     }
   }
-  if (retained_end && retained_end < length &&
-      source[retained_end - 1] == '\\' && source[retained_end] == '\n')
-    --retained_end;
+  retained_end =
+      shell_source_before_split_continuation(source, length, retained_end);
   size_t next =
       shell_source_skip_inline_continuations(source, length, retained_end);
   if (next == length)
@@ -21924,13 +21923,14 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     /* The fast parser may end this range at the backslash of an escaped
      * physical line ending, with the following redirect range beginning after
      * LF. That backslash is grammar, not a trailing argv word. */
-    uint32_t token_length = rlen;
     uint32_t range_end = rstart + rlen;
+    uint32_t token_length = rlen;
+    if (rlen)
+      token_length = (uint32_t)shell_source_before_split_continuation(
+                         cmd, cmd_len, range_end) -
+                     rstart;
     bool empty_timed_pipeline =
         shell_pipeline_range_is_empty_timing(cmd, range);
-    if (token_length != 0 && range_end < cmd_len &&
-        cmd[range_end - 1] == '\\' && cmd[range_end] == '\n')
-      token_length--;
 
     dep_token_list_t tokens;
     bool token_overflow =

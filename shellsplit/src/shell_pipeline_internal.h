@@ -426,11 +426,8 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) inline shell_source_compound_tail_t
                                 uint32_t *end) {
   shell_source_compound_tail_t tail;
   for (;;) {
-    /* A trimmed fast fragment can end on the escape of a physical newline.
-     * Start the tail scan at that escape, not in the middle of its spelling. */
-    if (*end != 0 && *end < length && source[*end - 1] == '\\' &&
-        (source[*end] == '\n'))
-      (*end)--;
+    *end =
+        (uint32_t)shell_source_before_split_continuation(source, length, *end);
     tail = shell_source_parse_compound_tail(source, length, *end);
     *end = (uint32_t)tail.redirect_end;
     if (tail.has_pipeline)

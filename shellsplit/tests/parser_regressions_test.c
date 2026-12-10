@@ -2211,6 +2211,176 @@ static bool truncated_document_background_feature(void) {
   return true;
 }
 
+/* An even backslash run ends in a literal backslash, so the following LF
+ * terminates the list. An odd run actually continues the command. Test both
+ * sides of that boundary through the public tokenizer and processor. */
+static bool escaped_backslash_pipeline_boundary(void) {
+  static const struct {
+    const char *tail;
+    bool pipe;
+  } cases[] = {{">f & b", false},   {">f | b", true},
+               {">f |& b", true},   {"2>f | b", true},
+               {"&>f & b", false},  {"<<<x | b", true},
+               {"<<<x & b", false}, {"<<E & b\nx\nE\n", false}};
+  static const char prefix[] = "time -p ! echo ";
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    for (size_t slashes = 1; slashes <= 8; ++slashes) {
+      char source[128];
+      memcpy(source, prefix, sizeof(prefix) - 1);
+      memset(source + sizeof(prefix) - 1, '\\', slashes);
+      size_t newline = sizeof(prefix) - 1 + slashes;
+      source[newline] = '\n';
+      strcpy(source + newline + 1, cases[i].tail);
+      size_t length = strlen(source);
+      bool continued = (slashes & 1u) != 0;
+      uint32_t feature =
+          cases[i].pipe ? SHELL_FEAT_PIPELINE : SHELL_FEAT_BACKGROUND;
+      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+      limits.strict_mode = true;
+      shell_parse_result_t fast;
+      CHECK(shell_parse_fast(source, length, &limits, &fast) == SHELL_OK &&
+            fast.count >= 2);
+      CHECK(!!(fast.cmds[0].features & feature) == continued);
+      CHECK(fast.cmds[0].pipeline_negation_count == 1 &&
+            fast.cmds[0].pipeline_time_mode == SHELL_PIPE_TIME_POSIX);
+      const shell_range_t *last = &fast.cmds[fast.count - 1];
+      bool inherited = continued && cases[i].pipe;
+      CHECK(last->pipeline_negation_count == (uint32_t)inherited &&
+            last->pipeline_time_mode ==
+                (inherited ? SHELL_PIPE_TIME_POSIX : SHELL_PIPE_TIME_NONE));
+      if (!continued) {
+        CHECK(fast.count == 3 &&
+              fast.cmds[0].start + fast.cmds[0].len == newline &&
+              fast.cmds[1].start == newline + 1 &&
+              (fast.cmds[1].features & feature));
+      }
+      shell_processed_commands_t processed = {0};
+      shell_process_status_t status =
+          shell_process_commands(source, length, NULL, &processed);
+      bool ok = status == SHELL_PROCESS_OK && processed.command_count == 2;
+      if (ok) {
+        const shell_command_info_t *first = &processed.commands[0];
+        const shell_command_info_t *second = &processed.commands[1];
+        ok = first->has_redirections == continued &&
+             first->has_pipe_output == inherited &&
+             second->has_pipe_input == cases[i].pipe &&
+             second->pipeline_negation_count == (uint32_t)inherited &&
+             second->pipeline_time_mode ==
+                 (inherited ? SHELL_PIPE_TIME_POSIX : SHELL_PIPE_TIME_NONE);
+        if (!continued)
+          ok &= first->command_token_count == 2 &&
+                first->command_tokens[1].length == slashes;
+      }
+      shell_processed_commands_free(&processed);
+      CHECK(ok);
+    }
+  }
+  return true;
+}
+
+/* The graph's lightweight lexer used to independently drop the last raw
+ * backslash, even for an isolated stage where no redirect could be merged.
+ * Check borrowed argv spans as well as a following redirect's ownership. */
+static bool escaped_backslash_graph_spans(void) {
+  static shell_dep_graph_t graph;
+  static const char *const tails[] = {"", "\n:", "\n>f | b"};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  size_t base, extra, alignment = shell_dep_workspace_alignment();
+  CHECK(shell_dep_workspace_size(&limits, &base) &&
+        shell_source_workspace_size(64, &extra));
+  size_t bytes = (base + extra + alignment - 1) / alignment * alignment;
+  limits.workspace = aligned_alloc(alignment, bytes);
+  CHECK(limits.workspace);
+  limits.workspace_size = bytes;
+  bool ok = true;
+  for (size_t i = 0; ok && i < sizeof(tails) / sizeof(*tails); ++i) {
+    for (size_t slashes = 2; ok && slashes <= 8; slashes += 2) {
+      char source[64] = "echo ";
+      memset(source + 5, '\\', slashes);
+      strcpy(source + 5 + slashes, tails[i]);
+      shell_dep_error_t status = shell_dep_graph_parse(source, strlen(source),
+                                                       "/tmp", &limits, &graph);
+      ok = status == SHELL_DEP_OK && shell_dep_graph_validate(&graph).valid;
+      if (!ok)
+        break;
+      uint32_t commands = 0, redirect = UINT32_MAX, file = UINT32_MAX;
+      for (uint32_t n = 0; n < graph.node_count; ++n) {
+        const shell_dep_node_t *node = &graph.nodes[n];
+        if (node->type == SHELL_NODE_CMD) {
+          if (commands == 0)
+            ok &= node->cmd.token_count == 2 &&
+                  node->cmd.tokens[1] == source + 5 &&
+                  node->cmd.token_lens[1] == slashes &&
+                  !node->cmd.has_redirections;
+          if (node->cmd.token_count == 0 && node->cmd.has_redirections)
+            redirect = n;
+          ++commands;
+        } else if (node->type == SHELL_NODE_DOC &&
+                   node->doc.kind == SHELL_DOC_FILE &&
+                   node->doc.path_len == 1 && node->doc.path[0] == 'f') {
+          file = n;
+        }
+      }
+      ok &= commands == i + 1;
+      if (i == 2) {
+        bool found = false;
+        for (uint32_t e = 0; e < graph.edge_count; ++e)
+          found |= graph.edges[e].from == redirect &&
+                   graph.edges[e].to == file &&
+                   graph.edges[e].type == SHELL_EDGE_WRITE;
+        ok &= redirect != UINT32_MAX && file != UINT32_MAX && found;
+      }
+    }
+  }
+  free(limits.workspace);
+  CHECK(ok);
+  return true;
+}
+
+/* Capacity exhaustion after a complete lexical list must not be confused
+ * with exhaustion between the argv and redirection of one execution stage. */
+static bool escaped_backslash_partial_graph_boundary(void) {
+  static shell_dep_graph_t graph;
+  char source[3 * SHELL_MAX_SUBCOMMANDS + 32];
+  size_t position = 0;
+  for (uint32_t i = 1; i < SHELL_MAX_SUBCOMMANDS; ++i) {
+    memcpy(source + position, ":; ", 3);
+    position += 3;
+  }
+  memcpy(source + position, "echo ", 5);
+  position += 5;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  size_t base, extra, alignment = shell_dep_workspace_alignment();
+  CHECK(shell_dep_workspace_size(&limits, &base) &&
+        shell_source_workspace_size(sizeof(source), &extra));
+  size_t bytes = (base + extra + alignment - 1) / alignment * alignment;
+  limits.workspace = aligned_alloc(alignment, bytes);
+  CHECK(limits.workspace);
+  limits.workspace_size = bytes;
+  bool ok = true;
+  for (size_t slashes = 1; ok && slashes <= 4; ++slashes) {
+    memset(source + position, '\\', slashes);
+    strcpy(source + position + slashes, "\n>f | b");
+    shell_dep_error_t status =
+        shell_dep_graph_parse(source, strlen(source), "/tmp", &limits, &graph);
+    ok = status == SHELL_DEP_ETRUNC &&
+         (graph.status & SHELL_DEP_STATUS_TRUNCATED) != 0;
+    if (slashes & 1u) {
+      /* The omitted pipeline member belongs to the final retained stage. */
+      ok &= graph.node_count == 0 && graph.edge_count == 0;
+    } else {
+      uint32_t commands = 0;
+      for (uint32_t n = 0; n < graph.node_count; ++n)
+        commands += graph.nodes[n].type == SHELL_NODE_CMD;
+      ok &= commands == SHELL_MAX_SUBCOMMANDS &&
+            shell_dep_graph_validate(&graph).valid;
+    }
+  }
+  free(limits.workspace);
+  CHECK(ok);
+  return true;
+}
+
 static bool diagnostic_unfinished_herestring_ranges(void) {
   static const char *const sources[] = {"a<<<\"", "a<<<${X", "a<<<$(b",
                                         "a<<<`b", "a<<<@("};
@@ -14824,6 +14994,11 @@ int main(void) {
        truncated_document_pipeline_feature},
       {"truncated document background feature",
        truncated_document_background_feature},
+      {"escaped backslash pipeline boundary",
+       escaped_backslash_pipeline_boundary},
+      {"escaped backslash graph spans", escaped_backslash_graph_spans},
+      {"escaped backslash partial graph boundary",
+       escaped_backslash_partial_graph_boundary},
       {"diagnostic unfinished here-string ranges",
        diagnostic_unfinished_herestring_ranges},
       {"final backslash here-string ranges", final_backslash_herestring_ranges},
