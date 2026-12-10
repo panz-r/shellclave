@@ -796,8 +796,14 @@ static SHELL_NONNULL(1, 4) void detect_features_with_prefix(
     bool allow_initial_time, fast_feature_context_t context,
     uint8_t tail_prefix) {
   static _Thread_local unsigned nesting;
-  if (nesting >= SHELL_MAX_SUBCOMMANDS)
+  /* The root feature walk also occupies a frame. A bounded walk may
+   * encounter additional operand scopes even when lexical framing was
+   * within its own limit. Never report a partially collected feature mask
+   * as a successful analysis when this separate recursion budget is spent. */
+  if (nesting >= SHELL_MAX_SUBCOMMANDS + 1u) {
+    shell_source_structural_fail();
     return;
+  }
   nesting++;
   shell_source_scope_t previous = shell_source_scope_begin(cmd + start, len);
 
