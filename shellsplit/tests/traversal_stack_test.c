@@ -1,0 +1,961 @@
+/* The traversal stack must be where a public call found it. Every walker
+ * pushes its frames on that one stack and rewinds to its own mark on each
+ * exit, including exits taken because a frame could not be allocated. A mark
+ * left above the caller's means storage is still held after the call: later
+ * calls then reuse blocks that something still reads, or a parse silently
+ * keeps memory it should have released. The records a walk takes to defer
+ * work are held the same way: a call releases all of them before it returns.
+ * Storage held inside an operation that a call suspends and isolates from its
+ * caller is not visible to these marks; the sanitizer build covers that. */
+/* Dependency construction needs a caller-owned workspace; the adapter lends
+ * its test storage where the call passes default limits. */
+#include "depgraph_test_workspace.h"
+#include "shell_depgraph.h"
+#include "shell_processor.h"
+#include "shell_semantics_internal.h"
+#include "shell_sequence.h"
+#include "shell_source.h"
+#include "shell_source_admission_internal.h"
+#include "shell_source_runtime_internal.h"
+#include "shell_tokenizer.h"
+#include "shell_tokenizer_full.h"
+#include "shell_tokenizer_full_internal.h"
+#include "shell_transform.h"
+#include "test_allocator.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static unsigned failures;
+
+static bool same_records(shell_source_record_mark_t a,
+                         shell_source_record_mark_t b) {
+  return a.end == b.end && a.block == b.block && a.used == b.used;
+}
+
+/* A failed push is an exit like any other: the caller must still unwind. */
+static void check(const char *api, const char *source, int failed_at,
+                  shell_source_stack_mark_t before,
+                  shell_source_record_mark_t owned) {
+  shell_source_stack_mark_t after = shell_source_stack_mark();
+  shell_source_record_mark_t records = shell_source_record_mark();
+  if (after.block == before.block && after.used == before.used &&
+      same_records(records, owned))
+    return;
+  fprintf(stderr,
+          "%s:%d: %s left the traversal stack or its records above their "
+          "marks: {%p, %zu} became {%p, %zu}, records {%zu, %p, %zu} became "
+          "{%zu, %p, %zu}%s%s",
+          __FILE__, __LINE__, api, (void *)before.block, before.used,
+          (void *)after.block, after.used, owned.end, (void *)owned.block,
+          owned.used, records.end, (void *)records.block, records.used,
+          failed_at ? " at allocation " : "", source);
+  if (failed_at)
+    fprintf(stderr, " (failing allocation %d)\n", failed_at);
+  ++failures;
+}
+
+/* An entry's frame buffer holds 16 KiB, then chained heap blocks. A push
+ * can fail only when it needs a new block, so an injected failure reaches a
+ * walker only when the stack is full where that walker pushes. Padding is
+ * pushed outside any operation, so it takes a block of its own and the call
+ * under test starts in that block's spare room instead of its frame buffer.
+ * Several padding depths move the boundary, letting a failure land on
+ * frames that an empty stack would take in the frame buffer. The small
+ * walkers (feature, metadata and validation worklists, test expressions,
+ * document words) always fit a block tail and are not reached this way. */
+static const size_t padding_sizes[] = {0, 15900, 16400, 20000, 24000, 32000};
+static bool padding_pushed;
+static shell_source_stack_mark_t padding_base;
+
+/* Pushes the padding and returns the stack top above it: the mark a call
+ * must leave. A padding frame that could not be pushed leaves the call
+ * unpadded, with the same requirement. */
+static shell_source_stack_mark_t push_padding(size_t padding) {
+  padding_base = shell_source_stack_mark();
+  padding_pushed = padding && shell_source_stack_push(padding, 16) != NULL;
+  return shell_source_stack_mark();
+}
+
+static void release_padding(void) {
+  if (padding_pushed)
+    shell_source_stack_rewind(padding_base);
+  padding_pushed = false;
+}
+
+/* Calls one entry, plain and then with each of its allocations failing in
+ * turn, and checks the stack after every call. */
+#define BALANCED(api, call, allow_failure, padding)                            \
+  do {                                                                         \
+    shell_source_stack_mark_t padded = push_padding(padding);                  \
+    shell_source_record_mark_t owned = shell_source_record_mark();             \
+    (void)(call);                                                              \
+    /* Checked before the padding goes: releasing it would hide a leak. */     \
+    check(api, source, 0, padded, owned);                                      \
+    release_padding();                                                         \
+    if (allow_failure) {                                                       \
+      shellsplit_test_alloc_reset();                                           \
+      padded = push_padding(padding);                                          \
+      (void)(call);                                                            \
+      check(api, source, 0, padded, owned);                                    \
+      release_padding();                                                       \
+      size_t allocations = shellsplit_test_alloc_count();                      \
+      shellsplit_test_alloc_reset();                                           \
+      for (size_t fail_at = 1; fail_at <= allocations; ++fail_at) {            \
+        shellsplit_test_alloc_fail_at(fail_at);                                \
+        padded = push_padding(padding);                                        \
+        (void)(call);                                                          \
+        check(api, source, (int)fail_at, padded, owned);                       \
+        release_padding();                                                     \
+        shellsplit_test_alloc_reset();                                         \
+      }                                                                        \
+    }                                                                          \
+  } while (0)
+
+/* A construct nested in command substitutions: the enclosing scan and
+ * collector frames fill the frame buffer, so the inner walkers (test
+ * expression, arithmetic, documents, words, control compounds) take heap
+ * blocks for their own frames. */
+#define NESTING 24
+static const char *const nested_bodies[] = {
+    "[[ ( a == b ) && ( ! c || ( d ) ) ]]",
+    "(( 1 + (2 * (3 - (4 / (5 % 6)))) ))",
+    "echo $(( 1 + 2 * 3 ))",
+    "cat <<'Q'\n$( ( echo deep ) )\nQ",
+    "cat <<EOF > out 2>&1 <<'Y'\n$(echo body)\nEOF\nb\nY",
+    "echo \"${value:-$(printf fallback)}\" ${x#a*[b]?}",
+    "a=(x y) b[c]=d; echo $b[c]",
+    "echo a > b 2>&1 < c |& cat; cat <&-; exec 3>&1",
+    "f() { echo x; }; for i in a b; do case $i in a) echo A;; esac; done",
+    "while read -r l; do echo \"$l\"; done < in",
+    "echo a\\ b c\\\nd 'q' \"$x\"",
+    "echo `unterminated",
+};
+static char nested[sizeof(nested_bodies) / sizeof(nested_bodies[0])]
+                  [4 * NESTING + 128];
+
+static void build_nested(void) {
+  for (size_t i = 0; i < sizeof(nested_bodies) / sizeof(nested_bodies[0]);
+       i++) {
+    size_t length = 0;
+    for (unsigned d = 0; d < NESTING; d++) {
+      memcpy(nested[i] + length, "$( ", 3);
+      length += 3;
+    }
+    length += (size_t)snprintf(nested[i] + length, 128, "%s", nested_bodies[i]);
+    for (unsigned d = 0; d < NESTING; d++) {
+      memcpy(nested[i] + length, " )", 2);
+      length += 2;
+    }
+    nested[i][length] = '\0';
+  }
+}
+
+/* One wide enough that the tasks its walkers defer outgrow the frame buffer:
+ * every substitution of the list queues tasks that stay queued until the walk
+ * runs them. Their records then take blocks of their own, and frames lose the
+ * room the records hold. */
+#define WIDE 300
+static char wide[10 * WIDE + 16];
+
+static void build_wide(void) {
+  size_t length = (size_t)snprintf(wide, sizeof wide, "echo");
+  for (unsigned i = 0; i < WIDE; i++) {
+    memcpy(wide + length, " $(echo x)", 10);
+    length += 10;
+  }
+  wide[length] = '\0';
+}
+
+/* Graphs nested three deep whose innermost is a list: a node limit or a
+ * failed allocation cuts that graph first, and the sibling after it then
+ * starts on the storage its walk used. */
+static const char *const nested_graphs[] = {
+    "echo \"$(echo \"$(cat a; cat b; cat c; cat d; cat e)\" \"$(cat g)\")\"",
+    "cat <(cat <(cat <(cat a; cat b; cat c; cat d; cat e)))",
+    ("echo \"$(cd /outer && printf outer \"$(cd /inner && printf inner "
+     "\"$(cd /deep && cat ./x)\")\" \"$(cat ./c)\")\""),
+};
+
+static shell_dep_graph_t graph;
+static shell_parse_result_t parsed;
+static shell_source_result_t draft;
+
+/* Calls whose results are released by the library on every exit. */
+static void run_released(const char *source, size_t length, size_t padding) {
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  BALANCED("shell_parse_fast",
+           shell_parse_fast(source, length, &limits, &parsed), true, padding);
+  BALANCED("shell_parse_draft", shell_parse_draft(source, length, NULL, &draft),
+           true, padding);
+  BALANCED("shell_tokenizer_syntax_status",
+           shell_tokenizer_syntax_status(source, length, true), true, padding);
+  BALANCED("shell_source_bytes_status",
+           shell_source_bytes_status(source, length), true, padding);
+  BALANCED("shell_dep_graph_parse",
+           shell_dep_graph_parse(source, length, "/", NULL, &graph), true,
+           padding);
+}
+
+/* Calls that hand ownership to the caller, so they run without a failing
+ * allocation: their own tests cover what a failure leaves behind. */
+static void run_owned(const char *source, size_t length, size_t padding) {
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  static shell_processed_commands_t processed;
+  BALANCED("shell_tokenize_commands",
+           shell_tokenize_commands(source, length, &commands, &count), false,
+           padding);
+  shell_commands_free(commands, count);
+  BALANCED("shell_process_commands",
+           shell_process_commands(source, length, NULL, &processed), false,
+           padding);
+  shell_processed_commands_free(&processed);
+}
+
+static const char *const sources[] = {
+    /* Flat words, every expansion kind, and array assignment prefixes. */
+    "cat",
+    "echo x",
+    "echo 'a b' \"c $d\" `e` $(f) <(g) >(h)",
+    "a[1 + 2]=b a=(y 2)",
+    "var=( [0]=$'a' [1]=$\"b\" \"c d\" )",
+    "declare -a arr=( x y )",
+    "echo $x[0] ${x[1]}",
+    /* Documents: quoting kinds, strip-tabs, FIFO bodies, and documents
+     * declared inside a substitution, whose delimiters are printed. */
+    "cat <<'EOF'\nhi\nEOF\n",
+    "cat <<\"EOF\"\nhi\nEOF\n",
+    "cat <<-EOF\n\thi\nEOF",
+    "cat <<EOF > out 2>&1 <<'Y'\na\nEOF\nb\nY",
+    "echo \"$(cat <<'DD'\nhi\nDD\n)$(<file)\"",
+    "echo $(cat <<EOF\n$(echo body)\nEOF\n)",
+    "cat <<EOF\n$(echo <<'X'\nq\nX\n)\nEOF",
+    /* Redirects on compound commands, where the redirect suspends the stage
+     * that scans it. */
+    "{ cat; } 3>&1 4>&2 <<'E'\nx\nE",
+    "( echo $(cat <<'Q'\n$( ( echo deep ) )\nQ\n) )",
+    "exec {fd}< <(printf payload); echo \"$(read -u \"$fd\" value)\"",
+    /* Compound commands, loops, case, functions and pipelines. */
+    "if true; then echo a; elif false; then echo 日本''if; else echo c; fi",
+    ("for x in '$literal'; do if true; then cat p/\"$x\"; echo \"$x\"''; "
+     "break; fi; done"),
+    "while read -r line; do echo \"$line\"; done <<'E'\n1\n2\nE",
+    "case $x in a) echo A;; (b|c) echo B;; *) echo C;; esac",
+    "f() { echo x; }",
+    "time ( echo a; echo b ) |& cat",
+    "! true && false || echo ok",
+    "coproc cat",
+    ": ; : | : ; : & :",
+    /* Expressions. */
+    "[[ -n @(${value:-$(printf x)}) && ( '' && $(<skip) ) ]]",
+    "(( 1 + 2 * 3 ))",
+    "echo $(( $(echo 1) + 2 ))",
+    /* Nesting at the executable limit: each level parks its frames. */
+    "echo ${v:-$(echo ${v:-$(echo ${v:-$(echo ${v:-$(echo body)})})})}",
+    /* Unfinished and invalid source, which leaves through other exits. */
+    "echo \"unterminated",
+    "echo $(unterminated",
+    "cat <<EOF\nno delimiter",
+    "echo $'a\\nb' $\"bad",
+    "a=(",
+    /* Unfinished children whose draft collector queues validation tasks from
+     * inside its own frames. */
+    "$($([[ \"$()\" ]])$([[ \"$()\" ]])$(e",
+    /* High bytes, which take the byte-admission walk, in code and in data. */
+    "echo 日本語 > ファイル",
+    "cat <<'E'\n日本語\nE\n",
+    "echo a\\ b c\\\nd",
+};
+
+/* One deep enough that its walkers outgrow the frame buffer and take heap
+ * blocks: the graph lowers an arithmetic command through the arithmetic
+ * walker, one frame per nesting level. Failing one of those allocations must
+ * reach the public caller as that call's resource outcome, never as a verdict
+ * about the source, and the result must be empty. */
+static char arithmetic_nesting[4 * 60 + 16];
+
+static void build_arithmetic_nesting(void) {
+  size_t length =
+      (size_t)snprintf(arithmetic_nesting, sizeof(arithmetic_nesting), "(( ");
+  for (unsigned i = 0; i < 60; i++)
+    arithmetic_nesting[length++] = '(';
+  arithmetic_nesting[length++] = '7';
+  for (unsigned i = 0; i < 60; i++)
+    arithmetic_nesting[length++] = ')';
+  memcpy(arithmetic_nesting + length, " ))", 4);
+}
+
+static char conditional_nesting[4 * 60 + 16];
+
+static void build_conditional_nesting(void) {
+  size_t length =
+      (size_t)snprintf(conditional_nesting, sizeof(conditional_nesting), "[[ ");
+  for (unsigned i = 0; i < 60; i++)
+    conditional_nesting[length++] = '(';
+  conditional_nesting[length++] = 'x';
+  for (unsigned i = 0; i < 60; i++)
+    conditional_nesting[length++] = ')';
+  memcpy(conditional_nesting + length, " ]]", 4);
+}
+
+static void atomic(const char *api, bool ok) {
+  if (!ok) {
+    fprintf(stderr,
+            "%s: a failed allocation did not reach the caller as that "
+            "call's empty resource result\n",
+            api);
+    ++failures;
+  }
+}
+
+/* Each public call allocates for its own reasons, so each is swept over the
+ * allocations it makes itself. The failing call's result is `outcome`;
+ * release frees what a call may have published, which is nothing when it
+ * failed. A failure message names `label` as the source. */
+#define ATOMIC_SWEEP(api, label, call, release, resource, empty)               \
+  do {                                                                         \
+    shellsplit_test_alloc_reset();                                             \
+    __typeof__(call) outcome = (call);                                         \
+    (void)outcome;                                                             \
+    release;                                                                   \
+    size_t allocations = shellsplit_test_alloc_count();                        \
+    shellsplit_test_alloc_reset();                                             \
+    for (size_t fail_at = 1; fail_at <= allocations; ++fail_at) {              \
+      shell_source_stack_mark_t before = shell_source_stack_mark();            \
+      shell_source_record_mark_t owned = shell_source_record_mark();           \
+      shellsplit_test_alloc_fail_at(fail_at);                                  \
+      outcome = (call);                                                        \
+      atomic(api, (resource) && (empty));                                      \
+      check(api, label, (int)fail_at, before, owned);                          \
+      release;                                                                 \
+      shellsplit_test_alloc_reset();                                           \
+    }                                                                          \
+  } while (0)
+
+/* Each assignment starts a fresh metadata walk during list validation.
+ * The first scans every element. The second stops at the first quoted
+ * operand with another operand and the array cursor still pending. */
+static void test_metadata_record_reuse(void) {
+  static const char unit[] = "a=(x) b=(${v:-\"x\"}${w:-\"y\"} z) ";
+  static char source[256 * (sizeof unit - 1) + 1];
+  for (size_t i = 0; i < sizeof source - 1; i += sizeof unit - 1)
+    memcpy(source + i, unit, sizeof unit - 1);
+  size_t length = sizeof source - 1;
+  shellsplit_test_alloc_reset();
+  shell_error_t status = shell_tokenizer_syntax_status(source, length, true);
+  size_t allocations = shellsplit_test_alloc_count();
+  shellsplit_test_alloc_reset();
+  if (status != SHELL_OK || allocations) {
+    fprintf(stderr, "array metadata: status=%d allocations=%zu\n", (int)status,
+            allocations);
+    ++failures;
+  }
+
+  /* Feature detection queues all the array values before visiting them.
+   * Those tasks must survive metadata reuse and may need heap blocks. */
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  status = shell_parse_fast(source, length, &limits, &parsed);
+  if (status != SHELL_OK || parsed.count != 1 ||
+      !(parsed.cmds[0].features & SHELL_FEAT_ARRAY) ||
+      !(parsed.cmds[0].features & SHELL_FEAT_VARS)) {
+    fprintf(stderr,
+            "missing array or parameter features in repeated assignments\n");
+    ++failures;
+  }
+  ATOMIC_SWEEP("shell_parse_fast of repeated assignments", source,
+               shell_parse_fast(source, length, &limits, &parsed), (void)0,
+               outcome == SHELL_ENOMEM,
+               parsed.status == SHELL_STATUS_ERROR && parsed.count == 0 &&
+                   parsed.group_count == 0);
+}
+
+/* Tokenize first so the transform must allocate its own traversal blocks
+ * when it scans the quoted substitution and its nested heredoc delimiter. */
+static void test_transform_allocation_failures(void) {
+  enum { depth = 40 };
+  static const char open[] = "$(echo ";
+  char delimiter[depth * sizeof open + 2];
+  size_t n = 0;
+  for (size_t i = 0; i < depth; ++i) {
+    memcpy(delimiter + n, open, sizeof open - 1);
+    n += sizeof open - 1;
+  }
+  delimiter[n++] = '7';
+  memset(delimiter + n, ')', depth);
+  delimiter[n + depth] = '\0';
+  char source[2 * sizeof delimiter + 32];
+  size_t length = (size_t)snprintf(source, sizeof source,
+                                   "echo \"z$(cat <<%s\nbody\n%s\n)\"",
+                                   delimiter, delimiter);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  if (shell_tokenize_commands(source, length, &commands, &count) !=
+          SHELL_TOKENIZE_OK ||
+      count != 1) {
+    fprintf(stderr, "expected one command with a nested heredoc delimiter\n");
+    ++failures;
+    shell_commands_free(commands, count);
+    return;
+  }
+  shell_transformed_command_t *result = NULL;
+  atomic("shell_transform_command plain",
+         shell_transform_command(commands, NULL, &result) ==
+                 SHELL_TRANSFORM_OK &&
+             result != NULL);
+  shell_transformed_command_free(result);
+  result = NULL;
+  ATOMIC_SWEEP("shell_transform_command", source,
+               shell_transform_command(commands, NULL, &result),
+               (shell_transformed_command_free(result), result = NULL),
+               outcome == SHELL_TRANSFORM_ENOMEM, !result);
+  shell_commands_free(commands, count);
+
+  shell_transformed_command_t **list = NULL;
+  count = 0;
+  atomic("shell_transform_command_line plain",
+         shell_transform_command_line(source, length, NULL, &list, &count) ==
+                 SHELL_TRANSFORM_OK &&
+             count == 1 && list && list[0]);
+  shell_transformed_command_list_free(list, count);
+  list = NULL;
+  count = 0;
+  ATOMIC_SWEEP(
+      "shell_transform_command_line", source,
+      shell_transform_command_line(source, length, NULL, &list, &count),
+      (shell_transformed_command_list_free(list, count), list = NULL,
+       count = 0),
+      outcome == SHELL_TRANSFORM_ENOMEM, !list && count == 0);
+}
+
+static void test_loop_anomaly_allocation_failures(void) {
+  static const char source[] = "for f in x y; do echo \"$f\"; done";
+  size_t allocations = 0, largest = 0;
+  for (size_t fail_at = 0; fail_at <= allocations; ++fail_at) {
+    shell_netstring_buffer_t raw = {0}, typed = {0};
+    size_t count = 0;
+    shell_source_stack_mark_t before = shell_source_stack_mark();
+    shell_source_record_mark_t owned = shell_source_record_mark();
+    shellsplit_test_alloc_fail_at(fail_at);
+    shell_process_status_t status = shell_build_anomaly_netseqs_buffer(
+        source, sizeof source - 1, NULL, &raw, &typed, &count);
+    check("loop anomaly sequences", source, (int)fail_at, before, owned);
+    if (!fail_at) {
+      allocations = shellsplit_test_alloc_count();
+      largest = shellsplit_test_alloc_max_request();
+      atomic("loop anomaly sequences plain", status == SHELL_PROCESS_OK &&
+                                                 count == 2 && raw.length &&
+                                                 typed.length && allocations);
+    } else {
+      atomic("loop anomaly sequences", status == SHELL_PROCESS_ENOMEM &&
+                                           !count && !raw.data && !raw.length &&
+                                           !typed.data && !typed.length);
+      /* The initial graph workspace fits this loop. A failed traversal
+       * allocation cannot be remedied by enlarging it. */
+      if (shellsplit_test_alloc_max_request() > largest) {
+        fprintf(stderr, "loop workspace grew after allocation %zu failed\n",
+                fail_at);
+        ++failures;
+      }
+    }
+    shell_netstring_buffer_free(&raw);
+    shell_netstring_buffer_free(&typed);
+    shellsplit_test_alloc_reset();
+  }
+}
+
+static void test_allocation_failures_are_atomic(void) {
+  const char *source = arithmetic_nesting;
+  size_t length = strlen(source);
+  shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+  limits.strict_mode = true;
+  atomic("shell_parse_fast plain",
+         shell_parse_fast(source, length, &limits, &parsed) == SHELL_OK &&
+             parsed.count == 1);
+  /* A traversal block of the arithmetic walker is among the graph's. */
+  shellsplit_test_alloc_reset();
+  shell_dep_error_t plain =
+      shell_dep_graph_parse(source, length, "/", NULL, &graph);
+  size_t allocations = shellsplit_test_alloc_count();
+  shellsplit_test_alloc_reset();
+  atomic("shell_dep_graph_parse plain", plain == SHELL_DEP_OK);
+  atomic("arithmetic nesting allocates traversal blocks", allocations != 0);
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  atomic("shell_tokenize_commands plain",
+         shell_tokenize_commands(source, length, &commands, &count) ==
+                 SHELL_TOKENIZE_OK &&
+             count == 1);
+  shell_commands_free(commands, count);
+  static shell_processed_commands_t processed;
+  atomic("shell_process_commands plain",
+         shell_process_commands(source, length, NULL, &processed) ==
+                 SHELL_PROCESS_OK &&
+             processed.command_count == 1);
+  shell_processed_commands_free(&processed);
+
+  /* A grouped conditional is re-parsed for its test program on the way to
+   * the graph; a parse without traversal storage must not be compiled. */
+  const char *conditional = conditional_nesting;
+  size_t conditional_length = strlen(conditional);
+  shellsplit_test_alloc_reset();
+  shell_dep_error_t conditional_plain =
+      shell_dep_graph_parse(conditional, conditional_length, "/", NULL, &graph);
+  size_t conditional_allocations = shellsplit_test_alloc_count();
+  shellsplit_test_alloc_reset();
+  atomic("conditional nesting plain", conditional_plain == SHELL_DEP_OK);
+  atomic("conditional nesting allocates traversal blocks",
+         conditional_allocations != 0);
+  shell_source_record_mark_t owned = shell_source_record_mark();
+  for (size_t fail_at = 1; fail_at <= conditional_allocations; ++fail_at) {
+    shell_source_stack_mark_t before = shell_source_stack_mark();
+    shellsplit_test_alloc_fail_at(fail_at);
+    shell_dep_error_t outcome = shell_dep_graph_parse(
+        conditional, conditional_length, "/", NULL, &graph);
+    atomic("shell_dep_graph_parse of conditional nesting",
+           outcome == SHELL_DEP_EWORKSPACE && graph.node_count == 0);
+    check("shell_dep_graph_parse of conditional nesting", conditional,
+          (int)fail_at, before, owned);
+    shellsplit_test_alloc_reset();
+  }
+  ATOMIC_SWEEP("shell_parse_fast", arithmetic_nesting,
+               shell_parse_fast(source, length, &limits, &parsed), (void)0,
+               outcome == SHELL_ENOMEM,
+               parsed.status == SHELL_STATUS_ERROR && parsed.count == 0 &&
+                   parsed.group_count == 0);
+  ATOMIC_SWEEP("shell_dep_graph_parse", arithmetic_nesting,
+               shell_dep_graph_parse(source, length, "/", NULL, &graph),
+               (void)0, outcome == SHELL_DEP_EWORKSPACE,
+               graph.node_count == 0 && graph.edge_count == 0);
+  commands = NULL;
+  count = 0;
+  ATOMIC_SWEEP(
+      "shell_tokenize_commands", arithmetic_nesting,
+      shell_tokenize_commands(source, length, &commands, &count),
+      (shell_commands_free(commands, count), commands = NULL, count = 0),
+      outcome == SHELL_TOKENIZE_ENOMEM, !commands && !count);
+  static shell_processed_commands_t failed;
+  ATOMIC_SWEEP("shell_process_commands", arithmetic_nesting,
+               shell_process_commands(source, length, NULL, &failed),
+               shell_processed_commands_free(&failed),
+               outcome == SHELL_PROCESS_ENOMEM,
+               !failed.commands && failed.command_count == 0);
+  /* A nested graph's walk has its frames live when a failure inside it
+   * lands. Nothing of it or of the sibling after it may be published. */
+  for (size_t i = 0; i < sizeof(nested_graphs) / sizeof(nested_graphs[0]);
+       i++) {
+    const char *nested_source = nested_graphs[i];
+    ATOMIC_SWEEP("shell_dep_graph_parse of a nested graph", nested_source,
+                 shell_dep_graph_parse(nested_source, strlen(nested_source),
+                                       "/", NULL, &graph),
+                 (void)0, outcome == SHELL_DEP_EWORKSPACE,
+                 graph.node_count == 0 && graph.edge_count == 0);
+  }
+}
+
+/* The preflight answers NO_FINDING only for a scan that ran to its end. A
+ * traversal allocation failing inside the scan must not read as "supported".
+ * The scan's task frames fit an entry's frame buffer. Padding takes a block
+ * of its own, which holds no task frame, so they need blocks too; nest
+ * substitutions deeply enough that
+ * the lexical frames after them outgrow the spare room in those blocks: the
+ * block they then need is the only allocation whose failure stops the scan
+ * between its tasks, where no task of its own reports it. */
+#define PREFLIGHT_NESTING 12
+static char preflight_source[9 * PREFLIGHT_NESTING + 16];
+
+static void build_preflight_source(void) {
+  size_t length =
+      (size_t)snprintf(preflight_source, sizeof(preflight_source), "echo ");
+  for (unsigned i = 0; i < PREFLIGHT_NESTING; i++) {
+    memcpy(preflight_source + length, "$(echo ", 7);
+    length += 7;
+  }
+  preflight_source[length++] = 'x';
+  for (unsigned i = 0; i < PREFLIGHT_NESTING; i++)
+    preflight_source[length++] = ')';
+  preflight_source[length] = '\0';
+}
+
+static void test_semantic_preflight_fails_closed(void) {
+  const char *source = preflight_source;
+  size_t length = strlen(source);
+  atomic("shell_tokenizer_semantic_preflight plain",
+         shell_tokenizer_semantic_preflight(source, length) ==
+             SHELL_SEMANTIC_PREFLIGHT_NO_FINDING);
+  push_padding(15900);
+  shellsplit_test_alloc_reset();
+  (void)shell_tokenizer_semantic_preflight(source, length);
+  size_t allocations = shellsplit_test_alloc_count();
+  shellsplit_test_alloc_reset();
+  release_padding();
+  atomic("the semantic scan allocates traversal storage", allocations != 0);
+  unsigned disturbed = 0;
+  shell_source_record_mark_t owned = shell_source_record_mark();
+  for (size_t fail_at = 1; fail_at <= allocations; ++fail_at) {
+    shell_source_stack_mark_t padded = push_padding(15900);
+    shellsplit_test_alloc_fail_at(fail_at);
+    shell_semantic_preflight_t preflight =
+        shell_tokenizer_semantic_preflight(source, length);
+    check("shell_tokenizer_semantic_preflight", source, (int)fail_at, padded,
+          owned);
+    release_padding();
+    shellsplit_test_alloc_reset();
+    if (preflight == SHELL_SEMANTIC_PREFLIGHT_NO_FINDING)
+      continue;
+    ++disturbed;
+    atomic("shell_tokenizer_semantic_preflight under a failed allocation",
+           preflight == SHELL_SEMANTIC_PREFLIGHT_NEEDS_GRAMMAR);
+  }
+  /* Without a disturbed scan the loop above proved nothing. */
+  atomic("a failed traversal allocation reaches the semantic scan",
+         disturbed != 0);
+}
+
+/* The traversal stack is a list of buffers. Its first node is the frame
+ * buffer a top-level entry declares; frames that no longer fit go to heap
+ * blocks chained after it, and a rewind back into the frame buffer makes
+ * later pushes use it again. A nested entry reserves no buffer of its own. */
+static void test_frame_buffer_list(void) {
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  void *frame[24];
+  shell_source_stack_mark_t before[24];
+  size_t on_stack = 0;
+  SHELL_SOURCE_OPERATION_BEGIN(storage, "echo x", 6);
+  /* Sixteen 1 KiB frames fill the buffer; the rest take blocks. */
+  for (size_t i = 0; i < 24; i++) {
+    before[i] = shell_source_stack_mark();
+    frame[i] = shell_source_stack_push(1024, 16);
+    atomic("a frame is pushed", frame[i] != NULL);
+    /* Only the frame buffer has no block; a heap address has no order
+     * relative to the array. */
+    on_stack += shell_source_stack_mark().block == NULL;
+  }
+  atomic("the frame buffer takes the frames that fit",
+         on_stack == SHELL_SOURCE_INLINE_STACK / 1024);
+  atomic("further frames take a heap block",
+         shell_source_stack_mark().block != NULL);
+  /* Back in the frame buffer, pushes use it again, then the same blocks. */
+  atomic("the mark lies in the frame buffer", !before[2].block);
+  shell_source_stack_rewind(before[2]);
+  for (size_t i = 2; i < 24; i++) {
+    void *again = shell_source_stack_push(1024, 16);
+    atomic("a rewound frame's place is taken again", again == frame[i]);
+  }
+  shell_source_stack_rewind(before[0]);
+  {
+    SHELL_SOURCE_INLINE_STORAGE(nested);
+    atomic("a nested entry reserves one word",
+           sizeof nested == sizeof(max_align_t));
+    atomic("a nested entry begins",
+           SHELL_SOURCE_OPERATION_BEGIN_OWNED(nested, "echo y", 6));
+    void *shared = shell_source_stack_push(8, 16);
+    atomic("a nested entry shares the frame buffer", shared == storage);
+    shell_source_operation_end();
+  }
+  shell_source_stack_rewind(before[0]);
+  shell_source_operation_end();
+}
+
+/* Records are traversal storage that no rewind releases. A walk that defers
+ * work queues a record from inside a nested walk, which then rewinds past
+ * it: frames that later take the walk's place must leave the record alone.
+ * A nested walk also keeps its records until the outermost walk ends, so a
+ * task queued for an outer walk from inside a nested one outlives the
+ * nested walk as well. */
+static void test_records_outlive_frames(void) {
+  SHELL_SOURCE_INLINE_STORAGE(storage);
+  SHELL_SOURCE_OPERATION_BEGIN(storage, "echo x", 6);
+  shell_source_record_mark_t none = shell_source_record_mark();
+  atomic("an operation starts without records",
+         none.end == sizeof storage && !none.block && !none.used);
+
+  /* The nested walk: frames, a record queued from inside them, a rewind. */
+  shell_source_stack_mark_t walk = shell_source_stack_mark();
+  for (size_t i = 0; i < 4; i++)
+    atomic("a frame of the walk is pushed",
+           shell_source_stack_push(1024, 16) != NULL);
+  shell_source_stack_mark_t deep = shell_source_stack_mark();
+  shell_source_record_mark_t outer = shell_source_record_walk();
+  unsigned char *task = shell_source_record_push(64, 16);
+  atomic("a record is pushed", task != NULL);
+  if (!task) {
+    shell_source_operation_end();
+    return;
+  }
+  memset(task, 0x5A, 64);
+  shell_source_stack_mark_t after = shell_source_stack_mark();
+  atomic("a record takes no frame place",
+         after.block == deep.block && after.used == deep.used);
+  atomic("a record takes the frame buffer's other end",
+         shell_source_record_mark().end == sizeof storage - 64);
+  shell_source_stack_rewind(walk);
+
+  /* Frames over the walk's place, filled with another pattern. Sixteen fill
+   * the frame buffer; the record holds 64 bytes of it, so the sixteenth
+   * takes a block. */
+  size_t in_buffer = 0;
+  for (size_t i = 0; i < SHELL_SOURCE_INLINE_STACK / 1024; i++) {
+    unsigned char *frame = shell_source_stack_push(1024, 16);
+    atomic("a frame is pushed over the walk", frame != NULL);
+    if (!frame)
+      break;
+    memset(frame, 0xA5, 1024);
+    in_buffer += shell_source_stack_mark().block == NULL;
+  }
+  atomic("frames stop short of a record", in_buffer == 15);
+  bool intact = true;
+  for (size_t i = 0; i < 64; i++)
+    intact &= task[i] == 0x5A;
+  atomic("a record survives the frames over the walk that queued it", intact);
+  /* The frames are in a block now; the room they left in the frame buffer
+   * still takes records. */
+  atomic("a record above frames in blocks stays in the frame buffer",
+         shell_source_record_push(64, 16) != NULL &&
+             !shell_source_record_mark().block &&
+             shell_source_record_mark().end == sizeof storage - 128);
+  shell_source_stack_rewind(walk);
+
+  /* With the frame buffer free of frames, records fill it down to its start
+   * before they take a block of their own. */
+  shellsplit_test_alloc_reset();
+  size_t filled = 0;
+  while (!shell_source_record_mark().block && filled <= sizeof storage / 64) {
+    atomic("a record is pushed", shell_source_record_push(64, 16) != NULL);
+    filled++;
+  }
+  atomic("records fill the frame buffer before they take a block",
+         filled == sizeof storage / 64 - 1);
+  atomic("the record block is the only allocation",
+         shellsplit_test_alloc_count() == 1);
+
+  /* A nested walk takes a record too large for the block in use, and the
+   * outer walk queues one from inside it. */
+  shell_source_stack_block_t *small_block = shell_source_record_mark().block;
+  shell_source_record_mark_t nested = shell_source_record_walk();
+  atomic("a record too large for the block in use takes another",
+         shell_source_record_push(4100, 16) != NULL &&
+             shellsplit_test_alloc_count() == 2);
+  shell_source_stack_block_t *large_block = shell_source_record_mark().block;
+  atomic("the larger record takes a block of its own",
+         large_block != small_block);
+  unsigned char *queued = shell_source_record_push(64, 16);
+  atomic("the outer walk queues a record from inside the nested one",
+         queued != NULL && shellsplit_test_alloc_count() == 2);
+  if (queued)
+    memset(queued, 0x3C, 64);
+  shell_source_record_mark_t held = shell_source_record_mark();
+  shell_source_record_release(nested);
+  atomic("a nested walk keeps the records taken inside it",
+         same_records(shell_source_record_mark(), held));
+  intact = true;
+  if (queued)
+    for (size_t i = 0; i < 64; i++)
+      intact &= queued[i] == 0x3C;
+  atomic("the record queued for the outer walk is whole after the nested "
+         "walk ends",
+         intact);
+  shell_source_record_release(outer);
+  atomic("the outermost walk's release restores its mark",
+         same_records(shell_source_record_mark(), outer));
+
+  /* The blocks stay for the next walk. Its records fill the frame buffer
+   * again before they need a block, and they then take the blocks the
+   * earlier walks left, in order. */
+  shell_source_record_mark_t later = shell_source_record_walk();
+  bool refilled = true;
+  for (size_t i = 0; i < outer.end / 64; i++)
+    refilled &= shell_source_record_push(64, 16) != NULL;
+  atomic("the next walk's records fill the frame buffer again",
+         refilled && shell_source_record_mark().end == 0 &&
+             !shell_source_record_mark().block &&
+             shellsplit_test_alloc_count() == 2);
+  atomic("a record past the frame buffer takes the first block an earlier "
+         "walk left",
+         shell_source_record_push(64, 16) != NULL &&
+             shell_source_record_mark().block == small_block &&
+             shellsplit_test_alloc_count() == 2);
+  size_t in_block = 0;
+  while (shell_source_record_mark().block == small_block &&
+         in_block < sizeof storage / 64) {
+    atomic("a record is pushed", shell_source_record_push(64, 16) != NULL);
+    in_block++;
+  }
+  atomic("records fill that block before they take the second one an "
+         "earlier walk left",
+         in_block > 0 && shell_source_record_mark().block == large_block &&
+             shellsplit_test_alloc_count() == 2);
+  shell_source_record_release(later);
+  atomic("a walk outside other walks releases its records",
+         same_records(shell_source_record_mark(), outer));
+  shell_source_stack_rewind(walk);
+  shell_source_operation_end();
+  atomic("an operation's records end with it",
+         same_records(shell_source_record_mark(),
+                      (shell_source_record_mark_t){0, NULL, 0}));
+
+  /* A record block that cannot be allocated fails like a frame that cannot
+   * be pushed: no storage, and a failure that stays with the operation. */
+  SHELL_SOURCE_OPERATION_BEGIN(storage, "echo x", 6);
+  for (size_t i = 0; i < SHELL_SOURCE_INLINE_STACK / 1024; i++)
+    atomic("a frame fills the frame buffer",
+           shell_source_stack_push(1024, 16) != NULL);
+  shell_source_record_mark_t full = shell_source_record_mark();
+  shellsplit_test_alloc_fail_at(1);
+  atomic("a record whose block cannot be allocated returns no storage",
+         shell_source_record_push(64, 16) == NULL);
+  atomic("the failed record leaves the records as they were",
+         same_records(shell_source_record_mark(), full));
+  atomic("the failed record fails the operation",
+         shell_source_allocation_failed());
+  shellsplit_test_alloc_reset();
+  shell_source_stack_rewind(walk);
+  shell_source_operation_end();
+
+  /* Outside an operation there is no frame buffer and nothing to keep a
+   * block: a record takes one and its walk's release gives it back. */
+  shell_source_record_mark_t outside = shell_source_record_walk();
+  shellsplit_test_alloc_reset();
+  atomic("a record outside an operation takes a block",
+         shell_source_record_push(64, 16) != NULL &&
+             shell_source_record_mark().block != NULL &&
+             shellsplit_test_alloc_count() == 1);
+  atomic("a record outside an operation takes a block of its own",
+         shell_source_record_push(8192, 16) != NULL &&
+             shellsplit_test_alloc_count() == 2);
+  shell_source_record_release(outside);
+  atomic("a release outside an operation gives the blocks back",
+         same_records(shell_source_record_mark(), outside));
+}
+
+typedef void (*held_call_t)(const char *source, size_t length);
+
+static void held_features(const char *source, size_t length) {
+  (void)shell_tokenizer_body_features(source, length);
+}
+
+static void held_syntax(const char *source, size_t length) {
+  (void)shell_tokenizer_syntax_status(source, length, 1);
+}
+
+static void held_tokenize(const char *source, size_t length) {
+  shell_command_t *commands = NULL;
+  size_t count = 0;
+  (void)shell_tokenize_commands(source, length, &commands, &count);
+  shell_commands_free(commands, count);
+}
+
+/* Every node limit of a graph: from none of its nodes to all of them. */
+static void held_node_limits(const char *source, size_t length) {
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  (void)shell_dep_graph_parse(source, length, "/", &limits, &graph);
+  uint32_t full = graph.node_count;
+  for (uint32_t limit = 0; limit <= full; limit++) {
+    limits.max_nodes = limit;
+    (void)shell_dep_graph_parse(source, length, "/", &limits, &graph);
+  }
+}
+
+/* The walkers that defer work must release the records they took, also when
+ * an allocation fails inside them. Inside a caller's operation that shows
+ * after the call; an operation of the call's own resets its records when it
+ * ends, which would hide a record a walker kept. */
+static void run_held(const char *api, held_call_t call, const char *source,
+                     size_t length) {
+  size_t allocations = 0;
+  for (size_t fail_at = 0; fail_at == 0 || fail_at <= allocations; ++fail_at) {
+    SHELL_SOURCE_INLINE_STORAGE(storage);
+    shellsplit_test_alloc_reset();
+    shellsplit_test_alloc_fail_at(fail_at);
+    /* The operation's own allocation can be the one that fails. */
+    if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(storage, source, length))
+      continue;
+    shell_source_stack_mark_t before = shell_source_stack_mark();
+    shell_source_record_mark_t owned = shell_source_record_mark();
+    call(source, length);
+    check(api, source, (int)fail_at, before, owned);
+    shell_source_operation_end();
+    if (!fail_at)
+      allocations = shellsplit_test_alloc_count();
+  }
+  shellsplit_test_alloc_reset();
+}
+
+static void run_held_all(const char *source, size_t length) {
+  run_held("shell_tokenizer_body_features", held_features, source, length);
+  run_held("shell_tokenizer_syntax_status", held_syntax, source, length);
+  run_held("shell_tokenize_commands", held_tokenize, source, length);
+}
+
+static void test_public_calls_leave_the_stack(void) {
+  build_arithmetic_nesting();
+  for (size_t p = 0; p < sizeof(padding_sizes) / sizeof(padding_sizes[0]);
+       ++p) {
+    run_released(arithmetic_nesting, strlen(arithmetic_nesting),
+                 padding_sizes[p]);
+    run_owned(arithmetic_nesting, strlen(arithmetic_nesting), padding_sizes[p]);
+  }
+  for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i)
+    run_held_all(sources[i], strlen(sources[i]));
+  for (size_t i = 0; i < sizeof(nested) / sizeof(nested[0]); ++i)
+    run_held_all(nested[i], strlen(nested[i]));
+  run_held_all(wide, strlen(wide));
+  for (size_t i = 0; i < sizeof(nested_graphs) / sizeof(nested_graphs[0]);
+       i++) {
+    run_held_all(nested_graphs[i], strlen(nested_graphs[i]));
+    run_held("shell_dep_graph_parse under node limits", held_node_limits,
+             nested_graphs[i], strlen(nested_graphs[i]));
+  }
+  for (size_t p = 0; p < sizeof(padding_sizes) / sizeof(padding_sizes[0]);
+       ++p) {
+    size_t padding = padding_sizes[p];
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+      const char *source = sources[i];
+      size_t length = strlen(source);
+      run_released(source, length, padding);
+      run_owned(source, length, padding);
+    }
+    for (size_t i = 0; i < sizeof(nested) / sizeof(nested[0]); ++i) {
+      const char *source = nested[i];
+      size_t length = strlen(source);
+      run_released(source, length, padding);
+      run_owned(source, length, padding);
+    }
+    run_released(wide, strlen(wide), padding);
+    run_owned(wide, strlen(wide), padding);
+    for (size_t i = 0; i < sizeof(nested_graphs) / sizeof(nested_graphs[0]);
+         i++) {
+      run_released(nested_graphs[i], strlen(nested_graphs[i]), padding);
+      run_owned(nested_graphs[i], strlen(nested_graphs[i]), padding);
+    }
+  }
+}
+
+int main(void) {
+  build_arithmetic_nesting();
+  build_conditional_nesting();
+  build_preflight_source();
+  build_nested();
+  build_wide();
+  test_public_calls_leave_the_stack();
+  test_semantic_preflight_fails_closed();
+  test_frame_buffer_list();
+  test_records_outlive_frames();
+  test_metadata_record_reuse();
+  test_transform_allocation_failures();
+  test_loop_anomaly_allocation_failures();
+  test_allocation_failures_are_atomic();
+  if (failures) {
+    fprintf(stderr, "%u traversal stack checks failed\n", failures);
+    return EXIT_FAILURE;
+  }
+  printf("traversal stack balance and allocation-failure tests passed "
+         "(%zu sources)\n",
+         sizeof(sources) / sizeof(sources[0]) +
+             sizeof(nested) / sizeof(nested[0]) + 1 +
+             sizeof(nested_graphs) / sizeof(nested_graphs[0]));
+  return EXIT_SUCCESS;
+}

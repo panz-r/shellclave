@@ -480,7 +480,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
     const dep_route_state_t *live, const dep_route_state_t *pending) {
   dep_route_workspace_t *workspace = collection->workspace;
   const dep_snapshot_frame_t *frame = collection->frame;
-  if ((frame && frame != workspace->snapshot_frames) ||
+  if ((frame && frame != &workspace->root_snapshot) ||
       !dep_route_collection_begin(journal))
     return;
   for (const dep_domain_collection_t *pins = collection; pins;
@@ -520,16 +520,20 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
     dep_route_mark_state(journal, &workspace->snapshot_tables[i].alternatives);
   /* Collection runs only outside checkpoints: in the root parse, whose
    * construction frame is the first. */
-  const dep_snapshot_frame_t *root_frame = &workspace->snapshot_frames[0];
-  for (uint32_t i = 0; i < SHELL_DEP_MAX_NODES; i++)
+  /* The root frame's tables are sized by its own capacities: the nodes,
+   * events and groups the root source produced. A cleared workspace has none.
+   */
+  const dep_snapshot_frame_t *root_frame = &workspace->root_snapshot;
+  for (uint32_t i = 0; i < root_frame->node_capacity; i++)
     dep_route_mark_state(journal, &root_frame->capture[i]);
-  for (uint32_t i = 0; i < DEP_EXECUTION_EVENT_CAPACITY; i++) {
+  /* Event tables are indexed by raw event id, not by event ordinal. */
+  for (uint32_t i = 0; i < root_frame->event_slot_capacity; i++) {
     dep_route_mark_state(journal, &root_frame->event_entry[i]);
     dep_route_mark_state(journal, &root_frame->event_executed[i]);
     dep_route_mark_state(journal, &root_frame->event_report[i]);
     dep_route_mark_flow(journal, &root_frame->event_scope[i]);
   }
-  for (uint32_t i = 0; i < SHELL_MAX_GROUPS; i++) {
+  for (uint32_t i = 0; i < root_frame->group_capacity; i++) {
     dep_route_mark_flow(journal, &root_frame->group_scope[i]);
     dep_route_mark_flow(journal, &root_frame->group_failure[i]);
     dep_route_mark_flow(journal, &root_frame->group_parent[i]);
@@ -546,19 +550,22 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
       }
     }
   if (!frame) {
-    const dep_fd_stream_t *construction =
-        &workspace->snapshot_frames[0].fd_stream;
-    for (uint32_t i = 0; i < SHELL_MAX_GROUPS + 1; i++)
-      dep_route_mark_flow(journal, &construction->scope[i]);
-    for (uint32_t i = 0; i < SHELL_MAX_GROUPS; i++) {
-      dep_route_mark_flow(journal, &construction->setup_failure[i]);
-      dep_route_mark_flow(journal, &construction->if_failure[i]);
-      dep_route_mark_flow(journal, &construction->if_exit[i]);
-    }
-    for (uint32_t i = 0; i < DEP_EXECUTION_EVENT_CAPACITY; i++) {
-      dep_route_mark_flow(journal, &construction->entry[i]);
-      dep_route_mark_flow(journal, &construction->async_entry[i]);
-      dep_route_mark_state(journal, &construction->selected[i]);
+    const dep_fd_stream_t *construction = &workspace->root_snapshot.fd_stream;
+    /* The stream's tables are allocated together: a frame whose allocation
+     * stopped early has none of them to mark. */
+    if (construction->scope) {
+      for (uint32_t i = 0; i < root_frame->group_capacity + 1; i++)
+        dep_route_mark_flow(journal, &construction->scope[i]);
+      for (uint32_t i = 0; i < root_frame->group_capacity; i++) {
+        dep_route_mark_flow(journal, &construction->setup_failure[i]);
+        dep_route_mark_flow(journal, &construction->if_failure[i]);
+        dep_route_mark_flow(journal, &construction->if_exit[i]);
+      }
+      for (uint32_t i = 0; i < root_frame->event_slot_capacity; i++) {
+        dep_route_mark_flow(journal, &construction->entry[i]);
+        dep_route_mark_flow(journal, &construction->async_entry[i]);
+        dep_route_mark_state(journal, &construction->selected[i]);
+      }
     }
     dep_route_mark_state(journal, &workspace->persistent_route_state);
     dep_route_mark_state(journal, &workspace->entry_route_state);
@@ -575,17 +582,22 @@ static SHELL_NONNULL(1, 2, 3) void dep_route_domains_collect(
   /* During construction its stream; the final walk reads construction's,
    * marked above. */
   const dep_fd_stream_t *stream = frame ? &frame->fd_stream : NULL;
-  for (uint32_t i = 0; stream && i < SHELL_MAX_GROUPS + 1; i++)
-    dep_route_mark_flow(journal, &stream->scope[i]);
-  for (uint32_t i = 0; stream && i < SHELL_MAX_GROUPS; i++) {
-    dep_route_mark_flow(journal, &stream->setup_failure[i]);
-    dep_route_mark_flow(journal, &stream->if_failure[i]);
-    dep_route_mark_flow(journal, &stream->if_exit[i]);
-  }
-  for (uint32_t i = 0; stream && i < DEP_EXECUTION_EVENT_CAPACITY; i++) {
-    dep_route_mark_flow(journal, &stream->entry[i]);
-    dep_route_mark_flow(journal, &stream->async_entry[i]);
-    dep_route_mark_state(journal, &stream->selected[i]);
+  const dep_snapshot_frame_t *owner = frame ? frame : root_frame;
+  /* Allocated together, as above. The stream's event tables have one slot
+   * per pipeline stage and group. */
+  if (stream && stream->scope) {
+    for (uint32_t i = 0; i < owner->group_capacity + 1; i++)
+      dep_route_mark_flow(journal, &stream->scope[i]);
+    for (uint32_t i = 0; i < owner->group_capacity; i++) {
+      dep_route_mark_flow(journal, &stream->setup_failure[i]);
+      dep_route_mark_flow(journal, &stream->if_failure[i]);
+      dep_route_mark_flow(journal, &stream->if_exit[i]);
+    }
+    for (uint32_t i = 0; i < owner->event_slot_capacity; i++) {
+      dep_route_mark_flow(journal, &stream->entry[i]);
+      dep_route_mark_flow(journal, &stream->async_entry[i]);
+      dep_route_mark_state(journal, &stream->selected[i]);
+    }
   }
   dep_route_snapshot_collection_end(journal);
   dep_route_tree_collection_end(journal);

@@ -506,85 +506,40 @@ static SHELL_NONNULL(1) uint16_t
   return index;
 }
 
-static uint16_t condition_or(condition_parser_t *p, bool inside_group)
-    SHELL_NONNULL(1);
+typedef enum {
+  CONDITION_OR_BEGIN,
+  CONDITION_OR_CONTINUE,
+  CONDITION_AND_BEGIN,
+  CONDITION_AND_CONTINUE,
+  CONDITION_TERM_BEGIN,
+  CONDITION_TERM_GROUP,
+} condition_parse_step_t;
+
+typedef struct condition_parse_frame {
+  struct condition_parse_frame *parent;
+  shell_source_stack_mark_t mark;
+  condition_parse_step_t step;
+  uint16_t left;
+  bool inside_group, combine, negated;
+} condition_parse_frame_t;
+
+static SHELL_NONNULL(1) bool condition_push(condition_parse_frame_t **top,
+                                            condition_parse_step_t step,
+                                            bool inside_group) {
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  condition_parse_frame_t *frame = shell_source_stack_push(
+      sizeof(*frame), _Alignof(condition_parse_frame_t));
+  if (!frame)
+    return false;
+  *frame = (condition_parse_frame_t){
+      .parent = *top, .mark = mark, .step = step, .inside_group = inside_group};
+  *top = frame;
+  return true;
+}
 
 static SHELL_NONNULL(1) uint16_t
-    condition_term(condition_parser_t *p, bool inside_group) {
-  const char *s = p->source;
-  size_t n = p->length, after;
-  p->position = trivia(s, n, p->position, true);
-  size_t start = p->position;
-  bool negated = false;
-  while (start < n &&
-         token_at(s, n, start, "!", &after) == CONDITIONAL_TOKEN_COMPLETE) {
-    /* `!(...)` is an extglob word; `!` concatenated with a process
-     * substitution is also data. Only a complete standalone lexical word
-     * selects negation, as in the primary recognizer. */
-    size_t word_end;
-    if (!shell_source_skip_shell_word_impl(s, n, start, &word_end, true) ||
-        !plain(s, n, start, word_end, "!"))
-      break;
-    negated = !negated;
-    start = p->position = trivia(s, n, after, true);
-  }
-  if (start == n) {
-    p->result->frame = SHELL_CONDITIONAL_INCOMPLETE;
-    if (!p->compound)
-      p->result->negated = negated;
-    return UINT16_MAX;
-  }
-  if (++p->depth > SHELL_CONDITIONAL_MAX_NODES) {
-    p->result->frame = SHELL_CONDITIONAL_LIMIT;
-    return UINT16_MAX;
-  }
-  uint16_t result;
-  if (s[start] == '(') {
-    p->position++;
-    result = condition_or(p, true);
-    if (result != UINT16_MAX) {
-      p->position = trivia(s, n, p->position, true);
-      /* A completed subgroup may still acquire a Boolean connector or an
-       * escaped line ending before this group's required `)`. */
-      if (p->position == n || condition_join_prefix(s, n, p->position)) {
-        p->position = n;
-        p->result->frame = SHELL_CONDITIONAL_INCOMPLETE;
-        result = UINT16_MAX;
-      } else if (s[p->position] != ')') {
-        p->result->frame = SHELL_CONDITIONAL_INVALID;
-        result = UINT16_MAX;
-      } else
-        p->position++;
-    }
-  } else {
-    shell_conditional_primary_t primary =
-        parse_primary(s, n, start, inside_group, &p->position);
-    if (primary.frame == SHELL_CONDITIONAL_COMPLETE)
-      p->position = primary.after;
-    else
-      for (unsigned i = 0; i < primary.operand_count; ++i) {
-        size_t end = primary.operands[i] + primary.operand_lengths[i];
-        if (end > p->position)
-          p->position = end;
-      }
-    p->unsupported |= primary.unsupported;
-    p->result->features |= primary.pattern_features;
-    if (!p->compound) {
-      p->result->predicate = primary.predicate;
-      p->result->negated = primary.negated;
-      p->result->operand_count = primary.operand_count;
-      memcpy(p->result->operands, primary.operands, sizeof(primary.operands));
-      memcpy(p->result->operand_lengths, primary.operand_lengths,
-             sizeof(primary.operand_lengths));
-    }
-    if (primary.frame != SHELL_CONDITIONAL_COMPLETE) {
-      p->result->frame = primary.frame;
-      p->result->pending = primary;
-      p->result->features |= shell_conditional_features(primary.predicate);
-      result = UINT16_MAX;
-    } else
-      result = condition_node(p, SHELL_CONDITION_PRIMARY, 0, 0, &primary);
-  }
+    condition_finish_term(condition_parser_t *p, uint16_t result,
+                          bool negated) {
   p->depth--;
   /* Enclosing negation applies to the summary even when the child stopped at
    * received EOF before its group or primary could become a completed node. */
@@ -595,41 +550,174 @@ static SHELL_NONNULL(1) uint16_t
   return result;
 }
 
-static SHELL_NONNULL(1) uint16_t
-    condition_and(condition_parser_t *p, bool inside_group) {
-  uint16_t left = condition_term(p, inside_group);
-  while (left != UINT16_MAX) {
-    size_t after;
-    p->position = trivia(p->source, p->length, p->position, true);
-    if (!shell_source_match_logical_punctuation(p->source, p->length,
-                                                p->position, "&&", &after))
+/* Parse the precedence grammar with explicit continuation frames. Nested
+ * groups share the operation-local traversal stack with source and tokenizer
+ * walks instead of composing their native call-stack costs. */
+static SHELL_NONNULL(1) uint16_t condition_expression(condition_parser_t *p) {
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  condition_parse_frame_t *top = NULL;
+  if (!condition_push(&top, CONDITION_OR_BEGIN, false))
+    goto exhausted;
+  uint16_t returned = UINT16_MAX;
+  while (top) {
+    condition_parse_frame_t *frame = top;
+    switch (frame->step) {
+    case CONDITION_OR_BEGIN:
+      frame->step = CONDITION_OR_CONTINUE;
+      if (!condition_push(&top, CONDITION_AND_BEGIN, frame->inside_group))
+        goto exhausted;
+      continue;
+    case CONDITION_OR_CONTINUE: {
+      if (returned == UINT16_MAX)
+        break;
+      frame->left = frame->combine ? condition_node(p, SHELL_CONDITION_OR,
+                                                    frame->left, returned, NULL)
+                                   : returned;
+      if (frame->left == UINT16_MAX) {
+        returned = UINT16_MAX;
+        break;
+      }
+      size_t after;
+      p->position = trivia(p->source, p->length, p->position, true);
+      if (!shell_source_match_logical_punctuation(p->source, p->length,
+                                                  p->position, "||", &after)) {
+        returned = frame->left;
+        break;
+      }
+      p->position = after;
+      condition_compound(p);
+      frame->combine = true;
+      if (!condition_push(&top, CONDITION_AND_BEGIN, frame->inside_group))
+        goto exhausted;
+      continue;
+    }
+    case CONDITION_AND_BEGIN:
+      frame->step = CONDITION_AND_CONTINUE;
+      if (!condition_push(&top, CONDITION_TERM_BEGIN, frame->inside_group))
+        goto exhausted;
+      continue;
+    case CONDITION_AND_CONTINUE: {
+      if (returned == UINT16_MAX)
+        break;
+      frame->left = frame->combine ? condition_node(p, SHELL_CONDITION_AND,
+                                                    frame->left, returned, NULL)
+                                   : returned;
+      if (frame->left == UINT16_MAX) {
+        returned = UINT16_MAX;
+        break;
+      }
+      size_t after;
+      p->position = trivia(p->source, p->length, p->position, true);
+      if (!shell_source_match_logical_punctuation(p->source, p->length,
+                                                  p->position, "&&", &after)) {
+        returned = frame->left;
+        break;
+      }
+      p->position = after;
+      condition_compound(p);
+      frame->combine = true;
+      if (!condition_push(&top, CONDITION_TERM_BEGIN, frame->inside_group))
+        goto exhausted;
+      continue;
+    }
+    case CONDITION_TERM_BEGIN: {
+      const char *s = p->source;
+      size_t n = p->length, after;
+      p->position = trivia(s, n, p->position, true);
+      size_t start = p->position;
+      bool negated = false;
+      while (start < n &&
+             token_at(s, n, start, "!", &after) == CONDITIONAL_TOKEN_COMPLETE) {
+        /* `!(...)` is an extglob word; `!` concatenated with a process
+         * substitution is also data. Only a complete standalone lexical word
+         * selects negation, as in the primary recognizer. */
+        size_t word_end;
+        if (!shell_source_skip_shell_word_impl(s, n, start, &word_end, true) ||
+            !plain(s, n, start, word_end, "!"))
+          break;
+        negated = !negated;
+        start = p->position = trivia(s, n, after, true);
+      }
+      if (start == n) {
+        p->result->frame = SHELL_CONDITIONAL_INCOMPLETE;
+        if (!p->compound)
+          p->result->negated = negated;
+        returned = UINT16_MAX;
+        break;
+      }
+      if (++p->depth > SHELL_CONDITIONAL_MAX_NODES) {
+        p->result->frame = SHELL_CONDITIONAL_LIMIT;
+        returned = UINT16_MAX;
+        break;
+      }
+      if (s[start] == '(') {
+        p->position++;
+        frame->step = CONDITION_TERM_GROUP;
+        frame->negated = negated;
+        if (!condition_push(&top, CONDITION_OR_BEGIN, true))
+          goto exhausted;
+        continue;
+      }
+      shell_conditional_primary_t primary =
+          parse_primary(s, n, start, frame->inside_group, &p->position);
+      if (primary.frame == SHELL_CONDITIONAL_COMPLETE)
+        p->position = primary.after;
+      else
+        for (unsigned i = 0; i < primary.operand_count; ++i) {
+          size_t end = primary.operands[i] + primary.operand_lengths[i];
+          if (end > p->position)
+            p->position = end;
+        }
+      p->unsupported |= primary.unsupported;
+      p->result->features |= primary.pattern_features;
+      if (!p->compound) {
+        p->result->predicate = primary.predicate;
+        p->result->negated = primary.negated;
+        p->result->operand_count = primary.operand_count;
+        memcpy(p->result->operands, primary.operands, sizeof(primary.operands));
+        memcpy(p->result->operand_lengths, primary.operand_lengths,
+               sizeof(primary.operand_lengths));
+      }
+      if (primary.frame != SHELL_CONDITIONAL_COMPLETE) {
+        p->result->frame = primary.frame;
+        p->result->pending = primary;
+        p->result->features |= shell_conditional_features(primary.predicate);
+        returned = UINT16_MAX;
+      } else {
+        returned = condition_node(p, SHELL_CONDITION_PRIMARY, 0, 0, &primary);
+      }
+      returned = condition_finish_term(p, returned, negated);
       break;
-    p->position = after;
-    condition_compound(p);
-    uint16_t right = condition_term(p, inside_group);
-    if (right == UINT16_MAX)
-      return right;
-    left = condition_node(p, SHELL_CONDITION_AND, left, right, NULL);
+    }
+    case CONDITION_TERM_GROUP:
+      if (returned != UINT16_MAX) {
+        p->position = trivia(p->source, p->length, p->position, true);
+        /* A completed subgroup may still acquire a Boolean connector or an
+         * escaped line ending before this group's required `)`. */
+        if (p->position == p->length ||
+            condition_join_prefix(p->source, p->length, p->position)) {
+          p->position = p->length;
+          p->result->frame = SHELL_CONDITIONAL_INCOMPLETE;
+          returned = UINT16_MAX;
+        } else if (p->source[p->position] != ')') {
+          p->result->frame = SHELL_CONDITIONAL_INVALID;
+          returned = UINT16_MAX;
+        } else {
+          p->position++;
+        }
+      }
+      returned = condition_finish_term(p, returned, frame->negated);
+      break;
+    }
+    top = frame->parent;
+    shell_source_stack_rewind(frame->mark);
   }
-  return left;
-}
+  return returned;
 
-static uint16_t condition_or(condition_parser_t *p, bool inside_group) {
-  uint16_t left = condition_and(p, inside_group);
-  while (left != UINT16_MAX) {
-    size_t after;
-    p->position = trivia(p->source, p->length, p->position, true);
-    if (!shell_source_match_logical_punctuation(p->source, p->length,
-                                                p->position, "||", &after))
-      break;
-    p->position = after;
-    condition_compound(p);
-    uint16_t right = condition_and(p, inside_group);
-    if (right == UINT16_MAX)
-      return right;
-    left = condition_node(p, SHELL_CONDITION_OR, left, right, NULL);
-  }
-  return left;
+exhausted:
+  shell_source_stack_rewind(mark);
+  p->result->frame = SHELL_CONDITIONAL_LIMIT;
+  return UINT16_MAX;
 }
 
 shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
@@ -656,7 +744,7 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
   r.features = SHELL_FEAT_CONDITIONALS;
   condition_parser_t parser = {
       .source = s, .length = n, .position = p, .result = &r};
-  r.root = condition_or(&parser, false);
+  r.root = condition_expression(&parser);
   if (classified_end)
     *classified_end = parser.position;
   if (shell_source_work_exhausted()) {
@@ -703,8 +791,20 @@ shell_conditional_t shell_conditional_parse(const char *s, size_t n,
   return shell_conditional_parse_prefix(s, n, start, NULL);
 }
 
+/* Keep the fixed-capacity tree in the caller's retained traversal frame.
+ * This out-parameter form prevents a second complete tree from occupying an
+ * enclosing source walk's native stack. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void shell_conditional_parse_into(const char *source, size_t length,
+                                  size_t start, shell_conditional_t *result) {
+  *result = shell_conditional_parse_prefix(source, length, start, NULL);
+}
+
 /* The complete fixed-capacity tree is needed only during this projection.
- * Do not inline it into a recursive syntax consumer. */
+ * Do not inline it into callers that retain other fixed-capacity parser
+ * state. */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif

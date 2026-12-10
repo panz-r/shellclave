@@ -92,7 +92,7 @@ static SHELL_NONNULL(1, 5) void detect_expansion_features(
 /* Private feature-walk mode, never returned as a public feature bit.
  * EXTGLOB in the public mask describes syntax, including literal conditional
  * operands. The allocating tokenizer needs active patterns instead. Carry
- * the mode through recursive walks and deferred document accumulators. */
+ * the mode through nested feature tasks and deferred document accumulators. */
 #define FAST_FEATURE_ACTIVE_PATTERNS_ONLY (UINT32_C(1) << 31)
 
 /* Retain complete document body/delimiter spans for structural skipping, with
@@ -102,7 +102,7 @@ static SHELL_NONNULL(1, 5) void detect_expansion_features(
 bool shell_tokenizer_collect_heredoc_body_spans(
     const char *cmd, uint32_t length, shell_heredoc_body_span_t *spans,
     uint32_t capacity, uint32_t *span_count, bool collect_features,
-    uint32_t feature_mode) {
+    uint32_t feature_mode, uint32_t *combined_features) {
   shell_source_pending_heredoc_t pending[SHELL_MAX_SUBCOMMANDS];
   size_t pending_positions[SHELL_MAX_SUBCOMMANDS];
   *span_count = 0;
@@ -152,8 +152,9 @@ bool shell_tokenizer_collect_heredoc_body_spans(
                                           .complete = frame.complete};
       if (collect_features &&
           !shell_source_heredoc_delimiter_is_quoted(&pending[h]))
-        detect_expansion_features(cmd + body_start, frame.body_end - body_start,
-                                  false, false, &span->features, true);
+        detect_expansion_features(
+            cmd + body_start, frame.body_end - body_start, false, false,
+            combined_features ? combined_features : &span->features, true);
       if (!frame.complete)
         return false;
     }
@@ -615,6 +616,10 @@ static SHELL_NONNULL(1, 4) void detect_features(const char *cmd, uint32_t start,
                                                 uint32_t *features,
                                                 bool allow_initial_time,
                                                 fast_feature_context_t context);
+static SHELL_NONNULL(1, 4) void detect_features_with_prefix(
+    const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
+    bool allow_initial_time, fast_feature_context_t context,
+    uint8_t tail_prefix);
 static SHELL_NONNULL(1, 4) bool detect_control_features(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time);
@@ -788,25 +793,41 @@ static SHELL_NONNULL(1,
   }
 }
 
+typedef struct fast_feature_task {
+  struct fast_feature_task *next;
+  const char *cmd;
+  uint32_t start, length;
+  uint32_t *features;
+  size_t depth;
+  fast_feature_context_t context;
+  uint8_t tail_prefix;
+  bool allow_initial_time;
+} fast_feature_task_t;
+
+typedef struct fast_feature_work {
+  struct fast_feature_work *previous;
+  fast_feature_task_t *discovered_head, *discovered_tail;
+  fast_feature_task_t *free_tasks;
+  size_t depth;
+} fast_feature_work_t;
+
+/* Non-null while the feature walk below drains its queue. A queued task
+ * outlives the call that discovers it, which rewinds the traversal stack
+ * before the walk below runs the task. A task record is therefore a record,
+ * not a frame. The mask it carries must outlive the walk as well: a task
+ * record's or a caller's, never a C local of a function that returns before
+ * the walk ends. body_features() and normalize_result_metadata() pass local
+ * masks; they are therefore root-only and must not be reached, directly or
+ * through a callback, while a walk is active. */
+static _Thread_local fast_feature_work_t *fast_feature_work;
+
 /* Gather features in one immutable source range. Only command-body contexts
  * collect lexical control words; operand contexts still discover executable
  * children and give each child its own command-body context. */
-static SHELL_NONNULL(1, 4) void detect_features_with_prefix(
+static SHELL_NONNULL(1, 4) void detect_features_one(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
     uint8_t tail_prefix) {
-  static _Thread_local unsigned nesting;
-  /* The root feature walk also occupies a frame. A bounded walk may
-   * encounter additional operand scopes even when lexical framing was
-   * within its own limit. Never report a partially collected feature mask
-   * as a successful analysis when this separate recursion budget is spent. */
-  if (nesting >= SHELL_MAX_SUBCOMMANDS + 1u) {
-    shell_source_structural_fail();
-    return;
-  }
-  nesting++;
-  shell_source_scope_t previous = shell_source_scope_begin(cmd + start, len);
-
   if (context == FAST_FEATURE_CASE_PATTERNS) {
     detect_case_pattern_features(cmd + start, len, features);
   } else if (context == FAST_FEATURE_ARRAY_VALUE) {
@@ -824,8 +845,81 @@ static SHELL_NONNULL(1, 4) void detect_features_with_prefix(
     detect_features_impl(cmd, start, len, features, allow_initial_time, context,
                          NULL, tail_prefix);
   }
-  shell_source_scope_end(previous);
-  nesting--;
+}
+
+static SHELL_NONNULL(1, 4) void detect_features_with_prefix(
+    const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
+    bool allow_initial_time, fast_feature_context_t context,
+    uint8_t tail_prefix) {
+  fast_feature_work_t *work = fast_feature_work;
+  size_t depth = work ? work->depth + 1 : 0;
+  /* The root feature range occupies depth zero. Operand scopes can exceed
+   * lexical substitution depth, but remain bounded by the same structural
+   * limit. Never publish a partial feature mask as successful analysis. */
+  if (depth > SHELL_MAX_SUBCOMMANDS) {
+    shell_source_structural_fail();
+    return;
+  }
+  fast_feature_task_t root = {
+      .cmd = cmd,
+      .start = start,
+      .length = len,
+      .features = features,
+      .depth = depth,
+      .context = context,
+      .tail_prefix = tail_prefix,
+      .allow_initial_time = allow_initial_time,
+  };
+  if (work) {
+    fast_feature_task_t *task = work->free_tasks;
+    if (task)
+      work->free_tasks = task->next;
+    else
+      task = shell_source_record_push(sizeof(*task),
+                                      _Alignof(fast_feature_task_t));
+    if (!task) {
+      shell_source_structural_fail();
+      return;
+    }
+    *task = root;
+    if (work->discovered_tail)
+      work->discovered_tail->next = task;
+    else
+      work->discovered_head = task;
+    work->discovered_tail = task;
+    return;
+  }
+
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  shell_source_record_mark_t records = shell_source_record_walk();
+  fast_feature_work_t traversal = {.previous = fast_feature_work};
+  fast_feature_work = &traversal;
+  /* The root task lives in this frame. Once consumed it joins the free list
+   * like a record, so it may be reused for a discovered task; it must
+   * therefore outlive the loop below. */
+  fast_feature_task_t *pending = &root;
+  while (pending) {
+    fast_feature_task_t *record = pending;
+    fast_feature_task_t task = *record;
+    pending = task.next;
+    record->next = traversal.free_tasks;
+    traversal.free_tasks = record;
+    traversal.discovered_head = traversal.discovered_tail = NULL;
+    traversal.depth = task.depth;
+    shell_source_scope_t previous =
+        shell_source_scope_begin(task.cmd + task.start, task.length);
+    detect_features_one(task.cmd, task.start, task.length, task.features,
+                        task.allow_initial_time, task.context,
+                        task.tail_prefix);
+    shell_source_scope_end(previous);
+    if (traversal.discovered_tail) {
+      traversal.discovered_tail->next = pending;
+      pending = traversal.discovered_head;
+    }
+  }
+  fast_feature_work = traversal.previous;
+  shell_source_record_release(records);
+  shell_source_stack_rewind(mark);
 }
 
 static SHELL_NONNULL(1,
@@ -891,8 +985,8 @@ uint32_t shell_tokenizer_active_body_features(const char *input,
 }
 
 /* Keep the fixed-capacity conditional tree and operand projection out of
- * ordinary recursive feature walks. A nested array subscript or command
- * substitution must not reserve conditional storage at every body level. */
+ * ordinary feature tasks. A nested array subscript or command substitution
+ * must not reserve conditional storage at every body level. */
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -924,16 +1018,16 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
   bool in_double_quotes = false;
   const bool command_context = context == FAST_FEATURE_COMMAND_BODY ||
                                context == FAST_FEATURE_COMMAND_TAIL;
-  /* Nested command bodies are shell source with deferred documents, not a
-   * single word. Preserve each body's own quoting rules and keep its raw
-   * bytes out of the surrounding command-feature walk. */
+  /* Only the search for a possible declaration is a linear byte scan.
+   * Framing a document can itself parse and print nested delimiter words,
+   * so it shares the enclosing work budget. */
   shell_heredoc_body_span_t bodies[SHELL_MAX_SUBCOMMANDS];
   uint32_t body_count = 0, next_body = 0;
   /* A later incomplete frame does not invalidate earlier complete bodies. */
-  if (command_context)
+  if (command_context && memchr(p, '<', len))
     (void)shell_tokenizer_collect_heredoc_body_spans(
         p, len, bodies, SHELL_MAX_SUBCOMMANDS, &body_count, true,
-        *features & FAST_FEATURE_ACTIVE_PATTERNS_ONLY);
+        *features & FAST_FEATURE_ACTIVE_PATTERNS_ONLY, features);
   fast_array_context_t array_context;
   fast_array_context_init(&array_context, p, len, allow_initial_time);
   bool suppress_word_patterns = context == FAST_FEATURE_CONDITIONAL_WORD ||
@@ -1980,7 +2074,9 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
   uint32_t heredoc_body_count = 0;
   if (!shell_tokenizer_collect_heredoc_body_spans(
           cmd, (uint32_t)cmd_len, heredoc_bodies, SHELL_MAX_SUBCOMMANDS,
-          &heredoc_body_count, true, 0)) {
+          &heredoc_body_count, true, 0, NULL)) {
+    if (shell_source_allocation_failed())
+      return SHELL_ENOMEM;
     if (shell_source_structural_exhausted()) {
       result->status = SHELL_STATUS_TRUNCATED;
       return SHELL_ETRUNC;
@@ -2523,6 +2619,8 @@ static shell_error_t shell_parse_fast_impl(const char *cmd, size_t cmd_len,
         case_structure_checked = true;
         shell_error_t syntax =
             shell_tokenizer_syntax_status(cmd, cmd_len, true);
+        if (syntax == SHELL_ENOMEM)
+          return SHELL_ENOMEM;
         if (syntax == SHELL_ETRUNC) {
           memset(result, 0, sizeof(*result));
           result->status = SHELL_STATUS_TRUNCATED;
@@ -3940,7 +4038,9 @@ truncated:
 shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
                                const shell_limits_t *limits,
                                shell_parse_result_t *result) {
-  shell_source_operation_begin(cmd, cmd_len);
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
+  SHELL_SOURCE_OPERATION_BEGIN(inline_storage, cmd, cmd_len);
   shell_source_workspace_scope_t previous = shell_source_workspace_begin(
       cmd, cmd_len, limits ? limits->workspace : NULL,
       limits ? limits->workspace_size : 0);
@@ -3948,9 +4048,14 @@ shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
       shell_parse_fast_impl(cmd, cmd_len, limits, result, false);
   if (error != SHELL_OK)
     discard_open_group_suffix(result);
+  bool allocation_failed = shell_source_allocation_failed();
   bool out_of_work = shell_source_work_exhausted();
-  if (out_of_work || shell_source_scratch_exhausted() ||
-      shell_source_structural_exhausted()) {
+  if (allocation_failed) {
+    memset(result, 0, sizeof(*result));
+    result->status = SHELL_STATUS_ERROR;
+    error = SHELL_ENOMEM;
+  } else if (out_of_work || shell_source_scratch_exhausted() ||
+             shell_source_structural_exhausted()) {
     memset(result, 0, sizeof(*result));
     result->status = SHELL_STATUS_TRUNCATED;
     if (out_of_work)
@@ -3965,7 +4070,14 @@ shell_error_t shell_parse_fast(const char *cmd, size_t cmd_len,
 shell_error_t shell_parse_prevalidated(const char *cmd, size_t cmd_len,
                                        const shell_limits_t *limits,
                                        shell_parse_result_t *result) {
-  return shell_parse_fast_impl(cmd, cmd_len, limits, result, true);
+  shell_error_t error =
+      shell_parse_fast_impl(cmd, cmd_len, limits, result, true);
+  if (shell_source_allocation_failed()) {
+    memset(result, 0, sizeof(*result));
+    result->status = SHELL_STATUS_ERROR;
+    return SHELL_ENOMEM;
+  }
+  return error;
 }
 
 /**
@@ -4012,6 +4124,8 @@ const char *shell_error_string(shell_error_t err) {
     return "Truncated (limits exceeded)";
   case SHELL_EPARSE:
     return "Parse error";
+  case SHELL_ENOMEM:
+    return "Temporary parser allocation failed";
   default:
     return "Unknown error";
   }

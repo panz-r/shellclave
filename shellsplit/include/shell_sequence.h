@@ -133,9 +133,11 @@ shell_process_status_t shell_build_anomaly_netseqs_buffer(
  * source-order signature containing mutually exclusive branches. If lowering
  * cannot determine the exact command sequence, both buffers and the stage count
  * remain empty. Invalid facts return EINPUT; unmodeled source returns EPARSE;
- * exhausted graph/word/output capacity returns EOUTPUT_LIMIT. Facts need
- * remain immutable only for this call. The same distinct empty-buffer and
- * output-limit preconditions as the paired source-only builder apply. */
+ * exhausted graph/word/output capacity returns EOUTPUT_LIMIT; temporary
+ * traversal storage that cannot be allocated returns SHELL_PROCESS_ENOMEM.
+ * Facts need only remain immutable for this call. The same distinct
+ * empty-buffer and output-limit preconditions as the paired source-only
+ * builder apply. */
 shell_process_status_t shell_build_anomaly_netseqs_with_entry_scalars(
     const char *command_line, size_t command_length,
     const shell_process_limits_t *limits, const shell_dep_entry_scalar_t *entry,

@@ -14,11 +14,10 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Recursive framing and context-sensitive word classification live here.
- * Nonrecursive quote/escape decoding and literal projections are defined in
- * shell_word_fragment_internal.h and shared with the word-value emitters.
- * Parameter, quote, arithmetic, and command-substitution scanners recurse
- * into one another. A shared per-thread budget bounds mixed nesting too. */
+/* Source framing and context-sensitive word classification live here.
+ * Nested delimiter scanners share a traversal loop and structural budget.
+ * Nonrecursive quote/escape decoding and literal projections live in
+ * shell_word_fragment_internal.h. */
 /* The cached scanner boundaries below accept an empty source span (including
  * NULL with length zero) as no match. Nonempty spans require valid immutable
  * storage; their required `after` destination is distinct writable storage.
@@ -27,7 +26,7 @@
  * wrap can become an oversized TLS relocation when GCC folds those paths.
  * The limit epoch lets every enclosing cache writer distinguish a depth
  * refusal from a negative framing fact. The returned height describes the
- * last completed recursive child even at the root of an arithmetic probe.
+ * last completed nested child even at the root of an arithmetic probe.
  * A positive cached height describes its entire frame: a clipped view must
  * be walked within its own extent before applying the structural budget. */
 #ifdef __cplusplus
@@ -78,9 +77,8 @@ static inline size_t shell_source_scan_leave(void) {
 #define SHELL_SOURCE_MAX_PENDING_HEREDOCS SHELL_MAX_SUBCOMMANDS
 
 /* Source scanning is deliberately non-evaluating, but nested arithmetic
- * expansions still recurse through the scanner. Keep that recursion bounded
- * by the same structural limit used for parsed shell constructs so malformed
- * input cannot consume the process stack before a caller can reject it. */
+ * expansions still add scanner frames. Bound that structure by the same
+ * limit used for parsed shell constructs. */
 #define SHELL_SOURCE_MAX_ARITHMETIC_NESTING SHELL_MAX_SUBCOMMANDS
 
 /* Executable substitution inspection and dependency graph imports share this
@@ -473,6 +471,29 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_complete_backtick(
                                     NULL);
 }
 
+/* Scanner frames dispatch double quotes as child frames. This leaf is only
+ * for the two quoted forms that need no nested scanner state. */
+static inline SHELL_NONNULL(5) bool shell_source_skip_complete_literal_quote(
+    const char *input, size_t length, size_t position, char quote,
+    size_t *after) {
+  if (position >= length || input[position] != quote)
+    return false;
+  if (quote == '`')
+    return shell_source_skip_complete_backtick(input, length, position, after);
+  if (quote != '\'')
+    return false;
+  for (size_t cursor = position + 1; cursor < length; cursor++) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
+    if (input[cursor] == '\'') {
+      *after = cursor + 1;
+      return true;
+    }
+  }
+  return false;
+}
+
 typedef struct {
   const char *source;
   size_t matched;
@@ -622,6 +643,85 @@ static inline SHELL_NONNULL(1) bool shell_source_heredoc_outer_quoted(
   return lex.quoted;
 }
 
+bool shell_source_skip_literal_extglob(const char *input, size_t length,
+                                       size_t position, size_t *after)
+    SHELL_NONNULL(1, 4);
+
+/* Flat delimiter preparation is selected only when the spelling contains no
+ * command, parameter, arithmetic, or process fragment. Keep that guarantee in
+ * this scanner instead of re-entering the general delimiter machinery merely
+ * to skip constructs the caller has already excluded. */
+static inline SHELL_NONNULL(1, 3) size_t
+    shell_source_next_flat_heredoc_ansi(const char *word, size_t length,
+                                        shell_source_heredoc_lex_t *lex) {
+  size_t *position = &lex->position;
+  char quote = '\0';
+  while (*position < length) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    size_t cursor = *position;
+    char c = word[cursor];
+    if (!quote && cursor >= lex->extglob_end && c && strchr("@?+!*", c)) {
+      size_t after;
+      if (shell_source_skip_literal_extglob(word, length, cursor, &after)) {
+        lex->extglob_end = after;
+      }
+    }
+    bool outer = cursor >= lex->extglob_end;
+    if (quote != '\'' &&
+        shell_source_skip_pid_parameter(word, length, cursor, position))
+      continue;
+    if (quote != '\'' && c == '`') {
+      size_t after = length;
+      (void)shell_source_skip_complete_backtick(word, length, cursor, &after);
+      *position = after;
+      continue;
+    }
+    if (!quote && c == '$' &&
+        shell_source_logical_next_is(word, length, cursor, '\'', NULL)) {
+      lex->quoted |= outer;
+      return cursor;
+    }
+    if (!quote && (c == '\'' || c == '"')) {
+      lex->quoted |= outer;
+      quote = c;
+    } else if (quote && c == quote) {
+      quote = '\0';
+    } else if (c == '\\' && quote != '\'') {
+      size_t continued =
+          shell_source_skip_escaped_line_endings(word, length, cursor);
+      if (continued != cursor) {
+        *position = continued;
+        continue;
+      }
+      if (cursor + 1 == length) {
+        lex->quoted |= outer;
+        *position = length;
+        return length;
+      }
+      if (!quote || word[cursor + 1] == '$' || word[cursor + 1] == '`' ||
+          word[cursor + 1] == '"' || word[cursor + 1] == '\\') {
+        lex->quoted |= outer;
+        (*position)++;
+      }
+    }
+    (*position)++;
+  }
+  return length;
+}
+
+static inline SHELL_NONNULL(1) bool shell_source_flat_heredoc_quoted(
+    const char *word, size_t length, shell_source_heredoc_lex_t lex) {
+  while (!lex.quoted && lex.position < length) {
+    size_t after;
+    if (!shell_source_skip_complete_ansi_c_quote(word, length, lex.position,
+                                                 &after))
+      break;
+    lex.position = after;
+    (void)shell_source_next_flat_heredoc_ansi(word, length, &lex);
+  }
+  return lex.quoted;
+}
+
 /* The word is lexically complete (it may have unsupported semantics).
  * NULL/zero represents no word. Heredoc delimiters do quote removal but do not
  * expand parameter-like text. Inspect only active ANSI-C quotes, not literal
@@ -741,10 +841,22 @@ typedef struct {
   size_t word_length;
   bool strip_tabs;
 } shell_source_pending_heredoc_t;
+bool shell_source_literal_heredoc_quoted(
+    const shell_source_pending_heredoc_t *pending) SHELL_NONNULL(1);
 
 static inline bool shell_source_extglob_unfinished(const char *input,
                                                    size_t length,
                                                    size_t position);
+static inline SHELL_NONNULL(1, 4) size_t
+    shell_source_heredoc_word_start(const char *input, size_t length,
+                                    size_t position, bool *strip_tabs) {
+  size_t cursor =
+      shell_source_skip_escaped_line_endings(input, length, position);
+  *strip_tabs = cursor < length && input[cursor] == '-';
+  if (*strip_tabs)
+    ++cursor;
+  return shell_source_skip_inline_continuations(input, length, cursor);
+}
 
 /* Read the delimiter word after a `<<` or `<<-` operator. Grouped fragments
  * undergo lexical normalization, never runtime expansion. Retain the original
@@ -755,14 +867,8 @@ static inline shell_source_heredoc_word_status_t
 shell_source_probe_heredoc_delimiter_prefix(
     const char *input, size_t length, size_t *position,
     shell_source_pending_heredoc_t *pending, size_t *classified_end) {
-  size_t cursor =
-      shell_source_skip_escaped_line_endings(input, length, *position);
-  pending->strip_tabs = false;
-  if (cursor < length && input[cursor] == '-') {
-    pending->strip_tabs = true;
-    cursor++;
-  }
-  cursor = shell_source_skip_inline_continuations(input, length, cursor);
+  size_t cursor = shell_source_heredoc_word_start(input, length, *position,
+                                                  &pending->strip_tabs);
   pending->word = input + cursor;
   pending->word_length = length - cursor;
   if (classified_end)
@@ -864,13 +970,17 @@ shell_source_probe_heredoc_delimiter_prefix(
     }
     /* An extglob pattern is part of the delimiter word, whose value is its
      * spelling: quote removal applies, pathname expansion does not. */
-    size_t extglob_after = 0;
-    if (shell_source_skip_extglob(input, length, cursor, &extglob_after)) {
+    size_t extglob_open;
+    if (c && strchr("@?+!*", c) &&
+        shell_source_logical_next_is(input, length, cursor, '(',
+                                     &extglob_open)) {
+      size_t extglob_after;
+      if (!shell_source_skip_literal_extglob(input, length, cursor,
+                                             &extglob_after))
+        return SHELL_HEREDOC_WORD_INCOMPLETE;
       cursor = extglob_after;
       continue;
     }
-    if (shell_source_extglob_unfinished(input, length, cursor))
-      return SHELL_HEREDOC_WORD_INCOMPLETE;
     if (shell_source_pending_process_opener(input, length, cursor))
       return SHELL_HEREDOC_WORD_INCOMPLETE; /* '(' can still form a word. */
     if (shell_source_space((unsigned char)c) || c == ';' || c == '&' ||
@@ -1012,11 +1122,11 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_source_decode_heredoc(
     shell_source_heredoc_decode_t *decoded, bool *quoted) {
   char lexical_quote = '\0';
   shell_source_heredoc_lex_t lex = {0};
-  size_t ansi =
-      shell_source_next_heredoc_ansi(pending->word, pending->word_length, &lex);
+  size_t ansi = shell_source_next_flat_heredoc_ansi(pending->word,
+                                                    pending->word_length, &lex);
   bool has_ansi = ansi < pending->word_length;
-  *quoted = shell_source_heredoc_outer_quoted(pending->word,
-                                              pending->word_length, lex);
+  *quoted = shell_source_flat_heredoc_quoted(pending->word,
+                                             pending->word_length, lex);
   shell_source_heredoc_remove_t remove = {decoded, *quoted, false, '\0'};
   size_t backtick_end = 0;
   for (size_t word = 0; word < pending->word_length;) {
@@ -1048,8 +1158,8 @@ static inline SHELL_NONNULL(1, 2, 3) bool shell_source_decode_heredoc(
       }
       word = position;
       lex.position = position;
-      ansi = shell_source_next_heredoc_ansi(pending->word, pending->word_length,
-                                            &lex);
+      ansi = shell_source_next_flat_heredoc_ansi(pending->word,
+                                                 pending->word_length, &lex);
       continue;
     }
     if (word > backtick_end && lexical_quote != '\'' && c == '`')
@@ -1096,22 +1206,27 @@ bool shell_source_prepare_literal_heredoc(
     const shell_source_pending_heredoc_t *pending,
     shell_source_heredoc_delimiter_t *delimiter) SHELL_NONNULL(1, 2);
 
-/* pending borrows a complete immutable delimiter word admitted by the
- * declaration probe, not an unfinished raw spelling. The operation's scratch
- * remains live through all comparisons using the returned delimiter. */
-static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
-    const shell_source_pending_heredoc_t *pending,
-    shell_source_heredoc_delimiter_t *delimiter) {
-  /* A dollar fragment needs lexical grouping and Bash command printing. The
-   * common flat spelling retains its allocation-free streaming fast path. */
+/* A dollar fragment needs lexical grouping and Bash command printing. */
+static inline SHELL_NONNULL(1, 2) bool shell_source_heredoc_needs_printer(
+    const shell_source_pending_heredoc_t *pending, bool *grouped) {
+  *grouped = false;
   for (size_t i = 0; i < pending->word_length; i++) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
       return false;
     if (shell_source_heredoc_fragment_open(pending->word, pending->word_length,
-                                           i))
-      return shell_source_prepare_literal_heredoc(pending, delimiter);
+                                           i)) {
+      *grouped = true;
+      break;
+    }
   }
+  return true;
+}
+
+/* The admitted delimiter needs no command-fragment printing. */
+static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_flat_heredoc(
+    const shell_source_pending_heredoc_t *pending,
+    shell_source_heredoc_delimiter_t *delimiter) {
   shell_source_heredoc_decode_t measure = {0};
   bool has_ansi =
       shell_source_decode_heredoc(pending, &measure, &delimiter->quoted);
@@ -1133,8 +1248,9 @@ static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
   shell_source_heredoc_decode_t fill = {.bytes = bytes,
                                         .capacity = measure.length};
   bool quoted;
-  /* Resource-limited lexical replay need not follow the measure pass. Keep
-   * the emitter bounded and never expose an incompletely initialized span. */
+  /* A resource-limited second lexical pass need not match the measure pass.
+   * Keep the emitter bounded and never expose an incompletely initialized
+   * span. */
   (void)shell_source_decode_heredoc(pending, &fill, &quoted);
   if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
       shell_source_structural_exhausted() || fill.length != measure.length ||
@@ -1142,6 +1258,18 @@ static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
     return false;
   delimiter->bytes = bytes;
   return true;
+}
+
+/* pending borrows a complete immutable delimiter word admitted by the
+ * declaration probe, not an unfinished raw spelling. The operation's scratch
+ * remains live through all comparisons using the returned delimiter. */
+static inline SHELL_NONNULL(1, 2) bool shell_source_prepare_heredoc(
+    const shell_source_pending_heredoc_t *pending,
+    shell_source_heredoc_delimiter_t *delimiter) {
+  bool grouped;
+  return shell_source_heredoc_needs_printer(pending, &grouped) &&
+         (grouped ? shell_source_prepare_literal_heredoc(pending, delimiter)
+                  : shell_source_prepare_flat_heredoc(pending, delimiter));
 }
 
 /* Match one logical body line against an already prepared delimiter.
@@ -1286,23 +1414,13 @@ static inline SHELL_NONNULL(1, 4) shell_source_heredoc_frame_t
  * immutable delimiter word[0..word_length). */
 static SHELL_NONNULL(1) inline bool shell_source_heredoc_delimiter_is_quoted(
     const shell_source_pending_heredoc_t *pending) {
-  shell_source_heredoc_lex_t lex = {0};
-  (void)shell_source_next_heredoc_ansi(pending->word, pending->word_length,
-                                       &lex);
-  return shell_source_heredoc_outer_quoted(pending->word, pending->word_length,
-                                           lex);
+  return shell_source_literal_heredoc_quoted(pending);
 }
 
 static inline SHELL_NONNULL(4) bool shell_source_find_balanced_parentheses(
     const char *input, size_t length, size_t position, size_t *after);
 static inline SHELL_NONNULL(4) bool shell_source_skip_arithmetic_expansion(
     const char *input, size_t length, size_t position, size_t *after);
-static inline SHELL_NONNULL(
-    4) bool shell_source_skip_arithmetic_expansion_depth(const char *input,
-                                                         size_t length,
-                                                         size_t position,
-                                                         size_t *after,
-                                                         size_t nesting);
 
 /* Preserve the raw closing boundary when ANSI-C decoding would change the
  * parameter word's syntax. Semantic consumers reject UNSUPPORTED, while the
@@ -1399,35 +1517,7 @@ static inline size_t shell_source_prefix_identifier_end(const char *input,
 static inline SHELL_NONNULL(1, 4, 5) shell_source_prefix_word_status_t
     shell_source_frame_prefix_word(const char *input, size_t length,
                                    size_t start, size_t *after,
-                                   bool *assignment) {
-  size_t position = shell_source_prefix_identifier_end(input, length, start);
-  if (position == start)
-    return SHELL_SOURCE_PREFIX_WORD_NONE;
-  bool indexed = position < length && input[position] == '[';
-  if (indexed &&
-      !shell_source_skip_array_subscript(input, length, position, &position))
-    return SHELL_SOURCE_PREFIX_WORD_UNFINISHED;
-  size_t word_tail = position;
-  position = shell_source_skip_escaped_line_endings(input, length, position);
-  if (position < length && input[position] == '+')
-    position = shell_source_logical_following(input, length, position);
-  *assignment = position < length && input[position] == '=';
-  if (!indexed && !*assignment)
-    return SHELL_SOURCE_PREFIX_WORD_NONE;
-  if (*assignment) {
-    word_tail = shell_source_logical_following(input, length, position);
-    /* A complete compound array is still an assignment prefix. Its closing
-     * parenthesis cannot terminate eligibility for the next NAME[...] word. */
-    if (word_tail < length && input[word_tail] == '(') {
-      if (!shell_source_find_balanced_parentheses(input, length, word_tail,
-                                                  &word_tail))
-        return SHELL_SOURCE_PREFIX_WORD_UNFINISHED;
-    }
-  }
-  if (!shell_source_skip_shell_word(input, length, word_tail, after))
-    return SHELL_SOURCE_PREFIX_WORD_UNFINISHED;
-  return SHELL_SOURCE_PREFIX_WORD_COMPLETE;
-}
+                                   bool *assignment);
 
 typedef enum {
   SHELL_SOURCE_DECL_LINE_END = 0,
@@ -1449,6 +1539,21 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
 static inline SHELL_NONNULL(1) size_t
     shell_source_redirect_close_end(const char *input, size_t position,
                                     size_t end);
+
+/* A borrowed lexical redirect header. Offsets refer to the unchanged source;
+ * operator_end excludes the operand and any trailing trivia. An unprefixed
+ * operator has neither named nor numeric provenance. No descriptor routing or
+ * expansion is attempted here. All consumers use the same longest-match
+ * operator and prefix decision, including escaped physical continuations. */
+typedef struct shell_lex_redirect {
+  size_t operator_start, operator_end, name_end;
+  uint32_t descriptor;
+  shell_token_type_t type;
+  bool numeric, named, duplicate;
+} shell_lex_redirect_t;
+
+static SHELL_NONNULL(1, 4) inline bool shell_source_redirect_at(
+    const char *input, size_t start, size_t end, shell_lex_redirect_t *out);
 
 /* Skip a complete non-document redirect at a leading command-word
  * position. Its operand has ordinary word framing, not contextual subscript
@@ -1626,18 +1731,6 @@ static SHELL_NONNULL(1, 4, 5) inline bool shell_source_skip_heredoc_sequence(
       input, length, position, false, NULL, NULL, false, after, complete);
 }
 
-/* Skip one arithmetic expansion at its leading `$`.  Arithmetic syntax uses
- * `<<` as an ordinary shift operator, so callers that are looking for shell
- * redirections must keep the complete `$((...))` opaque. Nested command and
- * arithmetic substitutions remain independently balanced. */
-static inline bool shell_source_skip_arithmetic_expansion(const char *input,
-                                                          size_t length,
-                                                          size_t position,
-                                                          size_t *after) {
-  return shell_source_skip_arithmetic_expansion_depth(input, length, position,
-                                                      after, 1);
-}
-
 /* A $(( prefix is ambiguous until the arithmetic frame is known. Bash
  * falls back to $( with a subshell body when arithmetic framing fails.
  * Do not turn a scanner resource refusal into another grammar attempt. */
@@ -1650,7 +1743,7 @@ static inline SHELL_NONNULL(1, 5) bool shell_source_dollar_parens_fallback(
    * a rejected parameter operand as a shell command merely because a
    * different scanner can balance its braces. */
   return epoch == shell_source_scan_limit_epoch &&
-         !shell_source_work_exhausted() &&
+         !shell_source_work_exhausted() && !shell_source_allocation_failed() &&
          shell_source_dollar_parentheses_open(input, length, position, &open) &&
          shell_source_arithmetic_command(input, length, open, &content, &end,
                                          &frame_after) ==
@@ -1679,7 +1772,7 @@ static inline SHELL_NONNULL(1, 5) bool shell_source_recover_arithmetic_frame(
     size_t *after) {
   size_t open, content, end;
   return epoch == shell_source_scan_limit_epoch &&
-         !shell_source_work_exhausted() &&
+         !shell_source_work_exhausted() && !shell_source_allocation_failed() &&
          shell_source_dollar_parentheses_open(input, length, position, &open) &&
          shell_source_arithmetic_command(input, length, open, &content, &end,
                                          after) ==
@@ -1700,22 +1793,139 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_framed_dollar_parens(
                                                after);
 }
 
-static inline SHELL_NONNULL(
-    1,
-    4) bool shell_source_skip_arithmetic_expansion_depth_impl(const char *input,
+typedef enum {
+  SHELL_SCAN_INCOMPLETE,
+  SHELL_SCAN_COMPLETE,
+  SHELL_SCAN_UNSUPPORTED,
+  SHELL_SCAN_NO_ARITHMETIC,
+  SHELL_SCAN_ARITHMETIC_SUBSHELL,
+  SHELL_SCAN_NO_PREFIX,
+  SHELL_SCAN_ASSIGNMENT,
+  SHELL_SCAN_ARITHMETIC,
+  SHELL_SCAN_FRAMED_ARITHMETIC,
+  SHELL_SCAN_DOUBLE_QUOTE,
+  SHELL_SCAN_PARAMETER,
+  SHELL_SCAN_PARENS,
+  SHELL_SCAN_EXTGLOB,
+  SHELL_SCAN_ARRAY,
+  SHELL_SCAN_LEGACY_ARRAY,
+  SHELL_SCAN_ARITHMETIC_COMMAND,
+  SHELL_SCAN_WORD,
+  SHELL_SCAN_WORD_ALLOW_PARENS,
+  SHELL_SCAN_HEREDOC_WORD,
+  SHELL_SCAN_PREFIX,
+} shell_source_scan_step_t;
+
+typedef struct shell_source_scan_frame shell_source_scan_frame_t;
+struct shell_source_scan_frame {
+  shell_source_scan_frame_t *parent;
+  shell_source_stack_mark_t mark;
+  size_t start, cursor, depth, arithmetic_nesting, child_epoch;
+  size_t child_start, entry_epoch;
+  union {
+    size_t word_start;
+    size_t scratch_mark;
+  };
+  void *state;
+  shell_source_scan_step_t kind, pending, arithmetic_fallback;
+  unsigned index_kind, failed_kind;
+  bool unsupported, selector_indirect, prefix_assignment;
+};
+
+static inline SHELL_NONNULL(1, 5, 6) void shell_source_parentheses_index_kinds(
+    const char *input, size_t length, size_t position, bool pattern,
+    unsigned *found_kind, unsigned *failed_kind) {
+  /* Bash probes adjacent parentheses in a process substitution as an
+   * arithmetic-looking prefix. An unpaired case-pattern closer in that
+   * probe prevents the fallback to a subshell list from framing correctly. */
+  size_t before =
+      shell_source_skip_escaped_line_endings_backward(input, length, position);
+  bool adjacent_process_openers =
+      !pattern && before &&
+      (input[before - 1] == '<' || input[before - 1] == '>') &&
+      shell_source_logical_next_is(input, length, position, '(', NULL);
+  bool compound_array =
+      !pattern && shell_source_compound_array_open(input, length, position);
+  *found_kind = pattern                    ? SHELL_SOURCE_INDEX_EXTGLOB
+                : compound_array           ? SHELL_SOURCE_INDEX_ARRAY_PARENS
+                : adjacent_process_openers ? SHELL_SOURCE_INDEX_ADJACENT_PROCESS
+                                           : SHELL_SOURCE_INDEX_PARENS;
+  *failed_kind = pattern          ? SHELL_SOURCE_INDEX_UNCLOSED_EXTGLOB
+                 : compound_array ? SHELL_SOURCE_INDEX_UNCLOSED_ARRAY_PARENS
+                 : adjacent_process_openers
+                     ? SHELL_SOURCE_INDEX_UNCLOSED_ADJACENT_PROCESS
+                     : SHELL_SOURCE_INDEX_UNCLOSED_PARENS;
+}
+
+static inline SHELL_NONNULL(1) shell_source_scan_step_t
+    shell_source_scan_suspend(shell_source_scan_frame_t *frame,
+                              shell_source_scan_step_t child, size_t cursor,
+                              size_t start) {
+  frame->cursor = cursor;
+  frame->child_start = start;
+  return child;
+}
+
+/* A literal delimiter can contain command words with array subscripts.
+ * Yield those lookaheads to this scheduler, which already owns the
+ * surrounding command substitution. */
+shell_source_scan_step_t shell_source_scan_heredoc_word(
+    const char *input, size_t length, shell_source_scan_frame_t *frame,
+    bool fresh, bool child_failed, size_t *after) SHELL_NONNULL(1, 3, 6);
+
+static inline SHELL_NONNULL(1) bool shell_source_extglob_is_parameter_tail(
+    const char *input, size_t position);
+
+static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
+    shell_source_scan_word_frame(const char *input, size_t length,
+                                 shell_source_scan_frame_t *frame,
+                                 bool child_failed, size_t *after);
+
+static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
+    shell_source_scan_prefix_frame(const char *input, size_t length,
+                                   shell_source_scan_frame_t *frame, bool fresh,
+                                   size_t *after);
+
+static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
+    shell_source_scan_parentheses_frame(const char *input, size_t length,
+                                        shell_source_scan_frame_t *frame,
+                                        bool fresh, bool child_failed,
+                                        size_t *after);
+
+static inline SHELL_NONNULL(4) bool shell_source_extglob_open(const char *input,
                                                               size_t length,
                                                               size_t position,
-                                                              size_t *after,
-                                                              size_t nesting) {
-  size_t open = 0;
-  /* The wrapper has already admitted this nesting budget before either a
-   * cache hit or a fresh scan. This implementation owns spelling validation. */
-  if (!shell_source_dollar_arithmetic_open(input, length, position, &open))
-    return false;
+                                                              size_t *open) {
+  return position < length && input[position] != '\0' &&
+         strchr("?*+@!", input[position]) &&
+         shell_source_logical_next_is(input, length, position, '(', open);
+}
 
-  size_t depth = 1;
-  for (position = open + 1; position < length; position++) {
+static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
+    shell_source_scan_arithmetic_command_frame(const char *input, size_t length,
+                                               shell_source_scan_frame_t *frame,
+                                               bool fresh, bool child_failed,
+                                               size_t *after);
+
+static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
+    shell_source_scan_array_frame(const char *input, size_t length,
+                                  shell_source_scan_frame_t *frame, bool fresh,
+                                  bool child_failed, size_t *after);
+
+static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
+    shell_source_scan_parameter_frame(const char *input, size_t length,
+                                      shell_source_scan_frame_t *frame,
+                                      bool fresh, size_t *after);
+
+static inline SHELL_NONNULL(1, 3, 4) shell_source_scan_step_t
+    shell_source_scan_arithmetic_frame(const char *input, size_t length,
+                                       shell_source_scan_frame_t *frame,
+                                       size_t *after) {
+  size_t position = frame->cursor, depth = frame->depth;
+  for (; position < length; position++) {
     SHELL_SOURCE_DELIMITER_SCAN(input, position);
+    if (shell_source_work_exhausted())
+      return SHELL_SCAN_INCOMPLETE;
     char c = input[position];
     if (c == '\\' && position + 1 < length) {
       size_t continued =
@@ -1733,41 +1943,37 @@ static inline SHELL_NONNULL(
       size_t quoted = 0;
       if (!shell_source_skip_complete_ansi_c_quote(input, length, position,
                                                    &quoted))
-        return false;
+        return SHELL_SCAN_INCOMPLETE;
       position = quoted - 1;
-    } else if (c == '\'' || c == '"' || c == '`') {
+    } else if (c == '"') {
+      frame->cursor = position;
+      frame->depth = depth;
+      return SHELL_SCAN_DOUBLE_QUOTE;
+    } else if (c == '\'' || c == '`') {
       size_t quoted = 0;
-      if (!shell_source_skip_complete_quoted_text(input, length, position, c,
-                                                  &quoted))
-        return false;
+      if (!shell_source_skip_complete_literal_quote(input, length, position, c,
+                                                    &quoted))
+        return SHELL_SCAN_INCOMPLETE;
       position = quoted - 1;
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
                                                         '[', NULL)) {
-      size_t nested_after = 0;
-      if (!shell_source_skip_legacy_arithmetic(input, length, position,
-                                               &nested_after))
-        return false;
-      position = nested_after - 1;
+      frame->depth = depth;
+      return shell_source_scan_suspend(
+          frame, SHELL_SCAN_ARRAY, position,
+          shell_source_logical_following(input, length, position));
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
-      size_t nested_after = 0;
-      size_t epoch = shell_source_scan_limit_epoch;
-      if (!shell_source_skip_arithmetic_expansion_depth(
-              input, length, position, &nested_after, nesting + 1) &&
-          !shell_source_dollar_parens_fallback(input, length, position, epoch,
-                                               &nested_after))
-        return false;
-      position = nested_after - 1;
+      frame->cursor = position;
+      frame->depth = depth;
+      return SHELL_SCAN_ARITHMETIC;
     } else if (c == '$') {
       size_t nested_open = 0;
       if (!shell_source_dollar_parentheses_open(input, length, position,
                                                 &nested_open))
         continue;
-      size_t nested_after = 0;
-      if (!shell_source_find_balanced_parentheses(input, length, nested_open,
-                                                  &nested_after))
-        return false;
-      position = nested_after - 1;
+      frame->depth = depth;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, position,
+                                       nested_open);
     } else if (c == '(') {
       depth++;
     } else if (c == ')') {
@@ -1776,51 +1982,423 @@ static inline SHELL_NONNULL(
       } else {
         size_t close = shell_source_logical_following(input, length, position);
         if (close >= length || input[close] != ')')
-          return false;
+          return SHELL_SCAN_INCOMPLETE;
         *after = close + 1;
-        return true;
+        return SHELL_SCAN_COMPLETE;
       }
     }
   }
-  return false;
+  return SHELL_SCAN_INCOMPLETE;
 }
 
-static inline bool
-shell_source_skip_arithmetic_expansion_depth(const char *input, size_t length,
-                                             size_t position, size_t *after,
-                                             size_t nesting) {
-  if (nesting > SHELL_SOURCE_MAX_ARITHMETIC_NESTING) {
-    shell_source_scan_refuse();
-    return false;
-  }
-  if (position >= length)
-    return false;
-  size_t height, cached;
-  if (shell_source_index_get(input, length, position,
-                             SHELL_SOURCE_INDEX_ARITHMETIC, &cached, &height) &&
-      cached <= length) {
-    if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth ||
-        height > SHELL_SOURCE_MAX_ARITHMETIC_NESTING - nesting + 1) {
-      shell_source_scan_refuse();
-      return false;
+/* An expansion inside double quotes has its own quote scope. Consume it
+ * before looking for the enclosing `"`; otherwise a quote in `${word}` or
+ * `$(command)` can terminate the outer word and expose nested operators. */
+static inline SHELL_NONNULL(1, 3, 4) shell_source_scan_step_t
+    shell_source_scan_double_quote_frame(const char *input, size_t length,
+                                         shell_source_scan_frame_t *frame,
+                                         size_t *after) {
+  for (size_t cursor = frame->cursor; cursor < length;) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_SCAN_INCOMPLETE;
+    char c = input[cursor];
+    if (c == '\\' && cursor + 1 < length) {
+      size_t continued =
+          shell_source_skip_escaped_line_endings(input, length, cursor);
+      cursor = continued != cursor ? continued : cursor + 2;
+      continue;
     }
-    shell_source_scan_child(height);
-    *after = cached;
+    if (c == '"') {
+      *after = cursor + 1;
+      return SHELL_SCAN_COMPLETE;
+    }
+    size_t nested_after = 0;
+    if (shell_source_skip_pid_parameter(input, length, cursor, &nested_after)) {
+      cursor = nested_after;
+      continue;
+    }
+    if (c == '`') {
+      if (!shell_source_skip_complete_backtick(input, length, cursor,
+                                               &nested_after))
+        return SHELL_SCAN_INCOMPLETE;
+      cursor = nested_after;
+      continue;
+    }
+    if (c == '$') {
+      size_t next = shell_source_logical_following(input, length, cursor);
+      if (next < length) {
+        switch (input[next]) {
+        case '{':
+          frame->cursor = cursor;
+          return SHELL_SCAN_PARAMETER;
+        case '[':
+          return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, cursor,
+                                           next);
+        case '(':
+          if (shell_source_logical_next_is(input, length, next, '(', NULL)) {
+            frame->cursor = cursor;
+            return SHELL_SCAN_FRAMED_ARITHMETIC;
+          }
+          return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, cursor,
+                                           next);
+        }
+      }
+    }
+    cursor++;
+  }
+  return SHELL_SCAN_INCOMPLETE;
+}
+
+/* Raw brackets and arithmetic parentheses contribute their children's
+ * heights. Word and assignment-prefix scans introduce no delimiter scope. */
+static inline bool
+shell_source_scan_counts_depth(shell_source_scan_step_t kind) {
+  switch (kind) {
+  case SHELL_SCAN_ARRAY:
+  case SHELL_SCAN_LEGACY_ARRAY:
+  case SHELL_SCAN_ARITHMETIC_COMMAND:
+  case SHELL_SCAN_WORD:
+  case SHELL_SCAN_WORD_ALLOW_PARENS:
+  case SHELL_SCAN_HEREDOC_WORD:
+  case SHELL_SCAN_PREFIX:
+    return false;
+  default:
     return true;
   }
-  if (!shell_source_scan_enter())
-    return false;
-  bool complete = shell_source_skip_arithmetic_expansion_depth_impl(
-      input, length, position, after, nesting);
-  height = shell_source_scan_leave();
-  if (complete)
-    shell_source_index_put(input, length, position,
-                           SHELL_SOURCE_INDEX_ARITHMETIC, *after, height);
-  return complete;
+}
+
+/* Suspend a scanner at its child opener, then resume at the child's boundary.
+ * Root and child frames share the operation stack, keeping the scanner's
+ * largest state off every native caller frame. */
+static inline SHELL_NONNULL(4) shell_source_scan_step_t
+    shell_source_scan_frames(const char *input, size_t length, size_t position,
+                             size_t *after, shell_source_scan_step_t kind) {
+  shell_source_scan_frame_t *frame = NULL;
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  size_t boundary = 0;
+  size_t arithmetic_nesting = kind == SHELL_SCAN_ARITHMETIC ? 1 : 0;
+  for (;;) {
+    size_t height, cached;
+    bool fresh = false;
+    bool arithmetic =
+        kind == SHELL_SCAN_ARITHMETIC || kind == SHELL_SCAN_FRAMED_ARITHMETIC;
+    unsigned index_kind = arithmetic ? SHELL_SOURCE_INDEX_ARITHMETIC
+                          : kind == SHELL_SCAN_PARAMETER
+                              ? SHELL_SOURCE_INDEX_PARAMETER
+                              : SHELL_SOURCE_INDEX_DOUBLE_QUOTE;
+    unsigned failed_kind = 0;
+    bool parentheses = kind == SHELL_SCAN_PARENS || kind == SHELL_SCAN_EXTGLOB;
+    if (parentheses && position < length)
+      shell_source_parentheses_index_kinds(input, length, position,
+                                           kind == SHELL_SCAN_EXTGLOB,
+                                           &index_kind, &failed_kind);
+    shell_source_scan_step_t result = SHELL_SCAN_INCOMPLETE;
+    bool array = kind == SHELL_SCAN_ARRAY || kind == SHELL_SCAN_LEGACY_ARRAY;
+    bool arithmetic_command = kind == SHELL_SCAN_ARITHMETIC_COMMAND;
+    bool word = kind == SHELL_SCAN_WORD || kind == SHELL_SCAN_WORD_ALLOW_PARENS;
+    bool prefix = kind == SHELL_SCAN_PREFIX;
+    bool counts_depth = shell_source_scan_counts_depth(kind);
+    if (arithmetic_nesting > SHELL_SOURCE_MAX_ARITHMETIC_NESTING) {
+      shell_source_scan_refuse();
+    } else if (word && position == length) {
+      boundary = position;
+      result = SHELL_SCAN_COMPLETE;
+    } else if (position < length) {
+      if (failed_kind &&
+          shell_source_index_get(input, length, position, failed_kind, &cached,
+                                 &height) &&
+          cached == length &&
+          height <= SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
+        shell_source_scan_child(height);
+      } else if (counts_depth &&
+                 shell_source_index_get(input, length, position, index_kind,
+                                        &cached, &height) &&
+                 cached <= length) {
+        if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth ||
+            (arithmetic && height > SHELL_SOURCE_MAX_ARITHMETIC_NESTING -
+                                        arithmetic_nesting + 1)) {
+          shell_source_scan_refuse();
+        } else {
+          shell_source_scan_child(height);
+          boundary = cached;
+          result = SHELL_SCAN_COMPLETE;
+        }
+      } else if (!counts_depth || shell_source_scan_enter()) {
+        size_t open = position;
+        bool matched =
+            word || prefix || kind == SHELL_SCAN_HEREDOC_WORD ||
+            (arithmetic ? shell_source_dollar_arithmetic_open(input, length,
+                                                              position, &open)
+             : parentheses || arithmetic_command ? input[position] == '('
+             : array                             ? input[position] == '['
+             : kind == SHELL_SCAN_PARAMETER      ? input[position] == '$'
+                                                 : input[position] == '"');
+        if (matched) {
+          shell_source_stack_mark_t child_mark = shell_source_stack_mark();
+          shell_source_scan_frame_t *child = shell_source_stack_push(
+              sizeof(*child), _Alignof(shell_source_scan_frame_t));
+          if (!child) {
+            if (counts_depth)
+              (void)shell_source_scan_leave();
+            while (frame) {
+              if (frame->kind == SHELL_SCAN_ARRAY)
+                shell_source_operation_end();
+              else if (frame->kind == SHELL_SCAN_HEREDOC_WORD)
+                shell_source_scratch_release(frame->scratch_mark);
+              else if (shell_source_scan_counts_depth(frame->kind))
+                (void)shell_source_scan_leave();
+              frame = frame->parent;
+            }
+            shell_source_stack_rewind(mark);
+            return SHELL_SCAN_INCOMPLETE;
+          }
+          *child = (shell_source_scan_frame_t){
+              .parent = frame,
+              .mark = child_mark,
+              .start = position,
+              .cursor = word || prefix || kind == SHELL_SCAN_PARAMETER
+                            ? position
+                            : open + 1,
+              .depth = 1,
+              .arithmetic_nesting = arithmetic_nesting,
+              .kind = array ? SHELL_SCAN_ARRAY : kind,
+              .entry_epoch = shell_source_scan_limit_epoch,
+              .index_kind = index_kind,
+              .failed_kind = failed_kind};
+          if (array)
+            shell_source_operation_begin(input, length);
+          frame = child;
+          fresh = true;
+        } else if (counts_depth) {
+          (void)shell_source_scan_leave();
+        }
+      }
+    }
+
+    /* A cached result or failed entry returns directly to the waiting
+     * parent. Apply the same fallbacks as the caller that requested it. */
+    while (frame) {
+      if (!fresh && result == SHELL_SCAN_INCOMPLETE &&
+          (frame->pending == SHELL_SCAN_ARITHMETIC ||
+           frame->pending == SHELL_SCAN_FRAMED_ARITHMETIC) &&
+          frame->child_epoch == shell_source_scan_limit_epoch &&
+          !shell_source_work_exhausted() && !shell_source_allocation_failed() &&
+          shell_source_dollar_parentheses_open(input, length, frame->cursor,
+                                               &position)) {
+        frame->arithmetic_fallback = frame->pending;
+        frame->pending = kind = SHELL_SCAN_ARITHMETIC_COMMAND;
+        arithmetic_nesting = 0;
+        break;
+      }
+      if (frame->arithmetic_fallback &&
+          frame->pending == SHELL_SCAN_ARITHMETIC_COMMAND) {
+        shell_source_scan_step_t fallback = frame->arithmetic_fallback;
+        frame->arithmetic_fallback = SHELL_SCAN_INCOMPLETE;
+        if ((result == SHELL_SCAN_ARITHMETIC_SUBSHELL ||
+             result == SHELL_SCAN_NO_ARITHMETIC) &&
+            frame->child_epoch == shell_source_scan_limit_epoch &&
+            shell_source_dollar_parentheses_open(input, length, frame->cursor,
+                                                 &position)) {
+          frame->pending = kind = SHELL_SCAN_PARENS;
+          arithmetic_nesting = 0;
+          break;
+        }
+        frame->pending = fallback;
+        if (result != SHELL_SCAN_COMPLETE ||
+            fallback != SHELL_SCAN_FRAMED_ARITHMETIC ||
+            frame->child_epoch != shell_source_scan_limit_epoch)
+          result = SHELL_SCAN_INCOMPLETE;
+      }
+      bool child_failed = !fresh && (result == SHELL_SCAN_INCOMPLETE ||
+                                     result == SHELL_SCAN_ARITHMETIC_SUBSHELL ||
+                                     result == SHELL_SCAN_NO_ARITHMETIC ||
+                                     result == SHELL_SCAN_NO_PREFIX);
+      bool resume_failure =
+          child_failed && (frame->pending == SHELL_SCAN_EXTGLOB ||
+                           frame->pending == SHELL_SCAN_ARITHMETIC_COMMAND ||
+                           frame->kind == SHELL_SCAN_ARRAY ||
+                           frame->kind == SHELL_SCAN_HEREDOC_WORD ||
+                           frame->kind == SHELL_SCAN_ARITHMETIC_COMMAND ||
+                           frame->pending == SHELL_SCAN_PREFIX);
+      frame->prefix_assignment |= result == SHELL_SCAN_ASSIGNMENT;
+      if (fresh || !child_failed || resume_failure) {
+        if (!fresh && !child_failed) {
+          frame->cursor = boundary;
+          frame->unsupported |= result == SHELL_SCAN_UNSUPPORTED;
+        }
+        frame->child_start = SIZE_MAX;
+        switch (frame->kind) {
+        case SHELL_SCAN_HEREDOC_WORD:
+          result = shell_source_scan_heredoc_word(input, length, frame, fresh,
+                                                  child_failed, &boundary);
+          break;
+        case SHELL_SCAN_WORD:
+        case SHELL_SCAN_WORD_ALLOW_PARENS:
+          result = shell_source_scan_word_frame(input, length, frame,
+                                                child_failed, &boundary);
+          break;
+        case SHELL_SCAN_PREFIX:
+          result = shell_source_scan_prefix_frame(input, length, frame, fresh,
+                                                  &boundary);
+          break;
+        case SHELL_SCAN_ARITHMETIC_COMMAND:
+          result = shell_source_scan_arithmetic_command_frame(
+              input, length, frame, fresh, child_failed, &boundary);
+          break;
+        case SHELL_SCAN_ARRAY:
+          result = shell_source_scan_array_frame(input, length, frame, fresh,
+                                                 child_failed, &boundary);
+          break;
+        case SHELL_SCAN_PARENS:
+        case SHELL_SCAN_EXTGLOB:
+          if (frame->pending == SHELL_SCAN_PREFIX &&
+              result == SHELL_SCAN_INCOMPLETE)
+            break;
+          result = shell_source_scan_parentheses_frame(
+              input, length, frame, fresh, child_failed, &boundary);
+          break;
+        case SHELL_SCAN_PARAMETER:
+          result = shell_source_scan_parameter_frame(input, length, frame,
+                                                     fresh, &boundary);
+          break;
+        case SHELL_SCAN_DOUBLE_QUOTE:
+          result = shell_source_scan_double_quote_frame(input, length, frame,
+                                                        &boundary);
+          break;
+        default:
+          result = shell_source_scan_arithmetic_frame(input, length, frame,
+                                                      &boundary);
+          break;
+        }
+        fresh = false;
+        if (result >= SHELL_SCAN_ARITHMETIC) {
+          frame->child_epoch = shell_source_scan_limit_epoch;
+          frame->pending = kind = result;
+          position = frame->child_start == SIZE_MAX ? frame->cursor
+                                                    : frame->child_start;
+          arithmetic_nesting = result == SHELL_SCAN_ARITHMETIC
+                                   ? frame->arithmetic_nesting + 1
+                               : result == SHELL_SCAN_FRAMED_ARITHMETIC ? 1
+                                                                        : 0;
+          break;
+        }
+      }
+      if (shell_source_scan_counts_depth(frame->kind)) {
+        height = shell_source_scan_leave();
+        if (frame->failed_kind &&
+            frame->entry_epoch != shell_source_scan_limit_epoch)
+          result = SHELL_SCAN_INCOMPLETE;
+        if (result == SHELL_SCAN_COMPLETE)
+          shell_source_index_put(input, length, frame->start, frame->index_kind,
+                                 boundary, height);
+        else if (frame->failed_kind &&
+                 frame->entry_epoch == shell_source_scan_limit_epoch &&
+                 !shell_source_work_exhausted() &&
+                 !shell_source_allocation_failed())
+          shell_source_index_put(input, length, frame->start,
+                                 frame->failed_kind, length, height);
+      }
+      bool array_frame = frame->kind == SHELL_SCAN_ARRAY;
+      shell_source_scan_frame_t *parent = frame->parent;
+      shell_source_stack_rewind(frame->mark);
+      if (array_frame)
+        shell_source_operation_end();
+      frame = parent;
+    }
+    if (!frame) {
+      if (result != SHELL_SCAN_INCOMPLETE &&
+          result != SHELL_SCAN_NO_ARITHMETIC && result != SHELL_SCAN_NO_PREFIX)
+        *after = boundary;
+      return result;
+    }
+  }
+}
+
+static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
+    shell_source_scan_prefix_frame(const char *input, size_t length,
+                                   shell_source_scan_frame_t *frame, bool fresh,
+                                   size_t *after) {
+  size_t position = frame->cursor;
+  if (!fresh && frame->pending == SHELL_SCAN_WORD) {
+    *after = position;
+    return frame->prefix_assignment ? SHELL_SCAN_ASSIGNMENT
+                                    : SHELL_SCAN_COMPLETE;
+  }
+  if (!fresh && frame->pending == SHELL_SCAN_PARENS)
+    return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, position,
+                                     position);
+  if (fresh) {
+    position = shell_source_prefix_identifier_end(input, length, position);
+    if (position == frame->start)
+      return SHELL_SCAN_NO_PREFIX;
+    if (position < length && input[position] == '[')
+      return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, position,
+                                       position);
+  }
+  size_t tail = position;
+  position = shell_source_skip_escaped_line_endings(input, length, position);
+  if (position < length && input[position] == '+')
+    position = shell_source_logical_following(input, length, position);
+  frame->prefix_assignment = position < length && input[position] == '=';
+  if (!frame->prefix_assignment && fresh)
+    return SHELL_SCAN_NO_PREFIX;
+  if (frame->prefix_assignment) {
+    tail = shell_source_logical_following(input, length, position);
+    if (tail < length && input[tail] == '(')
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, tail, tail);
+  }
+  return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, tail, tail);
+}
+
+static inline SHELL_NONNULL(1, 4, 5) shell_source_prefix_word_status_t
+    shell_source_frame_prefix_word(const char *input, size_t length,
+                                   size_t start, size_t *after,
+                                   bool *assignment) {
+  if (start >= length) {
+    *assignment = false;
+    return SHELL_SOURCE_PREFIX_WORD_NONE;
+  }
+  switch (shell_source_scan_frames(input, length, start, after,
+                                   SHELL_SCAN_PREFIX)) {
+  case SHELL_SCAN_ASSIGNMENT:
+    *assignment = true;
+    return SHELL_SOURCE_PREFIX_WORD_COMPLETE;
+  case SHELL_SCAN_COMPLETE:
+    *assignment = false;
+    return SHELL_SOURCE_PREFIX_WORD_COMPLETE;
+  case SHELL_SCAN_NO_PREFIX:
+    *assignment = false;
+    return SHELL_SOURCE_PREFIX_WORD_NONE;
+  default:
+    *assignment = false;
+    return SHELL_SOURCE_PREFIX_WORD_UNFINISHED;
+  }
+}
+
+/* Skip one arithmetic expansion at its leading `$`.  Arithmetic syntax uses
+ * `<<` as an ordinary shift operator, so callers that are looking for shell
+ * redirections must keep the complete `$((...))` opaque. Nested command and
+ * arithmetic substitutions remain independently balanced. */
+static inline bool shell_source_skip_arithmetic_expansion(const char *input,
+                                                          size_t length,
+                                                          size_t position,
+                                                          size_t *after) {
+  return shell_source_scan_frames(input, length, position, after,
+                                  SHELL_SCAN_ARITHMETIC) == SHELL_SCAN_COMPLETE;
+}
+
+static inline bool shell_source_skip_complete_double_quote(const char *input,
+                                                           size_t length,
+                                                           size_t position,
+                                                           size_t *after) {
+  return shell_source_scan_frames(input, length, position, after,
+                                  SHELL_SCAN_DOUBLE_QUOTE) ==
+         SHELL_SCAN_COMPLETE;
 }
 
 /* Arithmetic-command interiors are iterative frames, not recursive scanner
- * levels. Cache the maximum height of their recursive children without
+ * levels. Cache the maximum height of their nested children without
  * charging an extra level for the raw parentheses. Deep raw parentheses
  * beyond the indexed prefix contribute to the last tracked ancestor. */
 static SHELL_NONNULL(1) inline void shell_source_arithmetic_note_height(
@@ -1840,52 +2418,70 @@ static SHELL_NONNULL(1) inline void shell_source_arithmetic_note_height(
  * When a balanced interior rules out arithmetic, NONE retains its first
  * closing parenthesis in content_end; a non-opener leaves outputs unchanged.
  * The closing parentheses must be physically adjacent. */
-static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
-    shell_source_arithmetic_command(const char *input, size_t length,
-                                    size_t start, size_t *content,
-                                    size_t *content_end, size_t *after) {
-  size_t second;
-  if (start >= length || input[start] != '(' ||
-      !shell_source_logical_next_is(input, length, start, '(', &second))
-    return SHELL_ARITHMETIC_FRAME_NONE;
-  *content = second + 1;
-  *content_end = *after = length;
-  size_t end = 0, height;
-  if (shell_source_index_get(input, length, second,
-                             SHELL_SOURCE_INDEX_ARITHMETIC_BODY, &end,
-                             &height) &&
-      end <= length) {
-    if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      shell_source_scan_refuse();
-      return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
+typedef struct {
+  size_t opens[SHELL_MAX_SUBCOMMANDS], heights[SHELL_MAX_SUBCOMMANDS], depth;
+} shell_source_arithmetic_command_state_t;
+
+static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
+    shell_source_scan_arithmetic_command_frame(const char *input, size_t length,
+                                               shell_source_scan_frame_t *frame,
+                                               bool fresh, bool child_failed,
+                                               size_t *after) {
+  shell_source_arithmetic_command_state_t *state;
+  size_t height;
+  if (fresh) {
+    size_t second;
+    if (!shell_source_logical_next_is(input, length, frame->start, '(',
+                                      &second))
+      return SHELL_SCAN_NO_ARITHMETIC;
+    size_t end;
+    if (shell_source_index_get(input, length, second,
+                               SHELL_SOURCE_INDEX_ARITHMETIC_BODY, &end,
+                               &height) &&
+        end <= length) {
+      if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
+        shell_source_scan_refuse();
+        return SHELL_SCAN_INCOMPLETE;
+      }
+      shell_source_scan_child(height);
+      size_t close = end;
+      if (close < length && input[close] == ')') {
+        *after = close + 1;
+        return SHELL_SCAN_COMPLETE;
+      }
+      if (shell_source_skip_escaped_line_endings(input, length, close) ==
+          length)
+        return SHELL_SCAN_INCOMPLETE;
+      *after = end - 1;
+      return SHELL_SCAN_ARITHMETIC_SUBSHELL;
     }
-    shell_source_scan_child(height);
-    size_t close = end;
-    if (close < length && input[close] == ')') {
-      *content_end = end - 1;
-      *after = close + 1;
-      return SHELL_ARITHMETIC_FRAME_COMPLETE;
+    if (shell_source_index_get(input, length, second,
+                               SHELL_SOURCE_INDEX_UNCLOSED_ARITHMETIC_BODY,
+                               &end, &height) &&
+        end == length &&
+        height <= SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
+      shell_source_scan_child(height);
+      return SHELL_SCAN_INCOMPLETE;
     }
-    if (shell_source_skip_escaped_line_endings(input, length, close) == length)
-      return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
-    *content_end = end - 1; /* Balanced interior of the subshell alternative. */
-    return SHELL_ARITHMETIC_FRAME_NONE;
+    state = shell_source_stack_push(
+        sizeof(*state), _Alignof(shell_source_arithmetic_command_state_t));
+    if (!state)
+      return SHELL_SCAN_INCOMPLETE;
+    *state = (shell_source_arithmetic_command_state_t){.depth = 1};
+    state->opens[0] = second;
+    shell_source_scan_returned_height = 0;
+    frame->state = state;
+    frame->cursor = second + 1;
+  } else {
+    state = (shell_source_arithmetic_command_state_t *)frame->state;
+    if (child_failed)
+      goto unfinished;
+    shell_source_arithmetic_note_height(state->heights, state->depth);
   }
-  if (shell_source_index_get(input, length, second,
-                             SHELL_SOURCE_INDEX_UNCLOSED_ARITHMETIC_BODY, &end,
-                             &height) &&
-      end == length &&
-      height <= SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-    shell_source_scan_child(height);
-    return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
-  }
-  size_t limit_epoch = shell_source_scan_limit_epoch;
-  size_t opens[SHELL_MAX_SUBCOMMANDS], heights[SHELL_MAX_SUBCOMMANDS] = {0};
-  size_t depth = 1;
-  opens[0] = second;
-  shell_source_scan_returned_height = 0;
-  for (size_t position = second + 1; position < length;) {
+  for (size_t position = frame->cursor; position < length;) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_SCAN_INCOMPLETE;
     char c = input[position];
     size_t next = 0;
     shell_source_scan_returned_height = 0;
@@ -1901,31 +2497,28 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
       position = next;
       continue;
     }
-    if (c == '\'' || c == '"' || c == '`') {
+    if (c == '"')
+      return shell_source_scan_suspend(frame, SHELL_SCAN_DOUBLE_QUOTE, position,
+                                       position);
+    if (c == '\'' || c == '`') {
       shell_source_scan_returned_height = 0;
-      if (!shell_source_skip_complete_quoted_text(input, length, position, c,
-                                                  &next))
+      if (!shell_source_skip_complete_literal_quote(input, length, position, c,
+                                                    &next))
         break;
-      shell_source_arithmetic_note_height(heights, depth);
+      shell_source_arithmetic_note_height(state->heights, state->depth);
       position = next;
       continue;
     }
     if (c == '$' &&
         shell_source_logical_next_is(input, length, position, '[', NULL)) {
-      if (!shell_source_skip_legacy_arithmetic(input, length, position, &next))
-        break;
-      shell_source_arithmetic_note_height(heights, depth);
-      position = next;
-      continue;
+      return shell_source_scan_suspend(
+          frame, SHELL_SCAN_ARRAY, position,
+          shell_source_logical_following(input, length, position));
     }
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
-      if (!shell_source_skip_framed_dollar_parens(input, length, position,
-                                                  &next))
-        break;
-      shell_source_arithmetic_note_height(heights, depth);
-      position = next;
-      continue;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_FRAMED_ARITHMETIC,
+                                       position, position);
     }
     if (c == '$') {
       if (shell_source_skip_pid_parameter(input, length, position, &next)) {
@@ -1935,68 +2528,90 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
       size_t open;
       if (shell_source_dollar_parentheses_open(input, length, position,
                                                &open)) {
-        if (!shell_source_find_balanced_parentheses(input, length, open, &next))
-          break;
-        shell_source_arithmetic_note_height(heights, depth);
-        position = next;
-        continue;
+        return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, position,
+                                         open);
       }
-      if (shell_source_logical_next_is(input, length, position, '{', NULL)) {
-        if (!shell_source_skip_framed_parameter(input, length, position, &next))
-          break;
-        shell_source_arithmetic_note_height(heights, depth);
-        position = next;
-        continue;
-      }
+      if (shell_source_logical_next_is(input, length, position, '{', NULL))
+        return shell_source_scan_suspend(frame, SHELL_SCAN_PARAMETER, position,
+                                         position);
     }
     if (c == '(') {
-      if (depth < SHELL_MAX_SUBCOMMANDS) {
-        opens[depth] = position;
-        heights[depth] = 0;
+      if (state->depth < SHELL_MAX_SUBCOMMANDS) {
+        state->opens[state->depth] = position;
+        state->heights[state->depth] = 0;
       }
-      ++depth;
+      ++state->depth;
     } else if (c == ')') {
-      --depth;
-      if (depth < SHELL_MAX_SUBCOMMANDS) {
-        height = heights[depth];
-        shell_source_index_put(input, length, opens[depth],
+      --state->depth;
+      if (state->depth < SHELL_MAX_SUBCOMMANDS) {
+        height = state->heights[state->depth];
+        shell_source_index_put(input, length, state->opens[state->depth],
                                SHELL_SOURCE_INDEX_ARITHMETIC_BODY, position + 1,
                                height);
-        if (depth && heights[depth - 1] < height)
-          heights[depth - 1] = height;
+        if (state->depth && state->heights[state->depth - 1] < height)
+          state->heights[state->depth - 1] = height;
       }
-      if (!depth) {
-        shell_source_scan_child(heights[0]);
+      if (!state->depth) {
+        shell_source_scan_child(state->heights[0]);
         size_t close = position + 1;
         if (close < length && input[close] == ')') {
-          *content_end = position;
           *after = close + 1;
-          return SHELL_ARITHMETIC_FRAME_COMPLETE;
+          return SHELL_SCAN_COMPLETE;
         }
         if (shell_source_skip_escaped_line_endings(input, length, close) ==
             length)
-          return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
-        *content_end = position;
-        return SHELL_ARITHMETIC_FRAME_NONE;
+          return SHELL_SCAN_INCOMPLETE;
+        *after = position;
+        return SHELL_SCAN_ARITHMETIC_SUBSHELL;
       }
     }
     ++position;
   }
-  if (limit_epoch == shell_source_scan_limit_epoch) {
-    shell_source_arithmetic_note_height(heights, depth);
-    size_t tracked =
-        depth < SHELL_MAX_SUBCOMMANDS ? depth : SHELL_MAX_SUBCOMMANDS;
+unfinished:
+  if (frame->entry_epoch == shell_source_scan_limit_epoch &&
+      !shell_source_work_exhausted() && !shell_source_allocation_failed()) {
+    shell_source_arithmetic_note_height(state->heights, state->depth);
+    size_t tracked = state->depth < SHELL_MAX_SUBCOMMANDS
+                         ? state->depth
+                         : SHELL_MAX_SUBCOMMANDS;
     while (tracked) {
       size_t i = --tracked;
-      if (i && heights[i - 1] < heights[i])
-        heights[i - 1] = heights[i];
-      shell_source_index_put(input, length, opens[i],
+      if (i && state->heights[i - 1] < state->heights[i])
+        state->heights[i - 1] = state->heights[i];
+      shell_source_index_put(input, length, state->opens[i],
                              SHELL_SOURCE_INDEX_UNCLOSED_ARITHMETIC_BODY,
-                             length, heights[i]);
+                             length, state->heights[i]);
     }
-    shell_source_scan_child(heights[0]);
+    shell_source_scan_child(state->heights[0]);
   }
-  return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
+  return SHELL_SCAN_INCOMPLETE;
+}
+
+static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
+    shell_source_arithmetic_command(const char *input, size_t length,
+                                    size_t start, size_t *content,
+                                    size_t *content_end, size_t *after) {
+  size_t second;
+  if (start >= length || input[start] != '(' ||
+      !shell_source_logical_next_is(input, length, start, '(', &second))
+    return SHELL_ARITHMETIC_FRAME_NONE;
+  *content = second + 1;
+  *content_end = *after = length;
+  size_t boundary;
+  switch (shell_source_scan_frames(input, length, start, &boundary,
+                                   SHELL_SCAN_ARITHMETIC_COMMAND)) {
+  case SHELL_SCAN_COMPLETE:
+    *content_end = boundary - 2;
+    *after = boundary;
+    return SHELL_ARITHMETIC_FRAME_COMPLETE;
+  case SHELL_SCAN_ARITHMETIC_SUBSHELL:
+    *content_end = boundary;
+    return SHELL_ARITHMETIC_FRAME_NONE;
+  case SHELL_SCAN_NO_ARITHMETIC:
+    return SHELL_ARITHMETIC_FRAME_NONE;
+  default:
+    return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
+  }
 }
 
 /* Skip one statically numeric Bash arithmetic literal after lexical
@@ -2155,6 +2770,21 @@ shell_tokenizer_case_header(shell_tokenizer_state_t *state, size_t start,
                             shell_source_case_header_t *header)
     SHELL_NONNULL(1, 3);
 
+static inline SHELL_NONNULL(1, 5) shell_source_case_header_status_t
+    shell_source_case_selector_end(const char *input, size_t length,
+                                   size_t position, size_t end,
+                                   shell_source_case_header_t *header) {
+  if (shell_source_pending_process_opener(input, length, end)) {
+    header->selector_end = length;
+    return SHELL_SOURCE_CASE_INCOMPLETE;
+  }
+  if (end == position)
+    return SHELL_SOURCE_CASE_INVALID;
+  header->selector_end = end;
+  header->selector_complete = true;
+  return SHELL_SOURCE_CASE_COMPLETE;
+}
+
 /* Find the selector span after a reserved-word case. On incomplete input the
  * span retains the received selector, including an unfinished word. */
 static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
@@ -2173,15 +2803,7 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_header_status_t
     header->selector_end = length;
     return SHELL_SOURCE_CASE_INCOMPLETE;
   }
-  if (shell_source_pending_process_opener(input, length, end)) {
-    header->selector_end = length;
-    return SHELL_SOURCE_CASE_INCOMPLETE;
-  }
-  if (end == position)
-    return SHELL_SOURCE_CASE_INVALID;
-  header->selector_end = end;
-  header->selector_complete = true;
-  return SHELL_SOURCE_CASE_COMPLETE;
+  return shell_source_case_selector_end(input, length, position, end, header);
 }
 
 /* The next unescaped newline in header trivia releases pending heredocs.
@@ -2244,9 +2866,8 @@ typedef struct {
 } shell_source_case_arm_t;
 
 static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
-    shell_source_case_arm_boundary(const char *input, size_t length,
-                                   size_t position,
-                                   shell_source_case_arm_t *arm) {
+    shell_source_case_arm_begin(const char *input, size_t length,
+                                size_t position, shell_source_case_arm_t *arm) {
   position = shell_source_skip_list_trivia(input, length, position);
   *arm = (shell_source_case_arm_t){position, position, position};
   if (shell_source_work_exhausted())
@@ -2264,33 +2885,57 @@ static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
   /* On incomplete framing retain the received pattern span for child
    * syntax inspection; a missing ')' does not hide a closed substitution. */
   *arm = (shell_source_case_arm_t){start, patterns, length};
-  position = patterns;
+  return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+}
+
+static inline SHELL_NONNULL(1, 5, 6) shell_source_case_arm_boundary_t
+    shell_source_case_pattern_end(const char *input, size_t length,
+                                  size_t position, size_t end,
+                                  shell_source_case_arm_t *arm, size_t *next) {
+  *next = SIZE_MAX;
+  /* A final < or > can still start or continue a pattern word as a
+   * process substitution. Inspect the raw word boundary before skipping
+   * blanks: only an adjacent opener can continue a nonempty pattern. */
+  if (shell_source_pending_process_opener(input, length, end))
+    return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+  if (end == position)
+    return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+  position = shell_source_skip_inline_continuations(input, length, end);
+  if (position < length && input[position] == ')') {
+    arm->end = position + 1;
+    return SHELL_SOURCE_CASE_ARM_BODY;
+  }
+  if (position == length || (position + 1 == length && input[position] == '\\'))
+    return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
+  if (input[position] != '|')
+    return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+  *next = shell_source_skip_inline_continuations(input, length, position + 1);
+  return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+}
+
+static inline SHELL_NONNULL(1, 4) shell_source_case_arm_boundary_t
+    shell_source_case_arm_boundary(const char *input, size_t length,
+                                   size_t position,
+                                   shell_source_case_arm_t *arm) {
+  shell_source_case_arm_boundary_t boundary =
+      shell_source_case_arm_begin(input, length, position, arm);
+  if (boundary != SHELL_SOURCE_CASE_ARM_UNFRAMED)
+    return boundary;
+  position = arm->patterns_start;
   for (;;) {
     if (position == length)
       return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
     if (input[position] == '#')
       return SHELL_SOURCE_CASE_ARM_UNFRAMED;
+    size_t end;
     if (!shell_source_skip_shell_word(input, length, position, &end))
       return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
-    /* A final < or > can still start or continue a pattern word as a
-     * process substitution. Inspect the raw word boundary before skipping
-     * blanks: only an adjacent opener can continue a nonempty pattern. */
-    if (shell_source_pending_process_opener(input, length, end))
-      return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
-    if (end == position)
-      return SHELL_SOURCE_CASE_ARM_UNFRAMED;
-    position = shell_source_skip_inline_continuations(input, length, end);
-    if (position < length && input[position] == ')') {
-      *arm = (shell_source_case_arm_t){start, patterns, position + 1};
-      return SHELL_SOURCE_CASE_ARM_BODY;
-    }
-    if (position == length ||
-        (position + 1 == length && input[position] == '\\'))
-      return SHELL_SOURCE_CASE_ARM_INCOMPLETE;
-    if (input[position] != '|')
-      return SHELL_SOURCE_CASE_ARM_UNFRAMED;
-    position =
-        shell_source_skip_inline_continuations(input, length, position + 1);
+    size_t next;
+    boundary =
+        shell_source_case_pattern_end(input, length, position, end, arm, &next);
+    if (next == SIZE_MAX)
+      return boundary;
+    position = next;
   }
 }
 
@@ -2344,6 +2989,46 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_coproc_name_word(
          *end > start;
 }
 
+/* Continue coprocess lookahead after the first word has already been framed.
+ * Keeping this decision separate lets the delimiter scheduler obtain that
+ * boundary without reentering itself through shell_source_coproc_name_word().
+ */
+static inline SHELL_NONNULL(1) size_t
+    shell_source_coproc_body_after_name(const char *input, size_t length,
+                                        size_t start, size_t end) {
+  size_t body = shell_source_skip_inline_continuations(input, length, end);
+  /* Bash permits reserved and declaration-command recognition after
+   * COPROC WORD. Even when that WORD ultimately becomes the simple
+   * command name, the following declaration spelling establishes the
+   * lexer role for its assignment operands. Keep the WORD in diagnostic
+   * source ranges; only its following lexical context is restored. */
+  if (shell_source_compound_command_start(input, length, body) ||
+      shell_source_plain_declaration_command(input, length, body, NULL))
+    return body;
+  /* COPROC WORD also gives the next word contextual array framing.
+   * Retain indexed words independently of their argument pathname role;
+   * compound arrays have their own lexical token. */
+  size_t prefix_end = shell_source_prefix_identifier_end(input, length, body);
+  if (prefix_end > body && prefix_end < length) {
+    bool indexed = input[prefix_end] == '[';
+    if (indexed && !shell_source_skip_array_subscript(input, length, prefix_end,
+                                                      &prefix_end))
+      return start;
+    prefix_end =
+        shell_source_skip_escaped_line_endings(input, length, prefix_end);
+    if (prefix_end < length && input[prefix_end] == '+')
+      prefix_end = shell_source_logical_following(input, length, prefix_end);
+    if (indexed)
+      return body;
+    if (prefix_end < length && input[prefix_end] == '=') {
+      size_t open = shell_source_logical_following(input, length, prefix_end);
+      if (open < length && input[open] == '(')
+        return body;
+    }
+  }
+  return start;
+}
+
 static inline SHELL_NONNULL(1) size_t
     shell_source_coproc_body_start(const char *input, size_t length,
                                    size_t start) {
@@ -2355,38 +3040,8 @@ static inline SHELL_NONNULL(1) size_t
   if (shell_source_compound_command_start(input, length, start))
     return start;
   size_t end;
-  if (shell_source_coproc_name_word(input, length, start, &end)) {
-    size_t body = shell_source_skip_inline_continuations(input, length, end);
-    /* Bash permits reserved and declaration-command recognition after
-     * COPROC WORD. Even when that WORD ultimately becomes the simple
-     * command name, the following declaration spelling establishes the
-     * lexer role for its assignment operands. Keep the WORD in diagnostic
-     * source ranges; only its following lexical context is restored. */
-    if (shell_source_compound_command_start(input, length, body) ||
-        shell_source_plain_declaration_command(input, length, body, NULL))
-      return body;
-    /* COPROC WORD also gives the next word contextual array framing.
-     * Retain indexed words independently of their argument pathname role;
-     * compound arrays have their own lexical token. */
-    size_t prefix_end = shell_source_prefix_identifier_end(input, length, body);
-    if (prefix_end > body && prefix_end < length) {
-      bool indexed = input[prefix_end] == '[';
-      if (indexed && !shell_source_skip_array_subscript(
-                         input, length, prefix_end, &prefix_end))
-        return start;
-      prefix_end =
-          shell_source_skip_escaped_line_endings(input, length, prefix_end);
-      if (prefix_end < length && input[prefix_end] == '+')
-        prefix_end = shell_source_logical_following(input, length, prefix_end);
-      if (indexed)
-        return body;
-      if (prefix_end < length && input[prefix_end] == '=') {
-        size_t open = shell_source_logical_following(input, length, prefix_end);
-        if (open < length && input[open] == '(')
-          return body;
-      }
-    }
-  }
+  if (shell_source_coproc_name_word(input, length, start, &end))
+    return shell_source_coproc_body_after_name(input, length, start, end);
   return start;
 }
 
@@ -2410,6 +3065,20 @@ static inline SHELL_NONNULL(1, 5) bool shell_source_function_name_word(
          *end > start;
 }
 
+static inline SHELL_NONNULL(1) size_t
+    shell_source_function_body_after_name(const char *input, size_t length,
+                                          size_t end) {
+  size_t body = shell_source_skip_inline_continuations(input, length, end);
+  if (body < length && input[body] == '(') {
+    size_t close =
+        shell_source_skip_inline_continuations(input, length, body + 1);
+    if (close < length && input[close] == ')')
+      body = shell_source_skip_inline_continuations(input, length, close + 1);
+  }
+  return shell_source_compound_command_start(input, length, body) ? body
+                                                                  : length;
+}
+
 /* The keyword spelling has a name and optional empty declarator. This
  * same-line lookahead must not jump over a pending here-document's LF. A
  * physical newline already restores lexical command position. */
@@ -2420,15 +3089,7 @@ static inline SHELL_NONNULL(1) size_t
   if (!shell_source_function_name_word(input, length, start, keyword_form,
                                        &end))
     return length;
-  size_t body = shell_source_skip_inline_continuations(input, length, end);
-  if (body < length && input[body] == '(') {
-    size_t close =
-        shell_source_skip_inline_continuations(input, length, body + 1);
-    if (close < length && input[close] == ')')
-      body = shell_source_skip_inline_continuations(input, length, close + 1);
-  }
-  return shell_source_compound_command_start(input, length, body) ? body
-                                                                  : length;
+  return shell_source_function_body_after_name(input, length, end);
 }
 
 /* Walk one declaration line, retaining case and pipeline context across
@@ -2809,107 +3470,353 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) inline shell_source_declaration_status_t
  * literal pattern bytes there, not a comment or a heredoc, and `(` only
  * nests. Quotes, escapes and every substitution stay active, since Bash
  * expands them inside a pattern. */
-static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_impl(
-    const char *input, size_t length, size_t position, size_t *after,
-    bool pattern, bool adjacent_process_openers) {
-  if (input[position] != '(')
-    return false;
-  const size_t limit_epoch = shell_source_scan_limit_epoch;
-  size_t depth = 1;
-  shell_source_pending_heredoc_t pending[SHELL_SOURCE_MAX_PENDING_HEREDOCS];
-  size_t pending_count = 0;
-  size_t case_depth[SHELL_MAX_GROUPS], case_count = 0;
-  size_t array_depth =
-      !pattern && shell_source_compound_array_open(input, length, position)
-          ? depth
-          : 0;
-  bool case_arm_pending = false;
-  bool command_start = true, conditional = false, prefix_open = true;
-  bool word_boundary = true, prefix_assigned = false;
-  bool time_allowed = true, previous_pipe = false;
-  for (position++; position < length && depth > 0; position++) {
-    SHELL_SOURCE_DELIMITER_SCAN(input, position);
-    if (limit_epoch != shell_source_scan_limit_epoch ||
-        shell_source_work_exhausted())
-      return false;
+typedef enum {
+  SHELL_PARENS_LIST,
+  SHELL_PARENS_CASE_SELECTOR,
+  SHELL_PARENS_CASE_PATTERN,
+  SHELL_PARENS_COPROC_PREFIX,
+  SHELL_PARENS_COPROC_WORD,
+  SHELL_PARENS_COPROC_BODY_ARRAY,
+  SHELL_PARENS_FOR_WORD,
+  SHELL_PARENS_FUNCTION_WORD,
+  SHELL_PARENS_HEREDOC_PREFIX,
+  SHELL_PARENS_HEREDOC_INLINE,
+  SHELL_PARENS_REDIRECT_ARRAY,
+  SHELL_PARENS_REDIRECT_WORD,
+} shell_source_paren_phase_t;
+
+typedef struct {
+  shell_source_pending_heredoc_t *pending;
+  size_t *case_depth;
+  size_t depth, pending_count, case_count, array_depth, word_start, keyword_end;
+  shell_source_case_arm_t arm;
+  shell_source_paren_phase_t phase;
+  bool case_arm_pending, command_start, conditional, prefix_open, word_boundary,
+      prefix_assigned, time_allowed, previous_pipe, starts_word_before_child;
+} shell_source_paren_state_t;
+
+/* The literal walker owns the delimiter boundary. An ordinary word scan
+ * would validate parameter selectors that Bash preserves as literal text. */
+static inline SHELL_NONNULL(1, 3, 4) shell_source_scan_step_t
+    shell_source_paren_document(const char *input, size_t length,
+                                shell_source_scan_frame_t *frame,
+                                shell_source_paren_state_t *state,
+                                size_t operator_end,
+                                shell_source_paren_phase_t phase) {
+  if (state->pending_count == SHELL_SOURCE_MAX_PENDING_HEREDOCS) {
+    shell_source_scan_refuse();
+    return SHELL_SCAN_INCOMPLETE;
+  }
+  bool strip_tabs;
+  size_t start =
+      shell_source_heredoc_word_start(input, length, operator_end, &strip_tabs);
+  if (start == length || input[start] == '#')
+    return SHELL_SCAN_INCOMPLETE;
+  if (!state->pending) {
+    state->pending = (shell_source_pending_heredoc_t *)shell_source_stack_push(
+        SHELL_SOURCE_MAX_PENDING_HEREDOCS * sizeof(*state->pending),
+        _Alignof(shell_source_pending_heredoc_t));
+    if (!state->pending)
+      return SHELL_SCAN_INCOMPLETE;
+  }
+  state->pending[state->pending_count++] =
+      (shell_source_pending_heredoc_t){input + start, 0, strip_tabs};
+  state->phase = phase;
+  return shell_source_scan_suspend(frame, SHELL_SCAN_HEREDOC_WORD, start,
+                                   start);
+}
+
+static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
+    shell_source_scan_parentheses_frame(const char *input, size_t length,
+                                        shell_source_scan_frame_t *frame,
+                                        bool fresh, bool child_failed,
+                                        size_t *after) {
+  const bool pattern = frame->kind == SHELL_SCAN_EXTGLOB;
+  const bool adjacent_process_openers =
+      frame->index_kind == SHELL_SOURCE_INDEX_ADJACENT_PROCESS;
+  if (fresh) {
+    shell_source_paren_state_t *state = shell_source_stack_push(
+        sizeof(*state), _Alignof(shell_source_paren_state_t));
+    if (!state)
+      return SHELL_SCAN_INCOMPLETE;
+    *state = (shell_source_paren_state_t){
+        .depth = 1,
+        .array_depth = frame->index_kind == SHELL_SOURCE_INDEX_ARRAY_PARENS,
+        .command_start = true,
+        .prefix_open = true,
+        .word_boundary = true,
+        .time_allowed = true};
+    frame->state = state;
+  }
+  shell_source_paren_state_t *state =
+      (shell_source_paren_state_t *)frame->state;
+  size_t position = frame->cursor;
+  if (state->phase == SHELL_PARENS_COPROC_BODY_ARRAY) {
+    position = state->keyword_end;
+    frame->pending = SHELL_SCAN_INCOMPLETE;
+    state->phase = SHELL_PARENS_LIST;
+    state->command_start = state->prefix_open = state->word_boundary = true;
+    state->prefix_assigned = state->previous_pipe = false;
+    state->time_allowed = false;
+  } else if (state->phase == SHELL_PARENS_HEREDOC_PREFIX ||
+             state->phase == SHELL_PARENS_HEREDOC_INLINE) {
+    shell_source_pending_heredoc_t *document =
+        &state->pending[state->pending_count - 1];
+    document->word_length = (size_t)(input + position - document->word);
+    if (state->phase == SHELL_PARENS_HEREDOC_PREFIX) {
+      state->command_start = false;
+      state->prefix_open = !state->prefix_assigned;
+    }
+    state->word_boundary = false;
+    state->phase = SHELL_PARENS_LIST;
+    frame->pending = SHELL_SCAN_INCOMPLETE;
+  } else if (state->phase == SHELL_PARENS_REDIRECT_ARRAY) {
+    state->phase = SHELL_PARENS_REDIRECT_WORD;
+    return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, position,
+                                     position);
+  }
+  if (state->phase == SHELL_PARENS_REDIRECT_WORD) {
+    frame->pending = SHELL_SCAN_INCOMPLETE;
+    state->phase = SHELL_PARENS_LIST;
+    state->command_start = false;
+    state->prefix_open = !state->prefix_assigned;
+    state->word_boundary = false;
+  } else if (state->phase == SHELL_PARENS_FOR_WORD) {
+    size_t body =
+        shell_source_skip_inline_continuations(input, length, position);
+    frame->pending = SHELL_SCAN_INCOMPLETE;
+    state->phase = SHELL_PARENS_LIST;
+    state->previous_pipe = false;
+    if (body > position &&
+        shell_source_match_plain_word(input, length, body, "do", 2, NULL)) {
+      position = body;
+      state->word_boundary = true;
+    } else {
+      position = state->keyword_end;
+      state->command_start = state->prefix_open = state->word_boundary = false;
+      state->prefix_assigned = false;
+      state->time_allowed = false;
+    }
+  } else if (state->phase == SHELL_PARENS_COPROC_PREFIX ||
+             state->phase == SHELL_PARENS_COPROC_WORD ||
+             state->phase == SHELL_PARENS_FUNCTION_WORD) {
+    if (child_failed)
+      return SHELL_SCAN_INCOMPLETE;
+    size_t body = length;
+    if (state->phase == SHELL_PARENS_COPROC_PREFIX && frame->prefix_assignment)
+      body = state->word_start;
+    else if (state->phase == SHELL_PARENS_COPROC_PREFIX ||
+             state->phase == SHELL_PARENS_COPROC_WORD) {
+      size_t candidate =
+          shell_source_skip_inline_continuations(input, length, position);
+      if (shell_source_compound_command_start(input, length, candidate) ||
+          shell_source_plain_declaration_command(input, length, candidate,
+                                                 NULL)) {
+        body = candidate;
+      } else {
+        size_t prefix_end =
+            shell_source_prefix_identifier_end(input, length, candidate);
+        if (prefix_end > candidate && prefix_end < length &&
+            input[prefix_end] == '[') {
+          frame->pending = SHELL_SCAN_INCOMPLETE;
+          frame->prefix_assignment = false;
+          state->phase = SHELL_PARENS_COPROC_BODY_ARRAY;
+          state->keyword_end = candidate;
+          return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, prefix_end,
+                                           prefix_end);
+        }
+        prefix_end =
+            shell_source_skip_escaped_line_endings(input, length, prefix_end);
+        if (prefix_end < length && input[prefix_end] == '+')
+          prefix_end =
+              shell_source_logical_following(input, length, prefix_end);
+        size_t open =
+            prefix_end < length && input[prefix_end] == '='
+                ? shell_source_logical_following(input, length, prefix_end)
+                : length;
+        body =
+            open < length && input[open] == '(' ? candidate : state->word_start;
+      }
+    } else
+      body = shell_source_function_body_after_name(input, length, position);
+    frame->pending = SHELL_SCAN_INCOMPLETE;
+    frame->prefix_assignment = false;
+    state->phase = SHELL_PARENS_LIST;
+    state->previous_pipe = false;
+    if (body < length) {
+      position = body;
+      state->command_start = state->prefix_open = state->word_boundary = true;
+      state->prefix_assigned = false;
+      state->time_allowed = false;
+    } else {
+      /* An incomplete contextual construct remains an ordinary command word
+       * here; syntax admission diagnoses it at the parser boundary. */
+      position = state->keyword_end;
+      state->command_start = state->prefix_open = state->word_boundary = false;
+      state->prefix_assigned = false;
+      state->time_allowed = false;
+    }
+  } else if (state->phase == SHELL_PARENS_CASE_SELECTOR) {
+    shell_source_case_header_t header = {.selector_start = state->word_start};
+    if (shell_source_case_selector_end(input, length, state->word_start,
+                                       position,
+                                       &header) != SHELL_SOURCE_CASE_COMPLETE)
+      return SHELL_SCAN_INCOMPLETE;
+    size_t marker = header.selector_end;
+    if (state->pending_count) {
+      size_t line = shell_source_case_document_start(input, length, marker);
+      if (line) {
+        if (!shell_source_skip_pending_heredoc_bodies(
+                input, length, line, state->pending, state->pending_count,
+                &marker))
+          return SHELL_SCAN_INCOMPLETE;
+        state->pending_count = 0;
+      }
+    }
+    if (shell_source_case_read_in(input, length, marker, &header) !=
+        SHELL_SOURCE_CASE_COMPLETE)
+      return SHELL_SCAN_INCOMPLETE;
+    if (!state->case_depth) {
+      state->case_depth = (size_t *)shell_source_stack_push(
+          SHELL_MAX_GROUPS * sizeof(*state->case_depth), _Alignof(size_t));
+      if (!state->case_depth)
+        return SHELL_SCAN_INCOMPLETE;
+    }
+    state->case_depth[state->case_count++] = state->depth;
+    state->case_arm_pending = state->word_boundary = true;
+    position = header.end;
+    state->phase = SHELL_PARENS_LIST;
+  } else if (state->phase == SHELL_PARENS_CASE_PATTERN) {
+    size_t next;
+    shell_source_case_arm_boundary_t arm_boundary =
+        shell_source_case_pattern_end(input, length, state->word_start,
+                                      position, &state->arm, &next);
+    if (next != SIZE_MAX) {
+      if (next == length || input[next] == '#')
+        return SHELL_SCAN_INCOMPLETE;
+      state->word_start = next;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, next, next);
+    }
+    if (arm_boundary != SHELL_SOURCE_CASE_ARM_BODY ||
+        (adjacent_process_openers && input[state->arm.start] != '('))
+      return SHELL_SCAN_INCOMPLETE;
+    position = state->arm.end;
+    state->case_arm_pending = state->prefix_assigned = state->previous_pipe =
+        false;
+    state->command_start = state->word_boundary = state->time_allowed = true;
+    state->phase = SHELL_PARENS_LIST;
+  }
+  for (; position < length && state->depth > 0; position++) {
     char c = input[position];
-    bool starts_word = word_boundary;
-    word_boundary = shell_source_word_separator(c);
-    size_t extglob_after = 0, pid_after = 0;
-    if (array_depth && starts_word && c == '[') {
+    bool starts_word = state->word_boundary;
+    size_t keyword_end;
+    bool in_case_body;
+    size_t open, pid_after;
+    if (!fresh && frame->pending == SHELL_SCAN_PREFIX) {
+      fresh = true;
+      if (!child_failed) {
+        starts_word = state->command_start = state->word_boundary = false;
+        state->prefix_open = state->prefix_assigned = frame->prefix_assignment;
+        state->previous_pipe = false;
+      } else {
+        child_failed = false;
+        starts_word = state->starts_word_before_child;
+        in_case_body = state->case_count &&
+                       state->case_depth[state->case_count - 1] == state->depth;
+        goto after_prefix_word;
+      }
+    }
+    if (child_failed) {
+      child_failed = false;
+      starts_word = state->starts_word_before_child;
+      if (frame->pending == SHELL_SCAN_ARITHMETIC_COMMAND) {
+        state->depth++;
+        if (!state->array_depth && !starts_word &&
+            shell_source_compound_array_open(input, length, position))
+          state->array_depth = state->depth;
+        continue;
+      }
+      goto after_extglob;
+    }
+    SHELL_SOURCE_DELIMITER_SCAN(input, position);
+    if (frame->entry_epoch != shell_source_scan_limit_epoch ||
+        shell_source_work_exhausted())
+      return SHELL_SCAN_INCOMPLETE;
+    state->word_boundary = shell_source_word_separator(c);
+    if (state->array_depth && starts_word && c == '[') {
       /* The compound-assignment lexer frames an element-leading bracket
        * even if it is not followed by '='. Its interior is never outer
        * array/list punctuation. */
-      size_t after_bracket;
-      if (!shell_source_skip_array_subscript(input, length, position,
-                                             &after_bracket))
-        return false;
-      position = after_bracket - 1;
-      word_boundary = false;
-      continue;
+      state->word_boundary = false;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, position,
+                                       position);
     }
-    if (!pattern && !array_depth) {
+    if (!pattern && !state->array_depth) {
       if (c != '\n' && !shell_source_blank((unsigned char)c) &&
           !shell_source_comment_starts(c, starts_word) &&
           !(c == '\\' && position + 1 < length && input[position + 1] == '\n'))
-        previous_pipe = false;
-      size_t keyword_end;
-      bool in_case_body = case_count && case_depth[case_count - 1] == depth;
-      if (case_arm_pending) {
+        state->previous_pipe = false;
+      in_case_body = state->case_count &&
+                     state->case_depth[state->case_count - 1] == state->depth;
+      if (state->case_arm_pending) {
         /* Skip a horizontal/continuation run once. If it reaches a
          * declaration LF, let the ordinary document handler consume it. */
         size_t next =
             shell_source_skip_inline_continuations(input, length, position);
-        if (pending_count && next != position &&
+        if (state->pending_count && next != position &&
             (next == length || input[next] == '\n' || input[next] == '#')) {
           position = next - 1;
-          word_boundary = true;
+          state->word_boundary = true;
           continue;
         }
-        if (!pending_count ||
+        if (!state->pending_count ||
             (next < length && input[next] != '\n' && input[next] != '#')) {
-          shell_source_case_arm_t arm;
           shell_source_case_arm_boundary_t boundary =
-              shell_source_case_arm_boundary(input, length, position, &arm);
-          if (boundary <= SHELL_SOURCE_CASE_ARM_INCOMPLETE)
-            return false;
-          if (adjacent_process_openers &&
-              boundary == SHELL_SOURCE_CASE_ARM_BODY && input[arm.start] != '(')
-            return false;
-          if (boundary == SHELL_SOURCE_CASE_ARM_END)
-            case_count--;
-          position = arm.end - 1;
-          case_arm_pending = false;
-          command_start = word_boundary = true;
-          prefix_assigned = false;
-          time_allowed = true;
-          previous_pipe = false;
+              shell_source_case_arm_begin(input, length, position, &state->arm);
+          if (boundary == SHELL_SOURCE_CASE_ARM_UNFRAMED) {
+            size_t start = state->arm.patterns_start;
+            if (start == length || input[start] == '#')
+              return SHELL_SCAN_INCOMPLETE;
+            state->phase = SHELL_PARENS_CASE_PATTERN;
+            state->word_start = start;
+            return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, start,
+                                             start);
+          }
+          if (boundary != SHELL_SOURCE_CASE_ARM_END)
+            return SHELL_SCAN_INCOMPLETE;
+          state->case_count--;
+          position = state->arm.end - 1;
+          state->case_arm_pending = false;
+          state->command_start = state->word_boundary = true;
+          state->prefix_assigned = false;
+          state->time_allowed = true;
+          state->previous_pipe = false;
           continue;
         }
       }
-      if (conditional && starts_word && c == ']' &&
+      if (state->conditional && starts_word && c == ']' &&
           shell_source_match_plain_word(input, length, position, "]]", 2,
                                         &keyword_end)) {
-        conditional = false;
+        state->conditional = false;
         position = keyword_end - 1;
-        command_start = true;
-        word_boundary = false;
+        state->command_start = true;
+        state->word_boundary = false;
         continue;
       }
-      if (!conditional && command_start && starts_word) {
+      if (!state->conditional && state->command_start && starts_word) {
         if (c == '[' && shell_source_match_plain_word(input, length, position,
                                                       "[[", 2, &keyword_end)) {
-          conditional = true;
+          state->conditional = true;
           position = keyword_end - 1;
-          command_start = word_boundary = false;
+          state->command_start = state->word_boundary = false;
           continue;
         }
         if (in_case_body && c == 'e' &&
             shell_source_match_plain_word(input, length, position, "esac", 4,
                                           &keyword_end)) {
-          case_count--;
+          state->case_count--;
           position = keyword_end - 1;
-          word_boundary = false;
+          state->word_boundary = false;
           continue;
         }
         if ((c == 'f' &&
@@ -2918,73 +3825,91 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
             (c == 's' &&
              shell_source_match_plain_word(input, length, position, "select", 6,
                                            &keyword_end))) {
-          size_t body = shell_source_for_direct_do_start(
-              input, length,
-              shell_source_skip_inline_continuations(input, length,
-                                                     keyword_end));
-          if (body < length) {
-            position = body - 1;
-            word_boundary = true;
-            continue;
+          size_t word = shell_source_skip_inline_continuations(input, length,
+                                                               keyword_end);
+          if (word < length && input[word] != '#') {
+            state->phase = SHELL_PARENS_FOR_WORD;
+            state->keyword_end = keyword_end;
+            return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, word,
+                                             word);
           }
         }
-        if ((c == 'c' &&
-             shell_source_match_plain_word(input, length, position, "coproc", 6,
-                                           &keyword_end)) ||
-            (c == 'f' &&
-             shell_source_match_plain_word(input, length, position, "function",
-                                           8, &keyword_end))) {
+        if (c == 'c' &&
+            shell_source_match_plain_word(input, length, position, "coproc", 6,
+                                          &keyword_end)) {
           size_t start = shell_source_skip_inline_continuations(input, length,
                                                                 keyword_end);
-          size_t body =
-              c == 'c' ? shell_source_coproc_body_start(input, length, start)
-                       : shell_source_function_body_start(input, length, start,
-                                                          true);
-          if (body < length) {
-            position = body - 1;
-            word_boundary = true;
-            time_allowed = false;
+          if (start < length &&
+              (input[start] == ';' || input[start] == '|' ||
+               input[start] == '&' || input[start] == '\n' ||
+               input[start] == '#' ||
+               shell_source_compound_command_start(input, length, start))) {
+            position = start - 1;
+            state->word_boundary = true;
+            state->time_allowed = false;
             continue;
+          }
+          if (start < length) {
+            size_t prefix_end =
+                shell_source_prefix_identifier_end(input, length, start);
+            bool prefix = false;
+            if (prefix_end > start && prefix_end < length) {
+              if (input[prefix_end] == '[') {
+                prefix = true;
+              } else {
+                prefix_end = shell_source_skip_escaped_line_endings(
+                    input, length, prefix_end);
+                if (prefix_end < length && input[prefix_end] == '+')
+                  prefix_end =
+                      shell_source_logical_following(input, length, prefix_end);
+                prefix = prefix_end < length && input[prefix_end] == '=';
+              }
+            }
+            state->phase =
+                prefix ? SHELL_PARENS_COPROC_PREFIX : SHELL_PARENS_COPROC_WORD;
+            state->word_start = start;
+            state->keyword_end = keyword_end;
+            frame->prefix_assignment = false;
+            return shell_source_scan_suspend(
+                frame, prefix ? SHELL_SCAN_PREFIX : SHELL_SCAN_WORD, start,
+                start);
+          }
+        }
+        if (c == 'f' &&
+            shell_source_match_plain_word(input, length, position, "function",
+                                          8, &keyword_end)) {
+          size_t start = shell_source_skip_inline_continuations(input, length,
+                                                                keyword_end);
+          if (start < length && input[start] != '#') {
+            state->phase = SHELL_PARENS_FUNCTION_WORD;
+            state->word_start = start;
+            state->keyword_end = keyword_end;
+            return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, start,
+                                             start);
           }
         }
         if (c == 'c' && shell_source_match_plain_word(
                             input, length, position, "case", 4, &keyword_end)) {
-          shell_source_case_header_t header;
-          if (case_count == SHELL_MAX_GROUPS) {
+          if (state->case_count == SHELL_MAX_GROUPS) {
             shell_source_scan_refuse();
-            return false;
+            return SHELL_SCAN_INCOMPLETE;
           }
-          if (shell_source_case_read_selector(input, length, keyword_end,
-                                              &header) !=
-              SHELL_SOURCE_CASE_COMPLETE)
-            return false;
-          size_t marker = header.selector_end;
-          if (pending_count) {
-            size_t line =
-                shell_source_case_document_start(input, length, marker);
-            if (line) {
-              if (!shell_source_skip_pending_heredoc_bodies(
-                      input, length, line, pending, pending_count, &marker))
-                return false;
-              pending_count = 0;
-            }
-          }
-          if (shell_source_case_read_in(input, length, marker, &header) !=
-              SHELL_SOURCE_CASE_COMPLETE)
-            return false;
-          case_depth[case_count++] = depth;
-          case_arm_pending = true;
-          position = header.end - 1;
-          word_boundary = true;
-          continue;
+          size_t selector = shell_source_skip_inline_continuations(
+              input, length, keyword_end);
+          if (selector == length || input[selector] == '#')
+            return SHELL_SCAN_INCOMPLETE;
+          state->phase = SHELL_PARENS_CASE_SELECTOR;
+          state->word_start = selector;
+          return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, selector,
+                                           selector);
         }
         if (c == '!' || c == 't') {
           shell_source_pipeline_prefix_t prefix =
-              shell_source_parse_pipeline_prefix_context(input, position,
-                                                         length, time_allowed);
+              shell_source_parse_pipeline_prefix_context(
+                  input, position, length, state->time_allowed);
           if (prefix.valid && prefix.has_modifier) {
             position = prefix.stage_start - 1;
-            word_boundary = true;
+            state->word_boundary = true;
             continue;
           }
         }
@@ -3002,47 +3927,61 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
         }
         if (list_after != position) {
           position = list_after - 1;
-          word_boundary = false;
-          time_allowed = true;
-          previous_pipe = false;
+          state->word_boundary = false;
+          state->time_allowed = true;
+          state->previous_pipe = false;
           continue;
         }
       }
-      if (!conditional && starts_word && (prefix_open || command_start)) {
-        size_t word_after;
-        size_t document_operator;
-        if (pending_count < SHELL_SOURCE_MAX_PENDING_HEREDOCS &&
-            shell_source_prefix_document(input, length, position,
-                                         &pending[pending_count],
-                                         &document_operator, &word_after)) {
-          pending_count++;
-          position = word_after - 1;
-          command_start = word_boundary = false;
-          prefix_open = !prefix_assigned;
-          continue;
+      if (!state->conditional && starts_word &&
+          (state->prefix_open || state->command_start)) {
+        shell_lex_redirect_t redirect;
+        if (shell_source_redirect_at(input, position, length, &redirect)) {
+          if (redirect.type == SHELL_TOKEN_HEREDOC)
+            return shell_source_paren_document(input, length, frame, state,
+                                               redirect.operator_end,
+                                               SHELL_PARENS_HEREDOC_PREFIX);
+          size_t operand = shell_source_skip_inline_continuations(
+              input, length, redirect.operator_end);
+          if (operand < length && input[operand] != '#') {
+            if (redirect.duplicate) {
+              size_t close =
+                  shell_source_redirect_close_end(input, operand, length);
+              if (close != operand) {
+                position = close - 1;
+                state->command_start = false;
+                state->prefix_open = !state->prefix_assigned;
+                state->word_boundary = true;
+                continue;
+              }
+            }
+            size_t tail = operand;
+            bool contextual_subscript =
+                !state->command_start && !state->prefix_assigned &&
+                redirect.type == SHELL_TOKEN_REDIRECT_BOTH_APPEND;
+            if (contextual_subscript) {
+              size_t open =
+                  shell_source_prefix_identifier_end(input, length, operand);
+              if (open > operand && open < length && input[open] == '[') {
+                state->phase = SHELL_PARENS_REDIRECT_ARRAY;
+                state->word_start = operand;
+                return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, open,
+                                                 open);
+              }
+            }
+            state->phase = SHELL_PARENS_REDIRECT_WORD;
+            state->word_start = operand;
+            return shell_source_scan_suspend(frame, SHELL_SCAN_WORD, tail,
+                                             tail);
+          }
         }
-        if (shell_source_prefix_redirect(input, length, position,
-                                         !command_start && !prefix_assigned,
-                                         &word_after, &word_boundary)) {
-          position = word_after - 1;
-          command_start = false;
-          prefix_open = !prefix_assigned;
-          continue;
-        }
-        bool assignment;
-        shell_source_prefix_word_status_t word = shell_source_frame_prefix_word(
-            input, length, position, &word_after, &assignment);
-        if (word == SHELL_SOURCE_PREFIX_WORD_UNFINISHED)
-          return false;
-        if (word == SHELL_SOURCE_PREFIX_WORD_COMPLETE) {
-          position = word_after - 1;
-          command_start = word_boundary = false;
-          prefix_open = prefix_assigned = assignment;
-          previous_pipe = false;
-          continue;
-        }
+        state->starts_word_before_child = starts_word;
+        frame->prefix_assignment = false;
+        return shell_source_scan_suspend(frame, SHELL_SCAN_PREFIX, position,
+                                         position);
       }
-      if (!conditional && in_case_body && c == ';' &&
+    after_prefix_word:
+      if (!state->conditional && in_case_body && c == ';' &&
           (shell_source_match_logical_punctuation(input, length, position,
                                                   ";;&", &keyword_end) ||
            shell_source_match_logical_punctuation(input, length, position, ";;",
@@ -3050,21 +3989,21 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
            shell_source_match_logical_punctuation(input, length, position, ";&",
                                                   &keyword_end))) {
         position = keyword_end - 1;
-        case_arm_pending = true;
-        command_start = word_boundary = true;
-        prefix_assigned = false;
-        time_allowed = true;
-        previous_pipe = false;
+        state->case_arm_pending = true;
+        state->command_start = state->word_boundary = true;
+        state->prefix_assigned = false;
+        state->time_allowed = true;
+        state->previous_pipe = false;
         continue;
       }
       if (c == '&' && shell_source_match_logical_punctuation(
                           input, length, position, "&>", &keyword_end)) {
         position = keyword_end - 1;
-        command_start = prefix_open = false;
-        word_boundary = true;
+        state->command_start = state->prefix_open = false;
+        state->word_boundary = true;
         continue;
       }
-      if (!conditional && c == '|') {
+      if (!state->conditional && c == '|') {
         size_t pipe_after;
         bool logical_or = shell_source_match_logical_punctuation(
             input, length, position, "||", &pipe_after);
@@ -3073,21 +4012,22 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
                                input, length, position, "|&", &pipe_after);
         if (logical_or || pipe_both)
           position = pipe_after - 1;
-        time_allowed = logical_or;
-        previous_pipe = !logical_or && !pipe_both;
-        command_start = prefix_open = word_boundary = true;
-        prefix_assigned = false;
+        state->time_allowed = logical_or;
+        state->previous_pipe = !logical_or && !pipe_both;
+        state->command_start = state->prefix_open = state->word_boundary = true;
+        state->prefix_assigned = false;
         continue;
       }
       if (!shell_source_blank((unsigned char)c) &&
           !(c == '\\' && position + 1 < length &&
             input[position + 1] == '\n')) {
-        prefix_open = command_start = c == '(' || c == ')' || c == '\n' ||
-                                      c == ';' || c == '|' || c == '&';
-        if (prefix_open) {
-          prefix_assigned = false;
-          time_allowed = c != '\n' || !previous_pipe;
-          previous_pipe = false;
+        state->prefix_open = state->command_start = c == '(' || c == ')' ||
+                                                    c == '\n' || c == ';' ||
+                                                    c == '|' || c == '&';
+        if (state->prefix_open) {
+          state->prefix_assigned = false;
+          state->time_allowed = c != '\n' || !state->previous_pipe;
+          state->previous_pipe = false;
         }
       }
     }
@@ -3095,35 +4035,42 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
       size_t continued =
           shell_source_skip_escaped_line_endings(input, length, position);
       if (continued != position) {
-        word_boundary = starts_word;
+        state->word_boundary = starts_word;
         position = continued - 1;
         continue;
       }
       position++;
-    } else if (shell_source_skip_extglob(input, length, position,
-                                         &extglob_after)) {
-      position = extglob_after - 1;
-    } else if (shell_source_skip_pid_parameter(input, length, position,
-                                               &pid_after)) {
+      continue;
+    }
+    if (shell_source_extglob_open(input, length, position, &open)) {
+      state->starts_word_before_child = starts_word;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_EXTGLOB, position,
+                                       open);
+    }
+  after_extglob:
+    if (shell_source_skip_pid_parameter(input, length, position, &pid_after)) {
       position = pid_after - 1;
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
                                                         '\'', NULL)) {
       size_t quoted = 0;
       if (!shell_source_skip_complete_ansi_c_quote(input, length, position,
                                                    &quoted))
-        return false;
+        return SHELL_SCAN_INCOMPLETE;
       position = quoted - 1;
-    } else if (c == '\'' || c == '"') {
+    } else if (c == '"') {
+      return shell_source_scan_suspend(frame, SHELL_SCAN_DOUBLE_QUOTE, position,
+                                       position);
+    } else if (c == '\'') {
       size_t quoted = 0;
-      if (!shell_source_skip_complete_quoted_text(input, length, position, c,
-                                                  &quoted))
-        return false;
+      if (!shell_source_skip_complete_literal_quote(input, length, position, c,
+                                                    &quoted))
+        return SHELL_SCAN_INCOMPLETE;
       position = quoted - 1;
     } else if (c == '`') {
       size_t quoted = 0;
       if (!shell_source_skip_complete_backtick(input, length, position,
                                                &quoted))
-        return false;
+        return SHELL_SCAN_INCOMPLETE;
       position = quoted - 1;
     } else if (!pattern && shell_source_comment_starts(c, starts_word)) {
       /* Leave a newline visible for deferred heredoc-body processing. */
@@ -3131,35 +4078,24 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
       position = line_end == length ? length - 1 : line_end - 1;
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
                                                         '[', NULL)) {
-      size_t arithmetic_after = 0;
-      if (!shell_source_skip_legacy_arithmetic(input, length, position,
-                                               &arithmetic_after))
-        return false;
-      position = arithmetic_after - 1;
+      return shell_source_scan_suspend(
+          frame, SHELL_SCAN_ARRAY, position,
+          shell_source_logical_following(input, length, position));
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
-      size_t arithmetic_after = 0;
-      if (!shell_source_skip_framed_dollar_parens(input, length, position,
-                                                  &arithmetic_after))
-        return false;
-      position = arithmetic_after - 1;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_FRAMED_ARITHMETIC,
+                                       position, position);
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
                                                         '{', NULL)) {
-      size_t parameter_after = 0;
-      /* A framed but unsupported parameter word still owns its delimiters.
-       * The closed child must reach strict grammar admission, not be mistaken
-       * for an unfinished command substitution. */
-      if (!shell_source_skip_framed_parameter(input, length, position,
-                                              &parameter_after))
-        return false;
-      position = parameter_after - 1;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PARAMETER, position,
+                                       position);
     } else if ((c == '$' || c == '<' || c == '>')) {
       size_t close_after = 0;
       if (!pattern && (c == '<' || c == '>') &&
           shell_source_descriptor_close_after(input, length, position,
                                               &close_after)) {
         position = close_after - 1;
-        word_boundary = true;
+        state->word_boundary = true;
         continue;
       }
       size_t open = 0;
@@ -3168,20 +4104,16 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
                                    : shell_source_process_substitution_open(
                                          input, length, position, &open);
       if (substitution) {
-        size_t substitution_after = 0;
-        if (!shell_source_find_balanced_parentheses(input, length, open,
-                                                    &substitution_after))
-          return false;
-        position = substitution_after - 1;
-        word_boundary = false;
-        continue;
+        state->word_boundary = false;
+        return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, position,
+                                         open);
       }
       if (!pattern && c != '$') {
         size_t next = shell_source_logical_following(input, length, position);
         if (next < length &&
             (input[next] == '&' || (c == '>' && input[next] == '|'))) {
           position = next;
-          word_boundary = true;
+          state->word_boundary = true;
           continue;
         }
       }
@@ -3193,57 +4125,51 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_find_balanced_parentheses_im
         position = operator_after - 1;
       } else if (shell_source_match_logical_punctuation(
                      input, length, position, "<<", &operator_after)) {
-        size_t delimiter_position = operator_after;
-        if (pending_count == sizeof(pending) / sizeof(pending[0])) {
-          shell_source_scan_refuse();
-          return false;
-        }
-        if (!shell_source_parse_heredoc_delimiter(
-                input, length, &delimiter_position, &pending[pending_count]))
-          return false;
-        pending_count++;
-        position = delimiter_position - 1;
-        word_boundary = false;
+        return shell_source_paren_document(input, length, frame, state,
+                                           operator_after,
+                                           SHELL_PARENS_HEREDOC_INLINE);
       }
-    } else if (c == '\n' && pending_count > 0) {
+    } else if (c == '\n' && state->pending_count > 0) {
       size_t line = 0;
       if (!shell_source_skip_pending_heredoc_bodies(
-              input, length, position + 1, pending, pending_count, &line))
-        return false;
-      pending_count = 0;
+              input, length, position + 1, state->pending, state->pending_count,
+              &line))
+        return SHELL_SCAN_INCOMPLETE;
+      state->pending_count = 0;
       position = line - 1;
     } else if (c == '(') {
-      size_t content, end, arithmetic_after;
-      if (!pattern && shell_source_arithmetic_command(
-                          input, length, position, &content, &end,
-                          &arithmetic_after) == SHELL_ARITHMETIC_FRAME_COMPLETE)
-        position = arithmetic_after - 1;
-      else {
-        depth++;
-        /* Compound assignment parentheses enclose words, not command lists.
-         * Executable substitutions in their elements still use this framer. */
-        if (!pattern && !array_depth && !starts_word) {
-          if (shell_source_compound_array_open(input, length, position))
-            array_depth = depth;
-        }
+      if (!pattern &&
+          shell_source_logical_next_is(input, length, position, '(', NULL)) {
+        state->starts_word_before_child = starts_word;
+        return shell_source_scan_suspend(frame, SHELL_SCAN_ARITHMETIC_COMMAND,
+                                         position, position);
       }
+      state->depth++;
+      /* Compound assignment parentheses enclose words, not command lists.
+       * Executable substitutions in their elements still use this framer. */
+      if (!pattern && !state->array_depth && !starts_word &&
+          shell_source_compound_array_open(input, length, position))
+        state->array_depth = state->depth;
     } else if (c == ')') {
-      if (case_count && case_depth[case_count - 1] == depth)
-        return false;
-      if (array_depth == depth) {
-        array_depth = 0;
+      if (state->case_count &&
+          state->case_depth[state->case_count - 1] == state->depth)
+        return SHELL_SCAN_INCOMPLETE;
+      if (state->array_depth == state->depth) {
+        state->array_depth = 0;
         /* An adjacent '#' after a compound assignment is word data, not
          * a comment. A real separating blank can reopen the word boundary. */
-        word_boundary = command_start = prefix_open = false;
+        state->word_boundary = state->command_start = state->prefix_open =
+            false;
       }
-      depth--;
+      state->depth--;
     }
   }
-  if (depth != 0 || limit_epoch != shell_source_scan_limit_epoch ||
+  if (state->depth != 0 ||
+      frame->entry_epoch != shell_source_scan_limit_epoch ||
       shell_source_work_exhausted())
-    return false;
+    return SHELL_SCAN_INCOMPLETE;
   *after = position;
-  return true;
+  return SHELL_SCAN_COMPLETE;
 }
 
 static inline bool shell_source_find_parentheses_cached(const char *input,
@@ -3251,70 +4177,10 @@ static inline bool shell_source_find_parentheses_cached(const char *input,
                                                         size_t position,
                                                         size_t *after,
                                                         bool pattern) {
-  if (position >= length)
-    return false;
-  /* Bash probes adjacent parentheses in a process substitution as an
-   * arithmetic-looking prefix. An unpaired case-pattern closer in that
-   * probe prevents the fallback to a subshell list from framing correctly. */
-  size_t before =
-      shell_source_skip_escaped_line_endings_backward(input, length, position);
-  bool adjacent_process_openers =
-      !pattern && before &&
-      (input[before - 1] == '<' || input[before - 1] == '>') &&
-      shell_source_logical_next_is(input, length, position, '(', NULL);
-  bool compound_array =
-      !pattern && shell_source_compound_array_open(input, length, position);
-  const unsigned found_kind = pattern          ? SHELL_SOURCE_INDEX_EXTGLOB
-                              : compound_array ? SHELL_SOURCE_INDEX_ARRAY_PARENS
-                              : adjacent_process_openers
-                                  ? SHELL_SOURCE_INDEX_ADJACENT_PROCESS
-                                  : SHELL_SOURCE_INDEX_PARENS;
-  const unsigned failed_kind =
-      pattern                    ? SHELL_SOURCE_INDEX_UNCLOSED_EXTGLOB
-      : compound_array           ? SHELL_SOURCE_INDEX_UNCLOSED_ARRAY_PARENS
-      : adjacent_process_openers ? SHELL_SOURCE_INDEX_UNCLOSED_ADJACENT_PROCESS
-                                 : SHELL_SOURCE_INDEX_UNCLOSED_PARENS;
-  size_t height;
-  size_t failed_end;
-  if (shell_source_index_get(input, length, position, failed_kind, &failed_end,
-                             &height) &&
-      failed_end == length &&
-      height <= SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-    shell_source_scan_child(height);
-    return false;
-  }
-  size_t cached;
-  if (shell_source_index_get(input, length, position, found_kind, &cached,
-                             &height) &&
-      cached <= length) {
-    if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      shell_source_scan_refuse();
-      return false;
-    }
-    shell_source_scan_child(height);
-    *after = cached;
-    return true;
-  }
-  if (!shell_source_scan_enter())
-    return false;
-  size_t limit_epoch = shell_source_scan_limit_epoch;
-  bool complete = shell_source_find_balanced_parentheses_impl(
-      input, length, position, after, pattern, adjacent_process_openers);
-  height = shell_source_scan_leave();
-  /* A failed nested probe can otherwise fall back to raw parentheses and
-   * return a positive boundary after exceeding the structural budget. */
-  if (limit_epoch != shell_source_scan_limit_epoch)
-    complete = false;
-  if (complete)
-    shell_source_index_put(input, length, position, found_kind, *after, height);
-  else if (limit_epoch == shell_source_scan_limit_epoch)
-    /* A depth-limited traversal is not evidence of an unclosed frame.
-     * Immutable received EOF is part of this negative fact. Do not reuse it
-     * for a different span end (for example a separately qualified prefix).
-     * Nested draft consumers reuse the failed forward walk, not its suffix. */
-    shell_source_index_put(input, length, position, failed_kind, length,
-                           height);
-  return complete;
+  return shell_source_scan_frames(input, length, position, after,
+                                  pattern ? SHELL_SCAN_EXTGLOB
+                                          : SHELL_SCAN_PARENS) ==
+         SHELL_SCAN_COMPLETE;
 }
 
 static inline bool shell_source_find_balanced_parentheses(const char *input,
@@ -3344,35 +4210,48 @@ static inline size_t shell_source_skip_balanced_parentheses(const char *input,
  * input supplies length immutable bytes; position identifies a known opening
  * `[` in the active workspace's source view, and after is a required writable
  * offset. The span helper below also accepts an empty span as no match. */
-static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
-    const char *input, size_t length, size_t position, size_t *after) {
-  shell_source_array_boundary_t *root =
-      shell_source_array_boundary(input + position);
-  if (!root)
-    return false;
+static inline SHELL_NONNULL(1, 3, 6) shell_source_scan_step_t
+    shell_source_scan_array_frame(const char *input, size_t length,
+                                  shell_source_scan_frame_t *frame, bool fresh,
+                                  bool child_failed, size_t *after) {
   uintptr_t end = (uintptr_t)(input + length);
-  if (root->after && root->after <= end) {
-    if (root->height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      shell_source_scan_refuse();
-      return false;
+  size_t position = frame->cursor, pid_after = 0;
+  shell_source_array_boundary_t *top;
+  if (fresh) {
+    shell_source_array_boundary_t *root =
+        shell_source_array_boundary(input + frame->start);
+    if (!root)
+      return SHELL_SCAN_INCOMPLETE;
+    if (root->after && root->after <= end) {
+      if (root->height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
+        shell_source_scan_refuse();
+        return SHELL_SCAN_INCOMPLETE;
+      }
+      shell_source_scan_child(root->height);
+      *after = root->after - (uintptr_t)input;
+      return SHELL_SCAN_COMPLETE;
     }
-    shell_source_scan_child(root->height);
-    *after = root->after - (uintptr_t)input;
-    return true;
+    if (root->failed_end == end &&
+        root->failed_height <=
+            SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
+      shell_source_scan_child(root->failed_height);
+      return SHELL_SCAN_INCOMPLETE;
+    }
+    root->parent = NULL;
+    root->walk_height = 0;
+    top = root;
+    shell_source_scan_returned_height = 0;
+  } else {
+    top = (shell_source_array_boundary_t *)frame->state;
+    if (child_failed)
+      goto unfinished;
+    if (top->walk_height < shell_source_scan_returned_height)
+      top->walk_height = shell_source_scan_returned_height;
   }
-  if (root->failed_end == end &&
-      root->failed_height <= SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-    shell_source_scan_child(root->failed_height);
-    return false;
-  }
-  size_t limit_epoch = shell_source_scan_limit_epoch;
-  root->parent = NULL;
-  root->walk_height = 0;
-  shell_source_array_boundary_t *top = root;
-  size_t pid_after = 0;
-  shell_source_scan_returned_height = 0;
-  for (position++; position < length; position++) {
+  for (; position < length; position++) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_SCAN_INCOMPLETE;
     char c = input[position];
     shell_source_scan_returned_height = 0;
     if (c == '\\' && position + 1 < length) {
@@ -3390,10 +4269,14 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
                                                    &quoted))
         goto unfinished;
       position = quoted - 1;
-    } else if (c == '\'' || c == '"' || c == '`') {
+    } else if (c == '"') {
+      frame->state = top;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_DOUBLE_QUOTE, position,
+                                       position);
+    } else if (c == '\'' || c == '`') {
       size_t quoted = 0;
-      if (!shell_source_skip_complete_quoted_text(input, length, position, c,
-                                                  &quoted))
+      if (!shell_source_skip_complete_literal_quote(input, length, position, c,
+                                                    &quoted))
         goto unfinished;
       position = quoted - 1;
     } else if (shell_source_skip_pid_parameter(input, length, position,
@@ -3401,18 +4284,14 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
       position = pid_after - 1;
     } else if (c == '$' && shell_source_logical_next_is(input, length, position,
                                                         '{', NULL)) {
-      size_t parameter_after = 0;
-      if (!shell_source_skip_framed_parameter(input, length, position,
-                                              &parameter_after))
-        goto unfinished;
-      position = parameter_after - 1;
+      frame->state = top;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PARAMETER, position,
+                                       position);
     } else if (c == '$' && shell_source_dollar_arithmetic_open(
                                input, length, position, NULL)) {
-      size_t arithmetic_after = 0;
-      if (!shell_source_skip_framed_dollar_parens(input, length, position,
-                                                  &arithmetic_after))
-        goto unfinished;
-      position = arithmetic_after - 1;
+      frame->state = top;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_FRAMED_ARITHMETIC,
+                                       position, position);
     } else if (c == '$' || c == '<' || c == '>') {
       size_t substitution_open = 0;
       bool substitution =
@@ -3423,11 +4302,9 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
                                                        &substitution_open);
       if (!substitution)
         continue;
-      size_t substitution_after = 0;
-      if (!shell_source_find_balanced_parentheses(
-              input, length, substitution_open, &substitution_after))
-        goto unfinished;
-      position = substitution_after - 1;
+      frame->state = top;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, position,
+                                       substitution_open);
     } else if (c == '[') {
       shell_source_array_boundary_t *child =
           shell_source_array_boundary(input + position);
@@ -3457,7 +4334,7 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
       if (!top) {
         shell_source_scan_child(height);
         *after = position + 1;
-        return true;
+        return SHELL_SCAN_COMPLETE;
       }
       if (top->walk_height < height)
         top->walk_height = height;
@@ -3466,8 +4343,9 @@ static inline SHELL_NONNULL(1, 4) bool shell_source_skip_array_subscript_impl(
       top->walk_height = shell_source_scan_returned_height;
   }
 unfinished:
-  /* A recursion refusal is a budget fact, not a missing source delimiter. */
-  if (limit_epoch == shell_source_scan_limit_epoch) {
+  /* A nesting refusal is a budget fact, not a missing source delimiter. */
+  if (frame->entry_epoch == shell_source_scan_limit_epoch &&
+      !shell_source_work_exhausted() && !shell_source_allocation_failed()) {
     if (top->walk_height < shell_source_scan_returned_height)
       top->walk_height = shell_source_scan_returned_height;
     while (top) {
@@ -3475,22 +4353,32 @@ unfinished:
       top->failed_height = top->walk_height;
       if (top->parent && top->parent->walk_height < top->walk_height)
         top->parent->walk_height = top->walk_height;
+      if (!top->parent) {
+        shell_source_scan_child(top->failed_height);
+        break;
+      }
       top = top->parent;
     }
-    shell_source_scan_child(root->failed_height);
   }
-  return false;
+  return SHELL_SCAN_INCOMPLETE;
 }
 
-static inline SHELL_NONNULL(4) bool shell_source_skip_array_subscript(
-    const char *input, size_t length, size_t position, size_t *after) {
-  if (position >= length || input[position] != '[')
-    return false;
-  shell_source_operation_begin(input, length);
-  bool complete =
-      shell_source_skip_array_subscript_impl(input, length, position, after);
-  shell_source_operation_end();
-  return complete;
+static inline bool shell_source_skip_array_subscript(const char *input,
+                                                     size_t length,
+                                                     size_t position,
+                                                     size_t *after) {
+  return shell_source_scan_frames(input, length, position, after,
+                                  SHELL_SCAN_ARRAY) == SHELL_SCAN_COMPLETE;
+}
+
+/* Return the opener of a possible command-word subscript, or length. */
+static inline size_t shell_source_word_subscript_open(const char *input,
+                                                      size_t length,
+                                                      size_t start) {
+  size_t position = shell_source_prefix_identifier_end(input, length, start);
+  return position != start && position < length && input[position] == '['
+             ? position
+             : length;
 }
 
 /* Bash reads an identifier directly followed by a complete `[...]` subscript as
@@ -3505,8 +4393,8 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_array_subscript(
 static inline SHELL_NONNULL(4, 5) bool shell_source_word_subscript(
     const char *input, size_t length, size_t start, size_t *open,
     size_t *after) {
-  size_t position = shell_source_prefix_identifier_end(input, length, start);
-  if (position == start || position >= length || input[position] != '[' ||
+  size_t position = shell_source_word_subscript_open(input, length, start);
+  if (position == length ||
       !shell_source_skip_array_subscript(input, length, position, after))
     return false;
   *open = position;
@@ -3523,8 +4411,8 @@ static inline SHELL_NONNULL(
                                                            size_t start,
                                                            size_t *open,
                                                            size_t *after) {
-  size_t position = shell_source_prefix_identifier_end(input, length, start);
-  if (position == start || position >= length || input[position] != '[')
+  size_t position = shell_source_word_subscript_open(input, length, start);
+  if (position == length)
     return false;
   for (size_t cursor = position + 1; cursor < length; ++cursor) {
     SHELL_SOURCE_WORD_SCAN(1);
@@ -3743,6 +4631,24 @@ static SHELL_NONNULL(1, 4, 5, 6) inline shell_source_parameter_status_t
 /* input supplies length immutable bytes (NULL only for length zero),
  * position <= length, and after is required distinct writable storage.
  * No match leaves after unchanged. */
+static inline SHELL_NONNULL(1) size_t
+    shell_source_parameter_selector_tail(const char *input, size_t length,
+                                         size_t position, bool indirect) {
+  position = shell_source_skip_escaped_line_endings(input, length, position);
+
+  /* A final '*' or '@' belongs to name enumeration. An '@' followed by a
+   * transformation code belongs to the operator, as in `${!name@Q}`. */
+  if (indirect && position < length &&
+      (input[position] == '*' || input[position] == '@')) {
+    size_t suffix_after =
+        shell_source_logical_following(input, length, position);
+    if (suffix_after < length && input[suffix_after] == '}')
+      position = suffix_after;
+  }
+
+  return position;
+}
+
 static inline SHELL_NONNULL(4) shell_source_parameter_status_t
     shell_source_frame_parameter_selector(const char *input, size_t length,
                                           size_t position, size_t *after) {
@@ -3762,17 +4668,8 @@ static inline SHELL_NONNULL(4) shell_source_parameter_status_t
     position = subscript_after;
   }
 
-  position = shell_source_skip_escaped_line_endings(input, length, position);
-
-  /* A final '*' or '@' belongs to name enumeration. An '@' followed by a
-   * transformation code belongs to the operator, as in `${!name@Q}`. */
-  if (indirect && position < length &&
-      (input[position] == '*' || input[position] == '@')) {
-    size_t suffix_after =
-        shell_source_logical_following(input, length, position);
-    if (suffix_after < length && input[suffix_after] == '}')
-      position = suffix_after;
-  }
+  position =
+      shell_source_parameter_selector_tail(input, length, position, indirect);
 
   *after = position;
   return SHELL_SOURCE_PARAMETER_COMPLETE;
@@ -3876,53 +4773,67 @@ static inline bool shell_source_skip_parameter_expansion(const char *input,
                                                          size_t position,
                                                          size_t *after);
 
-static inline SHELL_NONNULL(1, 4) shell_source_parameter_frame_t
-    shell_source_frame_parameter_expansion_impl(const char *input,
-                                                size_t length, size_t position,
-                                                size_t *after) {
-  if (input[position] != '$')
-    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-
-  size_t brace =
-      shell_source_skip_escaped_line_endings(input, length, position + 1);
-  if (brace >= length || input[brace] != '{')
-    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-  size_t selector =
-      shell_source_skip_escaped_line_endings(input, length, brace + 1);
-  position = selector;
-  shell_source_parameter_status_t head =
-      shell_source_frame_parameter_selector(input, length, selector, &position);
-  if (head == SHELL_SOURCE_PARAMETER_INCOMPLETE)
-    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-  /* Malformed selectors are not admitted, but the braced word still owns
-   * its delimiters. A missing subscript close, by contrast, is incomplete. */
-  bool unsupported = head == SHELL_SOURCE_PARAMETER_MALFORMED;
-  position = shell_source_skip_escaped_line_endings(input, length, position);
-  if (position == length)
-    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-  if (input[position] == '}') {
-    *after = position + 1;
-    return unsupported ? SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED
-                       : SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
+static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
+    shell_source_scan_parameter_frame(const char *input, size_t length,
+                                      shell_source_scan_frame_t *frame,
+                                      bool fresh, size_t *after) {
+  size_t position = frame->cursor, word_start = frame->word_start;
+  bool unsupported = frame->unsupported;
+  if (fresh || frame->pending == SHELL_SCAN_ARRAY) {
+    if (fresh) {
+      size_t brace =
+          shell_source_skip_escaped_line_endings(input, length, position + 1);
+      if (brace >= length || input[brace] != '{')
+        return SHELL_SCAN_INCOMPLETE;
+      size_t selector =
+          shell_source_skip_escaped_line_endings(input, length, brace + 1);
+      size_t selector_end;
+      bool length_operator;
+      shell_source_parameter_status_t head = shell_source_skip_parameter_head(
+          input, length, selector, &selector_end, &frame->selector_indirect,
+          &length_operator);
+      if (head == SHELL_SOURCE_PARAMETER_INCOMPLETE)
+        return SHELL_SCAN_INCOMPLETE;
+      unsupported = head == SHELL_SOURCE_PARAMETER_MALFORMED;
+      position = unsupported ? selector : selector_end;
+      if (!unsupported) {
+        position =
+            shell_source_skip_escaped_line_endings(input, length, position);
+        if (position < length && input[position] == '[')
+          return shell_source_scan_suspend(frame, SHELL_SCAN_ARRAY, position,
+                                           position);
+      }
+    }
+    if (!unsupported)
+      position = shell_source_parameter_selector_tail(input, length, position,
+                                                      frame->selector_indirect);
+    position = shell_source_skip_escaped_line_endings(input, length, position);
+    if (position == length)
+      return SHELL_SCAN_INCOMPLETE;
+    if (input[position] == '}') {
+      *after = position + 1;
+      return unsupported ? SHELL_SCAN_UNSUPPORTED : SHELL_SCAN_COMPLETE;
+    }
+    shell_source_parameter_operand_t operand = SHELL_SOURCE_PARAMETER_WORD;
+    if (!unsupported) {
+      operand = shell_source_parameter_operand(input, length, position);
+      /* An unrecognized operator cannot establish a supported parameter word,
+       * but its received bytes still belong to the braced expansion. Keep
+       * scanning for its lexical close, respecting nested expansions/quotes. */
+      unsupported = !shell_source_parameter_word_operator(input, length,
+                                                          position, &position);
+    }
+    word_start = position;
+    if (operand == SHELL_SOURCE_PARAMETER_SUBSTRING && position < length &&
+        input[position] == '}') {
+      *after = position + 1;
+      return SHELL_SCAN_UNSUPPORTED;
+    }
   }
-  shell_source_parameter_operand_t operand = SHELL_SOURCE_PARAMETER_WORD;
-  if (!unsupported) {
-    operand = shell_source_parameter_operand(input, length, position);
-    /* An unrecognized operator cannot establish a supported parameter word,
-     * but its received bytes still belong to the braced expansion. Keep
-     * scanning for its lexical close, respecting nested expansions/quotes. */
-    unsupported = !shell_source_parameter_word_operator(input, length, position,
-                                                        &position);
-  }
-  size_t word_start = position;
-  if (operand == SHELL_SOURCE_PARAMETER_SUBSTRING && position < length &&
-      input[position] == '}') {
-    *after = position + 1;
-    return SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED;
-  }
-
   while (position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return SHELL_SCAN_INCOMPLETE;
     char c = input[position];
     if (c == '\\' && position + 1 < length) {
       size_t continued =
@@ -3946,7 +4857,7 @@ static inline SHELL_NONNULL(1, 4) shell_source_parameter_frame_t
       if (!shell_source_decode_ansi_c_quote_impl(input, length, &quoted, NULL,
                                                  NULL, SHELL_SOURCE_ANSI_WORD,
                                                  &facts))
-        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+        return SHELL_SCAN_INCOMPLETE;
       bool isolated =
           position == word_start && quoted < length && input[quoted] == '}';
       if (shell_source_ansi_quote_has_encoded_syntax(input, position, quoted,
@@ -3955,43 +4866,37 @@ static inline SHELL_NONNULL(1, 4) shell_source_parameter_frame_t
       position = quoted;
       continue;
     }
-    if (c == '\'' || c == '"' || c == '`') {
+    if (c == '"') {
+      frame->cursor = position;
+      frame->word_start = word_start;
+      frame->unsupported = unsupported;
+      return SHELL_SCAN_DOUBLE_QUOTE;
+    }
+    if (c == '\'' || c == '`') {
       size_t quoted = 0;
-      if (!shell_source_skip_complete_quoted_text(input, length, position, c,
-                                                  &quoted))
-        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+      if (!shell_source_skip_complete_literal_quote(input, length, position, c,
+                                                    &quoted))
+        return SHELL_SCAN_INCOMPLETE;
       position = quoted;
       continue;
     }
     if (c == '$' && next < length && input[next] == '{') {
-      size_t parameter_after = 0;
-      shell_source_parameter_frame_t nested =
-          shell_source_frame_parameter_expansion(input, length, position,
-                                                 &parameter_after);
-      if (nested == SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE)
-        return nested;
-      unsupported |= nested == SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED;
-      position = parameter_after;
-      continue;
+      frame->cursor = position;
+      frame->word_start = word_start;
+      frame->unsupported = unsupported;
+      return SHELL_SCAN_PARAMETER;
     }
     if (c == '$' && next < length && input[next] == '[') {
-      size_t arithmetic_after = 0;
-      if (!shell_source_skip_legacy_arithmetic(input, length, position,
-                                               &arithmetic_after))
-        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-      unsupported = true;
-      position = arithmetic_after;
-      continue;
+      frame->word_start = word_start;
+      frame->unsupported = true;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_LEGACY_ARRAY, position,
+                                       next);
     }
-    size_t arithmetic_open = 0;
-    if (shell_source_dollar_arithmetic_open(input, length, position,
-                                            &arithmetic_open)) {
-      size_t arithmetic_after = 0;
-      if (!shell_source_skip_framed_dollar_parens(input, length, position,
-                                                  &arithmetic_after))
-        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-      position = arithmetic_after;
-      continue;
+    if (shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
+      frame->cursor = position;
+      frame->word_start = word_start;
+      frame->unsupported = unsupported;
+      return SHELL_SCAN_FRAMED_ARITHMETIC;
     }
     size_t substitution_open = 0;
     if ((c == '$' && shell_source_dollar_parentheses_open(
@@ -3999,50 +4904,32 @@ static inline SHELL_NONNULL(1, 4) shell_source_parameter_frame_t
         ((c == '<' || c == '>') &&
          shell_source_process_substitution_open(input, length, position,
                                                 &substitution_open))) {
-      size_t substitution_after = 0;
-      if (!shell_source_find_balanced_parentheses(
-              input, length, substitution_open, &substitution_after))
-        return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-      position = substitution_after;
-      continue;
+      frame->word_start = word_start;
+      frame->unsupported = unsupported;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, position,
+                                       substitution_open);
     }
     if (c == '}') {
       *after = position + 1;
-      return unsupported ? SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED
-                         : SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
+      return unsupported ? SHELL_SCAN_UNSUPPORTED : SHELL_SCAN_COMPLETE;
     }
     position++;
   }
-  return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
+  return SHELL_SCAN_INCOMPLETE;
 }
 
 static inline shell_source_parameter_frame_t
 shell_source_frame_parameter_expansion(const char *input, size_t length,
                                        size_t position, size_t *after) {
-  if (position >= length)
-    return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-  size_t height, cached;
-  if (shell_source_index_get(input, length, position,
-                             SHELL_SOURCE_INDEX_PARAMETER, &cached, &height) &&
-      cached <= length) {
-    if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      shell_source_scan_refuse();
-      return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-    }
-    shell_source_scan_child(height);
-    *after = cached;
+  switch (shell_source_scan_frames(input, length, position, after,
+                                   SHELL_SCAN_PARAMETER)) {
+  case SHELL_SCAN_COMPLETE:
     return SHELL_SOURCE_PARAMETER_FRAME_COMPLETE;
-  }
-  if (!shell_source_scan_enter())
+  case SHELL_SCAN_UNSUPPORTED:
+    return SHELL_SOURCE_PARAMETER_FRAME_UNSUPPORTED;
+  default:
     return SHELL_SOURCE_PARAMETER_FRAME_INCOMPLETE;
-  shell_source_parameter_frame_t frame =
-      shell_source_frame_parameter_expansion_impl(input, length, position,
-                                                  after);
-  height = shell_source_scan_leave();
-  if (frame == SHELL_SOURCE_PARAMETER_FRAME_COMPLETE)
-    shell_source_index_put(input, length, position,
-                           SHELL_SOURCE_INDEX_PARAMETER, *after, height);
-  return frame;
+  }
 }
 
 static inline bool shell_source_skip_parameter_expansion(const char *input,
@@ -4095,90 +4982,6 @@ static inline SHELL_NONNULL(4, 5) bool shell_source_skip_double_quote_expansion(
   return true;
 }
 
-/* An expansion inside double quotes has its own quote scope. Consume it
- * before looking for the enclosing `"`; otherwise a quote in `${word}` or
- * `$(command)` can terminate the outer word and expose nested operators. */
-static inline SHELL_NONNULL(
-    1, 4) bool shell_source_skip_complete_double_quote_impl(const char *input,
-                                                            size_t length,
-                                                            size_t position,
-                                                            size_t *after) {
-  if (input[position] != '"')
-    return false;
-  for (size_t cursor = position + 1; cursor < length;) {
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
-      return false;
-    char c = input[cursor];
-    if (c == '\\' && cursor + 1 < length) {
-      size_t continued =
-          shell_source_skip_escaped_line_endings(input, length, cursor);
-      cursor = continued != cursor ? continued : cursor + 2;
-      continue;
-    }
-    if (c == '"') {
-      *after = cursor + 1;
-      return true;
-    }
-    bool recognized = false;
-    size_t nested_after = 0;
-    if (shell_source_skip_pid_parameter(input, length, cursor, &nested_after)) {
-      cursor = nested_after;
-      continue;
-    }
-    if (c == '$' &&
-        shell_source_logical_next_is(input, length, cursor, '{', NULL)) {
-      recognized = true;
-      if (!shell_source_skip_framed_parameter(input, length, cursor,
-                                              &nested_after))
-        return false;
-    } else if ((c == '$' || c == '`') &&
-               !shell_source_skip_double_quote_expansion(
-                   input, length, cursor, &recognized, &nested_after)) {
-      return false;
-    }
-    if (recognized) {
-      cursor = nested_after;
-      continue;
-    }
-    cursor++;
-  }
-  return false;
-}
-
-/* Quote and substitution scanners call one another. Bound the newly shared
- * double-quote recursion independently of source length, including when the
- * caller invokes a scanner directly rather than through the command parser. */
-static inline bool shell_source_skip_complete_double_quote(const char *input,
-                                                           size_t length,
-                                                           size_t position,
-                                                           size_t *after) {
-  if (position >= length)
-    return false;
-  size_t height, cached;
-  if (shell_source_index_get(input, length, position,
-                             SHELL_SOURCE_INDEX_DOUBLE_QUOTE, &cached,
-                             &height) &&
-      cached <= length) {
-    if (height > SHELL_MAX_SUBCOMMANDS - shell_source_scan_depth) {
-      shell_source_scan_refuse();
-      return false;
-    }
-    shell_source_scan_child(height);
-    *after = cached;
-    return true;
-  }
-  if (!shell_source_scan_enter())
-    return false;
-  bool complete = shell_source_skip_complete_double_quote_impl(input, length,
-                                                               position, after);
-  height = shell_source_scan_leave();
-  if (complete)
-    shell_source_index_put(input, length, position,
-                           SHELL_SOURCE_INDEX_DOUBLE_QUOTE, *after, height);
-  return complete;
-}
-
 /* Same immutable/empty-span contract as the quote skippers. position <= length;
  * after is required distinct writable storage, defined for a complete match. */
 static inline SHELL_NONNULL(5) bool shell_source_skip_complete_quoted_text(
@@ -4189,20 +4992,8 @@ static inline SHELL_NONNULL(5) bool shell_source_skip_complete_quoted_text(
   if (quote == '"')
     return shell_source_skip_complete_double_quote(input, length, position,
                                                    after);
-  if (quote == '`')
-    return shell_source_skip_complete_backtick(input, length, position, after);
-  if (quote != '\'')
-    return false;
-  for (size_t cursor = position + 1; cursor < length; cursor++) {
-    SHELL_SOURCE_WORD_SCAN(1);
-    if (shell_source_work_exhausted())
-      return false;
-    if (input[cursor] == '\'') {
-      *after = cursor + 1;
-      return true;
-    }
-  }
-  return false;
+  return shell_source_skip_complete_literal_quote(input, length, position,
+                                                  quote, after);
 }
 
 /* Skip one parameter expansion that may occur within a larger shell word.
@@ -4259,7 +5050,7 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_variable_expansion(
 
 /* Streaming outer-word fragments. Literal gaps remain borrowed source spans;
  * the quote at each boundary is part of the lexical fact, not inferred from
- * the gap's spelling. Nested expansions are opaque here: the recursive
+ * the gap's spelling. Nested expansions are opaque here: the nested
  * expansion walker owns inspection of their operands and executable children.
  * Initialize the cursor to zero. A complete immutable input span (NULL only
  * for length zero) and distinct cursor/output storage are required. No arrays,
@@ -4647,11 +5438,7 @@ static inline SHELL_NONNULL(4) bool shell_source_skip_extglob(const char *input,
                                                               size_t position,
                                                               size_t *after) {
   size_t open = 0;
-  if (position >= length ||
-      (input[position] != '?' && input[position] != '*' &&
-       input[position] != '+' && input[position] != '@' &&
-       input[position] != '!') ||
-      !shell_source_logical_next_is(input, length, position, '(', &open))
+  if (!shell_source_extglob_open(input, length, position, &open))
     return false;
   return shell_source_find_parentheses_cached(input, length, open, after, true);
 }
@@ -4663,6 +5450,30 @@ static inline size_t shell_source_extglob_previous(const char *input,
                                                    size_t position) {
   return shell_source_skip_escaped_line_endings_backward(input, position,
                                                          position);
+}
+
+static inline SHELL_NONNULL(1) bool shell_source_extglob_is_parameter_tail(
+    const char *input, size_t position) {
+  if (input[position] != '+') {
+    size_t first = shell_source_extglob_previous(input, position);
+    size_t dollars = 0;
+    while (first && input[first - 1] == '$') {
+      SHELL_SOURCE_PREFIX_SCAN(1);
+      ++dollars;
+      first = shell_source_extglob_previous(input, first - 1);
+    }
+    size_t escapes = 0;
+    while (dollars && first && input[first - 1] == '\\') {
+      SHELL_SOURCE_PREFIX_SCAN(1);
+      ++escapes;
+      first = shell_source_extglob_previous(input, first - 1);
+    }
+    /* Remove a protected first dollar, then consume $$ pairs. Only an
+     * unpaired unescaped dollar can bind the punctuation as a parameter. */
+    if (dollars && ((dollars - (escapes & 1u)) & 1u))
+      return true;
+  }
+  return false;
 }
 
 /* Whether an extglob opener (`@(`, `*(`, ...) starts at position but its
@@ -4681,25 +5492,8 @@ static inline bool shell_source_extglob_unfinished(const char *input,
        input[position] != '!') ||
       !shell_source_logical_next_is(input, length, position, '(', NULL))
     return false;
-  if (input[position] != '+') {
-    size_t first = shell_source_extglob_previous(input, position);
-    size_t dollars = 0;
-    while (first && input[first - 1] == '$') {
-      SHELL_SOURCE_PREFIX_SCAN(1);
-      ++dollars;
-      first = shell_source_extglob_previous(input, first - 1);
-    }
-    size_t escapes = 0;
-    while (dollars && first && input[first - 1] == '\\') {
-      SHELL_SOURCE_PREFIX_SCAN(1);
-      ++escapes;
-      first = shell_source_extglob_previous(input, first - 1);
-    }
-    /* Remove a protected first dollar, then consume $$ pairs. Only an
-     * unpaired unescaped dollar can bind the punctuation as a parameter. */
-    if (dollars && ((dollars - (escapes & 1u)) & 1u))
-      return false;
-  }
+  if (shell_source_extglob_is_parameter_tail(input, position))
+    return false;
   size_t after = 0;
   return !shell_source_skip_extglob(input, length, position, &after);
 }
@@ -5735,7 +6529,12 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
     if (arithmetic_prefix && !framed &&
         frame_epoch == shell_source_scan_limit_epoch &&
         !shell_source_work_exhausted()) {
-      size_t command_open, content, end, frame_after;
+      size_t command_open, content, frame_after;
+      /* The frame reader refuses, without setting it, only when the byte
+       * after the first opening parenthesis is not another one, which
+       * shell_source_dollar_parentheses_open has ruled out. The start value
+       * keeps the later read defined for the compiler. */
+      size_t end = 0;
       if (shell_source_dollar_parentheses_open(input, length, position,
                                                &command_open) &&
           shell_source_arithmetic_command(input, length, command_open, &content,
@@ -5976,7 +6775,7 @@ shell_source_resume_opaque_parameter(const char *input, size_t length,
 
 /* The observer also sees received code at unfinished arithmetic/quote EOF.
  * An unfinished executable child is opaque to the parent just like a closed
- * child. Its descriptor supplies the boundary's separate recursive domain.
+ * child. Its descriptor supplies the boundary's separate nested domain.
  * Initialize scope.data_domain for a literal heredoc root, independently of
  * scope.heredoc's quote rules. Observer-free semantic consumers use the same
  * expansion events and need no byte-domain traversal of their own. */
@@ -6135,17 +6934,20 @@ static inline SHELL_NONNULL(1) bool shell_source_array_assignment_is_compound(
  * redirect operand, this reports an incomplete substitution or quote so
  * callers that need complete syntax can reject it rather than flattening the
  * remainder into ordinary text. */
-static inline bool shell_source_skip_shell_word_impl(const char *input,
-                                                     size_t length,
-                                                     size_t position,
-                                                     size_t *after,
-                                                     bool stop_groups) {
-  if (!input || !after || position > length)
-    return false;
+static inline SHELL_NONNULL(1, 3, 5) shell_source_scan_step_t
+    shell_source_scan_word_frame(const char *input, size_t length,
+                                 shell_source_scan_frame_t *frame,
+                                 bool child_failed, size_t *after) {
+  size_t position = frame->cursor;
+  if (child_failed) {
+    if (!shell_source_extglob_is_parameter_tail(input, position))
+      return SHELL_SCAN_INCOMPLETE;
+    ++position;
+  }
   while (position < length) {
     SHELL_SOURCE_WORD_SCAN(1);
     if (shell_source_work_exhausted())
-      return false;
+      return SHELL_SCAN_INCOMPLETE;
     char c = input[position];
     size_t pid_after = 0;
     if (shell_source_skip_pid_parameter(input, length, position, &pid_after)) {
@@ -6154,82 +6956,78 @@ static inline bool shell_source_skip_shell_word_impl(const char *input,
     }
     if (c == '$' &&
         shell_source_logical_next_is(input, length, position, '{', NULL)) {
-      size_t parameter_after = 0;
-      if (!shell_source_skip_framed_parameter(input, length, position,
-                                              &parameter_after))
-        return false;
-      position = parameter_after;
-      continue;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PARAMETER, position,
+                                       position);
     }
-    size_t extglob_after = 0;
-    if (shell_source_skip_extglob(input, length, position, &extglob_after)) {
-      position = extglob_after;
-      continue;
-    }
-    /* An unfinished pattern is an unfinished word, not a group operator. */
-    if (shell_source_extglob_unfinished(input, length, position))
-      return false;
+    size_t glob_open;
+    if (shell_source_extglob_open(input, length, position, &glob_open))
+      return shell_source_scan_suspend(frame, SHELL_SCAN_EXTGLOB, position,
+                                       glob_open);
     if (c == '$' &&
         shell_source_logical_next_is(input, length, position, '\'', NULL)) {
       size_t quoted = 0;
       if (!shell_source_skip_complete_ansi_c_quote(input, length, position,
                                                    &quoted))
-        return false;
+        return SHELL_SCAN_INCOMPLETE;
       position = quoted;
       continue;
     }
     if (c == '\\') {
       if (position + 1 >= length)
-        return false;
+        return SHELL_SCAN_INCOMPLETE;
       position += 2;
       continue;
     }
-    if (c == '\'' || c == '"' || c == '`') {
+    if (c == '"')
+      return shell_source_scan_suspend(frame, SHELL_SCAN_DOUBLE_QUOTE, position,
+                                       position);
+    if (c == '\'' || c == '`') {
       size_t quoted = 0;
-      if (!shell_source_skip_complete_quoted_text(input, length, position, c,
-                                                  &quoted))
-        return false;
+      if (!shell_source_skip_complete_literal_quote(input, length, position, c,
+                                                    &quoted))
+        return SHELL_SCAN_INCOMPLETE;
       position = quoted;
       continue;
     }
     if (c == '$' &&
         shell_source_logical_next_is(input, length, position, '[', NULL)) {
-      size_t arithmetic_after = 0;
-      if (!shell_source_skip_legacy_arithmetic(input, length, position,
-                                               &arithmetic_after))
-        return false;
-      position = arithmetic_after;
-      continue;
+      return shell_source_scan_suspend(
+          frame, SHELL_SCAN_ARRAY, position,
+          shell_source_logical_following(input, length, position));
     }
     if (c == '$' &&
         shell_source_dollar_arithmetic_open(input, length, position, NULL)) {
-      size_t arithmetic_after = 0;
-      if (!shell_source_skip_framed_dollar_parens(input, length, position,
-                                                  &arithmetic_after))
-        return false;
-      position = arithmetic_after;
-      continue;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_FRAMED_ARITHMETIC,
+                                       position, position);
     }
     size_t open = 0;
     if ((c == '$' && shell_source_dollar_parentheses_open(input, length,
                                                           position, &open)) ||
         ((c == '<' || c == '>') && shell_source_process_substitution_open(
                                        input, length, position, &open))) {
-      size_t substitution_after = 0;
-      if (!shell_source_find_balanced_parentheses(input, length, open,
-                                                  &substitution_after))
-        return false;
-      position = substitution_after;
-      continue;
+      return shell_source_scan_suspend(frame, SHELL_SCAN_PARENS, position,
+                                       open);
     }
-    if ((stop_groups && (c == '(' || c == ')')) ||
+    if ((frame->kind == SHELL_SCAN_WORD && (c == '(' || c == ')')) ||
         shell_source_space((unsigned char)c) || c == '|' || c == ';' ||
         c == '&' || c == '<' || c == '>' || c == '\n')
       break;
     position++;
   }
   *after = position;
-  return true;
+  return SHELL_SCAN_COMPLETE;
+}
+
+static inline bool shell_source_skip_shell_word_impl(const char *input,
+                                                     size_t length,
+                                                     size_t position,
+                                                     size_t *after,
+                                                     bool stop_groups) {
+  return input && after && position <= length &&
+         shell_source_scan_frames(input, length, position, after,
+                                  stop_groups ? SHELL_SCAN_WORD
+                                              : SHELL_SCAN_WORD_ALLOW_PARENS) ==
+             SHELL_SCAN_COMPLETE;
 }
 
 static inline bool shell_source_skip_shell_word(const char *input,
@@ -7016,59 +7814,124 @@ static SHELL_NONNULL(1) inline size_t
 /* Only value-producing operands of unquoted parameter expansions can
  * contribute pathname patterns to the enclosing word. Match patterns and
  * error-message operands do not. This entry receives an already framed
- * expansion, including its closing brace. Recursion is bounded by the same
- * depth limit as the source frontend. No descendant command body is scanned
- * as part of its parent's pathname context. */
-static SHELL_NONNULL(1) inline unsigned shell_source_word_parameter_glob_impl(
-    const char *input, size_t length, unsigned depth);
-
-/* Returns the union of the SHELL_SOURCE_GLOB_* kinds that the value operand
- * contributes, or zero. */
-static SHELL_NONNULL(1) inline unsigned shell_source_parameter_value_glob_kinds(
-    const char *input, size_t length, unsigned depth) {
+ * expansion, including its closing brace. No descendant command body is
+ * scanned as part of its parent's pathname context. */
+static SHELL_NONNULL(
+    1, 4, 5,
+    6) inline bool shell_source_parameter_value_glob_operand(const char *input,
+                                                             size_t length,
+                                                             unsigned depth,
+                                                             const char *
+                                                                 *operand_input,
+                                                             size_t *
+                                                                 operand_length,
+                                                             unsigned *
+                                                                 direct_kinds) {
   size_t open;
   if (depth >= SHELL_MAX_SUBCOMMANDS ||
       !shell_source_logical_next_is(input, length, 0, '{', &open))
-    return 0;
+    return false;
   size_t cursor = open + 1;
   if (!shell_source_skip_parameter_selector(input, length, cursor, &cursor))
-    return 0;
+    return false;
   cursor = shell_source_skip_escaped_line_endings(input, length, cursor);
   bool colon = cursor < length && input[cursor] == ':';
   if (colon)
     cursor = shell_source_logical_following(input, length, cursor);
   if (cursor >= length || cursor + 1 >= length)
-    return 0;
+    return false;
   size_t operand = shell_source_logical_following(input, length, cursor);
   size_t end = length - 1;
   if (operand >= end)
-    return 0;
+    return false;
   if (!colon && input[cursor] == '/') {
     if (strchr("/#%", input[operand]))
       operand = shell_source_logical_following(input, end, operand);
     operand += shell_source_replacement_start(input + operand, end - operand);
   } else if (!strchr("-=+", input[cursor])) {
-    return 0;
+    return false;
   }
   if (operand >= end)
-    return 0;
-  return shell_source_word_glob_kinds_impl(input + operand, end - operand, true,
-                                           false) |
-         shell_source_word_parameter_glob_impl(input + operand, end - operand,
-                                               depth + 1);
+    return false;
+  *operand_input = input + operand;
+  *operand_length = end - operand;
+  *direct_kinds = shell_source_word_glob_kinds_impl(
+      *operand_input, *operand_length, true, false);
+  return true;
 }
 
-static SHELL_NONNULL(1) inline unsigned shell_source_word_parameter_glob_impl(
-    const char *input, size_t length, unsigned depth) {
-  shell_word_fragment_scan_t scan = {0};
-  shell_word_fragment_view_t fragment;
+typedef struct shell_source_parameter_glob_frame {
+  struct shell_source_parameter_glob_frame *parent;
+  shell_source_stack_mark_t mark;
+  const char *input;
+  size_t length;
+  shell_word_fragment_scan_t scan;
+  unsigned depth;
+} shell_source_parameter_glob_frame_t;
+
+/* Walk nested parameter operands with operation-local frames so parameter
+ * depth does not contribute to the native call stack. */
+static SHELL_NONNULL(1) inline unsigned shell_source_parameter_glob_walk(
+    const char *input, size_t length, unsigned depth, bool parameter_root) {
+  const char *root_input = input;
+  size_t root_length = length;
   unsigned kinds = 0;
-  while (shell_source_next_word_fragment(input, length, &scan, &fragment)) {
-    if (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER && !fragment.quote)
-      kinds |= shell_source_parameter_value_glob_kinds(
-          input + fragment.start, fragment.after - fragment.start, depth);
+  if (parameter_root &&
+      !shell_source_parameter_value_glob_operand(
+          input, length, depth, &root_input, &root_length, &kinds))
+    return 0;
+
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  shell_source_parameter_glob_frame_t root = {
+      .input = root_input,
+      .length = root_length,
+      .depth = depth + (parameter_root ? 1u : 0u),
+  };
+  shell_source_parameter_glob_frame_t *frame = &root;
+  while (frame) {
+    shell_word_fragment_view_t fragment;
+    if (!shell_source_next_word_fragment(frame->input, frame->length,
+                                         &frame->scan, &fragment)) {
+      shell_source_parameter_glob_frame_t *parent = frame->parent;
+      if (parent)
+        shell_source_stack_rewind(frame->mark);
+      frame = parent;
+      continue;
+    }
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote)
+      continue;
+    const char *operand_input;
+    size_t operand_length;
+    unsigned direct_kinds;
+    if (!shell_source_parameter_value_glob_operand(
+            frame->input + fragment.start, fragment.after - fragment.start,
+            frame->depth, &operand_input, &operand_length, &direct_kinds))
+      continue;
+    kinds |= direct_kinds;
+    shell_source_stack_mark_t child_mark = shell_source_stack_mark();
+    shell_source_parameter_glob_frame_t *child = shell_source_stack_push(
+        sizeof(*child), _Alignof(shell_source_parameter_glob_frame_t));
+    if (!child) {
+      shell_source_stack_rewind(mark);
+      return 0;
+    }
+    *child = (shell_source_parameter_glob_frame_t){
+        .parent = frame,
+        .mark = child_mark,
+        .input = operand_input,
+        .length = operand_length,
+        .depth = frame->depth + 1,
+    };
+    frame = child;
   }
   return kinds;
+}
+
+/* Returns the union of the SHELL_SOURCE_GLOB_* kinds that the value operand
+ * contributes, or zero. */
+static SHELL_NONNULL(1) inline unsigned shell_source_parameter_value_glob_kinds(
+    const char *input, size_t length, unsigned depth) {
+  return shell_source_parameter_glob_walk(input, length, depth, true);
 }
 
 /* The parameter-value projection is separate from outer lexical glob tokens:
@@ -7082,7 +7945,7 @@ static SHELL_NONNULL(
   /* The negative prefilter is itself a source traversal. */
   SHELL_SOURCE_WORD_SCAN(dollar ? (size_t)(dollar - input) + 1 : length);
   return dollar && !shell_source_work_exhausted()
-             ? shell_source_word_parameter_glob_impl(input, length, 0)
+             ? shell_source_parameter_glob_walk(input, length, 0, false)
              : 0;
 }
 
@@ -7537,8 +8400,8 @@ shell_source_word_expansion(const char *input, size_t length,
 
 /* Report runtime expansion outside quotes in a complete nonempty conditional
  * word, including active tilde prefixes. This is a source fact, not an RHS
- * admission decision or a static-value proof. Quote framing uses the existing
- * recursive scanners/index, keeping nested executable children opaque. */
+ * admission decision or a static-value proof. Quote framing uses the shared
+ * scanner and index, keeping nested executable children opaque. */
 static inline SHELL_NONNULL(1) bool shell_source_conditional_unquoted_expansion(
     const char *input, size_t length) {
   shell_source_word_expansion_t expansion = shell_source_word_expansion_impl(
@@ -8178,18 +9041,6 @@ static SHELL_NONNULL(1, 4, 5) inline shell_token_type_t
   }
   return SHELL_TOKEN_REDIRECT_IN;
 }
-
-/* A borrowed lexical redirect header. Offsets refer to the unchanged source;
- * operator_end excludes the operand and any trailing trivia. An unprefixed
- * operator has neither named nor numeric provenance. No descriptor routing or
- * expansion is attempted here. All consumers use the same longest-match
- * operator and prefix decision, including escaped physical continuations. */
-typedef struct {
-  size_t operator_start, operator_end, name_end;
-  uint32_t descriptor;
-  shell_token_type_t type;
-  bool numeric, named, duplicate;
-} shell_lex_redirect_t;
 
 /* At a known lexical word boundary, start <= end. On false no header is
  * published. A process substitution, including one after digits or {name},

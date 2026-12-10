@@ -5649,12 +5649,31 @@ static void source_capacity_and_work(void) {
         SHELL_SOURCE_TRUNCATED);
   CHECK(!source_draft.prefix_length && !source_draft.prefix.count);
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
+  /* A draft whose frames fit the entry's frame buffer takes no heap
+   * storage. */
   static const char no_alloc[] = "cat >target 2>&\"1\" <<'EOF'\nalpha\nEOF\n";
   shellsplit_test_alloc_fail_at(1);
   CHECK(shell_parse_draft(no_alloc, sizeof(no_alloc) - 1, NULL,
                           &source_draft) == SHELL_SOURCE_COMPLETE);
   CHECK(shellsplit_test_alloc_count() == 0);
   shellsplit_test_alloc_reset();
+  /* Each nested body adds a collector frame beyond the frame buffer, so
+   * this draft takes a heap block. Failing it truncates atomically. */
+  static const char traversal_source[] =
+      "echo $(echo $(cat <<'EOF'\nalpha\nEOF\n))";
+  shellsplit_test_alloc_reset();
+  CHECK(shell_parse_draft(traversal_source, sizeof(traversal_source) - 1, NULL,
+                          &source_draft) == SHELL_SOURCE_COMPLETE);
+  size_t traversal_allocations = shellsplit_test_alloc_count();
+  shellsplit_test_alloc_reset();
+  CHECK(traversal_allocations != 0);
+  for (size_t fail_at = 1; fail_at <= traversal_allocations; ++fail_at) {
+    shellsplit_test_alloc_fail_at(fail_at);
+    CHECK(shell_parse_draft(traversal_source, sizeof(traversal_source) - 1,
+                            NULL, &source_draft) == SHELL_SOURCE_TRUNCATED);
+    CHECK(source_draft.prefix_length == 0 && source_draft.prefix.count == 0);
+    shellsplit_test_alloc_reset();
+  }
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   size_t selector_work[2] = {0}, candidate_work = 0;

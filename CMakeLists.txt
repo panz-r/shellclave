@@ -640,9 +640,13 @@ if(BUILD_TESTING)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
       AND NOT SHELLCLAVE_ENABLE_SANITIZERS AND NOT SHELLCLAVE_ENABLE_TSAN
       AND NOT SHELLCLAVE_BUILD_FUZZERS)
-    shellclave_add_standalone_test(shellsplit_depgraph_no_heap_test
-      shellsplit/tests/depgraph_no_heap_test.c shellsplit)
-    set_tests_properties(shellsplit_depgraph_no_heap_test PROPERTIES
+    shellclave_add_standalone_test(shellsplit_depgraph_output_storage_test
+      shellsplit/tests/depgraph_output_storage_test.c shellsplit)
+    # The test names the function that made an allocation, so the library's
+    # symbols must be visible to dladdr.
+    target_link_options(shellsplit_depgraph_output_storage_test PRIVATE
+      -rdynamic)
+    set_tests_properties(shellsplit_depgraph_output_storage_test PROPERTIES
       LABELS shellsplit SKIP_RETURN_CODE 77)
   endif()
   shellclave_add_test(shellsplit_source_admission_test shellsplit/tests/source_admission_test.c shellsplit_test)
@@ -701,6 +705,14 @@ if(BUILD_TESTING)
   # public contract against both the fault-injection and shipping builds.
   shellclave_add_production_test(shellsplit_depgraph_production_test shellsplit/tests/test_depgraph.c shellsplit)
   shellclave_add_test(shellsplit_interop_test shellsplit/tests/interop_test.c shellsplit_test)
+  shellclave_add_test(shellsplit_traversal_stack_test
+    shellsplit/tests/traversal_stack_test.c shellsplit_test)
+  target_compile_definitions(shellsplit_traversal_stack_test PRIVATE
+    SHELLSPLIT_TEST_ALLOCATOR)
+  target_include_directories(shellsplit_traversal_stack_test PRIVATE
+    shellsplit/src shellsplit/tests)
+  set_property(TEST shellsplit_traversal_stack_test APPEND PROPERTY LABELS
+    shellsplit)
   shellclave_add_test(shellsplit_leaf_modules_test
     shellsplit/tests/leaf_modules_test.c shellsplit_test)
   target_include_directories(shellsplit_leaf_modules_test PRIVATE shellsplit/src

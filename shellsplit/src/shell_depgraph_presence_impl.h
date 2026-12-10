@@ -142,58 +142,102 @@ static SHELL_NONNULL(1, 2, 5) bool dep_presence_store(
  * qualifies because admission refuses every lookup whose operator or operand
  * a resolver could still supply, so each name reaching here was observed
  * during the scan; nothing here rechecks that. */
+typedef struct dep_presence_frame {
+  struct dep_presence_frame *next;
+  shell_source_stack_mark_t mark;
+  dep_route_state_t state;
+  dep_route_set_t origin;
+  dep_fd_ref_t event;
+} dep_presence_frame_t;
+
 static SHELL_NONNULL(1, 2, 5) bool dep_presence_assume(
     dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t name,
     unsigned presence, bool *possible) {
   name = dep_read_observation_find(&journal->read_observations, name)->fd;
-  *possible = (dep_presence_root(state->root, journal, name) & presence) != 0;
-  if (!*possible)
-    return true;
-  dep_route_state_t before = *state;
-  if (!dep_presence_store_kind(state, journal, name, presence, NULL))
-    return false;
-  dep_route_set_t scope =
-      dep_fd_raw_fact(&before, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
-                      DEP_FD_ACCESS_PRIVATE_SCOPE);
-  if (!scope.count)
-    return true;
-  uint32_t entry = dep_route_root_snapshot(before.root, journal, name,
-                                           DEP_FD_ACCESS_VARIABLE_PRESENCE);
-  uint32_t epoch = dep_route_root_snapshot(
-      before.root, journal, dep_fd_numeric(0), DEP_FD_ACCESS_VARIABLE_PRESENCE);
-  if (scope.routes[0].value == UINT32_MAX) {
-    /* Earlier assignment RHS commits are installed at entry with their own
-     * writer identity (dep_child_prior_assignments), so they are not an
-     * observation of the unchanged inherited binding. */
-    const dep_route_set_t *fact =
-        entry ? &journal->arena->snapshots[entry - 1] : NULL;
-    if (!epoch && (!fact || fact->count < 2 || !fact->routes[1].value)) {
-      dep_route_set_t observation = {0};
-      dep_route_set_set(&observation,
-                        (dep_fd_route_t){DEP_ROUTE_INHERITED, presence});
-      return dep_observation_remember(
-          state, journal, name, DEP_FD_ACCESS_VARIABLE_PRESENCE, observation);
+  shell_source_stack_mark_t root_mark = shell_source_stack_mark();
+  dep_presence_frame_t *frames = NULL;
+  dep_route_state_t current = *state;
+  bool outer = true;
+  for (;;) {
+    *possible =
+        (dep_presence_root(current.root, journal, name) & presence) != 0;
+    if (!*possible) {
+      shell_source_stack_rewind(root_mark);
+      return true;
     }
-    return true;
+    dep_route_state_t before = current;
+    if (!dep_presence_store_kind(&current, journal, name, presence, NULL))
+      goto failed;
+    if (outer)
+      *state = current;
+    dep_route_set_t scope =
+        dep_fd_raw_fact(&before, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
+                        DEP_FD_ACCESS_PRIVATE_SCOPE);
+    if (!scope.count)
+      break;
+    uint32_t entry = dep_route_root_snapshot(before.root, journal, name,
+                                             DEP_FD_ACCESS_VARIABLE_PRESENCE);
+    uint32_t epoch =
+        dep_route_root_snapshot(before.root, journal, dep_fd_numeric(0),
+                                DEP_FD_ACCESS_VARIABLE_PRESENCE);
+    if (scope.routes[0].value == UINT32_MAX) {
+      /* Earlier assignment RHS commits are installed at entry with their own
+       * writer identity (dep_child_prior_assignments), so they are not an
+       * observation of the unchanged inherited binding. */
+      const dep_route_set_t *fact =
+          entry ? &journal->arena->snapshots[entry - 1] : NULL;
+      if (!epoch && (!fact || fact->count < 2 || !fact->routes[1].value)) {
+        dep_route_set_t observation = {0};
+        dep_route_set_set(&observation,
+                          (dep_fd_route_t){DEP_ROUTE_INHERITED, presence});
+        if (!dep_observation_remember(&current, journal, name,
+                                      DEP_FD_ACCESS_VARIABLE_PRESENCE,
+                                      observation))
+          goto failed;
+      }
+      break;
+    }
+    dep_fd_ref_t event = dep_fd_numeric(scope.routes[0].value - 1);
+    dep_route_set_t origin =
+        dep_fd_raw_fact(&before, journal, event, DEP_FD_ACCESS_PRIVATE_ENTRY);
+    dep_route_state_t parent = dep_route_state_single(origin.routes[0].value);
+    uint32_t parent_entry = dep_route_root_snapshot(
+        parent.root, journal, name, DEP_FD_ACCESS_VARIABLE_PRESENCE);
+    uint32_t parent_epoch =
+        dep_route_root_snapshot(parent.root, journal, dep_fd_numeric(0),
+                                DEP_FD_ACCESS_VARIABLE_PRESENCE);
+    if ((entry ? entry : 0) != (parent_entry ? parent_entry : 0) ||
+        (epoch ? epoch : 0) != (parent_epoch ? parent_epoch : 0))
+      break;
+    shell_source_stack_mark_t mark = shell_source_stack_mark();
+    dep_presence_frame_t *frame =
+        shell_source_stack_push(sizeof(*frame), _Alignof(dep_presence_frame_t));
+    if (!frame)
+      goto failed;
+    *frame = (dep_presence_frame_t){frames, mark, current, origin, event};
+    frames = frame;
+    current = parent;
+    outer = false;
   }
-  dep_fd_ref_t event = dep_fd_numeric(scope.routes[0].value - 1);
-  dep_route_set_t origin =
-      dep_fd_raw_fact(&before, journal, event, DEP_FD_ACCESS_PRIVATE_ENTRY);
-  dep_route_state_t parent = dep_route_state_single(origin.routes[0].value);
-  uint32_t parent_entry = dep_route_root_snapshot(
-      parent.root, journal, name, DEP_FD_ACCESS_VARIABLE_PRESENCE);
-  uint32_t parent_epoch = dep_route_root_snapshot(
-      parent.root, journal, dep_fd_numeric(0), DEP_FD_ACCESS_VARIABLE_PRESENCE);
-  if ((entry ? entry : 0) != (parent_entry ? parent_entry : 0) ||
-      (epoch ? epoch : 0) != (parent_epoch ? parent_epoch : 0))
-    return true;
-  if (!dep_presence_assume(&parent, journal, name, presence, possible))
-    return false;
-  if (!*possible)
-    return true;
-  origin.routes[0].value = parent.root;
-  return dep_route_state_store_access(state, journal, event,
-                                      DEP_FD_ACCESS_PRIVATE_ENTRY, origin);
+  while (frames) {
+    dep_presence_frame_t *frame = frames;
+    frame->origin.routes[0].value = current.root;
+    current = frame->state;
+    if (!dep_route_state_store_access(&current, journal, frame->event,
+                                      DEP_FD_ACCESS_PRIVATE_ENTRY,
+                                      frame->origin))
+      goto failed;
+    shell_source_stack_mark_t mark = frame->mark;
+    frames = frame->next;
+    shell_source_stack_rewind(mark);
+  }
+  *state = current;
+  shell_source_stack_rewind(root_mark);
+  return true;
+
+failed:
+  shell_source_stack_rewind(root_mark);
+  return false;
 }
 
 static SHELL_NONNULL(1, 2, 4) bool dep_presence_clear(

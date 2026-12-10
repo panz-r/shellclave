@@ -180,11 +180,6 @@ typedef struct {
   bool uncertain, failed;
 } parser_t;
 
-static SHELL_NONNULL(1, 2) uint16_t
-    expression(parser_t *parser, size_t *position, size_t end);
-static SHELL_NONNULL(1, 2) uint16_t counted(parser_t *parser, size_t *position,
-                                            size_t end, size_t expression_end);
-
 static SHELL_NONNULL(1) uint16_t parse_error(parser_t *parser) {
   parser->failed = true;
   return node(parser->program, TEST_ERROR, 0, 0);
@@ -202,37 +197,6 @@ static SHELL_NONNULL(1, 2) uint16_t
     parser->uncertain = true;
     *position = end;
     return node(p, TEST_OPAQUE_ERROR, 0, 0);
-  }
-  if (is_word(p, i, "!")) {
-    uint16_t child = term(parser, position, end);
-    if (parser->failed)
-      return child;
-    return node(p, TEST_NOT, child, 0);
-  }
-  if (is_word(p, i, "(")) {
-    size_t boundary = parser->boundary[i];
-    size_t inspected_end = boundary < end ? boundary : end;
-    if (i + 2 < inspected_end &&
-        parser->unknown[inspected_end] != parser->unknown[i + 2])
-      parser->uncertain = true;
-    uint16_t child;
-    if (boundary < end && boundary - i - 1 <= 4) {
-      child = counted(parser, position, boundary, end);
-    } else {
-      child = expression(parser, position, end);
-    }
-    if (parser->failed)
-      return child;
-    if (*position == end || !is_word(p, *position, ")")) {
-      /* General fallback can consume past the counted candidate closer.
-       * Its actual closer may be unresolved even if the bounded candidate
-       * scan saw only known words. Do not prove an argument error yet. */
-      if (*position < end && !p->words[*position].known)
-        parser->uncertain = true;
-      return parse_error(parser);
-    }
-    ++*position;
-    return child;
   }
   if (i + 2 < end && binary(p, i + 1)) {
     *position = i + 3;
@@ -266,43 +230,10 @@ static SHELL_NONNULL(1, 2) uint16_t
   return node(p, TEST_NONEMPTY, i, 0);
 }
 
+/* Shortcuts consume their counted span. UINT16_MAX selects the general grammar
+ * without moving the cursor. Valid node ordinals are below that sentinel. */
 static SHELL_NONNULL(1, 2) uint16_t
-    conjunction(parser_t *parser, size_t *position, size_t end) {
-  shell_test_program_t *p = parser->program;
-  uint16_t result = term(parser, position, end);
-  if (parser->failed)
-    return result;
-  while (*position < end && is_word(p, *position, "-a")) {
-    ++*position;
-    uint16_t right = term(parser, position, end);
-    if (parser->failed)
-      return right;
-    result = node(p, TEST_AND, result, right);
-  }
-  return result;
-}
-
-static SHELL_NONNULL(1, 2) uint16_t
-    expression(parser_t *parser, size_t *position, size_t end) {
-  shell_test_program_t *p = parser->program;
-  uint16_t result = conjunction(parser, position, end);
-  if (parser->failed)
-    return result;
-  while (*position < end && is_word(p, *position, "-o")) {
-    ++*position;
-    uint16_t right = conjunction(parser, position, end);
-    if (parser->failed)
-      return right;
-    result = node(p, TEST_OR, result, right);
-  }
-  return result;
-}
-
-/* Shortcuts consume their counted span. General fallback keeps the enclosing
- * expression end and returns its actual cursor, which may pass the candidate
- * ')' used to choose dispatch. The enclosing group validates that cursor. */
-static SHELL_NONNULL(1, 2) uint16_t counted(parser_t *parser, size_t *position,
-                                            size_t end, size_t expression_end) {
+    counted(parser_t *parser, size_t *position, size_t end) {
   shell_test_program_t *p = parser->program;
   size_t begin = *position;
   size_t count = end - begin;
@@ -350,7 +281,7 @@ static SHELL_NONNULL(1, 2) uint16_t counted(parser_t *parser, size_t *position,
   case SHELL_TEST_DISPATCH_ERROR:
     return parse_error(parser);
   case SHELL_TEST_DISPATCH_GENERAL:
-    return expression(parser, position, expression_end);
+    return UINT16_MAX;
   }
   *position = end;
   /* Every shell_test_dispatch_kind_t enumerator either assigns result or
@@ -365,6 +296,101 @@ static SHELL_NONNULL(1, 2) uint16_t counted(parser_t *parser, size_t *position,
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+}
+
+typedef struct test_expression_frame {
+  struct test_expression_frame *parent;
+  shell_source_stack_mark_t mark;
+  uint16_t conjunction, disjunction;
+  unsigned negations;
+} test_expression_frame_t;
+
+/* At one list level a pair of accumulators suffices for -a and -o.
+ * Only a general parenthesized expression suspends the enclosing level. */
+static SHELL_NONNULL(1, 2) uint16_t
+    expression(parser_t *parser, size_t *position, size_t end) {
+  shell_test_program_t *p = parser->program;
+  const uint16_t none = UINT16_MAX;
+  test_expression_frame_t root = {.conjunction = none, .disjunction = none};
+  test_expression_frame_t *frame = &root;
+  shell_source_stack_mark_t root_mark = shell_source_stack_mark();
+  uint16_t result;
+  for (;;) {
+    while (*position < end && is_word(p, *position, "!")) {
+      frame->negations++;
+      ++*position;
+    }
+    if (*position < end && is_word(p, *position, "(")) {
+      size_t open = (*position)++;
+      size_t boundary = parser->boundary[open];
+      size_t inspected_end = boundary < end ? boundary : end;
+      if (open + 2 < inspected_end &&
+          parser->unknown[inspected_end] != parser->unknown[open + 2])
+        parser->uncertain = true;
+      result = boundary < end && boundary - open - 1 <= 4
+                   ? counted(parser, position, boundary)
+                   : none;
+      if (result == none) {
+        shell_source_stack_mark_t mark = shell_source_stack_mark();
+        test_expression_frame_t *child = shell_source_stack_push(
+            sizeof(*child), _Alignof(test_expression_frame_t));
+        if (!child)
+          break;
+        *child = (test_expression_frame_t){.parent = frame,
+                                           .mark = mark,
+                                           .conjunction = none,
+                                           .disjunction = none};
+        frame = child;
+        continue;
+      }
+      goto close_group;
+    }
+    result = term(parser, position, end);
+    while (!parser->failed) {
+      for (unsigned i = frame->negations; i > 0; --i)
+        result = node(p, TEST_NOT, result, 0);
+      frame->negations = 0;
+      if (frame->conjunction != none)
+        result = node(p, TEST_AND, frame->conjunction, result);
+      if (*position < end && is_word(p, *position, "-a")) {
+        frame->conjunction = result;
+        ++*position;
+        break;
+      }
+      if (frame->disjunction != none)
+        result = node(p, TEST_OR, frame->disjunction, result);
+      if (*position < end && is_word(p, *position, "-o")) {
+        frame->conjunction = none;
+        frame->disjunction = result;
+        ++*position;
+        break;
+      }
+      if (!frame->parent) {
+        shell_source_stack_rewind(root_mark);
+        return result;
+      }
+      shell_source_stack_mark_t mark = frame->mark;
+      frame = frame->parent;
+      shell_source_stack_rewind(mark);
+    close_group:
+      if (parser->failed)
+        break;
+      if (*position == end || !is_word(p, *position, ")")) {
+        /* General fallback can advance beyond the counted candidate closer.
+         * Its actual closer may be unresolved even if the bounded candidate
+         * scan saw only known words. Do not prove an argument error yet. */
+        if (*position < end && !p->words[*position].known)
+          parser->uncertain = true;
+        result = parse_error(parser);
+        break;
+      }
+      ++*position;
+    }
+    if (parser->failed)
+      break;
+  }
+  shell_source_stack_rewind(root_mark);
+  return result;
 }
 
 #include "shell_test_projection_impl.h"
@@ -419,7 +445,12 @@ bool shell_test_refresh(shell_test_program_t *program) {
     parser.unknown[i + 1] = parser.unknown[i] + !words[i].known;
   }
   size_t position = 0;
-  program->root = counted(&parser, &position, count, count);
+  uint16_t root = counted(&parser, &position, count);
+  if (root == UINT16_MAX)
+    root = expression(&parser, &position, count);
+  if (root == UINT16_MAX)
+    return false;
+  program->root = root;
   if (!parser.failed && position != count) {
     for (size_t i = position; i < count; ++i)
       if (!words[i].known)

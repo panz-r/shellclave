@@ -212,9 +212,10 @@ typedef struct {
  * for invalid input or unavailable source scratch. NULL limits selects
  * defaults; only its optional workspace applies to lexical iteration. Larger
  * scratch retains delimiter storage and non-evicting subscript facts. It is
- * borrowed exclusively through iteration, not owned by the state. Exhaustion
- * while advancing stops iteration and sets heredoc_error; callers can restart
- * with a larger buffer. Storage must not alias input, state, or token output.
+ * borrowed exclusively through iteration. Advancing can allocate temporary
+ * traversal storage. Workspace exhaustion or traversal allocation failure stops
+ * iteration and sets heredoc_error. A larger workspace can address workspace
+ * exhaustion. Storage must not alias input, state, or token output.
  * Comments admit literal high bytes and end at raw LF or EOF. They are skipped
  * during iteration; NUL and prohibited control/DEL bytes remain rejected.
  */
@@ -267,7 +268,9 @@ typedef enum {
  * On failure, writable outputs are NULL and 0.
  * Bounded syntax-analysis exhaustion returns SHELL_TOKENIZE_EOVERFLOW,
  * including limits reached inside executable substitutions or heredocs,
- * or while analyzing the received prefix of an unfinished child.
+ * or while analyzing the received prefix of an unfinished child. A temporary
+ * traversal allocation failure returns SHELL_TOKENIZE_ENOMEM, with the same
+ * NULL and 0 outputs.
  */
 shell_tokenize_status_t
 shell_tokenize_commands(const char *input, size_t input_length,

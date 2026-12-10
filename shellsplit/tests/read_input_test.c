@@ -9,6 +9,7 @@
 #include "shell_processor.h"
 #include "word_expansion_cases.h"
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
+#include "../src/shell_source_runtime_internal.h"
 #include "test_allocator.h"
 #endif
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -31,7 +32,6 @@ static const char *current_source;
 #ifdef SHELLSPLIT_TEST_ALLOCATOR
 /* The operand probe audits graph calls while processor checks in the same
  * cases legitimately allocate their own result storage. */
-static bool audit_graph_allocations;
 #endif
 static shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
 static shell_dep_graph_t *graph, *other;
@@ -1903,19 +1903,11 @@ static void contextual_capabilities(void) {
   current_source = "unset fd; read -p\"$fd\" -e value <<<payload";
   CHECK(shell_tokenizer_has_unsupported_semantics(current_source,
                                                   strlen(current_source)));
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  if (audit_graph_allocations)
-    CHECK(shellsplit_test_alloc_count() == 0);
-#endif
   shell_processed_commands_t processed = {0};
   CHECK(shell_process_commands(current_source, strlen(current_source), NULL,
                                &processed) == SHELL_PROCESS_EPARSE);
   CHECK(!processed.commands && !processed.command_count);
   shell_processed_commands_free(&processed);
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  if (audit_graph_allocations)
-    shellsplit_test_alloc_fail_at(0);
-#endif
 }
 
 static void reachable_target_attributes(void) {
@@ -2008,10 +2000,6 @@ static void literal_target_refinement(void) {
    * must not silently guess the same literal target from an expansion. */
   CHECK(shell_tokenizer_has_unsupported_semantics(current_source,
                                                   strlen(current_source)));
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  if (audit_graph_allocations)
-    CHECK(shellsplit_test_alloc_count() == 0);
-#endif
   shell_processed_commands_t processed = {0};
   CHECK(shell_process_commands(current_source, strlen(current_source), NULL,
                                &processed) == SHELL_PROCESS_EPARSE);
@@ -2019,10 +2007,6 @@ static void literal_target_refinement(void) {
         !processed.group_count && !processed.group_io_ops &&
         !processed.group_io_op_count);
   shell_processed_commands_free(&processed);
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  if (audit_graph_allocations)
-    shellsplit_test_alloc_fail_at(0);
-#endif
 }
 
 static void exec_exit_elision(void) {
@@ -2393,6 +2377,7 @@ static void workspace_and_allocation(void) {
       "read -t18446744073709551617 value <<<payload",
       "exec 3<&- 4<&- 63<&-; read -u63 value <(printf payload) || true",
       "value=$(< <()) || printf fallback >fallback",
+      "[[ $(<\"$(<\"$(<a)\")\") && ( '' && $(<skip) ) ]]; echo $(<b)",
       "read -n0 first \"$target\" last <<<payload || printf fallback >marker",
       ("exec {fd}<<<saved && { read -n0 first \"$target\" fd "
        "<<<payload || read -u\"$fd\" result; }"),
@@ -2405,12 +2390,19 @@ static void workspace_and_allocation(void) {
     shellsplit_test_alloc_reset();
     CHECK(shell_dep_graph_parse(current_source, strlen(current_source), "/",
                                 &limits, graph) == SHELL_DEP_OK);
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_fail_at(1);
+    size_t allocations = shellsplit_test_alloc_count();
+    shellsplit_test_alloc_reset();
+    CHECK(allocations != 0);
+    for (size_t fail_at = 1; fail_at <= allocations; ++fail_at) {
+      shellsplit_test_alloc_fail_at(fail_at);
+      CHECK(shell_dep_graph_parse(current_source, strlen(current_source), "/",
+                                  &limits, graph) == SHELL_DEP_EWORKSPACE);
+      CHECK(shell_dep_graph_validate(graph).valid);
+      shellsplit_test_alloc_reset();
+    }
     CHECK(shell_dep_graph_parse(current_source, strlen(current_source), "/",
                                 &limits, graph) == SHELL_DEP_OK);
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
+    CHECK(shell_dep_graph_validate(graph).valid);
   }
 #endif
 }
@@ -2749,6 +2741,31 @@ static void semantic_process_inventory(void) {
     CHECK(census.count == cases[i].count);
     CHECK(census.nonempty == cases[i].nonempty);
   }
+#ifdef SHELLSPLIT_TEST_ALLOCATOR
+  /* An incomplete inventory says nothing about semantic support. Start a
+   * fresh source operation for each failure so its flag cannot carry over. */
+  current_source = "echo $(cat <(:))";
+  size_t length = strlen(current_source);
+  size_t allocations = 0;
+  for (size_t fail_at = 0; fail_at <= allocations; ++fail_at) {
+    process_census_t census = {0};
+    shell_source_operation_begin(current_source, length);
+    shellsplit_test_alloc_fail_at(fail_at);
+    shell_semantic_result_t status = shell_tokenizer_inspect_semantics(
+        current_source, length, observe_process_token, observe_process_read,
+        observe_process_expansion, NULL, NULL, &census, NULL);
+    if (!fail_at) {
+      CHECK(status == SHELL_SEMANTIC_OK);
+      CHECK(census.count == 1 && census.nonempty == 1);
+      allocations = shellsplit_test_alloc_count();
+      CHECK(allocations != 0);
+    } else {
+      CHECK(status == SHELL_SEMANTIC_EWORKSPACE);
+    }
+    shellsplit_test_alloc_reset();
+    shell_source_operation_end();
+  }
+#endif
 }
 
 static void independent_lifetime_guards(void) {
@@ -4355,45 +4372,20 @@ int main(int argc, char **argv) {
   graph = fixture.graph[0];
   other = fixture.graph[1];
   if (argc == 2 && !strcmp(argv[1], "--zero-prefix")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-#endif
     numeric_operand_classification();
     zero_prefixed_operand_refinement();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--variable-lifecycle")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-#endif
     predefined_variable_lifecycle();
     inherited_variable_capabilities();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--binding-invalidation")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-#endif
     binding_invalidation();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--operand-classification")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-    audit_graph_allocations = true;
-#endif
     numeric_operand_classification();
     signed_operand_refinement();
     zero_prefixed_operand_refinement();
@@ -4405,11 +4397,6 @@ int main(int argc, char **argv) {
     literal_target_refinement();
     exec_exit_elision();
     invalid_target_projection();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-    audit_graph_allocations = false;
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--semantic-words")) {
@@ -4423,97 +4410,41 @@ int main(int argc, char **argv) {
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--target-failures")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-#endif
     dynamic_target_failures();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--owner-lifetimes")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-#endif
     empty_process_words();
     owner_fact_lifetimes();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--bounded-work")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-#endif
     bounded_work();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--substitution-status")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-#endif
     substitution_completion_transfer();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--transfer-regressions")) {
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    shellsplit_test_alloc_fail_at(0);
-#endif
     read_transfer_regressions();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-    CHECK(shellsplit_test_alloc_count() == 0);
-    shellsplit_test_alloc_reset();
-#endif
     goto done;
   }
   if (argc == 2 && !strcmp(argv[1], "--outcome-effects")) {
     outcome_assignment_correlation();
     goto done;
   }
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  shellsplit_test_alloc_fail_at(0);
-#endif
   allocation_routing_contract();
   outcome_assignment_correlation();
   read_transfer_regressions();
   substitution_completion_transfer();
   allocation_alias_imports();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  CHECK(shellsplit_test_alloc_count() == 0);
-  shellsplit_test_alloc_reset();
-#endif
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  shellsplit_test_alloc_fail_at(0);
-#endif
   allocation_path_correlation();
   allocation_correlation_limits();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  CHECK(shellsplit_test_alloc_count() == 0);
-  shellsplit_test_alloc_reset();
-#endif
   if (argc == 2 && !strcmp(argv[1], "--allocation-correlation"))
     goto done;
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  shellsplit_test_alloc_fail_at(0);
-#endif
   process_lifetime_pressure();
   process_correlation_limits();
-#ifdef SHELLSPLIT_TEST_ALLOCATOR
-  CHECK(shellsplit_test_alloc_count() == 0);
-  shellsplit_test_alloc_reset();
-#endif
   if (argc == 2 && !strcmp(argv[1], "--path-correlation"))
     goto done;
   semantic_process_inventory();

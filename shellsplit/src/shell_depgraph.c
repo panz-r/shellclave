@@ -3345,9 +3345,8 @@ static bool dep_redirect_is_legacy_combined_output(const dep_token_t *redirect,
 /* Decode an effective static cd operand. Large spellings borrow source scratch
  * until the caller has normalized them; only the retained identity is bounded
  * by the CWD pool. Runtime-dependent tilde expansion remains unknown. */
-static SHELL_NONNULL(1, 2) const
-    char *decode_static_cwd_operand(const dep_token_t *tok, char *local,
-                                    size_t local_size) {
+static SHELL_NONNULL(1) const
+    char *decode_static_cwd_operand(const dep_token_t *tok) {
   shell_source_word_expansion_t expansion = shell_source_word_expansion(
       tok->start, tok->len, SHELL_SOURCE_WORD_ARGUMENT);
   if (expansion.dynamic || expansion.leading_tilde)
@@ -3358,9 +3357,10 @@ static SHELL_NONNULL(1, 2) const
           SHELL_PROCESS_OK ||
       decoded_length == 0 || decoded_length == SIZE_MAX)
     return NULL;
-  char *destination = decoded_length < local_size
-                          ? local
-                          : shell_source_scratch_take(decoded_length + 1);
+  char *destination =
+      decoded_length < SHELL_DEP_CWD_BUF_SIZE
+          ? shell_source_stack_push(decoded_length + 1, _Alignof(char))
+          : shell_source_scratch_take(decoded_length + 1);
   if (!destination)
     return NULL;
   size_t written = 0;
@@ -3601,7 +3601,7 @@ static uint32_t prescan_heredocs(const char *cmd, size_t cmd_len,
   uint32_t span_count;
   (void)shell_tokenizer_collect_heredoc_body_spans(cmd, (uint32_t)cmd_len,
                                                    spans, SHELL_MAX_SUBCOMMANDS,
-                                                   &span_count, false, 0);
+                                                   &span_count, false, 0, NULL);
   uint32_t next = 0, range = 0;
   for (uint32_t h = 0; h < hcount; h++) {
     heredoc_info_t *hd = &heredocs[h];
@@ -4125,19 +4125,19 @@ struct dep_fd_imports {
   /* IFS expansion facts inherited by a nested execution scope. */
   uint32_t ifs;
   uint32_t path_count;
-  uint32_t path_ifs[SHELL_DEP_MAX_NODES];
-  /* Each imported path's occupancy, when an allocation on it needed one. */
-  shell_fd_partition_t path_process_domain[SHELL_DEP_MAX_NODES];
-  bool path_process_domain_present[SHELL_DEP_MAX_NODES];
   /* Standard streams the child's capture pipe replaces (bit per fd). */
   uint8_t process_capture_mask;
   /* The parent's construction journal, and its versions on each path. They
    * outlive this recursive parse, including its final replay. NULL for a
    * root parse. */
   const dep_route_journal_t *scalar_journal;
-  dep_route_state_t path_state[SHELL_DEP_MAX_NODES];
   /* Synchronous command substitutions return inherited observations. */
   bool observe_return;
+  uint32_t path_ifs[SHELL_DEP_MAX_NODES];
+  /* Each imported path's occupancy, when an allocation on it needed one. */
+  shell_fd_partition_t path_process_domain[SHELL_DEP_MAX_NODES];
+  bool path_process_domain_present[SHELL_DEP_MAX_NODES];
+  dep_route_state_t path_state[SHELL_DEP_MAX_NODES];
 };
 
 typedef struct {
@@ -4180,19 +4180,19 @@ typedef struct {
 } dep_process_route_t;
 
 typedef struct {
-  dep_process_route_t entries[SHELL_DEP_MAX_EDGES * 2];
-  dep_process_guard_t guards[SHELL_DEP_MAX_EDGES * 2];
-  shell_avl_node_t guard_index[SHELL_DEP_MAX_EDGES * 2];
-  uint32_t guard_root, guard_count;
+  dep_process_route_t *entries;
+  dep_process_guard_t *guards;
+  shell_avl_node_t *guard_index;
+  uint32_t guard_root, guard_count, guard_capacity;
   /* One-based owner-local chains. Appending a route never requires a search;
    * snapshot cursors consume only the newly installed operations. */
-  uint32_t first[SHELL_DEP_MAX_NODES];
-  uint32_t last[SHELL_DEP_MAX_NODES];
+  uint32_t *first;
+  uint32_t *last;
   /* Prepared once from observations within each temporary-end lifetime. */
-  bool track[SHELL_DEP_MAX_NODES];
-  bool tracking_decided[SHELL_DEP_MAX_NODES];
-  uint16_t observed_low[SHELL_DEP_MAX_NODES];
-  uint32_t count;
+  bool *track;
+  bool *tracking_decided;
+  uint16_t *observed_low;
+  uint32_t count, entry_capacity;
   bool private_edges;
 } dep_process_route_map_t;
 
@@ -4261,27 +4261,20 @@ enum {
 #define DEP_EXTERNAL_USE_CAPACITY                                              \
   (3 * SHELL_DEP_MAX_NODES + 2 * SHELL_DEP_MAX_EDGES)
 typedef struct {
-  dep_cwd_index_t cwd_index;
   /* Inherited boundary uses stay symbolic until the root graph is complete.
    * Child joins remap owners, never duplicate full-command FD resources. */
-  dep_stream_use_t external_uses[DEP_EXTERNAL_USE_CAPACITY];
-  shell_avl_node_t external_index[DEP_EXTERNAL_USE_CAPACITY];
   uint32_t external_root;
   uint32_t external_use_count;
-  dep_stream_use_t capture_uses[SHELL_DEP_MAX_EDGES];
-  shell_avl_node_t capture_index[SHELL_DEP_MAX_EDGES];
   uint32_t capture_root;
   uint32_t capture_use_count;
-  dep_stream_use_t pipe_uses[SHELL_DEP_MAX_EDGES];
-  shell_avl_node_t pipe_index[SHELL_DEP_MAX_EDGES];
   uint32_t pipe_root;
   uint32_t pipe_use_count;
   bool may_have_prunable_endpoints;
   /* Semantic expansion facts, independent of effective descriptor edges.
    * Child joins and endpoint compaction use the same node mapping as streams.
-   * Recursive results live in the existing caller-owned workspace. */
-  uint8_t unresolved_paths[SHELL_DEP_MAX_NODES];
-  /* Completed child-shell status, consumed before its stream slot is reused. */
+   * The flags live on the traversal stack through the parent join. */
+  uint8_t *unresolved_paths;
+  /* The parent consumes this status at the join. */
   uint8_t status;
   /* Derived during existing parsing, never from graph node count. Blank
    * substitutions preserve status; comment-only $() does too, but comment-only
@@ -4292,31 +4285,37 @@ typedef struct {
   bool has_bash_candidate;
   /* Private join metadata: public graph edges remain the sole externally
    * visible representation of inherited descriptor byte flow. */
-  dep_fd_imports_t fd_imports;
-  dep_fd_import_use_t fd_import_uses[SHELL_DEP_MAX_EDGES];
-  shell_avl_node_t fd_import_use_index[SHELL_DEP_MAX_EDGES];
   uint32_t fd_import_use_count;
   uint32_t fd_import_use_root;
   /* Shared scratch is used only between a completed child parse and its join.
    * Recursive parsing therefore never needs to retain another join plan. */
   struct dep_import_join *join;
-  /* The first CWD entry of a recursive graph is copied from its immediate
+  /* The first CWD entry of a nested graph is copied from its immediate
    * parent's installed pool. The parent pool remains fixed in place until
    * this child is joined. Loop graph construction may also supply the already
    * installed root identity after parsing its first segment. */
   const char *inherited_cwd;
-  /* Parse depth of the graph these streams belong to. */
+  /* Nesting depth of the graph these streams belong to. */
   uint32_t depth;
+  /* Only populated rows of the following tables survive suspension. */
+  dep_cwd_index_t cwd_index;
+  dep_fd_imports_t fd_imports;
+  dep_stream_use_t external_uses[DEP_EXTERNAL_USE_CAPACITY];
+  shell_avl_node_t external_index[DEP_EXTERNAL_USE_CAPACITY];
+  dep_stream_use_t capture_uses[SHELL_DEP_MAX_EDGES];
+  shell_avl_node_t capture_index[SHELL_DEP_MAX_EDGES];
+  dep_stream_use_t pipe_uses[SHELL_DEP_MAX_EDGES];
+  shell_avl_node_t pipe_index[SHELL_DEP_MAX_EDGES];
+  dep_fd_import_use_t fd_import_uses[SHELL_DEP_MAX_EDGES];
+  shell_avl_node_t fd_import_use_index[SHELL_DEP_MAX_EDGES];
 } dep_subgraph_streams_t;
 
-/* Recursive parses need their graph and deferred-stream result concurrently
- * while the parent joins them. Keep one bounded slot per nesting level in the
- * caller-owned evaluation workspace rather than multiplying large automatic
- * objects (and sanitizer redzones) on the C call stack. */
+/* The child graph and its stream metadata remain live until the parent join.
+ * Loop segments reuse the same result layout. */
 typedef struct {
   shell_dep_graph_t graph;
   dep_subgraph_streams_t streams;
-} dep_recursive_parse_t;
+} dep_nested_graph_result_t;
 
 /* Portable predicates over scalar presence, never journal-local roots: value
  * is the presence a child observed for the named variable fd. Clauses are
@@ -4465,6 +4464,8 @@ typedef struct {
   dep_process_route_map_t *process_routes;
   dep_route_workspace_t *workspace;
   dep_snapshot_frame_t *snapshot;
+  /* NULL for a segment that borrows the loop planner's tables. */
+  dep_nested_graph_result_t *child_result;
   const shell_dep_word_resolver_t *resolver;
   uint8_t *unresolved_paths;
 } dep_parse_context_t;
@@ -5640,43 +5641,44 @@ typedef struct {
 } dep_fd_flow_t;
 
 typedef struct {
-  dep_fd_flow_t scope[SHELL_MAX_GROUPS + 1];
-  dep_fd_flow_t entry[DEP_EXECUTION_EVENT_CAPACITY];
-  dep_route_state_t selected[DEP_EXECUTION_EVENT_CAPACITY];
-  dep_fd_flow_t setup_failure[SHELL_MAX_GROUPS];
+  dep_fd_flow_t *scope;
+  dep_fd_flow_t *entry;
+  dep_route_state_t *selected;
+  dep_fd_flow_t *setup_failure;
   /* Per `if` group, while its lists are walked (dep_fd_branch_enter): the
    * failed outcome of the latest condition, parked for the list that runs on
    * failure, and the outcomes of the `then` lists already finished. if_section
    * is the list of its latest event, a shell_range_t role and arm. */
-  dep_fd_flow_t if_failure[SHELL_MAX_GROUPS];
-  dep_fd_flow_t if_exit[SHELL_MAX_GROUPS];
-  uint8_t if_section[SHELL_MAX_GROUPS][2];
-  uint32_t pipeline_event[SHELL_MAX_GROUPS + 1];
+  dep_fd_flow_t *if_failure;
+  dep_fd_flow_t *if_exit;
+  uint8_t (*if_section)[2];
+  uint32_t *pipeline_event;
   uint32_t input_unit;
-  dep_fd_flow_t async_entry[DEP_EXECUTION_EVENT_CAPACITY];
+  dep_fd_flow_t *async_entry;
 } dep_fd_stream_t;
 
 /* Private status cursor over the existing execution events. Group completion
  * replaces its provisional status with its body's final AND-OR result. Empty
  * stages stay unknown; no source or graph rescanning is needed. */
 typedef struct {
-  uint8_t status[DEP_EXECUTION_EVENT_CAPACITY];
-  uint8_t execution[DEP_EXECUTION_EVENT_CAPACITY];
-  uint8_t scoped_execution[DEP_EXECUTION_EVENT_CAPACITY];
-  uint8_t entry_status[DEP_EXECUTION_EVENT_CAPACITY];
-  shell_dep_edge_type_t entry_connector[DEP_EXECUTION_EVENT_CAPACITY];
-  uint8_t async_entry_status[DEP_EXECUTION_EVENT_CAPACITY];
-  uint32_t last[SHELL_MAX_GROUPS + 1];
-  uint32_t group_event[SHELL_MAX_GROUPS];
-  uint32_t active[SHELL_MAX_GROUPS];
+  uint8_t *status;
+  uint8_t *execution;
+  uint8_t *scoped_execution;
+  uint8_t *entry_status;
+  shell_dep_edge_type_t *entry_connector;
+  uint8_t *async_entry_status;
+  uint32_t *last;
+  uint32_t *group_event;
+  uint32_t *active;
   /* Per `if` group: the statuses its finished `then` and `else` lists
    * returned, the list its latest event is in (shell_range_role_t, arm), and
    * one more than the index of the last event of its most recent condition.
    * The group returns the union of the first, plus success when no list ran. */
-  uint8_t if_exit[SHELL_MAX_GROUPS];
-  uint8_t if_section[SHELL_MAX_GROUPS][2];
-  uint32_t if_condition[SHELL_MAX_GROUPS];
+  uint8_t *if_exit;
+  uint8_t (*if_section)[2];
+  uint32_t *if_condition;
   uint32_t depth, cursor;
+  uint32_t event_capacity, event_slot_capacity, group_capacity;
 } dep_control_stream_t;
 
 /* Original edges are immutable during effective-route resolution. Build
@@ -5700,59 +5702,202 @@ struct dep_snapshot_frame {
    * which a later expansion may reveal (dep_mark_phase_diagnostic), is
    * reported. capture states are collection roots. */
   dep_diagnostics_t diagnostics;
-  dep_route_state_t capture[SHELL_DEP_MAX_NODES];
+  dep_route_state_t *capture;
   /* Construction's interpretation of each event, for publication: its entry
    * after read capture and assignment-phase stdin, its executed state, its
    * timer report state, and its enclosing scope's flow after it finished. And
    * of each group at its completion: its scope and setup-failure flows before
    * completion, and its parent scope's flow after. Collection roots. */
-  dep_route_state_t event_entry[DEP_EXECUTION_EVENT_CAPACITY];
-  dep_route_state_t event_executed[DEP_EXECUTION_EVENT_CAPACITY];
-  dep_route_state_t event_report[DEP_EXECUTION_EVENT_CAPACITY];
-  dep_fd_flow_t event_scope[DEP_EXECUTION_EVENT_CAPACITY];
-  dep_fd_flow_t group_scope[SHELL_MAX_GROUPS];
-  dep_fd_flow_t group_failure[SHELL_MAX_GROUPS];
-  dep_fd_flow_t group_parent[SHELL_MAX_GROUPS];
+  dep_route_state_t *event_entry;
+  dep_route_state_t *event_executed;
+  dep_route_state_t *event_report;
+  dep_fd_flow_t *event_scope;
+  dep_fd_flow_t *group_scope;
+  dep_fd_flow_t *group_failure;
+  dep_fd_flow_t *group_parent;
   /* Append-only construction edges are indexed once across all owners.
    * One-based links let the frame's zero initialization represent empty lists.
    */
   uint32_t edge_cursor;
-  uint32_t io_head[SHELL_DEP_MAX_NODES], io_tail[SHELL_DEP_MAX_NODES];
-  uint32_t io_next[SHELL_DEP_MAX_EDGES];
-  dep_ordered_owner_t owners[DEP_EXECUTION_EVENT_CAPACITY];
-  uint32_t previous_same_scope[DEP_EXECUTION_EVENT_CAPACITY];
-  uint32_t event_index[DEP_EXECUTION_EVENT_CAPACITY];
+  uint32_t *io_head, *io_tail;
+  uint32_t *io_next;
+  dep_ordered_owner_t *owners;
+  uint32_t *previous_same_scope;
+  uint32_t *event_index;
   uint32_t owner_count;
   uint32_t cursor;
-  uint32_t persistent[SHELL_MAX_GROUPS + 1];
-  dep_redirect_frame_t redirect_frames[SHELL_MAX_GROUPS];
+  uint32_t *persistent;
+  /* Construction-only, with one entry per parsed group. */
+  dep_redirect_frame_t *redirect_frames;
   dep_control_stream_t control;
-  uint8_t local_execution[SHELL_DEP_MAX_NODES];
-  uint8_t execution[SHELL_DEP_MAX_NODES];
+  uint8_t *local_execution;
+  uint8_t *execution;
   uint32_t current_table;
   uint32_t current_owner;
-  uint32_t cached_entry[SHELL_DEP_MAX_NODES];
-  uint32_t prepared_source[SHELL_DEP_MAX_NODES];
-  uint32_t active_groups[SHELL_MAX_GROUPS];
+  uint32_t *cached_entry;
+  uint32_t *prepared_source;
+  uint32_t *active_groups;
   uint32_t active_group_count;
   bool initialized;
   bool control_initialized;
   dep_fd_stream_t fd_stream;
-  uint32_t cwd_groups[SHELL_MAX_GROUPS];
+  uint32_t *cwd_groups;
   uint32_t cwd_depth;
-  dep_cwd_flow_t cwd_scope[SHELL_MAX_GROUPS + 1];
+  dep_cwd_flow_t *cwd_scope;
   /* The working-directory counterpart of dep_fd_stream_t's `if` state. */
-  dep_cwd_flow_t cwd_if_failure[SHELL_MAX_GROUPS];
-  dep_cwd_flow_t cwd_if_exit[SHELL_MAX_GROUPS];
-  uint8_t cwd_if_section[SHELL_MAX_GROUPS][2];
-  dep_cwd_flow_t cwd_entry[DEP_EXECUTION_EVENT_CAPACITY];
-  dep_cwd_flow_t async_cwd_entry[DEP_EXECUTION_EVENT_CAPACITY];
+  dep_cwd_flow_t *cwd_if_failure;
+  dep_cwd_flow_t *cwd_if_exit;
+  uint8_t (*cwd_if_section)[2];
+  dep_cwd_flow_t *cwd_entry;
+  dep_cwd_flow_t *async_cwd_entry;
   /* Biased source event of each scope's current pipeline entry. All stages
    * share its selected CWD and skipped alternatives; no stage-chain walks. */
-  uint32_t cwd_pipeline_event[SHELL_MAX_GROUPS + 1];
+  uint32_t *cwd_pipeline_event;
   uint32_t cwd_input_unit;
   bool cwd_initialized;
+  uint32_t node_capacity, edge_capacity, group_capacity;
+  uint32_t event_capacity, event_slot_capacity;
 };
+
+static void *dep_snapshot_array(size_t count, size_t element_size,
+                                size_t alignment) {
+  if (!count)
+    return NULL;
+  if (count > SIZE_MAX / element_size)
+    return NULL;
+  size_t bytes = count * element_size;
+  void *array = shell_source_stack_push(bytes, alignment);
+  if (array)
+    memset(array, 0, bytes);
+  return array;
+}
+
+static SHELL_NONNULL(1) bool dep_process_route_map_allocate(
+    dep_process_route_map_t *map, uint32_t node_capacity,
+    uint32_t edge_capacity, size_t source_length) {
+  memset(map, 0, sizeof(*map));
+  size_t source_bound =
+      source_length > UINT32_MAX / 2 ? UINT32_MAX : source_length * 2;
+  uint32_t edge_bound =
+      edge_capacity > UINT32_MAX / 2 ? UINT32_MAX : edge_capacity * 2;
+  map->entry_capacity =
+      (uint32_t)(source_bound < edge_bound ? source_bound : edge_bound);
+  map->guard_capacity =
+      (uint32_t)(source_length < edge_bound ? source_length : edge_bound);
+  map->entries = dep_snapshot_array(map->entry_capacity, sizeof(*map->entries),
+                                    _Alignof(max_align_t));
+  map->guards = dep_snapshot_array(map->guard_capacity, sizeof(*map->guards),
+                                   _Alignof(max_align_t));
+  map->guard_index = dep_snapshot_array(
+      map->guard_capacity, sizeof(*map->guard_index), _Alignof(max_align_t));
+  map->first = dep_snapshot_array(node_capacity, sizeof(*map->first),
+                                  _Alignof(max_align_t));
+  map->last = dep_snapshot_array(node_capacity, sizeof(*map->last),
+                                 _Alignof(max_align_t));
+  map->track = dep_snapshot_array(node_capacity, sizeof(*map->track),
+                                  _Alignof(max_align_t));
+  map->tracking_decided = dep_snapshot_array(
+      node_capacity, sizeof(*map->tracking_decided), _Alignof(max_align_t));
+  map->observed_low = dep_snapshot_array(
+      node_capacity, sizeof(*map->observed_low), _Alignof(max_align_t));
+  return (!map->entry_capacity || map->entries) &&
+         (!map->guard_capacity || (map->guards && map->guard_index)) &&
+         (!node_capacity || (map->first && map->last && map->track &&
+                             map->tracking_decided && map->observed_low));
+}
+
+static SHELL_NONNULL(1, 2) bool dep_snapshot_frame_allocate(
+    dep_snapshot_frame_t *frame, const shell_parse_result_t *fast,
+    uint32_t node_capacity, uint32_t edge_capacity) {
+  memset(frame, 0, sizeof(*frame));
+  frame->node_capacity = node_capacity;
+  frame->edge_capacity = edge_capacity;
+  frame->group_capacity = fast->group_count;
+  frame->event_capacity = fast->group_count + fast->count;
+  frame->event_slot_capacity = SHELL_MAX_GROUPS + fast->count;
+
+#define DEP_SNAPSHOT_ARRAY(field, count)                                       \
+  do {                                                                         \
+    frame->field = dep_snapshot_array((count), sizeof(*frame->field),          \
+                                      _Alignof(max_align_t));                  \
+    if ((count) && !frame->field)                                              \
+      return false;                                                            \
+  } while (0)
+  DEP_SNAPSHOT_ARRAY(capture, node_capacity);
+  DEP_SNAPSHOT_ARRAY(event_entry, frame->event_slot_capacity);
+  DEP_SNAPSHOT_ARRAY(event_executed, frame->event_slot_capacity);
+  DEP_SNAPSHOT_ARRAY(event_report, frame->event_slot_capacity);
+  DEP_SNAPSHOT_ARRAY(event_scope, frame->event_slot_capacity);
+  DEP_SNAPSHOT_ARRAY(group_scope, fast->group_count);
+  DEP_SNAPSHOT_ARRAY(group_failure, fast->group_count);
+  DEP_SNAPSHOT_ARRAY(group_parent, fast->group_count);
+  DEP_SNAPSHOT_ARRAY(io_head, node_capacity);
+  DEP_SNAPSHOT_ARRAY(io_tail, node_capacity);
+  DEP_SNAPSHOT_ARRAY(io_next, edge_capacity);
+  DEP_SNAPSHOT_ARRAY(owners, frame->event_capacity);
+  DEP_SNAPSHOT_ARRAY(previous_same_scope, frame->event_capacity);
+  DEP_SNAPSHOT_ARRAY(event_index, frame->event_slot_capacity);
+  DEP_SNAPSHOT_ARRAY(persistent, fast->group_count + 1);
+  DEP_SNAPSHOT_ARRAY(local_execution, node_capacity);
+  DEP_SNAPSHOT_ARRAY(execution, node_capacity);
+  DEP_SNAPSHOT_ARRAY(cached_entry, node_capacity);
+  DEP_SNAPSHOT_ARRAY(prepared_source, node_capacity);
+  DEP_SNAPSHOT_ARRAY(active_groups, fast->group_count);
+  DEP_SNAPSHOT_ARRAY(cwd_groups, fast->group_count);
+  DEP_SNAPSHOT_ARRAY(cwd_scope, fast->group_count + 1);
+  DEP_SNAPSHOT_ARRAY(cwd_if_failure, fast->group_count);
+  DEP_SNAPSHOT_ARRAY(cwd_if_exit, fast->group_count);
+  DEP_SNAPSHOT_ARRAY(cwd_if_section, fast->group_count);
+  DEP_SNAPSHOT_ARRAY(cwd_entry, frame->event_slot_capacity);
+  DEP_SNAPSHOT_ARRAY(async_cwd_entry, frame->event_slot_capacity);
+  DEP_SNAPSHOT_ARRAY(cwd_pipeline_event, fast->group_count + 1);
+#undef DEP_SNAPSHOT_ARRAY
+
+  dep_control_stream_t *control = &frame->control;
+  control->event_capacity = frame->event_capacity;
+  control->event_slot_capacity = frame->event_slot_capacity;
+  control->group_capacity = frame->group_capacity;
+#define DEP_CONTROL_ARRAY(field, count)                                        \
+  do {                                                                         \
+    control->field = dep_snapshot_array((count), sizeof(*control->field),      \
+                                        _Alignof(max_align_t));                \
+    if ((count) && !control->field)                                            \
+      return false;                                                            \
+  } while (0)
+  DEP_CONTROL_ARRAY(status, control->event_capacity);
+  DEP_CONTROL_ARRAY(execution, control->event_capacity);
+  DEP_CONTROL_ARRAY(scoped_execution, control->event_capacity);
+  DEP_CONTROL_ARRAY(entry_status, control->event_capacity);
+  DEP_CONTROL_ARRAY(entry_connector, control->event_capacity);
+  DEP_CONTROL_ARRAY(async_entry_status, control->event_slot_capacity);
+  DEP_CONTROL_ARRAY(last, control->group_capacity + 1);
+  DEP_CONTROL_ARRAY(group_event, control->group_capacity);
+  DEP_CONTROL_ARRAY(active, control->group_capacity);
+  DEP_CONTROL_ARRAY(if_exit, control->group_capacity);
+  DEP_CONTROL_ARRAY(if_section, control->group_capacity);
+  DEP_CONTROL_ARRAY(if_condition, control->group_capacity);
+#undef DEP_CONTROL_ARRAY
+
+  dep_fd_stream_t *fd = &frame->fd_stream;
+#define DEP_FD_STREAM_ARRAY(field, count)                                      \
+  do {                                                                         \
+    fd->field = dep_snapshot_array((count), sizeof(*fd->field),                \
+                                   _Alignof(max_align_t));                     \
+    if ((count) && !fd->field)                                                 \
+      return false;                                                            \
+  } while (0)
+  DEP_FD_STREAM_ARRAY(scope, frame->group_capacity + 1);
+  DEP_FD_STREAM_ARRAY(entry, frame->event_slot_capacity);
+  DEP_FD_STREAM_ARRAY(selected, frame->event_slot_capacity);
+  DEP_FD_STREAM_ARRAY(setup_failure, frame->group_capacity);
+  DEP_FD_STREAM_ARRAY(if_failure, frame->group_capacity);
+  DEP_FD_STREAM_ARRAY(if_exit, frame->group_capacity);
+  DEP_FD_STREAM_ARRAY(if_section, frame->group_capacity);
+  DEP_FD_STREAM_ARRAY(pipeline_event, frame->group_capacity + 1);
+  DEP_FD_STREAM_ARRAY(async_entry, frame->event_slot_capacity);
+#undef DEP_FD_STREAM_ARRAY
+  return true;
+}
 
 enum {
   DEP_LOOP_WORD_CACHE_CAPACITY =
@@ -5795,6 +5940,50 @@ typedef struct {
   dep_loop_recent_argument_t recent[DEP_LOOP_RECENT_ARGUMENTS];
 } dep_loop_word_cache_t;
 
+typedef struct {
+  uint32_t position, fd;
+} dep_low_observation_t;
+
+typedef struct {
+  uint32_t fds[DEP_ROUTE_OPERATION_CAPACITY];
+  bool required[DEP_ROUTE_OPERATION_CAPACITY];
+  shell_avl_node_t index[DEP_ROUTE_OPERATION_CAPACITY];
+  uint32_t root, count;
+  /* Root-only collection borrows the final-route journal's inventory until
+   * construction copies it into the snapshot journal. Recursive inspections
+   * reuse that prepared inventory and leave this pointer NULL. This keeps the
+   * node/token-sized table out of every recursive parser stack frame. */
+  dep_read_observations_t *read_observations;
+  dep_test_programs_t *tests;
+  /* Source positions of descriptor-sensitive operations, including nested
+   * bodies. Sort once, then query command/group lifetimes by lower bound. */
+  uint32_t positions[DEP_ROUTE_OPERATION_CAPACITY];
+  uint32_t position_count;
+  dep_low_observation_t low[DEP_ROUTE_OPERATION_CAPACITY];
+  uint32_t low_count;
+  bool overflow;
+  bool named_fds;
+  bool has_process;
+  bool named_closes;
+  bool scratch_observable;
+  const char *pending_operand;
+  uint32_t pending_destination;
+  const char *source;
+  size_t source_length;
+} dep_observable_inventory_t;
+
+/* The parser and descriptor inventory fill fixed-capacity tables. Once
+ * construction starts, only parsed ranges and sorted observations are live. */
+typedef struct {
+  shell_parse_result_t fast;
+  dep_observable_inventory_t inventory;
+} dep_graph_scan_t;
+
+typedef struct {
+  dep_nested_graph_result_t first, second;
+  dep_graph_scan_t scan;
+} dep_graph_buffers_t;
+
 /* The effective-route pass needs the final descriptor view for every graph
  * owner while it materializes routes, but it must neither reserve this bound
  * on every caller stack nor allocate it implicitly. Callers provide one
@@ -5806,7 +5995,16 @@ struct dep_route_workspace {
   dep_loop_word_cache_t loop_words;
   /* Cache as many spans as can be reached twice within the stage limit.
    * If one-off spans fill the cache first, parse later spans on demand. */
-  shell_dep_for_plan_t loop_segment_plans[DEP_SCRIPT_UNROLL_LIMIT / 2];
+  union {
+    shell_dep_for_plan_t loop_segment_plans[DEP_SCRIPT_UNROLL_LIMIT / 2];
+    /* Ordinary graphs never lower loop segments. A parent and its child
+     * need distinct results through their join. Deeper walks save live
+     * rows before reusing the older result. */
+    dep_graph_buffers_t graph_buffers;
+  };
+  _Static_assert(sizeof(dep_graph_buffers_t) <=
+                     sizeof(shell_dep_for_plan_t[DEP_SCRIPT_UNROLL_LIMIT / 2]),
+                 "graph buffers must fit the space the loop plans reserve");
   /* Planning retains non-command effects and segment placeholders. The
    * publication pass expands each placeholder into reached command ops. */
   shell_sair_operation_t loop_plan_ops[SHELL_SAIR_MAX_OPERATIONS];
@@ -5836,11 +6034,13 @@ struct dep_route_workspace {
   /* The evaluation's one interpretation: construction, which the final walk
    * publishes. Reset by the root parse; recursive parses checkpoint it. */
   dep_route_journal_t journal;
-  dep_snapshot_frame_t snapshot_frames[DEP_PARSE_DEPTH_LIMIT + 1];
-  /* One additional slot receives the rejected parse that exceeds the public
-   * nesting limit. Index zero is unused because the root graph is caller
-   * storage. */
-  dep_recursive_parse_t recursive[DEP_PARSE_DEPTH_LIMIT + 2];
+  /* The root task's construction frame. Its tables borrow traversal storage
+   * and end with the parse: final resolution inside the root body is the
+   * last reader, and the driver clears the frame when construction ends.
+   * Nested tasks own separate pushed frames. */
+  dep_snapshot_frame_t root_snapshot;
+  /* Loop segments are analyzed serially and reuse one complete result. */
+  dep_nested_graph_result_t segment_parse;
   dep_snapshot_source_t snapshot_sources[SHELL_DEP_MAX_NODES];
   uint32_t snapshot_source_count;
   /* Publication visits each owner's uses (dep_owner_use_t), never the
@@ -5981,37 +6181,26 @@ bool shell_dep_resolved_workspace_size(size_t command_length,
   return true;
 }
 
-/* limits owns the validated workspace inherited from the root parse. The
- * requested depth is in [1, DEP_PARSE_DEPTH_LIMIT + 1]; the last slot is used
- * only to return the documented over-depth parse error atomically. */
-static SHELL_NONNULL(1) dep_recursive_parse_t *dep_recursive_parse_prepare(
-    const shell_dep_limits_t *limits, uint32_t depth) {
-  dep_route_workspace_t *workspace = limits->workspace;
-  dep_recursive_parse_t *frame = &workspace->recursive[depth];
-  /* The raw constructor initializes graph counts, active node/edge fields,
-   * CWD entries and stream journals. Only the import table is prepared by
-   * callers before that constructor. Leave unused capacity untouched. */
-  memset(&frame->streams.fd_imports, 0, sizeof(frame->streams.fd_imports));
-  return frame;
+static SHELL_NONNULL(1) bool dep_subgraph_streams_storage_init(
+    dep_subgraph_streams_t *streams, uint32_t node_capacity) {
+  streams->unresolved_paths = dep_snapshot_array(
+      node_capacity, sizeof(*streams->unresolved_paths), _Alignof(max_align_t));
+  return !node_capacity || streams->unresolved_paths;
 }
 
-/* Recursive callers build inherited descriptor facts directly in the child
- * stream's import table. Preserve that one field while clearing the child's
- * output journals; non-aliasing root callers retain the ordinary copy-in
- * contract. */
-static SHELL_NONNULL(1) void dep_subgraph_streams_begin(
+/* Reset the journal counts and roots, leaving unused rows untouched. A
+ * substitution already holds its imports in place. A root has none. */
+static SHELL_NONNULL(1) void dep_subgraph_streams_reset(
     dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports) {
-  if (imports == &streams->fd_imports) {
-    const size_t imports_begin = offsetof(dep_subgraph_streams_t, fd_imports);
-    const size_t imports_end = imports_begin + sizeof(streams->fd_imports);
-    memset(streams, 0, imports_begin);
-    memset((char *)streams + imports_end, 0, sizeof(*streams) - imports_end);
-    streams->status = DEP_STATUS_MAY_SUCCEED;
-    return;
-  }
-  memset(streams, 0, sizeof(*streams));
+  uint8_t *unresolved_paths = streams->unresolved_paths;
+  memset(streams, 0, offsetof(dep_subgraph_streams_t, cwd_index));
+  streams->unresolved_paths = unresolved_paths;
   streams->status = DEP_STATUS_MAY_SUCCEED;
-  if (imports)
+  streams->cwd_index.root = streams->cwd_index.count = 0;
+  streams->cwd_index.ancestor_root = streams->cwd_index.ancestor_count = 0;
+  if (!imports)
+    streams->fd_imports = (dep_fd_imports_t){0};
+  else if (imports != &streams->fd_imports)
     streams->fd_imports = *imports;
 }
 
@@ -6211,6 +6400,25 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_record_stream_use(
   if (match == candidate)
     uses[(*count)++] = key;
   return true;
+}
+
+typedef enum {
+  DEP_RETAIN_CAPTURE,
+  DEP_RETAIN_PIPE,
+} dep_retained_stream_t;
+
+static SHELL_NONNULL(1) bool dep_record_retained_stream_use(
+    dep_subgraph_streams_t *streams, dep_retained_stream_t retained,
+    uint32_t owner, dep_fd_ref_t fd, dep_fd_access_t access, uint32_t anchor) {
+  return retained == DEP_RETAIN_CAPTURE
+             ? dep_record_stream_use(
+                   streams->capture_uses, &streams->capture_use_count,
+                   streams->capture_index, &streams->capture_root, owner, fd,
+                   access, anchor)
+             : dep_record_stream_use(streams->pipe_uses,
+                                     &streams->pipe_use_count,
+                                     streams->pipe_index, &streams->pipe_root,
+                                     owner, fd, access, anchor);
 }
 
 static SHELL_NONNULL(1) bool dep_record_actual_capture(
@@ -8604,6 +8812,12 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
         shell_conditional_t condition = shell_conditional_parse(
             context->cmd, context->cmd_len,
             context->fast->cmds[context->node_range[owner]].start);
+        /* The program indexes the tree by its root; only a complete tree
+         * parsed with traversal storage has one inside its node table. */
+        if (shell_source_allocation_failed())
+          return SHELL_DEP_EWORKSPACE;
+        if (condition.frame != SHELL_CONDITIONAL_COMPLETE)
+          return SHELL_DEP_ETRUNC;
         source->test = shell_source_scratch_take_array(
             1, sizeof(*source->test), _Alignof(shell_test_program_t));
         if (!source->test)
@@ -9516,27 +9730,9 @@ static SHELL_NONNULL(1, 2) bool dep_observation_remember(
  * as explicit empty entries. No child scans the root's read-name inventory.
  * Argument capture calls this before option validation, so early failures
  * retain their entry dependencies as well as successful descriptor queries. */
-static SHELL_NONNULL(1, 2) bool dep_observation_require(
+static SHELL_NONNULL(1, 2) bool dep_observation_require_root(
     dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t fd,
     unsigned roles) {
-  dep_route_set_t scope =
-      dep_fd_raw_fact(state, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
-                      DEP_FD_ACCESS_PRIVATE_SCOPE);
-  if (!scope.count)
-    return true;
-  if (scope.routes[0].value != UINT32_MAX) {
-    dep_fd_ref_t event = dep_fd_numeric(scope.routes[0].value - 1);
-    dep_route_set_t origin =
-        dep_fd_raw_fact(state, journal, event, DEP_FD_ACCESS_PRIVATE_ENTRY);
-    dep_route_state_t parent = dep_route_state_single(origin.routes[0].value);
-    if (!dep_observation_require(&parent, journal, fd, roles))
-      return false;
-    if (parent.root == origin.routes[0].value)
-      return true;
-    origin.routes[0].value = parent.root;
-    return dep_route_state_store_access(state, journal, event,
-                                        DEP_FD_ACCESS_PRIVATE_ENTRY, origin);
-  }
   const dep_fd_access_t accesses[] = {
       DEP_FD_ACCESS_READ_ARGUMENT, DEP_FD_ACCESS_SELECTOR, DEP_FD_ACCESS_READ,
       DEP_FD_ACCESS_VARIABLE_PRESENCE};
@@ -9589,6 +9785,68 @@ static SHELL_NONNULL(1, 2) bool dep_observation_require(
       return false;
   }
   return true;
+}
+
+typedef struct dep_observation_frame {
+  struct dep_observation_frame *next;
+  shell_source_stack_mark_t mark;
+  dep_route_state_t state;
+  dep_route_set_t origin;
+  dep_fd_ref_t event;
+} dep_observation_frame_t;
+
+static SHELL_NONNULL(1, 2) bool dep_observation_require(
+    dep_route_state_t *state, dep_route_journal_t *journal, dep_fd_ref_t fd,
+    unsigned roles) {
+  shell_source_stack_mark_t root_mark = shell_source_stack_mark();
+  dep_observation_frame_t *frames = NULL;
+  dep_route_state_t current = *state;
+  for (;;) {
+    dep_route_set_t scope =
+        dep_fd_raw_fact(&current, journal, dep_fd_numeric(SHELL_DEP_FD_NONE),
+                        DEP_FD_ACCESS_PRIVATE_SCOPE);
+    if (!scope.count)
+      break;
+    if (scope.routes[0].value == UINT32_MAX) {
+      if (!dep_observation_require_root(&current, journal, fd, roles))
+        goto failed;
+      break;
+    }
+    dep_fd_ref_t event = dep_fd_numeric(scope.routes[0].value - 1);
+    dep_route_set_t origin =
+        dep_fd_raw_fact(&current, journal, event, DEP_FD_ACCESS_PRIVATE_ENTRY);
+    shell_source_stack_mark_t mark = shell_source_stack_mark();
+    dep_observation_frame_t *frame = shell_source_stack_push(
+        sizeof(*frame), _Alignof(dep_observation_frame_t));
+    if (!frame)
+      goto failed;
+    *frame = (dep_observation_frame_t){frames, mark, current, origin, event};
+    frames = frame;
+    current = dep_route_state_single(origin.routes[0].value);
+  }
+  while (frames) {
+    dep_observation_frame_t *frame = frames;
+    if (current.root == frame->origin.routes[0].value) {
+      shell_source_stack_rewind(root_mark);
+      return true;
+    }
+    frame->origin.routes[0].value = current.root;
+    current = frame->state;
+    if (!dep_route_state_store_access(&current, journal, frame->event,
+                                      DEP_FD_ACCESS_PRIVATE_ENTRY,
+                                      frame->origin))
+      goto failed;
+    shell_source_stack_mark_t mark = frame->mark;
+    frames = frame->next;
+    shell_source_stack_rewind(mark);
+  }
+  *state = current;
+  shell_source_stack_rewind(root_mark);
+  return true;
+
+failed:
+  shell_source_stack_rewind(root_mark);
+  return false;
 }
 
 /* Forget completed operands before preparing another decision. Only guards
@@ -11702,8 +11960,27 @@ static SHELL_NONNULL(1, 2) void dep_async_plan_build(
 
 static SHELL_NONNULL(1) void dep_control_stream_initialize(
     dep_control_stream_t *stream) {
-  memset(stream, 0, sizeof(*stream));
-  for (uint32_t scope = 0; scope <= SHELL_MAX_GROUPS; scope++)
+#define DEP_CONTROL_CLEAR(field, capacity)                                     \
+  do {                                                                         \
+    /* A source without groups leaves its per-group tables empty: no storage   \
+     * is allocated for a capacity of zero. */                                 \
+    if (stream->field)                                                         \
+      memset(stream->field, 0, (capacity) * sizeof(*stream->field));           \
+  } while (0)
+  DEP_CONTROL_CLEAR(status, stream->event_capacity);
+  DEP_CONTROL_CLEAR(execution, stream->event_capacity);
+  DEP_CONTROL_CLEAR(scoped_execution, stream->event_capacity);
+  DEP_CONTROL_CLEAR(entry_status, stream->event_capacity);
+  DEP_CONTROL_CLEAR(entry_connector, stream->event_capacity);
+  DEP_CONTROL_CLEAR(async_entry_status, stream->event_slot_capacity);
+  DEP_CONTROL_CLEAR(group_event, stream->group_capacity);
+  DEP_CONTROL_CLEAR(active, stream->group_capacity);
+  DEP_CONTROL_CLEAR(if_exit, stream->group_capacity);
+  DEP_CONTROL_CLEAR(if_section, stream->group_capacity);
+  DEP_CONTROL_CLEAR(if_condition, stream->group_capacity);
+#undef DEP_CONTROL_CLEAR
+  stream->depth = stream->cursor = 0;
+  for (uint32_t scope = 0; scope <= stream->group_capacity; scope++)
     stream->last[scope] = UINT32_MAX;
 }
 
@@ -12358,18 +12635,28 @@ static SHELL_NONNULL(1) bool dep_snapshot_frame_initialize(
   dep_snapshot_frame_t *frame = context->snapshot;
   dep_route_workspace_t *workspace = context->workspace;
   dep_construction_control_initialize(context);
-  for (uint32_t i = 0; i <= SHELL_MAX_GROUPS; i++)
+  for (uint32_t i = 0; i <= frame->group_capacity; i++)
     frame->persistent[i] = UINT32_MAX;
   frame->current_owner = UINT32_MAX;
-  memset(frame->event_entry, 0, sizeof(frame->event_entry));
-  memset(frame->event_executed, 0, sizeof(frame->event_executed));
-  memset(frame->event_report, 0, sizeof(frame->event_report));
-  memset(frame->event_scope, 0, sizeof(frame->event_scope));
-  memset(frame->group_scope, 0, sizeof(frame->group_scope));
-  memset(frame->group_failure, 0, sizeof(frame->group_failure));
-  memset(frame->group_parent, 0, sizeof(frame->group_parent));
+  memset(frame->event_entry, 0,
+         frame->event_slot_capacity * sizeof(*frame->event_entry));
+  memset(frame->event_executed, 0,
+         frame->event_slot_capacity * sizeof(*frame->event_executed));
+  memset(frame->event_report, 0,
+         frame->event_slot_capacity * sizeof(*frame->event_report));
+  memset(frame->event_scope, 0,
+         frame->event_slot_capacity * sizeof(*frame->event_scope));
+  /* A source without groups allocates no per-group tables. */
+  if (frame->group_capacity) {
+    memset(frame->group_scope, 0,
+           frame->group_capacity * sizeof(*frame->group_scope));
+    memset(frame->group_failure, 0,
+           frame->group_capacity * sizeof(*frame->group_failure));
+    memset(frame->group_parent, 0,
+           frame->group_capacity * sizeof(*frame->group_parent));
+  }
 
-  for (uint32_t owner = 0; owner < SHELL_DEP_MAX_NODES; owner++) {
+  for (uint32_t owner = 0; owner < frame->node_capacity; owner++) {
     frame->cached_entry[owner] = UINT32_MAX;
   }
   frame->persistent[0] = dep_snapshot_table_allocate(workspace);
@@ -12389,7 +12676,7 @@ static SHELL_NONNULL(1) bool dep_snapshot_frame_initialize(
   frame->fd_stream.scope[0].state[0] = frame->fd_stream.scope[0].state[1] =
       alternatives;
   frame->diagnostics.count = frame->diagnostics.root = 0;
-  memset(frame->capture, 0, sizeof(frame->capture));
+  memset(frame->capture, 0, frame->node_capacity * sizeof(*frame->capture));
   frame->initialized = true;
   return true;
 }
@@ -14706,38 +14993,6 @@ static int dep_numeric_value_compare(const void *left, const void *right) {
   return a < b ? -1 : a != b;
 }
 
-typedef struct {
-  uint32_t position, fd;
-} dep_low_observation_t;
-
-typedef struct {
-  uint32_t fds[DEP_ROUTE_OPERATION_CAPACITY];
-  bool required[DEP_ROUTE_OPERATION_CAPACITY];
-  shell_avl_node_t index[DEP_ROUTE_OPERATION_CAPACITY];
-  uint32_t root, count;
-  /* Root-only collection borrows the final-route journal's inventory until
-   * construction copies it into the snapshot journal. Recursive inspections
-   * reuse that prepared inventory and leave this pointer NULL. This keeps the
-   * node/token-sized table out of every recursive parser stack frame. */
-  dep_read_observations_t *read_observations;
-  dep_test_programs_t *tests;
-  /* Source positions of descriptor-sensitive operations, including nested
-   * bodies. Sort once, then query command/group lifetimes by lower bound. */
-  uint32_t positions[DEP_ROUTE_OPERATION_CAPACITY];
-  uint32_t position_count;
-  dep_low_observation_t low[DEP_ROUTE_OPERATION_CAPACITY];
-  uint32_t low_count;
-  bool overflow;
-  bool named_fds;
-  bool has_process;
-  bool named_closes;
-  bool scratch_observable;
-  const char *pending_operand;
-  uint32_t pending_destination;
-  const char *source;
-  size_t source_length;
-} dep_observable_inventory_t;
-
 static SHELL_NONNULL(1, 2) void dep_record_fd_observation_position(
     dep_observable_inventory_t *inventory, const char *source) {
   if (inventory->position_count == DEP_ROUTE_OPERATION_CAPACITY) {
@@ -15128,9 +15383,8 @@ static SHELL_NONNULL(1, 3, 4, 5) bool dep_publish_diagnostic_routes(
           streams, use->owner, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE,
           dep_resource_index(route.value));
     } else if (dep_find_local_pipe_index(workspace, route) != UINT32_MAX) {
-      retained = dep_record_stream_use(
-          streams->pipe_uses, &streams->pipe_use_count, streams->pipe_index,
-          &streams->pipe_root, use->owner, dep_fd_numeric(2),
+      retained = dep_record_retained_stream_use(
+          streams, DEP_RETAIN_PIPE, use->owner, dep_fd_numeric(2),
           DEP_FD_ACCESS_WRITE,
           workspace->pipes[dep_find_local_pipe_index(workspace, route)].from);
     } else {
@@ -15387,10 +15641,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) bool dep_publish_read_inputs(
                 workspace->generic_read[pipe->to] &&
                 display.value == pipe->target_fd)
               continue;
-            retained = dep_record_stream_use(
-                streams->pipe_uses, &streams->pipe_use_count,
-                streams->pipe_index, &streams->pipe_root, owner, display,
-                DEP_FD_ACCESS_READ, pipe->to);
+            retained = dep_record_retained_stream_use(
+                streams, DEP_RETAIN_PIPE, owner, display, DEP_FD_ACCESS_READ,
+                pipe->to);
           } else {
             if ((route.kind != DEP_ROUTE_DOC &&
                  route.kind != DEP_ROUTE_DYNAMIC) ||
@@ -15600,8 +15853,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     if (owner != UINT32_MAX)
       control_event[owner] = i;
   }
-  dep_control_stream_t control;
-  dep_control_stream_initialize(&control);
+  dep_control_stream_t *control = &context->snapshot->control;
+  dep_control_stream_initialize(control);
   uint8_t control_execution[SHELL_DEP_MAX_NODES] = {0};
   uint32_t fd_event_cursor = 0;
   uint32_t active_groups[SHELL_MAX_GROUPS];
@@ -15622,10 +15875,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
       }
       (void)source_event;
     }
-    dep_control_stream_advance(context, &control, control_events,
+    dep_control_stream_advance(context, control, control_events,
                                control_previous, event + 1);
     dep_execution_certainty_t local_execution =
-        (dep_execution_certainty_t)control.execution[event];
+        (dep_execution_certainty_t)control->execution[event];
     dep_execution_certainty_t owner_execution = local_execution;
     int32_t control_group = dep_owner_enclosing_group(
         graph, fast, pipeline, node_range, node_group, owner);
@@ -16218,10 +16471,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
           }
           if (route.kind == DEP_ROUTE_CAPTURE) {
             if ((fd.value <= 2 || (touched & direction) != 0) &&
-                !dep_record_stream_use(
-                    streams->capture_uses, &streams->capture_use_count,
-                    streams->capture_index, &streams->capture_root, owner, fd,
-                    direction, dep_resource_index(route.value)))
+                !dep_record_retained_stream_use(
+                    streams, DEP_RETAIN_CAPTURE, owner, fd, direction,
+                    dep_resource_index(route.value)))
               graph->status |= SHELL_DEP_STATUS_TRUNCATED;
             continue;
           }
@@ -16551,17 +16803,6 @@ typedef struct {
   dep_fd_ref_t fds[SHELL_DEP_MAX_EDGES];
   uint32_t count;
 } dep_endpoint_list_t;
-
-/* SIZE_MAX denotes raw caller spelling; otherwise the caller supplies a
- * fitting normalized directory identity and its byte length. */
-static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
-    const char *cmd, size_t cmd_len, const char *initial_cwd,
-    bool initial_cwd_known, bool initial_cwd_absolute,
-    const shell_dep_limits_t *limits, uint32_t depth,
-    const shell_parse_result_t *provided_fast, shell_dep_graph_t *out,
-    dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports,
-    bool effects_active, const shell_dep_word_resolver_t *resolver,
-    size_t normalized_cwd_length);
 
 /* Capture membership is a resource relation, not a guess based on a command's
  * stdout role. Nested producers can read an enclosing process stream while
@@ -16934,9 +17175,8 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_fd_import_uses(
     }
     if (route.kind == DEP_ROUTE_PIPE_INPUT ||
         route.kind == DEP_ROUTE_PIPE_OUTPUT) {
-      if (!dep_record_stream_use(
-              out_streams->pipe_uses, &out_streams->pipe_use_count,
-              out_streams->pipe_index, &out_streams->pipe_root, child,
+      if (!dep_record_retained_stream_use(
+              out_streams, DEP_RETAIN_PIPE, child,
               (dep_fd_ref_t){.name = use->fd_name,
                              .value = use->fd,
                              .name_len = use->fd_name_len},
@@ -17147,11 +17387,13 @@ static SHELL_NONNULL(1, 5, 6, 7) bool dep_append_substitution_with_stream_routes
   return true;
 }
 
-static SHELL_NONNULL(1) void dep_append_process_route_event(
+static SHELL_NONNULL(1) bool dep_append_process_route_event(
     dep_process_route_map_t *routes, uint32_t edge, uint32_t owner,
     uint32_t position, bool input, dep_fd_ref_t fd) {
   /* Each parent-facing edge has at most one temporary creation and one
    * redirect installation, bounded by twice the graph edge capacity. */
+  if (routes->count == routes->entry_capacity)
+    return false;
   uint32_t slot = ++routes->count;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
   routes->entries[slot - 1] = (dep_process_route_t){
@@ -17164,15 +17406,17 @@ static SHELL_NONNULL(1) void dep_append_process_route_event(
   else
     routes->first[owner] = slot;
   routes->last[owner] = slot;
+  return true;
 }
 
-static SHELL_NONNULL(1, 5) void dep_record_temporary_process_pipe(
+static SHELL_NONNULL(1, 5) bool dep_record_temporary_process_pipe(
     dep_process_route_map_t *routes, uint32_t edge, uint32_t owner,
     uint32_t position, const char *source, bool input, bool command_word,
     bool byte_use, bool standalone, const dep_process_guard_t *guard,
     bool body_word) {
-  dep_append_process_route_event(routes, edge, owner, position, input,
-                                 dep_fd_numeric(SHELL_DEP_FD_NONE));
+  if (!dep_append_process_route_event(routes, edge, owner, position, input,
+                                      dep_fd_numeric(SHELL_DEP_FD_NONE)))
+    return false;
   dep_process_route_t *route = &routes->entries[routes->last[owner] - 1];
   route->temporary = true;
   route->source = source;
@@ -17190,6 +17434,7 @@ static SHELL_NONNULL(1, 5) void dep_record_temporary_process_pipe(
   for (const dep_process_guard_t *current = routes->track[owner] ? guard : NULL;
        current && !current->observed; current = current->parent)
     routes->guards[current - routes->guards].observed = true;
+  return true;
 }
 
 /* Cross-direction and read/write opens need resource identity independently
@@ -17280,6 +17525,11 @@ static SHELL_NONNULL(1) shell_dep_error_t
                                 shell_dep_error_t error) {
   if (error == SHELL_DEP_EINPUT)
     error = SHELL_DEP_EPARSE;
+  /* Frame pushes inside the bool-returning route helpers surface as failed
+   * observations, which their callers report as limits. A failed traversal
+   * allocation is a resource failure, not a limit. */
+  if (error == SHELL_DEP_ETRUNC && shell_source_allocation_failed())
+    error = SHELL_DEP_EWORKSPACE;
   if ((error == SHELL_DEP_EPARSE || error == SHELL_DEP_EUNMODELED) &&
       (out->status & SHELL_DEP_STATUS_TRUNCATED))
     error = SHELL_DEP_ETRUNC;
@@ -17382,109 +17632,72 @@ bool shellsplit_test_open_cause_index_contract(void *workspace,
 }
 #endif
 
-/* A process-substitution redirect operand is one contiguous shell word:
- * `>(command)` or `<(command)`. Keep recursive routing in one place so a
- * redirect-only record owned by a completed group has the same semantics as a
- * redirect attached to an ordinary command. Named-descriptor forms retain
- * FD_OPEN setup; a later symbolic duplication is what materializes their real
- * byte route. */
-static SHELL_NONNULL(1, 5, 6, 8, 9, 10, 12, 14) shell_dep_error_t
-    dep_try_add_process_substitution_redirect(
+typedef struct {
+  const char *content, *cwd, *opening;
+  shell_dep_graph_t *parent_graph;
+  const dep_parse_context_t *parent_context;
+  uint32_t length;
+  size_t cwd_length;
+  dep_nested_graph_result_t *result;
+  bool cwd_known, cwd_absolute, active;
+} dep_substitution_child_t;
+
+/* Finish exporting the parent's descriptor state before entering the child.
+ * The child's portable completion and graph remain live through its join. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 13) shell_dep_error_t
+    dep_prepare_substitution_child(
+        shell_dep_graph_t *out, dep_subgraph_streams_t *streams,
+        const char *content, uint32_t length, const char *cwd,
+        const dep_parse_context_t *context, const char *opening, uint32_t owner,
+        uint32_t position, dep_snapshot_phase_t phase,
+        const dep_process_guard_t *guard, bool observe_return,
+        dep_substitution_child_t *child, bool active) {
+  dep_nested_graph_result_t *result = context->child_result;
+  if (!result)
+    result = shell_source_stack_push(sizeof(*result),
+                                     _Alignof(dep_nested_graph_result_t));
+  if (!result ||
+      !dep_subgraph_streams_storage_init(&result->streams, SHELL_DEP_MAX_NODES))
+    return SHELL_DEP_EWORKSPACE;
+  dep_fd_imports_t *imports = &result->streams.fd_imports;
+  if (active) {
+    shell_dep_error_t error = dep_snapshot_fd_imports(
+        out, streams, context, owner, position, phase, imports, guard, &active);
+    if (error != SHELL_DEP_OK)
+      return error;
+    active = active && dep_owner_phase_active(context, owner, phase, position);
+    if (active)
+      dep_fd_import_install_capture(imports, opening[0] == '>' ? 0 : 1);
+  } else
+    *imports = (dep_fd_imports_t){0};
+  imports->observe_return = active && observe_return;
+  *child = (dep_substitution_child_t){
+      .content = content,
+      .cwd = cwd,
+      .opening = opening,
+      .parent_graph = out,
+      .parent_context = context,
+      .length = length,
+      .cwd_length =
+          dep_cwd_installed_length(&out->cwd_buf, &streams->cwd_index, cwd),
+      .result = result,
+      .cwd_known = dep_expansion_cwd_known(out, context, owner),
+      .cwd_absolute = dep_expansion_cwd_absolute(out, context, owner),
+      .active = active,
+  };
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 5, 6, 8, 9, 11) shell_dep_error_t
+    dep_join_process_redirect(
         shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
         uint32_t effective_cwd_buf_size, dep_subgraph_streams_t *out_streams,
         const dep_token_t *redirect_token, dep_redirect_t redirect,
-        const dep_token_t *target, const char *cwd,
-        const shell_dep_limits_t *limits, uint32_t depth,
-        const dep_parse_context_t *context, uint32_t consumer_node,
-        bool *handled) {
-  *handled = false;
-  if (redirect != DEP_REDIRECT_IN && redirect != DEP_REDIRECT_OUT &&
-      redirect != DEP_REDIRECT_APPEND && redirect != DEP_REDIRECT_READ_WRITE &&
-      redirect != DEP_REDIRECT_BOTH && redirect != DEP_REDIRECT_BOTH_APPEND)
-    return SHELL_DEP_OK;
-
-  if (!dep_redirect_target_is_process_substitution(target))
-    return SHELL_DEP_OK;
-
-  *handled = true;
-  uint32_t sub_len = 0;
-  const char *sub_content = dep_extract_substitution_body(target, &sub_len);
-  if (!sub_content)
-    return SHELL_DEP_EPARSE;
-  if (shell_source_empty_process_word(target->start, target->len)) {
-    /* No pathname is produced: redirect expansion is ambiguous, not an open
-     * of a fictional /dev/fd/N. Earlier argv expansions still ran. */
-    uint32_t position = (uint32_t)(redirect_token->start - context->cmd);
-    if (!dep_owner_phase_active(context, consumer_node,
-                                DEP_SNAPSHOT_REDIRECT_OPERAND, position))
-      return SHELL_DEP_OK;
-    uint32_t table;
-    shell_dep_error_t error = dep_snapshot_phase_table(
-        out, out_streams, context, consumer_node, position,
-        DEP_SNAPSHOT_REDIRECT_OPERAND, &table);
-    if (error != SHELL_DEP_OK)
-      return error;
-    if (!dep_owner_phase_active(context, consumer_node,
-                                DEP_SNAPSHOT_REDIRECT_OPERAND, position))
-      return SHELL_DEP_OK;
-    dep_snapshot_source_t *source =
-        &context->workspace->snapshot_sources
-             [context->snapshot->prepared_source[consumer_node]];
-    uint32_t slot = source->op_count;
-    if (slot == sizeof(source->ops) / sizeof(source->ops[0]))
-      return SHELL_DEP_ETRUNC;
-    source->ops[source->op_count++] =
-        (dep_fd_op_t){.pos = position,
-                      .kind = DEP_FD_OP_FAILED,
-                      .fd = SHELL_DEP_FD_NONE,
-                      .target_fd = SHELL_DEP_FD_NONE,
-                      .edge_index = UINT32_MAX};
-    uint32_t match = 0;
-    source->op_root =
-        shell_avl_insert(source->op_index, source->op_root, slot + 1,
-                         sizeof(source->ops) / sizeof(source->ops[0]),
-                         dep_snapshot_operation_compare, source, &slot, &match);
-    source->setup_may_fail = source->setup_needs_walk = true;
-    source->empty_process_failure = position + 1;
-    return SHELL_DEP_OK;
-  }
-  uint32_t position = (uint32_t)(redirect_token->start - context->cmd);
-  bool active = dep_owner_phase_active(context, consumer_node,
-                                       DEP_SNAPSHOT_REDIRECT_OPERAND, position);
-  if (active) {
-    shell_dep_error_t error = dep_finalize_process_tracking_decision(
-        out, out_streams, context, consumer_node, position,
-        DEP_SNAPSHOT_REDIRECT_OPERAND);
-    if (error != SHELL_DEP_OK)
-      return error;
-  }
-  dep_recursive_parse_t *child = dep_recursive_parse_prepare(limits, depth + 1);
-  shell_dep_graph_t *subgraph = &child->graph;
-  dep_subgraph_streams_t *subgraph_streams = &child->streams;
-  dep_fd_imports_t *fd_imports = &child->streams.fd_imports;
-  shell_dep_error_t snapshot_error =
-      !active
-          ? SHELL_DEP_OK
-          : dep_snapshot_fd_imports(out, out_streams, context, consumer_node,
-                                    position, DEP_SNAPSHOT_REDIRECT_OPERAND,
-                                    fd_imports, NULL, &active);
-  if (snapshot_error != SHELL_DEP_OK)
-    return snapshot_error;
-  active =
-      active && dep_owner_phase_active(context, consumer_node,
-                                       DEP_SNAPSHOT_REDIRECT_OPERAND, position);
-  if (active)
-    dep_fd_import_install_capture(fd_imports, target->start[0] == '>' ? 0 : 1);
-  shell_dep_error_t error = shell_dep_graph_parse_impl(
-      sub_content, sub_len, cwd,
-      dep_expansion_cwd_known(out, context, consumer_node),
-      dep_expansion_cwd_absolute(out, context, consumer_node), limits,
-      depth + 1, NULL, subgraph, subgraph_streams, fd_imports, active,
-      context->resolver,
-      dep_cwd_installed_length(&out->cwd_buf, &out_streams->cwd_index, cwd));
-  if (error != SHELL_DEP_OK)
-    return error;
-  dep_import_child_coverage(out, subgraph, context, target->start, active);
+        const dep_token_t *target, const dep_parse_context_t *context,
+        uint32_t consumer_node, const dep_substitution_child_t *child) {
+  const shell_dep_graph_t *subgraph = &child->result->graph;
+  const dep_subgraph_streams_t *subgraph_streams = &child->result->streams;
+  bool active = child->active;
   if (subgraph->node_count == 0 && !active)
     return SHELL_DEP_OK;
 
@@ -17545,14 +17758,17 @@ static SHELL_NONNULL(1, 5, 6, 8, 9, 10, 12, 14) shell_dep_error_t
                    SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE);
     }
     uint32_t position = (uint32_t)(target->start - context->cmd);
-    dep_record_temporary_process_pipe(
-        context->process_routes, temporary_edge, consumer_node, position,
-        target->start, child_writes, false, false, native_marker, NULL, false);
+    if (!dep_record_temporary_process_pipe(
+            context->process_routes, temporary_edge, consumer_node, position,
+            target->start, child_writes, false, false, native_marker, NULL,
+            false))
+      return SHELL_DEP_ETRUNC;
     for (unsigned i = 0; i < 3; i++)
-      if (parent_edges[i] != UINT32_MAX)
-        dep_append_process_route_event(context->process_routes, parent_edges[i],
-                                       consumer_node, position, i == 0,
-                                       i == 2 ? dep_fd_numeric(2) : fd);
+      if (parent_edges[i] != UINT32_MAX &&
+          !dep_append_process_route_event(
+              context->process_routes, parent_edges[i], consumer_node, position,
+              i == 0, i == 2 ? dep_fd_numeric(2) : fd))
+        return SHELL_DEP_ETRUNC;
     return SHELL_DEP_OK;
   }
   bool connected = false;
@@ -17603,31 +17819,137 @@ static SHELL_NONNULL(1, 5, 6, 8, 9, 10, 12, 14) shell_dep_error_t
   }
   if (connected && (input || output)) {
     uint32_t position = (uint32_t)(target->start - context->cmd);
-    dep_record_temporary_process_pipe(context->process_routes, route_edge,
-                                      consumer_node, position, target->start,
-                                      target->start[0] == '<', false, false,
-                                      false, NULL, false);
-    dep_append_process_route_event(
-        context->process_routes, route_edge, consumer_node, position, input,
-        named_setup ? *named_setup
-                    : dep_fd_numeric(combined ? 1 : redirected_fd));
-    if (second_route_edge != UINT32_MAX)
-      dep_append_process_route_event(context->process_routes, second_route_edge,
-                                     consumer_node, position, false,
-                                     dep_fd_numeric(2));
+    if (!dep_record_temporary_process_pipe(
+            context->process_routes, route_edge, consumer_node, position,
+            target->start, target->start[0] == '<', false, false, false, NULL,
+            false) ||
+        !dep_append_process_route_event(
+            context->process_routes, route_edge, consumer_node, position, input,
+            named_setup ? *named_setup
+                        : dep_fd_numeric(combined ? 1 : redirected_fd)) ||
+        (second_route_edge != UINT32_MAX &&
+         !dep_append_process_route_event(context->process_routes,
+                                         second_route_edge, consumer_node,
+                                         position, false, dep_fd_numeric(2))))
+      return SHELL_DEP_ETRUNC;
   }
   return SHELL_DEP_OK;
 }
 
-static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
-    dep_analyze_word_expansions_for_consumer(
-        shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
-        uint32_t effective_cwd_buf_size, dep_subgraph_streams_t *out_streams,
-        const dep_token_t *word, const char *cwd,
-        const shell_dep_limits_t *limits, uint32_t depth,
-        const dep_parse_context_t *context, uint32_t expansion_owner,
-        uint32_t snapshot_position, dep_snapshot_phase_t snapshot_phase,
-        uint32_t consumer_node, dep_subst_kind_t kind);
+/* A process-substitution redirect operand is one contiguous shell word:
+ * `>(command)` or `<(command)`. Keep stream routing in one place so a
+ * redirect-only record owned by a completed group has the same semantics as a
+ * redirect attached to an ordinary command. Named-descriptor forms retain
+ * FD_OPEN setup; a later symbolic duplication is what materializes their real
+ * byte route. */
+typedef struct {
+  shell_source_stack_mark_t mark;
+  dep_substitution_child_t child;
+  const dep_token_t *redirect_token, *target;
+  dep_redirect_t redirect;
+  uint32_t consumer;
+} dep_process_redirect_operation_t;
+
+static SHELL_NONNULL(1, 2, 5, 6, 8, 9, 10, 12, 13) shell_dep_error_t
+    dep_process_redirect_operation_begin(
+        dep_process_redirect_operation_t *operation, shell_dep_graph_t *out,
+        uint32_t max_nodes, uint32_t max_edges,
+        dep_subgraph_streams_t *out_streams, const dep_token_t *redirect_token,
+        dep_redirect_t redirect, const dep_token_t *target, const char *cwd,
+        const dep_parse_context_t *context, uint32_t consumer_node,
+        bool *handled, bool *yielded) {
+  (void)max_nodes;
+  (void)max_edges;
+  memset(operation, 0, sizeof(*operation));
+  *handled = false;
+  *yielded = false;
+  if (redirect != DEP_REDIRECT_IN && redirect != DEP_REDIRECT_OUT &&
+      redirect != DEP_REDIRECT_APPEND && redirect != DEP_REDIRECT_READ_WRITE &&
+      redirect != DEP_REDIRECT_BOTH && redirect != DEP_REDIRECT_BOTH_APPEND)
+    return SHELL_DEP_OK;
+
+  if (!dep_redirect_target_is_process_substitution(target))
+    return SHELL_DEP_OK;
+
+  *handled = true;
+  uint32_t sub_len = 0;
+  const char *sub_content = dep_extract_substitution_body(target, &sub_len);
+  if (!sub_content)
+    return SHELL_DEP_EPARSE;
+  if (shell_source_empty_process_word(target->start, target->len)) {
+    /* No pathname is produced: redirect expansion is ambiguous, not an open
+     * of a fictional /dev/fd/N. Earlier argv expansions still ran. */
+    uint32_t position = (uint32_t)(redirect_token->start - context->cmd);
+    if (!dep_owner_phase_active(context, consumer_node,
+                                DEP_SNAPSHOT_REDIRECT_OPERAND, position))
+      return SHELL_DEP_OK;
+    uint32_t table;
+    shell_dep_error_t error = dep_snapshot_phase_table(
+        out, out_streams, context, consumer_node, position,
+        DEP_SNAPSHOT_REDIRECT_OPERAND, &table);
+    if (error != SHELL_DEP_OK)
+      return error;
+    if (!dep_owner_phase_active(context, consumer_node,
+                                DEP_SNAPSHOT_REDIRECT_OPERAND, position))
+      return SHELL_DEP_OK;
+    dep_snapshot_source_t *source =
+        &context->workspace->snapshot_sources
+             [context->snapshot->prepared_source[consumer_node]];
+    uint32_t slot = source->op_count;
+    if (slot == sizeof(source->ops) / sizeof(source->ops[0]))
+      return SHELL_DEP_ETRUNC;
+    source->ops[source->op_count++] =
+        (dep_fd_op_t){.pos = position,
+                      .kind = DEP_FD_OP_FAILED,
+                      .fd = SHELL_DEP_FD_NONE,
+                      .target_fd = SHELL_DEP_FD_NONE,
+                      .edge_index = UINT32_MAX};
+    uint32_t match = 0;
+    source->op_root =
+        shell_avl_insert(source->op_index, source->op_root, slot + 1,
+                         sizeof(source->ops) / sizeof(source->ops[0]),
+                         dep_snapshot_operation_compare, source, &slot, &match);
+    source->setup_may_fail = source->setup_needs_walk = true;
+    source->empty_process_failure = position + 1;
+    return SHELL_DEP_OK;
+  }
+  uint32_t position = (uint32_t)(redirect_token->start - context->cmd);
+  bool active = dep_owner_phase_active(context, consumer_node,
+                                       DEP_SNAPSHOT_REDIRECT_OPERAND, position);
+  if (active) {
+    shell_dep_error_t error = dep_finalize_process_tracking_decision(
+        out, out_streams, context, consumer_node, position,
+        DEP_SNAPSHOT_REDIRECT_OPERAND);
+    if (error != SHELL_DEP_OK)
+      return error;
+  }
+  operation->mark = shell_source_stack_mark();
+  operation->redirect_token = redirect_token;
+  operation->target = target;
+  operation->redirect = redirect;
+  operation->consumer = consumer_node;
+  shell_dep_error_t error = dep_prepare_substitution_child(
+      out, out_streams, sub_content, sub_len, cwd, context, target->start,
+      consumer_node, position, DEP_SNAPSHOT_REDIRECT_OPERAND, NULL, false,
+      &operation->child, active);
+  *yielded = error == SHELL_DEP_OK;
+  if (error != SHELL_DEP_OK)
+    shell_source_stack_rewind(operation->mark);
+  return error;
+}
+
+static SHELL_NONNULL(1, 2, 6, 7) shell_dep_error_t
+    dep_process_redirect_operation_complete(
+        dep_process_redirect_operation_t *operation, shell_dep_graph_t *out,
+        uint32_t max_nodes, uint32_t max_edges, uint32_t cwd_size,
+        dep_subgraph_streams_t *streams, const dep_parse_context_t *context) {
+  shell_dep_error_t error = dep_join_process_redirect(
+      out, max_nodes, max_edges, cwd_size, streams, operation->redirect_token,
+      operation->redirect, operation->target, context, operation->consumer,
+      &operation->child);
+  shell_source_stack_rewind(operation->mark);
+  return error;
+}
 
 /* Keep the existing producer/collector resource identity for the temporary
  * parent pipe end. Word expansion creates it even when its generated pathname
@@ -17662,12 +17984,11 @@ static SHELL_NONNULL(1, 5, 6, 7, 8, 9) bool dep_add_process_word_pipe_routes(
   bool exposed_input =
       input && !(producer->type == SHELL_NODE_ENDPOINT &&
                  producer->endpoint.reserved == DEP_ENDPOINT_PROCESS_PIPE);
-  dep_record_temporary_process_pipe(
+  return dep_record_temporary_process_pipe(
       context->process_routes, edge, owner,
       (uint32_t)(fragment->start - context->cmd), fragment->start, input,
       phase != DEP_SNAPSHOT_REDIRECT_OPERAND, byte_use && exposed_input, true,
       guard, phase == DEP_SNAPSHOT_BODY_WORD);
-  return true;
 }
 
 static SHELL_NONNULL(1, 3) int dep_process_guard_compare(const void *context,
@@ -17728,10 +18049,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_process_word_guard(
     scope = pending[--count];
     const char *source = word->start + scope->guard_start - 1;
     uint32_t candidate = map->guard_count + 1, match = 0;
-    map->guard_root =
-        shell_avl_insert(map->guard_index, map->guard_root, candidate,
-                         sizeof(map->guards) / sizeof(map->guards[0]),
-                         dep_process_guard_compare, map, source, &match);
+    if (candidate > map->guard_capacity)
+      return false;
+    map->guard_root = shell_avl_insert(
+        map->guard_index, map->guard_root, candidate, map->guard_capacity,
+        dep_process_guard_compare, map, source, &match);
     if (!match)
       return false;
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GUARD_BOOKKEEPING);
@@ -17750,35 +18072,76 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_process_word_guard(
   return true;
 }
 
-static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
-    dep_analyze_expansions(shell_dep_graph_t *out, uint32_t max_nodes,
-                           uint32_t max_edges, uint32_t effective_cwd_buf_size,
-                           dep_subgraph_streams_t *out_streams,
-                           const dep_token_t *word, const char *cwd,
-                           const shell_dep_limits_t *limits, uint32_t depth,
-                           const dep_parse_context_t *context,
-                           uint32_t expansion_owner, uint32_t snapshot_position,
-                           dep_snapshot_phase_t snapshot_phase,
-                           uint32_t consumer_node, dep_subst_kind_t kind,
-                           bool heredoc, bool syntax_only,
-                           const dep_process_guard_t *inherited_guard);
+typedef struct {
+  dep_token_t word;
+  uint32_t document;
+} dep_file_pathname_t;
+
+static SHELL_NONNULL(1, 5, 6, 7, 12) shell_dep_error_t
+    dep_join_file_process_substitution(
+        shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
+        uint32_t effective_cwd_buf_size, dep_subgraph_streams_t *out_streams,
+        const dep_parse_context_t *context, const dep_token_t *operand,
+        uint32_t expansion_owner, dep_snapshot_phase_t snapshot_phase,
+        uint32_t consumer_node, dep_subst_kind_t consumer_kind,
+        const dep_substitution_child_t *child,
+        const dep_process_guard_t *guard) {
+  const shell_dep_graph_t *subgraph = &child->result->graph;
+  const dep_subgraph_streams_t *subgraph_streams = &child->result->streams;
+  bool active = child->active;
+  if (subgraph->node_count == 0)
+    return SHELL_DEP_OK;
+
+  bool connected;
+  if (active && operand->start[0] == '<') {
+    uint32_t edge = UINT32_MAX;
+    connected = dep_append_substitution_with_stream_routes(
+        out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
+        subgraph, subgraph_streams, consumer_node, DEP_SUBST_PROCESS_WORD,
+        dep_fd_numeric(1), &edge);
+    if (connected) {
+      const shell_dep_node_t *producer = &out->nodes[out->edges[edge].from];
+      bool exposed =
+          !(producer->type == SHELL_NODE_ENDPOINT &&
+            producer->endpoint.reserved == DEP_ENDPOINT_PROCESS_PIPE);
+      if (exposed)
+        out->edges[edge].flags = consumer_kind == DEP_SUBST_SHELL_WORD
+                                     ? SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD
+                                     : SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME;
+      connected = dep_record_temporary_process_pipe(
+          context->process_routes, edge, expansion_owner,
+          (uint32_t)(operand->start - context->cmd), operand->start, true,
+          snapshot_phase != DEP_SNAPSHOT_REDIRECT_OPERAND, exposed, !exposed,
+          guard, snapshot_phase == DEP_SNAPSHOT_BODY_WORD);
+    }
+  } else if (active)
+    connected = dep_add_process_word_pipe_routes(
+        out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
+        subgraph, subgraph_streams, context, operand, expansion_owner,
+        snapshot_phase, false, guard);
+  else
+    connected = dep_append_substitution_without_capture(
+        out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
+        subgraph, subgraph_streams);
+  return connected ? SHELL_DEP_OK : SHELL_DEP_ETRUNC;
+}
 
 /* Bash's $(<word) has no external command at its outer level: it reads the
  * resolved word as a file. A static word is one DOC→SUBST flow; a dynamic
  * word first receives an explicitly tagged filename-selection flow. status
  * is written only when handled; the caller publishes its completion through
  * the same aggregate/correlated transfer as an ordinary child. */
-static SHELL_NONNULL(1, 5, 6, 8, 9, 11, 18, 19) shell_dep_error_t
+static SHELL_NONNULL(1, 4, 5, 7, 8, 15, 16, 18, 19, 20) shell_dep_error_t
     dep_try_add_file_substitution(
         shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
-        uint32_t effective_cwd_buf_size, dep_subgraph_streams_t *out_streams,
-        const char *content, uint32_t content_len, const char *cwd,
-        const shell_dep_limits_t *limits, uint32_t depth,
+        dep_subgraph_streams_t *out_streams, const char *content,
+        uint32_t content_len, const char *cwd,
         const dep_parse_context_t *context, uint32_t expansion_owner,
         uint32_t snapshot_position, dep_snapshot_phase_t snapshot_phase,
         uint32_t consumer_node, dep_subst_kind_t consumer_kind,
         bool syntax_only, bool *handled, uint8_t *status,
-        const dep_process_guard_t *guard) {
+        const dep_process_guard_t *guard, dep_file_pathname_t *pathname,
+        dep_token_t *process_operand, dep_substitution_child_t *child) {
   *handled = false;
   const char *file_path = NULL;
   uint32_t file_path_len = 0;
@@ -17824,70 +18187,11 @@ static SHELL_NONNULL(1, 5, 6, 8, 9, 11, 18, 19) shell_dep_error_t
     const char *sub_content = dep_extract_substitution_body(&operand, &sub_len);
     if (!sub_content)
       return SHELL_DEP_EPARSE;
-    dep_recursive_parse_t *child =
-        dep_recursive_parse_prepare(limits, depth + 1);
-    shell_dep_graph_t *subgraph = &child->graph;
-    dep_subgraph_streams_t *subgraph_streams = &child->streams;
-    dep_fd_imports_t *fd_imports = &child->streams.fd_imports;
-    shell_dep_error_t snapshot_error =
-        !active ? SHELL_DEP_OK
-                : dep_snapshot_fd_imports(out, out_streams, context,
-                                          expansion_owner, snapshot_position,
-                                          snapshot_phase, fd_imports, guard,
-                                          &active);
-    if (snapshot_error != SHELL_DEP_OK)
-      return snapshot_error;
-    active =
-        active && dep_owner_phase_active(context, expansion_owner,
-                                         snapshot_phase, snapshot_position);
-    if (active)
-      dep_fd_import_install_capture(fd_imports,
-                                    operand.start[0] == '>' ? 0 : 1);
-    shell_dep_error_t error = shell_dep_graph_parse_impl(
-        sub_content, sub_len, cwd,
-        dep_expansion_cwd_known(out, context, expansion_owner),
-        dep_expansion_cwd_absolute(out, context, expansion_owner), limits,
-        depth + 1, NULL, subgraph, subgraph_streams, fd_imports, active,
-        context->resolver,
-        dep_cwd_installed_length(&out->cwd_buf, &out_streams->cwd_index, cwd));
-    if (error != SHELL_DEP_OK)
-      return error;
-    dep_import_child_coverage(out, subgraph, context, operand.start, active);
-    if (subgraph->node_count == 0)
-      return SHELL_DEP_OK;
-
-    bool connected;
-    if (active && operand.start[0] == '<') {
-      uint32_t edge = UINT32_MAX;
-      connected = dep_append_substitution_with_stream_routes(
-          out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
-          subgraph, subgraph_streams, consumer_node, DEP_SUBST_PROCESS_WORD,
-          dep_fd_numeric(1), &edge);
-      if (connected) {
-        const shell_dep_node_t *producer = &out->nodes[out->edges[edge].from];
-        bool exposed =
-            !(producer->type == SHELL_NODE_ENDPOINT &&
-              producer->endpoint.reserved == DEP_ENDPOINT_PROCESS_PIPE);
-        if (exposed)
-          out->edges[edge].flags = consumer_kind == DEP_SUBST_SHELL_WORD
-                                       ? SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD
-                                       : SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME;
-        dep_record_temporary_process_pipe(
-            context->process_routes, edge, expansion_owner,
-            (uint32_t)(operand.start - context->cmd), operand.start, true,
-            snapshot_phase != DEP_SNAPSHOT_REDIRECT_OPERAND, exposed, !exposed,
-            guard, snapshot_phase == DEP_SNAPSHOT_BODY_WORD);
-      }
-    } else if (active)
-      connected = dep_add_process_word_pipe_routes(
-          out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
-          subgraph, subgraph_streams, context, &operand, expansion_owner,
-          snapshot_phase, false, guard);
-    else
-      connected = dep_append_substitution_without_capture(
-          out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
-          subgraph, subgraph_streams);
-    return connected ? SHELL_DEP_OK : SHELL_DEP_ETRUNC;
+    *process_operand = operand;
+    return dep_prepare_substitution_child(
+        out, out_streams, sub_content, sub_len, cwd, context, operand.start,
+        expansion_owner, snapshot_position, snapshot_phase, guard, false, child,
+        active);
   }
 
   uint32_t document_node = UINT32_MAX;
@@ -17930,23 +18234,8 @@ static SHELL_NONNULL(1, 5, 6, 8, 9, 11, 18, 19) shell_dep_error_t
                    ? SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME
                    : SHELL_DEP_EDGE_FLAG_NONE);
 
-  /* Pathname substitutions execute inside this file substitution. Their
-   * status/termination cannot replace its eventual open status or escape into
-   * the parent shell. Bash optimizes the filename expansion in the enclosing
-   * execution context: its process descriptors remain visible to later words
-   * until that command finishes. Preserve those descriptor effects while
-   * isolating the substitution's status. */
-  uint32_t event = dep_owner_event(context, expansion_owner);
-  dep_expansion_status_t saved = context->expansion_status[event];
-  uint8_t saved_static = context->event_static_status[event];
-  shell_dep_error_t error = dep_analyze_expansions(
-      out, max_nodes, max_edges, effective_cwd_buf_size, out_streams, &operand,
-      cwd, limits, depth, context, expansion_owner, snapshot_position,
-      snapshot_phase, document_node, DEP_SUBST_DYNAMIC_NAME, false, syntax_only,
-      guard);
-  context->expansion_status[event] = saved;
-  context->event_static_status[event] = saved_static;
-  return error;
+  *pathname = (dep_file_pathname_t){operand, document_node};
+  return SHELL_DEP_OK;
 }
 
 /* Publish aggregate and correlated completion together, before stream joining
@@ -18060,46 +18349,79 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-/* Analyze expansion-bearing words wherever shell syntax can consume them. The
- * caller supplies the semantic consumer: ordinary words and expandable
- * documents feed a shell execution context, while a redirection operand feeds
- * the FILE document whose runtime pathname it selects. */
-static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
-    dep_analyze_expansions(shell_dep_graph_t *out, uint32_t max_nodes,
-                           uint32_t max_edges, uint32_t effective_cwd_buf_size,
+typedef struct {
+  dep_token_t word, fragment;
+  shell_source_substitution_scan_t scan;
+  shell_source_scan_status_t status;
+  const dep_process_guard_t *inherited_guard;
+  uint32_t consumer;
+  dep_subst_kind_t kind;
+  bool started, active, guarded;
+} dep_expansion_cursor_t;
+
+typedef struct {
+  const dep_process_guard_t *guard;
+  uint8_t status;
+  bool executing;
+} dep_pathname_completion_t;
+
+typedef struct {
+  dep_substitution_child_t child;
+  shell_source_stack_mark_t mark;
+  const dep_process_guard_t *guard;
+  dep_token_t file_operand;
+} dep_expansion_child_t;
+
+typedef struct dep_pathname_frame {
+  dep_expansion_cursor_t cursor;
+  struct dep_pathname_frame *parent;
+  shell_source_stack_mark_t mark;
+  dep_expansion_status_t saved_expansion;
+  dep_pathname_completion_t completion;
+  uint8_t saved_static;
+} dep_pathname_frame_t;
+
+static SHELL_NONNULL(1, 4, 5, 6, 7, 12, 13, 14) shell_dep_error_t
+    dep_advance_expansions(shell_dep_graph_t *out, uint32_t max_nodes,
+                           uint32_t max_edges,
                            dep_subgraph_streams_t *out_streams,
-                           const dep_token_t *word, const char *cwd,
-                           const shell_dep_limits_t *limits, uint32_t depth,
+                           dep_expansion_cursor_t *cursor, const char *cwd,
                            const dep_parse_context_t *context,
                            uint32_t expansion_owner, uint32_t snapshot_position,
                            dep_snapshot_phase_t snapshot_phase,
-                           uint32_t consumer_node, dep_subst_kind_t kind,
-                           bool heredoc, bool syntax_only,
-                           const dep_process_guard_t *inherited_guard) {
-  bool active =
-      !syntax_only && dep_owner_phase_active(context, expansion_owner,
-                                             snapshot_phase, snapshot_position);
-  shell_source_substitution_scan_t scan = {
-      .scope = {.heredoc = heredoc, .suppress_process = heredoc}};
-  bool guarded = false;
-  dep_token_t subshell;
-  shell_source_scan_status_t scan_status =
-      dep_next_word_substitution(word, &scan, &subshell);
-  /* A parameter/arithmetic-only word can stop the shell without yielding a
-   * child substitution. Establish its redirect checkpoint before publishing
-   * any expansion effect. Plain words need neither a checkpoint nor imports;
-   * nested substitutions below reuse this checkpoint when exporting FDs. */
-  if (active && snapshot_phase == DEP_SNAPSHOT_REDIRECT_OPERAND &&
-      (scan_status == SHELL_SOURCE_SCAN_FOUND ||
-       scan.has_expansion_termination || scan.has_expansion_abort)) {
-    uint32_t table;
-    shell_dep_error_t error =
-        dep_snapshot_phase_table(out, out_streams, context, expansion_owner,
-                                 snapshot_position, snapshot_phase, &table);
-    if (error != SHELL_DEP_OK)
-      return error;
-    active = dep_owner_phase_active(context, expansion_owner, snapshot_phase,
+                           bool syntax_only, dep_file_pathname_t *pathname,
+                           dep_pathname_completion_t *pending,
+                           dep_expansion_child_t *nested) {
+  const dep_token_t *word = &cursor->word;
+  shell_source_substitution_scan_t *scan = &cursor->scan;
+  const dep_process_guard_t *inherited_guard = cursor->inherited_guard;
+  uint32_t consumer_node = cursor->consumer;
+  dep_subst_kind_t kind = cursor->kind;
+  bool active = cursor->active, guarded = cursor->guarded;
+  dep_token_t subshell = cursor->fragment;
+  shell_source_scan_status_t scan_status = cursor->status;
+  if (!cursor->started) {
+    cursor->started = true;
+    active = !syntax_only &&
+             dep_owner_phase_active(context, expansion_owner, snapshot_phase,
                                     snapshot_position);
+    scan_status = dep_next_word_substitution(word, scan, &subshell);
+    /* A parameter/arithmetic-only word can stop the shell without yielding a
+     * child substitution. Establish its redirect checkpoint before publishing
+     * any expansion effect. Plain words need neither a checkpoint nor imports;
+     * nested substitutions below reuse this checkpoint when exporting FDs. */
+    if (active && snapshot_phase == DEP_SNAPSHOT_REDIRECT_OPERAND &&
+        (scan_status == SHELL_SOURCE_SCAN_FOUND ||
+         scan->has_expansion_termination || scan->has_expansion_abort)) {
+      uint32_t table;
+      shell_dep_error_t error =
+          dep_snapshot_phase_table(out, out_streams, context, expansion_owner,
+                                   snapshot_position, snapshot_phase, &table);
+      if (error != SHELL_DEP_OK)
+        return error;
+      active = dep_owner_phase_active(context, expansion_owner, snapshot_phase,
+                                      snapshot_position);
+    }
   }
   while (scan_status == SHELL_SOURCE_SCAN_FOUND) {
     bool executing = active;
@@ -18112,7 +18434,7 @@ static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
     }
     const dep_process_guard_t *guard = NULL;
     if (!dep_process_word_guard(
-            context->process_routes, word, &scan, &guard,
+            context->process_routes, word, scan, &guard,
             context->process_routes->track[expansion_owner] &&
                 (subshell.start[0] == '<' || subshell.start[0] == '>') &&
                 !shell_source_empty_process_word(subshell.start, subshell.len),
@@ -18120,8 +18442,7 @@ static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     guarded |= guard != inherited_guard;
     uint8_t substitution_status = DEP_EXPANSION_INCOMING;
-    dep_recursive_parse_t *child = NULL;
-    const dep_observation_transfer_t *returned = NULL;
+    shell_source_stack_mark_t child_mark = shell_source_stack_mark();
     uint32_t sub_len = 0;
     const char *sub_content =
         dep_extract_substitution_body(&subshell, &sub_len);
@@ -18136,101 +18457,56 @@ static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
       shell_dep_error_t file_error = SHELL_DEP_OK;
       if (!process_fragment)
         file_error = dep_try_add_file_substitution(
-            out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
-            sub_content, sub_len, cwd, limits, depth, context, expansion_owner,
-            snapshot_position, snapshot_phase, consumer_node, kind, syntax_only,
-            &file_handled, &substitution_status, guard);
+            out, max_nodes, max_edges, out_streams, sub_content, sub_len, cwd,
+            context, expansion_owner, snapshot_position, snapshot_phase,
+            consumer_node, kind, syntax_only, &file_handled,
+            &substitution_status, guard, pathname, &nested->file_operand,
+            &nested->child);
       if (file_error != SHELL_DEP_OK)
         return file_error;
-      if (file_handled)
-        executing = executing &&
-                    dep_owner_phase_active(context, expansion_owner,
-                                           snapshot_phase, snapshot_position);
       if (!file_handled) {
-        child = dep_recursive_parse_prepare(limits, depth + 1);
-        shell_dep_graph_t *subgraph = &child->graph;
-        dep_subgraph_streams_t *subgraph_streams = &child->streams;
-        dep_fd_imports_t *fd_imports = &child->streams.fd_imports;
-        shell_dep_error_t snapshot_error =
-            !executing
-                ? SHELL_DEP_OK
-                : dep_snapshot_fd_imports(out, out_streams, context,
-                                          expansion_owner, snapshot_position,
-                                          snapshot_phase, fd_imports, guard,
-                                          &executing);
-        if (snapshot_error != SHELL_DEP_OK)
-          return snapshot_error;
-        executing = executing &&
-                    dep_owner_phase_active(context, expansion_owner,
-                                           snapshot_phase, snapshot_position);
-        if (executing)
-          dep_fd_import_install_capture(fd_imports,
-                                        subshell.start[0] == '>' ? 0 : 1);
-        fd_imports->observe_return = executing && !process_fragment;
-        shell_dep_error_t error = shell_dep_graph_parse_impl(
-            sub_content, sub_len, cwd,
-            dep_expansion_cwd_known(out, context, expansion_owner),
-            dep_expansion_cwd_absolute(out, context, expansion_owner), limits,
-            depth + 1, NULL, subgraph, subgraph_streams, fd_imports, executing,
-            context->resolver,
-            dep_cwd_installed_length(&out->cwd_buf, &out_streams->cwd_index,
-                                     cwd));
+        shell_dep_error_t error = dep_prepare_substitution_child(
+            out, out_streams, sub_content, sub_len, cwd, context,
+            subshell.start, expansion_owner, snapshot_position, snapshot_phase,
+            guard, !process_fragment, &nested->child, executing);
         if (error != SHELL_DEP_OK)
           return error;
-        dep_import_child_coverage(out, subgraph, context, subshell.start,
-                                  executing);
-        bool preserves_status =
-            subgraph_streams->empty_kind == SHELL_SOURCE_BLANK ||
-            (subgraph_streams->empty_kind == SHELL_SOURCE_COMMENT &&
-             subshell.start[0] == '$');
-        if (!preserves_status)
-          substitution_status =
-              dep_substitution_status(subgraph_streams->status);
-        if (subgraph_streams->empty_kind == SHELL_SOURCE_NONEMPTY)
-          returned = &context->workspace->import_join.observations;
       }
+      if (nested->child.result) {
+        cursor->status = scan_status;
+        cursor->fragment = subshell;
+        cursor->active = active;
+        cursor->guarded = guarded;
+        nested->mark = child_mark;
+        nested->guard = guard;
+        return SHELL_DEP_OK;
+      }
+      if (pathname->word.start) {
+        cursor->status = scan_status;
+        cursor->fragment = subshell;
+        cursor->active = active;
+        cursor->guarded = guarded;
+        *pending = (dep_pathname_completion_t){.guard = guard,
+                                               .status = substitution_status,
+                                               .executing = executing};
+        return SHELL_DEP_OK;
+      }
+      executing = executing &&
+                  dep_owner_phase_active(context, expansion_owner,
+                                         snapshot_phase, snapshot_position);
     }
     if (executing && !process_fragment) {
       shell_dep_error_t error = dep_publish_substitution_completion(
           out, out_streams, context, expansion_owner, snapshot_position,
           (uint32_t)(subshell.start - context->cmd), snapshot_phase,
-          scan.scope.conditional, substitution_status, returned, guard);
+          scan->scope.conditional, substitution_status, NULL, guard);
       if (error != SHELL_DEP_OK)
         return error;
-    }
-    if (child) {
-      shell_dep_graph_t *subgraph = &child->graph;
-      dep_subgraph_streams_t *subgraph_streams = &child->streams;
-      if (subgraph->node_count > 0 || process_fragment) {
-        /* A process substitution in a filename or document operand
-         * contributes a descriptor pathname, not its stream bytes. Retain
-         * its commands without inventing stdout-to-document byte flow. */
-        bool disconnected = !executing;
-        bool connected = !disconnected ||
-                         dep_append_substitution_without_capture(
-                             out, max_nodes, max_edges, effective_cwd_buf_size,
-                             out_streams, subgraph, subgraph_streams);
-        if (!disconnected && process_fragment)
-          connected = dep_add_process_word_pipe_routes(
-              out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
-              subgraph, subgraph_streams, context, &subshell, expansion_owner,
-              snapshot_phase,
-              kind != DEP_SUBST_DYNAMIC_NAME &&
-                  out->nodes[consumer_node].type != SHELL_NODE_DOC,
-              guard);
-        else if (!disconnected)
-          connected = dep_append_substitution_with_stream_routes(
-              out, max_nodes, max_edges, effective_cwd_buf_size, out_streams,
-              subgraph, subgraph_streams, consumer_node, kind,
-              dep_fd_numeric(1), NULL);
-        if (!connected)
-          return SHELL_DEP_ETRUNC;
-      }
     }
     active =
         active && dep_owner_phase_active(context, expansion_owner,
                                          snapshot_phase, snapshot_position);
-    scan_status = dep_next_word_substitution(word, &scan, &subshell);
+    scan_status = dep_next_word_substitution(word, scan, &subshell);
   }
   if (active) {
     if (guarded) {
@@ -18244,8 +18520,8 @@ static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
     shell_dep_error_t error = dep_record_expansion_failure(
         out, out_streams, context, expansion_owner, snapshot_position,
         snapshot_phase,
-        (scan.has_expansion_termination ? DEP_STATUS_TERMINAL_FAILURE : 0) |
-            (scan.has_expansion_abort ? DEP_STATUS_ABORT_FAILURE : 0));
+        (scan->has_expansion_termination ? DEP_STATUS_TERMINAL_FAILURE : 0) |
+            (scan->has_expansion_abort ? DEP_STATUS_ABORT_FAILURE : 0));
     if (error != SHELL_DEP_OK)
       return error;
   }
@@ -18253,68 +18529,298 @@ static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
                                                : SHELL_DEP_OK;
 }
 
-static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
-    dep_analyze_word_expansions_for_consumer(
-        shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
-        uint32_t effective_cwd_buf_size, dep_subgraph_streams_t *out_streams,
-        const dep_token_t *word, const char *cwd,
-        const shell_dep_limits_t *limits, uint32_t depth,
-        const dep_parse_context_t *context, uint32_t expansion_owner,
-        uint32_t snapshot_position, dep_snapshot_phase_t snapshot_phase,
-        uint32_t consumer_node, dep_subst_kind_t kind) {
-  return dep_analyze_expansions(
-      out, max_nodes, max_edges, effective_cwd_buf_size, out_streams, word, cwd,
-      limits, depth, context, expansion_owner, snapshot_position,
-      snapshot_phase, consumer_node, kind, false, false, NULL);
+static SHELL_NONNULL(1, 5, 6, 7, 11) shell_dep_error_t
+    dep_complete_expansion_child(shell_dep_graph_t *out, uint32_t max_nodes,
+                                 uint32_t max_edges, uint32_t cwd_size,
+                                 dep_subgraph_streams_t *streams,
+                                 dep_expansion_cursor_t *cursor,
+                                 const dep_parse_context_t *context,
+                                 uint32_t owner, uint32_t position,
+                                 dep_snapshot_phase_t phase,
+                                 const dep_expansion_child_t *nested) {
+  const dep_substitution_child_t *child = &nested->child;
+  const shell_dep_graph_t *graph = &child->result->graph;
+  const dep_subgraph_streams_t *result = &child->result->streams;
+  const dep_token_t *fragment = &cursor->fragment;
+  uint32_t consumer = cursor->consumer;
+  bool process = fragment->start[0] == '<' || fragment->start[0] == '>';
+  bool executing = child->active;
+  uint8_t status = DEP_EXPANSION_INCOMING;
+  const dep_observation_transfer_t *returned = NULL;
+  if (nested->file_operand.start) {
+    shell_dep_error_t error = dep_join_file_process_substitution(
+        out, max_nodes, max_edges, cwd_size, streams, context,
+        &nested->file_operand, owner, phase, consumer, cursor->kind, child,
+        nested->guard);
+    if (error != SHELL_DEP_OK)
+      return error;
+    status = DEP_STATUS_EITHER;
+    executing = cursor->active &&
+                dep_owner_phase_active(context, owner, phase, position);
+  } else {
+    if (result->empty_kind != SHELL_SOURCE_BLANK &&
+        !(result->empty_kind == SHELL_SOURCE_COMMENT &&
+          fragment->start[0] == '$'))
+      status = dep_substitution_status(result->status);
+    if (result->empty_kind == SHELL_SOURCE_NONEMPTY)
+      returned = &context->workspace->import_join.observations;
+  }
+  if (executing && !process) {
+    shell_dep_error_t error = dep_publish_substitution_completion(
+        out, streams, context, owner, position,
+        (uint32_t)(fragment->start - context->cmd), phase,
+        cursor->scan.scope.conditional, status, returned, nested->guard);
+    if (error != SHELL_DEP_OK)
+      return error;
+  }
+  if (nested->file_operand.start || (!graph->node_count && !process))
+    return SHELL_DEP_OK;
+
+  bool connected;
+  if (!executing)
+    connected = dep_append_substitution_without_capture(
+        out, max_nodes, max_edges, cwd_size, streams, graph, result);
+  else if (process)
+    /* A process substitution in a filename or document operand contributes
+     * a descriptor pathname, not a byte stream into that operand. */
+    connected = dep_add_process_word_pipe_routes(
+        out, max_nodes, max_edges, cwd_size, streams, graph, result, context,
+        fragment, owner, phase,
+        cursor->kind != DEP_SUBST_DYNAMIC_NAME &&
+            out->nodes[consumer].type != SHELL_NODE_DOC,
+        nested->guard);
+  else
+    connected = dep_append_substitution_with_stream_routes(
+        out, max_nodes, max_edges, cwd_size, streams, graph, result, consumer,
+        cursor->kind, dep_fd_numeric(1), NULL);
+  return connected ? SHELL_DEP_OK : SHELL_DEP_ETRUNC;
 }
 
-/* Inspect an operand whose execution is known not to occur. Required retained
- * owner; consumer identity is unused for dynamic effects in this mode. */
-static SHELL_NONNULL(1, 5, 6, 7, 8, 10) shell_dep_error_t
-    dep_inspect_skipped_operand(shell_dep_graph_t *out, uint32_t max_nodes,
+typedef struct {
+  shell_source_stack_mark_t base;
+  dep_expansion_cursor_t *root, *cursor;
+  dep_pathname_frame_t *top;
+  dep_expansion_child_t nested;
+  uint32_t event;
+  bool child_ready;
+} dep_expansion_walk_t;
+
+typedef struct {
+  dep_expansion_walk_t walk;
+  const char *cwd;
+  uint32_t owner, position, consumer;
+  dep_snapshot_phase_t phase;
+  dep_subst_kind_t kind;
+  bool syntax_only;
+} dep_expansion_operation_t;
+
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_expansion_walk_begin(dep_expansion_walk_t *walk,
+                             const dep_token_t *word,
+                             const dep_parse_context_t *context,
+                             uint32_t expansion_owner, uint32_t consumer_node,
+                             dep_subst_kind_t kind, bool heredoc,
+                             const dep_process_guard_t *inherited_guard) {
+  memset(walk, 0, sizeof(*walk));
+  walk->base = shell_source_stack_mark();
+  dep_expansion_cursor_t *root =
+      shell_source_stack_push(sizeof(*root), _Alignof(dep_expansion_cursor_t));
+  if (!root)
+    return SHELL_DEP_EWORKSPACE;
+  memset(root, 0, sizeof(*root));
+  root->word = *word;
+  root->scan.scope.heredoc = heredoc;
+  root->scan.scope.suppress_process = heredoc;
+  root->inherited_guard = inherited_guard;
+  root->consumer = consumer_node;
+  root->kind = kind;
+  walk->root = walk->cursor = root;
+  walk->event = dep_owner_event(context, expansion_owner);
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 5, 6, 7, 12, 13) shell_dep_error_t
+    dep_expansion_walk_run(shell_dep_graph_t *out, uint32_t max_nodes,
+                           uint32_t max_edges, uint32_t effective_cwd_buf_size,
+                           dep_subgraph_streams_t *out_streams, const char *cwd,
+                           const dep_parse_context_t *context,
+                           uint32_t expansion_owner, uint32_t snapshot_position,
+                           dep_snapshot_phase_t snapshot_phase,
+                           bool syntax_only, dep_expansion_walk_t *walk,
+                           bool *yielded) {
+  dep_expansion_cursor_t *cursor = walk->cursor;
+  dep_pathname_frame_t *top = walk->top;
+  shell_dep_error_t error = SHELL_DEP_OK;
+  *yielded = false;
+  if (walk->child_ready) {
+    error = dep_complete_expansion_child(
+        out, max_nodes, max_edges, effective_cwd_buf_size, out_streams, cursor,
+        context, expansion_owner, snapshot_position, snapshot_phase,
+        &walk->nested);
+    shell_source_stack_rewind(walk->nested.mark);
+    memset(&walk->nested, 0, sizeof(walk->nested));
+    walk->child_ready = false;
+    if (error != SHELL_DEP_OK)
+      return error;
+    cursor->active = cursor->active &&
+                     dep_owner_phase_active(context, expansion_owner,
+                                            snapshot_phase, snapshot_position);
+    cursor->status = dep_next_word_substitution(&cursor->word, &cursor->scan,
+                                                &cursor->fragment);
+  }
+  for (;;) {
+    dep_file_pathname_t pathname = {0};
+    dep_pathname_completion_t completion;
+    memset(&walk->nested, 0, sizeof(walk->nested));
+    error = dep_advance_expansions(
+        out, max_nodes, max_edges, out_streams, cursor, cwd, context,
+        expansion_owner, snapshot_position, snapshot_phase, syntax_only,
+        &pathname, &completion, &walk->nested);
+    if (error != SHELL_DEP_OK)
+      break;
+    if (walk->nested.child.result) {
+      walk->cursor = cursor;
+      walk->top = top;
+      *yielded = true;
+      return SHELL_DEP_OK;
+    }
+    if (pathname.word.start) {
+      shell_source_stack_mark_t mark = shell_source_stack_mark();
+      dep_pathname_frame_t *frame = shell_source_stack_push(
+          sizeof(*frame), _Alignof(dep_pathname_frame_t));
+      if (!frame) {
+        error = SHELL_DEP_EWORKSPACE;
+        break;
+      }
+      frame->parent = top;
+      frame->mark = mark;
+      frame->completion = completion;
+      /* Keep the pathname's descriptor effects while isolating its status
+       * and expansion failures from the enclosing word. */
+      frame->saved_expansion = context->expansion_status[walk->event];
+      frame->saved_static = context->event_static_status[walk->event];
+      memset(&frame->cursor, 0, sizeof(frame->cursor));
+      frame->cursor.word = pathname.word;
+      frame->cursor.inherited_guard = completion.guard;
+      frame->cursor.consumer = pathname.document;
+      frame->cursor.kind = DEP_SUBST_DYNAMIC_NAME;
+      top = frame;
+      cursor = &frame->cursor;
+      continue;
+    }
+    if (!top)
+      break;
+
+    context->expansion_status[walk->event] = top->saved_expansion;
+    context->event_static_status[walk->event] = top->saved_static;
+    completion = top->completion;
+    shell_source_stack_mark_t mark = top->mark;
+    top = top->parent;
+    cursor = top ? &top->cursor : walk->root;
+    shell_source_stack_rewind(mark);
+    if (completion.executing &&
+        dep_owner_phase_active(context, expansion_owner, snapshot_phase,
+                               snapshot_position)) {
+      error = dep_publish_substitution_completion(
+          out, out_streams, context, expansion_owner, snapshot_position,
+          (uint32_t)(cursor->fragment.start - context->cmd), snapshot_phase,
+          cursor->scan.scope.conditional, completion.status, NULL,
+          completion.guard);
+      if (error != SHELL_DEP_OK)
+        break;
+    }
+    cursor->active = cursor->active &&
+                     dep_owner_phase_active(context, expansion_owner,
+                                            snapshot_phase, snapshot_position);
+    cursor->status = dep_next_word_substitution(&cursor->word, &cursor->scan,
+                                                &cursor->fragment);
+  }
+  walk->cursor = cursor;
+  walk->top = top;
+  return error;
+}
+
+static SHELL_NONNULL(1, 2) void dep_expansion_walk_end(
+    dep_expansion_walk_t *walk, const dep_parse_context_t *context) {
+  dep_pathname_frame_t *top = walk->top;
+  while (top) {
+    context->expansion_status[walk->event] = top->saved_expansion;
+    context->event_static_status[walk->event] = top->saved_static;
+    top = top->parent;
+  }
+  shell_source_stack_rewind(walk->base);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
+    dep_expansion_operation_begin(dep_expansion_operation_t *operation,
+                                  const dep_token_t *word, const char *cwd,
+                                  const dep_parse_context_t *context,
+                                  uint32_t owner, uint32_t position,
+                                  dep_snapshot_phase_t phase, uint32_t consumer,
+                                  dep_subst_kind_t kind, bool heredoc,
+                                  bool syntax_only,
+                                  const dep_process_guard_t *guard) {
+  memset(operation, 0, sizeof(*operation));
+  operation->cwd = cwd;
+  operation->owner = owner;
+  operation->position = position;
+  operation->consumer = consumer;
+  operation->phase = phase;
+  operation->kind = kind;
+  operation->syntax_only = syntax_only;
+  return dep_expansion_walk_begin(&operation->walk, word, context, owner,
+                                  consumer, kind, heredoc, guard);
+}
+
+static SHELL_NONNULL(1, 2, 6, 7, 8) shell_dep_error_t
+    dep_expansion_operation_run(dep_expansion_operation_t *operation,
+                                shell_dep_graph_t *out, uint32_t max_nodes,
                                 uint32_t max_edges, uint32_t cwd_size,
                                 dep_subgraph_streams_t *streams,
-                                const dep_token_t *operand, const char *cwd,
-                                const shell_dep_limits_t *limits,
-                                uint32_t depth,
                                 const dep_parse_context_t *context,
-                                uint32_t owner) {
-  return dep_analyze_expansions(out, max_nodes, max_edges, cwd_size, streams,
-                                operand, cwd, limits, depth, context, owner,
-                                (uint32_t)(operand->start - context->cmd),
-                                DEP_SNAPSHOT_REDIRECT_OPERAND, owner,
-                                DEP_SUBST_SHELL_WORD, false, true, NULL);
+                                bool *yielded) {
+  return dep_expansion_walk_run(
+      out, max_nodes, max_edges, cwd_size, streams, operation->cwd, context,
+      operation->owner, operation->position, operation->phase,
+      operation->syntax_only, &operation->walk, yielded);
 }
 
-/* Use the same scoped stream and route construction as ordinary words, but
- * with heredoc-root quoting. Only active expansions introduce graph nodes. */
-static SHELL_NONNULL(1, 5, 6, 8, 9, 11) shell_dep_error_t
-    dep_analyze_heredoc_expansions(
-        shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
-        uint32_t effective_cwd_buf_size, dep_subgraph_streams_t *out_streams,
-        const char *content, uint32_t content_len, const char *cwd,
-        const shell_dep_limits_t *limits, uint32_t depth,
-        const dep_parse_context_t *context, uint32_t expansion_owner,
-        uint32_t snapshot_position, uint32_t document_node) {
-  dep_token_t body = {content, content_len};
-  return dep_analyze_expansions(
-      out, max_nodes, max_edges, effective_cwd_buf_size, out_streams, &body,
-      cwd, limits, depth, context, expansion_owner, snapshot_position,
-      DEP_SNAPSHOT_REDIRECT_OPERAND, document_node, DEP_SUBST_SHELL_WORD, true,
-      false, NULL);
-}
+typedef struct {
+  const shell_range_t *declarations;
+  const uint32_t *documents;
+  const char *cwd;
+  uint32_t cursor, range_owner, owner, position;
+  shell_source_stack_mark_t expansion_mark;
+  dep_token_t word;
+  dep_expansion_operation_t expansion;
+  bool pending;
+} dep_inline_document_operation_t;
 
-static shell_dep_error_t dep_analyze_shell_word_expansions(
-    shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
-    uint32_t effective_cwd_buf_size, dep_subgraph_streams_t *out_streams,
-    const dep_token_t *word, const char *cwd, const shell_dep_limits_t *limits,
-    uint32_t depth, const dep_parse_context_t *context,
-    uint32_t expansion_owner, uint32_t snapshot_position,
-    dep_snapshot_phase_t snapshot_phase, uint32_t consumer_node) {
-  return dep_analyze_word_expansions_for_consumer(
-      out, max_nodes, max_edges, effective_cwd_buf_size, out_streams, word, cwd,
-      limits, depth, context, expansion_owner, snapshot_position,
-      snapshot_phase, consumer_node, DEP_SUBST_SHELL_WORD);
+typedef struct {
+  union {
+    dep_expansion_operation_t expansion;
+    dep_process_redirect_operation_t process_redirect;
+    dep_inline_document_operation_t inline_documents;
+  };
+} dep_nested_operation_t;
+
+/* A false result also covers a failed traversal push. That failure is sticky
+ * (shell_source_allocation_failed) and leaves the answer indeterminate, not a
+ * proof of a plain word: every caller must check the flag before storing
+ * false as "no substitution". */
+static SHELL_NONNULL(1) bool dep_word_has_substitution(
+    const dep_token_t *word) {
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  shell_source_substitution_scan_t *scan = shell_source_stack_push(
+      sizeof(*scan), _Alignof(shell_source_substitution_scan_t));
+  if (!scan)
+    return false;
+  memset(scan, 0, sizeof(*scan));
+  dep_token_t fragment;
+  bool found = dep_next_word_substitution(word, scan, &fragment) ==
+               SHELL_SOURCE_SCAN_FOUND;
+  shell_source_stack_rewind(mark);
+  return found;
 }
 
 /* Read documents carry a logical parameter name and no assignment value. */
@@ -18402,44 +18908,91 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
  * Lexical feature flags also include child-shell expansions; only the scoped
  * expansion walker may establish substitution status for this owner.
  * UINT32_MAX drains the remaining declarations at the end of the stage. */
-static SHELL_NONNULL(1, 5, 6, 7, 9, 10, 11, 12) shell_dep_error_t
-    dep_expand_inline_documents(
-        shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
-        uint32_t cwd_size, dep_subgraph_streams_t *streams, const char *cwd,
-        const shell_dep_limits_t *limits, uint32_t depth,
-        const dep_parse_context_t *context, const shell_range_t *declarations,
-        const uint32_t *documents, uint32_t *cursor, uint32_t range_owner,
-        uint32_t owner, uint32_t position) {
-  while (*cursor < context->fast->count &&
-         context->execution->owner[*cursor] == range_owner) {
-    uint32_t fragment = *cursor;
-    const shell_range_t *range = &declarations[fragment];
-    if (range->start > position)
+static SHELL_NONNULL(1, 2, 3, 4) void dep_inline_document_operation_begin(
+    dep_inline_document_operation_t *operation, const char *cwd,
+    const shell_range_t *declarations, const uint32_t *documents,
+    uint32_t cursor, uint32_t range_owner, uint32_t owner, uint32_t position) {
+  *operation = (dep_inline_document_operation_t){
+      .declarations = declarations,
+      .documents = documents,
+      .cursor = cursor,
+      .cwd = cwd,
+      .range_owner = range_owner,
+      .owner = owner,
+      .position = position,
+  };
+}
+
+static SHELL_NONNULL(1, 2, 6, 7, 8) shell_dep_error_t
+    dep_inline_document_operation_run(
+        dep_inline_document_operation_t *operation, shell_dep_graph_t *out,
+        uint32_t max_nodes, uint32_t max_edges, uint32_t cwd_size,
+        dep_subgraph_streams_t *streams, const dep_parse_context_t *context,
+        bool *yielded) {
+  *yielded = false;
+  if (operation->pending) {
+    shell_dep_error_t error = dep_expansion_operation_run(
+        &operation->expansion, out, max_nodes, max_edges, cwd_size, streams,
+        context, yielded);
+    if (error != SHELL_DEP_OK || *yielded)
+      return error;
+    dep_expansion_walk_end(&operation->expansion.walk, context);
+    shell_source_stack_rewind(operation->expansion_mark);
+    operation->pending = false;
+  }
+  while (operation->cursor < context->fast->count &&
+         context->execution->owner[operation->cursor] ==
+             operation->range_owner) {
+    uint32_t fragment = operation->cursor++;
+    const shell_range_t *range = &operation->declarations[fragment];
+    if (range->start > operation->position) {
+      operation->cursor--;
       break;
-    (*cursor)++;
-    uint32_t document = documents[fragment];
+    }
+    uint32_t document = operation->documents[fragment];
     if (document == UINT32_MAX ||
-        context->owner_assignment_stop[owner] != UINT32_MAX)
+        context->owner_assignment_stop[operation->owner] != UINT32_MAX)
       continue;
     const shell_dep_doc_t *doc = &out->nodes[document].doc;
-    shell_dep_error_t error = SHELL_DEP_OK;
-    if (doc->kind == SHELL_DOC_HEREDOC) {
-      if (!(doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) && doc->value_len)
-        error = dep_analyze_heredoc_expansions(
-            out, max_nodes, max_edges, cwd_size, streams, doc->value,
-            doc->value_len, cwd, limits, depth, context, owner, range->start,
-            document);
-    } else {
-      dep_token_t word = {doc->value, doc->value_len};
-      error = dep_analyze_shell_word_expansions(
-          out, max_nodes, max_edges, cwd_size, streams, &word, cwd, limits,
-          depth, context, owner, range->start, DEP_SNAPSHOT_REDIRECT_OPERAND,
-          document);
-    }
-    if (error != SHELL_DEP_OK)
+    bool expandable =
+        doc->kind != SHELL_DOC_HEREDOC ||
+        (!(doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL) && doc->value_len);
+    if (!expandable)
+      continue;
+    operation->word = (dep_token_t){doc->value, doc->value_len};
+    operation->expansion_mark = shell_source_stack_mark();
+    shell_dep_error_t error = dep_expansion_operation_begin(
+        &operation->expansion, &operation->word, operation->cwd, context,
+        operation->owner, range->start, DEP_SNAPSHOT_REDIRECT_OPERAND, document,
+        DEP_SUBST_SHELL_WORD, doc->kind == SHELL_DOC_HEREDOC, false, NULL);
+    operation->pending = error == SHELL_DEP_OK;
+    if (error == SHELL_DEP_OK)
+      error = dep_expansion_operation_run(&operation->expansion, out, max_nodes,
+                                          max_edges, cwd_size, streams, context,
+                                          yielded);
+    if (error != SHELL_DEP_OK || *yielded) {
+      if (error != SHELL_DEP_OK) {
+        dep_expansion_walk_end(&operation->expansion.walk, context);
+        shell_source_stack_rewind(operation->expansion_mark);
+        operation->pending = false;
+      }
       return error;
+    }
+    dep_expansion_walk_end(&operation->expansion.walk, context);
+    shell_source_stack_rewind(operation->expansion_mark);
+    operation->pending = false;
   }
   return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 2) void dep_inline_document_operation_end(
+    dep_inline_document_operation_t *operation,
+    const dep_parse_context_t *context) {
+  if (!operation->pending)
+    return;
+  dep_expansion_walk_end(&operation->expansion.walk, context);
+  shell_source_stack_rewind(operation->expansion_mark);
+  operation->pending = false;
 }
 
 typedef struct {
@@ -18917,11 +19470,9 @@ static SHELL_NONNULL(1, 4, 5) bool dep_materialize_one_time_report_route(
     return true;
   }
   if (route.kind == DEP_ROUTE_CAPTURE) {
-    if (!dep_record_stream_use(
-            streams->capture_uses, &streams->capture_use_count,
-            streams->capture_index, &streams->capture_root, timer,
-            dep_fd_numeric(time->report_fd), DEP_FD_ACCESS_WRITE,
-            dep_resource_index(route.value)))
+    if (!dep_record_retained_stream_use(
+            streams, DEP_RETAIN_CAPTURE, timer, dep_fd_numeric(time->report_fd),
+            DEP_FD_ACCESS_WRITE, dep_resource_index(route.value)))
       return false;
     time->report_route_flags |= SHELL_TIME_REPORT_ROUTE_GRAPH;
     return true;
@@ -19183,6 +19734,9 @@ static SHELL_NONNULL(1, 4) shell_dep_error_t
       shell_parse_fast(body, body_length, &strict, &plan->body);
   if (parsed != SHELL_OK) {
     shell_source_scope_end(body_scope);
+    /* Storage that could not be allocated says nothing about the body. */
+    if (parsed == SHELL_ENOMEM)
+      return SHELL_DEP_EWORKSPACE;
     return parsed == SHELL_ETRUNC ? SHELL_DEP_ETRUNC : SHELL_DEP_EPARSE;
   }
   for (uint32_t i = 0; i < plan->body.count; ++i)
@@ -20378,6 +20932,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
        * runtime errors or unproved overflow are admitted by this path. */
       shell_arithmetic_result_t result =
           shell_arithmetic_analyze(word->start + start, length);
+      /* Without traversal storage the walker stops without a verdict. */
+      if (shell_source_allocation_failed())
+        return SHELL_DEP_EWORKSPACE;
       if (shell_source_work_exhausted() || shell_source_structural_exhausted())
         return SHELL_DEP_ETRUNC;
       if (!result.supported || !result.known)
@@ -21847,18 +22404,148 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                             NULL, NULL, arguments);
 }
 
-static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
+typedef struct {
+  dep_exec_analysis_t exec_analysis;
+  shell_arithmetic_result_t arithmetic;
+  shell_builtin_declaration_t export_state;
+  const dep_token_t *effective_builtin;
+  const dep_token_t *cd_operand;
+  uint64_t rejected_assignments;
+  size_t arithmetic_content, arithmetic_end, arithmetic_after;
+  uint32_t si, group_cursor, cmd_node;
+  uint32_t command, effective_command, readonly_stop, assignment_stop;
+  uint32_t word, token, document_cursor;
+  uint32_t cd_next_cwd_offset;
+  uint8_t argv_presence;
+  shell_dep_command_wrapper_t effective_wrapper;
+  dep_cd_target_t cd_target_kind;
+  bool isolated_setup, dynamic_command, exec_persistent, current_redirects;
+  bool is_cd, cd_physical, cwd_isolated, active;
+  bool cd_next_cwd_known, cd_next_cwd_absolute, dynamic_cwd_transition;
+  bool is_export, command_word_active, readonly_assignment, saw_argv_word;
+  bool range_backgrounded, arithmetic_command, conditional_command;
+} dep_command_resume_t;
+
+/* Group-tail redirect events with their per-group and per-file chains. All
+ * three tables are temporary construction scratch. An event is not always an
+ * edge: a descriptor duplication operand adds an event and no edge. The event
+ * tables therefore keep the representation bound that caps their appends. The
+ * file chain is indexed only by installed edges, so it takes the parse's
+ * granted edge bound. */
+typedef struct {
+  dep_group_redirect_event_t *events;
+  uint32_t *event_next;
+  uint32_t *file_next;
+} dep_group_redirects_t;
+
+typedef struct {
+  dep_graph_scan_t *scan;
+  dep_nested_graph_result_t *child_result;
+  shell_execution_map_t execution;
+  dep_token_list_t tokens;
+  dep_process_route_map_t process_routes;
+  dep_async_plan_t async;
+  dep_case_plan_t cases;
+  shell_conditional_t *condition;
+  bool expandable_arguments[SHELL_DEP_MAX_TOKENS];
+  bool argument_substitutions[SHELL_DEP_MAX_TOKENS];
+  bool prefix_expanded[SHELL_DEP_MAX_TOKENS];
+  const shell_dep_word_value_t *argument_values[SHELL_DEP_MAX_TOKENS];
+  bool skip_buf[SHELL_MAX_SUBCOMMANDS];
+  heredoc_info_t heredocs[SHELL_DEP_MAX_HEREDOCS];
+  shell_range_t lexical_documents[SHELL_MAX_SUBCOMMANDS];
+  uint32_t stage_document[SHELL_MAX_SUBCOMMANDS];
+  uint32_t node_range[SHELL_DEP_MAX_NODES];
+  uint32_t range_node[SHELL_MAX_SUBCOMMANDS];
+  uint32_t node_group[SHELL_DEP_MAX_NODES];
+  uint32_t group_node[SHELL_MAX_GROUPS];
+  dep_group_exec_t group_exec[SHELL_MAX_GROUPS];
+  uint8_t event_static_status[DEP_EXECUTION_EVENT_CAPACITY];
+  uint8_t event_body_status[DEP_EXECUTION_EVENT_CAPACITY];
+  dep_expansion_status_t expansion_status[DEP_EXECUTION_EVENT_CAPACITY];
+  bool range_cd_writes[SHELL_MAX_SUBCOMMANDS];
+  bool range_cd_failure_writes[SHELL_MAX_SUBCOMMANDS];
+  uint32_t owner_assignment_stop[SHELL_DEP_MAX_NODES];
+  uint32_t owner_setup_stop[SHELL_DEP_MAX_NODES];
+  bool prebuilt_group_tail[SHELL_MAX_SUBCOMMANDS];
+  uint32_t group_event_head[SHELL_MAX_GROUPS];
+  uint32_t group_file_head[SHELL_MAX_GROUPS];
+  dep_parse_context_t parse_context;
+  dep_group_redirects_t *group_redirects;
+  uint32_t semantic_barrier;
+  uint32_t heredoc_count;
+  uint32_t cwd_offset;
+  uint32_t max_nodes, max_edges, cwd_size;
+  bool cwd_known, cwd_absolute;
+  dep_nested_operation_t *pending_operation;
+  dep_condition_operation_t *pending_condition;
+  dep_substitution_child_t *pending_child;
+  shell_source_stack_mark_t pending_mark;
+  shell_dep_error_t pending_status;
+  uint32_t resume, resume_si, resume_group_cursor, resume_group;
+  uint32_t resume_event;
+  bool resume_handled;
+  dep_command_resume_t command_resume;
+} dep_graph_parse_locals_t;
+
+enum {
+  DEP_GRAPH_RESUME_NONE,
+  DEP_GRAPH_RESUME_GROUP_PROCESS,
+  DEP_GRAPH_RESUME_GROUP_EXPANSION,
+  DEP_GRAPH_RESUME_GROUP_SELECTOR,
+  DEP_GRAPH_RESUME_COMMAND_ARGUMENT,
+  DEP_GRAPH_RESUME_COMMAND_PREFIX,
+  DEP_GRAPH_RESUME_COMMAND_INLINE,
+  DEP_GRAPH_RESUME_COMMAND_INLINE_TAIL,
+  DEP_GRAPH_RESUME_COMMAND_PROCESS_REDIRECT,
+  DEP_GRAPH_RESUME_COMMAND_SKIPPED_OPERAND,
+  DEP_GRAPH_RESUME_COMMAND_REDIRECT_TARGET,
+  DEP_GRAPH_RESUME_COMMAND_ASSIGNMENT,
+  DEP_GRAPH_RESUME_COMMAND_CONDITION,
+};
+
+/* Public dependency errors are negative. Keep the internal yield state outside
+ * that domain so an ordinary error cannot be mistaken for a child request. */
+enum { DEP_GRAPH_PENDING = 1 };
+
+static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     bool initial_cwd_known, bool initial_cwd_absolute,
     const shell_dep_limits_t *limits, uint32_t depth,
     const shell_parse_result_t *provided_fast, shell_dep_graph_t *out,
     dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports,
     bool effects_active, const shell_dep_word_resolver_t *resolver,
-    size_t normalized_cwd_length) {
-  /* Root callers supply a distinct borrowed import table. Recursive callers
-   * prepare imports in their depth-indexed stream frame so the large table is
-   * never another automatic object. */
-  dep_subgraph_streams_begin(streams, imports);
+    size_t normalized_cwd_length, dep_graph_parse_locals_t *locals) {
+  shell_parse_result_t *fast = &locals->scan->fast;
+  shell_execution_map_t *execution = &locals->execution;
+  dep_process_route_map_t *process_routes = &locals->process_routes;
+  dep_observable_inventory_t *observable = &locals->scan->inventory;
+  dep_async_plan_t *async = &locals->async;
+  dep_case_plan_t *cases = &locals->cases;
+  bool resume_group_process_operation = false;
+  switch (locals->resume) {
+  case DEP_GRAPH_RESUME_GROUP_PROCESS:
+    resume_group_process_operation = true;
+    goto resume_group_operation;
+  case DEP_GRAPH_RESUME_GROUP_EXPANSION:
+    goto resume_group_operation;
+  case DEP_GRAPH_RESUME_GROUP_SELECTOR:
+    goto resume_group_selector;
+  case DEP_GRAPH_RESUME_COMMAND_ARGUMENT:
+  case DEP_GRAPH_RESUME_COMMAND_PREFIX:
+  case DEP_GRAPH_RESUME_COMMAND_INLINE:
+  case DEP_GRAPH_RESUME_COMMAND_INLINE_TAIL:
+  case DEP_GRAPH_RESUME_COMMAND_PROCESS_REDIRECT:
+  case DEP_GRAPH_RESUME_COMMAND_SKIPPED_OPERAND:
+  case DEP_GRAPH_RESUME_COMMAND_REDIRECT_TARGET:
+  case DEP_GRAPH_RESUME_COMMAND_ASSIGNMENT:
+  case DEP_GRAPH_RESUME_COMMAND_CONDITION:
+    goto resume_command_expansion;
+  default:
+    break;
+  }
+  /* Nested callers prepare imports directly in the child stream result. */
+  dep_subgraph_streams_reset(streams, imports);
   out->scalar_assignments = NULL;
   out->scalar_assignment_count = 0;
   out->entry_scalars = NULL;
@@ -21888,10 +22575,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   /* Graph construction derives execution ranges and partial-group metadata
    * from the immutable parser result. Keep that working state local rather
    * than modifying the caller's parse result. */
-  shell_parse_result_t fast_result;
   bool has_provided_fast = provided_fast != NULL;
   if (has_provided_fast)
-    fast_result = *provided_fast;
+    *fast = *provided_fast;
 
   /* All graph offsets and traversal indices are 32-bit.  Reject an
    * unrepresentable length before the whitespace scan below can narrow it. */
@@ -21921,6 +22607,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       limits->cwd_buf_size > 0 ? limits->cwd_buf_size : SHELL_DEP_CWD_BUF_SIZE;
   if (effective_cwd_buf_size > SHELL_DEP_CWD_BUF_SIZE)
     effective_cwd_buf_size = SHELL_DEP_CWD_BUF_SIZE;
+  locals->max_nodes = max_nodes;
+  locals->max_edges = max_edges;
+  locals->cwd_size = effective_cwd_buf_size;
 
   /* A CWD entry always needs at least one byte for its NUL terminator and one
    * byte for the root representation.  Do not let the later subtraction
@@ -21940,9 +22629,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
 
   shell_error_t fast_err;
   if (has_provided_fast) {
-    fast_err = (fast_result.status & SHELL_STATUS_ERROR)       ? SHELL_EPARSE
-               : (fast_result.status & SHELL_STATUS_TRUNCATED) ? SHELL_ETRUNC
-                                                               : SHELL_OK;
+    fast_err = (fast->status & SHELL_STATUS_ERROR)       ? SHELL_EPARSE
+               : (fast->status & SHELL_STATUS_TRUNCATED) ? SHELL_ETRUNC
+                                                         : SHELL_OK;
   } else {
     /* The public graph API promises a complete structural model, never a
      * graph for a permissively parsed prefix.  Internal callers may provide
@@ -21952,26 +22641,30 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         .max_subcommands = SHELL_MAX_SUBCOMMANDS,
         .strict_mode = true,
     };
-    fast_err =
-        shell_parse_fast(cmd, cmd_len, &strict_fast_limits, &fast_result);
+    fast_err = shell_parse_fast(cmd, cmd_len, &strict_fast_limits, fast);
   }
-  dep_prepare_partial_groups(&fast_result);
+  dep_prepare_partial_groups(fast);
   /* Syntax-analysis exhaustion supplies no qualified structural prefix.
    * A supplied truncated fast result also carries no byte-admission proof;
    * validate that domain before returning. Ordinary parsing reuses its cached
-   * admission. Semantic inventory cannot establish support for the suffix. */
-  if (fast_err == SHELL_ETRUNC && fast_result.count == 0) {
+   * admission. Semantic inventory cannot establish support for the suffix.
+   * A fast parse without traversal storage says nothing about the source. */
+  if (fast_err == SHELL_ENOMEM) {
+    out->status = SHELL_DEP_STATUS_ERROR;
+    return SHELL_DEP_EWORKSPACE;
+  }
+  if (fast_err == SHELL_ETRUNC && fast->count == 0) {
     shell_source_status_t bytes = shell_source_bytes_status(cmd, cmd_len);
     if (bytes != SHELL_SOURCE_COMPLETE && bytes != SHELL_SOURCE_TRUNCATED) {
       out->status = SHELL_DEP_STATUS_ERROR;
       return SHELL_DEP_EPARSE;
     }
     out->status = SHELL_DEP_STATUS_TRUNCATED;
-    if (fast_result.status & SHELL_STATUS_WORK_LIMIT)
+    if (fast->status & SHELL_STATUS_WORK_LIMIT)
       out->status |= SHELL_DEP_STATUS_WORK_LIMIT;
     return SHELL_DEP_ETRUNC;
   }
-  shell_source_empty_kind_t empty = fast_result.count
+  shell_source_empty_kind_t empty = fast->count
                                         ? SHELL_SOURCE_NONEMPTY
                                         : shell_source_empty_kind(cmd, cmd_len);
   if (empty == SHELL_SOURCE_BLANK) {
@@ -21979,7 +22672,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     out->status = 0;
     return SHELL_DEP_OK;
   }
-  if (fast_err == SHELL_EPARSE && fast_result.count == 0) {
+  if (fast_err == SHELL_EPARSE && fast->count == 0) {
     out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EPARSE;
   }
@@ -21987,18 +22680,19 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EPARSE;
   }
-  dep_observable_inventory_t observable = {.source = cmd,
-                                           .source_length = cmd_len};
+  memset(observable, 0, sizeof(*observable));
+  observable->source = cmd;
+  observable->source_length = cmd_len;
   if (depth == 0 && limits->workspace) {
     dep_route_workspace_t *workspace = limits->workspace;
     workspace->tests.root = workspace->tests.count = 0;
-    observable.tests = &workspace->tests;
-    observable.read_observations = &workspace->read_inventory;
-    observable.read_observations->root = observable.read_observations->count =
+    observable->tests = &workspace->tests;
+    observable->read_observations = &workspace->read_inventory;
+    observable->read_observations->root = observable->read_observations->count =
         0;
-    observable.read_observations->active = false;
-    observable.read_observations->identity = false;
-    observable.read_observations->presence = false;
+    observable->read_observations->active = false;
+    observable->read_observations->identity = false;
+    observable->read_observations->presence = false;
   }
   /* Inspect the complete immutable source, not only ranges retained by the
    * supplied fast result. A truncated structural prefix cannot hide a later
@@ -22006,9 +22700,12 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   shell_semantic_result_t inspected = shell_tokenizer_inspect_semantics(
       cmd, cmd_len, dep_record_redirect_fd_observations,
       dep_record_read_fd_observations, dep_note_nonempty_process_substitution,
-      observable.tests ? dep_observe_presence : NULL,
-      observable.tests ? dep_index_test_program : NULL, &observable,
-      &fast_result);
+      observable->tests ? dep_observe_presence : NULL,
+      observable->tests ? dep_index_test_program : NULL, observable, fast);
+  /* Discard partial graph state even if the allocation failed before
+   * semantic inspection began. */
+  if (shell_source_allocation_failed())
+    return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
   if (inspected == SHELL_SEMANTIC_UNSUPPORTED) {
     out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EPARSE;
@@ -22017,19 +22714,19 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     out->status = SHELL_DEP_STATUS_ERROR;
     return SHELL_DEP_EWORKSPACE;
   }
-  if (inspected == SHELL_SEMANTIC_TRUNCATED || observable.overflow) {
+  if (inspected == SHELL_SEMANTIC_TRUNCATED || observable->overflow) {
     out->status = SHELL_DEP_STATUS_TRUNCATED;
     return SHELL_DEP_ETRUNC;
   }
-  shell_sort_inplace(observable.positions, observable.position_count,
-                     sizeof(observable.positions[0]),
+  shell_sort_inplace(observable->positions, observable->position_count,
+                     sizeof(observable->positions[0]),
                      dep_numeric_value_compare);
-  shell_sort_inplace(observable.low, observable.low_count,
-                     sizeof(observable.low[0]),
+  shell_sort_inplace(observable->low, observable->low_count,
+                     sizeof(observable->low[0]),
                      dep_low_observation_sort_compare);
-  out->status = fast_result.status;
+  out->status = fast->status;
 
-  if (fast_result.count == 0 && fast_result.group_count == 0) {
+  if (fast->count == 0 && fast->group_count == 0) {
     /* The shared lexical classifier includes erased physical continuations. */
     streams->empty_kind = (uint8_t)empty;
     return (out->status & SHELL_DEP_STATUS_TRUNCATED) ? SHELL_DEP_ETRUNC
@@ -22037,8 +22734,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   }
 
   if ((out->status & SHELL_DEP_STATUS_TRUNCATED) &&
-      (!dep_partial_group_scopes_complete(&fast_result) ||
-       !dep_partial_stage_complete(cmd, cmd_len, &fast_result)))
+      (!dep_partial_group_scopes_complete(fast) ||
+       !dep_partial_stage_complete(cmd, cmd_len, fast)))
     return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
 
   /* The public boundary prepared size/alignment; only construction needs the
@@ -22049,9 +22746,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     return SHELL_DEP_EWORKSPACE;
   }
 
-  bool skip_buf[SHELL_MAX_SUBCOMMANDS];
-  heredoc_info_t heredocs[SHELL_DEP_MAX_HEREDOCS];
-  uint32_t hcount = prescan_heredocs(cmd, cmd_len, &fast_result, heredocs,
+  bool *skip_buf = locals->skip_buf;
+  heredoc_info_t *heredocs = locals->heredocs;
+  uint32_t hcount = prescan_heredocs(cmd, cmd_len, fast, heredocs,
                                      SHELL_DEP_MAX_HEREDOCS, skip_buf);
   if (hcount == UINT32_MAX)
     return dep_stop_graph_construction(
@@ -22059,26 +22756,26 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         shell_source_work_exhausted() || shell_source_structural_exhausted()
             ? SHELL_DEP_ETRUNC
             : SHELL_DEP_EPARSE);
-  shell_execution_map_t execution;
-  shell_execution_map_build(cmd, cmd_len, &fast_result, &execution);
+  locals->heredoc_count = hcount;
+  shell_execution_map_build(cmd, cmd_len, fast, execution);
   /* Document parsers need the exact lexical operator/operand span, whereas
    * descriptor snapshots and command creation need a complete stage. Keep
    * those views separate, including when a document is the first fragment. */
-  shell_range_t lexical_documents[SHELL_MAX_SUBCOMMANDS];
-  uint32_t stage_document[SHELL_MAX_SUBCOMMANDS];
+  shell_range_t *lexical_documents = locals->lexical_documents;
+  uint32_t *stage_document = locals->stage_document;
   uint32_t heredoc_count = 0;
-  for (uint32_t i = 0; i < fast_result.count; i++) {
-    lexical_documents[i] = fast_result.cmds[i];
+  for (uint32_t i = 0; i < fast->count; i++) {
+    lexical_documents[i] = fast->cmds[i];
     stage_document[i] = UINT32_MAX;
-    if (fast_result.cmds[i].type & SHELL_TYPE_HEREDOC)
+    if (fast->cmds[i].type & SHELL_TYPE_HEREDOC)
       heredoc_count++;
     /* map_build initialized every entry below this unchanged parsed count.
      * The analyzer loses that relationship between its two loop traversals. */
 #ifdef __clang_analyzer__
     __attribute__((suppress))
 #endif
-    if (execution.owner[i] == i && execution.stage[i])
-      fast_result.cmds[i] = shell_execution_range(&fast_result, &execution, i);
+    if (execution->owner[i] == i && execution->stage[i])
+      fast->cmds[i] = shell_execution_range(fast, execution, i);
   }
   if (heredoc_count > SHELL_DEP_MAX_HEREDOCS)
     return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
@@ -22124,21 +22821,26 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   bool cwd_known = initial_cwd_known;
   bool cwd_absolute = initial_cwd_absolute;
 
-  uint32_t node_range[SHELL_DEP_MAX_NODES];
+  uint32_t *node_range = locals->node_range;
   for (uint32_t i = 0; i < SHELL_DEP_MAX_NODES; i++)
     node_range[i] = UINT32_MAX;
-  uint32_t range_node[SHELL_MAX_SUBCOMMANDS];
+  uint32_t *range_node = locals->range_node;
   for (uint32_t i = 0; i < SHELL_MAX_SUBCOMMANDS; i++)
     range_node[i] = UINT32_MAX;
-  uint32_t node_group[SHELL_DEP_MAX_NODES];
+  uint32_t *node_group = locals->node_group;
   for (uint32_t i = 0; i < SHELL_DEP_MAX_NODES; i++)
     node_group[i] = UINT32_MAX;
-  uint32_t group_node[SHELL_MAX_GROUPS];
+  uint32_t *group_node = locals->group_node;
   for (uint32_t i = 0; i < SHELL_MAX_GROUPS; i++)
     group_node[i] = UINT32_MAX;
-  dep_process_route_map_t process_routes = {0};
-  for (uint32_t i = 0; i < fast_result.group_count; i++) {
-    const shell_group_t *group = &fast_result.groups[i];
+  /* Each retained route event owns a graph edge and process syntax occupies
+   * at least one source byte per guard. Allocate only the smaller of those
+   * independent bounds; the insertion sites still enforce the capacities. */
+  if (!dep_process_route_map_allocate(process_routes, max_nodes, max_edges,
+                                      cmd_len))
+    return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  for (uint32_t i = 0; i < fast->group_count; i++) {
+    const shell_group_t *group = &fast->groups[i];
     /* The parser disables a group whose extent it cut off at a capacity.
      * No node can stand for it, yet its events remain in the stream. */
     if (group->end <= group->start || group->end > cmd_len)
@@ -22150,12 +22852,12 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     uint32_t node_index = out->node_count++;
     group_node[i] = node_index;
     node_group[node_index] = i;
-    uint32_t end = (uint32_t)execution.pipeline.group_tail[i].redirect_end;
+    uint32_t end = (uint32_t)execution->pipeline.group_tail[i].redirect_end;
     if (end < group->end)
       end = group->end;
-    process_routes.track[node_index] =
-        dep_process_lifetime_observed(&observable, group->start, end,
-                                      &process_routes.observed_low[node_index]);
+    process_routes->track[node_index] = dep_process_lifetime_observed(
+        observable, group->start, end,
+        &process_routes->observed_low[node_index]);
     shell_dep_node_t *node = &out->nodes[node_index];
     node->type = SHELL_NODE_GROUP;
     node->execution_ordinal = 0;
@@ -22194,21 +22896,27 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     }
   }
 
-  dep_group_exec_t group_exec[SHELL_MAX_GROUPS] = {0};
-  dep_prepare_group_execution(cmd, (uint32_t)cmd_len, &fast_result,
-                              &execution.pipeline, group_exec);
-  uint8_t event_static_status[DEP_EXECUTION_EVENT_CAPACITY];
-  memset(event_static_status, DEP_STATUS_EITHER, sizeof(event_static_status));
-  uint8_t event_body_status[DEP_EXECUTION_EVENT_CAPACITY];
-  memset(event_body_status, DEP_STATUS_EITHER, sizeof(event_body_status));
-  dep_expansion_status_t expansion_status[DEP_EXECUTION_EVENT_CAPACITY] = {0};
+  dep_group_exec_t *group_exec = locals->group_exec;
+  memset(group_exec, 0, sizeof(locals->group_exec));
+  dep_prepare_group_execution(cmd, (uint32_t)cmd_len, fast,
+                              &execution->pipeline, group_exec);
+  uint8_t *event_static_status = locals->event_static_status;
+  memset(event_static_status, DEP_STATUS_EITHER,
+         sizeof(locals->event_static_status));
+  uint8_t *event_body_status = locals->event_body_status;
+  memset(event_body_status, DEP_STATUS_EITHER,
+         sizeof(locals->event_body_status));
+  dep_expansion_status_t *expansion_status = locals->expansion_status;
+  memset(expansion_status, 0, sizeof(locals->expansion_status));
   for (uint32_t event = 0; event < DEP_EXECUTION_EVENT_CAPACITY; event++)
     memset(expansion_status[event].phase, DEP_EXPANSION_INCOMING,
            sizeof(expansion_status[event].phase));
-  bool range_cd_writes[SHELL_MAX_SUBCOMMANDS] = {false};
-  bool range_cd_failure_writes[SHELL_MAX_SUBCOMMANDS] = {false};
-  uint32_t owner_assignment_stop[SHELL_DEP_MAX_NODES];
-  uint32_t owner_setup_stop[SHELL_DEP_MAX_NODES];
+  bool *range_cd_writes = locals->range_cd_writes;
+  memset(range_cd_writes, 0, sizeof(locals->range_cd_writes));
+  bool *range_cd_failure_writes = locals->range_cd_failure_writes;
+  memset(range_cd_failure_writes, 0, sizeof(locals->range_cd_failure_writes));
+  uint32_t *owner_assignment_stop = locals->owner_assignment_stop;
+  uint32_t *owner_setup_stop = locals->owner_setup_stop;
   for (uint32_t node = 0; node < SHELL_DEP_MAX_NODES; node++)
     owner_assignment_stop[node] = owner_setup_stop[node] = UINT32_MAX;
   dep_route_workspace_t *route_workspace = limits->workspace;
@@ -22226,48 +22934,64 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     route_workspace->journal.next_selector = &route_workspace->next_selector;
     {
       uint32_t retained = 0;
-      for (uint32_t i = 0; i < observable.count; i++)
-        if ((observable.required[i] ||
-             (observable.named_fds &&
-              observable.fds[i] >= DEP_BASH_VARREDIR_MIN_FD)) &&
-            (observable.has_process ||
-             observable.fds[i] >= DEP_BASH_VARREDIR_MIN_FD))
-          observable.fds[retained++] = observable.fds[i];
-      observable.count = retained;
+      for (uint32_t i = 0; i < observable->count; i++)
+        if ((observable->required[i] ||
+             (observable->named_fds &&
+              observable->fds[i] >= DEP_BASH_VARREDIR_MIN_FD)) &&
+            (observable->has_process ||
+             observable->fds[i] >= DEP_BASH_VARREDIR_MIN_FD))
+          observable->fds[retained++] = observable->fds[i];
+      observable->count = retained;
     }
-    shell_sort_inplace(observable.fds, observable.count,
-                       sizeof(observable.fds[0]), dep_numeric_value_compare);
-    route_workspace->journal.observable_fd_count = observable.count;
-    route_workspace->journal.scratch_observable = observable.scratch_observable;
-    route_workspace->journal.named_closes = observable.named_closes;
+    shell_sort_inplace(observable->fds, observable->count,
+                       sizeof(observable->fds[0]), dep_numeric_value_compare);
+    route_workspace->journal.observable_fd_count = observable->count;
+    route_workspace->journal.scratch_observable =
+        observable->scratch_observable;
+    route_workspace->journal.named_closes = observable->named_closes;
     dep_read_observations_copy(&route_workspace->journal.read_observations,
-                               observable.read_observations);
-    memcpy(route_workspace->journal.observable_fds, observable.fds,
-           observable.count * sizeof(observable.fds[0]));
+                               observable->read_observations);
+    memcpy(route_workspace->journal.observable_fds, observable->fds,
+           observable->count * sizeof(observable->fds[0]));
     route_workspace->snapshot_source_count = 0;
   }
   route_workspace->journal.depth = depth;
-  memset(&route_workspace->snapshot_frames[depth], 0,
-         sizeof(route_workspace->snapshot_frames[depth]));
-  for (uint32_t owner = 0; owner < SHELL_DEP_MAX_NODES; owner++) {
-    route_workspace->snapshot_frames[depth].cached_entry[owner] = UINT32_MAX;
-    route_workspace->snapshot_frames[depth].prepared_source[owner] = UINT32_MAX;
+  dep_snapshot_frame_t *snapshot = &route_workspace->root_snapshot;
+  if (depth != 0) {
+    snapshot = shell_source_stack_push(sizeof(*snapshot),
+                                       _Alignof(dep_snapshot_frame_t));
+    if (!snapshot)
+      return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
   }
-  dep_async_plan_t async = {0};
-  dep_case_plan_t cases = {0};
+  if (!dep_snapshot_frame_allocate(snapshot, fast, max_nodes, max_edges))
+    return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  if (fast->group_count) {
+    size_t bytes = fast->group_count * sizeof(*snapshot->redirect_frames);
+    snapshot->redirect_frames =
+        shell_source_stack_push(bytes, _Alignof(dep_redirect_frame_t));
+    if (!snapshot->redirect_frames)
+      return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+    memset(snapshot->redirect_frames, 0, bytes);
+  }
+  for (uint32_t owner = 0; owner < snapshot->node_capacity; owner++) {
+    snapshot->cached_entry[owner] = UINT32_MAX;
+    snapshot->prepared_source[owner] = UINT32_MAX;
+  }
+  memset(async, 0, sizeof(*async));
+  memset(cases, 0, sizeof(*cases));
   uint16_t arm_base = 0;
-  for (uint32_t group = 0; group < fast_result.group_count; group++) {
-    cases.arm_base[group] = arm_base;
-    arm_base += fast_result.groups[group].case_clause_count;
+  for (uint32_t group = 0; group < fast->group_count; group++) {
+    cases->arm_base[group] = arm_base;
+    arm_base += fast->groups[group].case_clause_count;
   }
-  uint32_t semantic_barrier = UINT32_MAX;
-  const dep_parse_context_t parse_context = {
+  locals->semantic_barrier = UINT32_MAX;
+  dep_parse_context_t parse_context = {
       .cmd = cmd,
       .cmd_len = (uint32_t)cmd_len,
-      .fast = &fast_result,
-      .execution = &execution,
-      .async = &async,
-      .cases = &cases,
+      .fast = fast,
+      .execution = execution,
+      .async = async,
+      .cases = cases,
       .node_range = node_range,
       .range_node = range_node,
       .group_node = group_node,
@@ -22281,21 +23005,23 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       .owner_assignment_stop = owner_assignment_stop,
       .owner_setup_stop = owner_setup_stop,
       .effects_active = effects_active,
-      .semantic_barrier = &semantic_barrier,
+      .semantic_barrier = &locals->semantic_barrier,
       .input_unit_recovery = depth == 0,
-      .process_routes = &process_routes,
+      .process_routes = process_routes,
       .workspace = route_workspace,
-      .snapshot = &route_workspace->snapshot_frames[depth],
+      .snapshot = snapshot,
+      .child_result = locals->child_result,
       .resolver = resolver,
       .unresolved_paths = streams->unresolved_paths,
   };
-  dep_async_plan_build(&parse_context, &async);
+  dep_async_plan_build(&parse_context, async);
+  locals->parse_context = parse_context;
   /* An asynchronous list includes every stage of its pipelines and AND/OR
    * chain. Propagate that membership into compound bodies in parent order. */
-  for (uint32_t group = 0; group < fast_result.group_count; group++) {
-    uint16_t parent = fast_result.groups[group].parent;
+  for (uint32_t group = 0; group < fast->group_count; group++) {
+    uint16_t parent = fast->groups[group].parent;
     group_exec[group].inherited_background =
-        async.unit[group] != 0 || group_exec[group].backgrounded ||
+        async->unit[group] != 0 || group_exec[group].backgrounded ||
         (parent != UINT16_MAX && group_exec[parent].inherited_background);
   }
 
@@ -22305,38 +23031,61 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
    * operands in source order. Nested command/process substitutions in the
    * body consequently see the same descriptor state Bash installs before
    * entering the group. */
-  bool prebuilt_group_tail[SHELL_MAX_SUBCOMMANDS] = {false};
-  dep_group_redirect_event_t group_events[SHELL_DEP_MAX_EDGES];
+  bool *prebuilt_group_tail = locals->prebuilt_group_tail;
+  memset(prebuilt_group_tail, 0, sizeof(locals->prebuilt_group_tail));
+  dep_group_redirects_t *group_redirects = NULL;
+  if (fast->group_count) {
+    /* The event tables keep their representation bound. Only the file chain
+     * is sized by the granted edge bound: it is indexed by installed edges,
+     * and a zero grant leaves it empty because no edge is then installed. */
+    group_redirects = shell_source_stack_push(sizeof(*group_redirects),
+                                              _Alignof(dep_group_redirects_t));
+    if (!group_redirects)
+      return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+    group_redirects->events = dep_snapshot_array(
+        SHELL_DEP_MAX_EDGES, sizeof(*group_redirects->events),
+        _Alignof(dep_group_redirect_event_t));
+    group_redirects->event_next = dep_snapshot_array(
+        SHELL_DEP_MAX_EDGES, sizeof(*group_redirects->event_next),
+        _Alignof(uint32_t));
+    group_redirects->file_next = dep_snapshot_array(
+        max_edges, sizeof(*group_redirects->file_next), _Alignof(uint32_t));
+    if (!group_redirects->events || !group_redirects->event_next ||
+        (max_edges && !group_redirects->file_next))
+      return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  }
+  locals->group_redirects = group_redirects;
   uint32_t group_event_count = 0;
-  for (uint32_t si = 0; si < fast_result.count; si++) {
-    const shell_range_t *range = &fast_result.cmds[si];
+  for (uint32_t si = 0; si < fast->count; si++) {
+    const shell_range_t *range = &fast->cmds[si];
     if ((range->type & (SHELL_TYPE_HEREDOC | SHELL_TYPE_HERESTRING)) != 0)
       continue;
 
-    uint16_t trailing_group = execution.pipeline.trailing_group[si];
+    uint16_t trailing_group = execution->pipeline.trailing_group[si];
     int32_t group = trailing_group == UINT16_MAX ? -1 : trailing_group;
     if (group < 0 || group_node[group] == UINT32_MAX)
       continue;
 
-    dep_token_list_t tokens = {0};
+    dep_token_list_t *tokens = &locals->tokens;
+    memset(tokens, 0, sizeof(*tokens));
     bool overflow =
-        scan_tokens(cmd, range->start, range->len, range->kind, &tokens);
-    if (tokens.malformed)
+        scan_tokens(cmd, range->start, range->len, range->kind, tokens);
+    if (tokens->malformed)
       return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
     if (overflow)
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-    if (tokens.count == 0)
+    if (tokens->count == 0)
       continue;
 
     bool redirect_only = true;
-    for (uint32_t token = 0; token < tokens.count;) {
-      dep_redirect_t redirect = classify_redirect(&tokens.tokens[token]);
+    for (uint32_t token = 0; token < tokens->count;) {
+      dep_redirect_t redirect = classify_redirect(&tokens->tokens[token]);
       if (redirect == DEP_REDIRECT_NONE) {
         redirect_only = false;
         break;
       }
       token += shell_source_redirection_consumes_word(
-                   tokens.tokens[token].start, tokens.tokens[token].len)
+                   tokens->tokens[token].start, tokens->tokens[token].len)
                    ? 2
                    : 1;
     }
@@ -22344,8 +23093,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       continue;
 
     prebuilt_group_tail[si] = true;
-    for (uint32_t token = 0; token < tokens.count;) {
-      const dep_token_t *operator_token = &tokens.tokens[token];
+    for (uint32_t token = 0; token < tokens->count;) {
+      const dep_token_t *operator_token = &tokens->tokens[token];
       dep_redirect_t redirect = classify_redirect(operator_token);
       if (redirect == DEP_REDIRECT_NONE) {
         token++;
@@ -22354,44 +23103,44 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       bool consumes_word = shell_source_redirection_consumes_word(
           operator_token->start, operator_token->len);
       if (redirect == DEP_REDIRECT_DUP && consumes_word &&
-          token + 1 < tokens.count &&
+          token + 1 < tokens->count &&
           dep_redirect_is_legacy_combined_output(operator_token,
-                                                 &tokens.tokens[token + 1]))
+                                                 &tokens->tokens[token + 1]))
         redirect = DEP_REDIRECT_BOTH;
       if (redirect == DEP_REDIRECT_DUP) {
         uint32_t source_fd = redirect_fd(operator_token, redirect);
         uint32_t target_fd = SHELL_DEP_FD_NONE;
         bool self = false;
-        if (consumes_word && token + 1 < tokens.count &&
+        if (consumes_word && token + 1 < tokens->count &&
             source_fd != SHELL_DEP_FD_NAMED) {
           shell_process_fd_target_t kind =
               shell_process_classify_static_fd_target(
-                  tokens.tokens[token + 1].start, tokens.tokens[token + 1].len,
-                  &target_fd);
+                  tokens->tokens[token + 1].start,
+                  tokens->tokens[token + 1].len, &target_fd);
           self = (kind == SHELL_PROCESS_FD_TARGET_FD ||
                   kind == SHELL_PROCESS_FD_TARGET_MOVE) &&
                  source_fd == target_fd;
         }
         if (!self)
           group_exec[group].setup_can_fail = true;
-        if (consumes_word && token + 1 < tokens.count &&
+        if (consumes_word && token + 1 < tokens->count &&
             !dep_group_event_append(
-                group_events, &group_event_count,
-                (uint32_t)(sizeof(group_events) / sizeof(group_events[0])),
+                group_redirects->events, &group_event_count,
+                SHELL_DEP_MAX_EDGES,
                 (dep_group_redirect_event_t){
                     (uint32_t)(operator_token->start - cmd), group_node[group],
                     UINT32_MAX, DEP_GROUP_EVENT_DUP_OPERAND, redirect,
-                    *operator_token, tokens.tokens[token + 1], NULL, 0}))
+                    *operator_token, tokens->tokens[token + 1], NULL, 0}))
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-        token += consumes_word && token + 1 < tokens.count ? 2 : 1;
+        token += consumes_word && token + 1 < tokens->count ? 2 : 1;
         continue;
       }
-      if (!consumes_word || token + 1 >= tokens.count) {
+      if (!consumes_word || token + 1 >= tokens->count) {
         token++;
         continue;
       }
 
-      const dep_token_t *target = &tokens.tokens[token + 1];
+      const dep_token_t *target = &tokens->tokens[token + 1];
       group_exec[group].setup_can_fail = true;
       bool direct_process = dep_redirect_target_is_process_substitution(target);
       uint32_t document = UINT32_MAX;
@@ -22449,8 +23198,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
        * an empty filename. Process every pathname at group entry, not while
        * prebuilding its syntax document. */
       if (!dep_group_event_append(
-              group_events, &group_event_count,
-              (uint32_t)(sizeof(group_events) / sizeof(group_events[0])),
+              group_redirects->events, &group_event_count, SHELL_DEP_MAX_EDGES,
               (dep_group_redirect_event_t){
                   (uint32_t)(operator_token->start - cmd), group_node[group],
                   document, DEP_GROUP_EVENT_REDIRECT, redirect, *operator_token,
@@ -22464,15 +23212,21 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
    * installed before its body. Add all their document edges before expanding
    * any operand so each expansion can replay earlier operations by source
    * position, regardless of which fast-parser range carried the marker. */
-  for (uint32_t group = 0; group < fast_result.group_count; group++) {
+  shell_source_stack_mark_t herestring_mark = shell_source_stack_mark();
+  dep_group_herestring_t *items = NULL;
+  if (fast->group_count) {
+    items = shell_source_stack_push(SHELL_DEP_MAX_EDGES * sizeof(*items),
+                                    _Alignof(dep_group_herestring_t));
+    if (!items)
+      return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+  }
+  for (uint32_t group = 0; group < fast->group_count; group++) {
     if (group_node[group] == UINT32_MAX)
       continue;
-    dep_group_herestring_t items[SHELL_DEP_MAX_EDGES];
     bool complete = true;
     uint32_t count = scan_group_herestrings(
-        cmd, execution.pipeline.group_tail[group].redirect_end,
-        &fast_result.groups[group], items, sizeof(items) / sizeof(items[0]),
-        &complete);
+        cmd, execution->pipeline.group_tail[group].redirect_end,
+        &fast->groups[group], items, SHELL_DEP_MAX_EDGES, &complete);
     if (count)
       group_exec[group].setup_can_fail = true;
     if (!complete)
@@ -22497,8 +23251,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         dep_set_named_fd(&out->edges[out->edge_count - 1], false,
                          item->target_fd_name, item->target_fd_name_len);
       if (!dep_group_event_append(
-              group_events, &group_event_count,
-              (uint32_t)(sizeof(group_events) / sizeof(group_events[0])),
+              group_redirects->events, &group_event_count, SHELL_DEP_MAX_EDGES,
               (dep_group_redirect_event_t){(uint32_t)(item->value - cmd),
                                            group_node[group],
                                            document,
@@ -22511,13 +23264,15 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     }
   }
+  shell_source_stack_rewind(herestring_mark);
 
   for (uint32_t h = 0; h < hcount; h++) {
     heredoc_info_t *hd = &heredocs[h];
-    if (!hd->has_source_span || hd->marker_idx >= fast_result.count)
+    if (!hd->has_source_span || hd->marker_idx >= fast->count)
       continue;
     const shell_range_t *marker = &lexical_documents[hd->marker_idx];
-    uint16_t trailing_group = execution.pipeline.trailing_group[hd->marker_idx];
+    uint16_t trailing_group =
+        execution->pipeline.trailing_group[hd->marker_idx];
     int32_t group = trailing_group == UINT16_MAX ? -1 : trailing_group;
     if (group < 0 || group_node[group] == UINT32_MAX)
       continue;
@@ -22526,7 +23281,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     const char *content = content_length ? cmd + hd->content_start_pos : NULL;
     uint32_t document = UINT32_MAX;
     uint32_t marker_start = marker->start;
-    uint32_t prefix_start = execution.pipeline.document_start[hd->marker_idx];
+    uint32_t prefix_start = execution->pipeline.document_start[hd->marker_idx];
     uint32_t target_fd =
         inline_document_target_fd(cmd, prefix_start, marker_start);
     uint8_t flags = hd->pending.strip_tabs
@@ -22557,8 +23312,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     hd->document_built = true;
     if (!hd->literal && content_length != 0 &&
         !dep_group_event_append(
-            group_events, &group_event_count,
-            (uint32_t)(sizeof(group_events) / sizeof(group_events[0])),
+            group_redirects->events, &group_event_count, SHELL_DEP_MAX_EDGES,
             (dep_group_redirect_event_t){marker_start,
                                          group_node[group],
                                          document,
@@ -22571,20 +23325,20 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
   }
 
-  shell_sort_inplace(group_events, group_event_count, sizeof(group_events[0]),
-                     dep_group_event_compare);
-  uint32_t group_event_head[SHELL_MAX_GROUPS];
-  uint32_t group_event_next[SHELL_DEP_MAX_EDGES];
-  uint32_t group_file_head[SHELL_MAX_GROUPS];
-  uint32_t group_file_next[SHELL_DEP_MAX_EDGES];
-  for (uint32_t group = 0; group < fast_result.group_count; group++) {
+  if (group_event_count > 1)
+    shell_sort_inplace(group_redirects->events, group_event_count,
+                       sizeof(group_redirects->events[0]),
+                       dep_group_event_compare);
+  uint32_t *group_event_head = locals->group_event_head;
+  uint32_t *group_file_head = locals->group_file_head;
+  for (uint32_t group = 0; group < fast->group_count; group++) {
     group_event_head[group] = UINT32_MAX;
     group_file_head[group] = UINT32_MAX;
   }
   for (uint32_t event = group_event_count; event-- > 0;) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
-    uint32_t group = node_group[group_events[event].owner];
-    group_event_next[event] = group_event_head[group];
+    uint32_t group = node_group[group_redirects->events[event].owner];
+    group_redirects->event_next[event] = group_event_head[group];
     group_event_head[group] = event;
   }
   for (uint32_t edge = out->edge_count; edge-- > 0;) {
@@ -22598,30 +23352,33 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     if (group == UINT32_MAX || out->nodes[document].type != SHELL_NODE_DOC ||
         out->nodes[document].doc.kind != SHELL_DOC_FILE)
       continue;
-    group_file_next[edge] = group_file_head[group];
+    group_redirects->file_next[edge] = group_file_head[group];
     group_file_head[group] = edge;
   }
   uint32_t group_entry_cursor = 0;
+  locals->cwd_offset = cwd_offset;
+  locals->cwd_known = cwd_known;
+  locals->cwd_absolute = cwd_absolute;
   /* Redirect documents were installed above, but their operands execute at
    * group entry, after preceding commands and before the first body command.
    * A final iteration enters even a valid zero-range group. */
-  for (uint32_t si = 0; si <= fast_result.count; si++) {
+  for (uint32_t si = 0; si <= fast->count; si++) {
     if (shell_source_work_exhausted())
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     uint32_t boundary =
-        si < fast_result.count ? fast_result.cmds[si].start : (uint32_t)cmd_len;
+        si < fast->count ? fast->cmds[si].start : (uint32_t)cmd_len;
     /* Parser groups are in lexical entry order (parents before children). */
-    while (group_entry_cursor < fast_result.group_count &&
-           fast_result.groups[group_entry_cursor].start <= boundary) {
+    while (group_entry_cursor < fast->group_count &&
+           fast->groups[group_entry_cursor].start <= boundary) {
       uint32_t group = group_entry_cursor++;
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
       if (group_node[group] == UINT32_MAX)
         continue;
 
       dep_complete_cwd_groups(&parse_context, group_exec,
-                              fast_result.groups[group].start, &cwd_offset,
+                              fast->groups[group].start, &cwd_offset,
                               &cwd_known, &cwd_absolute);
-      uint16_t parent = fast_result.groups[group].parent;
+      uint16_t parent = fast->groups[group].parent;
       uint32_t *event_cwd_offset = &cwd_offset;
       bool *event_cwd_known = &cwd_known;
       bool *event_cwd_absolute = &cwd_absolute;
@@ -22632,8 +23389,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       }
       dep_cwd_begin(&parse_context, group, event_cwd_offset, event_cwd_known,
                     event_cwd_absolute);
-      if (dep_coverage_position_blocked(semantic_barrier,
-                                        fast_result.groups[group].start)) {
+      if (dep_coverage_position_blocked(locals->semantic_barrier,
+                                        fast->groups[group].start)) {
         *event_cwd_known = false;
         *event_cwd_absolute = false;
       }
@@ -22648,7 +23405,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
        * CWD was known. Capture the operand context now, before nested body
        * substitutions or descriptor-route rewrites can change edge owners. */
       for (uint32_t edge_index = group_file_head[group];
-           edge_index != UINT32_MAX; edge_index = group_file_next[edge_index]) {
+           edge_index != UINT32_MAX;
+           edge_index = group_redirects->file_next[edge_index]) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
         const shell_dep_edge_t *edge = &out->edges[edge_index];
         uint32_t document = UINT32_MAX;
@@ -22666,16 +23424,138 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           group;
       for (uint32_t event_index = group_event_head[group];
            event_index != UINT32_MAX;
-           event_index = group_event_next[event_index]) {
+           event_index = group_redirects->event_next[event_index]) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
-        const dep_group_redirect_event_t *event = &group_events[event_index];
+        const dep_group_redirect_event_t *event =
+            &group_redirects->events[event_index];
         shell_dep_error_t event_error = SHELL_DEP_OK;
+        dep_nested_operation_t *operation = NULL;
+        shell_source_stack_mark_t operation_mark;
+        bool handled = false, yielded = false;
+        const dep_token_t *expansion_word = NULL;
+        dep_token_t expansion_token;
+        uint32_t expansion_position = event->position;
+        uint32_t expansion_consumer = event->owner;
+        dep_subst_kind_t expansion_kind = DEP_SUBST_SHELL_WORD;
+        bool expansion_heredoc = false, expansion_syntax_only = false;
+        if (locals->resume != DEP_GRAPH_RESUME_NONE) {
+        resume_group_operation:
+          max_nodes = locals->max_nodes;
+          max_edges = locals->max_edges;
+          effective_cwd_buf_size = locals->cwd_size;
+          cwd_offset = locals->cwd_offset;
+          cwd_known = locals->cwd_known;
+          cwd_absolute = locals->cwd_absolute;
+          skip_buf = locals->skip_buf;
+          heredocs = locals->heredocs;
+          hcount = locals->heredoc_count;
+          lexical_documents = locals->lexical_documents;
+          stage_document = locals->stage_document;
+          node_range = locals->node_range;
+          range_node = locals->range_node;
+          node_group = locals->node_group;
+          group_node = locals->group_node;
+          group_exec = locals->group_exec;
+          event_static_status = locals->event_static_status;
+          event_body_status = locals->event_body_status;
+          expansion_status = locals->expansion_status;
+          range_cd_writes = locals->range_cd_writes;
+          range_cd_failure_writes = locals->range_cd_failure_writes;
+          owner_assignment_stop = locals->owner_assignment_stop;
+          owner_setup_stop = locals->owner_setup_stop;
+          route_workspace = limits->workspace;
+          parse_context = locals->parse_context;
+          prebuilt_group_tail = locals->prebuilt_group_tail;
+          group_redirects = locals->group_redirects;
+          group_event_head = locals->group_event_head;
+          group_file_head = locals->group_file_head;
+          si = locals->resume_si;
+          boundary =
+              si < fast->count ? fast->cmds[si].start : (uint32_t)cmd_len;
+          group_entry_cursor = locals->resume_group_cursor;
+          group = locals->resume_group;
+          event_cwd_offset = &group_exec[group].entry_cwd_offset;
+          event_cwd = out->cwd_buf.data + *event_cwd_offset;
+          event_index = locals->resume_event;
+          event = &group_redirects->events[event_index];
+          expansion_word = NULL;
+          expansion_position = event->position;
+          expansion_consumer = event->owner;
+          expansion_kind = DEP_SUBST_SHELL_WORD;
+          expansion_heredoc = false;
+          expansion_syntax_only = false;
+          operation = locals->pending_operation;
+          operation_mark = locals->pending_mark;
+          event_error = locals->pending_status;
+          handled = locals->resume_handled;
+          locals->pending_child = NULL;
+          if (event_error != SHELL_DEP_OK) {
+            if (!resume_group_process_operation)
+              dep_expansion_walk_end(&operation->expansion.walk,
+                                     &parse_context);
+            shell_source_stack_rewind(operation_mark);
+            locals->resume = DEP_GRAPH_RESUME_NONE;
+            return dep_stop_graph_construction(out, event_error);
+          }
+          if (resume_group_process_operation) {
+            event_error = dep_process_redirect_operation_complete(
+                &operation->process_redirect, out, max_nodes, max_edges,
+                effective_cwd_buf_size, streams, &parse_context);
+            handled = true;
+          } else {
+            operation->expansion.walk.child_ready = true;
+          resume_group_expansion:
+            event_error = dep_expansion_operation_run(
+                &operation->expansion, out, max_nodes, max_edges,
+                effective_cwd_buf_size, streams, &locals->parse_context,
+                &yielded);
+            if (event_error == SHELL_DEP_OK && yielded) {
+              locals->resume = DEP_GRAPH_RESUME_GROUP_EXPANSION;
+              locals->pending_child = &operation->expansion.walk.nested.child;
+              goto yield_group_operation;
+            }
+            dep_expansion_walk_end(&operation->expansion.walk, &parse_context);
+          }
+          shell_source_stack_rewind(operation_mark);
+          locals->resume = DEP_GRAPH_RESUME_NONE;
+          locals->pending_operation = NULL;
+          if (event_error != SHELL_DEP_OK)
+            return dep_stop_graph_construction(out, event_error);
+          if (!resume_group_process_operation)
+            goto group_event_complete;
+          resume_group_process_operation = false;
+          goto group_process_complete;
+        }
         if (event->kind == DEP_GROUP_EVENT_REDIRECT) {
-          bool handled = false;
-          event_error = dep_try_add_process_substitution_redirect(
-              out, max_nodes, max_edges, effective_cwd_buf_size, streams,
+          operation_mark = shell_source_stack_mark();
+          operation = shell_source_stack_push(sizeof(*operation),
+                                              _Alignof(dep_nested_operation_t));
+          if (!operation)
+            return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+          event_error = dep_process_redirect_operation_begin(
+              &operation->process_redirect, out, max_nodes, max_edges, streams,
               &event->redirect_token, event->redirect, &event->target,
-              event_cwd, limits, depth, &parse_context, event->owner, &handled);
+              event_cwd, &locals->parse_context, event->owner, &handled,
+              &yielded);
+          if (event_error == SHELL_DEP_OK && yielded) {
+            locals->resume = DEP_GRAPH_RESUME_GROUP_PROCESS;
+            locals->pending_child = &operation->process_redirect.child;
+          yield_group_operation:
+            locals->resume_si = si;
+            locals->resume_group_cursor = group_entry_cursor;
+            locals->resume_group = group;
+            locals->resume_event = event_index;
+            locals->resume_handled = handled;
+            locals->cwd_offset = cwd_offset;
+            locals->cwd_known = cwd_known;
+            locals->cwd_absolute = cwd_absolute;
+            locals->pending_operation = operation;
+            locals->pending_mark = operation_mark;
+            locals->pending_status = SHELL_DEP_OK;
+            return DEP_GRAPH_PENDING;
+          }
+          shell_source_stack_rewind(operation_mark);
+        group_process_complete:
           if (event_error == SHELL_DEP_OK && !handled &&
               event->document != UINT32_MAX)
             event_error = dep_resolve_word(
@@ -22686,33 +23566,45 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                        event->position),
                 event->document, NULL);
           if (event_error == SHELL_DEP_OK && !handled &&
-              event->document != UINT32_MAX)
-            event_error = dep_analyze_word_expansions_for_consumer(
-                out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-                &event->target, event_cwd, limits, depth, &parse_context,
-                event->owner, (uint32_t)(event->redirect_token.start - cmd),
-                DEP_SNAPSHOT_REDIRECT_OPERAND, event->document,
-                DEP_SUBST_DYNAMIC_NAME);
+              event->document != UINT32_MAX) {
+            expansion_word = &event->target;
+            expansion_position = (uint32_t)(event->redirect_token.start - cmd);
+            expansion_consumer = event->document;
+            expansion_kind = DEP_SUBST_DYNAMIC_NAME;
+          }
         } else if (event->kind == DEP_GROUP_EVENT_DUP_OPERAND) {
           if (!dep_owner_phase_active(&parse_context, event->owner,
                                       DEP_SNAPSHOT_REDIRECT_OPERAND,
-                                      event->position))
-            event_error = dep_inspect_skipped_operand(
-                out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-                &event->target, event_cwd, limits, depth, &parse_context,
-                event->owner);
+                                      event->position)) {
+            expansion_word = &event->target;
+            expansion_position = (uint32_t)(event->target.start - cmd);
+            expansion_syntax_only = true;
+          }
         } else if (event->kind == DEP_GROUP_EVENT_HERESTRING) {
-          event_error = dep_analyze_shell_word_expansions(
-              out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-              &event->target, event_cwd, limits, depth, &parse_context,
-              event->owner, event->position, DEP_SNAPSHOT_REDIRECT_OPERAND,
-              event->document);
+          expansion_word = &event->target;
+          expansion_consumer = event->document;
         } else {
-          event_error = dep_analyze_heredoc_expansions(
-              out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-              event->content, event->content_len, event_cwd, limits, depth,
-              &parse_context, event->owner, event->position, event->document);
+          expansion_token = (dep_token_t){event->content, event->content_len};
+          expansion_word = &expansion_token;
+          expansion_consumer = event->document;
+          expansion_heredoc = true;
         }
+        if (event_error == SHELL_DEP_OK && expansion_word) {
+          operation_mark = shell_source_stack_mark();
+          operation = shell_source_stack_push(sizeof(*operation),
+                                              _Alignof(dep_nested_operation_t));
+          if (!operation)
+            return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+          event_error = dep_expansion_operation_begin(
+              &operation->expansion, expansion_word, event_cwd,
+              &locals->parse_context, event->owner, expansion_position,
+              DEP_SNAPSHOT_REDIRECT_OPERAND, expansion_consumer, expansion_kind,
+              expansion_heredoc, expansion_syntax_only, NULL);
+          if (event_error == SHELL_DEP_OK)
+            goto resume_group_expansion;
+          shell_source_stack_rewind(operation_mark);
+        }
+      group_event_complete:
         if (event_error != SHELL_DEP_OK)
           return dep_stop_graph_construction(out, event_error);
       }
@@ -22721,22 +23613,112 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           &group_exec[group].setup_can_fail);
       if (setup_error != SHELL_DEP_OK)
         return dep_stop_graph_construction(out, setup_error);
-      const shell_group_t *descriptor = &fast_result.groups[group];
+      const shell_group_t *descriptor = &fast->groups[group];
       if (descriptor->kind == SHELL_GROUP_CASE) {
-        dep_token_t selector = {cmd + descriptor->case_selector_start,
-                                descriptor->case_selector_length};
-        dep_parameter_reads_t reads = {out, group_node[group], max_nodes,
-                                       max_edges};
-        if (dep_owner_phase_active(&parse_context, reads.owner,
-                                   DEP_SNAPSHOT_BODY_WORD, UINT32_MAX) &&
-            !shell_conditional_visit_parameters(selector.start, selector.len,
-                                                dep_parameter_read, &reads))
-          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
-        shell_dep_error_t error = dep_analyze_shell_word_expansions(
-            out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-            &selector, event_cwd, limits, depth, &parse_context,
-            group_node[group], UINT32_MAX, DEP_SNAPSHOT_BODY_WORD,
-            group_node[group]);
+        dep_token_t selector;
+        dep_nested_operation_t *selector_operation;
+        shell_source_stack_mark_t selector_mark;
+        shell_dep_error_t error;
+        bool selector_yielded = false;
+        if (locals->resume == DEP_GRAPH_RESUME_GROUP_SELECTOR) {
+        resume_group_selector:
+          max_nodes = locals->max_nodes;
+          max_edges = locals->max_edges;
+          effective_cwd_buf_size = locals->cwd_size;
+          cwd_offset = locals->cwd_offset;
+          cwd_known = locals->cwd_known;
+          cwd_absolute = locals->cwd_absolute;
+          skip_buf = locals->skip_buf;
+          heredocs = locals->heredocs;
+          hcount = locals->heredoc_count;
+          lexical_documents = locals->lexical_documents;
+          stage_document = locals->stage_document;
+          node_range = locals->node_range;
+          range_node = locals->range_node;
+          node_group = locals->node_group;
+          group_node = locals->group_node;
+          group_exec = locals->group_exec;
+          event_static_status = locals->event_static_status;
+          event_body_status = locals->event_body_status;
+          expansion_status = locals->expansion_status;
+          range_cd_writes = locals->range_cd_writes;
+          range_cd_failure_writes = locals->range_cd_failure_writes;
+          owner_assignment_stop = locals->owner_assignment_stop;
+          owner_setup_stop = locals->owner_setup_stop;
+          route_workspace = limits->workspace;
+          parse_context = locals->parse_context;
+          prebuilt_group_tail = locals->prebuilt_group_tail;
+          group_redirects = locals->group_redirects;
+          group_event_head = locals->group_event_head;
+          group_file_head = locals->group_file_head;
+          si = locals->resume_si;
+          boundary =
+              si < fast->count ? fast->cmds[si].start : (uint32_t)cmd_len;
+          group_entry_cursor = locals->resume_group_cursor;
+          group = locals->resume_group;
+          event_cwd_offset = &group_exec[group].entry_cwd_offset;
+          event_cwd = out->cwd_buf.data + *event_cwd_offset;
+          descriptor = &fast->groups[group];
+          selector = (dep_token_t){cmd + descriptor->case_selector_start,
+                                   descriptor->case_selector_length};
+          selector_operation = locals->pending_operation;
+          selector_mark = locals->pending_mark;
+          error = locals->pending_status;
+          locals->pending_child = NULL;
+          if (error != SHELL_DEP_OK) {
+            dep_expansion_walk_end(&selector_operation->expansion.walk,
+                                   &parse_context);
+            shell_source_stack_rewind(selector_mark);
+            locals->resume = DEP_GRAPH_RESUME_NONE;
+            return dep_stop_graph_construction(out, error);
+          }
+          selector_operation->expansion.walk.child_ready = true;
+        } else {
+          selector = (dep_token_t){cmd + descriptor->case_selector_start,
+                                   descriptor->case_selector_length};
+          dep_parameter_reads_t reads = {out, group_node[group], max_nodes,
+                                         max_edges};
+          if (dep_owner_phase_active(&parse_context, reads.owner,
+                                     DEP_SNAPSHOT_BODY_WORD, UINT32_MAX) &&
+              !shell_conditional_visit_parameters(selector.start, selector.len,
+                                                  dep_parameter_read, &reads))
+            return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+          selector_mark = shell_source_stack_mark();
+          selector_operation = shell_source_stack_push(
+              sizeof(*selector_operation), _Alignof(dep_nested_operation_t));
+          if (!selector_operation)
+            return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+          error = dep_expansion_operation_begin(
+              &selector_operation->expansion, &selector, event_cwd,
+              &locals->parse_context, group_node[group], UINT32_MAX,
+              DEP_SNAPSHOT_BODY_WORD, group_node[group], DEP_SUBST_SHELL_WORD,
+              false, false, NULL);
+        }
+        if (error == SHELL_DEP_OK)
+          error = dep_expansion_operation_run(
+              &selector_operation->expansion, out, max_nodes, max_edges,
+              effective_cwd_buf_size, streams, &locals->parse_context,
+              &selector_yielded);
+        if (error == SHELL_DEP_OK && selector_yielded) {
+          locals->resume = DEP_GRAPH_RESUME_GROUP_SELECTOR;
+          locals->resume_si = si;
+          locals->resume_group_cursor = group_entry_cursor;
+          locals->resume_group = group;
+          locals->cwd_offset = cwd_offset;
+          locals->cwd_known = cwd_known;
+          locals->cwd_absolute = cwd_absolute;
+          locals->pending_operation = selector_operation;
+          locals->pending_child =
+              &selector_operation->expansion.walk.nested.child;
+          locals->pending_mark = selector_mark;
+          locals->pending_status = SHELL_DEP_OK;
+          return DEP_GRAPH_PENDING;
+        }
+        dep_expansion_walk_end(&selector_operation->expansion.walk,
+                               &parse_context);
+        shell_source_stack_rewind(selector_mark);
+        locals->resume = DEP_GRAPH_RESUME_NONE;
+        locals->pending_operation = NULL;
         if (error == SHELL_DEP_OK)
           error =
               dep_select_case(out, &parse_context, group, &selector, event_cwd);
@@ -22759,22 +23741,22 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     }
     dep_complete_cwd_groups(&parse_context, group_exec, boundary, &cwd_offset,
                             &cwd_known, &cwd_absolute);
-    if (si == fast_result.count)
+    if (si == fast->count)
       break;
     /* Non-owner fragments and compound document tails are already attached to
      * their execution owner. Opaque heredoc bodies never become commands. */
-    if (execution.owner[si] != si ||
-        (skip_buf[si] && (!execution.stage[si] ||
+    if (execution->owner[si] != si ||
+        (skip_buf[si] && (!execution->stage[si] ||
                           !shell_execution_document(&lexical_documents[si]))))
       continue;
-    const shell_range_t *range = &fast_result.cmds[si];
+    const shell_range_t *range = &fast->cmds[si];
     uint32_t rstart = range->start;
     uint32_t rlen = range->len;
     if (prebuilt_group_tail[si] ||
         (shell_execution_document(&lexical_documents[si]) &&
-         execution.pipeline.trailing_group[si] != UINT16_MAX))
+         execution->pipeline.trailing_group[si] != UINT16_MAX))
       continue;
-    int32_t cwd_group = dep_range_group(&execution.pipeline, si);
+    int32_t cwd_group = dep_range_group(&execution->pipeline, si);
     uint32_t *range_cwd_offset = &cwd_offset;
     bool *range_cwd_known = &cwd_known;
     bool *range_cwd_absolute = &cwd_absolute;
@@ -22784,8 +23766,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       range_cwd_absolute = &group_exec[cwd_group].cwd_absolute;
     }
     bool range_backgrounded =
-        async.unit[SHELL_MAX_GROUPS + execution.owner[si]] != 0 ||
-        dep_range_is_backgrounded(&execution.pipeline, group_exec, si);
+        async->unit[SHELL_MAX_GROUPS + execution->owner[si]] != 0 ||
+        dep_range_is_backgrounded(&execution->pipeline, group_exec, si);
 
     /* The fast parser may end this range at the backslash of an escaped
      * physical line ending, with the following redirect range beginning after
@@ -22799,10 +23781,10 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     bool empty_timed_pipeline =
         shell_pipeline_range_is_empty_timing(cmd, range);
 
-    dep_token_list_t tokens;
+    dep_token_list_t *tokens = &locals->tokens;
     bool token_overflow =
-        scan_tokens(cmd, rstart, token_length, range->kind, &tokens);
-    if (tokens.malformed) {
+        scan_tokens(cmd, rstart, token_length, range->kind, tokens);
+    if (tokens->malformed) {
       out->node_count = 0;
       out->edge_count = 0;
       out->status = SHELL_DEP_STATUS_ERROR;
@@ -22814,13 +23796,25 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
 
     if (empty_timed_pipeline)
-      tokens = (dep_token_list_t){0};
+      memset(tokens, 0, sizeof(*tokens));
     bool arithmetic_command = range->kind == SHELL_COMMAND_ARITHMETIC;
     bool conditional_command = range->kind == SHELL_COMMAND_CONDITIONAL;
     bool compound_command = arithmetic_command || conditional_command;
-    shell_conditional_t condition;
-    if (conditional_command)
-      condition = shell_conditional_parse(cmd, cmd_len, range->start);
+    shell_conditional_t *condition = locals->condition;
+    if (conditional_command) {
+      if (!condition) {
+        condition = shell_source_stack_push(sizeof(*condition),
+                                            _Alignof(shell_conditional_t));
+        if (!condition)
+          return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+        locals->condition = condition;
+      }
+      shell_conditional_parse_into(cmd, cmd_len, range->start, condition);
+      /* The parser's node storage is traversal storage too. Without it there
+       * is no tree to evaluate, only a limit frame with no nodes. */
+      if (shell_source_allocation_failed())
+        return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+    }
     size_t arithmetic_content = 0, arithmetic_end = 0, arithmetic_after = 0;
     shell_arithmetic_result_t arithmetic = {0};
     if (arithmetic_command) {
@@ -22829,8 +23823,11 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                             &arithmetic_end, &arithmetic_after);
       arithmetic = shell_arithmetic_analyze(
           cmd + arithmetic_content, arithmetic_end - arithmetic_content);
+      /* Without traversal storage the walker stops without a verdict. */
+      if (shell_source_allocation_failed())
+        return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
     }
-    if (tokens.count == 0 && !empty_timed_pipeline && !compound_command &&
+    if (tokens->count == 0 && !empty_timed_pipeline && !compound_command &&
         !shell_execution_document(&lexical_documents[si]))
       continue;
 
@@ -22839,7 +23836,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     uint8_t argv_presence;
     bool isolated_setup;
     uint32_t command =
-        dep_first_command_index(&tokens, &readonly_stop, &isolated_setup,
+        dep_first_command_index(tokens, &readonly_stop, &isolated_setup,
                                 &rejected_assignments, &argv_presence);
     if (compound_command) {
       argv_presence = DEP_ARGV_PRESENT;
@@ -22855,14 +23852,14 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     const dep_token_t *effective_builtin =
         command == UINT32_MAX
             ? NULL
-            : dep_effective_static_builtin(&tokens, command, &effective_command,
+            : dep_effective_static_builtin(tokens, command, &effective_command,
                                            &dynamic_command, &exec_persistent,
                                            &effective_wrapper,
                                            &current_redirects, NULL);
     dep_exec_analysis_t exec_analysis = {0};
     if (effective_builtin && dep_token_static_equals(effective_builtin, "exec"))
       exec_analysis =
-          dep_analyze_exec(&tokens, effective_command, exec_persistent);
+          dep_analyze_exec(tokens, effective_command, exec_persistent);
     bool is_cd =
         effective_builtin && dep_token_static_equals(effective_builtin, "cd");
     const dep_token_t *cd_operand = NULL;
@@ -22870,15 +23867,15 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     dep_cd_target_t cd_target_kind = DEP_CD_INVALID;
     if (is_cd) {
       cd_target_kind =
-          cd_target(&tokens, effective_command, &cd_operand, &cd_physical);
+          cd_target(tokens, effective_command, &cd_operand, &cd_physical);
       range_cd_writes[si] = cd_target_kind != DEP_CD_INVALID;
     }
 
     /* An enclosing isolated group owns its own mutable CWD state. Only a
      * simple command that itself runs asynchronously or as a pipeline element
      * suppresses a visible current-shell transition. */
-    bool cwd_isolated = execution.pipeline.local_process[execution.owner[si]];
-    uint16_t successor = execution.pipeline.range_successor[si];
+    bool cwd_isolated = execution->pipeline.local_process[execution->owner[si]];
+    uint16_t successor = execution->pipeline.range_successor[si];
     bool next_conditional =
         successor == SHELL_TYPE_AND || successor == SHELL_TYPE_OR;
     uint32_t source_event = SHELL_MAX_GROUPS + si;
@@ -22892,7 +23889,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     bool active = source_execution != DEP_EXECUTION_NEVER;
     dep_cwd_begin(&parse_context, source_event, range_cwd_offset,
                   range_cwd_known, range_cwd_absolute);
-    if (dep_coverage_position_blocked(semantic_barrier, rstart)) {
+    if (dep_coverage_position_blocked(locals->semantic_barrier, rstart)) {
       *range_cwd_known = false;
       *range_cwd_absolute = false;
     }
@@ -22912,10 +23909,11 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       range_cd_failure_writes[si] =
           cd_target_kind == DEP_CD_DYNAMIC || cd_target_kind == DEP_CD_HOME;
       if (cd_target_kind == DEP_CD_OPERAND && !cwd_isolated) {
-        char local[SHELL_DEP_CWD_BUF_SIZE];
+        shell_source_stack_mark_t word_mark = shell_source_stack_mark();
         size_t mark = shell_source_scratch_mark();
-        const char *arg_buf =
-            decode_static_cwd_operand(cd_operand, local, sizeof(local));
+        const char *arg_buf = decode_static_cwd_operand(cd_operand);
+        if (shell_source_allocation_failed())
+          return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
         if (!arg_buf) {
           cd_next_cwd_known = false;
           range_cd_failure_writes[si] = true;
@@ -22937,6 +23935,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
             cd_next_cwd_known = false;
         }
         shell_source_scratch_release(mark);
+        shell_source_stack_rewind(word_mark);
       } else if (cd_target_kind == DEP_CD_HOME && !cwd_isolated) {
         cd_next_cwd_known = false;
         cd_next_cwd_absolute = false;
@@ -22965,9 +23964,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     shell_dep_node_t *node = &out->nodes[out->node_count++];
     node_range[cmd_node_idx] = si;
     range_node[si] = cmd_node_idx;
-    process_routes.track[cmd_node_idx] = dep_process_lifetime_observed(
-        &observable, range->start, execution.end[si],
-        &process_routes.observed_low[cmd_node_idx]);
+    process_routes->track[cmd_node_idx] = dep_process_lifetime_observed(
+        observable, range->start, execution->end[si],
+        &process_routes->observed_low[cmd_node_idx]);
     node->type = SHELL_NODE_CMD;
     node->execution_ordinal = 0;
     node->cmd.kind = range->kind;
@@ -22977,9 +23976,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     node->cmd.has_redirections =
         lexical_documents[si].type == SHELL_TYPE_HEREDOC ||
         lexical_documents[si].type == SHELL_TYPE_HERESTRING;
-    for (uint32_t t = 0; t < tokens.count; ++t)
+    for (uint32_t t = 0; t < tokens->count; ++t)
       node->cmd.has_redirections |=
-          classify_redirect(&tokens.tokens[t]) != DEP_REDIRECT_NONE;
+          classify_redirect(&tokens->tokens[t]) != DEP_REDIRECT_NONE;
     node->cmd.conditional_expression = NULL;
     node->cmd.conditional_expression_length = 0;
     node->cmd.conditional_operand_count = 0;
@@ -22993,17 +23992,18 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     }
     node->cmd.conditional_truth = SHELL_CONDITIONAL_UNKNOWN;
     if (conditional_command) {
-      node->cmd.conditional_expression = cmd + condition.content;
+      node->cmd.conditional_expression = cmd + condition->content;
       node->cmd.conditional_expression_length =
-          (uint32_t)(condition.end - condition.content);
-      node->cmd.conditional_operand_count = condition.operand_count;
-      node->cmd.conditional_predicate = condition.predicate;
-      node->cmd.conditional_negated = condition.negated;
-      for (unsigned operand = 0; operand < condition.operand_count; ++operand) {
+          (uint32_t)(condition->end - condition->content);
+      node->cmd.conditional_operand_count = condition->operand_count;
+      node->cmd.conditional_predicate = condition->predicate;
+      node->cmd.conditional_negated = condition->negated;
+      for (unsigned operand = 0; operand < condition->operand_count;
+           ++operand) {
         node->cmd.conditional_operands[operand] =
-            cmd + condition.operands[operand];
+            cmd + condition->operands[operand];
         node->cmd.conditional_operand_lengths[operand] =
-            (uint32_t)condition.operand_lengths[operand];
+            (uint32_t)condition->operand_lengths[operand];
       }
     }
     if (arithmetic_command) {
@@ -23041,7 +24041,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     for (uint32_t fragment = si;
-         fragment < fast_result.count && execution.owner[fragment] == si;
+         fragment < fast->count && execution->owner[fragment] == si;
          fragment++) {
       const shell_range_t *document_range = &lexical_documents[fragment];
       if (!shell_execution_document(document_range))
@@ -23078,7 +24078,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         if (hd->pending.strip_tabs)
           flags |= SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS;
       }
-      uint32_t prefix_start = execution.pipeline.document_start[fragment];
+      uint32_t prefix_start = execution->pipeline.document_start[fragment];
       uint32_t fd = inline_document_target_fd(cmd, prefix_start, marker);
       /* Inline documents are absent from the owner's ordinary token list.
        * Complete the classification here, before expanding any operands. */
@@ -23103,7 +24103,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                          fd_name_len);
       }
     }
-    if (!dep_snapshot_record_owner_tokens(&parse_context, cmd_node_idx, &tokens,
+    if (!dep_snapshot_record_owner_tokens(&parse_context, cmd_node_idx, tokens,
                                           readonly_stop, argv_presence)) {
       return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     }
@@ -23123,8 +24123,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         assignment_source->test =
             dep_test_program(&route_workspace->tests, effective_builtin->start);
         size_t count = 0;
-        for (uint32_t i = effective_command + 1; i < tokens.count; ++i) {
-          if (dep_skip_nonargument(&tokens, &i))
+        for (uint32_t i = effective_command + 1; i < tokens->count; ++i) {
+          if (dep_skip_nonargument(tokens, &i))
             continue;
           assignment_source->test->words[count++].token = i;
         }
@@ -23149,22 +24149,265 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
             (DEP_TRACE(SHELLSPLIT_TRACE_UNMODELED, 6), true);
     }
 
-    bool expandable_arguments[SHELL_DEP_MAX_TOKENS];
-    bool argument_substitutions[SHELL_DEP_MAX_TOKENS] = {false};
-    bool prefix_expanded[SHELL_DEP_MAX_TOKENS] = {false};
-    const shell_dep_word_value_t *argument_values[SHELL_DEP_MAX_TOKENS] = {0};
-    dep_prepare_expandable_arguments(&tokens, command, effective_command,
+    bool *expandable_arguments = locals->expandable_arguments;
+    bool *argument_substitutions = locals->argument_substitutions;
+    bool *prefix_expanded = locals->prefix_expanded;
+    const shell_dep_word_value_t **argument_values = locals->argument_values;
+    memset(argument_substitutions, 0, sizeof(locals->argument_substitutions));
+    memset(prefix_expanded, 0, sizeof(locals->prefix_expanded));
+    memset(argument_values, 0, sizeof(locals->argument_values));
+    dep_prepare_expandable_arguments(tokens, command, effective_command,
                                      dynamic_command, effective_builtin,
                                      &exec_analysis, expandable_arguments);
+    dep_command_resume_t *command_resume;
+    uint32_t word;
+  resume_command_expansion:
+    command_resume = &locals->command_resume;
+    if (locals->resume == DEP_GRAPH_RESUME_COMMAND_ARGUMENT ||
+        locals->resume == DEP_GRAPH_RESUME_COMMAND_PREFIX ||
+        locals->resume == DEP_GRAPH_RESUME_COMMAND_INLINE ||
+        locals->resume == DEP_GRAPH_RESUME_COMMAND_INLINE_TAIL ||
+        locals->resume == DEP_GRAPH_RESUME_COMMAND_PROCESS_REDIRECT ||
+        locals->resume == DEP_GRAPH_RESUME_COMMAND_SKIPPED_OPERAND ||
+        locals->resume == DEP_GRAPH_RESUME_COMMAND_REDIRECT_TARGET ||
+        locals->resume == DEP_GRAPH_RESUME_COMMAND_ASSIGNMENT ||
+        locals->resume == DEP_GRAPH_RESUME_COMMAND_CONDITION) {
+      max_nodes = locals->max_nodes;
+      max_edges = locals->max_edges;
+      effective_cwd_buf_size = locals->cwd_size;
+      cwd_offset = locals->cwd_offset;
+      cwd_known = locals->cwd_known;
+      cwd_absolute = locals->cwd_absolute;
+      skip_buf = locals->skip_buf;
+      heredocs = locals->heredocs;
+      hcount = locals->heredoc_count;
+      lexical_documents = locals->lexical_documents;
+      stage_document = locals->stage_document;
+      node_range = locals->node_range;
+      range_node = locals->range_node;
+      node_group = locals->node_group;
+      group_node = locals->group_node;
+      group_exec = locals->group_exec;
+      event_static_status = locals->event_static_status;
+      event_body_status = locals->event_body_status;
+      expansion_status = locals->expansion_status;
+      range_cd_writes = locals->range_cd_writes;
+      range_cd_failure_writes = locals->range_cd_failure_writes;
+      owner_assignment_stop = locals->owner_assignment_stop;
+      owner_setup_stop = locals->owner_setup_stop;
+      route_workspace = limits->workspace;
+      parse_context = locals->parse_context;
+      prebuilt_group_tail = locals->prebuilt_group_tail;
+      group_redirects = locals->group_redirects;
+      group_event_head = locals->group_event_head;
+      group_file_head = locals->group_file_head;
+      si = command_resume->si;
+      group_entry_cursor = command_resume->group_cursor;
+      range = &fast->cmds[si];
+      cwd_group = dep_range_group(&execution->pipeline, si);
+      range_cwd_offset = &cwd_offset;
+      range_cwd_known = &cwd_known;
+      range_cwd_absolute = &cwd_absolute;
+      if (cwd_group >= 0) {
+        range_cwd_offset = &group_exec[cwd_group].cwd_offset;
+        range_cwd_known = &group_exec[cwd_group].cwd_known;
+        range_cwd_absolute = &group_exec[cwd_group].cwd_absolute;
+      }
+      tokens = &locals->tokens;
+      condition = locals->condition;
+      arithmetic = command_resume->arithmetic;
+      arithmetic_content = command_resume->arithmetic_content;
+      arithmetic_end = command_resume->arithmetic_end;
+      arithmetic_after = command_resume->arithmetic_after;
+      arithmetic_command = command_resume->arithmetic_command;
+      conditional_command = command_resume->conditional_command;
+      readonly_stop = command_resume->readonly_stop;
+      rejected_assignments = command_resume->rejected_assignments;
+      argv_presence = command_resume->argv_presence;
+      isolated_setup = command_resume->isolated_setup;
+      command = command_resume->command;
+      assignment_stop = command_resume->assignment_stop;
+      effective_command = command_resume->effective_command;
+      dynamic_command = command_resume->dynamic_command;
+      exec_persistent = command_resume->exec_persistent;
+      current_redirects = command_resume->current_redirects;
+      effective_wrapper = command_resume->effective_wrapper;
+      effective_builtin = command_resume->effective_builtin;
+      exec_analysis = command_resume->exec_analysis;
+      is_cd = command_resume->is_cd;
+      cd_operand = command_resume->cd_operand;
+      cd_physical = command_resume->cd_physical;
+      cd_target_kind = command_resume->cd_target_kind;
+      cwd_isolated = command_resume->cwd_isolated;
+      source_event = SHELL_MAX_GROUPS + si;
+      active = command_resume->active;
+      cd_next_cwd_offset = command_resume->cd_next_cwd_offset;
+      cd_next_cwd_known = command_resume->cd_next_cwd_known;
+      cd_next_cwd_absolute = command_resume->cd_next_cwd_absolute;
+      dynamic_cwd_transition = command_resume->dynamic_cwd_transition;
+      is_export = command_resume->is_export;
+      cmd_node_idx = command_resume->cmd_node;
+      node = &out->nodes[cmd_node_idx];
+      assignment_source =
+          &route_workspace->snapshot_sources
+               [parse_context.snapshot->prepared_source[cmd_node_idx]];
+      command_word_active = command_resume->command_word_active;
+      expandable_arguments = locals->expandable_arguments;
+      argument_substitutions = locals->argument_substitutions;
+      prefix_expanded = locals->prefix_expanded;
+      argument_values = locals->argument_values;
+
+      if (locals->resume == DEP_GRAPH_RESUME_COMMAND_CONDITION) {
+        dep_condition_operation_t *condition_operation =
+            locals->pending_condition;
+        shell_source_stack_mark_t condition_mark = locals->pending_mark;
+        shell_dep_error_t condition_error = locals->pending_status;
+        bool condition_yielded = false;
+        locals->pending_child = NULL;
+        if (condition_error == SHELL_DEP_OK) {
+          condition_operation->primary.expansion.walk.child_ready = true;
+          dep_condition_result_t condition_result;
+          condition_error = dep_condition_operation_run(
+              condition_operation, &condition_yielded, &condition_result);
+        }
+        if (condition_error == SHELL_DEP_OK && condition_yielded) {
+          locals->pending_child =
+              &condition_operation->primary.expansion.walk.nested.child;
+          return DEP_GRAPH_PENDING;
+        }
+        dep_condition_operation_end(condition_operation);
+        shell_source_stack_rewind(condition_mark);
+        locals->resume = DEP_GRAPH_RESUME_NONE;
+        locals->pending_condition = NULL;
+        if (condition_error != SHELL_DEP_OK)
+          return dep_stop_graph_construction(out, condition_error);
+        goto command_condition_complete;
+      }
+
+      dep_nested_operation_t *operation = locals->pending_operation;
+      shell_source_stack_mark_t operation_mark = locals->pending_mark;
+      shell_dep_error_t expansion_error = locals->pending_status;
+      bool yielded = false;
+      uint32_t resumed_phase = locals->resume;
+      locals->pending_child = NULL;
+      if (resumed_phase == DEP_GRAPH_RESUME_COMMAND_PROCESS_REDIRECT) {
+        if (expansion_error == SHELL_DEP_OK)
+          expansion_error = dep_process_redirect_operation_complete(
+              &operation->process_redirect, out, max_nodes, max_edges,
+              effective_cwd_buf_size, streams, &parse_context);
+        else
+          shell_source_stack_rewind(operation->process_redirect.mark);
+        shell_source_stack_rewind(operation_mark);
+        locals->resume = DEP_GRAPH_RESUME_NONE;
+        locals->pending_operation = NULL;
+        if (expansion_error != SHELL_DEP_OK)
+          return dep_stop_graph_construction(out, expansion_error);
+        locals->resume_handled = true;
+        goto command_process_redirect_complete;
+      }
+      if (resumed_phase == DEP_GRAPH_RESUME_COMMAND_INLINE ||
+          resumed_phase == DEP_GRAPH_RESUME_COMMAND_INLINE_TAIL) {
+        dep_inline_document_operation_t *documents =
+            &operation->inline_documents;
+        if (expansion_error == SHELL_DEP_OK) {
+          documents->expansion.walk.child_ready = true;
+          expansion_error = dep_inline_document_operation_run(
+              documents, out, max_nodes, max_edges, effective_cwd_buf_size,
+              streams, &locals->parse_context, &yielded);
+          if (resumed_phase == DEP_GRAPH_RESUME_COMMAND_INLINE)
+            command_resume->document_cursor = documents->cursor;
+        }
+        if (expansion_error == SHELL_DEP_OK && yielded) {
+          locals->pending_child = &documents->expansion.walk.nested.child;
+          return DEP_GRAPH_PENDING;
+        }
+        dep_inline_document_operation_end(documents, &parse_context);
+        shell_source_stack_rewind(operation_mark);
+        locals->resume = DEP_GRAPH_RESUME_NONE;
+        locals->pending_operation = NULL;
+        if (expansion_error != SHELL_DEP_OK)
+          return dep_stop_graph_construction(out, expansion_error);
+        if (resumed_phase == DEP_GRAPH_RESUME_COMMAND_INLINE)
+          goto command_token_after_documents;
+        goto command_inline_tail_complete;
+      }
+      if (expansion_error == SHELL_DEP_OK) {
+        operation->expansion.walk.child_ready = true;
+        expansion_error = dep_expansion_operation_run(
+            &operation->expansion, out, max_nodes, max_edges,
+            effective_cwd_buf_size, streams, &locals->parse_context, &yielded);
+      }
+      if (expansion_error == SHELL_DEP_OK && yielded) {
+        locals->pending_child = &operation->expansion.walk.nested.child;
+        return DEP_GRAPH_PENDING;
+      }
+      dep_expansion_walk_end(&operation->expansion.walk, &parse_context);
+      shell_source_stack_rewind(operation_mark);
+      locals->resume = DEP_GRAPH_RESUME_NONE;
+      locals->pending_operation = NULL;
+      if (expansion_error != SHELL_DEP_OK)
+        return dep_stop_graph_construction(out, expansion_error);
+      if (resumed_phase == DEP_GRAPH_RESUME_COMMAND_SKIPPED_OPERAND)
+        goto command_skipped_operand_complete;
+      if (resumed_phase == DEP_GRAPH_RESUME_COMMAND_REDIRECT_TARGET)
+        goto command_redirect_target_complete;
+      if (resumed_phase == DEP_GRAPH_RESUME_COMMAND_ASSIGNMENT)
+        goto command_assignment_complete;
+      word = command_resume->word + 1;
+      if (resumed_phase == DEP_GRAPH_RESUME_COMMAND_ARGUMENT)
+        goto command_argument_loop;
+      goto command_prefix_loop;
+    }
+    *command_resume = (dep_command_resume_t){
+        .exec_analysis = exec_analysis,
+        .arithmetic = arithmetic,
+        .effective_builtin = effective_builtin,
+        .cd_operand = cd_operand,
+        .rejected_assignments = rejected_assignments,
+        .arithmetic_content = arithmetic_content,
+        .arithmetic_end = arithmetic_end,
+        .arithmetic_after = arithmetic_after,
+        .si = si,
+        .group_cursor = group_entry_cursor,
+        .cmd_node = cmd_node_idx,
+        .command = command,
+        .effective_command = effective_command,
+        .readonly_stop = readonly_stop,
+        .assignment_stop = assignment_stop,
+        .word = command,
+        .cd_next_cwd_offset = cd_next_cwd_offset,
+        .argv_presence = argv_presence,
+        .effective_wrapper = effective_wrapper,
+        .cd_target_kind = cd_target_kind,
+        .isolated_setup = isolated_setup,
+        .dynamic_command = dynamic_command,
+        .exec_persistent = exec_persistent,
+        .current_redirects = current_redirects,
+        .is_cd = is_cd,
+        .cd_physical = cd_physical,
+        .cwd_isolated = cwd_isolated,
+        .active = active,
+        .cd_next_cwd_known = cd_next_cwd_known,
+        .cd_next_cwd_absolute = cd_next_cwd_absolute,
+        .dynamic_cwd_transition = dynamic_cwd_transition,
+        .is_export = is_export,
+        .command_word_active = command_word_active,
+        .range_backgrounded = range_backgrounded,
+        .arithmetic_command = arithmetic_command,
+        .conditional_command = conditional_command,
+    };
+    word = command;
     if (command != UINT32_MAX) {
-      for (uint32_t word = command; word < tokens.count; word++) {
-        const dep_token_t *argument = &tokens.tokens[word];
+    command_argument_loop:
+      while (word < tokens->count) {
+        const dep_token_t *argument = &tokens->tokens[word];
         dep_redirect_t redirect = classify_redirect(argument);
         if (redirect != DEP_REDIRECT_NONE) {
           if (shell_source_redirection_consumes_word(argument->start,
                                                      argument->len) &&
-              word + 1 < tokens.count)
+              word + 1 < tokens->count)
             word++;
+          word++;
           continue;
         }
         shell_dep_error_t resolution_error =
@@ -23191,22 +24434,48 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                   &references))
             return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         }
-        shell_source_substitution_scan_t scan = {0};
-        dep_token_t fragment;
-        argument_substitutions[word] =
-            dep_next_word_substitution(argument, &scan, &fragment) ==
-            SHELL_SOURCE_SCAN_FOUND;
+        argument_substitutions[word] = dep_word_has_substitution(argument);
+        if (shell_source_allocation_failed())
+          return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
         /* Bash expands the complete argv before its redirect list. In
          * particular a later word's process FD is already visible to an
          * earlier redirect operand. Prefix assignment RHSs stay in their
          * distinct, later assignment phase below. */
-        shell_dep_error_t expansion_error = dep_analyze_shell_word_expansions(
-            out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-            argument, out->cwd_buf.data + *range_cwd_offset, limits, depth,
-            &parse_context, cmd_node_idx, range->start,
-            DEP_SNAPSHOT_COMMAND_WORD, cmd_node_idx);
+        shell_source_stack_mark_t operation_mark = shell_source_stack_mark();
+        dep_nested_operation_t *operation = shell_source_stack_push(
+            sizeof(*operation), _Alignof(dep_nested_operation_t));
+        if (!operation)
+          return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+        shell_dep_error_t expansion_error = dep_expansion_operation_begin(
+            &operation->expansion, argument,
+            out->cwd_buf.data + *range_cwd_offset, &locals->parse_context,
+            cmd_node_idx, range->start, DEP_SNAPSHOT_COMMAND_WORD, cmd_node_idx,
+            DEP_SUBST_SHELL_WORD, false, false, NULL);
+        bool yielded = false;
+        if (expansion_error == SHELL_DEP_OK)
+          expansion_error = dep_expansion_operation_run(
+              &operation->expansion, out, max_nodes, max_edges,
+              effective_cwd_buf_size, streams, &locals->parse_context,
+              &yielded);
+        if (expansion_error == SHELL_DEP_OK && yielded) {
+          command_resume->word = word;
+          locals->resume = DEP_GRAPH_RESUME_COMMAND_ARGUMENT;
+          locals->resume_si = si;
+          locals->resume_group_cursor = group_entry_cursor;
+          locals->cwd_offset = cwd_offset;
+          locals->cwd_known = cwd_known;
+          locals->cwd_absolute = cwd_absolute;
+          locals->pending_operation = operation;
+          locals->pending_child = &operation->expansion.walk.nested.child;
+          locals->pending_mark = operation_mark;
+          locals->pending_status = SHELL_DEP_OK;
+          return DEP_GRAPH_PENDING;
+        }
+        dep_expansion_walk_end(&operation->expansion.walk, &parse_context);
+        shell_source_stack_rewind(operation_mark);
         if (expansion_error != SHELL_DEP_OK)
           return dep_stop_graph_construction(out, expansion_error);
+        word++;
       }
     }
 
@@ -23230,32 +24499,63 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
      * argv expansion but precede its redirects, including redirects written
      * before the assignments. Null/nullable dispatch keeps its existing
      * ordered assignment checkpoints below. */
-    for (uint32_t word = 0; command != UINT32_MAX &&
-                            argv_presence == DEP_ARGV_PRESENT && word < command;
-         word++) {
-      const dep_token_t *token = &tokens.tokens[word];
+    word = 0;
+  command_prefix_loop:
+    while (command != UINT32_MAX && argv_presence == DEP_ARGV_PRESENT &&
+           word < command) {
+      const dep_token_t *token = &tokens->tokens[word];
       dep_redirect_t redirect = classify_redirect(token);
       if (redirect != DEP_REDIRECT_NONE) {
         if (shell_source_redirection_consumes_word(token->start, token->len))
           word++;
+        word++;
         continue;
       }
       prefix_expanded[word] = true;
-      if (rejected_assignments & (UINT64_C(1) << word))
+      if (rejected_assignments & (UINT64_C(1) << word)) {
+        word++;
         continue;
+      }
       shell_source_assignment_word_t assignment;
       (void)shell_source_parse_scalar_assignment_word(token->start, token->len,
                                                       &assignment);
       assignment_source->assignment_dispatch = DEP_ARGV_PRESENT;
       dep_token_t value = {token->start + assignment.equals + 1,
                            token->len - assignment.equals - 1};
-      shell_dep_error_t error = dep_analyze_shell_word_expansions(
-          out, max_nodes, max_edges, effective_cwd_buf_size, streams, &value,
-          out->cwd_buf.data + *range_cwd_offset, limits, depth, &parse_context,
-          cmd_node_idx, (uint32_t)(token->start - cmd),
-          DEP_SNAPSHOT_ASSIGNMENT_VALUE, cmd_node_idx);
+      shell_source_stack_mark_t operation_mark = shell_source_stack_mark();
+      dep_nested_operation_t *operation = shell_source_stack_push(
+          sizeof(*operation), _Alignof(dep_nested_operation_t));
+      if (!operation)
+        return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+      shell_dep_error_t error = dep_expansion_operation_begin(
+          &operation->expansion, &value, out->cwd_buf.data + *range_cwd_offset,
+          &locals->parse_context, cmd_node_idx, (uint32_t)(token->start - cmd),
+          DEP_SNAPSHOT_ASSIGNMENT_VALUE, cmd_node_idx, DEP_SUBST_SHELL_WORD,
+          false, false, NULL);
+      bool yielded = false;
+      if (error == SHELL_DEP_OK)
+        error = dep_expansion_operation_run(
+            &operation->expansion, out, max_nodes, max_edges,
+            effective_cwd_buf_size, streams, &locals->parse_context, &yielded);
+      if (error == SHELL_DEP_OK && yielded) {
+        command_resume->word = word;
+        locals->resume = DEP_GRAPH_RESUME_COMMAND_PREFIX;
+        locals->resume_si = si;
+        locals->resume_group_cursor = group_entry_cursor;
+        locals->cwd_offset = cwd_offset;
+        locals->cwd_known = cwd_known;
+        locals->cwd_absolute = cwd_absolute;
+        locals->pending_operation = operation;
+        locals->pending_child = &operation->expansion.walk.nested.child;
+        locals->pending_mark = operation_mark;
+        locals->pending_status = SHELL_DEP_OK;
+        return DEP_GRAPH_PENDING;
+      }
+      dep_expansion_walk_end(&operation->expansion.walk, &parse_context);
+      shell_source_stack_rewind(operation_mark);
       if (error != SHELL_DEP_OK)
         return dep_stop_graph_construction(out, error);
+      word++;
     }
 
     if (is_cd && active) {
@@ -23276,15 +24576,55 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                                 .promotes_prefix = true};
 
     bool saw_argv_word = false;
-    while (ti < tokens.count) {
-      const dep_token_t *tok = &tokens.tokens[ti];
-      shell_dep_error_t document_error = dep_expand_inline_documents(
-          out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-          out->cwd_buf.data + *range_cwd_offset, limits, depth, &parse_context,
-          lexical_documents, stage_document, &document_cursor, si, cmd_node_idx,
+    while (ti < tokens->count) {
+      command_resume->token = ti;
+      command_resume->document_cursor = document_cursor;
+      command_resume->readonly_assignment = readonly_assignment;
+      command_resume->export_state = export_state;
+      command_resume->saw_argv_word = saw_argv_word;
+      const dep_token_t *tok = &tokens->tokens[ti];
+      shell_source_stack_mark_t operation_mark = shell_source_stack_mark();
+      dep_nested_operation_t *operation = shell_source_stack_push(
+          sizeof(*operation), _Alignof(dep_nested_operation_t));
+      if (!operation)
+        return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+      dep_inline_document_operation_begin(
+          &operation->inline_documents, out->cwd_buf.data + *range_cwd_offset,
+          lexical_documents, stage_document, document_cursor, si, cmd_node_idx,
           (uint32_t)(tok->start - cmd));
+      bool yielded = false;
+      shell_dep_error_t document_error = dep_inline_document_operation_run(
+          &operation->inline_documents, out, max_nodes, max_edges,
+          effective_cwd_buf_size, streams, &locals->parse_context, &yielded);
+      document_cursor = operation->inline_documents.cursor;
+      if (document_error == SHELL_DEP_OK && yielded) {
+        command_resume->document_cursor = document_cursor;
+        locals->resume = DEP_GRAPH_RESUME_COMMAND_INLINE;
+        locals->resume_si = si;
+        locals->resume_group_cursor = group_entry_cursor;
+        locals->cwd_offset = cwd_offset;
+        locals->cwd_known = cwd_known;
+        locals->cwd_absolute = cwd_absolute;
+        locals->pending_operation = operation;
+        locals->pending_child =
+            &operation->inline_documents.expansion.walk.nested.child;
+        locals->pending_mark = operation_mark;
+        locals->pending_status = SHELL_DEP_OK;
+        return DEP_GRAPH_PENDING;
+      }
+      dep_inline_document_operation_end(&operation->inline_documents,
+                                        &parse_context);
+      shell_source_stack_rewind(operation_mark);
       if (document_error != SHELL_DEP_OK)
         return dep_stop_graph_construction(out, document_error);
+      command_resume->document_cursor = document_cursor;
+    command_token_after_documents:
+      ti = command_resume->token;
+      document_cursor = command_resume->document_cursor;
+      readonly_assignment = command_resume->readonly_assignment;
+      export_state = command_resume->export_state;
+      saw_argv_word = command_resume->saw_argv_word;
+      tok = &tokens->tokens[ti];
       dep_redirect_t redir = classify_redirect(tok);
 
       if (redir != DEP_REDIRECT_NONE) {
@@ -23293,22 +24633,68 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
            * No operand expansion or process endpoint is executed here. */
           bool consumes =
               shell_source_redirection_consumes_word(tok->start, tok->len);
-          if (!active && consumes && ti + 1 < tokens.count) {
-            shell_dep_error_t error = dep_inspect_skipped_operand(
-                out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-                &tokens.tokens[ti + 1], out->cwd_buf.data + *range_cwd_offset,
-                limits, depth, &parse_context, cmd_node_idx);
+          if (!active && consumes && ti + 1 < tokens->count) {
+            shell_source_stack_mark_t skipped_mark = shell_source_stack_mark();
+            dep_nested_operation_t *skipped_operation = shell_source_stack_push(
+                sizeof(*skipped_operation), _Alignof(dep_nested_operation_t));
+            if (!skipped_operation)
+              return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+            const dep_token_t *operand = &tokens->tokens[ti + 1];
+            shell_dep_error_t error = dep_expansion_operation_begin(
+                &skipped_operation->expansion, operand,
+                out->cwd_buf.data + *range_cwd_offset, &locals->parse_context,
+                cmd_node_idx, (uint32_t)(operand->start - cmd),
+                DEP_SNAPSHOT_REDIRECT_OPERAND, cmd_node_idx,
+                DEP_SUBST_SHELL_WORD, false, true, NULL);
+            bool skipped_yielded = false;
+            if (error == SHELL_DEP_OK)
+              error = dep_expansion_operation_run(
+                  &skipped_operation->expansion, out, max_nodes, max_edges,
+                  effective_cwd_buf_size, streams, &locals->parse_context,
+                  &skipped_yielded);
+            if (error == SHELL_DEP_OK && skipped_yielded) {
+              command_resume->token = ti;
+              command_resume->document_cursor = document_cursor;
+              command_resume->readonly_assignment = readonly_assignment;
+              command_resume->export_state = export_state;
+              command_resume->saw_argv_word = saw_argv_word;
+              locals->resume = DEP_GRAPH_RESUME_COMMAND_SKIPPED_OPERAND;
+              locals->resume_si = si;
+              locals->resume_group_cursor = group_entry_cursor;
+              locals->cwd_offset = cwd_offset;
+              locals->cwd_known = cwd_known;
+              locals->cwd_absolute = cwd_absolute;
+              locals->pending_operation = skipped_operation;
+              locals->pending_child =
+                  &skipped_operation->expansion.walk.nested.child;
+              locals->pending_mark = skipped_mark;
+              locals->pending_status = SHELL_DEP_OK;
+              return DEP_GRAPH_PENDING;
+            }
+            dep_expansion_walk_end(&skipped_operation->expansion.walk,
+                                   &parse_context);
+            shell_source_stack_rewind(skipped_mark);
             if (error != SHELL_DEP_OK)
               return dep_stop_graph_construction(out, error);
           }
-          if (consumes && ti + 1 < tokens.count && redir != DEP_REDIRECT_DUP) {
+        command_skipped_operand_complete:
+          ti = command_resume->token;
+          document_cursor = command_resume->document_cursor;
+          readonly_assignment = command_resume->readonly_assignment;
+          export_state = command_resume->export_state;
+          saw_argv_word = command_resume->saw_argv_word;
+          tok = &tokens->tokens[ti];
+          redir = classify_redirect(tok);
+          consumes =
+              shell_source_redirection_consumes_word(tok->start, tok->len);
+          if (consumes && ti + 1 < tokens->count && redir != DEP_REDIRECT_DUP) {
             if (out->node_count == max_nodes)
               out->status |= SHELL_DEP_STATUS_TRUNCATED;
             else {
               uint32_t document = out->node_count++;
               dep_init_file_document(&out->nodes[document],
-                                     tokens.tokens[ti + 1].start,
-                                     tokens.tokens[ti + 1].len);
+                                     tokens->tokens[ti + 1].start,
+                                     tokens->tokens[ti + 1].len);
               dep_file_doc_set_cwd(out, document, node->cmd.cwd_offset,
                                    node->cmd.cwd_known, node->cmd.cwd_absolute);
             }
@@ -23316,29 +24702,75 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           ti += consumes ? 2 : 1;
           continue;
         }
-        if (redir == DEP_REDIRECT_DUP && ti + 1 < tokens.count &&
-            dep_redirect_is_legacy_combined_output(tok, &tokens.tokens[ti + 1]))
+        if (redir == DEP_REDIRECT_DUP && ti + 1 < tokens->count &&
+            dep_redirect_is_legacy_combined_output(tok,
+                                                   &tokens->tokens[ti + 1]))
           redir = DEP_REDIRECT_BOTH;
         ti++;
         if (redir == DEP_REDIRECT_DUP) {
           /* Keep the bare symbolic duplication target out of argv.  The
            * effective-route pass below validates and resolves it atomically. */
           if (shell_source_redirection_consumes_word(tok->start, tok->len) &&
-              ti < tokens.count)
+              ti < tokens->count)
             ti++;
           continue;
         }
-        if (ti < tokens.count) {
-          const dep_token_t *target = &tokens.tokens[ti];
+        if (ti < tokens->count) {
+          const dep_token_t *target = &tokens->tokens[ti];
           bool handled_process = false;
+          shell_source_stack_mark_t process_mark = shell_source_stack_mark();
+          dep_nested_operation_t *process_operation = shell_source_stack_push(
+              sizeof(*process_operation), _Alignof(dep_nested_operation_t));
+          if (!process_operation)
+            return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+          bool process_yielded = false;
           shell_dep_error_t process_error =
-              dep_try_add_process_substitution_redirect(
-                  out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-                  tok, redir, target, out->cwd_buf.data + *range_cwd_offset,
-                  limits, depth, &parse_context, cmd_node_idx,
-                  &handled_process);
+              dep_process_redirect_operation_begin(
+                  &process_operation->process_redirect, out, max_nodes,
+                  max_edges, streams, tok, redir, target,
+                  out->cwd_buf.data + *range_cwd_offset, &locals->parse_context,
+                  cmd_node_idx, &handled_process, &process_yielded);
+          if (process_error == SHELL_DEP_OK && process_yielded) {
+            command_resume->token = ti;
+            command_resume->document_cursor = document_cursor;
+            command_resume->readonly_assignment = readonly_assignment;
+            command_resume->export_state = export_state;
+            command_resume->saw_argv_word = saw_argv_word;
+            locals->resume = DEP_GRAPH_RESUME_COMMAND_PROCESS_REDIRECT;
+            locals->resume_si = si;
+            locals->resume_group_cursor = group_entry_cursor;
+            locals->cwd_offset = cwd_offset;
+            locals->cwd_known = cwd_known;
+            locals->cwd_absolute = cwd_absolute;
+            locals->pending_operation = process_operation;
+            locals->pending_child = &process_operation->process_redirect.child;
+            locals->pending_mark = process_mark;
+            locals->pending_status = SHELL_DEP_OK;
+            return DEP_GRAPH_PENDING;
+          }
+          shell_source_stack_rewind(process_mark);
           if (process_error != SHELL_DEP_OK)
             return dep_stop_graph_construction(out, process_error);
+          command_resume->token = ti;
+          command_resume->document_cursor = document_cursor;
+          command_resume->readonly_assignment = readonly_assignment;
+          command_resume->export_state = export_state;
+          command_resume->saw_argv_word = saw_argv_word;
+          locals->resume_handled = handled_process;
+        command_process_redirect_complete:
+          ti = command_resume->token;
+          document_cursor = command_resume->document_cursor;
+          readonly_assignment = command_resume->readonly_assignment;
+          export_state = command_resume->export_state;
+          saw_argv_word = command_resume->saw_argv_word;
+          tok = &tokens->tokens[ti - 1];
+          redir = classify_redirect(tok);
+          if (redir == DEP_REDIRECT_DUP &&
+              dep_redirect_is_legacy_combined_output(tok, &tokens->tokens[ti]))
+            redir = DEP_REDIRECT_BOTH;
+          target = &tokens->tokens[ti];
+          handled_process = locals->resume_handled;
+          locals->resume_handled = false;
           if (handled_process) {
             ti++;
             continue;
@@ -23398,16 +24830,54 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
               document, NULL);
           if (resolution_error != SHELL_DEP_OK)
             return dep_stop_graph_construction(out, resolution_error);
-          shell_dep_error_t expansion_error =
-              dep_analyze_word_expansions_for_consumer(
-                  out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-                  target, out->cwd_buf.data + *range_cwd_offset, limits, depth,
-                  &parse_context, cmd_node_idx, (uint32_t)(tok->start - cmd),
-                  DEP_SNAPSHOT_REDIRECT_OPERAND, document,
-                  DEP_SUBST_DYNAMIC_NAME);
+          shell_source_stack_mark_t target_mark = shell_source_stack_mark();
+          dep_nested_operation_t *target_operation = shell_source_stack_push(
+              sizeof(*target_operation), _Alignof(dep_nested_operation_t));
+          if (!target_operation)
+            return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+          shell_dep_error_t expansion_error = dep_expansion_operation_begin(
+              &target_operation->expansion, target,
+              out->cwd_buf.data + *range_cwd_offset, &locals->parse_context,
+              cmd_node_idx, (uint32_t)(tok->start - cmd),
+              DEP_SNAPSHOT_REDIRECT_OPERAND, document, DEP_SUBST_DYNAMIC_NAME,
+              false, false, NULL);
+          bool target_yielded = false;
+          if (expansion_error == SHELL_DEP_OK)
+            expansion_error = dep_expansion_operation_run(
+                &target_operation->expansion, out, max_nodes, max_edges,
+                effective_cwd_buf_size, streams, &locals->parse_context,
+                &target_yielded);
+          if (expansion_error == SHELL_DEP_OK && target_yielded) {
+            command_resume->token = ti;
+            command_resume->document_cursor = document_cursor;
+            command_resume->readonly_assignment = readonly_assignment;
+            command_resume->export_state = export_state;
+            command_resume->saw_argv_word = saw_argv_word;
+            locals->resume = DEP_GRAPH_RESUME_COMMAND_REDIRECT_TARGET;
+            locals->resume_si = si;
+            locals->resume_group_cursor = group_entry_cursor;
+            locals->cwd_offset = cwd_offset;
+            locals->cwd_known = cwd_known;
+            locals->cwd_absolute = cwd_absolute;
+            locals->pending_operation = target_operation;
+            locals->pending_child =
+                &target_operation->expansion.walk.nested.child;
+            locals->pending_mark = target_mark;
+            locals->pending_status = SHELL_DEP_OK;
+            return DEP_GRAPH_PENDING;
+          }
+          dep_expansion_walk_end(&target_operation->expansion.walk,
+                                 &parse_context);
+          shell_source_stack_rewind(target_mark);
           if (expansion_error != SHELL_DEP_OK)
             return dep_stop_graph_construction(out, expansion_error);
         }
+      command_redirect_target_complete:
+        ti = command_resume->token;
+        document_cursor = command_resume->document_cursor;
+        readonly_assignment = command_resume->readonly_assignment;
+        export_state = command_resume->export_state;
+        saw_argv_word = command_resume->saw_argv_word;
         ti++;
         continue;
       }
@@ -23443,13 +24913,53 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         assignment_source->assignment_dispatch = dispatch;
         dep_token_t value = {tok->start + assignment.equals + 1,
                              tok->len - assignment.equals - 1};
-        shell_dep_error_t expansion_error = dep_analyze_shell_word_expansions(
-            out, max_nodes, max_edges, effective_cwd_buf_size, streams, &value,
-            out->cwd_buf.data + *range_cwd_offset, limits, depth,
-            &parse_context, cmd_node_idx, (uint32_t)(tok->start - cmd),
-            DEP_SNAPSHOT_ASSIGNMENT_VALUE, cmd_node_idx);
+        shell_source_stack_mark_t assignment_mark = shell_source_stack_mark();
+        dep_nested_operation_t *assignment_operation = shell_source_stack_push(
+            sizeof(*assignment_operation), _Alignof(dep_nested_operation_t));
+        if (!assignment_operation)
+          return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+        shell_dep_error_t expansion_error = dep_expansion_operation_begin(
+            &assignment_operation->expansion, &value,
+            out->cwd_buf.data + *range_cwd_offset, &locals->parse_context,
+            cmd_node_idx, (uint32_t)(tok->start - cmd),
+            DEP_SNAPSHOT_ASSIGNMENT_VALUE, cmd_node_idx, DEP_SUBST_SHELL_WORD,
+            false, false, NULL);
+        bool assignment_yielded = false;
+        if (expansion_error == SHELL_DEP_OK)
+          expansion_error = dep_expansion_operation_run(
+              &assignment_operation->expansion, out, max_nodes, max_edges,
+              effective_cwd_buf_size, streams, &locals->parse_context,
+              &assignment_yielded);
+        if (expansion_error == SHELL_DEP_OK && assignment_yielded) {
+          command_resume->token = ti;
+          command_resume->document_cursor = document_cursor;
+          command_resume->readonly_assignment = readonly_assignment;
+          command_resume->export_state = export_state;
+          command_resume->saw_argv_word = saw_argv_word;
+          locals->resume = DEP_GRAPH_RESUME_COMMAND_ASSIGNMENT;
+          locals->resume_si = si;
+          locals->resume_group_cursor = group_entry_cursor;
+          locals->cwd_offset = cwd_offset;
+          locals->cwd_known = cwd_known;
+          locals->cwd_absolute = cwd_absolute;
+          locals->pending_operation = assignment_operation;
+          locals->pending_child =
+              &assignment_operation->expansion.walk.nested.child;
+          locals->pending_mark = assignment_mark;
+          locals->pending_status = SHELL_DEP_OK;
+          return DEP_GRAPH_PENDING;
+        }
+        dep_expansion_walk_end(&assignment_operation->expansion.walk,
+                               &parse_context);
+        shell_source_stack_rewind(assignment_mark);
         if (expansion_error != SHELL_DEP_OK)
           return dep_stop_graph_construction(out, expansion_error);
+      command_assignment_complete:
+        ti = command_resume->token;
+        document_cursor = command_resume->document_cursor;
+        readonly_assignment = command_resume->readonly_assignment;
+        export_state = command_resume->export_state;
+        saw_argv_word = command_resume->saw_argv_word;
         ti++;
         continue;
       }
@@ -23549,14 +25059,42 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       ti++;
     }
 
-    shell_dep_error_t document_error = dep_expand_inline_documents(
-        out, max_nodes, max_edges, effective_cwd_buf_size, streams,
-        out->cwd_buf.data + *range_cwd_offset, limits, depth, &parse_context,
-        lexical_documents, stage_document, &document_cursor, si, cmd_node_idx,
-        UINT32_MAX);
+    command_resume->readonly_assignment = readonly_assignment;
+    command_resume->export_state = export_state;
+    shell_source_stack_mark_t document_mark = shell_source_stack_mark();
+    dep_nested_operation_t *document_operation = shell_source_stack_push(
+        sizeof(*document_operation), _Alignof(dep_nested_operation_t));
+    if (!document_operation)
+      return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+    dep_inline_document_operation_begin(
+        &document_operation->inline_documents,
+        out->cwd_buf.data + *range_cwd_offset, lexical_documents,
+        stage_document, document_cursor, si, cmd_node_idx, UINT32_MAX);
+    bool document_yielded = false;
+    shell_dep_error_t document_error = dep_inline_document_operation_run(
+        &document_operation->inline_documents, out, max_nodes, max_edges,
+        effective_cwd_buf_size, streams, &locals->parse_context,
+        &document_yielded);
+    if (document_error == SHELL_DEP_OK && document_yielded) {
+      locals->resume = DEP_GRAPH_RESUME_COMMAND_INLINE_TAIL;
+      locals->resume_si = si;
+      locals->resume_group_cursor = group_entry_cursor;
+      locals->cwd_offset = cwd_offset;
+      locals->cwd_known = cwd_known;
+      locals->cwd_absolute = cwd_absolute;
+      locals->pending_operation = document_operation;
+      locals->pending_child =
+          &document_operation->inline_documents.expansion.walk.nested.child;
+      locals->pending_mark = document_mark;
+      locals->pending_status = SHELL_DEP_OK;
+      return DEP_GRAPH_PENDING;
+    }
+    dep_inline_document_operation_end(&document_operation->inline_documents,
+                                      &parse_context);
+    shell_source_stack_rewind(document_mark);
     if (document_error != SHELL_DEP_OK)
       return dep_stop_graph_construction(out, document_error);
-
+  command_inline_tail_complete:
     if (conditional_command) {
       uint32_t body_table;
       shell_dep_error_t prepared = dep_snapshot_phase_table(
@@ -23572,14 +25110,50 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           max_edges,    effective_cwd_buf_size,
           streams,      out->cwd_buf.data + *range_cwd_offset,
           limits,       depth,
-          cmd_node_idx, &parse_context,
-          &condition,   source->test};
+          cmd_node_idx, &locals->parse_context,
+          condition,    source->test};
+      /* Only a complete tree has a root inside the node table; a limit frame
+       * has none to evaluate. Its limit is a work limit, as elsewhere. */
+      if (condition->frame != SHELL_CONDITIONAL_COMPLETE) {
+        shell_dep_error_t stopped =
+            dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+        if (stopped == SHELL_DEP_ETRUNC && shell_source_work_exhausted())
+          out->status |= SHELL_DEP_STATUS_WORK_LIMIT;
+        return stopped;
+      }
+      shell_source_stack_mark_t condition_mark = shell_source_stack_mark();
+      dep_condition_operation_t *condition_operation = shell_source_stack_push(
+          sizeof(*condition_operation), _Alignof(dep_condition_operation_t));
+      if (!condition_operation)
+        return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+      dep_condition_operation_begin(condition_operation, &evaluation,
+                                    condition->root, active, NULL);
       dep_condition_result_t result;
-      shell_dep_error_t error = dep_evaluate_condition(
-          &evaluation, condition.root, active, NULL, &result);
+      bool condition_yielded = false;
+      shell_dep_error_t error = dep_condition_operation_run(
+          condition_operation, &condition_yielded, &result);
+      if (error == SHELL_DEP_OK && condition_yielded) {
+        locals->resume = DEP_GRAPH_RESUME_COMMAND_CONDITION;
+        locals->resume_si = si;
+        locals->resume_group_cursor = group_entry_cursor;
+        locals->cwd_offset = cwd_offset;
+        locals->cwd_known = cwd_known;
+        locals->cwd_absolute = cwd_absolute;
+        locals->pending_condition = condition_operation;
+        locals->pending_child =
+            &condition_operation->primary.expansion.walk.nested.child;
+        locals->pending_mark = condition_mark;
+        locals->pending_status = SHELL_DEP_OK;
+        return DEP_GRAPH_PENDING;
+      }
+      dep_condition_operation_end(condition_operation);
+      shell_source_stack_rewind(condition_mark);
       if (error != SHELL_DEP_OK)
         return dep_stop_graph_construction(out, error);
     }
+  command_condition_complete:
+    readonly_assignment = command_resume->readonly_assignment;
+    export_state = command_resume->export_state;
 
     dep_snapshot_source_t *test_source =
         &route_workspace->snapshot_sources[parse_context.snapshot
@@ -23599,7 +25173,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                                            max_edges,
                                            cmd_node_idx,
                                            argument_values,
-                                           &tokens,
+                                           tokens,
                                            parse_context.unresolved_paths};
         shell_test_observe_files(test_source->test, dep_observe_test_file,
                                  &context);
@@ -23648,14 +25222,14 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         }
     {
       uint32_t target = UINT32_MAX;
-      for (uint32_t token = 0; execution_target && token < tokens.count;
+      for (uint32_t token = 0; execution_target && token < tokens->count;
            token++)
-        if (tokens.tokens[token].start == execution_target->start) {
+        if (tokens->tokens[token].start == execution_target->start) {
           target = token;
           break;
         }
       node->cmd.stdin_code = dep_stdin_code(
-          &tokens, target,
+          tokens, target,
           dynamic_command || exec_analysis.kind == DEP_EXEC_RUNTIME,
           &streams->has_bash_candidate);
     }
@@ -23694,7 +25268,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
         outcomes = exec_analysis.outcomes;
       else if (effective_builtin &&
                dep_token_static_equals(effective_builtin, "exit")) {
-        outcomes = dep_analyze_exit(&tokens, effective_command);
+        outcomes = dep_analyze_exit(tokens, effective_command);
         if (outcomes & DEP_STATUS_EXIT_INCOMING) {
           uint8_t expanded = dep_expansion_status(&parse_context, source_event,
                                                   DEP_EXPANSION_INCOMING);
@@ -23753,7 +25327,7 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
           setup_failure | (event_static_status[source_event] & DEP_STATUS_STOP);
     }
 
-    int32_t member_group = dep_range_group(&execution.pipeline, si);
+    int32_t member_group = dep_range_group(&execution->pipeline, si);
     if (member_group >= 0 && group_node[member_group] != UINT32_MAX) {
       if (out->edge_count >= max_edges) {
         out->status |= SHELL_DEP_STATUS_TRUNCATED;
@@ -23796,10 +25370,10 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
   if (finish_error != SHELL_DEP_OK)
     return dep_stop_graph_construction(out, finish_error);
   shell_dep_error_t route_error = dep_resolve_effective_routes(
-      out, cmd, (uint32_t)cmd_len, &fast_result, &execution.pipeline,
-      node_range, range_node, node_group, group_node, group_exec, max_nodes,
-      max_edges, streams, &streams->fd_imports, &process_routes,
-      route_workspace, &parse_context);
+      out, cmd, (uint32_t)cmd_len, fast, &execution->pipeline, node_range,
+      range_node, node_group, group_node, group_exec, max_nodes, max_edges,
+      streams, &streams->fd_imports, process_routes, route_workspace,
+      &parse_context);
   /* The final walk stops at a descriptor contract violation. */
   if (route_error != SHELL_DEP_OK && route_workspace->journal.unmodeled)
     route_error = SHELL_DEP_EUNMODELED;
@@ -23807,9 +25381,9 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     dep_flag_required_opens(out, &route_workspace->journal);
   if (route_error != SHELL_DEP_OK)
     return dep_stop_graph_construction(out, route_error);
-  for (uint32_t group = 0; group < fast_result.group_count; group++)
+  for (uint32_t group = 0; group < fast->group_count; group++)
     out->nodes[group_node[group]].group.case_join_imprecise =
-        cases.join_imprecise[group];
+        cases->join_imprecise[group];
   return (out->status & SHELL_DEP_STATUS_TRUNCATED) ? SHELL_DEP_ETRUNC
                                                     : SHELL_DEP_OK;
 }
@@ -24113,13 +25687,17 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
                             dep_subgraph_streams_t *streams,
                             const shell_dep_limits_t *limits) {
   if (shell_source_work_exhausted()) {
-    dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
-    graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
-    return SHELL_DEP_ETRUNC;
+    /* The stop names the outcome: it is a limit only when no traversal
+     * allocation failed earlier in this operation. */
+    shell_dep_error_t stopped =
+        dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
+    if (stopped == SHELL_DEP_ETRUNC)
+      graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
+    return stopped;
   }
   if (status != SHELL_DEP_OK && status != SHELL_DEP_ETRUNC)
     return status;
-  /* A failed recursive join can discard the complete partial graph. Its
+  /* A failed nested join can discard the complete partial graph. Its
    * deferred uses belong to that discarded construction, not a new graph. */
   if (graph->node_count == 0)
     return status;
@@ -24196,20 +25774,239 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     }
   }
   if (shell_source_work_exhausted()) {
-    dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
-    graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
-    return SHELL_DEP_ETRUNC;
+    /* The stop names the outcome: it is a limit only when no traversal
+     * allocation failed earlier in this operation. */
+    shell_dep_error_t stopped =
+        dep_stop_graph_construction(graph, SHELL_DEP_ETRUNC);
+    if (stopped == SHELL_DEP_ETRUNC)
+      graph->status |= SHELL_DEP_STATUS_WORK_LIMIT;
+    return stopped;
   }
   return status;
 }
 
-/* Construction state has recursive scope lifetime; final resolution is
- * scratch. Checkpoint only pool tails, never copy or replay a parent's tables.
- * Active recursive calls follow a descriptor snapshot; inactive calls retain
- * syntax without importing executable routes. Both inherit the workspace
- * validated at root entry.
- */
-static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
+typedef struct {
+  dep_route_checkpoint_t routes;
+  uint32_t snapshot_tables;
+  uint32_t snapshot_sources;
+  uint32_t observation_events;
+  uint32_t observation_clauses;
+  uint32_t observation_conditions;
+} dep_graph_checkpoint_t;
+
+static SHELL_NONNULL(1) dep_graph_checkpoint_t
+    dep_graph_checkpoint(dep_route_workspace_t *workspace) {
+  return (dep_graph_checkpoint_t){
+      .routes = dep_route_journal_checkpoint(&workspace->journal),
+      .snapshot_tables = workspace->snapshot_table_count,
+      .snapshot_sources = workspace->snapshot_source_count,
+      .observation_events = workspace->observations.event_count,
+      .observation_clauses = workspace->observations.transfer.clause_count,
+      .observation_conditions =
+          workspace->observations.transfer.condition_count};
+}
+
+static SHELL_NONNULL(1, 2) void dep_graph_checkpoint_restore(
+    dep_route_workspace_t *workspace,
+    const dep_graph_checkpoint_t *checkpoint) {
+  workspace->snapshot_table_count = checkpoint->snapshot_tables;
+  dep_route_journal_restore(&workspace->journal, &checkpoint->routes);
+  workspace->snapshot_source_count = checkpoint->snapshot_sources;
+  workspace->observations.event_count = checkpoint->observation_events;
+  workspace->observations.transfer.clause_count =
+      checkpoint->observation_clauses;
+  workspace->observations.transfer.condition_count =
+      checkpoint->observation_conditions;
+}
+
+/* A child borrows the scan tables and, below the first substitution,
+ * can reuse its grandparent's result for its own children. Save the rows
+ * the parent will read on return. Restore them in place so pointers held by
+ * suspended walkers remain valid. All copies expire at the child mark. */
+typedef struct dep_saved_rows {
+  struct dep_saved_rows *next;
+  void *table;
+  size_t bytes;
+  unsigned char data[];
+} dep_saved_rows_t;
+
+static SHELL_NONNULL(1, 2) bool dep_save_rows(dep_saved_rows_t **head,
+                                              void *table, size_t bytes) {
+  if (!bytes)
+    return true;
+  /* Every span is a prefix of a fixed-capacity graph table. */
+  dep_saved_rows_t *copy = shell_source_stack_push(sizeof(*copy) + bytes,
+                                                   _Alignof(dep_saved_rows_t));
+  if (!copy)
+    return false;
+  copy->next = *head;
+  copy->table = table;
+  copy->bytes = bytes;
+  memcpy(copy->data, table, bytes);
+  *head = copy;
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_suspend_graph(
+    dep_saved_rows_t **saved, dep_graph_scan_t *scan, shell_dep_graph_t *graph,
+    dep_subgraph_streams_t *streams, bool nested) {
+#define SAVE_ROWS(field, count)                                                \
+  do {                                                                         \
+    if (!dep_save_rows(saved, (field), (count) * sizeof(*(field))))            \
+      return false;                                                            \
+  } while (0)
+  shell_parse_result_t *fast = &scan->fast;
+  size_t header = offsetof(shell_parse_result_t, count);
+  if (!dep_save_rows(saved, (unsigned char *)fast + header,
+                     sizeof(*fast) - header))
+    return false;
+  SAVE_ROWS(fast->cmds, fast->count);
+  SAVE_ROWS(fast->groups, fast->group_count);
+  SAVE_ROWS(fast->case_clauses, fast->case_clause_count);
+  /* Only dep_process_lifetime_observed reads the inventory after descent. */
+  dep_observable_inventory_t *inventory = &scan->inventory;
+  SAVE_ROWS(&inventory->position_count, 1);
+  SAVE_ROWS(inventory->positions, inventory->position_count);
+  SAVE_ROWS(&inventory->low_count, 1);
+  SAVE_ROWS(inventory->low, inventory->low_count);
+  if (!nested)
+    return true;
+
+  SAVE_ROWS(&graph->node_count, 1);
+  SAVE_ROWS(graph->nodes, graph->node_count);
+  SAVE_ROWS(&graph->edge_count, 1);
+  SAVE_ROWS(graph->edges, graph->edge_count);
+  SAVE_ROWS(&graph->status, 1);
+  SAVE_ROWS(&graph->cwd_buf.len, 1);
+  SAVE_ROWS(graph->cwd_buf.data, graph->cwd_buf.len);
+
+  if (!dep_save_rows(saved, streams,
+                     offsetof(dep_subgraph_streams_t, cwd_index)))
+    return false;
+  dep_cwd_index_t *cwd = &streams->cwd_index;
+  SAVE_ROWS(&cwd->root, 1);
+  SAVE_ROWS(&cwd->count, 1);
+  SAVE_ROWS(cwd->links, cwd->count);
+  SAVE_ROWS(cwd->offsets, cwd->count);
+  SAVE_ROWS(cwd->parents, cwd->count);
+  SAVE_ROWS(&cwd->ancestor_root, 1);
+  SAVE_ROWS(&cwd->ancestor_count, 1);
+  SAVE_ROWS(cwd->ancestor_links, cwd->ancestor_count);
+  SAVE_ROWS(cwd->ancestors, cwd->ancestor_count);
+  dep_fd_imports_t *imports = &streams->fd_imports;
+  if (!dep_save_rows(saved, imports, offsetof(dep_fd_imports_t, path_ifs)))
+    return false;
+  /* A zero count represents the single empty entry version. */
+  uint32_t paths = imports->path_count ? imports->path_count : 1;
+  SAVE_ROWS(imports->path_ifs, paths);
+  SAVE_ROWS(imports->path_state, paths);
+  SAVE_ROWS(imports->path_process_domain, paths);
+  SAVE_ROWS(imports->path_process_domain_present, paths);
+  SAVE_ROWS(streams->external_uses, streams->external_use_count);
+  SAVE_ROWS(streams->external_index, streams->external_use_count);
+  SAVE_ROWS(streams->capture_uses, streams->capture_use_count);
+  SAVE_ROWS(streams->capture_index, streams->capture_use_count);
+  SAVE_ROWS(streams->pipe_uses, streams->pipe_use_count);
+  SAVE_ROWS(streams->pipe_index, streams->pipe_use_count);
+  SAVE_ROWS(streams->fd_import_uses, streams->fd_import_use_count);
+  SAVE_ROWS(streams->fd_import_use_index, streams->fd_import_use_count);
+#undef SAVE_ROWS
+  return true;
+}
+
+typedef struct dep_graph_task dep_graph_task_t;
+struct dep_graph_task {
+  dep_graph_task_t *parent;
+  shell_source_stack_mark_t mark;
+  const char *cmd, *initial_cwd;
+  size_t cmd_len, normalized_cwd_length;
+  const shell_dep_limits_t *limits;
+  const shell_parse_result_t *provided_fast;
+  shell_dep_graph_t *out;
+  dep_subgraph_streams_t *streams;
+  const dep_fd_imports_t *imports;
+  const shell_dep_word_resolver_t *resolver;
+  dep_graph_parse_locals_t *locals;
+  dep_saved_rows_t *saved;
+  dep_substitution_child_t *request;
+  dep_graph_checkpoint_t checkpoint;
+  uint32_t depth;
+  bool initial_cwd_known, initial_cwd_absolute, effects_active;
+};
+
+static SHELL_NONNULL(3, 8, 11, 12) dep_graph_task_t *dep_push_graph_task(
+    dep_graph_task_t *parent, dep_substitution_child_t *request,
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    bool initial_cwd_known, bool initial_cwd_absolute,
+    const shell_dep_limits_t *limits, uint32_t depth,
+    const shell_parse_result_t *provided_fast, shell_dep_graph_t *out,
+    dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports,
+    bool effects_active, const shell_dep_word_resolver_t *resolver,
+    size_t normalized_cwd_length, shell_source_stack_mark_t mark) {
+  dep_graph_task_t *frame =
+      shell_source_stack_push(sizeof(*frame), _Alignof(dep_graph_task_t));
+  if (!frame)
+    return NULL;
+  dep_graph_parse_locals_t *locals;
+  dep_route_workspace_t *workspace = limits->workspace;
+  frame->saved = NULL;
+  if (parent ? parent->locals->child_result != NULL
+             : workspace && out != &workspace->segment_parse.graph) {
+    dep_graph_buffers_t *buffers = &workspace->graph_buffers;
+    locals = shell_source_stack_push(sizeof(*locals),
+                                     _Alignof(dep_graph_parse_locals_t));
+    if (!locals)
+      goto failed;
+    locals->scan = &buffers->scan;
+    locals->child_result =
+        out == &buffers->first.graph ? &buffers->second : &buffers->first;
+    if (parent && !dep_suspend_graph(&frame->saved, locals->scan, parent->out,
+                                     parent->streams, parent->parent != NULL))
+      goto failed;
+  } else {
+    /* Loop plans occupy the shared buffers throughout segment analysis. */
+    typedef struct {
+      dep_graph_parse_locals_t locals;
+      dep_graph_scan_t scan;
+    } dep_private_parse_t;
+    dep_private_parse_t *parse =
+        shell_source_stack_push(sizeof(*parse), _Alignof(dep_private_parse_t));
+    if (!parse)
+      goto failed;
+    locals = &parse->locals;
+    locals->child_result = NULL;
+    locals->scan = &parse->scan;
+  }
+  locals->resume = DEP_GRAPH_RESUME_NONE;
+  locals->pending_child = NULL;
+  locals->condition = NULL;
+  frame->parent = parent;
+  frame->mark = mark;
+  frame->cmd = cmd;
+  frame->initial_cwd = initial_cwd;
+  frame->cmd_len = cmd_len;
+  frame->normalized_cwd_length = normalized_cwd_length;
+  frame->limits = limits;
+  frame->provided_fast = provided_fast;
+  frame->out = out;
+  frame->streams = streams;
+  frame->imports = imports;
+  frame->resolver = resolver;
+  frame->locals = locals;
+  frame->request = request;
+  frame->depth = depth;
+  frame->initial_cwd_known = initial_cwd_known;
+  frame->initial_cwd_absolute = initial_cwd_absolute;
+  frame->effects_active = effects_active;
+  if (parent)
+    frame->checkpoint = dep_graph_checkpoint(limits->workspace);
+  return frame;
+failed:
+  shell_source_stack_rewind(mark);
+  return NULL;
+}
+
+static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     bool initial_cwd_known, bool initial_cwd_absolute,
     const shell_dep_limits_t *limits, uint32_t depth,
@@ -24217,43 +26014,90 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_impl(
     dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports,
     bool effects_active, const shell_dep_word_resolver_t *resolver,
     size_t normalized_cwd_length) {
-  if (depth == 0) {
-    dep_route_workspace_t *root = limits->workspace;
-    if (root) {
-      root->journal.unmodeled = false;
-      root->journal.open_cause_count = 0;
-      root->journal.open_cause_root = 0;
-      root->journal.open_cause_any_required = false;
+  shell_source_stack_mark_t base = shell_source_stack_mark();
+  dep_graph_task_t *frame = dep_push_graph_task(
+      NULL, NULL, cmd, cmd_len, initial_cwd, initial_cwd_known,
+      initial_cwd_absolute, limits, depth, provided_fast, out, streams, imports,
+      effects_active, resolver, normalized_cwd_length, base);
+  if (!frame)
+    return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+
+  shell_dep_error_t status;
+  for (;;) {
+    int task_status = shell_dep_graph_parse_raw_body(
+        frame->cmd, frame->cmd_len, frame->initial_cwd,
+        frame->initial_cwd_known, frame->initial_cwd_absolute, frame->limits,
+        frame->depth, frame->provided_fast, frame->out, frame->streams,
+        frame->imports, frame->effects_active, frame->resolver,
+        frame->normalized_cwd_length, frame->locals);
+    if (task_status == DEP_GRAPH_PENDING) {
+      dep_substitution_child_t *child = frame->locals->pending_child;
+      shell_source_stack_mark_t mark = shell_source_stack_mark();
+      dep_graph_task_t *nested = dep_push_graph_task(
+          frame, child, child->content, child->length, child->cwd,
+          child->cwd_known, child->cwd_absolute, limits, frame->depth + 1, NULL,
+          &child->result->graph, &child->result->streams,
+          &child->result->streams.fd_imports, child->active,
+          child->parent_context->resolver, child->cwd_length, mark);
+      if (!nested) {
+        frame->locals->pending_status = SHELL_DEP_EWORKSPACE;
+        continue;
+      }
+      frame = nested;
+      continue;
     }
-    shell_dep_error_t status = shell_dep_graph_parse_raw(
-        cmd, cmd_len, initial_cwd, initial_cwd_known, initial_cwd_absolute,
-        limits, depth, provided_fast, out, streams, imports, effects_active,
-        resolver, normalized_cwd_length);
-    /* A violation anywhere, including in a recursive parse whose failure its
-     * parent absorbed, disqualifies the whole input. */
-    if (root && root->journal.unmodeled)
-      return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
-    return status;
+    status = (shell_dep_error_t)task_status;
+    if (!frame->parent)
+      break;
+
+    dep_graph_task_t *parent = frame->parent;
+    dep_substitution_child_t *request = frame->request;
+    for (dep_saved_rows_t *row = frame->saved; row; row = row->next)
+      memcpy(row->table, row->data, row->bytes);
+    dep_graph_checkpoint_restore(limits->workspace, &frame->checkpoint);
+    if (status == SHELL_DEP_OK)
+      dep_import_child_coverage(request->parent_graph, &request->result->graph,
+                                request->parent_context, request->opening,
+                                request->active);
+    parent->locals->pending_status = status;
+    shell_source_stack_rewind(frame->mark);
+    frame = parent;
   }
-  dep_route_workspace_t *workspace = limits->workspace;
-  uint32_t tables = workspace->snapshot_table_count;
-  dep_route_checkpoint_t journal =
-      dep_route_journal_checkpoint(&workspace->journal);
-  uint32_t sources = workspace->snapshot_source_count;
-  uint32_t observation_events = workspace->observations.event_count;
-  uint32_t observation_clauses = workspace->observations.transfer.clause_count;
-  uint32_t observation_conditions =
-      workspace->observations.transfer.condition_count;
+  if (depth == 0 && limits->workspace) {
+    dep_route_workspace_t *workspace = limits->workspace;
+    /* The root frame's tables borrow traversal storage that the rewind below
+     * releases. Final resolution, the last reader, finishes inside the root
+     * body, so clear the whole frame instead of retaining stale pointers. */
+    memset(&workspace->root_snapshot, 0, sizeof(workspace->root_snapshot));
+  }
+  shell_source_stack_rewind(base);
+  return status;
+}
+
+/* SIZE_MAX denotes raw caller spelling; otherwise the caller supplies a
+ * fitting normalized directory identity and its byte length. */
+static SHELL_NONNULL(1, 6, 8, 9) shell_dep_error_t shell_dep_graph_parse_root(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    bool initial_cwd_known, bool initial_cwd_absolute,
+    const shell_dep_limits_t *limits, const shell_parse_result_t *provided_fast,
+    shell_dep_graph_t *out, dep_subgraph_streams_t *streams,
+    const dep_fd_imports_t *imports, bool effects_active,
+    const shell_dep_word_resolver_t *resolver, size_t normalized_cwd_length) {
+  dep_route_workspace_t *root = limits->workspace;
+  if (root) {
+    root->journal.unmodeled = false;
+    root->journal.open_cause_count = 0;
+    root->journal.open_cause_root = 0;
+    root->journal.open_cause_any_required = false;
+  }
   shell_dep_error_t status = shell_dep_graph_parse_raw(
       cmd, cmd_len, initial_cwd, initial_cwd_known, initial_cwd_absolute,
-      limits, depth, provided_fast, out, streams, imports, effects_active,
-      resolver, normalized_cwd_length);
-  workspace->snapshot_table_count = tables;
-  dep_route_journal_restore(&workspace->journal, &journal);
-  workspace->snapshot_source_count = sources;
-  workspace->observations.event_count = observation_events;
-  workspace->observations.transfer.clause_count = observation_clauses;
-  workspace->observations.transfer.condition_count = observation_conditions;
+      limits, 0, provided_fast, out, streams, imports, effects_active, resolver,
+      normalized_cwd_length);
+  /* A violation in any nested graph, including one whose failure its parent
+   * absorbed, disqualifies the complete input. */
+  if (root && root->journal.unmodeled)
+    return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
   return status;
 }
 
@@ -24527,73 +26371,12 @@ static SHELL_NONNULL(1) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-static SHELL_NONNULL(1, 2) shell_dep_error_t
-    dep_loop_lower_next_compound(dep_loop_lowering_t *script,
-                                 dep_loop_transfer_t *result);
-
 /* Discard already syntax-qualified compound spans in an unreachable list. */
 static SHELL_NONNULL(1) void dep_loop_skip_compound_spans(
     dep_loop_lowering_t *script, size_t end) {
   while (script->next_span < script->span_count &&
          script->spans[script->next_span].start < end)
     script->next_span++;
-}
-
-static SHELL_NONNULL(1, 5) shell_dep_error_t
-    dep_loop_lower_list(dep_loop_lowering_t *script, size_t start, size_t end,
-                        dep_loop_transfer_t transfer,
-                        dep_loop_transfer_t *result) {
-  const char *source = script->source;
-  size_t cursor = start;
-  *result = DEP_LOOP_TRANSFER_NONE;
-  while (script->next_span < script->span_count) {
-    const shell_loop_span_t *child = &script->spans[script->next_span];
-    if (child->start >= end)
-      break;
-    if (child->start < cursor || child->end > end)
-      return SHELL_DEP_EPARSE;
-    shell_dep_error_t status = dep_loop_record_reached_segment(
-        script, cursor, child->start, DEP_LOOP_TRANSFER_NONE);
-    if (status != SHELL_DEP_OK)
-      return status;
-    status = dep_loop_lower_next_compound(script, result);
-    if (status != SHELL_DEP_OK)
-      return status;
-    cursor = shell_source_skip_inline_continuations(source, end, child->end);
-    if (cursor < end && source[cursor] == ';')
-      cursor++;
-    else if (cursor < end && source[cursor] != '\n' && source[cursor] != '#')
-      return SHELL_DEP_EPARSE;
-    /* A transferring compound still needs a standalone separator. */
-    if (*result != DEP_LOOP_TRANSFER_NONE) {
-      dep_loop_skip_compound_spans(script, end);
-      return SHELL_DEP_OK;
-    }
-  }
-  shell_dep_error_t status =
-      dep_loop_record_reached_segment(script, cursor, end, transfer);
-  if (status == SHELL_DEP_OK)
-    *result = transfer;
-  return status;
-}
-
-/* Cut only the reached list, retaining the actual transfer occurrence. */
-static SHELL_NONNULL(1, 6) shell_dep_error_t
-    dep_loop_lower_list_through_transfer(dep_loop_lowering_t *script,
-                                         size_t start, size_t end,
-                                         size_t break_end, size_t continue_end,
-                                         dep_loop_transfer_t *result) {
-  size_t reached_end = break_end      ? break_end
-                       : continue_end ? continue_end
-                                      : end;
-  dep_loop_transfer_t transfer = break_end      ? DEP_LOOP_TRANSFER_BREAK
-                                 : continue_end ? DEP_LOOP_TRANSFER_CONTINUE
-                                                : DEP_LOOP_TRANSFER_NONE;
-  shell_dep_error_t status =
-      dep_loop_lower_list(script, start, reached_end, transfer, result);
-  if (status == SHELL_DEP_OK)
-    dep_loop_skip_compound_spans(script, end);
-  return status;
 }
 
 /* A guard may consume statically known one-field argument values. This
@@ -24888,92 +26671,6 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       span->guard_end - span->guard_start, (uint32_t)script->segment_count,
       *success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE,
       SHELL_SAIR_VALUE_NONE, NULL, 0);
-}
-
-/* Re-evaluate the pure guard at every reached visit. Inner literal for
- * assignments may change its scalar facts. Never use a previous truth at a
- * different state, and never publish a prefix of an unproved/nonterminating
- * loop. The per-lexical visit and global command budgets bound this proof. */
-static SHELL_NONNULL(1, 2) shell_dep_error_t
-    dep_loop_lower_while_until(dep_loop_lowering_t *script,
-                               const shell_loop_span_t *span) {
-  const size_t owner = (size_t)(span - script->spans);
-  const size_t body_index = script->next_span;
-  for (;;) {
-    if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT)
-      return SHELL_DEP_EUNMODELED;
-    bool success;
-    shell_dep_error_t status =
-        dep_loop_evaluate_and_lower_guard(script, span, &success);
-    if (status != SHELL_DEP_OK)
-      return status;
-    bool enters = success == (span->kind == SHELL_LOOP_WHILE);
-    status = dep_sair_plan_op(script, SHELL_SAIR_BRANCH_SELECTION, span->start,
-                              span->end - span->start,
-                              enters ? (uint32_t)span->body_start
-                                     : SHELL_SAIR_NO_SELECTION,
-                              0, SHELL_SAIR_VALUE_NONE, NULL, 0);
-    if (status != SHELL_DEP_OK)
-      return status;
-    if (!enters)
-      break;
-    size_t before = script->assignment_count;
-    dep_loop_transfer_t result;
-    uint32_t parent = script->loop_target;
-    script->loop_target = (uint32_t)span->start;
-    script->next_span = body_index;
-    status = dep_loop_lower_list_through_transfer(
-        script, span->body_start, span->body_end, span->break_end,
-        span->continue_end, &result);
-    script->loop_target = parent;
-    if (status != SHELL_DEP_OK)
-      return status;
-    if (result == DEP_LOOP_TRANSFER_BREAK)
-      break;
-    /* The admitted non-assignment commands preserve scalar state. Without
-     * an assignment a uniquely true guard cannot become false. */
-    if (script->assignment_count == before)
-      return SHELL_DEP_EUNMODELED;
-  }
-  dep_loop_skip_compound_spans(script, span->body_end);
-  return SHELL_DEP_OK;
-}
-
-/* Only proved guard statuses are admitted. Compound status is not
- * projected: connectors that consume it remain outside this subset. */
-static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
-    dep_loop_lower_if(dep_loop_lowering_t *script,
-                      const shell_loop_span_t *span,
-                      dep_loop_transfer_t *result) {
-  bool success;
-  shell_dep_error_t status =
-      dep_loop_evaluate_and_lower_guard(script, span, &success);
-  if (status != SHELL_DEP_OK)
-    return status;
-  status = dep_sair_plan_op(script, SHELL_SAIR_BRANCH_SELECTION, span->start,
-                            span->end - span->start,
-                            success            ? (uint32_t)span->body_start
-                            : span->else_start ? (uint32_t)span->else_start
-                                               : SHELL_SAIR_NO_SELECTION,
-                            0, SHELL_SAIR_VALUE_NONE, NULL, 0);
-  if (status != SHELL_DEP_OK)
-    return status;
-  if (success) {
-    status = dep_loop_lower_list_through_transfer(
-        script, span->body_start, span->body_end, span->break_end,
-        span->continue_end, result);
-    if (status != SHELL_DEP_OK)
-      return status;
-    if (span->else_start)
-      dep_loop_skip_compound_spans(script, span->else_end);
-  } else {
-    dep_loop_skip_compound_spans(script, span->body_end);
-    if (span->else_start)
-      return dep_loop_lower_list_through_transfer(
-          script, span->else_start, span->else_end, span->else_break_end,
-          span->else_continue_end, result);
-  }
-  return SHELL_DEP_OK;
 }
 
 /* An explicit nonliteral list is admitted only when each source word is
@@ -25571,166 +27268,493 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
   return first ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
 }
 
-static shell_dep_error_t dep_loop_lower_case(dep_loop_lowering_t *script,
-                                             const shell_loop_span_t *span,
-                                             dep_loop_transfer_t *result) {
-  if (!script->allow_case)
-    return SHELL_DEP_EUNMODELED;
-  size_t owner = (size_t)(span - script->spans);
-  if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT)
-    return SHELL_DEP_EUNMODELED;
-  dep_sair_selector_t selector;
-  shell_dep_error_t status = dep_sair_case_selector(script, span, &selector);
-  if (status != SHELL_DEP_OK)
-    return status;
-  size_t chosen;
-  status = dep_sair_case_choose(script->source, script->spans,
-                                script->span_count, owner, &selector, &chosen);
-  if (status != SHELL_DEP_OK)
-    return status;
-  status = dep_sair_plan_value(script, span->words_start, span->words_end,
-                               selector.value, selector.length, selector.kind);
-  if (status != SHELL_DEP_OK)
-    return status;
-  const shell_loop_span_t *arm =
-      chosen == SIZE_MAX ? NULL : &script->spans[chosen];
-  status = dep_sair_plan_op(
-      script, SHELL_SAIR_CASE_SELECTION, span->start, span->end - span->start,
-      arm ? (uint32_t)arm->start : SHELL_SAIR_NO_SELECTION, 0,
-      SHELL_SAIR_VALUE_NONE, NULL, 0);
-  if (status != SHELL_DEP_OK)
-    return status;
-  status = dep_sair_plan_op(
-      script, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end - span->start,
-      arm ? (uint32_t)arm->body_start : SHELL_SAIR_NO_SELECTION, 0,
-      SHELL_SAIR_VALUE_NONE, NULL, 0);
-  if (status != SHELL_DEP_OK)
-    return status;
-  script->has_case = true;
-  script->abstract_case_value |= selector.kind != SHELL_SAIR_VALUE_EXACT;
-  if (arm) {
-    script->next_span = chosen + 1;
-    status = dep_loop_lower_list_through_transfer(script, arm->body_start,
-                                                  arm->body_end, arm->break_end,
-                                                  arm->continue_end, result);
-    if (status != SHELL_DEP_OK)
-      return status;
-  }
-  dep_loop_skip_compound_spans(script, span->end);
-  return SHELL_DEP_OK;
+typedef enum {
+  DEP_LOOP_LOWER_LIST,
+  DEP_LOOP_LOWER_COMPOUND
+} dep_loop_lower_frame_kind_t;
+
+typedef enum {
+  DEP_LOOP_LOWER_LIST_RUN,
+  DEP_LOOP_LOWER_LIST_AFTER_COMPOUND,
+  DEP_LOOP_LOWER_COMPOUND_START,
+  DEP_LOOP_LOWER_IF_AFTER_BODY,
+  DEP_LOOP_LOWER_IF_AFTER_ELSE,
+  DEP_LOOP_LOWER_CASE_AFTER_ARM,
+  DEP_LOOP_LOWER_WHILE_GUARD,
+  DEP_LOOP_LOWER_WHILE_AFTER_BODY,
+  DEP_LOOP_LOWER_FOR_ITERATION,
+  DEP_LOOP_LOWER_FOR_AFTER_BODY
+} dep_loop_lower_frame_state_t;
+
+typedef struct dep_loop_lower_frame {
+  struct dep_loop_lower_frame *parent;
+  shell_source_stack_mark_t mark;
+  dep_loop_lower_frame_kind_t kind;
+  dep_loop_lower_frame_state_t state;
+  dep_loop_transfer_t transfer, child_transfer;
+  union {
+    struct {
+      size_t end, reached, cursor, child_end;
+      dep_loop_transfer_t tail_transfer;
+    } list;
+    struct {
+      size_t owner, body_index, iteration, count, assignments_before;
+      uint32_t variable, parent_loop_target;
+    } compound;
+  } as;
+} dep_loop_lower_frame_t;
+
+static dep_loop_lower_frame_t *
+dep_loop_lower_push_frame(dep_loop_lower_frame_t *parent,
+                          dep_loop_lower_frame_kind_t kind) {
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  dep_loop_lower_frame_t *frame =
+      shell_source_stack_push(sizeof(*frame), _Alignof(dep_loop_lower_frame_t));
+  if (!frame)
+    return NULL;
+  *frame =
+      (dep_loop_lower_frame_t){.parent = parent, .mark = mark, .kind = kind};
+  return frame;
 }
 
-/* Source framing already collected valid compound spans in opening order.
- * Split only at complete child compounds. A connector or redirect that couples
- * a loop to a neighboring segment fails ordinary segment admission. */
-static SHELL_NONNULL(1, 2) shell_dep_error_t
-    dep_loop_lower_next_compound(dep_loop_lowering_t *script,
-                                 dep_loop_transfer_t *result) {
-  const shell_loop_span_t *span = &script->spans[script->next_span++];
-  *result = DEP_LOOP_TRANSFER_NONE;
-  if (span->kind == SHELL_LOOP_IF)
-    return dep_loop_lower_if(script, span, result);
-  if (span->kind == SHELL_LOOP_CASE)
-    return dep_loop_lower_case(script, span, result);
-  if (span->kind == SHELL_LOOP_CASE_ARM)
-    return SHELL_DEP_EUNMODELED;
-  if (span->kind != SHELL_LOOP_FOR_LIST)
-    return dep_loop_lower_while_until(script, span);
-  const char *source = script->source;
-  size_t span_index = (size_t)(span - script->spans);
-  dep_for_list_t *list = &script->lists[span_index];
-  size_t count = span->literal_word_count;
-  shell_dep_error_t status;
-  if (span->literal) {
-    status = dep_for_validate_literal_iteration_list(source, span);
-    if (status != SHELL_DEP_OK)
-      return status;
-    if (count && !list->name) {
-      status = dep_for_decode_literal_iteration_list(source, span, list);
-      if (status != SHELL_DEP_OK)
-        return status;
+static dep_loop_lower_frame_t *
+dep_loop_lower_push_list(dep_loop_lower_frame_t *parent, size_t start,
+                         size_t end, size_t break_end, size_t continue_end) {
+  dep_loop_lower_frame_t *frame =
+      dep_loop_lower_push_frame(parent, DEP_LOOP_LOWER_LIST);
+  if (!frame)
+    return NULL;
+  frame->state = DEP_LOOP_LOWER_LIST_RUN;
+  frame->as.list.end = end;
+  frame->as.list.reached = break_end      ? break_end
+                           : continue_end ? continue_end
+                                          : end;
+  frame->as.list.cursor = start;
+  frame->as.list.tail_transfer = break_end      ? DEP_LOOP_TRANSFER_BREAK
+                                 : continue_end ? DEP_LOOP_TRANSFER_CONTINUE
+                                                : DEP_LOOP_TRANSFER_NONE;
+  return frame;
+}
+
+static dep_loop_lower_frame_t *
+dep_loop_lower_push_compound(dep_loop_lower_frame_t *parent, size_t owner) {
+  dep_loop_lower_frame_t *frame =
+      dep_loop_lower_push_frame(parent, DEP_LOOP_LOWER_COMPOUND);
+  if (!frame)
+    return NULL;
+  frame->state = DEP_LOOP_LOWER_COMPOUND_START;
+  frame->as.compound.owner = owner;
+  return frame;
+}
+
+/* Source framing collected compound spans in opening order. Ordinary list
+ * control remains local; only nested compound/list re-entry is represented by
+ * traversal frames. This keeps native-stack use independent of nesting and of
+ * the current semantic unroll limit. */
+static SHELL_NONNULL(1, 5) shell_dep_error_t
+    dep_loop_lower_list(dep_loop_lowering_t *script, size_t start, size_t end,
+                        dep_loop_transfer_t transfer,
+                        dep_loop_transfer_t *result) {
+  shell_source_stack_mark_t root_mark = shell_source_stack_mark();
+  uint32_t root_loop_target = script->loop_target;
+  dep_loop_lower_frame_t *top = dep_loop_lower_push_list(
+      NULL, start, end, transfer == DEP_LOOP_TRANSFER_BREAK ? end : 0,
+      transfer == DEP_LOOP_TRANSFER_CONTINUE ? end : 0);
+  shell_dep_error_t status = SHELL_DEP_OK;
+  if (!top)
+    return SHELL_DEP_EWORKSPACE;
+  for (;;) {
+    bool complete = false;
+    if (top->kind == DEP_LOOP_LOWER_LIST) {
+      if (top->state == DEP_LOOP_LOWER_LIST_AFTER_COMPOUND) {
+        top->transfer = top->child_transfer;
+        size_t cursor = shell_source_skip_inline_continuations(
+            script->source, top->as.list.reached, top->as.list.child_end);
+        if (cursor < top->as.list.reached && script->source[cursor] == ';')
+          ++cursor;
+        else if (cursor < top->as.list.reached &&
+                 script->source[cursor] != '\n' &&
+                 script->source[cursor] != '#') {
+          status = SHELL_DEP_EPARSE;
+          goto fail;
+        }
+        top->as.list.cursor = cursor;
+        if (top->transfer != DEP_LOOP_TRANSFER_NONE) {
+          dep_loop_skip_compound_spans(script, top->as.list.end);
+          complete = true;
+        } else {
+          top->state = DEP_LOOP_LOWER_LIST_RUN;
+        }
+      } else if (script->next_span < script->span_count &&
+                 script->spans[script->next_span].start <
+                     top->as.list.reached) {
+        size_t owner = script->next_span++;
+        const shell_loop_span_t *child = &script->spans[owner];
+        if (child->start < top->as.list.cursor ||
+            child->end > top->as.list.reached) {
+          status = SHELL_DEP_EPARSE;
+          goto fail;
+        }
+        status = dep_loop_record_reached_segment(
+            script, top->as.list.cursor, child->start, DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+        top->as.list.child_end = child->end;
+        top->state = DEP_LOOP_LOWER_LIST_AFTER_COMPOUND;
+        dep_loop_lower_frame_t *child_frame =
+            dep_loop_lower_push_compound(top, owner);
+        if (!child_frame) {
+          status = SHELL_DEP_EWORKSPACE;
+          goto fail;
+        }
+        top = child_frame;
+      } else {
+        top->transfer = top->as.list.tail_transfer;
+        status = dep_loop_record_reached_segment(
+            script, top->as.list.cursor, top->as.list.reached, top->transfer);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+        dep_loop_skip_compound_spans(script, top->as.list.end);
+        complete = true;
+      }
+    } else {
+      size_t owner = top->as.compound.owner;
+      const shell_loop_span_t *span = &script->spans[owner];
+      switch (top->state) {
+      case DEP_LOOP_LOWER_COMPOUND_START:
+        top->transfer = DEP_LOOP_TRANSFER_NONE;
+        if (span->kind == SHELL_LOOP_IF) {
+          bool success;
+          status = dep_loop_evaluate_and_lower_guard(script, span, &success);
+          if (status != SHELL_DEP_OK)
+            goto fail;
+          status =
+              dep_sair_plan_op(script, SHELL_SAIR_BRANCH_SELECTION, span->start,
+                               span->end - span->start,
+                               success            ? (uint32_t)span->body_start
+                               : span->else_start ? (uint32_t)span->else_start
+                                                  : SHELL_SAIR_NO_SELECTION,
+                               0, SHELL_SAIR_VALUE_NONE, NULL, 0);
+          if (status != SHELL_DEP_OK)
+            goto fail;
+          if (success) {
+            top->state = DEP_LOOP_LOWER_IF_AFTER_BODY;
+            dep_loop_lower_frame_t *child =
+                dep_loop_lower_push_list(top, span->body_start, span->body_end,
+                                         span->break_end, span->continue_end);
+            if (!child) {
+              status = SHELL_DEP_EWORKSPACE;
+              goto fail;
+            }
+            top = child;
+          } else {
+            dep_loop_skip_compound_spans(script, span->body_end);
+            if (!span->else_start) {
+              complete = true;
+              break;
+            }
+            top->state = DEP_LOOP_LOWER_IF_AFTER_ELSE;
+            dep_loop_lower_frame_t *child = dep_loop_lower_push_list(
+                top, span->else_start, span->else_end, span->else_break_end,
+                span->else_continue_end);
+            if (!child) {
+              status = SHELL_DEP_EWORKSPACE;
+              goto fail;
+            }
+            top = child;
+          }
+          break;
+        }
+        if (span->kind == SHELL_LOOP_CASE) {
+          if (!script->allow_case) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
+          if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
+          dep_sair_selector_t selector;
+          status = dep_sair_case_selector(script, span, &selector);
+          if (status != SHELL_DEP_OK)
+            goto fail;
+          size_t chosen;
+          status = dep_sair_case_choose(script->source, script->spans,
+                                        script->span_count, owner, &selector,
+                                        &chosen);
+          if (status != SHELL_DEP_OK)
+            goto fail;
+          status = dep_sair_plan_value(script, span->words_start,
+                                       span->words_end, selector.value,
+                                       selector.length, selector.kind);
+          if (status != SHELL_DEP_OK)
+            goto fail;
+          const shell_loop_span_t *arm =
+              chosen == SIZE_MAX ? NULL : &script->spans[chosen];
+          status = dep_sair_plan_op(script, SHELL_SAIR_CASE_SELECTION,
+                                    span->start, span->end - span->start,
+                                    arm ? (uint32_t)arm->start
+                                        : SHELL_SAIR_NO_SELECTION,
+                                    0, SHELL_SAIR_VALUE_NONE, NULL, 0);
+          if (status == SHELL_DEP_OK)
+            status = dep_sair_plan_op(script, SHELL_SAIR_BRANCH_SELECTION,
+                                      span->start, span->end - span->start,
+                                      arm ? (uint32_t)arm->body_start
+                                          : SHELL_SAIR_NO_SELECTION,
+                                      0, SHELL_SAIR_VALUE_NONE, NULL, 0);
+          if (status != SHELL_DEP_OK)
+            goto fail;
+          script->has_case = true;
+          script->abstract_case_value |=
+              selector.kind != SHELL_SAIR_VALUE_EXACT;
+          if (!arm) {
+            dep_loop_skip_compound_spans(script, span->end);
+            complete = true;
+            break;
+          }
+          script->next_span = chosen + 1;
+          top->state = DEP_LOOP_LOWER_CASE_AFTER_ARM;
+          dep_loop_lower_frame_t *child =
+              dep_loop_lower_push_list(top, arm->body_start, arm->body_end,
+                                       arm->break_end, arm->continue_end);
+          if (!child) {
+            status = SHELL_DEP_EWORKSPACE;
+            goto fail;
+          }
+          top = child;
+          break;
+        }
+        if (span->kind == SHELL_LOOP_CASE_ARM) {
+          status = SHELL_DEP_EUNMODELED;
+          goto fail;
+        }
+        if (span->kind != SHELL_LOOP_FOR_LIST) {
+          top->as.compound.body_index = script->next_span;
+          top->state = DEP_LOOP_LOWER_WHILE_GUARD;
+          break;
+        }
+        {
+          dep_for_list_t *list = &script->lists[owner];
+          size_t count = span->literal_word_count;
+          if (span->literal) {
+            status =
+                dep_for_validate_literal_iteration_list(script->source, span);
+            if (status != SHELL_DEP_OK)
+              goto fail;
+            if (count && !list->name) {
+              status = dep_for_decode_literal_iteration_list(script->source,
+                                                             span, list);
+              if (status != SHELL_DEP_OK)
+                goto fail;
+            }
+          } else {
+            status =
+                dep_loop_resolve_iteration_values(script, span, list, &count);
+            if (status != SHELL_DEP_OK)
+              goto fail;
+          }
+          if (!count) {
+            dep_loop_skip_compound_spans(script, span->body_end);
+            complete = true;
+            break;
+          }
+          if (!span->literal) {
+            for (size_t j = 0; j < count; ++j) {
+              const shell_dep_for_binding_t *value = &list->values[j];
+              status = dep_sair_plan_value(script, value->source_start,
+                                           value->source_end, value->word.first,
+                                           value->word.first_length,
+                                           SHELL_SAIR_VALUE_EXACT);
+              if (status != SHELL_DEP_OK)
+                goto fail;
+            }
+          }
+          if (!dep_loop_scalar_name_allowed(list->name, list->name_length)) {
+            status = SHELL_DEP_EPARSE;
+            goto fail;
+          }
+          const dep_loop_variable_t key = {.name = list->name,
+                                           .name_length = list->name_length};
+          uint32_t candidate = script->variable_count + 1, match = 0;
+          script->variable_root = shell_avl_insert(
+              script->variable_links, script->variable_root, candidate,
+              SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
+              script->variables, &key, &match);
+          if (shell_source_work_exhausted()) {
+            status = SHELL_DEP_ETRUNC;
+            goto fail;
+          }
+          if (!match) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
+          uint32_t variable = match - 1;
+          if (match == candidate) {
+            script->variables[variable] = key;
+            ++script->variable_count;
+          }
+          top->as.compound.variable = variable;
+          top->as.compound.count = count;
+          top->as.compound.iteration = 0;
+          top->as.compound.body_index = script->next_span;
+          top->state = DEP_LOOP_LOWER_FOR_ITERATION;
+        }
+        break;
+      case DEP_LOOP_LOWER_IF_AFTER_BODY:
+        top->transfer = top->child_transfer;
+        if (span->else_start)
+          dep_loop_skip_compound_spans(script, span->else_end);
+        complete = true;
+        break;
+      case DEP_LOOP_LOWER_IF_AFTER_ELSE:
+      case DEP_LOOP_LOWER_CASE_AFTER_ARM:
+        top->transfer = top->child_transfer;
+        if (top->state == DEP_LOOP_LOWER_CASE_AFTER_ARM)
+          dep_loop_skip_compound_spans(script, span->end);
+        complete = true;
+        break;
+      case DEP_LOOP_LOWER_WHILE_GUARD: {
+        if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) {
+          status = SHELL_DEP_EUNMODELED;
+          goto fail;
+        }
+        bool success;
+        status = dep_loop_evaluate_and_lower_guard(script, span, &success);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+        bool enters = success == (span->kind == SHELL_LOOP_WHILE);
+        status = dep_sair_plan_op(script, SHELL_SAIR_BRANCH_SELECTION,
+                                  span->start, span->end - span->start,
+                                  enters ? (uint32_t)span->body_start
+                                         : SHELL_SAIR_NO_SELECTION,
+                                  0, SHELL_SAIR_VALUE_NONE, NULL, 0);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+        if (!enters) {
+          dep_loop_skip_compound_spans(script, span->body_end);
+          complete = true;
+          break;
+        }
+        top->as.compound.assignments_before = script->assignment_count;
+        top->as.compound.parent_loop_target = script->loop_target;
+        script->loop_target = (uint32_t)span->start;
+        script->next_span = top->as.compound.body_index;
+        top->state = DEP_LOOP_LOWER_WHILE_AFTER_BODY;
+        dep_loop_lower_frame_t *child =
+            dep_loop_lower_push_list(top, span->body_start, span->body_end,
+                                     span->break_end, span->continue_end);
+        if (!child) {
+          status = SHELL_DEP_EWORKSPACE;
+          goto fail;
+        }
+        top = child;
+        break;
+      }
+      case DEP_LOOP_LOWER_WHILE_AFTER_BODY:
+        script->loop_target = top->as.compound.parent_loop_target;
+        if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
+          dep_loop_skip_compound_spans(script, span->body_end);
+          complete = true;
+        } else if (script->assignment_count ==
+                   top->as.compound.assignments_before) {
+          status = SHELL_DEP_EUNMODELED;
+          goto fail;
+        } else {
+          top->state = DEP_LOOP_LOWER_WHILE_GUARD;
+        }
+        break;
+      case DEP_LOOP_LOWER_FOR_ITERATION: {
+        if (top->as.compound.iteration == top->as.compound.count) {
+          complete = true;
+          break;
+        }
+        DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
+        if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT ||
+            script->assignment_count ==
+                SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT) {
+          status = SHELL_DEP_EUNMODELED;
+          goto fail;
+        }
+        if (!shell_source_work_charge(1)) {
+          status = SHELL_DEP_ETRUNC;
+          goto fail;
+        }
+        dep_for_list_t *list = &script->lists[owner];
+        dep_loop_variable_t *binding =
+            &script->variables[top->as.compound.variable];
+        const shell_dep_for_binding_t *value =
+            &list->values[top->as.compound.iteration];
+        if (value->word.first_length > UINT32_MAX) {
+          status = SHELL_DEP_ETRUNC;
+          goto fail;
+        }
+        binding->value = value;
+        binding->kind = SHELL_DEP_SCALAR_EXACT;
+        binding->exclusion = NULL;
+        size_t assignment = script->assignment_count++;
+        script->assignments[assignment] = (shell_dep_scalar_assignment_t){
+            .name = list->name,
+            .name_len = (uint32_t)list->name_length,
+            .value = value->word.first,
+            .value_len = (uint32_t)value->word.first_length,
+            .variable_index = top->as.compound.variable,
+            .before_ordinal = (uint32_t)script->segment_count + 1};
+        script->assignment_values[assignment] = value;
+        status = dep_sair_plan_op(
+            script, SHELL_SAIR_SCALAR_ASSIGNMENT, span->name_start,
+            span->name_end - span->name_start, (uint32_t)assignment, 0,
+            SHELL_SAIR_VALUE_EXACT, value->word.first,
+            value->word.first_length);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+        script->next_span = top->as.compound.body_index;
+        top->as.compound.parent_loop_target = script->loop_target;
+        script->loop_target = (uint32_t)span->start;
+        top->state = DEP_LOOP_LOWER_FOR_AFTER_BODY;
+        dep_loop_lower_frame_t *child =
+            dep_loop_lower_push_list(top, span->body_start, span->body_end,
+                                     span->break_end, span->continue_end);
+        if (!child) {
+          status = SHELL_DEP_EWORKSPACE;
+          goto fail;
+        }
+        top = child;
+        break;
+      }
+      case DEP_LOOP_LOWER_FOR_AFTER_BODY:
+        script->loop_target = top->as.compound.parent_loop_target;
+        if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
+          complete = true;
+        } else {
+          ++top->as.compound.iteration;
+          top->state = DEP_LOOP_LOWER_FOR_ITERATION;
+        }
+        break;
+      default:
+        status = SHELL_DEP_EPARSE;
+        goto fail;
+      }
     }
-  } else {
-    status = dep_loop_resolve_iteration_values(script, span, list, &count);
-    if (status != SHELL_DEP_OK)
-      return status;
-  }
-  if (!count) {
-    dep_loop_skip_compound_spans(script, span->body_end);
-    return SHELL_DEP_OK;
-  }
-  if (!span->literal) {
-    for (size_t j = 0; j < count; ++j) {
-      const shell_dep_for_binding_t *value = &list->values[j];
-      status = dep_sair_plan_value(
-          script, value->source_start, value->source_end, value->word.first,
-          value->word.first_length, SHELL_SAIR_VALUE_EXACT);
-      if (status != SHELL_DEP_OK)
-        return status;
+    if (!complete)
+      continue;
+    dep_loop_lower_frame_t *parent = top->parent;
+    dep_loop_transfer_t completed_transfer = top->transfer;
+    shell_source_stack_mark_t completed_mark = top->mark;
+    shell_source_stack_rewind(completed_mark);
+    if (!parent) {
+      *result = completed_transfer;
+      script->loop_target = root_loop_target;
+      shell_source_stack_rewind(root_mark);
+      return SHELL_DEP_OK;
     }
+    parent->child_transfer = completed_transfer;
+    top = parent;
   }
-  if (!dep_loop_scalar_name_allowed(list->name, list->name_length))
-    return SHELL_DEP_EPARSE;
-  const dep_loop_variable_t key = {.name = list->name,
-                                   .name_length = list->name_length};
-  uint32_t candidate = script->variable_count + 1, match = 0;
-  script->variable_root =
-      shell_avl_insert(script->variable_links, script->variable_root, candidate,
-                       SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
-                       script->variables, &key, &match);
-  if (shell_source_work_exhausted())
-    return SHELL_DEP_ETRUNC;
-  if (!match)
-    return SHELL_DEP_EUNMODELED;
-  uint32_t variable = match - 1;
-  if (match == candidate) {
-    script->variables[variable] = key;
-    ++script->variable_count;
-  }
-  const size_t body_index = script->next_span;
-  for (size_t j = 0; j < count; ++j) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
-    if (++script->visits[span_index] > DEP_SCRIPT_UNROLL_LIMIT ||
-        script->assignment_count == SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT)
-      return SHELL_DEP_EUNMODELED;
-    if (!shell_source_work_charge(1))
-      return SHELL_DEP_ETRUNC;
-    dep_loop_variable_t *binding = &script->variables[variable];
-    const shell_dep_for_binding_t *value = &list->values[j];
-    if (value->word.first_length > UINT32_MAX)
-      return SHELL_DEP_ETRUNC;
-    binding->value = value;
-    binding->kind = SHELL_DEP_SCALAR_EXACT;
-    binding->exclusion = NULL;
-    size_t a = script->assignment_count++;
-    script->assignments[a] = (shell_dep_scalar_assignment_t){
-        .name = list->name,
-        .name_len = (uint32_t)list->name_length,
-        .value = value->word.first,
-        .value_len = (uint32_t)value->word.first_length,
-        .variable_index = (uint32_t)variable,
-        .before_ordinal = (uint32_t)script->segment_count + 1};
-    script->assignment_values[a] = value;
-    status = dep_sair_plan_op(
-        script, SHELL_SAIR_SCALAR_ASSIGNMENT, span->name_start,
-        span->name_end - span->name_start, (uint32_t)a, 0,
-        SHELL_SAIR_VALUE_EXACT, value->word.first, value->word.first_length);
-    if (status != SHELL_DEP_OK)
-      return status;
-    script->next_span = body_index;
-    dep_loop_transfer_t body_result;
-    uint32_t parent = script->loop_target;
-    script->loop_target = (uint32_t)span->start;
-    status = dep_loop_lower_list_through_transfer(
-        script, span->body_start, span->body_end, span->break_end,
-        span->continue_end, &body_result);
-    script->loop_target = parent;
-    if (status != SHELL_DEP_OK)
-      return status;
-    if (body_result == DEP_LOOP_TRANSFER_BREAK)
-      break;
-  }
-  return SHELL_DEP_OK;
+
+fail:
+  script->loop_target = root_loop_target;
+  shell_source_stack_rewind(root_mark);
+  return status;
 }
 
 typedef struct {
@@ -25790,15 +27814,15 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                                             .predicate_truth =
                                                 span->partial.truth};
 
-  /* Slot zero holds a root segment; nested graph construction uses positive
-   * slots. The admitted commands preserve CWD and inherited descriptors. */
-  dep_recursive_parse_t *segment_result = &workspace->recursive[0];
+  /* Serial segments share one result. Each preserves CWD and inherited
+   * descriptors. */
+  dep_nested_graph_result_t *segment_result = &workspace->segment_parse;
   const char *cwd = build->initial_cwd;
   shell_source_scope_t previous =
       shell_source_scope_begin(segment.source, segment.length);
-  status = shell_dep_graph_parse_impl(
+  status = shell_dep_graph_parse_root(
       segment.source, segment.length, cwd, true, cwd && cwd[0] == '/',
-      build->limits, 0, &plan->body, &segment_result->graph,
+      build->limits, &plan->body, &segment_result->graph,
       &segment_result->streams, NULL, true, &arguments.resolver,
       build->initial_cwd_length);
   shell_source_scope_end(previous);
@@ -26155,6 +28179,19 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   /* The raw constructor initializes streams for the ordinary path. Loop
    * lowering accumulates its own root stream journal. */
   dep_subgraph_streams_t streams;
+  uint32_t stream_nodes = limits->max_nodes < SHELL_DEP_MAX_NODES
+                              ? limits->max_nodes
+                              : SHELL_DEP_MAX_NODES;
+  /* The stream tables borrow traversal storage. They end with this parse,
+   * after the public graph and the unresolved paths have been published. */
+  shell_source_stack_mark_t streams_mark = shell_source_stack_mark();
+  shell_dep_error_t status;
+  if (!dep_subgraph_streams_storage_init(&streams, stream_nodes)) {
+    status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+    if (unresolved_paths)
+      memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
+    goto finish;
+  }
   /* A complete source may exhaust the lexical range table before lowering.
    * Recover only for a leading loop, whose span collector validates the
    * complete source independently of that table. */
@@ -26165,25 +28202,30 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   if (entry_mode && try_loop)
     opening = shell_source_skip_list_trivia(cmd, cmd_len, 0);
   bool loop = opening != cmd_len;
-  shell_dep_error_t status;
   if (loop) {
-    memset(&streams, 0, sizeof(streams));
-    status = dep_graph_lower_and_analyze_script(
-        cmd, cmd_len, opening, initial_cwd, limits, out, &streams, ir, entry,
-        entry_count, allow_abstract, entry_mode);
+    dep_subgraph_streams_reset(&streams, NULL);
+    if (limits->workspace && !dep_subgraph_streams_storage_init(
+                                 &((dep_route_workspace_t *)limits->workspace)
+                                      ->segment_parse.streams,
+                                 stream_nodes))
+      status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+    else
+      status = dep_graph_lower_and_analyze_script(
+          cmd, cmd_len, opening, initial_cwd, limits, out, &streams, ir, entry,
+          entry_count, allow_abstract, entry_mode);
     if (range_limit && status == SHELL_DEP_OK && ir) {
       ir->source_features = shell_tokenizer_body_features(cmd, cmd_len);
       if (shell_source_work_exhausted() || shell_source_structural_exhausted())
         status = dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
     }
   } else if (entry_mode) {
-    memset(&streams, 0, sizeof(streams));
+    dep_subgraph_streams_reset(&streams, NULL);
     out->status = 0;
     status = dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
   } else {
-    status = shell_dep_graph_parse_impl(
+    status = shell_dep_graph_parse_root(
         cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
-        limits, 0, fast, out, &streams, NULL, true, resolver, SIZE_MAX);
+        limits, fast, out, &streams, NULL, true, resolver, SIZE_MAX);
   }
   if (shell_source_scratch_exhausted())
     status = dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
@@ -26197,9 +28239,14 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t dep_graph_parse_root(
   }
   if (unresolved_paths) {
     memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
-    if (status == SHELL_DEP_OK || status == SHELL_DEP_ETRUNC)
+    /* A parse without node capacity retains no node and has no stream table
+     * to copy from. */
+    if ((status == SHELL_DEP_OK || status == SHELL_DEP_ETRUNC) &&
+        out->node_count)
       memcpy(unresolved_paths, streams.unresolved_paths, out->node_count);
   }
+finish:
+  shell_source_stack_rewind(streams_mark);
   shell_source_workspace_end(previous);
   shell_source_operation_end();
   return status;
@@ -26268,8 +28315,9 @@ static SHELL_NONNULL(1, 7, 8) shell_dep_error_t dep_entry_or_source(
       *analysis = SHELL_DEP_ENTRY_SOURCE_ONLY;
     else if (status == SHELL_DEP_ETRUNC) {
       uint32_t work = out->status & SHELL_DEP_STATUS_WORK_LIMIT;
-      dep_stop_graph_construction(out, status);
-      out->status |= work;
+      status = dep_stop_graph_construction(out, status);
+      if (status == SHELL_DEP_ETRUNC)
+        out->status |= work;
     }
   }
   shell_source_operation_end();
@@ -26794,8 +28842,9 @@ finish:
   if (status != SHELL_DEP_OK) {
     bool work = shell_source_work_exhausted();
     for (size_t i = 0; i < capacity; ++i) {
+      /* Each case graph is only cleared here; the caller reports status. */
       cases[i].graph.status = 0;
-      dep_stop_graph_construction(&cases[i].graph, status);
+      (void)dep_stop_graph_construction(&cases[i].graph, status);
       if (work)
         cases[i].graph.status |= SHELL_DEP_STATUS_WORK_LIMIT;
       memset(cases[i].facts, 0, sizeof(cases[i].facts));
@@ -28125,32 +30174,62 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_compound_literal_primary(
 static SHELL_NONNULL(1, 2, 5, 6) bool dep_walk_conditional_reachability(
     const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
     unsigned index, bool *reachable, bool *truth, bool *total) {
-  const shell_condition_node_t *node = &condition->nodes[index];
-  if (node->operation == SHELL_CONDITION_PRIMARY) {
+  typedef struct reachability_frame {
+    struct reachability_frame *parent;
+    shell_source_stack_mark_t mark;
+    const shell_condition_node_t *node;
+    bool right, left_known, left_total;
+  } reachability_frame_t;
+  shell_source_stack_mark_t root_mark = shell_source_stack_mark();
+  reachability_frame_t *top = NULL;
+  bool known, value, complete;
+  for (;;) {
+    const shell_condition_node_t *node = &condition->nodes[index];
+    if (node->operation != SHELL_CONDITION_PRIMARY) {
+      shell_source_stack_mark_t mark = shell_source_stack_mark();
+      reachability_frame_t *frame = shell_source_stack_push(
+          sizeof(*frame), _Alignof(reachability_frame_t));
+      if (!frame) {
+        shell_source_stack_rewind(root_mark);
+        *total = false;
+        return false;
+      }
+      *frame =
+          (reachability_frame_t){.parent = top, .mark = mark, .node = node};
+      top = frame;
+      index = node->left;
+      continue;
+    }
     if (reachable)
       reachable[index] = true;
-    return dep_compound_literal_primary(cmd, node, truth, total);
+    value = false;
+    known = dep_compound_literal_primary(cmd, node, &value, &complete);
+    while (top) {
+      shell_condition_operation_t operation = top->node->operation;
+      bool conjunction = operation == SHELL_CONDITION_AND;
+      bool decisive = conjunction ? !value : value;
+      if (operation == SHELL_CONDITION_NOT) {
+        value = !value;
+      } else if (top->right) {
+        known &= top->left_known || (top->left_total && decisive);
+        complete &= top->left_total;
+      } else if (!known || !decisive) {
+        top->right = true;
+        top->left_known = known;
+        top->left_total = complete;
+        index = top->node->right;
+        break;
+      }
+      shell_source_stack_mark_t mark = top->mark;
+      top = top->parent;
+      shell_source_stack_rewind(mark);
+    }
+    if (!top) {
+      *truth = value;
+      *total = complete;
+      return known;
+    }
   }
-  bool left = false, left_total = false;
-  bool known = dep_walk_conditional_reachability(cmd, condition, node->left,
-                                                 reachable, &left, &left_total);
-  if (node->operation == SHELL_CONDITION_NOT) {
-    *truth = !left;
-    *total = left_total;
-    return known;
-  }
-  bool conjunction = node->operation == SHELL_CONDITION_AND;
-  if (known && (conjunction ? !left : left)) {
-    *truth = left;
-    *total = left_total;
-    return true;
-  }
-  bool right_total = false;
-  bool right_known = dep_walk_conditional_reachability(
-      cmd, condition, node->right, reachable, truth, &right_total);
-  *total = left_total && right_total;
-  return right_known &&
-         (known || (left_total && (conjunction ? !*truth : *truth)));
 }
 
 /* If private scratch runs out while evaluating a primary, decline to rule
@@ -31004,9 +33083,6 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       bindings[i].word.loop_plain =
           fact->value &&
           dep_for_bytes_are_inert_unquoted(fact->value, fact->value_len);
-      bindings[i].word.loop_plain =
-          fact->value &&
-          dep_for_bytes_are_inert_unquoted(fact->value, fact->value_len);
     }
     variables[i] = (dep_loop_variable_t){
         fact->name, fact->name_len, &bindings[i], fact->kind,
@@ -31532,155 +33608,330 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                             : SHELL_SAIR_TRANSFER_CONTINUE);
 }
 
-static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
-    dep_sair_journal_t *r, size_t start, size_t end, size_t break_end,
-    size_t continue_end, size_t loop_target, dep_loop_transfer_t *transfer);
+typedef enum {
+  DEP_SAIR_JOURNAL_LIST,
+  DEP_SAIR_JOURNAL_COMPOUND
+} dep_sair_journal_frame_kind_t;
 
-static SHELL_NONNULL(1, 4) bool dep_sair_journal_compound(
-    dep_sair_journal_t *r, size_t owner, size_t loop_target,
-    dep_loop_transfer_t *transfer) {
-  const shell_loop_span_t *span = &r->spans[owner];
-  *transfer = DEP_LOOP_TRANSFER_NONE;
-  if (span->kind == SHELL_LOOP_FOR_LIST) {
-    size_t count = span->literal_word_count;
-    if (!span->literal) {
-      size_t cursor = span->words_start;
-      count = 0;
-      for (;;) {
-        size_t start, end;
-        if (!shell_tokenizer_for_list_word(
-                r->graph->sair_source, span->words_end, cursor, &start, &end))
-          return false;
-        if (start == end)
-          break;
-        if (++count > DEP_FOR_ITERATION_LIMIT ||
-            !dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION, start, end,
-                                   true))
-          return false;
-        cursor = end;
-      }
-    }
-    size_t body_index = r->next_span;
-    for (size_t i = 0; i < count; ++i) {
-      if (!dep_sair_journal_take(r, SHELL_SAIR_SCALAR_ASSIGNMENT,
-                                 span->name_start, span->name_end, false))
-        return false;
-      r->next_span = body_index;
-      dep_loop_transfer_t body;
-      if (!dep_sair_journal_list(r, span->body_start, span->body_end,
-                                 span->break_end, span->continue_end,
-                                 span->start, &body))
-        return false;
-      if (body == DEP_LOOP_TRANSFER_BREAK)
-        break;
-    }
-    dep_sair_journal_skip(r, span->end);
-    return true;
-  }
-  const shell_sair_operation_t *selection;
-  if (span->kind == SHELL_LOOP_CASE) {
-    if (!dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
-                               span->words_start, span->words_end, true))
-      return false;
-    selection = dep_sair_journal_take(r, SHELL_SAIR_CASE_SELECTION, span->start,
-                                      span->end, false);
-    const shell_sair_operation_t *branch = dep_sair_journal_take(
-        r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
-    if (!selection || !branch)
-      return false;
-    if (selection->index != SHELL_SAIR_NO_SELECTION) {
-      size_t arm = owner + 1;
-      while (arm < r->span_count && r->spans[arm].start < span->end &&
-             (r->spans[arm].kind != SHELL_LOOP_CASE_ARM ||
-              r->spans[arm].case_parent != owner + 1 ||
-              r->spans[arm].start != selection->index))
-        ++arm;
-      if (arm == r->span_count || r->spans[arm].start >= span->end)
-        return false;
-      const shell_loop_span_t *a = &r->spans[arm];
-      r->next_span = arm + 1;
-      if (!dep_sair_journal_list(r, a->body_start, a->body_end, a->break_end,
-                                 a->continue_end, loop_target, transfer))
-        return false;
-    }
-  } else {
-    if (span->kind == SHELL_LOOP_CASE_ARM)
-      return false;
-    bool loop = span->kind != SHELL_LOOP_IF;
-    size_t body_index = r->next_span;
-    for (;;) {
-      if ((loop && ++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) ||
-          !dep_sair_journal_segment(r, span->guard_start, span->guard_end, true,
-                                    DEP_LOOP_TRANSFER_NONE, loop_target) ||
-          !dep_sair_journal_take(r, SHELL_SAIR_PREDICATE_EVALUATION,
-                                 span->guard_start, span->guard_end, false))
-        return false;
-      selection = dep_sair_journal_take(r, SHELL_SAIR_BRANCH_SELECTION,
-                                        span->start, span->end, false);
-      if (!selection)
-        return false;
-      if (selection->index == span->body_start) {
-        r->next_span = body_index;
-        if (!dep_sair_journal_list(r, span->body_start, span->body_end,
-                                   span->break_end, span->continue_end,
-                                   loop ? span->start : loop_target, transfer))
-          return false;
-        if (!loop)
-          break;
-        bool broken = *transfer == DEP_LOOP_TRANSFER_BREAK;
-        *transfer = DEP_LOOP_TRANSFER_NONE;
-        if (!broken)
-          continue;
-      } else if (!loop && span->else_start &&
-                 selection->index == span->else_start) {
-        dep_sair_journal_skip(r, span->body_end);
-        if (!dep_sair_journal_list(
-                r, span->else_start, span->else_end, span->else_break_end,
-                span->else_continue_end, loop_target, transfer))
-          return false;
-      }
-      break;
-    }
-  }
-  dep_sair_journal_skip(r, span->end);
-  return true;
+typedef enum {
+  DEP_SAIR_JOURNAL_LIST_RUN,
+  DEP_SAIR_JOURNAL_LIST_AFTER_COMPOUND,
+  DEP_SAIR_JOURNAL_COMPOUND_START,
+  DEP_SAIR_JOURNAL_COMPOUND_FOR_ITERATION,
+  DEP_SAIR_JOURNAL_COMPOUND_AFTER_FOR_BODY,
+  DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM,
+  DEP_SAIR_JOURNAL_COMPOUND_GUARD,
+  DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY,
+  DEP_SAIR_JOURNAL_COMPOUND_AFTER_ELSE
+} dep_sair_journal_frame_state_t;
+
+typedef struct dep_sair_journal_frame {
+  struct dep_sair_journal_frame *parent;
+  shell_source_stack_mark_t mark;
+  dep_sair_journal_frame_kind_t kind;
+  dep_sair_journal_frame_state_t state;
+  dep_loop_transfer_t transfer, child_transfer;
+  size_t loop_target;
+  union {
+    struct {
+      size_t end, reached, cursor, child_end;
+      dep_loop_transfer_t tail_transfer;
+    } list;
+    struct {
+      size_t owner, count, iteration, body_index;
+      bool loop;
+    } compound;
+  } as;
+} dep_sair_journal_frame_t;
+
+static dep_sair_journal_frame_t *
+dep_sair_journal_push_frame(dep_sair_journal_frame_t *parent,
+                            dep_sair_journal_frame_kind_t kind) {
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  dep_sair_journal_frame_t *frame = shell_source_stack_push(
+      sizeof(*frame), _Alignof(dep_sair_journal_frame_t));
+  if (!frame)
+    return NULL;
+  *frame =
+      (dep_sair_journal_frame_t){.parent = parent, .mark = mark, .kind = kind};
+  return frame;
+}
+
+static dep_sair_journal_frame_t *
+dep_sair_journal_push_list(dep_sair_journal_frame_t *parent, size_t start,
+                           size_t end, size_t break_end, size_t continue_end,
+                           size_t loop_target) {
+  dep_sair_journal_frame_t *frame =
+      dep_sair_journal_push_frame(parent, DEP_SAIR_JOURNAL_LIST);
+  if (!frame)
+    return NULL;
+  frame->state = DEP_SAIR_JOURNAL_LIST_RUN;
+  frame->loop_target = loop_target;
+  frame->as.list.end = end;
+  frame->as.list.reached = break_end      ? break_end
+                           : continue_end ? continue_end
+                                          : end;
+  frame->as.list.cursor = start;
+  frame->as.list.tail_transfer = break_end      ? DEP_LOOP_TRANSFER_BREAK
+                                 : continue_end ? DEP_LOOP_TRANSFER_CONTINUE
+                                                : DEP_LOOP_TRANSFER_NONE;
+  return frame;
+}
+
+static dep_sair_journal_frame_t *
+dep_sair_journal_push_compound(dep_sair_journal_frame_t *parent, size_t owner,
+                               size_t loop_target) {
+  dep_sair_journal_frame_t *frame =
+      dep_sair_journal_push_frame(parent, DEP_SAIR_JOURNAL_COMPOUND);
+  if (!frame)
+    return NULL;
+  frame->state = DEP_SAIR_JOURNAL_COMPOUND_START;
+  frame->loop_target = loop_target;
+  frame->as.compound.owner = owner;
+  return frame;
 }
 
 static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
     dep_sair_journal_t *r, size_t start, size_t end, size_t break_end,
     size_t continue_end, size_t loop_target, dep_loop_transfer_t *transfer) {
-  size_t reached = break_end ? break_end : continue_end ? continue_end : end;
-  *transfer = DEP_LOOP_TRANSFER_NONE;
-  size_t cursor = start;
-  while (r->next_span < r->span_count &&
-         r->spans[r->next_span].start < reached) {
-    size_t owner = r->next_span++;
-    const shell_loop_span_t *child = &r->spans[owner];
-    if (child->start < cursor || child->end > reached ||
-        !dep_sair_journal_segment(r, cursor, child->start, false,
-                                  DEP_LOOP_TRANSFER_NONE, loop_target) ||
-        !dep_sair_journal_compound(r, owner, loop_target, transfer))
-      return false;
-    cursor = shell_source_skip_inline_continuations(r->graph->sair_source,
-                                                    reached, child->end);
-    if (cursor < reached && r->graph->sair_source[cursor] == ';')
-      ++cursor;
-    else if (cursor < reached && r->graph->sair_source[cursor] != '\n' &&
-             r->graph->sair_source[cursor] != '#')
-      return false;
-    if (*transfer != DEP_LOOP_TRANSFER_NONE) {
-      dep_sair_journal_skip(r, end);
+  shell_source_stack_mark_t root_mark = shell_source_stack_mark();
+  dep_sair_journal_frame_t *top = dep_sair_journal_push_list(
+      NULL, start, end, break_end, continue_end, loop_target);
+  if (!top)
+    return false;
+  for (;;) {
+    bool complete = false;
+    if (top->kind == DEP_SAIR_JOURNAL_LIST) {
+      if (top->state == DEP_SAIR_JOURNAL_LIST_AFTER_COMPOUND) {
+        top->transfer = top->child_transfer;
+        size_t cursor = shell_source_skip_inline_continuations(
+            r->graph->sair_source, top->as.list.reached,
+            top->as.list.child_end);
+        if (cursor < top->as.list.reached &&
+            r->graph->sair_source[cursor] == ';')
+          ++cursor;
+        else if (cursor < top->as.list.reached &&
+                 r->graph->sair_source[cursor] != '\n' &&
+                 r->graph->sair_source[cursor] != '#')
+          goto fail;
+        top->as.list.cursor = cursor;
+        if (top->transfer != DEP_LOOP_TRANSFER_NONE) {
+          dep_sair_journal_skip(r, top->as.list.end);
+          complete = true;
+        } else {
+          top->state = DEP_SAIR_JOURNAL_LIST_RUN;
+        }
+      } else if (r->next_span < r->span_count &&
+                 r->spans[r->next_span].start < top->as.list.reached) {
+        size_t owner = r->next_span++;
+        const shell_loop_span_t *child = &r->spans[owner];
+        if (child->start < top->as.list.cursor ||
+            child->end > top->as.list.reached ||
+            !dep_sair_journal_segment(r, top->as.list.cursor, child->start,
+                                      false, DEP_LOOP_TRANSFER_NONE,
+                                      top->loop_target))
+          goto fail;
+        top->as.list.child_end = child->end;
+        top->state = DEP_SAIR_JOURNAL_LIST_AFTER_COMPOUND;
+        dep_sair_journal_frame_t *child_frame =
+            dep_sair_journal_push_compound(top, owner, top->loop_target);
+        if (!child_frame)
+          goto fail;
+        top = child_frame;
+      } else {
+        top->transfer = top->as.list.tail_transfer;
+        if (!dep_sair_journal_segment(r, top->as.list.cursor,
+                                      top->as.list.reached, false,
+                                      top->transfer, top->loop_target))
+          goto fail;
+        dep_sair_journal_skip(r, top->as.list.end);
+        complete = true;
+      }
+    } else {
+      const size_t owner = top->as.compound.owner;
+      const shell_loop_span_t *span = &r->spans[owner];
+      switch (top->state) {
+      case DEP_SAIR_JOURNAL_COMPOUND_START:
+        top->transfer = DEP_LOOP_TRANSFER_NONE;
+        if (span->kind == SHELL_LOOP_FOR_LIST) {
+          size_t count = span->literal_word_count;
+          if (!span->literal) {
+            size_t cursor = span->words_start;
+            count = 0;
+            for (;;) {
+              size_t word_start, word_end;
+              if (!shell_tokenizer_for_list_word(r->graph->sair_source,
+                                                 span->words_end, cursor,
+                                                 &word_start, &word_end))
+                goto fail;
+              if (word_start == word_end)
+                break;
+              if (++count > DEP_FOR_ITERATION_LIMIT ||
+                  !dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
+                                         word_start, word_end, true))
+                goto fail;
+              cursor = word_end;
+            }
+          }
+          top->as.compound.count = count;
+          top->as.compound.iteration = 0;
+          top->as.compound.body_index = r->next_span;
+          top->state = DEP_SAIR_JOURNAL_COMPOUND_FOR_ITERATION;
+          break;
+        }
+        if (span->kind == SHELL_LOOP_CASE) {
+          if (!dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
+                                     span->words_start, span->words_end, true))
+            goto fail;
+          const shell_sair_operation_t *selection = dep_sair_journal_take(
+              r, SHELL_SAIR_CASE_SELECTION, span->start, span->end, false);
+          const shell_sair_operation_t *branch = dep_sair_journal_take(
+              r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
+          if (!selection || !branch)
+            goto fail;
+          if (selection->index == SHELL_SAIR_NO_SELECTION) {
+            dep_sair_journal_skip(r, span->end);
+            complete = true;
+            break;
+          }
+          size_t arm = owner + 1;
+          while (arm < r->span_count && r->spans[arm].start < span->end &&
+                 (r->spans[arm].kind != SHELL_LOOP_CASE_ARM ||
+                  r->spans[arm].case_parent != owner + 1 ||
+                  r->spans[arm].start != selection->index))
+            ++arm;
+          if (arm == r->span_count || r->spans[arm].start >= span->end)
+            goto fail;
+          const shell_loop_span_t *selected = &r->spans[arm];
+          r->next_span = arm + 1;
+          top->state = DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM;
+          dep_sair_journal_frame_t *child = dep_sair_journal_push_list(
+              top, selected->body_start, selected->body_end,
+              selected->break_end, selected->continue_end, top->loop_target);
+          if (!child)
+            goto fail;
+          top = child;
+          break;
+        }
+        if (span->kind == SHELL_LOOP_CASE_ARM)
+          goto fail;
+        top->as.compound.loop = span->kind != SHELL_LOOP_IF;
+        top->as.compound.body_index = r->next_span;
+        top->state = DEP_SAIR_JOURNAL_COMPOUND_GUARD;
+        break;
+      case DEP_SAIR_JOURNAL_COMPOUND_FOR_ITERATION:
+        if (top->as.compound.iteration == top->as.compound.count) {
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+          break;
+        }
+        if (!dep_sair_journal_take(r, SHELL_SAIR_SCALAR_ASSIGNMENT,
+                                   span->name_start, span->name_end, false))
+          goto fail;
+        r->next_span = top->as.compound.body_index;
+        top->state = DEP_SAIR_JOURNAL_COMPOUND_AFTER_FOR_BODY;
+        {
+          dep_sair_journal_frame_t *child = dep_sair_journal_push_list(
+              top, span->body_start, span->body_end, span->break_end,
+              span->continue_end, span->start);
+          if (!child)
+            goto fail;
+          top = child;
+        }
+        break;
+      case DEP_SAIR_JOURNAL_COMPOUND_AFTER_FOR_BODY:
+        if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+        } else {
+          ++top->as.compound.iteration;
+          top->state = DEP_SAIR_JOURNAL_COMPOUND_FOR_ITERATION;
+        }
+        break;
+      case DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM:
+        top->transfer = top->child_transfer;
+        dep_sair_journal_skip(r, span->end);
+        complete = true;
+        break;
+      case DEP_SAIR_JOURNAL_COMPOUND_GUARD: {
+        bool loop = top->as.compound.loop;
+        if ((loop && ++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) ||
+            !dep_sair_journal_segment(r, span->guard_start, span->guard_end,
+                                      true, DEP_LOOP_TRANSFER_NONE,
+                                      top->loop_target) ||
+            !dep_sair_journal_take(r, SHELL_SAIR_PREDICATE_EVALUATION,
+                                   span->guard_start, span->guard_end, false))
+          goto fail;
+        const shell_sair_operation_t *selection = dep_sair_journal_take(
+            r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
+        if (!selection)
+          goto fail;
+        if (selection->index == span->body_start) {
+          r->next_span = top->as.compound.body_index;
+          top->state = DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY;
+          dep_sair_journal_frame_t *child = dep_sair_journal_push_list(
+              top, span->body_start, span->body_end, span->break_end,
+              span->continue_end, loop ? span->start : top->loop_target);
+          if (!child)
+            goto fail;
+          top = child;
+        } else if (!loop && span->else_start &&
+                   selection->index == span->else_start) {
+          dep_sair_journal_skip(r, span->body_end);
+          top->state = DEP_SAIR_JOURNAL_COMPOUND_AFTER_ELSE;
+          dep_sair_journal_frame_t *child = dep_sair_journal_push_list(
+              top, span->else_start, span->else_end, span->else_break_end,
+              span->else_continue_end, top->loop_target);
+          if (!child)
+            goto fail;
+          top = child;
+        } else {
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+        }
+        break;
+      }
+      case DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY:
+        if (!top->as.compound.loop) {
+          top->transfer = top->child_transfer;
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+        } else if (top->child_transfer == DEP_LOOP_TRANSFER_BREAK) {
+          top->transfer = DEP_LOOP_TRANSFER_NONE;
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+        } else {
+          top->transfer = DEP_LOOP_TRANSFER_NONE;
+          top->state = DEP_SAIR_JOURNAL_COMPOUND_GUARD;
+        }
+        break;
+      case DEP_SAIR_JOURNAL_COMPOUND_AFTER_ELSE:
+        top->transfer = top->child_transfer;
+        dep_sair_journal_skip(r, span->end);
+        complete = true;
+        break;
+      default:
+        goto fail;
+      }
+    }
+    if (!complete)
+      continue;
+    dep_sair_journal_frame_t *parent = top->parent;
+    dep_loop_transfer_t completed_transfer = top->transfer;
+    shell_source_stack_mark_t completed_mark = top->mark;
+    shell_source_stack_rewind(completed_mark);
+    if (!parent) {
+      *transfer = completed_transfer;
+      shell_source_stack_rewind(root_mark);
       return true;
     }
+    parent->child_transfer = completed_transfer;
+    top = parent;
   }
-  *transfer = break_end      ? DEP_LOOP_TRANSFER_BREAK
-              : continue_end ? DEP_LOOP_TRANSFER_CONTINUE
-                             : DEP_LOOP_TRANSFER_NONE;
-  if (!dep_sair_journal_segment(r, cursor, reached, false, *transfer,
-                                loop_target))
-    return false;
-  dep_sair_journal_skip(r, end);
-  return true;
+
+fail:
+  shell_source_stack_rewind(root_mark);
+  return false;
 }
 
 static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
@@ -31717,9 +33968,18 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
    * Bind independent backing so its result does not depend on that caller. */
   shell_source_index_t source_index;
   shell_source_operation_index(&source_index);
-  _Alignas(max_align_t) unsigned char scratch[64u * 1024u];
+  /* One fixed frame of this operation, taken from the traversal stack so
+   * that it does not sit on the native stack. */
+  shell_source_stack_mark_t scratch_mark = shell_source_stack_mark();
+  unsigned char *scratch =
+      shell_source_stack_push(64u * 1024u, _Alignof(max_align_t));
+  if (!scratch) {
+    dep_validation_error(
+        result, "SAIR validation could not allocate traversal storage");
+    goto no_scratch;
+  }
   shell_source_workspace_scope_t scope = shell_source_workspace_begin_retained(
-      graph->sair_source, graph->sair_source_len, scratch, sizeof(scratch));
+      graph->sair_source, graph->sair_source_len, scratch, 64u * 1024u);
   for (uint32_t i = 0; i < graph->sair_operation_count; ++i) {
     const shell_sair_operation_t *op = &graph->sair_operations[i];
     bool value_ok = op->value_kind == SHELL_SAIR_VALUE_NONE
@@ -32218,11 +34478,21 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
           graph->edges[e].source_fd == 2)
         journal.stderr_piped[graph->edges[e].from] = true;
     dep_loop_transfer_t transfer;
-    if (!dep_sair_journal_list(&journal, 0, graph->sair_source_len, 0, 0,
-                               SHELL_SAIR_NO_SELECTION, &transfer) ||
-        transfer != DEP_LOOP_TRANSFER_NONE || journal.next_span != span_count ||
-        journal.cursor != graph->sair_operation_count ||
-        journal.ordinal != final_ordinal + 1)
+    bool storage_failed = shell_source_allocation_failed();
+    bool replayed =
+        dep_sair_journal_list(&journal, 0, graph->sair_source_len, 0, 0,
+                              SHELL_SAIR_NO_SELECTION, &transfer);
+    storage_failed = storage_failed || shell_source_allocation_failed();
+    /* A traversal frame that could not be allocated, earlier in this
+     * validation or in the replay, leaves the replay without a verdict about
+     * the graph. */
+    if (storage_failed)
+      dep_validation_error(result,
+                           "SAIR journal replay ran without traversal storage");
+    else if (!replayed || transfer != DEP_LOOP_TRANSFER_NONE ||
+             journal.next_span != span_count ||
+             journal.cursor != graph->sair_operation_count ||
+             journal.ordinal != final_ordinal + 1)
       dep_validation_error(result, "SAIR journal does not follow source lists");
   }
   if (commands != command_count ||
@@ -32232,6 +34502,10 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
     dep_validation_error(result, "incomplete SAIR operation sequence");
 finish:
   shell_source_workspace_end(scope);
+no_scratch:
+  /* This operation is isolated from its caller's and ends here: storage it
+   * still holds would be released by nobody. */
+  shell_source_stack_rewind(scratch_mark);
   shell_source_operation_end();
   shell_source_operation_restore(previous);
 }

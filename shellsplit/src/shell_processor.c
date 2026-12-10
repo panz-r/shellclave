@@ -491,6 +491,8 @@ static SHELL_NONNULL(1) shell_process_status_t
    * byte as a parse failure. */
   shell_source_status_t bytes =
       shell_source_bytes_status(command_line, command_length);
+  if (shell_source_allocation_failed())
+    return SHELL_PROCESS_ENOMEM;
   if (bytes != SHELL_SOURCE_COMPLETE)
     return bytes == SHELL_SOURCE_TRUNCATED ? SHELL_PROCESS_EOUTPUT_LIMIT
                                            : SHELL_PROCESS_EINPUT;
@@ -505,6 +507,8 @@ static SHELL_NONNULL(1) shell_process_status_t
       shell_parse_fast(command_line, command_length, &strict_limits, target);
   if (error == SHELL_EINPUT)
     return SHELL_PROCESS_EINPUT;
+  if (error == SHELL_ENOMEM)
+    return SHELL_PROCESS_ENOMEM;
   if (error == SHELL_EPARSE)
     return SHELL_PROCESS_EPARSE;
   if (error == SHELL_ETRUNC && target->count == 0)
@@ -513,7 +517,10 @@ static SHELL_NONNULL(1) shell_process_status_t
    * entire source so a retained prefix cannot hide unsupported semantics. */
   bool unsupported = shell_tokenizer_parsed_has_unsupported_semantics(
       command_line, command_length, target);
-  if (shell_source_work_exhausted())
+  if (shell_source_allocation_failed())
+    return SHELL_PROCESS_ENOMEM;
+  if (shell_source_work_exhausted() || shell_source_scratch_exhausted() ||
+      shell_source_structural_exhausted())
     return SHELL_PROCESS_EOUTPUT_LIMIT;
   if (unsupported)
     return SHELL_PROCESS_EPARSE;
@@ -528,7 +535,9 @@ shell_process_status_t
 shell_process_validate_supported_source(const char *command_line,
                                         size_t command_length,
                                         shell_parse_result_t *parsed) {
-  shell_source_operation_begin(command_line, command_length);
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
+  SHELL_SOURCE_OPERATION_BEGIN(inline_storage, command_line, command_length);
   shell_process_status_t status =
       validate_supported_source(command_line, command_length, parsed);
   shell_source_operation_end();
@@ -695,24 +704,71 @@ static SHELL_NONNULL(1) bool shell_processed_command_is_omitted(
 /* --- EXECUTION-STAGE COLLECTION ---------------------------------------- */
 
 /* Anomaly sequences model every supported simple command that the shell will
- * execute while evaluating one source command.  The flat tokenizer exposes
- * only the immediate list, so recursively walk executable substitutions and
- * append the enclosing command last.  That produces a stable analysis order
- * (children before parent, siblings in source order) without claiming a
- * runtime schedule for pipeline members. */
+ * execute while evaluating one source command. The flat tokenizer exposes
+ * only the immediate list, so source and append tasks traverse executable
+ * substitutions depth first and append each enclosing command last. This
+ * produces a stable analysis order (children before parent, siblings in
+ * source order) without claiming a runtime schedule for pipeline members. */
+typedef enum {
+  ANOMALY_STAGE_SOURCE,
+  ANOMALY_STAGE_APPEND,
+} anomaly_stage_task_kind_t;
+
+typedef struct anomaly_stage_task {
+  struct anomaly_stage_task *next;
+  const char *source;
+  size_t source_length;
+  shell_command_t command;
+  uint32_t depth;
+  anomaly_stage_task_kind_t kind;
+} anomaly_stage_task_t;
+
+typedef struct {
+  anomaly_stage_task_t *discovered_head, *discovered_tail;
+  uint32_t current_depth;
+} anomaly_stage_work_t;
+
 typedef struct {
   shell_anomaly_stages_t *stages;
   const shell_process_limits_t *limits;
   size_t group_io_remaining;
-  uint32_t depth;
+  anomaly_stage_work_t *work;
   shell_process_status_t status;
 } shell_anomaly_stage_collect_t;
 
 /* source is a supported executable body borrowed from the validated root.
- * collect and its stages remain live throughout this recursive traversal. */
+ * collect and its stages remain live throughout this traversal. */
 static SHELL_NONNULL(1, 3) shell_process_status_t
     anomaly_collect_source(const char *source, size_t source_length,
                            shell_anomaly_stage_collect_t *collect);
+
+static SHELL_NONNULL(1, 3) bool anomaly_schedule_source(
+    const char *source, size_t source_length,
+    shell_anomaly_stage_collect_t *collect) {
+  anomaly_stage_work_t *work = collect->work;
+  if (work->current_depth >= SHELL_MAX_SUBCOMMANDS) {
+    collect->status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    return false;
+  }
+  anomaly_stage_task_t *task =
+      shell_source_stack_push(sizeof(*task), _Alignof(anomaly_stage_task_t));
+  if (!task) {
+    collect->status = SHELL_PROCESS_ENOMEM;
+    return false;
+  }
+  *task = (anomaly_stage_task_t){
+      .source = source,
+      .source_length = source_length,
+      .depth = work->current_depth + 1,
+      .kind = ANOMALY_STAGE_SOURCE,
+  };
+  if (work->discovered_tail)
+    work->discovered_tail->next = task;
+  else
+    work->discovered_head = task;
+  work->discovered_tail = task;
+  return true;
+}
 
 void shell_anomaly_stages_free(shell_anomaly_stages_t *stages) {
   if (!stages)
@@ -760,7 +816,7 @@ static SHELL_NONNULL(1, 6, 7) void anomaly_substitution_content(
 }
 
 /* The containing construct supplies root expansion rules. Executable children
- * establish fresh command-body contexts through anomaly_collect_source(). */
+ * schedule fresh command-body tasks on the shared traversal stack. */
 static SHELL_NONNULL(1, 5) bool anomaly_collect_expansions(
     const char *source, size_t source_length, bool arithmetic, bool heredoc,
     shell_anomaly_stage_collect_t *collect) {
@@ -779,18 +835,8 @@ static SHELL_NONNULL(1, 5) bool anomaly_collect_expansions(
     size_t content_length = 0;
     anomaly_substitution_content(source, source_length, start, after, kind,
                                  &content, &content_length);
-    if (collect->depth >= SHELL_MAX_SUBCOMMANDS) {
-      collect->status = SHELL_PROCESS_EOUTPUT_LIMIT;
+    if (!anomaly_schedule_source(content, content_length, collect))
       return false;
-    }
-    collect->depth++;
-    shell_process_status_t status =
-        anomaly_collect_source(content, content_length, collect);
-    collect->depth--;
-    if (status != SHELL_PROCESS_OK) {
-      collect->status = status;
-      return false;
-    }
   }
   if (scan_status != SHELL_SOURCE_SCAN_DONE) {
     collect->status = SHELL_PROCESS_EPARSE;
@@ -1007,9 +1053,32 @@ static SHELL_NONNULL(1, 2) bool anomaly_collect_command_substitutions(
   return true;
 }
 
+static SHELL_NONNULL(1, 2) bool anomaly_schedule_append(
+    shell_anomaly_stage_collect_t *collect, shell_command_t *command) {
+  anomaly_stage_work_t *work = collect->work;
+  anomaly_stage_task_t *task =
+      shell_source_stack_push(sizeof(*task), _Alignof(anomaly_stage_task_t));
+  if (!task) {
+    collect->status = SHELL_PROCESS_ENOMEM;
+    return false;
+  }
+  *task = (anomaly_stage_task_t){
+      .command = *command,
+      .depth = work->current_depth,
+      .kind = ANOMALY_STAGE_APPEND,
+  };
+  *command = (shell_command_t){0};
+  if (work->discovered_tail)
+    work->discovered_tail->next = task;
+  else
+    work->discovered_head = task;
+  work->discovered_tail = task;
+  return true;
+}
+
 static SHELL_NONNULL(1, 3) shell_process_status_t
-    anomaly_collect_source(const char *source, size_t source_length,
-                           shell_anomaly_stage_collect_t *collect) {
+    anomaly_expand_source_task(const char *source, size_t source_length,
+                               shell_anomaly_stage_collect_t *collect) {
   PROCESS_METADATA_WORK(SHELLSPLIT_TEST_WORK_ANOMALY_BODIES);
   shell_source_scope_t previous =
       shell_source_scope_begin(source, source_length);
@@ -1030,7 +1099,7 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
                                     .collect = collect};
   for (size_t i = 0; i < count; i++) {
     if (!anomaly_collect_command_substitutions(&commands[i], &cursor) ||
-        !anomaly_append_stage(collect, &commands[i])) {
+        !anomaly_schedule_append(collect, &commands[i])) {
       status = collect->status == SHELL_PROCESS_OK ? SHELL_PROCESS_EPARSE
                                                    : collect->status;
       goto done;
@@ -1046,6 +1115,61 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
 done:
   shell_commands_free(commands, count);
   shell_source_scope_end(previous);
+  return status;
+}
+
+static void anomaly_discard_tasks(anomaly_stage_task_t *tasks) {
+  while (tasks) {
+    if (tasks->kind == ANOMALY_STAGE_APPEND)
+      free(tasks->command.tokens);
+    tasks = tasks->next;
+  }
+}
+
+static SHELL_NONNULL(1, 3) shell_process_status_t
+    anomaly_collect_source(const char *source, size_t source_length,
+                           shell_anomaly_stage_collect_t *collect) {
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  anomaly_stage_task_t root = {
+      .source = source,
+      .source_length = source_length,
+      .kind = ANOMALY_STAGE_SOURCE,
+  };
+  anomaly_stage_task_t *pending = &root;
+  anomaly_stage_work_t work = {0};
+  collect->work = &work;
+  shell_process_status_t status = SHELL_PROCESS_OK;
+  while (pending) {
+    anomaly_stage_task_t *task = pending;
+    pending = task->next;
+    task->next = NULL;
+    work.discovered_head = work.discovered_tail = NULL;
+    work.current_depth = task->depth;
+    if (task->kind == ANOMALY_STAGE_APPEND) {
+      if (!anomaly_append_stage(collect, &task->command)) {
+        free(task->command.tokens);
+        task->command = (shell_command_t){0};
+        status = collect->status;
+      }
+    } else {
+      status = anomaly_expand_source_task(task->source, task->source_length,
+                                          collect);
+    }
+    if (status != SHELL_PROCESS_OK) {
+      if (work.discovered_tail)
+        work.discovered_tail->next = pending;
+      else
+        work.discovered_head = pending;
+      anomaly_discard_tasks(work.discovered_head);
+      break;
+    }
+    if (work.discovered_tail) {
+      work.discovered_tail->next = pending;
+      pending = work.discovered_head;
+    }
+  }
+  collect->work = NULL;
+  shell_source_stack_rewind(mark);
   return status;
 }
 
@@ -1073,15 +1197,22 @@ shell_process_status_t
 shell_anomaly_stages_parse(const char *command_line, size_t command_length,
                            const shell_process_limits_t *limits,
                            shell_anomaly_stages_t *stages) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *stages = (shell_anomaly_stages_t){0};
-  if (!shell_source_operation_begin_owned(command_line, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
+                                          command_length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = shell_process_validate_supported_source(
       command_line, command_length, NULL);
   if (status == SHELL_PROCESS_OK)
     status =
         anomaly_stages_collect(command_line, command_length, limits, stages);
-  if (shell_source_work_exhausted()) {
+  if (shell_source_allocation_failed()) {
+    shell_anomaly_stages_free(stages);
+    status = SHELL_PROCESS_ENOMEM;
+  } else if (shell_source_work_exhausted() ||
+             shell_source_scratch_exhausted()) {
     shell_anomaly_stages_free(stages);
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   }
@@ -1093,7 +1224,9 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
     const char *command_line, size_t command_length,
     const shell_process_limits_t *limits, const shell_limits_t *source_limits,
     shell_anomaly_stages_t *stages) {
-  shell_source_operation_begin(command_line, command_length);
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
+  SHELL_SOURCE_OPERATION_BEGIN(inline_storage, command_line, command_length);
   shell_source_operation_prechecked();
   shell_source_workspace_scope_t previous = shell_source_workspace_begin(
       command_line, command_length,
@@ -1101,7 +1234,11 @@ shell_process_status_t shell_anomaly_stages_collect_prevalidated(
       source_limits ? source_limits->workspace_size : 0);
   shell_process_status_t status =
       anomaly_stages_collect(command_line, command_length, limits, stages);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+  if (shell_source_allocation_failed()) {
+    shell_anomaly_stages_free(stages);
+    status = SHELL_PROCESS_ENOMEM;
+  } else if (shell_source_work_exhausted() ||
+             shell_source_scratch_exhausted()) {
     shell_anomaly_stages_free(stages);
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   }
@@ -1114,15 +1251,24 @@ shell_process_status_t
 shell_processed_commands_parse(const char *command_line, size_t command_length,
                                const shell_process_limits_t *limits,
                                shell_command_t **commands, size_t *count) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   size_t remaining = limits ? limits->max_group_io_ops : 0;
   *commands = NULL;
   *count = 0;
-  if (!shell_source_operation_begin_owned(command_line, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
+                                          command_length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = shell_processed_commands_parse_impl(
       command_line, command_length, remaining != 0 ? &remaining : NULL,
       commands, count, true, false, NULL, NULL);
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted()) {
+  if (shell_source_allocation_failed()) {
+    shell_commands_free(*commands, *count);
+    *commands = NULL;
+    *count = 0;
+    status = SHELL_PROCESS_ENOMEM;
+  } else if (shell_source_work_exhausted() ||
+             shell_source_scratch_exhausted()) {
     shell_commands_free(*commands, *count);
     *commands = NULL;
     *count = 0;
@@ -1169,8 +1315,8 @@ bool shell_processed_command_has_pipe_output(const shell_command_t *command) {
 static bool process_single_command_internal(shell_command_t *basic_cmd,
                                             shell_command_info_t *info);
 
-static SHELL_NONNULL(1, 2) void own_token_text(const shell_command_t *basic_cmd,
-                                               shell_command_info_t *info);
+static SHELL_NONNULL(1, 2) void record_expression_metadata(
+    const shell_command_t *basic_cmd, shell_command_info_t *info);
 
 static void clear_command_info(shell_command_info_t *info) {
   free((void *)info->original_command);
@@ -1194,7 +1340,7 @@ static SHELL_NONNULL(1, 2, 3) bool process_single_command(
 
   bool success = process_single_command_internal(basic_cmd, info);
   if (success)
-    own_token_text(basic_cmd, info);
+    record_expression_metadata(basic_cmd, info);
   if (!success)
     clear_command_info(info);
   return success;
@@ -1294,24 +1440,27 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
   shell_lex_word_iterator_init(&iterator, basic_cmd);
   while (shell_lex_word_next(&iterator, &view)) {
     /* The preceding count pass used the same immutable stage view. */
+    shell_token_t owned = view.span;
+    owned.position -= basic_cmd->start_pos;
+    owned.start = info->original_command + owned.position;
     if (view.role == SHELL_LEX_ROLE_SYNTAX) {
 #ifdef __clang_analyzer__
       __attribute__((suppress))
 #endif
-      shell_tokens[shell_index++] = view.span;
+      shell_tokens[shell_index++] = owned;
     } else if (view.role != SHELL_LEX_ROLE_REDIRECT_OPERAND) {
 #ifdef __clang_analyzer__
       __attribute__((suppress))
 #endif
-      command_tokens[command_index++] = view.span;
+      command_tokens[command_index++] = owned;
     }
   }
 
   info->kind = basic_cmd->kind;
   info->shell_tokens = shell_tokens;
-  info->shell_token_count = shell_count;
+  info->shell_token_count = shell_index;
   info->command_tokens = command_tokens;
-  info->command_token_count = command_count;
+  info->command_token_count = command_index;
   info->assignment_prefix_count = assignment_prefix_count;
   info->pipe_output_mode = pipe_output_mode;
   info->has_pipe_output = pipe_output_mode != SHELL_PIPE_MODE_NONE;
@@ -1323,26 +1472,13 @@ static bool process_single_command_internal(shell_command_t *basic_cmd,
   return true;
 }
 
-/* Tokens were constructed from the original source, at or after command_start.
- * owned_command covers every token endpoint measured before allocation.
- * tokens may be NULL only for an empty array; owned_command is required. */
-static SHELL_NONNULL(4) void rebase_tokens(shell_token_t *tokens, size_t count,
-                                           size_t command_start,
-                                           const char *owned_command) {
-  for (size_t i = 0; i < count; i++) {
-    size_t offset = tokens[i].position - command_start;
-    tokens[i].start = owned_command + offset;
-    tokens[i].position = offset;
-  }
-}
-
-static SHELL_NONNULL(1, 2) void own_token_text(const shell_command_t *basic_cmd,
-                                               shell_command_info_t *info) {
-  /* Lexical analysis still owns the original source's boundary index.
-   * Derive metadata on that source before rebasing the published views. */
+static SHELL_NONNULL(1, 2) void record_expression_metadata(
+    const shell_command_t *basic_cmd, shell_command_info_t *info) {
+  /* Expression tokens stand alone in the lexical view. Read them in the
+   * original source, where the lexical boundary index still applies. */
   if (info->kind == SHELL_COMMAND_CONDITIONAL) {
-    for (size_t i = 0; i < info->shell_token_count; ++i) {
-      const shell_token_t *token = &info->shell_tokens[i];
+    for (size_t i = 0; i < basic_cmd->token_count; ++i) {
+      const shell_token_t *token = &basic_cmd->tokens[i];
       if (token->type != SHELL_TOKEN_CONDITIONAL_COMMAND)
         continue;
       shell_conditional_t condition =
@@ -1363,8 +1499,8 @@ static SHELL_NONNULL(1, 2) void own_token_text(const shell_command_t *basic_cmd,
     }
   }
   if (info->kind == SHELL_COMMAND_ARITHMETIC) {
-    for (size_t i = 0; i < info->shell_token_count; ++i) {
-      const shell_token_t *token = &info->shell_tokens[i];
+    for (size_t i = 0; i < basic_cmd->token_count; ++i) {
+      const shell_token_t *token = &basic_cmd->tokens[i];
       if (token->type != SHELL_TOKEN_ARITHMETIC_COMMAND)
         continue;
       const char *content;
@@ -1375,10 +1511,6 @@ static SHELL_NONNULL(1, 2) void own_token_text(const shell_command_t *basic_cmd,
                                     (content - token->start);
     }
   }
-  rebase_tokens(info->shell_tokens, info->shell_token_count,
-                basic_cmd->start_pos, info->original_command);
-  rebase_tokens(info->command_tokens, info->command_token_count,
-                basic_cmd->start_pos, info->original_command);
 }
 
 /* Byte limits describe the flat records returned to the caller.  Structural
@@ -1901,8 +2033,9 @@ static SHELL_NONNULL(1, 3) shell_process_status_t
                                      &parsed)
           : shell_parse_fast(command_line, command_length, NULL, &parsed);
   if (error != SHELL_OK)
-    return error == SHELL_ETRUNC ? SHELL_PROCESS_EOUTPUT_LIMIT
-                                 : SHELL_PROCESS_EPARSE;
+    return error == SHELL_ENOMEM   ? SHELL_PROCESS_ENOMEM
+           : error == SHELL_ETRUNC ? SHELL_PROCESS_EOUTPUT_LIMIT
+                                   : SHELL_PROCESS_EPARSE;
   return charge_group_io(command_line, (uint32_t)command_length, &parsed,
                          remaining);
 }
@@ -2180,14 +2313,21 @@ shell_process_status_t
 shell_process_commands(const char *command_line, size_t command_length,
                        const shell_process_limits_t *limits,
                        shell_processed_commands_t *result) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   memset(result, 0, sizeof(*result));
-  if (!shell_source_operation_begin_owned(command_line, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
+                                          command_length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status =
       process_commands(command_line, command_length, limits, result);
-  if (shell_source_work_exhausted() ||
-      (status == SHELL_PROCESS_OK && (shell_source_scratch_exhausted() ||
-                                      shell_source_structural_exhausted()))) {
+  if (shell_source_allocation_failed()) {
+    shell_processed_commands_free(result);
+    status = SHELL_PROCESS_ENOMEM;
+  } else if (shell_source_work_exhausted() ||
+             (status == SHELL_PROCESS_OK &&
+              (shell_source_scratch_exhausted() ||
+               shell_source_structural_exhausted()))) {
     shell_processed_commands_free(result);
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   }
@@ -2289,15 +2429,24 @@ shell_process_command(const char *command_line, size_t command_length,
                       const shell_process_limits_t *limits,
                       shell_command_info_t **command_infos,
                       size_t *command_count) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *command_infos = NULL;
   *command_count = 0;
-  if (!shell_source_operation_begin_owned(command_line, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
+                                          command_length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = process_command(
       command_line, command_length, limits, command_infos, command_count);
-  if (shell_source_work_exhausted() ||
-      (status == SHELL_PROCESS_OK && (shell_source_scratch_exhausted() ||
-                                      shell_source_structural_exhausted()))) {
+  if (shell_source_allocation_failed()) {
+    shell_command_infos_free(*command_infos, *command_count);
+    *command_infos = NULL;
+    *command_count = 0;
+    status = SHELL_PROCESS_ENOMEM;
+  } else if (shell_source_work_exhausted() ||
+             (status == SHELL_PROCESS_OK &&
+              (shell_source_scratch_exhausted() ||
+               shell_source_structural_exhausted()))) {
     shell_command_infos_free(*command_infos, *command_count);
     *command_infos = NULL;
     *command_count = 0;
@@ -2324,8 +2473,10 @@ void shell_command_infos_free(shell_command_info_t *infos, size_t count) {
 static shell_process_status_t netargv_word(const shell_token_t *token,
                                            char *destination, size_t capacity,
                                            size_t *written) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
   *written = 0;
-  if (!shell_source_operation_begin_owned(token->start, token->length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, token->start,
+                                          token->length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = SHELL_PROCESS_OK;
   size_t length = 0, record = 0;
@@ -2361,7 +2512,9 @@ static shell_process_status_t netargv_word(const shell_token_t *token,
     destination[record - 1] = ',';
   }
 done:
-  if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
+  if (shell_source_allocation_failed())
+    status = SHELL_PROCESS_ENOMEM;
+  else if (shell_source_work_exhausted() || shell_source_scratch_exhausted())
     status = SHELL_PROCESS_EOUTPUT_LIMIT;
   shell_source_operation_end();
   if (status == SHELL_PROCESS_OK)
@@ -2516,6 +2669,8 @@ shell_render_netargv_buffer(const shell_command_info_t *info,
 // Check for shell features that require explicit downstream handling.
 bool shell_command_info_has_dangerous_features(
     const shell_command_info_t *info) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   if (info->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       info->pipeline_negation_count != 0 || info->shell_token_count != 0 ||
       info->has_pipe_input || info->has_pipe_output || info->has_redirections ||
@@ -2529,7 +2684,8 @@ bool shell_command_info_has_dangerous_features(
     const shell_token_t *word = &info->command_tokens[i];
     if (word->group_depth != 0)
       return true;
-    if (!shell_source_operation_begin_owned(word->start, word->length))
+    if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, word->start,
+                                            word->length))
       return true; /* Cannot establish the absence of shell constructs. */
     bool requires_shell = shell_source_word_has_executable_substitution(
         word->start, word->length);
@@ -2711,19 +2867,31 @@ static SHELL_NONNULL(1, 4, 6, 7) shell_process_status_t
                                       size_t *netargv_length,
                                       size_t *subcommand_count,
                                       bool *has_shell_features) {
+  SHELL_SOURCE_INLINE_STORAGE(inline_storage);
+
   *netargv_sequence = NULL;
   if (netargv_length)
     *netargv_length = 0;
   *subcommand_count = 0;
   *has_shell_features = false;
-  if (!shell_source_operation_begin_owned(command_line, command_length))
+  if (!SHELL_SOURCE_OPERATION_BEGIN_OWNED(inline_storage, command_line,
+                                          command_length))
     return SHELL_PROCESS_ENOMEM;
   shell_process_status_t status = shell_build_netargv_sequence_body(
       command_line, command_length, limits, netargv_sequence, netargv_length,
       subcommand_count, has_shell_features);
-  if (shell_source_work_exhausted() ||
-      (status == SHELL_PROCESS_OK && (shell_source_scratch_exhausted() ||
-                                      shell_source_structural_exhausted()))) {
+  if (shell_source_allocation_failed()) {
+    free(*netargv_sequence);
+    *netargv_sequence = NULL;
+    if (netargv_length)
+      *netargv_length = 0;
+    *subcommand_count = 0;
+    *has_shell_features = false;
+    status = SHELL_PROCESS_ENOMEM;
+  } else if (shell_source_work_exhausted() ||
+             (status == SHELL_PROCESS_OK &&
+              (shell_source_scratch_exhausted() ||
+               shell_source_structural_exhausted()))) {
     free(*netargv_sequence);
     *netargv_sequence = NULL;
     if (netargv_length)

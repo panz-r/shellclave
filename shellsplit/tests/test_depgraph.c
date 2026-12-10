@@ -6012,6 +6012,66 @@ TEST(descriptor_import_identity_scaling) {
   pass_count++;
 }
 
+/* A node limit cuts the innermost of nested graphs first, and the sibling
+ * after the truncated graph starts on the storage its walk used. Every limit
+ * must publish the start of the complete graph, never anything else, and
+ * publish it again behind the truncated parses of the other sources. */
+TEST(nested_node_limit_contract) {
+  static const char *const sources[] = {
+      "echo \"$(echo \"$(cat a; cat b; cat c; cat d; cat e)\" \"$(cat g)\")\"",
+      "cat <(cat <(cat <(cat a; cat b; cat c; cat d; cat e)))",
+      ("echo \"$(cd /outer && printf outer \"$(cd /inner && printf inner "
+       "\"$(cd /deep && cat ./x)\")\" \"$(cat ./c)\")\""),
+  };
+  typedef struct {
+    shell_dep_error_t status;
+    uint32_t nodes, edges;
+  } result_t;
+  result_t results[sizeof(sources) / sizeof(sources[0])][64];
+  shell_dep_graph_t *graph = malloc(sizeof(*graph));
+  shell_dep_graph_t *whole = malloc(sizeof(*whole));
+  ASSERT(graph && whole);
+  for (unsigned pass = 0; pass < 2; pass++) {
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+      const char *source = sources[i];
+      size_t length = strlen(source);
+      shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+      memset(whole, 0, sizeof(*whole));
+      ASSERT(shell_dep_graph_parse(source, length, ".", &limits, whole) ==
+             SHELL_DEP_OK);
+      uint32_t full = whole->node_count;
+      ASSERT(full < 64);
+      for (uint32_t step = 0; step <= full; step++) {
+        uint32_t limit = pass ? full - step : step;
+        shell_dep_limits_t small = SHELL_DEP_LIMITS_DEFAULT;
+        small.max_nodes = limit;
+        memset(graph, 0, sizeof(*graph));
+        shell_dep_error_t status =
+            shell_dep_graph_parse(source, length, ".", &small, graph);
+        ASSERT(status == (limit < full ? SHELL_DEP_ETRUNC : SHELL_DEP_OK));
+        ASSERT(graph->node_count <= limit &&
+               graph->edge_count <= small.max_edges);
+        ASSERT(shell_dep_graph_validate(graph).valid);
+        for (uint32_t n = 0; n < graph->node_count; n++)
+          ASSERT(shellsplit_test_node_difference(whole->nodes + n,
+                                                 graph->nodes + n) == NULL);
+        if (limit == full)
+          ASSERT(shellsplit_test_graph_equal(graph, whole));
+        if (!pass)
+          results[i][limit] =
+              (result_t){status, graph->node_count, graph->edge_count};
+        else
+          ASSERT(results[i][limit].status == status &&
+                 results[i][limit].nodes == graph->node_count &&
+                 results[i][limit].edges == graph->edge_count);
+      }
+    }
+  }
+  free(graph);
+  free(whole);
+  pass_count++;
+}
+
 TEST(stream_resource_limit_contract) {
   static const char *const sources[] = {
       "echo \"$(exec 3>&1 >out; probe && exec >&3; printf value)\"",
@@ -12374,6 +12434,55 @@ TEST(validation_rejects_shared_file_capture) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("echo $(<\"$(<a)\")", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(nested_file_pathname_expansion) {
+  static const struct {
+    const char *source;
+    unsigned pathname_links;
+    bool skips_file;
+  } cases[] = {
+      {"echo $(<\"$(<a)\") $(<b)", 1, false},
+      {"echo $(<\"$(<\"$(<a)\")\") $(<b)", 2, false},
+      {"[[ $(<\"$(<\"$(<a)\")\") && ( '' && $(<skip) ) ]]; echo $(<b)", 2,
+       true},
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int from = find_file_doc(&graph, "a");
+    int sibling = find_file_doc(&graph, "b");
+    int skipped = find_file_doc(&graph, "skip");
+    ASSERT(from >= 0 && sibling >= 0);
+    ASSERT((skipped >= 0) == cases[i].skips_file);
+    for (unsigned link = 0; link <= cases[i].pathname_links; ++link) {
+      const shell_dep_edge_t *capture = NULL;
+      for (uint32_t e = 0; e < graph.edge_count; ++e)
+        if (graph.edges[e].from == (uint32_t)from &&
+            graph.edges[e].type == SHELL_EDGE_SUBST) {
+          ASSERT(!capture);
+          capture = &graph.edges[e];
+        }
+      ASSERT(capture);
+      bool pathname = link < cases[i].pathname_links;
+      ASSERT(capture->flags == (pathname
+                                    ? SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME
+                                    : SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD));
+      ASSERT(graph.nodes[capture->to].type ==
+             (pathname ? SHELL_NODE_DOC : SHELL_NODE_CMD));
+      from = (int)capture->to;
+    }
+    unsigned sibling_captures = 0;
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      if (graph.edges[e].type == SHELL_EDGE_SUBST) {
+        if (skipped >= 0)
+          ASSERT(graph.edges[e].from != (uint32_t)skipped);
+        sibling_captures += graph.edges[e].from == (uint32_t)sibling;
+      }
+    ASSERT(sibling_captures == 1);
+  }
   pass_count++;
 }
 
@@ -20696,6 +20805,103 @@ TEST(group_inventory_exhaustion_clears_unprepared_owners) {
   pass_count++;
 }
 
+/* Without node capacity no node is retained and the stream tables are never
+ * allocated. The optional unresolved-path output is still published. */
+TEST(zero_node_capacity_publishes_empty_unresolved_paths) {
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.max_nodes = 0;
+  static const struct {
+    const char *source;
+    shell_dep_error_t status;
+  } cases[] = {{"# comment", SHELL_DEP_OK}, {"cat a", SHELL_DEP_ETRUNC}};
+  const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
+                                 .strict_mode = true};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const char *source = cases[i].source;
+    size_t length = strlen(source);
+    shell_parse_result_t fast = {0};
+    ASSERT(shell_parse_fast(source, length, &strict, &fast) == SHELL_OK);
+    shell_dep_graph_t graph;
+    uint8_t unresolved[SHELL_DEP_MAX_NODES];
+    memset(unresolved, 0xAA, sizeof(unresolved));
+    ASSERT(shell_dep_graph_parse_resolved(source, length, ".", &limits, &graph,
+                                          NULL, NULL,
+                                          unresolved) == cases[i].status);
+    ASSERT(!graph.node_count);
+    for (size_t j = 0; j < sizeof(unresolved); ++j)
+      ASSERT(unresolved[j] == 0);
+    memset(unresolved, 0xAA, sizeof(unresolved));
+    ASSERT(shell_dep_graph_parse_with_fast_resolver(
+               source, length, ".", &limits, &fast, &graph, NULL, unresolved,
+               NULL) == cases[i].status);
+    ASSERT(!graph.node_count);
+    for (size_t j = 0; j < sizeof(unresolved); ++j)
+      ASSERT(unresolved[j] == 0);
+  }
+  pass_count++;
+}
+
+/* Descending through three substitutions reuses the outer result buffer.
+ * Each sibling must still see its own directory and its original consumer. */
+TEST(nested_substitution_directories) {
+  static const char source[] =
+      "echo $(cd /outer && printf outer $(cd /inner && printf inner "
+      "$(cat ./a) $(cat ./b)) $(cat ./c))";
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const struct {
+    const char *file, *identity, *consumer;
+  } cases[] = {{"./a", "/inner/a", "inner"},
+               {"./b", "/inner/b", "inner"},
+               {"./c", "/outer/c", "outer"}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    int file = find_file_doc(&graph, cases[i].file);
+    int cat = find_cmd_tokens(&graph, "cat", cases[i].file);
+    int consumer = find_cmd_tokens(&graph, "printf", cases[i].consumer);
+    ASSERT(file >= 0 && cat >= 0 && consumer >= 0);
+    ASSERT(has_edge(&graph, SHELL_EDGE_SUBST, cat, consumer));
+    char name[64];
+    shell_dep_file_identity_t identity;
+    ASSERT(shell_dep_doc_file_identity_write(&graph, &graph.nodes[file].doc,
+                                             name, sizeof(name), &identity));
+    ASSERT(identity.absolute && strcmp(name, cases[i].identity) == 0);
+  }
+  pass_count++;
+}
+
+/* A here-string can need a nested graph of its own. The command walk then
+ * resumes after that document, with its token state only in the saved command
+ * frame, before the conditional's operand yields as well. */
+TEST(conditional_here_string_resumes_before_yielding_operand) {
+  shell_dep_graph_t graph;
+  static const char source[] = "[[ -n \"$(cat f)\" ]] <<< \"$(cat g)\"";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int operand = find_cmd_tokens(&graph, "cat", "f");
+  int here_string = find_cmd_tokens(&graph, "cat", "g");
+  int input = find_doc(&graph, SHELL_DOC_HERESTRING);
+  ASSERT(operand >= 0 && here_string >= 0 && input >= 0);
+  ASSERT(count_doc_kind(&graph, SHELL_DOC_HERESTRING) == 1);
+  int conditional = -1;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    if (graph.nodes[i].type != SHELL_NODE_CMD || (int)i == operand ||
+        (int)i == here_string)
+      continue;
+    ASSERT(conditional == -1);
+    conditional = (int)i;
+  }
+  ASSERT(conditional >= 0 &&
+         graph.nodes[conditional].cmd.kind == SHELL_COMMAND_CONDITIONAL);
+  /* The operand's output is text the conditional reads, and the here-string
+   * opens on its standard input. */
+  ASSERT(has_edge(&graph, SHELL_EDGE_SUBST, operand, conditional));
+  ASSERT(has_edge(&graph, SHELL_EDGE_SUBST, here_string, input));
+  ASSERT(has_edge(&graph, SHELL_EDGE_FD_OPEN, input, conditional));
+  pass_count++;
+}
+
 /* Each fixture starts with a complete constructor-produced graph. */
 TEST(validation_rejects_missing_async_pipeline_entry) {
   shell_dep_graph_t graph;
@@ -22072,6 +22278,9 @@ int main(int argc, char **argv) {
   RUN(group_document_after_exact_token_inventory);
   RUN(loop_body_token_capacity_is_truncation);
   RUN(group_inventory_exhaustion_clears_unprepared_owners);
+  RUN(zero_node_capacity_publishes_empty_unresolved_paths);
+  RUN(nested_substitution_directories);
+  RUN(conditional_here_string_resumes_before_yielding_operand);
   RUN(truncation_zero_argv_body_routes);
   RUN(truncation_zero_argv_named_binding);
   RUN(truncation_argv_startup_replay);
@@ -22220,6 +22429,7 @@ int main(int argc, char **argv) {
   RUN(descriptor_import_identity_scaling);
   RUN(process_pipe_descriptor_installation);
   RUN(stream_resource_limit_contract);
+  RUN(nested_node_limit_contract);
   RUN(recursive_fd_import_survives_endpoint_pruning);
   RUN(composite_process_substitution_redirects);
   RUN(brace_group_process_substitution_recursion_limit);
@@ -22357,6 +22567,7 @@ int main(int argc, char **argv) {
   RUN(empty_initial_cwd_preserves_relative_identity);
   RUN(validation_rejects_reused_unary_operand);
   RUN(validation_rejects_shared_file_capture);
+  RUN(nested_file_pathname_expansion);
   RUN(validation_rejects_multiple_list_successors);
   RUN(validation_rejects_argument_without_argument_word);
   RUN(validation_rejects_null_command_stdin_code);
