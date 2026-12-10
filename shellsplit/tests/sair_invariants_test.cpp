@@ -4544,7 +4544,7 @@ bool abstract_transforms_and_partitions(arena &workspace) {
 }
 
 /* Compare category-wise nullness proofs with concrete representatives. */
-bool correlated_nullness_proofs(arena &workspace) {
+bool correlated_nullness_partitions(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(8192, limits))
     return false;
@@ -4678,6 +4678,64 @@ bool correlated_nullness_proofs(arena &workspace) {
   if (shell_dep_graph_validate(&altered[0]).valid)
     return fail("deletion proof survived exclusion removal", deletion);
 
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const std::string inners[] = {
+      branch("test \"${X##abc}\" = ''"),
+      "case ${X%abc} in '') cat p/yes;; *) cat p/no;; esac",
+      branch("test yes -a -z \"${X##abc}\""),
+      branch("test -z \"${X/abc/}\""),
+      "case \"${X/#abc/}\" in '') cat p/yes;; *) cat p/no;; esac",
+  };
+  auto outer = [](const std::string &inner) {
+    return "if test -v X; then " + inner + "; else cat p/absent; fi";
+  };
+  for (const auto &inner : inners) {
+    const std::string source = outer(inner);
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", caps, nullptr, 0, "X",
+            1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != 4)
+      return fail("automatic nullness partition", source);
+    const char *paths[] = {"cat p/absent", "cat p/yes", "cat p/yes",
+                           "cat p/no"};
+    for (size_t i = 0; i < count; ++i) {
+      const auto &item = cases[i];
+      const auto &fact = item.facts[0];
+      if (item.graph.entry_scalars != item.facts ||
+          !selected(source, item.graph, paths[i]) ||
+          fact.kind != (i == 3 ? SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES
+                               : SHELL_DEP_SCALAR_EXACT) ||
+          (i == 0   ? fact.value != nullptr
+           : i == 1 ? !fact.value || fact.value_len != 0
+                    : !fact.value || fact.value_len != 3 ||
+                          memcmp(fact.value, "abc", 3)))
+        return fail("incorrect nullness partition refinement", source);
+    }
+  }
+  // Excluding one literal cannot cover global deletion, and the absence
+  // partition must not assume a direct transform is total under nounset.
+  for (const auto &source : {outer(branch("test -z \"${X//abc/}\"")),
+                             branch("test -z \"${X/abc/}\"")}) {
+    size_t count = 42;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            source.data(), source.size(), "/workspace", caps, nullptr, 0, "X",
+            1, cases.data(), &count) == SHELL_DEP_OK ||
+        count)
+      return fail("unsafe automatic nullness partition", source);
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.edge_count ||
+          item.graph.sair_operations || item.graph.entry_scalars ||
+          item.graph.scalar_assignments)
+        return fail("partial nullness partition published", source);
+  }
+
   return true;
 }
 
@@ -4707,7 +4765,7 @@ int main() {
       !source_journal_validation(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
       !abstract_transforms_and_partitions(workspace) ||
-      !correlated_nullness_proofs(workspace) ||
+      !correlated_nullness_partitions(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

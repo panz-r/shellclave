@@ -183,6 +183,11 @@ void shell_test_observe_string_equalities(
     void (*observer)(const shell_test_value_t *, const shell_test_value_t *,
                      void *),
     void *context) SHELL_NONNULL(1, 2);
+/* Visit unary string predicates in the same certain pure template. */
+void shell_test_observe_string_nullness(
+    const shell_test_program_t *program,
+    void (*observer)(const shell_test_value_t *, void *), void *context)
+    SHELL_NONNULL(1, 2);
 /* Refine only facts implied by the desired Boolean result. Error alternatives
  * prevent false-result refinement. Callbacks own path-local fact storage. */
 bool shell_test_require(const shell_test_program_t *program, unsigned desired,

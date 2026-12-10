@@ -1904,10 +1904,12 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * the final test/[ command in qualified if/elif/while/until guards. Supports
  * direct quoted references, identity transforms and literal default operators
  * with context-admitted affixes, either operand orientation, and admitted
- * recursive pure test templates. Counted unary string predicates on a
- * quoted literal trim also discover the full-match literal as a hint.
- * Comparison bytes must borrow a contiguous literal source span (unquoted or
- * wholly quoted); empty comparisons use the existing category partition.
+ * recursive pure test templates. Unary string predicates, comparisons with
+ * an empty string, and empty literal case patterns can discover the full-match
+ * literal of a literal trim or single-match deleting replacement as a hint.
+ * Case selectors need not be quoted. Comparison bytes must borrow a contiguous
+ * literal source span (unquoted or wholly quoted); ordinary empty comparisons
+ * use the existing category partition.
  * Hints may come from unreachable or rebound guards. They only subdivide
  * the original domain; each alternative still requires a complete analysis.
  * No hint is a branch proof. Unrecognized syntax is not assumed irrelevant;
