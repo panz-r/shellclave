@@ -4543,6 +4543,144 @@ bool abstract_transforms_and_partitions(arena &workspace) {
   return true;
 }
 
+/* Compare category-wise nullness proofs with concrete representatives. */
+bool correlated_nullness_proofs(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nullish = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}};
+  const shell_dep_entry_scalar_t excluded = {
+      "X", "abc", 1, 3, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  auto branch = [](const char *guard) {
+    return std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, fact, fact ? 1 : 0,
+        &graph);
+  };
+  auto selected = [](const std::string &source, const shell_dep_graph_t &g,
+                     const char *path) {
+    if (!shell_dep_graph_validate(&g).valid)
+      return false;
+    unsigned paths = 0;
+    for (uint32_t i = 0; i < g.sair_operation_count; ++i) {
+      const auto &op = g.sair_operations[i];
+      if (op.kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+          source.compare(op.source_offset, 6, "cat p/") == 0) {
+        if (source.compare(op.source_offset, op.source_length, path) != 0)
+          return false;
+        ++paths;
+      }
+    }
+    return paths == 1;
+  };
+  struct fixture {
+    std::string source;
+    const shell_dep_entry_scalar_t *fact;
+    const char *selected;
+  };
+  const fixture positive[] = {
+      {branch("test -n \"${X+yes}${X-no}\""), nullptr, "cat p/yes"},
+      {branch("test -z \"${X+yes}${X-no}\""), nullptr, "cat p/no"},
+      {branch("test \"${X+yes}\" -o \"${X-no}\""), nullptr, "cat p/yes"},
+      {branch("test \"${X+yes}\" -o \"${X-no}\""), &nullish, "cat p/yes"},
+      {branch("test -v X -o -n \"${X-no}\""), nullptr, "cat p/yes"},
+      {branch("test -v X -o '' != \"${X-no}\""), nullptr, "cat p/yes"},
+      {branch("test -v X -o prefix: = \"prefix:${X-}\""), nullptr, "cat p/yes"},
+      {branch("test -v X -o prefix: = \"prefix:${X-}${X:+x}\""), nullptr,
+       "cat p/yes"},
+      {branch("test -n \"${X:+yes}${X:-no}\""), nullptr, "cat p/yes"},
+      {branch("test \"${X#abc}\" = \"${X#abc}\""), &present, "cat p/yes"},
+      {branch("test \"${X%%a*}\" = \"${X%%a*}\""), &present, "cat p/yes"},
+      {branch("test \"${X//a/}\" = \"${X//a/}\""), &present, "cat p/yes"},
+      {branch("test -n \"${X/abc/}\""), &excluded, "cat p/yes"},
+      {branch("test -n \"${X/#abc/}\""), &excluded, "cat p/yes"},
+      {branch("test -n \"${X/%abc/}\""), &excluded, "cat p/yes"},
+      {branch("test -n \"$((1+2))${X-}\""), nullptr, "cat p/yes"},
+      {branch("test -n \"${X-}$((1+2))\""), nullptr, "cat p/yes"},
+      {"case \"${X+yes}${X-no}\" in ?*) cat p/yes;; *) cat p/no;; esac",
+       nullptr, "cat p/yes"},
+      {"case \"$((1+2))${X-}\" in ?*) cat p/yes;; *) cat p/no;; esac", nullptr,
+       "cat p/yes"},
+  };
+  const char *values[] = {nullptr,  "",  "a",   "abc", "aabc",
+                          "abcabc", "z", "x y", "a/b"};
+  for (const auto &f : positive) {
+    if (parse(f.source, f.fact) != SHELL_DEP_OK ||
+        !selected(f.source, graph, f.selected))
+      return fail("category-wise abstract proof", f.source);
+    bool abstract = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          (op.value_kind == SHELL_SAIR_VALUE_PRESENT ||
+           op.value_kind == SHELL_SAIR_VALUE_NONEMPTY)) {
+        if (op.value || op.value_len)
+          return fail("category proof fabricated bytes", f.source);
+        abstract = true;
+      }
+    }
+    if (!abstract)
+      return fail("category proof lost abstract metadata", f.source);
+    for (const char *value : values) {
+      if (f.fact == &present && !value)
+        continue;
+      if (f.fact == &nullish && value && *value)
+        continue;
+      if (f.fact == &excluded && (!value || !*value || !strcmp(value, "abc")))
+        continue;
+      const shell_dep_entry_scalar_t exact = {
+          "X",
+          value,
+          1,
+          value ? static_cast<uint32_t>(strlen(value)) : 0,
+          SHELL_DEP_SCALAR_EXACT,
+          0,
+          {}};
+      if (parse(f.source, &exact) != SHELL_DEP_OK ||
+          !selected(f.source, graph, f.selected))
+        return fail("category proof concrete refinement", f.source);
+    }
+  }
+  const fixture uncertain[] = {
+      {branch("test -n \"${X+yes}${Y-no}\""), nullptr, nullptr},
+      {branch("test -v X -o prefix: = \"prefix:${X-}${Y:+x}\""), nullptr,
+       nullptr},
+      {branch("test \"${X-}${X-}\" = \"${X-}\""), nullptr, nullptr},
+      {branch("test \"${X-}${X-}\" = \"${X-}${X+a}\""), nullptr, nullptr},
+      {branch("test -n \"${X//abc/}\""), &excluded, nullptr},
+      {branch("test -n \"${X#abc}\""), &present, nullptr},
+      {branch("test \"${X#abc}\" = \"${X##abc}\""), nullptr, nullptr},
+      {branch("test -n \"$((1/0))${X-}\""), nullptr, nullptr},
+      {branch("test -n \"$((X=1))${X-}\""), nullptr, nullptr},
+      {branch("test -n \"${X#abc}${X:+yes}\""), &present, nullptr},
+  };
+  for (const auto &f : uncertain)
+    if (parse(f.source, f.fact) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count || graph.sair_operations || graph.entry_scalars ||
+        graph.scalar_assignments)
+      return fail("uncertain category proof admitted", f.source);
+
+  const shell_dep_entry_scalar_t weakened = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const std::string deletion = branch("test -n \"${X/abc/}\"");
+  if (parse(deletion, &excluded) != SHELL_DEP_OK ||
+      !selected(deletion, graph, "cat p/yes"))
+    return fail("deletion weakening fixture", deletion);
+  std::vector<shell_dep_graph_t> altered{graph};
+  altered[0].entry_scalars = &weakened;
+  if (shell_dep_graph_validate(&altered[0]).valid)
+    return fail("deletion proof survived exclusion removal", deletion);
+
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -4569,6 +4707,7 @@ int main() {
       !source_journal_validation(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
       !abstract_transforms_and_partitions(workspace) ||
+      !correlated_nullness_proofs(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
