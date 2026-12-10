@@ -124,11 +124,23 @@ typedef struct {
    * For finite selectors the middle is either empty or this literal. */
   shell_dep_scalar_literal_t alternate;
   bool finite, middle_nonempty;
+  /* Feasible categories of the underlying scalar for finite selectors. */
+  unsigned finite_states;
   /* Stable scalar name and transform, even when no entry fact exists.
    * Used only for identical transformations / correlated finite selectors. */
   shell_dep_scalar_literal_t scalar_name, transform_operand;
   char transform;
 } shell_test_abstract_constraint_t;
+enum {
+  SHELL_TEST_SCALAR_ABSENT = 1u,
+  SHELL_TEST_SCALAR_EMPTY = 2u,
+  SHELL_TEST_SCALAR_NONEMPTY = 4u,
+  SHELL_TEST_SCALAR_ANY = 7u,
+};
+/* SAIR-only stable scalar lookups: repeated presence tests share a state. */
+unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
+                                            shell_test_lookup_t lookup,
+                                            void *context) SHELL_NONNULL(1, 2);
 unsigned shell_test_evaluate_abstract(
     const shell_test_program_t *program, uint64_t abstract, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,

@@ -2957,6 +2957,53 @@ bool automatic_value_partitions() {
   return true;
 }
 
+bool correlated_state_boundaries(arena &workspace) {
+  const std::string source =
+      "if test -n \"$X$Y\"; then cat p/yes; else cat p/no; fi";
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_entry_scalar_t facts[] = {
+      {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}},
+      {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
+  shell_dep_graph_t graph;
+  auto parse = [&](const std::string &script,
+                   const shell_dep_entry_scalar_t *entry, size_t count) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        script.data(), script.size(), "/workspace", &limits, entry, count,
+        &graph);
+  };
+  if (parse(source, facts, 2) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("composed operand admission", source);
+  facts[0].kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("weakened composed operand proof", source);
+  if (parse(source, facts, 2) == SHELL_DEP_OK || graph.node_count ||
+      graph.edge_count)
+    return fail("unknown composed nonemptiness", source);
+  if (parse("if test -n \"$X/$Y\"; then :; fi", facts, 1) == SHELL_DEP_OK ||
+      graph.node_count)
+    return fail("unknown direct expansion in composition", source);
+  std::string many = "if test -n \"/";
+  for (int i = 0; i < 17; ++i)
+    many += "${X}";
+  many += "\"; then :; fi";
+  if (parse(many, facts, 2) == SHELL_DEP_OK || graph.node_count)
+    return fail("abstract composition fragment bound", many);
+  const char *uncertain[] = {
+      "test \"a${X+b}\" != \"${Y:+a}\"", "test \"${X+a}\" != \"${X-a}\"",
+      "test -v X -o enabled = \"${X:+enabled}\"", "test -v X -a -v Y"};
+  for (const char *guard : uncertain) {
+    std::string script =
+        std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
+    if (parse(script, nullptr, 0) == SHELL_DEP_OK || graph.node_count ||
+        graph.edge_count)
+      return fail("uncertain cross-category proof", script);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -2975,7 +3022,8 @@ int main() {
       !partial_predicate_boundaries(workspace) ||
       !partial_predicate_partitions() ||
       !refined_predicate_boundaries(workspace) || !equality_partitions() ||
-      !finite_value_partitions() || !automatic_value_partitions())
+      !finite_value_partitions() || !automatic_value_partitions() ||
+      !correlated_state_boundaries(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
@@ -3014,8 +3062,12 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::correlated_selector_case(static_cast<uint8_t>(form),
-                                        static_cast<uint8_t>(form), workspace) ||
+    if (!sair_test::correlated_state_case(static_cast<uint8_t>(form),
+                                          static_cast<uint8_t>(form),
+                                          workspace) ||
+        !sair_test::correlated_selector_case(static_cast<uint8_t>(form),
+                                             static_cast<uint8_t>(form),
+                                             workspace) ||
         !sair_test::finite_refinement_case(static_cast<uint8_t>(form),
                                            static_cast<uint8_t>(form),
                                            workspace) ||
@@ -3047,6 +3099,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (4352 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (4608 generated cases and fixed boundaries)");
   return 0;
 }

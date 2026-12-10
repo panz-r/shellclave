@@ -1,0 +1,1 @@
+for x in a b; do if test -n "$x/${MODE:-default}"; then cat "p/$x"; fi; done

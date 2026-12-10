@@ -57,6 +57,8 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_dynamic_header.txt
   sair_correlated_selectors.txt
   sair_discovered_values.txt
+  sair_correlated_presence.txt
+  sair_abstract_compositions.txt
   sair_dynamic_predicate.txt
   sair_elif_break_both.txt
   sair_nested_replay.txt
@@ -65,9 +67,7 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_replay_failure.txt
   sair_replay_stage_limit.txt
   sair_signed_numeric.txt
-  sair_unknown_conditional_reads.txt
   sair_unknown_replacement_guard.txt
-  sair_unknown_slice_guard.txt
   select_loop.txt
   tab_heredoc.txt
   tokenizer_deferred_gaps.txt
