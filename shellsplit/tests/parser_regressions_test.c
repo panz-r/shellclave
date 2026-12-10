@@ -14186,6 +14186,55 @@ static bool test_case_for_first_esac_received(void) {
   return true;
 }
 
+/* Ordinary diagnostic tokenization has no semantic-preflight result to
+ * retain. In particular, keep that large frame off the received-child path. */
+static bool nested_received_child_stack(void) {
+#if defined(__linux__)
+  struct rlimit stack;
+  CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
+#if defined(__SANITIZE_ADDRESS__)
+  /* Preserve the production bound while allowing ASan stack redzones. */
+  const rlim_t budget = 512 * 1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+  /* Preserve the production bound while allowing ASan stack redzones. */
+  const rlim_t budget = 512 * 1024;
+#else
+  const rlim_t budget = 256 * 1024;
+#endif
+#else
+  const rlim_t budget = 256 * 1024;
+#endif
+  if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
+    return true;
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    stack.rlim_cur = budget;
+    if (setrlimit(RLIMIT_STACK, &stack) != 0)
+      _exit(EXIT_FAILURE);
+    char source[7 * 16 + 1];
+    size_t length = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+      memcpy(source + length, "echo $(", 7);
+      length += 7;
+    }
+    source[length++] = ':';
+    shell_command_t *commands = NULL;
+    size_t count = 0;
+    shell_tokenize_status_t status =
+        shell_tokenize_commands(source, length, &commands, &count);
+    bool valid = status == SHELL_TOKENIZE_OK && count == 1;
+    shell_commands_free(commands, count);
+    _exit(valid ? EXIT_SUCCESS : EXIT_FAILURE);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#endif
+  return true;
+}
+
 int main(void) {
   static const struct {
     const char *name;
@@ -14193,6 +14242,7 @@ int main(void) {
   } cases[] = {
       {"case for first esac", test_case_for_first_esac},
       {"case for first esac received", test_case_for_first_esac_received},
+      {"nested received child bounded stack", nested_received_child_stack},
       {"nested substitution bounded stack", nested_substitution_stack},
       {"round19 condition extra_word", round19_condition_extra_word},
       {"round19 condition semicolon", round19_condition_semicolon},
