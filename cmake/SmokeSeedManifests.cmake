@@ -70,7 +70,7 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_negated_guard.txt
   sair_nested_replay.txt
   sair_pattern_replacements.txt
-  sair_presence_fallback.txt
+  sair_refined_default.txt
   sair_replay_failure.txt
   sair_replay_stage_limit.txt
   sair_signed_numeric.txt

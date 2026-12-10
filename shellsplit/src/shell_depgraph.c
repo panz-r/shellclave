@@ -20622,25 +20622,61 @@ static unsigned dep_partial_lookup(const char *name, size_t length,
              : SHELL_TEST_FALSE;
 }
 
-/* Only a whole, double-quoted simple parameter has one field for every
- * possible known-present scalar value, without any further shell effects.
- * Do not assume that missing or NULLISH facts are safe under nounset. */
+/* Prove one field with abstract bytes, not a surrogate concrete value.
+ * Admit a single double-quoted ordinary parameter and inert literal affixes.
+ * A default operator can guarantee nonemptiness even with no entry fact.
+ * Leave deterministic expansions to concrete operand resolution. */
 static shell_dep_scalar_fact_kind_t
 dep_partial_operand(const dep_token_t *word,
                     const dep_loop_variable_view_t *variables) {
-  const char *name;
-  size_t length;
   if (word->len < 4 || word->start[0] != '"' ||
-      word->start[word->len - 1] != '"' ||
-      !shell_source_word_parameter_name(word->start + 1, word->len - 2, &name,
-                                        &length))
+      word->start[word->len - 1] != '"' || !shell_source_work_charge(word->len))
     return SHELL_DEP_SCALAR_EXACT;
-  const dep_loop_variable_t *var =
-      dep_for_find_bound_variable(variables, name, length);
-  return var && (var->kind == SHELL_DEP_SCALAR_PRESENT ||
-                 var->kind == SHELL_DEP_SCALAR_NONEMPTY)
-             ? var->kind
-             : SHELL_DEP_SCALAR_EXACT;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment, extra;
+  if (!shell_source_next_word_fragment(word->start, word->len, &scan,
+                                       &fragment) ||
+      fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote != '"' ||
+      !fragment.start || fragment.after >= word->len ||
+      !dep_for_bytes_are_inert_unquoted(word->start + 1, fragment.start - 1) ||
+      !dep_for_bytes_are_inert_unquoted(word->start + fragment.after,
+                                        word->len - fragment.after - 1) ||
+      shell_source_next_word_fragment(word->start, word->len, &scan, &extra))
+    return SHELL_DEP_SCALAR_EXACT;
+  dep_loop_parameter_t parameter;
+  if (!dep_for_parse_parameter_expansion(word->start + fragment.start,
+                                         fragment.after - fragment.start,
+                                         &parameter) ||
+      parameter.name_length != parameter.name_logical_length ||
+      !dep_loop_scalar_name_allowed(parameter.name, parameter.name_length))
+    return SHELL_DEP_SCALAR_EXACT;
+  const dep_loop_variable_t *var = dep_for_find_bound_variable(
+      variables, parameter.name, parameter.name_length);
+  shell_dep_scalar_fact_kind_t kind = var ? var->kind : SHELL_DEP_SCALAR_EXACT;
+  if (var && kind == SHELL_DEP_SCALAR_EXACT)
+    return SHELL_DEP_SCALAR_EXACT;
+  bool present =
+      kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
+  bool nonempty = kind == SHELL_DEP_SCALAR_NONEMPTY;
+  bool unchanged =
+      present &&
+      (!parameter.op || parameter.op == '-' ||
+       (parameter.op == 'D' && (nonempty || !parameter.operand_length)));
+  if (!unchanged) {
+    if (parameter.op == 'D') {
+      if (kind == SHELL_DEP_SCALAR_NULLISH)
+        return SHELL_DEP_SCALAR_EXACT;
+      nonempty = parameter.operand_length != 0;
+    } else if (parameter.op == '-') {
+      if (kind == SHELL_DEP_SCALAR_NULLISH && !parameter.operand_length)
+        return SHELL_DEP_SCALAR_EXACT;
+      nonempty = false;
+    } else
+      return SHELL_DEP_SCALAR_EXACT;
+  }
+  bool affixed = fragment.start != 1 || fragment.after != word->len - 1;
+  return nonempty || affixed ? SHELL_DEP_SCALAR_NONEMPTY
+                             : SHELL_DEP_SCALAR_PRESENT;
 }
 
 /* First establish the source-static pure template. Then erase the marker
@@ -22567,7 +22603,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
       /* Only argument words supply FILE/ARG relations. Wrapper targets remain
        * arguments of their outer command; effective executable identity is
        * recorded separately below. Unresolved substitution spellings are not
-       * guessed to be pathname arguments. */
+       * guessed to be pathname arguments. Abstract pure-predicate operands
+       * also have no concrete pathname identity, even with a literal flank. */
       if (is_argument) {
         const shell_dep_word_value_t *value = argument_values[ti];
         if (value && value->resolved) {
@@ -22588,7 +22625,8 @@ static SHELL_NONNULL(1, 6, 9, 10) shell_dep_error_t shell_dep_graph_parse_raw(
                     &node->cmd))
               break;
           }
-        } else if (!had_subshell && token_looks_like_path(tok)) {
+        } else if ((!value || !value->abstract_kind) && !had_subshell &&
+                   token_looks_like_path(tok)) {
           (void)dep_add_argument_document(out, max_nodes, max_edges,
                                           cmd_node_idx, tok, NULL, 0,
                                           &node->cmd);

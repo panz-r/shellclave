@@ -2161,6 +2161,169 @@ inline bool abstract_predicate_case(uint8_t form, uint8_t values,
   return true;
 }
 
+/* Check abstract defaults and affixes against concrete witnesses. */
+inline bool refined_predicate_case(uint8_t form, uint8_t values,
+                                   arena &workspace) {
+  bool negate = (form & 16) != 0, truth = true, unknown = false;
+  bool project_present = (values & 1) != 0;
+  shell_dep_scalar_fact_kind_t kind = SHELL_DEP_SCALAR_PRESENT;
+  uint64_t present = 0, nonempty = 0;
+  unsigned reads = 1, project_reads = 0;
+  std::string guard;
+  const unsigned shapes[] = {4, 5, 6, 7, 8, 13, 14};
+  switch (shapes[form % (sizeof(shapes) / sizeof(*shapes))]) {
+  case 4:
+    guard = "test -n \"p/$X\"";
+    nonempty = 4;
+    break;
+  case 5:
+    guard = "[ -z \"${X}/tail\" ]";
+    nonempty = 4;
+    truth = false;
+    break;
+  case 6:
+    guard = "test -n \"${X:-fallback}\"";
+    nonempty = 4;
+    break;
+  case 7:
+    guard = "test -n \"${X:-fallback}\"";
+    unknown = true;
+    nonempty = 4;
+    break;
+  case 8:
+    guard = "test -z \"${X:-fallback}\"";
+    unknown = true;
+    nonempty = 4;
+    truth = false;
+    break;
+  case 13:
+    guard = "test -n \"$X\"";
+    kind = SHELL_DEP_SCALAR_NONEMPTY;
+    nonempty = 4;
+    break;
+  case 14:
+    guard = "test -n \"p/${X-default}\"";
+    unknown = true;
+    nonempty = 4;
+    break;
+  default:
+    return false;
+  }
+  if (negate)
+    guard = "! " + guard;
+  size_t iterations = 1 + ((values >> 2) % 3);
+  std::string source = "for file in";
+  std::vector<std::string> paths;
+  for (size_t i = 0; i < iterations; ++i) {
+    std::string name(1, char('a' + i));
+    source += " " + name;
+    paths.push_back(std::string("/workspace/") +
+                    (truth != negate ? "yes/" : "no/") + name);
+  }
+  source += "; do if " + guard +
+            "; then cat \"yes/$file\"; else cat \"no/$file\"; fi; done";
+  shell_dep_entry_scalar_t facts[] = {
+      {"PROJECT", nullptr, 7, 0,
+       project_present ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT},
+      {"X", nullptr, 1, 0, kind}};
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  if (shell_dep_graph_parse_abstract_entry_ir(
+          source.data(), source.size(), "/workspace", &limits, facts,
+          unknown ? 1 : 2, &graph, &ir) != SHELL_DEP_OK ||
+      graph.status != SHELL_DEP_STATUS_ABSTRACT_ARGV ||
+      !ir.has_abstract_arguments || ir.count != 2 * iterations ||
+      graph.scalar_assignment_count != iterations ||
+      !shellsplit_test_depgraph_invariants(source.data(), source.size(),
+                                           SHELL_DEP_OK, &graph, &limits))
+    return fail("refined abstract predicate construction", source);
+  unsigned guards = 0, cats = 0, read_x = 0, read_project = 0;
+  auto wanted_truth = truth ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
+  for (uint32_t n = 0; n < graph.node_count; ++n) {
+    const auto &node = graph.nodes[n];
+    if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_ENVVAR) {
+      std::string name(node.doc.name, node.doc.name_len);
+      if (name == "X")
+        ++read_x;
+      if (name == "PROJECT")
+        ++read_project;
+    }
+    if (node.type != SHELL_NODE_CMD)
+      continue;
+    const auto &cmd = node.cmd;
+    if (!node.execution_ordinal || node.execution_ordinal > ir.count)
+      return fail("refined ordinal", source);
+    const auto &segment = ir.segments[node.execution_ordinal - 1];
+    std::string command(cmd.tokens[0], cmd.token_lens[0]);
+    if (command == "test" || command == "[") {
+      ++guards;
+      if (cmd.abstract_present_args != present ||
+          cmd.abstract_nonempty_args != nonempty ||
+          cmd.abstract_predicate_truth != wanted_truth ||
+          segment.predicate_truth != wanted_truth ||
+          cmd.pipeline_negation_count != unsigned(negate))
+        return fail("refined predicate metadata", source);
+      for (uint32_t t = 0; t < cmd.token_count; ++t) {
+        uint64_t bit = UINT64_C(1) << t;
+        const auto *v =
+            shell_analysis_argument_lookup(&segment.arguments, cmd.tokens[t]);
+        if ((present | nonempty) & bit) {
+          auto expected = present & bit ? SHELL_DEP_SCALAR_PRESENT
+                                        : SHELL_DEP_SCALAR_NONEMPTY;
+          if (!v || v->abstract_kind != expected || v->resolved ||
+              !v->dynamic || v->count != 1 || v->first || v->first_length ||
+              v->netargv || v->length)
+            return fail("refined operand invented bytes", source);
+        }
+      }
+    } else {
+      if (cmd.abstract_present_args || cmd.abstract_nonempty_args ||
+          cmd.abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN ||
+          segment.predicate_truth != SHELL_CONDITIONAL_UNKNOWN)
+        return fail("refined predicate metadata leaked", source);
+      if (command == "cat")
+        ++cats;
+      else
+        return fail("unexpected command", source);
+    }
+  }
+  std::vector<std::string> observed;
+  if (guards != iterations || cats != iterations ||
+      read_x != reads * iterations ||
+      read_project != project_reads * iterations ||
+      !predicate_paths(graph, observed) || observed != paths)
+    return fail("refined dependency projection", source);
+  sequences seq;
+  if (from_ir(source.data(), source.size(), ir, nullptr, seq) !=
+          SHELL_PROCESS_EABSTRACT ||
+      !seq.empty())
+    return fail("refined operand concrete rendering", source);
+  const char *witnesses[] = {"",  "a",   "build", "a b", "*", "/etc/p",
+                             "=", "-eq", "!",     ")",   "é", nullptr};
+  for (const char *bytes : witnesses) {
+    if (!bytes && !unknown)
+      continue;
+    if (bytes && !*bytes && kind == SHELL_DEP_SCALAR_NONEMPTY)
+      continue;
+    facts[1] = {"X", bytes, 1,
+                bytes ? static_cast<uint32_t>(strlen(bytes)) : 0u,
+                SHELL_DEP_SCALAR_EXACT};
+    observed.clear();
+    auto status = shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                                 "/workspace", &limits, facts,
+                                                 2, &graph, &ir);
+    if (status != SHELL_DEP_OK || graph.status != SHELL_DEP_STATUS_OK ||
+        ir.has_abstract_arguments || !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, observed) || observed != paths)
+      return fail("refined abstract result disagrees with concrete witness",
+                  source);
+  }
+  return true;
+}
+
 /* Independent truth tables for the additional source-static test grammar.
  * An unknown presence has two possible truths, not a synthetic string.
  * Test both concrete refinements when a Boolean expression is decisive. */

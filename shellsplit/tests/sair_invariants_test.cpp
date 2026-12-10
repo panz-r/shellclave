@@ -2074,10 +2074,9 @@ bool partial_predicate_boundaries(arena &workspace) {
        {"test -n \"$TOKEN\" -a -v PROJECT", "test '(' \"$TOKEN\" ')'",
         "test -n \"$UNKNOWN_VALUE\"", "test -n \"$NULLISH\"",
         "test -n \"$ABSENT\"", "test -n \"$MISSING\"", "test -n $TOKEN",
-        "test -n \"p/$TOKEN\"", "test -e \"$TOKEN\"", "test -t \"$TOKEN\"",
-        "test \"$TOKEN\" -eq 1", "test -v \"$TOKEN\"", "test x \"$TOKEN\" y",
-        "test \"$TOKEN\" = x", "test -n \"$TOKEN\"; true",
-        "test -n \"$TOKEN\" | cat"})
+        "test -e \"$TOKEN\"", "test -t \"$TOKEN\"", "test \"$TOKEN\" -eq 1",
+        "test -v \"$TOKEN\"", "test x \"$TOKEN\" y", "test \"$TOKEN\" = x",
+        "test -n \"$TOKEN\"; true", "test -n \"$TOKEN\" | cat"})
     if (!reject(branch(guard), limits))
       return false;
   const std::string late = "if test -n \"$TOKEN\"; then cat \"$TOKEN\"; fi";
@@ -2395,7 +2394,10 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
-    if (!sair_test::abstract_predicate_case(static_cast<uint8_t>(form),
+    if (!sair_test::refined_predicate_case(static_cast<uint8_t>(form),
+                                           static_cast<uint8_t>(form),
+                                           workspace) ||
+        !sair_test::abstract_predicate_case(static_cast<uint8_t>(form),
                                             static_cast<uint8_t>(form),
                                             workspace) ||
         !sair_test::generated(continued_names, workspace, true) ||
@@ -2420,6 +2422,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (3840 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (4096 generated cases and fixed boundaries)");
   return 0;
 }
