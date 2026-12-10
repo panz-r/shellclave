@@ -1,0 +1,1 @@
+for x in a abc b c; do case "$x" in a*b*c) cat p/multi ;; [!ab]) cat p/negated ;; ?) cat p/one ;; *) cat p/other ;; esac; done
