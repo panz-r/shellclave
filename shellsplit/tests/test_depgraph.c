@@ -18830,6 +18830,32 @@ TEST(validation_rejects_process_route_as_word_capture) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
+TEST(validation_rejects_orphan_env_read_ordinals) {
+  shell_dep_graph_t graph;
+  const char *sources[] = {"x=1; [[ -v x ]] && cat", "test -v x",
+                           "case \"$x\" in a) cat;; esac"};
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned found = 0;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      shell_dep_edge_t *edge = &graph.edges[i];
+      if (edge->type != SHELL_EDGE_ENV ||
+          edge->flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+        continue;
+      shell_dep_node_t *node = &graph.nodes[edge->from];
+      uint32_t saved = node->execution_ordinal;
+      ASSERT(saved == graph.nodes[edge->to].execution_ordinal);
+      node->execution_ordinal = saved + 1;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      node->execution_ordinal = saved;
+      ++found;
+    }
+    ASSERT(found);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
 
 TEST(validation_rejects_ordinals_on_shared_resources) {
   shell_dep_graph_t graph;
@@ -21943,6 +21969,7 @@ int main(int argc, char **argv) {
   RUN(loop_lowering_normalizes_initial_cwd_once);
 #endif
   RUN(validation_rejects_process_route_as_word_capture);
+  RUN(validation_rejects_orphan_env_read_ordinals);
   RUN(validation_rejects_ordinals_on_shared_resources);
   RUN(validation_rejects_gaps_in_lowered_guard_ordinals);
   RUN(validation_rejects_noncanonical_cwd_pool);
