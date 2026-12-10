@@ -890,6 +890,28 @@ uint32_t shell_tokenizer_active_body_features(const char *input,
   return body_features(input, length, FAST_FEATURE_ACTIVE_PATTERNS_ONLY);
 }
 
+/* Keep the fixed-capacity conditional tree and operand projection out of
+ * ordinary recursive feature walks. A nested array subscript or command
+ * substitution must not reserve conditional storage at every body level. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1, 4) uint32_t
+    detect_conditional_features(const char *input, uint32_t length,
+                                uint32_t start, uint32_t *features) {
+  shell_conditional_t condition = shell_conditional_parse(input, length, start);
+  *features |= condition.features;
+  shell_token_regions_t regions = shell_conditional_regions(input, &condition);
+  for (unsigned operand = 0; operand < regions.count; ++operand) {
+    const shell_token_region_t *region = &regions.regions[operand];
+    if (region->length)
+      detect_features(input, (uint32_t)(region->text - input),
+                      (uint32_t)region->length, features, true,
+                      FAST_FEATURE_CONDITIONAL_WORD);
+  }
+  return (uint32_t)condition.after;
+}
+
 static SHELL_NONNULL(1, 4) void detect_features_impl(
     const char *cmd, uint32_t start, uint32_t len, uint32_t *features,
     bool allow_initial_time, fast_feature_context_t context,
@@ -980,17 +1002,7 @@ static SHELL_NONNULL(1, 4) void detect_features_impl(
     if (command_context && !in_single_quotes && !in_double_quotes && c == '[' &&
         fast_lexical_token_at(&array_context, i) &&
         array_context.token.type == SHELL_TOKEN_CONDITIONAL_COMMAND) {
-      shell_conditional_t condition = shell_conditional_parse(p, len, i);
-      *features |= condition.features;
-      shell_token_regions_t regions = shell_conditional_regions(p, &condition);
-      for (unsigned operand = 0; operand < regions.count; ++operand) {
-        const shell_token_region_t *region = &regions.regions[operand];
-        if (region->length)
-          detect_features(p, (uint32_t)(region->text - p),
-                          (uint32_t)region->length, features, true,
-                          FAST_FEATURE_CONDITIONAL_WORD);
-      }
-      i = (uint32_t)condition.after;
+      i = detect_conditional_features(p, len, i, features);
       continue;
     }
     if (command_context && !in_single_quotes && !in_double_quotes && c == '(' &&
