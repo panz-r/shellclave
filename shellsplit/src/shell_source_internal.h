@@ -868,10 +868,8 @@ shell_source_probe_heredoc_delimiter_prefix(
     }
     if (shell_source_extglob_unfinished(input, length, cursor))
       return SHELL_HEREDOC_WORD_INCOMPLETE;
-    if ((c == '<' || c == '>') &&
-        shell_source_logical_following(input, length, cursor) == length)
-      return SHELL_HEREDOC_WORD_INCOMPLETE; /* A following '(' can form a word.
-                                             */
+    if (shell_source_pending_process_opener(input, length, cursor))
+      return SHELL_HEREDOC_WORD_INCOMPLETE; /* '(' can still form a word. */
     if (shell_source_space((unsigned char)c) || c == ';' || c == '&' ||
         c == '|' || c == '<' || c == '>' || c == '(' || c == ')')
       break;

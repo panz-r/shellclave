@@ -6311,6 +6311,139 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_expand_status_t
   return SHELL_EXPAND_UNRESOLVED;
 }
 
+/* Each received spelling below has a complete, supported append-only repair.
+ * Literal heredoc delimiters own a separate grammar and do not contribute
+ * executable child headers. Exercise both that grammar and ordinary groups,
+ * and distinguish a continued unmatched brace's status from its header flag. */
+static void source_appendable_closer_and_delimiter_recovery(void) {
+  static const struct {
+    const char *received, *append;
+    bool document;
+  } cases[] = {
+      {"{ }", "x; }", false},
+      {"cat << $(\\", "\n:)\npayload\n$(:)\n", true},
+      {"cat << $( ( : )\\", "\n)\npayload\n$( ( : ))\n", true},
+      {"cat << $(a > <\\", "\n(:))\npayload\n$(a > <(:))\n", true},
+      {"cat << $({ }", "x; })\npayload\n$({ }x; })\n", true},
+      {"cat << <\\", "\n(:)\npayload\n<(:)\n", true},
+      {"}\\\n", "x", false},
+      /* Additional spellings exercise removed continuations, a reserved
+       * prefix, adjacent process fragments and nesting. */
+      {"{ }\\\n", "x; }", false},
+      {"{ }<", "(:); }", false},
+      {"{ : | }", "x; }", false},
+      {"{ ( }", "x ); }", false},
+      {"{ if :; then }", "x; fi; }", false},
+      {"{ :; { }", "x; }; }", false},
+      {"echo $( { }", "x; } )", false},
+      {"cat << $(a; if\\", "\nx)\npayload\n$(a; ifx)\n", true},
+      {"cat << $(a; if<", "(:))\npayload\n$(a; if<(:))\n", true},
+      {"cat << $(a > >\\", "\n(:))\npayload\n$(a > >(:))\n", true},
+      {"cat << $({ : | }\\\n", "x; })\npayload\n$({ : | }x; })\n", true},
+      {"cat << $({ }<", "(:); })\npayload\n$({ }<(:); })\n", true},
+      {"cat << EOF>\\", "\n(:)\npayload\nEOF>(:)\n", true},
+      {"echo $( }\\\n", "x )", false},
+  };
+  static const char prior[] = "echo before; ";
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    for (unsigned with_prior = 0; with_prior <= 1; ++with_prior) {
+      char source[256];
+      int count =
+          snprintf(source, sizeof(source), "%s%s%s", with_prior ? prior : "",
+                   cases[c].received, cases[c].append);
+      CHECK(count > 0 && (size_t)count < sizeof(source));
+      size_t received =
+          strlen(cases[c].received) + (with_prior ? strlen(prior) : 0);
+      size_t qualified = with_prior ? strlen(prior) - 1 : 0;
+      shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+      strict.strict_mode = true;
+      CHECK(shell_source_workspace_size((size_t)count, &strict.workspace_size));
+      strict.workspace = malloc(strict.workspace_size);
+      CHECK(strict.workspace);
+      shell_source_status_t status =
+          shell_parse_draft(source, received, &strict, &status_draft);
+      if (status != SHELL_SOURCE_INCOMPLETE)
+        fprintf(stderr, "received case %zu: status %d: %.*s\n", c, status,
+                (int)received, source);
+      CHECK(status == SHELL_SOURCE_INCOMPLETE);
+      CHECK(status_draft.invalid_at == UINT32_MAX &&
+            status_draft.prefix_length == qualified &&
+            status_draft.tail_start == qualified &&
+            status_draft.header_count > with_prior);
+      if (with_prior)
+        CHECK(status_draft.headers[0].complete);
+      const shell_source_header_t *header = &status_draft.headers[with_prior];
+      CHECK(!header->complete &&
+            header->source.start + header->source.length == received);
+      if (cases[c].document) {
+        CHECK(status_draft.need == SHELL_SOURCE_NEEDS_HEREDOC_HEADER &&
+              status_draft.header_count == with_prior + 1 &&
+              status_draft.heredoc_count == 1 &&
+              !status_draft.heredocs[0].header_complete &&
+              status_draft.heredocs[0].redirect == UINT32_MAX &&
+              status_draft.redirect_count == 0);
+      } else {
+        /* A prematurely collected closer must not complete its innermost
+         * container; genuinely closed siblings keep their completeness. */
+        for (uint32_t h = with_prior; h < status_draft.header_count; ++h) {
+          const shell_source_header_t *nested = &status_draft.headers[h];
+          if (nested->compound &&
+              nested->source.start + nested->source.length == received)
+            CHECK(!nested->complete);
+        }
+        if (source[received - 1] == '\n' && source[received - 2] == '\\' &&
+            source[received - 3] == '}')
+          CHECK(!status_draft.headers[status_draft.header_count - 1].complete);
+      }
+      CHECK(shell_parse_draft(source, (size_t)count, &strict, &status_draft) ==
+            SHELL_SOURCE_COMPLETE);
+      if (cases[c].document) {
+        CHECK(status_draft.header_count == with_prior + 1 &&
+              status_draft.heredoc_count == 1 &&
+              status_draft.heredocs[0].complete &&
+              status_draft.redirect_count == 1);
+        content(&status_draft.heredocs[0].content, "payload\n");
+      }
+      shell_parse_result_t parsed;
+      CHECK(shell_parse_fast(source, received, &strict, &parsed) ==
+            SHELL_EPARSE);
+      CHECK(shell_parse_fast(source, (size_t)count, &strict, &parsed) ==
+            SHELL_OK);
+      /* Every shorter byte prefix has this already-proven supported repair. */
+      for (size_t cut = 0; cut < (size_t)count; ++cut) {
+        status = shell_parse_draft(source, cut, &strict, &status_draft);
+        if (status != SHELL_SOURCE_COMPLETE &&
+            status != SHELL_SOURCE_INCOMPLETE)
+          fprintf(stderr, "case %zu cut %zu: status %d: %.*s\n", c, cut, status,
+                  (int)cut, source);
+        CHECK(status == SHELL_SOURCE_COMPLETE ||
+              status == SHELL_SOURCE_INCOMPLETE);
+      }
+      free(strict.workspace);
+    }
+  }
+  static const struct {
+    const char *source;
+    shell_source_status_t status;
+  } rejected[] = {
+      {"{ } ", SHELL_SOURCE_INVALID},
+      {"{ : | }\n", SHELL_SOURCE_INVALID},
+      {"echo $( { } )", SHELL_SOURCE_INVALID},
+      {"{ :; ( : ) }x; }", SHELL_SOURCE_INVALID},
+      {"cat << $( ( : )\\x", SHELL_SOURCE_UNSUPPORTED},
+      {"cat << $(a; if ", SHELL_SOURCE_UNSUPPORTED},
+      {"cat << $(a > <\\x", SHELL_SOURCE_UNSUPPORTED},
+      {"cat << $({ } ", SHELL_SOURCE_UNSUPPORTED},
+      {"cat << <\\x", SHELL_SOURCE_INVALID},
+      {"}\\\n ", SHELL_SOURCE_INVALID},
+  };
+  for (size_t c = 0; c < sizeof(rejected) / sizeof(rejected[0]); ++c)
+    status_check(rejected[c].source, strlen(rejected[c].source),
+                 rejected[c].status);
+  status_check("{ :; }\\\n", strlen("{ :; }\\\n"), SHELL_SOURCE_COMPLETE);
+  CHECK(status_draft.headers[0].complete);
+}
+
 /* Delimiter-only fragments are lexical data. Their normalization must neither
  * introduce executable child headers nor hide commands after the terminator. */
 static void source_delimiter_fragments(void) {
@@ -7793,6 +7926,7 @@ static int run_source(int argc, char **argv) {
   source_indexed_boundary_work();
   source_delimiter_phases();
   source_delimiter_fragments();
+  source_appendable_closer_and_delimiter_recovery();
   source_compound_pending_escapes();
   source_pending_combined_redirector();
   source_pending_redirectors();
