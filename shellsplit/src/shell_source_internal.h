@@ -1834,6 +1834,8 @@ static SHELL_NONNULL(1) inline void shell_source_arithmetic_note_height(
  * records nested interiors during the same forward walk, so fallback does
  * not repeatedly balance every ancestor's suffix. Source is immutable;
  * outputs are distinct writable offsets. INCOMPLETE owns the received tail.
+ * When a balanced interior rules out arithmetic, NONE retains its first
+ * closing parenthesis in content_end; a non-opener leaves outputs unchanged.
  * The closing parentheses must be physically adjacent. */
 static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
     shell_source_arithmetic_command(const char *input, size_t length,
@@ -1861,10 +1863,10 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
       *after = close + 1;
       return SHELL_ARITHMETIC_FRAME_COMPLETE;
     }
-    return shell_source_skip_escaped_line_endings(input, length, close) ==
-                   length
-               ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
-               : SHELL_ARITHMETIC_FRAME_NONE;
+    if (shell_source_skip_escaped_line_endings(input, length, close) == length)
+      return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
+    *content_end = end - 1; /* Balanced interior of the subshell alternative. */
+    return SHELL_ARITHMETIC_FRAME_NONE;
   }
   if (shell_source_index_get(input, length, second,
                              SHELL_SOURCE_INDEX_UNCLOSED_ARITHMETIC_BODY, &end,
@@ -1968,10 +1970,11 @@ static inline SHELL_NONNULL(1, 4, 5, 6) shell_arithmetic_frame_t
           *after = close + 1;
           return SHELL_ARITHMETIC_FRAME_COMPLETE;
         }
-        return shell_source_skip_escaped_line_endings(input, length, close) ==
-                       length
-                   ? SHELL_ARITHMETIC_FRAME_INCOMPLETE
-                   : SHELL_ARITHMETIC_FRAME_NONE;
+        if (shell_source_skip_escaped_line_endings(input, length, close) ==
+            length)
+          return SHELL_ARITHMETIC_FRAME_INCOMPLETE;
+        *content_end = position;
+        return SHELL_ARITHMETIC_FRAME_NONE;
       }
     }
     ++position;
@@ -5710,12 +5713,31 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
     bool arithmetic_prefix = c == '$' && shell_source_dollar_arithmetic_open(
                                              input, length, position, &open);
     bool arithmetic = true;
-    size_t framed_after;
-    bool fallback = arithmetic_prefix &&
-                    shell_source_frame_dollar_parens(
-                        input, length, position, &framed_after, &arithmetic) &&
-                    !arithmetic;
-    if (arithmetic_prefix && !fallback) {
+    size_t framed_after, frame_epoch = shell_source_scan_limit_epoch;
+    bool framed = arithmetic_prefix &&
+                  shell_source_frame_dollar_parens(input, length, position,
+                                                   &framed_after, &arithmetic);
+    bool fallback = framed && !arithmetic;
+    bool received_subshell = false;
+    if (arithmetic_prefix && !framed &&
+        frame_epoch == shell_source_scan_limit_epoch &&
+        !shell_source_work_exhausted()) {
+      size_t command_open, content, end, frame_after;
+      if (shell_source_dollar_parentheses_open(input, length, position,
+                                               &command_open) &&
+          shell_source_arithmetic_command(input, length, command_open, &content,
+                                          &end, &frame_after) ==
+              SHELL_ARITHMETIC_FRAME_NONE &&
+          frame_epoch == shell_source_scan_limit_epoch) {
+        /* A complete subshell alternative need not have arrived yet. The
+         * first balanced interior already rules out arithmetic if its next
+         * logical byte cannot become the second closing parenthesis. */
+        size_t close = shell_source_logical_following(input, length, end);
+        received_subshell = close < length && input[close] != ')' &&
+                            !(input[close] == '\\' && close + 1 == length);
+      }
+    }
+    if (arithmetic_prefix && !fallback && !received_subshell) {
       if (scan->scope_count >= SHELL_MAX_SUBCOMMANDS) {
         scan->exhausted = true;
         return SHELL_SOURCE_SCAN_MALFORMED;
@@ -5853,7 +5875,8 @@ static inline SHELL_NONNULL(3, 4, 5, 6) shell_source_scan_status_t
           if (--scope->parentheses == 0) {
             size_t close =
                 shell_source_logical_following(input, length, position);
-            if (close >= length)
+            if (close >= length ||
+                (input[close] == '\\' && close + 1 == length))
               return SHELL_SOURCE_SCAN_INCOMPLETE;
             if (input[close] != ')')
               return SHELL_SOURCE_SCAN_MALFORMED;

@@ -5234,8 +5234,21 @@ static SHELL_NONNULL(1) shell_error_t
           (!draft || (frame && frame->case_phase == LIST_CASE_BODY)) &&
           token_is_plain_word(input, input_length, &token, "esac")) {
         if (!frame || frame->case_phase != LIST_CASE_BODY ||
-            (state.needs_stage && !state.may_end))
+            (state.needs_stage && !state.may_end)) {
+          size_t word_end;
+          if (draft && can_append && frame &&
+              frame->case_phase == LIST_CASE_BODY &&
+              shell_source_keyword(input, input_length, token.position,
+                                   &word_end) &&
+              word_end == input_length) {
+            /* The received final word can still grow into the missing
+             * command instead of closing its case arm. */
+            draft->need = SHELL_SOURCE_NEEDS_GROUP;
+            draft->incomplete_at = (uint32_t)frame->opening_position;
+            return SHELL_OK;
+          }
           return list_invalid_at(draft, token.position);
+        }
         state = shell_list_state_after_compound(&frame->parent);
         group_count--;
         shell_tokenizer_case_boundary(&tokenizer, tokenizer.position, false);

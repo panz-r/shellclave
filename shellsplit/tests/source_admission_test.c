@@ -6444,6 +6444,97 @@ static void source_appendable_closer_and_delimiter_recovery(void) {
   CHECK(status_draft.headers[0].complete);
 }
 
+/* Received-final reserved words and arithmetic disambiguation must not
+ * turn an appendable draft into an established grammar error. The repaired
+ * strings are admitted by the same strict frontend, with immutable spans. */
+static void source_appendable_case_and_arithmetic(void) {
+  static const struct {
+    const char *received, *append;
+    unsigned headers;
+    bool case_arm;
+  } cases[] = {
+      {"case x in x) : | esac", "x;; esac", 3, true},
+      {"case x in x) : |& esac\\\n", "x;; esac", 3, true},
+      {"case x in x) : && esac", "x;; esac", 3, true},
+      {"case x in x) : || esac", "x;; esac", 3, true},
+      {"case x in x) ! esac", "x;; esac", 2, true},
+      {"case x in x) time esac", "x;; esac", 2, true},
+      {"echo $(( : ) ", ")", 3, false},
+      {"echo $(( :\n)\n", ")", 3, false},
+      {"echo $(((1))\n", ")", 2, false},
+      {"echo \"$(( : ) ", ")\"", 3, false},
+      {"echo ${x:-$(( : ) ", ")}", 3, false},
+      {"case $(( : ) ", ") in esac", 3, false},
+      {"for x in $(( : ) ", "); do :; done", 3, false},
+      {"echo $((1)\\", "\n)", 1, false},
+      {"echo $((1)\\\n\\", "\n)", 1, false},
+      {"echo \"$((1)\\", "\n)\"", 1, false},
+      {"[[ -n $((1)\\", "\n) ]]", 1, false},
+  };
+  static const char prior[] = "echo before; ";
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    for (unsigned with_prior = 0; with_prior <= 1; ++with_prior) {
+      char source[256];
+      size_t base = with_prior ? strlen(prior) : 0;
+      size_t received = base + strlen(cases[c].received);
+      int count =
+          snprintf(source, sizeof(source), "%s%s%s", with_prior ? prior : "",
+                   cases[c].received, cases[c].append);
+      CHECK(count > 0 && (size_t)count < sizeof(source));
+      status_check(source, received, SHELL_SOURCE_INCOMPLETE);
+      CHECK(status_draft.invalid_at == UINT32_MAX &&
+            status_draft.prefix_length == (with_prior ? base - 1 : 0) &&
+            status_draft.tail_start == status_draft.prefix_length &&
+            status_draft.header_count == with_prior + cases[c].headers);
+      if (with_prior)
+        CHECK(status_draft.headers[0].complete);
+      const shell_source_header_t *outer = &status_draft.headers[with_prior];
+      CHECK(!outer->complete && outer->source.start == base &&
+            outer->source.start + outer->source.length == received);
+      if (cases[c].case_arm) {
+        CHECK(outer->compound && status_draft.need == SHELL_SOURCE_NEEDS_GROUP);
+        const shell_source_header_t *pending =
+            &status_draft.headers[status_draft.header_count - 1];
+        CHECK(!pending->complete && pending->word_count == 1 &&
+              pending->role == SHELL_RANGE_ROLE_CASE &&
+              pending->source.start + pending->source.length == received);
+        for (uint32_t h = with_prior + 1; h + 1 < status_draft.header_count;
+             ++h)
+          CHECK(status_draft.headers[h].complete);
+      } else {
+        for (uint32_t h = with_prior + 1; h < status_draft.header_count; ++h)
+          CHECK(status_draft.headers[h].complete);
+      }
+      shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+      strict.strict_mode = true;
+      shell_parse_result_t fast;
+      CHECK(shell_parse_fast(source, received, &strict, &fast) == SHELL_EPARSE);
+      CHECK(shell_parse_fast(source, (size_t)count, &strict, &fast) ==
+            SHELL_OK);
+      status_check(source, (size_t)count, SHELL_SOURCE_COMPLETE);
+      for (uint32_t h = 0; h < status_draft.header_count; ++h)
+        CHECK(status_draft.headers[h].complete);
+    }
+  }
+  static const char *const invalid[] = {
+      "case x in x) : | esac ",
+      "case x in x) ! esac ",
+      "echo $(case x in x) : | esac)",
+      "echo $(( : ) |)",
+      "echo $((1)\\x)",
+      "echo $(echo $((1)\\)",
+  };
+  for (size_t c = 0; c < sizeof(invalid) / sizeof(invalid[0]); ++c)
+    status_check(invalid[c], strlen(invalid[c]), SHELL_SOURCE_INVALID);
+  /* An actual empty timed stage followed by LF may close its case, unlike
+   * a modifier whose stage is the received-final keyword itself. */
+  static const char timed[] = "case x in x) : && time\nesac";
+  status_check(timed, sizeof(timed) - 1, SHELL_SOURCE_COMPLETE);
+  CHECK(status_draft.header_count == 3);
+  for (uint32_t h = 0; h < status_draft.header_count; ++h)
+    CHECK(status_draft.headers[h].complete);
+}
+
 /* Delimiter-only fragments are lexical data. Their normalization must neither
  * introduce executable child headers nor hide commands after the terminator. */
 static void source_delimiter_fragments(void) {
@@ -7927,6 +8018,7 @@ static int run_source(int argc, char **argv) {
   source_delimiter_phases();
   source_delimiter_fragments();
   source_appendable_closer_and_delimiter_recovery();
+  source_appendable_case_and_arithmetic();
   source_compound_pending_escapes();
   source_pending_combined_redirector();
   source_pending_redirectors();
