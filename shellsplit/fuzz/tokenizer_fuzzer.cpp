@@ -6572,7 +6572,14 @@ static int test_tokenizer_state(const char *input, size_t length) {
           SHELL_CONTROL_SYNTAX_NONE) {
     shell_parse_result_t fast;
     limits.strict_mode = true;
-    if (shell_parse_fast(input, length, &limits, &fast) == SHELL_OK &&
+    shell_error_t fast_status = shell_parse_fast(input, length, &limits, &fast);
+    /* The allocating tokenizer accepts diagnostic fragments while retaining
+     * an independently complete case. Strict parsing can reject an unfinished
+     * expansion elsewhere in the source; recover the same case boundaries
+     * from the diagnostic parse before comparing the flattened records. */
+    if (fast_status != SHELL_OK)
+      fast_status = shell_parse_fast(input, length, NULL, &fast);
+    if (fast_status == SHELL_OK &&
         std::any_of(fast.groups, fast.groups + fast.group_count,
                     [](const shell_group_t &group) {
                       return group.kind == SHELL_GROUP_CASE;
@@ -6614,6 +6621,16 @@ static int test_tokenizer_state(const char *input, size_t length) {
 }
 
 static bool tokenizer_case_coverage_oracle() {
+  static const char diagnostic_case[] = "cat <<'A' <<-B; p\n"
+                                        "A\n"
+                                        "\t$var $(adjacent # trailing comment\n"
+                                        "literal | # ( )\n"
+                                        "A\n"
+                                        "\t$var $(printf '%s' child)\n"
+                                        "\tB\n"
+                                        "case x in (x) { :; };; esac\n";
+  if (test_tokenizer_state(diagnostic_case, sizeof(diagnostic_case) - 1) != 0)
+    return false;
   const char source[] = "case x in x) printf '%s' word ;\\\n; esac";
   const size_t length = sizeof(source) - 1;
   shell_limits_t limits = SHELL_LIMITS_DEFAULT;
