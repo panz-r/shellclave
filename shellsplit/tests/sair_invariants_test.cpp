@@ -2194,7 +2194,49 @@ bool partial_predicate_boundaries(arena &workspace) {
           std::vector<std::string>{"/workspace/p/empty", "/workspace/p/first"})
     return fail("rebound dependency paths", rebound);
 
+  shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;
   const std::string simple = branch("test -n \"$TOKEN\"");
+  auto fallback = [&](const shell_dep_entry_scalar_t *entry, size_t count,
+                      shell_dep_entry_analysis_t expected,
+                      const std::vector<std::string> &wanted) {
+    paths.clear();
+    if (shell_dep_graph_parse_abstract_entry_or_source(
+            simple.data(), simple.size(), "/workspace", &limits, entry, count,
+            &graph, &analysis) != SHELL_DEP_OK ||
+        analysis != expected || !shell_dep_graph_validate(&graph).valid ||
+        !predicate_paths(graph, paths) || paths != wanted)
+      return fail("abstract/exact/source classification", simple);
+    if (expected == SHELL_DEP_ENTRY_SOURCE_ONLY) {
+      if (graph.entry_scalars || graph.scalar_assignments ||
+          graph.status != SHELL_DEP_STATUS_OK)
+        return fail("fallback retained speculative facts", simple);
+      for (uint32_t n = 0; n < graph.node_count; ++n)
+        if (graph.nodes[n].execution_ordinal)
+          return fail("fallback invented replay", simple);
+    }
+    return true;
+  };
+  const shell_dep_entry_scalar_t exact = {"TOKEN", "private", 5, 7,
+                                          SHELL_DEP_SCALAR_EXACT};
+  if (!fallback(facts, 5, SHELL_DEP_ENTRY_ABSTRACT, {"/workspace/p/yes"}) ||
+      !fallback(&exact, 1, SHELL_DEP_ENTRY_EXACT, {"/workspace/p/yes"}) ||
+      !fallback(nullptr, 0, SHELL_DEP_ENTRY_SOURCE_ONLY,
+                {"/workspace/p/no", "/workspace/p/yes"}))
+    return false;
+  shell_dep_entry_scalar_t invalid = facts[0];
+  invalid.value = "invalid";
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          simple.data(), simple.size(), "/workspace", &limits, &invalid, 1,
+          &graph, &analysis) != SHELL_DEP_EINPUT ||
+      analysis != SHELL_DEP_ENTRY_NONE || graph.node_count)
+    return fail("invalid abstract facts triggered fallback", simple);
+  caps = limits;
+  caps.max_nodes = 1;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          simple.data(), simple.size(), "/workspace", &caps, facts, 5, &graph,
+          &analysis) == SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_NONE || graph.node_count)
+    return fail("resource exhaustion triggered fallback", simple);
   sequences seq;
   seq.count = 42;
   return (shell_build_anomaly_netseqs_with_entry_scalars(

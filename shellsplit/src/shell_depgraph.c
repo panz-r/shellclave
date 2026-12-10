@@ -24357,19 +24357,22 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
                                         entry, entry_count, out, NULL);
 }
 
-shell_dep_error_t shell_dep_graph_parse_entry_or_source(
+static SHELL_NONNULL(1, 7, 8) shell_dep_error_t dep_entry_or_source(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
     size_t entry_count, shell_dep_graph_t *out,
-    shell_dep_entry_analysis_t *analysis) {
+    shell_dep_entry_analysis_t *analysis, bool allow_abstract) {
   *analysis = SHELL_DEP_ENTRY_NONE;
   /* Share the work budget across both attempts. A failed exact proof must
    * never turn a resource failure or malformed fact into a source success. */
   shell_source_operation_begin(cmd, cmd_len);
-  shell_dep_error_t status = shell_dep_graph_parse_with_entry_scalars(
-      cmd, cmd_len, initial_cwd, limits, entry, entry_count, out);
+  shell_dep_error_t status = dep_graph_parse_root(
+      cmd, cmd_len, initial_cwd, limits, NULL, out, NULL, NULL, NULL, true,
+      entry, entry_count, allow_abstract);
   if (status == SHELL_DEP_OK) {
-    *analysis = SHELL_DEP_ENTRY_EXACT;
+    *analysis = out->status & SHELL_DEP_STATUS_ABSTRACT_ARGV
+                    ? SHELL_DEP_ENTRY_ABSTRACT
+                    : SHELL_DEP_ENTRY_EXACT;
   } else if (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE) {
     status = shell_dep_graph_parse(cmd, cmd_len, initial_cwd, limits, out);
     if (status == SHELL_DEP_OK)
@@ -24382,6 +24385,24 @@ shell_dep_error_t shell_dep_graph_parse_entry_or_source(
   }
   shell_source_operation_end();
   return status;
+}
+
+shell_dep_error_t shell_dep_graph_parse_entry_or_source(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out,
+    shell_dep_entry_analysis_t *analysis) {
+  return dep_entry_or_source(cmd, cmd_len, initial_cwd, limits, entry,
+                             entry_count, out, analysis, false);
+}
+
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_or_source(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,
+    size_t entry_count, shell_dep_graph_t *out,
+    shell_dep_entry_analysis_t *analysis) {
+  return dep_entry_or_source(cmd, cmd_len, initial_cwd, limits, entry,
+                             entry_count, out, analysis, true);
 }
 
 /* Each output owns its fact array and borrows only its own workspace.
