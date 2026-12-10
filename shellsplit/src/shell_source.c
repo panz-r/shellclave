@@ -732,11 +732,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
           if (prefix.time_mode != SHELL_PIPE_TIME_NONE) {
             empty_time = true;
             empty_time_start = start;
-            empty_time_end = prefix.stage_start;
-            while (
-                empty_time_end > start &&
-                shell_source_space((unsigned char)source[empty_time_end - 1]))
-              empty_time_end--;
+            /* The gap can contain removed backslash-LF pairs. Trimming
+             * raw whitespace would cut such a pair in half. */
+            empty_time_end = prefix.modifier_end;
           }
           continue;
         }
