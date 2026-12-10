@@ -1504,8 +1504,9 @@ typedef struct {
  * 64 bytes. Replacement text may be empty. A composed word can replace up
  * to 64 disjoint matches. Unquoted replacement requires an inert original
  * value. Substring indices are signed decimal literals with magnitude at
- * most UINT32_MAX. A signed offset requires whitespace after the colon. A
- * negative length marks an endpoint relative to the end of the original value.
+ * most UINT32_MAX. Spaces and tabs may surround an index. A signed offset
+ * requires whitespace after the colon. A negative length marks an endpoint
+ * relative to the end of the original value.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
  * reads or writes. Unprotected bytes must be inert under default IFS and
  * pathname expansion. An unquoted result must contain at least one byte.

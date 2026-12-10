@@ -289,7 +289,10 @@ inline int scalar_word(const char *word, size_t length,
         }
         if (minus)
           n = -n;
-        return p != first && (p - first == 1 || word[first] != '0');
+        bool valid = p != first && (p - first == 1 || word[first] != '0');
+        while (p < end && (word[p] == ' ' || word[p] == '\t'))
+          ++p;
+        return valid;
       };
       if (braced) {
         if (p < end && word[p] != '}') {

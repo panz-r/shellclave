@@ -1601,7 +1601,8 @@ bool transformed_entry_guards(arena &workspace) {
       {"${MODE//a/q}", SHELL_DEP_SCALAR_EXACT, "aaba", "qqbq"},
       {"${MODE/#a/p/q}", SHELL_DEP_SCALAR_EXACT, "aaba", "p/qaba"},
       {"${MODE/%a/q}", SHELL_DEP_SCALAR_EXACT, "aaba", "aabq"},
-      {"${MODE//aa}", SHELL_DEP_SCALAR_EXACT, "aaaaa", "a"}};
+      {"${MODE//aa}", SHELL_DEP_SCALAR_EXACT, "aaaaa", "a"},
+      {"${MODE: 1 : 2 }", SHELL_DEP_SCALAR_EXACT, "abcde", "bc"}};
   for (const auto &f : fixtures) {
     shell_dep_entry_scalar_t fact = {
         "MODE", f.value, 4,
@@ -1633,7 +1634,8 @@ bool transformed_entry_guards(arena &workspace) {
   }
   for (const std::string expression :
        {"${MODE-default}", "${MODE:-default}", "${MODE+yes}", "${MODE:+yes}",
-        "${MODE##*/}", "${MODE//a/b}", "${MODE##*/[ab]*}", "${MODE#?}"}) {
+        "${MODE##*/}", "${MODE//a/b}", "${MODE##*/[ab]*}", "${MODE#?}",
+        "${MODE: 1 : 2 }"}) {
     const std::string source =
         "if test -n \"" + expression + "\"; then cat p/yes; else cat p/no; fi";
     shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;

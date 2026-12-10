@@ -88,6 +88,8 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
   if (!shell_builtin_decimal_index(text, end, at, value))
     return false;
   *negative = minus && *value != 0;
+  while (*at < end && (text[*at] == ' ' || text[*at] == '\t'))
+    ++*at;
   return true;
 }
 
