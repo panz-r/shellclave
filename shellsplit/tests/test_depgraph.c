@@ -21263,6 +21263,57 @@ TEST(validation_shared_source_word_scaling) {
   pass_count++;
 }
 
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+static void check_validation_work(shell_dep_graph_t *graph,
+                                  shellsplit_test_metadata_kind_t kind,
+                                  size_t expected) {
+  shellsplit_test_source_scan_reset();
+  ASSERT(shell_dep_graph_validate(graph).valid);
+  size_t work = shellsplit_test_metadata_work(kind);
+  if (verbose)
+    printf("validation work: %zu (expected %zu)\n", work, expected);
+  ASSERT(work == expected);
+}
+#endif
+
+TEST(validation_cwd_uniqueness_uses_lengths) {
+  static shell_dep_graph_t graph;
+  char source[8192], prefix[513];
+  memset(prefix, 'a', sizeof(prefix) - 1);
+  prefix[sizeof(prefix) - 1] = '\0';
+  size_t used = 0;
+  for (unsigned i = 1; i <= 8; ++i) {
+    int n =
+        snprintf(source + used, sizeof(source) - used, "%s(cd /%.*s && cat)",
+                 i == 1 ? "" : "; ", (int)(500 + i), prefix);
+    ASSERT(n > 0 && (size_t)n < sizeof(source) - used);
+    used += (size_t)n;
+  }
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  unsigned entries = 0;
+  for (size_t i = 0; i < graph.cwd_buf.len; ++i)
+    entries += graph.cwd_buf.data[i] == 0;
+  ASSERT(entries == 9);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  check_validation_work(&graph, SHELLSPLIT_TEST_WORK_CWD_PAYLOAD_COMPARE, 0);
+#else
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+#endif
+  /* A duplicate still requires the equal-length byte comparison. */
+  uint32_t offset = 0;
+  const char *last = graph.cwd_buf.data;
+  while (offset < graph.cwd_buf.len) {
+    last = graph.cwd_buf.data + offset;
+    offset += (uint32_t)strlen(last) + 1;
+  }
+  size_t length = strlen(last) + 1;
+  ASSERT(length <= sizeof(graph.cwd_buf.data) - graph.cwd_buf.len);
+  memcpy(graph.cwd_buf.data + graph.cwd_buf.len, last, length);
+  graph.cwd_buf.len += (uint32_t)length;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21270,6 +21321,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_cwd_uniqueness_uses_lengths);
   RUN(validation_rejects_missing_async_pipeline_entry);
   RUN(validation_rejects_missing_mixed_async_routes);
   RUN(validation_rejects_missing_redirected_argument);
