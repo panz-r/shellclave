@@ -17,11 +17,16 @@ typedef struct {
   literal_tail_t tail;
 } literal_rope_t;
 
-typedef struct {
-  shell_source_pending_heredoc_t word;
+typedef struct literal_document literal_document_t;
+struct literal_document {
+  literal_document_t *next;
   shell_source_heredoc_delimiter_t delimiter;
   literal_piece_t *body;
-} literal_document_t;
+  bool strip_tabs;
+};
+_Static_assert(sizeof(literal_document_t) + _Alignof(literal_document_t) - 1 <=
+                   SHELL_HEREDOC_PENDING_FACTOR,
+               "literal document queue must fit the source workspace bound");
 
 typedef struct {
   const char *input;
@@ -29,7 +34,7 @@ typedef struct {
   unsigned depth, max_depth;
   bool build;
   shell_source_heredoc_word_status_t status;
-  literal_document_t pending[SHELL_MAX_SUBCOMMANDS];
+  literal_document_t *pending_first, *pending_last;
   size_t pending_count;
 } literal_parser_t;
 
@@ -212,7 +217,12 @@ static SHELL_NONNULL(1) literal_rope_t
 }
 
 /* A recursive substitution has its own pending heredoc queue. Parentheses
- * used only for grouping a list keep the enclosing queue instead. */
+ * used only for grouping a list keep the enclosing queue instead. Queue
+ * nodes are reserved in source scratch only when a document is declared:
+ * a nested substitution with no heredocs must not reserve a full queue. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static SHELL_NONNULL(1) literal_rope_t
     literal_substitution(literal_parser_t *parser) {
   literal_rope_t result = {0};
@@ -516,14 +526,13 @@ static SHELL_NONNULL(1) void literal_gap(literal_parser_t *parser) {
 }
 
 static SHELL_NONNULL(1) void literal_bodies(literal_parser_t *parser) {
-  for (size_t d = 0; d < parser->pending_count; d++) {
-    literal_document_t *doc = &parser->pending[d];
+  for (literal_document_t *doc = parser->pending_first; doc; doc = doc->next) {
     size_t start = parser->position, line = start, after = start;
     bool prefix = false, complete = false;
     while (line < parser->length) {
       if (shell_source_match_prepared_heredoc(parser->input, parser->length,
                                               line, &doc->delimiter, &after,
-                                              &prefix, doc->word.strip_tabs)) {
+                                              &prefix, doc->strip_tabs)) {
         complete = true;
         break;
       }
@@ -537,11 +546,12 @@ static SHELL_NONNULL(1) void literal_bodies(literal_parser_t *parser) {
     if (doc->body) {
       doc->body->text = parser->input + start;
       doc->body->length = line - start;
-      doc->body->strip_tabs = doc->word.strip_tabs;
+      doc->body->strip_tabs = doc->strip_tabs;
       doc->body->join_lines = !doc->delimiter.quoted;
     }
     parser->position = after;
   }
+  parser->pending_first = parser->pending_last = NULL;
   parser->pending_count = 0;
 }
 
@@ -709,17 +719,31 @@ static SHELL_NONNULL(1, 2, 3) bool literal_redirect(literal_parser_t *parser,
     parser->status = SHELL_HEREDOC_WORD_INVALID;
     return true;
   }
-  literal_document_t *doc = &parser->pending[parser->pending_count++];
-  doc->word = (shell_source_pending_heredoc_t){
-      parser->input + word.start, word.end - word.start, strip_tabs};
+  literal_document_t *doc = shell_source_scratch_take_array(
+      1, sizeof(*doc), _Alignof(literal_document_t));
+  if (!doc) {
+    parser->status = SHELL_HEREDOC_WORD_INVALID;
+    return true;
+  }
+  *doc = (literal_document_t){.strip_tabs = strip_tabs};
   if (parser->build)
     doc->delimiter = literal_prepare_word(word);
-  else if (!shell_source_prepare_heredoc(&doc->word, &doc->delimiter))
-    parser->status = SHELL_HEREDOC_WORD_INVALID;
+  else {
+    const shell_source_pending_heredoc_t pending = {
+        parser->input + word.start, word.end - word.start, strip_tabs};
+    if (!shell_source_prepare_heredoc(&pending, &doc->delimiter))
+      parser->status = SHELL_HEREDOC_WORD_INVALID;
+  }
   if (!doc->delimiter.bytes) {
     parser->status = SHELL_HEREDOC_WORD_INVALID;
     return true;
   }
+  if (parser->pending_last)
+    parser->pending_last->next = doc;
+  else
+    parser->pending_first = doc;
+  parser->pending_last = doc;
+  parser->pending_count++;
   literal_piece_t *delimiter =
       literal_piece(parser, LIT_SINGLE_BYTES,
                     (const char *)doc->delimiter.bytes, doc->delimiter.length);

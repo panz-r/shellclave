@@ -1243,6 +1243,71 @@ static bool nested_conditional_stack(bool admission) {
   return true;
 }
 
+/* Neither matched-pair fragments nor substitutions without documents need
+ * a pending queue. At the maximum supported nesting depth, raw iteration
+ * must reach its structural boundary on a bounded application stack. */
+static bool nested_literal_delimiter_stack(void) {
+#if defined(__linux__)
+  struct rlimit stack;
+  CHECK(getrlimit(RLIMIT_STACK, &stack) == 0);
+  const rlim_t budget = 256 * 1024;
+  if (stack.rlim_max != RLIM_INFINITY && stack.rlim_max < budget)
+    return true;
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    stack.rlim_cur = budget;
+    if (setrlimit(RLIMIT_STACK, &stack) != 0)
+      _exit(EXIT_FAILURE);
+    static char source[16 * (SHELL_MAX_SUBCOMMANDS + 1) + 32];
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    if (!shell_source_workspace_size(sizeof(source), &limits.workspace_size))
+      _exit(EXIT_FAILURE);
+    limits.workspace = malloc(limits.workspace_size);
+    if (!limits.workspace)
+      _exit(EXIT_FAILURE);
+    for (unsigned form = 0; form < 2; ++form) {
+      for (unsigned depth = SHELL_MAX_SUBCOMMANDS - 1;
+           depth <= SHELL_MAX_SUBCOMMANDS; ++depth) {
+        size_t length = 6;
+        memcpy(source, "cat <<", length);
+        const char *opening = form ? "$(x " : "${x:-";
+        size_t opening_length = strlen(opening);
+        for (unsigned i = 0; i < depth; ++i) {
+          memcpy(source + length, opening, opening_length);
+          length += opening_length;
+        }
+        source[length++] = 'x';
+        memset(source + length, form ? ')' : '}', depth);
+        length += depth;
+        size_t delimiter_length = length - 6;
+        source[length++] = '\n';
+        memcpy(source + length, source + 6, delimiter_length);
+        length += delimiter_length;
+        source[length++] = '\n';
+        shell_tokenizer_state_t lexer;
+        if (!shell_tokenizer_init(&lexer, source, length, &limits))
+          _exit(EXIT_FAILURE);
+        shell_token_t token;
+        size_t tokens = 0;
+        while (shell_tokenizer_next(&lexer, &token))
+          ++tokens;
+        bool supported = depth < SHELL_MAX_SUBCOMMANDS;
+        if (lexer.heredoc_error == supported || lexer.position != length ||
+            (supported && tokens != 3))
+          _exit(EXIT_FAILURE);
+      }
+    }
+    free(limits.workspace);
+    _exit(EXIT_SUCCESS);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+#endif
+  return true;
+}
+
 /* Bash's brace-bodied for production is outside our modeled loop syntax.
  * The typed diagnostic must distinguish an unmodeled production from a
  * proven grammar error. No prefix or completed header may be qualified. */
@@ -1283,6 +1348,7 @@ static int run_status(int argc, char **argv) {
   CHECK(nested_byte_admission_stack());
   CHECK(nested_draft_collection_stack());
   CHECK(nested_conditional_stack(true));
+  CHECK(nested_literal_delimiter_stack());
   CHECK(nested_conditional_stack(false));
   status_brace_for_body();
   status_anomaly_loop_bytes();
@@ -6815,6 +6881,59 @@ static void source_appendable_case_and_arithmetic(void) {
     CHECK(status_draft.headers[h].complete);
 }
 
+/* Lazy pending queues must preserve the per-substitution structural limit,
+ * arbitrary workspace alignment, and resource exhaustion on small buffers. */
+static void source_literal_queue_capacity(void) {
+  char word[8 * (SHELL_MAX_SUBCOMMANDS + 1) + 8];
+  static const unsigned counts[] = {1, SHELL_MAX_SUBCOMMANDS,
+                                    SHELL_MAX_SUBCOMMANDS + 1};
+  for (size_t c = 0; c < sizeof(counts) / sizeof(*counts); ++c) {
+    unsigned count = counts[c];
+    size_t length = 5, size;
+    memcpy(word, "$(cat", length);
+    for (unsigned i = 0; i < count; ++i) {
+      memcpy(word + length, " <<E", 4);
+      length += 4;
+    }
+    word[length++] = '\n';
+    for (unsigned i = 0; i < count; ++i) {
+      memcpy(word + length, "x\nE\n", 4);
+      length += 4;
+    }
+    word[length++] = ')';
+    CHECK(shell_source_workspace_size(length, &size));
+    for (unsigned small = 0; small <= 1; ++small) {
+      size_t capacity = small ? 257 : size;
+      unsigned char *storage = malloc(capacity + 2);
+      CHECK(storage);
+      storage[0] = 0xA7;
+      storage[capacity + 1] = 0xDA;
+      shell_source_operation_begin(word, length);
+      shell_source_workspace_scope_t previous =
+          shell_source_workspace_begin(word, length, storage + 1, capacity);
+      size_t position = 0;
+      shell_source_pending_heredoc_t pending;
+      shell_source_heredoc_delimiter_t delimiter;
+      bool prepared = shell_source_probe_heredoc_delimiter(
+                          word, length, &position, &pending) ==
+                          SHELL_HEREDOC_WORD_COMPLETE &&
+                      shell_source_prepare_heredoc(&pending, &delimiter);
+      if (small) {
+        CHECK(!prepared && shell_source_scratch_exhausted());
+      } else if (count > SHELL_MAX_SUBCOMMANDS) {
+        CHECK(!prepared && shell_source_structural_exhausted());
+      } else {
+        CHECK(prepared && position == length && delimiter.length == length);
+        CHECK(!memcmp(delimiter.bytes, word, length) && !delimiter.quoted);
+      }
+      shell_source_workspace_end(previous);
+      shell_source_operation_end();
+      CHECK(storage[0] == 0xA7 && storage[capacity + 1] == 0xDA);
+      free(storage);
+    }
+  }
+}
+
 /* Delimiter-only fragments are lexical data. Their normalization must neither
  * introduce executable child headers nor hide commands after the terminator. */
 static void source_delimiter_fragments(void) {
@@ -6937,6 +7056,14 @@ static void source_delimiter_fragments(void) {
       {"$(>f function)", "$(function > f)", false},
       {"$(>f ! echo x)", "$(! echo x > f)", false},
       {"$(>f time echo x)", "$(time echo x > f)", false},
+      /* A child's newline drains only its own queue. The enclosing queue
+       * retains declaration order and independent quote/strip flags. */
+      {"$(cat <<A <<B $(cat <<C\nc\nC\n)\na\nA\nb\nB\n)",
+       "$(cat $(cat <<C\nc\nC\n) <<A <<B\na\nA\nb\nB\n)", false},
+      {"$(cat <<A $(cat <<-'B'\n\tb\n\tB\n)\na\nA\n)",
+       "$(cat $(cat <<-'B'\nb\nB\n) <<A\na\nA\n)", false},
+      {"$(cat <<'A' <<-B\na\nA\n\tb\n\tB\ncat <<C\nc\nC\n)",
+       "$(cat <<'A' <<-B\na\nA\nb\nB\n\ncat <<C\nc\nC\n)", false},
   };
   for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
     const char *word = cases[c].word;
@@ -8296,6 +8423,7 @@ static int run_source(int argc, char **argv) {
   source_indexed_prefix_uncertainty();
   source_indexed_boundary_work();
   source_delimiter_phases();
+  source_literal_queue_capacity();
   source_delimiter_fragments();
   source_appendable_brace_and_pipeline_headers();
   source_appendable_negation_process_opener();
