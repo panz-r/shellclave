@@ -27165,23 +27165,23 @@ static SHELL_NONNULL(1, 2, 3) void dep_mark_potentially_reached_condition_nodes(
 /* Coverage flags describe unresolved operands that may actually be reached.
  * Use the producer's distinction between dynamic expansion and arithmetic
  * references. Static literals cannot establish these barriers. */
-static SHELL_NONNULL(1) bool dep_compound_coverage_valid(
-    const shell_dep_cmd_t *cmd, bool truncated) {
+static SHELL_NONNULL(1, 3) bool dep_compound_coverage_valid(
+    const shell_dep_cmd_t *cmd, bool truncated,
+    const shell_conditional_t *condition, bool prepared) {
   if (!cmd->conditional_unresolved && !cmd->conditional_arithmetic_unresolved)
     return true;
-  shell_conditional_t condition;
-  if (!dep_reparse_retained_conditional(cmd, &condition))
+  if (!prepared)
     return true;
-  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
-      condition.after != cmd->conditional_expression_length + 6)
+  if (condition->frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition->after != cmd->conditional_expression_length + 6)
     return false;
   bool reachable[SHELL_CONDITIONAL_MAX_NODES];
-  dep_mark_potentially_reached_condition_nodes(cmd, &condition, reachable);
+  dep_mark_potentially_reached_condition_nodes(cmd, condition, reachable);
   bool expansion = false, arithmetic = false, nonnumeric_expansion = false;
   bool limited = false;
   shell_source_operation_t previous = shell_source_operation_suspend();
-  for (unsigned i = 0; i < condition.count; ++i) {
-    const shell_condition_node_t *node = &condition.nodes[i];
+  for (unsigned i = 0; i < condition->count; ++i) {
+    const shell_condition_node_t *node = &condition->nodes[i];
     if (!reachable[i] || node->operation != SHELL_CONDITION_PRIMARY ||
         node->primary.predicate == SHELL_CONDITIONAL_VARIABLE_SET)
       continue;
@@ -27224,20 +27224,20 @@ static SHELL_NONNULL(1) bool dep_compound_coverage_valid(
           (!cmd->conditional_arithmetic_unresolved || arithmetic));
 }
 
-static SHELL_NONNULL(1) bool dep_compound_truth_valid(
-    const shell_dep_cmd_t *cmd) {
-  shell_conditional_t condition;
-  if (!dep_reparse_retained_conditional(cmd, &condition))
+static SHELL_NONNULL(1, 2) bool dep_compound_truth_valid(
+    const shell_dep_cmd_t *cmd, const shell_conditional_t *condition,
+    bool prepared) {
+  if (!prepared)
     return true;
-  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
-      condition.after != cmd->conditional_expression_length + 6)
+  if (condition->frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition->after != cmd->conditional_expression_length + 6)
     return false;
   shell_source_operation_t previous = shell_source_operation_suspend();
   shell_source_operation_begin(cmd->conditional_expression,
                                cmd->conditional_expression_length);
   bool truth = false, total = false;
   bool known = dep_walk_conditional_reachability(
-      cmd, &condition, condition.root, NULL, &truth, &total);
+      cmd, condition, condition->root, NULL, &truth, &total);
   known &= !shell_source_scratch_exhausted();
   shell_source_operation_end();
   shell_source_operation_restore(previous);
@@ -27314,26 +27314,29 @@ static bool dep_visit_compound_reads(const shell_dep_cmd_t *cmd,
 
 /* A forged summary can have ordered, readable operand spans while still
  * disagreeing with the retained expression's grammar. */
-static SHELL_NONNULL(1) bool dep_conditional_summary_valid(
-    const shell_dep_cmd_t *cmd) {
-  shell_conditional_t condition;
-  if (!dep_reparse_retained_conditional(cmd, &condition))
+static SHELL_NONNULL(1, 2, 3) bool dep_conditional_summary_valid(
+    const shell_dep_cmd_t *cmd, shell_conditional_t *condition,
+    bool *prepared) {
+  DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_CONDITIONAL_NODE_GRAMMAR);
+  *prepared = dep_reparse_retained_conditional(cmd, condition);
+  if (!*prepared)
     return true;
   size_t length = cmd->conditional_expression_length;
-  if (condition.frame != SHELL_CONDITIONAL_COMPLETE ||
-      condition.after != length + 6 ||
-      condition.operand_count != cmd->conditional_operand_count ||
-      condition.predicate != cmd->conditional_predicate ||
-      condition.negated != cmd->conditional_negated)
+  if (condition->frame != SHELL_CONDITIONAL_COMPLETE ||
+      condition->after != length + 6 ||
+      condition->operand_count != cmd->conditional_operand_count ||
+      condition->predicate != cmd->conditional_predicate ||
+      condition->negated != cmd->conditional_negated)
     return false;
-  for (unsigned side = 0; side < condition.operand_count; ++side) {
-    if (condition.operands[side] < 3 || condition.operands[side] - 3 > length ||
-        condition.operand_lengths[side] >
-            length - (condition.operands[side] - 3) ||
+  for (unsigned side = 0; side < condition->operand_count; ++side) {
+    if (condition->operands[side] < 3 ||
+        condition->operands[side] - 3 > length ||
+        condition->operand_lengths[side] >
+            length - (condition->operands[side] - 3) ||
         cmd->conditional_operands[side] !=
-            cmd->conditional_expression + (condition.operands[side] - 3) ||
+            cmd->conditional_expression + (condition->operands[side] - 3) ||
         cmd->conditional_operand_lengths[side] !=
-            condition.operand_lengths[side])
+            condition->operand_lengths[side])
       return false;
   }
   return true;
@@ -31063,6 +31066,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           dep_validation_error(&r, "CMD node %u: inconsistent arithmetic truth",
                                i);
       }
+      shell_conditional_t conditional_plan;
+      bool conditional_prepared = false;
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           (n->cmd.token_count || n->cmd.effective_command_known ||
            !n->cmd.conditional_expression ||
@@ -31083,7 +31088,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                shell_conditional_arity(n->cmd.conditional_predicate) ||
            n->cmd.conditional_truth > SHELL_CONDITIONAL_TRUE ||
            !dep_conditional_spans_valid(&n->cmd) ||
-           !dep_conditional_summary_valid(&n->cmd))) {
+           !dep_conditional_summary_valid(&n->cmd, &conditional_plan,
+                                          &conditional_prepared))) {
         dep_validation_error(&r, "CMD node %u: invalid conditional metadata",
                              i);
         continue;
@@ -31121,7 +31127,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
           !n->cmd.conditional_operand_count &&
           !dep_compound_coverage_valid(
-              &n->cmd, (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0))
+              &n->cmd, (g->status & SHELL_DEP_STATUS_TRUNCATED) != 0,
+              &conditional_plan, conditional_prepared))
         dep_validation_error(&r, "CMD node %u: inconsistent compound coverage",
                              i);
       arithmetic_barrier |= n->cmd.conditional_arithmetic_unresolved;
@@ -31210,7 +31217,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           n->cmd.conditional_truth != SHELL_CONDITIONAL_UNKNOWN) {
         shell_conditional_predicate_t predicate = n->cmd.conditional_predicate;
         if (!n->cmd.conditional_operand_count &&
-            !dep_compound_truth_valid(&n->cmd))
+            !dep_compound_truth_valid(&n->cmd, &conditional_plan,
+                                      conditional_prepared))
           dep_validation_error(&r, "CMD node %u: inconsistent compound truth",
                                i);
         if (n->cmd.conditional_operand_count == 2 &&
