@@ -1718,6 +1718,48 @@ bool compound_read_mutations(arena &workspace) {
   return true;
 }
 
+// Direct argument expansion occurs before test interprets its operands.
+// This lower-bound read inventory remains provable even if the expanded
+// builtin grammar (including potential presence predicates) is uncertain.
+bool test_argument_read_mutations(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  for (const std::string source :
+       {"test -n \"$MODE\"", "test \"$MODE\" = build", "[ -z \"$MODE\" ]",
+        "test \"$MODE\" = \"$REGION\"", "command test -n \"$MODE\"",
+        "test -n \"${MODE:-a}\"", "test \"$MODE\" = a -a -n yes",
+        "test \"$MODE\" = a -a -v REGION", "test \"$MODE\" = \"$MODE\""}) {
+    if (shell_dep_graph_parse(source.data(), source.size(), "/workspace",
+                              &limits, &graph) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("argument read fixture", source);
+    uint32_t removed = UINT32_MAX;
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      if (graph.edges[e].flags != SHELL_DEP_EDGE_FLAG_ENV_READ)
+        continue;
+      removed = graph.edges[e].from;
+      memmove(graph.edges + e, graph.edges + e + 1,
+              (--graph.edge_count - e) * sizeof(graph.edges[0]));
+      break;
+    }
+    if (removed == UINT32_MAX)
+      return fail("argument read missing fixture", source);
+    memmove(graph.nodes + removed, graph.nodes + removed + 1,
+            (--graph.node_count - removed) * sizeof(graph.nodes[0]));
+    for (uint32_t e = 0; e < graph.edge_count; ++e) {
+      if (graph.edges[e].from > removed)
+        --graph.edges[e].from;
+      if (graph.edges[e].to > removed)
+        --graph.edges[e].to;
+    }
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("missing argument parameter read", source);
+  }
+  return true;
+}
+
 bool dynamic_entry_guards(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(4096, limits))
@@ -1828,7 +1870,8 @@ int main() {
       !fallback_presence(workspace) ||
       !static_predicate_rejections(workspace) || !entry_partition_pairs() ||
       !transformed_entry_guards(workspace) ||
-      !compound_read_mutations(workspace) || !dynamic_entry_guards(workspace))
+      !compound_read_mutations(workspace) || !dynamic_entry_guards(workspace) ||
+      !test_argument_read_mutations(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),

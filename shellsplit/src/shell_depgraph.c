@@ -27213,6 +27213,38 @@ static bool dep_compound_reads_complete(const shell_dep_cmd_t *cmd) {
   return true;
 }
 
+/* A complete double-quoted word with ordinary, side-effect-free parameter
+ * references has a possible evaluation that reads each reference. This
+ * argument-read proof is independent of the builtin's eventual argv grammar.
+ * Exclude substitutions and potentially failing reversed substring slices. */
+static bool dep_test_argument_reads_complete(const char *word, size_t length) {
+  if (!shell_source_argument_has_dynamic_syntax(word, length))
+    return true;
+  size_t end;
+  if (word[0] != '"' ||
+      !shell_source_skip_complete_quoted_text(word, length, 0, '"', &end) ||
+      end != length)
+    return false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  bool saw = false;
+  while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
+    dep_loop_parameter_t parameter;
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        fragment.quote != '"' ||
+        !dep_for_parse_parameter_expansion(word + fragment.start,
+                                           fragment.after - fragment.start,
+                                           &parameter) ||
+        !dep_logical_env_name_valid(parameter.name, parameter.name_length) ||
+        !dep_loop_scalar_name_allowed(parameter.name, parameter.name_length) ||
+        parameter.negative_limit)
+      return false;
+    saw = true;
+  }
+  return saw && scan.position == length && !shell_source_work_exhausted() &&
+         !shell_source_scratch_exhausted();
+}
+
 /* Called only after endpoint, name and operand metadata have been checked.
  * Separate roots allow the same logical name at different owners. Each
  * retained observation document has exactly one ENV_READ edge. */
@@ -27276,6 +27308,11 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
                                           roots[i], 0,     0};
     shell_source_operation_t previous = shell_source_operation_suspend();
     bool proved = true;
+    bool argument_reads_complete =
+        i == entry_command && direct_test && simple && !lowered_test &&
+        !cmd->has_redirections && !cmd->group_depth &&
+        !index->command_assignment[i] && !index->unowned_assignment &&
+        !(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC);
     if (compound) {
       proved = dep_visit_compound_reads(cmd, dep_match_parameter_read, &replay);
       count = 0;
@@ -27293,6 +27330,9 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
         break;
       }
       shell_source_operation_begin(word, length);
+      if (argument_reads_complete)
+        argument_reads_complete =
+            dep_test_argument_reads_complete(word, length);
       if (numeric) {
         shell_arithmetic_scalar_result_t facts =
             shell_conditional_arithmetic_operand(word, length, NULL, 0, false,
@@ -27310,6 +27350,12 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
           !shell_source_scratch_exhausted() && !shell_source_work_exhausted();
       shell_source_operation_end();
     }
+    /* Argument expansions happen before test parses the expanded grammar.
+     * Require at least these observations even if presence-query grammar
+     * cannot be proved. Presence observations may add to this inventory. */
+    if (proved && argument_reads_complete && replay.matched != replay.expected)
+      dep_validation_error(result,
+                           "CMD node %u: missing argument parameter read", i);
     bool presence_known = false;
     if (proved && direct_test) {
       dep_token_t argv[SHELL_DEP_MAX_TOKENS];
