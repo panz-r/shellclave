@@ -6228,6 +6228,29 @@ static SHELL_NONNULL(1, 2, 3, 4) bool full_commands_start_record(
   return true;
 }
 
+/* The complete case projection is needed only after a semantic finding.
+ * Do not retain its fixed-capacity result during ordinary recursive syntax
+ * validation, particularly the received-child recovery walk. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static SHELL_NONNULL(1) shell_tokenize_status_t
+    full_semantic_preflight_status(const char *input, size_t input_length,
+                                   shell_semantic_preflight_t preflight) {
+  shell_parse_result_t parsed;
+  shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+  strict.strict_mode = true;
+  shell_error_t error = shell_parse_fast(input, input_length, &strict, &parsed);
+  if (error == SHELL_ETRUNC)
+    return preflight == SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED
+               ? SHELL_TOKENIZE_EPARSE
+               : SHELL_TOKENIZE_EOVERFLOW;
+  if (error != SHELL_OK || shell_tokenizer_parsed_has_unsupported_semantics(
+                               input, input_length, &parsed))
+    return SHELL_TOKENIZE_EPARSE;
+  return SHELL_TOKENIZE_OK;
+}
+
 /* Required output storage and a borrowed input span are caller preconditions.
  * This boundary still validates the external byte domain and list grammar. */
 static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
@@ -6280,20 +6303,10 @@ static SHELL_NONNULL(1, 3, 4) shell_tokenize_status_t
                                   : SHELL_TOKENIZE_EPARSE;
   }
   if (preflight != SHELL_SEMANTIC_PREFLIGHT_NO_FINDING) {
-    /* Complete case grammar is required for these records even when the
-     * caller accepts diagnostic prefixes for ordinary commands. */
-    shell_parse_result_t parsed;
-    shell_limits_t strict = SHELL_LIMITS_DEFAULT;
-    strict.strict_mode = true;
-    shell_error_t error =
-        shell_parse_fast(input, input_length, &strict, &parsed);
-    if (error == SHELL_ETRUNC)
-      return preflight == SHELL_SEMANTIC_PREFLIGHT_UNSUPPORTED
-                 ? SHELL_TOKENIZE_EPARSE
-                 : SHELL_TOKENIZE_EOVERFLOW;
-    if (error != SHELL_OK || shell_tokenizer_parsed_has_unsupported_semantics(
-                                 input, input_length, &parsed))
-      return SHELL_TOKENIZE_EPARSE;
+    shell_tokenize_status_t status =
+        full_semantic_preflight_status(input, input_length, preflight);
+    if (status != SHELL_TOKENIZE_OK)
+      return status;
     structure_case = true;
   }
 
