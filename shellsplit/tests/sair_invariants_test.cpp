@@ -4147,6 +4147,122 @@ bool automatic_case_partitions() {
   return true;
 }
 
+/* Unknown facts must not become invented bytes. Exercise the new proof
+ * domains against concrete representatives, including operator-shaped data,
+ * and require independent validation for every published graph. */
+bool abstract_operand_compositions(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  const shell_dep_entry_scalar_t exact = {
+      "X", "abc", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  auto branch = [](const std::string &guard, bool truth = true) {
+    return "if " + guard + "; then cat p/" + (truth ? "yes" : "no") +
+           "; else cat p/" + (truth ? "no" : "yes") + "; fi";
+  };
+  auto parse = [&](const std::string &script,
+                   const shell_dep_entry_scalar_t *facts, size_t count) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        script.data(), script.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  auto check = [&](const std::string &script,
+                   const shell_dep_entry_scalar_t *facts, size_t count,
+                   bool abstract) {
+    if (parse(script, facts, count) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("abstract operand proof admission", script);
+    bool yes = false, no = false, unknown = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+        std::string cmd(script.data() + op.source_offset, op.source_length);
+        yes |= cmd == "cat p/yes";
+        no |= cmd == "cat p/no";
+      } else if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+                 (op.value_kind == SHELL_SAIR_VALUE_PRESENT ||
+                  op.value_kind == SHELL_SAIR_VALUE_NONEMPTY)) {
+        if (op.value || op.value_len)
+          return fail("invented abstract bytes", script);
+        unknown = true;
+      }
+    }
+    return (yes && !no && abstract == unknown) ||
+           fail("wrong reached commands or precision", script);
+  };
+  struct fixture {
+    std::string script;
+    const shell_dep_entry_scalar_t *fact;
+  };
+  const fixture fixtures[] = {
+      {branch("test -n \"${X:-a}${Y:-b}\""), nullptr},
+      {branch("test -n \"${X:1:1}${Y-}\""), &exact},
+      {"case ${X:-a}${Y:-b} in ?*) cat p/yes;; *) cat p/no;; esac", nullptr},
+      {branch("test -n \"label: ${X-}\""), nullptr},
+      {branch("test \"port: ${X-}\" = bad", false), nullptr},
+      {branch("test \"${X-a}${Y+b}\" = \"${X-a}${Y+b}\""), nullptr},
+      {"case \"${X-} / ${Y-}\" in ?*) cat p/yes;; *) cat p/no;; esac", nullptr},
+  };
+  const char *samples[] = {nullptr, "", "a", "-n", "=", "a b", "*"};
+  for (const auto &f : fixtures) {
+    if (!check(f.script, f.fact, f.fact ? 1 : 0, true))
+      return false;
+    for (const char *x : samples) {
+      if (f.fact && f.fact->kind == SHELL_DEP_SCALAR_EXACT)
+        x = f.fact->value;
+      for (const char *y : samples) {
+        const shell_dep_entry_scalar_t facts[] = {
+            {"X",
+             x,
+             1,
+             x ? static_cast<uint32_t>(strlen(x)) : 0,
+             SHELL_DEP_SCALAR_EXACT,
+             0,
+             {}},
+            {"Y",
+             y,
+             1,
+             y ? static_cast<uint32_t>(strlen(y)) : 0,
+             SHELL_DEP_SCALAR_EXACT,
+             0,
+             {}}};
+        if (!check(f.script, facts, 2, false))
+          return false;
+      }
+      if (f.fact && f.fact->kind == SHELL_DEP_SCALAR_EXACT)
+        break;
+    }
+  }
+  auto reject = [&](const std::string &script,
+                    const shell_dep_entry_scalar_t *facts = nullptr) {
+    return (parse(script, facts, facts ? 1 : 0) != SHELL_DEP_OK &&
+            !graph.node_count && !graph.edge_count && !graph.sair_operations &&
+            !graph.sair_operation_count && !graph.scalar_assignments &&
+            !graph.entry_scalars) ||
+           fail("unsafe unknown proof", script);
+  };
+  for (const auto &script :
+       {branch("test -n \"${X-}${Y-}\""), branch("test -n \"p${X}${Y-}\""),
+        branch("test -n \"p${X:=a}${Y-}\""), branch("test -n ${X:-a}${Y:-b}"),
+        branch("test \"${X-a}${Y+b}\" = \"${X-a}${Y+c}\""),
+        std::string("case ${X-}${Y-} in ?*) cat p/yes;; *) cat p/no;; esac")})
+    if (!reject(script))
+      return false;
+  // Explicit fallback may retain both arms, but may not claim an exact
+  // reached sequence or borrow discarded entry assumptions.
+  const std::string ambiguous = branch("test -n \"${X-}${Y-}\"");
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          ambiguous.data(), ambiguous.size(), "/workspace", &limits, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operations ||
+      graph.sair_operation_count || graph.entry_scalars ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("unknown composition fallback", ambiguous);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -4171,6 +4287,7 @@ int main() {
       !retained_case_operations(workspace) || !operation_ownership(workspace) ||
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
+      !abstract_operand_compositions(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
