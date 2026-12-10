@@ -21614,6 +21614,29 @@ TEST(validation_reached_case_selector_read_completeness) {
   pass_count++;
 }
 
+TEST(validation_redirected_test_argument_reads) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {
+      "test -t \"$x\" >a",
+      "test -t \"$x\" 2>&-",
+      "[ -n \"$x\" ] 3>&-",
+      "test \"$x\" = \"$y\" <a",
+  };
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX);
+    round8_remove_node(&graph, graph.edges[edge].from);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  /* Compound conditional operands are not ordinary argv. */
+  ASSERT(parse("false && [[ -t \"$x\" ]] >a", &graph) == SHELL_DEP_OK);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_ENV) == UINT32_MAX);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21626,6 +21649,7 @@ int main(int argc, char **argv) {
   RUN(validation_reuses_conditional_node_grammar);
   RUN(validation_compound_initial_read_independent);
   RUN(validation_reached_case_selector_read_completeness);
+  RUN(validation_redirected_test_argument_reads);
   RUN(construction_reuses_unchanged_composed_bindings);
   RUN(validation_checks_compound_read_inventory_once);
   RUN(validation_indexes_file_capture_word);
