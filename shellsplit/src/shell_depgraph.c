@@ -30179,6 +30179,8 @@ enum {
   DEP_SPAN_DYNAMIC = 2u,
   DEP_SPAN_NUL_FREE = 4u,
   DEP_SPAN_PATH_LIKE = 8u,
+  DEP_SPAN_DECODE_NOT_EMPTY = 16u,
+  DEP_SPAN_LITERAL_PATH = 32u,
   DEP_VALIDATION_SPAN_CAPACITY = 2 * SHELL_DEP_MAX_NODES,
 };
 typedef struct {
@@ -30227,6 +30229,20 @@ static bool dep_validation_span_fact(dep_validation_spans_t *cache,
     case DEP_SPAN_DYNAMIC:
       result = dep_file_name_flags(bytes, length) != 0;
       break;
+    case DEP_SPAN_DECODE_NOT_EMPTY: {
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOWERED_PATH_CHECK);
+      size_t length_decoded = 0;
+      result = shell_process_measure_word_value(
+                   bytes, length, &length_decoded) != SHELL_PROCESS_OK ||
+               length_decoded != 0;
+      break;
+    }
+    case DEP_SPAN_LITERAL_PATH: {
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOWERED_PATH_CHECK);
+      const dep_token_t word = {bytes, length};
+      result = token_looks_like_path(&word);
+      break;
+    }
     case DEP_SPAN_NUL_FREE:
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_VALIDATION_VALUE_SCAN);
       result = memchr(bytes, 0, length) == NULL;
@@ -31144,11 +31160,18 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               !(doc->flags & (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                               SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
                               SHELL_DEP_DOC_FLAG_IMPLICIT))) {
-            size_t decoded = 0;
-            if (shell_process_measure_word_value(
-                    doc->path, doc->path_len, &decoded) == SHELL_PROCESS_OK &&
-                decoded == 0)
-              shape_valid = false;
+            if (n->execution_ordinal) {
+              if (!dep_validation_span_fact(&file_spans, doc->path,
+                                            doc->path_len,
+                                            DEP_SPAN_DECODE_NOT_EMPTY))
+                shape_valid = false;
+            } else {
+              size_t decoded = 0;
+              if (shell_process_measure_word_value(
+                      doc->path, doc->path_len, &decoded) == SHELL_PROCESS_OK &&
+                  decoded == 0)
+                shape_valid = false;
+            }
           }
           /* Ordinary FILE names use argument expansion rules. Conditional
            * predicate words have their own rules (e.g. literal glob syntax),
@@ -32332,7 +32355,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                         DEP_SPAN_PATH_LIKE);
         } else {
           const dep_token_t word = {doc->path, doc->path_len};
-          ok = doc->path && doc->path_len && token_looks_like_path(&word);
+          ok = doc->path && doc->path_len &&
+               (g->nodes[owner].execution_ordinal
+                    ? dep_validation_span_fact(&file_spans, doc->path,
+                                               doc->path_len,
+                                               DEP_SPAN_LITERAL_PATH)
+                    : token_looks_like_path(&word));
         }
       }
       break;
