@@ -21703,6 +21703,35 @@ TEST(validation_rejects_pipe_across_redirected_list_stages) {
   pass_count++;
 }
 
+TEST(validation_numeric_direct_reads_despite_uncertainty) {
+  static shell_dep_graph_t graph;
+  const char *sources[] = {
+      "[[ \"$x\" -eq 1 ]]",
+      "[[ 1 -eq \"$x\" ]]",
+      "[[ \"$x\" -eq 1 && -t 1 ]]",
+      "[[ \"$x\" -eq 1 && -t \"$y\" ]]",
+  };
+  for (size_t j = 0; j < sizeof(sources) / sizeof(*sources); ++j) {
+    ASSERT(parse(sources[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX);
+    uint32_t doc = graph.edges[edge].from;
+    ASSERT(graph.nodes[doc].doc.name_len == 1 &&
+           graph.nodes[doc].doc.name[0] == 'x');
+    graph.nodes[doc].doc.name = "z";
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+    graph.nodes[doc].doc.name = "x";
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    round8_remove_node(&graph, doc);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  ASSERT(parse("[[ '' && \"$x\" -eq 1 ]]", &graph) == SHELL_DEP_OK);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_ENV) == UINT32_MAX);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21717,6 +21746,7 @@ int main(int argc, char **argv) {
   RUN(validation_indexes_static_test_matches);
   RUN(validation_rejects_pipe_across_redirected_list_stages);
   RUN(validation_compound_initial_read_independent);
+  RUN(validation_numeric_direct_reads_despite_uncertainty);
   RUN(validation_reached_case_selector_read_completeness);
   RUN(validation_redirected_test_argument_reads);
   RUN(construction_reuses_unchanged_composed_bindings);
