@@ -1796,8 +1796,10 @@ static bool normalize_pipeline_modifiers(const char *cmd, size_t cmd_len,
   for (uint32_t group_index = 0; group_index < result->group_count;
        group_index++) {
     shell_group_t *group = &result->groups[group_index];
-    if ((group->modifiers &
-         (SHELL_CMD_MOD_PIPE_NEGATED | SHELL_CMD_MOD_PIPE_TIMED)) == 0)
+    /* An unfinished descriptor has no source endpoint from which to walk
+     * the outer pipeline. In particular, zero is not its closing offset. */
+    if (!group->end || (group->modifiers & (SHELL_CMD_MOD_PIPE_NEGATED |
+                                            SHELL_CMD_MOD_PIPE_TIMED)) == 0)
       continue;
     if ((group->modifiers & SHELL_CMD_MOD_PIPE_NEGATED) != 0 &&
         group->pipeline_negation_count == 0)
@@ -1805,7 +1807,11 @@ static bool normalize_pipeline_modifiers(const char *cmd, size_t cmd_len,
     uint32_t member_limit = result->count;
     if (group->parent != UINT16_MAX && group->parent < result->group_count) {
       const shell_group_t *parent = &result->groups[group->parent];
-      member_limit = (uint32_t)parent->first_command + parent->command_count;
+      /* The scanner stops at the range limit before closing the parent.
+       * Its retained body extends to the end of the range table, not to
+       * the zero-initialized command_count of its unfinished descriptor. */
+      if (parent->end)
+        member_limit = (uint32_t)parent->first_command + parent->command_count;
     }
     propagate_pipeline_modifiers(
         cmd, cmd_len, result, &execution.pipeline,

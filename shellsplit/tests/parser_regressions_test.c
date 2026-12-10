@@ -1962,6 +1962,126 @@ static bool truncated_complete_case_clauses_only(void) {
   return true;
 }
 
+/* A bounded result may discard an unfinished compound descriptor, but must
+ * not lose or invent the pipeline modifiers on ranges and completed groups
+ * retained from the same complete source. Check every smaller capacity, in
+ * both public modes, as well as a designated source-derived expectation. */
+static bool
+check_truncated_pipeline_modifiers(const char *source, bool group,
+                                   uint32_t index, uint32_t negations,
+                                   shell_pipeline_time_mode_t time_mode) {
+  for (unsigned strict = 0; strict <= 1; ++strict) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = strict;
+    shell_parse_result_t complete, prefix;
+    CHECK(shell_parse_fast(source, strlen(source), &limits, &complete) ==
+          SHELL_OK);
+    if (group) {
+      CHECK(index < complete.group_count &&
+            complete.groups[index].pipeline_negation_count == negations &&
+            complete.groups[index].pipeline_time_mode == time_mode);
+    } else {
+      CHECK(index < complete.count &&
+            complete.cmds[index].pipeline_negation_count == negations &&
+            complete.cmds[index].pipeline_time_mode == time_mode);
+    }
+    for (uint32_t cap = 0; cap < complete.count; ++cap) {
+      limits.max_subcommands = cap;
+      CHECK(shell_parse_fast(source, strlen(source), &limits, &prefix) ==
+                SHELL_ETRUNC &&
+            prefix.count == cap && prefix.group_count <= complete.group_count);
+      for (uint32_t i = 0; i < prefix.count; ++i) {
+        const shell_range_t *a = &complete.cmds[i], *b = &prefix.cmds[i];
+        CHECK(a->start == b->start && a->len == b->len &&
+              a->modifiers == b->modifiers &&
+              a->pipeline_negation_count == b->pipeline_negation_count &&
+              a->pipeline_time_mode == b->pipeline_time_mode &&
+              a->pipeline_time_direct == b->pipeline_time_direct);
+      }
+      for (uint32_t i = 0; i < prefix.group_count; ++i) {
+        const shell_group_t *a = &complete.groups[i], *b = &prefix.groups[i];
+        CHECK(a->start == b->start && a->end == b->end &&
+              a->modifiers == b->modifiers &&
+              a->pipeline_negation_count == b->pipeline_negation_count &&
+              a->pipeline_time_mode == b->pipeline_time_mode &&
+              a->pipeline_time_direct == b->pipeline_time_direct);
+      }
+    }
+  }
+  return true;
+}
+
+static bool truncated_pipeline_open_parent(void) {
+  CHECK(check_truncated_pipeline_modifiers("(! { a; } | b; c)", false, 1, 1,
+                                           SHELL_PIPE_TIME_NONE));
+  CHECK(check_truncated_pipeline_modifiers("(time -p { a; } | b; c)", false, 1,
+                                           0, SHELL_PIPE_TIME_POSIX));
+  CHECK(check_truncated_pipeline_modifiers("{ ! case x in esac | b; c; }",
+                                           false, 0, 1, SHELL_PIPE_TIME_NONE));
+  CHECK(check_truncated_pipeline_modifiers("if :; then ! (a) | b; c; fi", false,
+                                           2, 1, SHELL_PIPE_TIME_NONE));
+  CHECK(check_truncated_pipeline_modifiers(
+      "case x in x) time -p { a; } | b; c;; esac", false, 1, 0,
+      SHELL_PIPE_TIME_POSIX));
+  CHECK(check_truncated_pipeline_modifiers("(! a | b; c)", false, 1, 1,
+                                           SHELL_PIPE_TIME_NONE));
+  return true;
+}
+
+static bool truncated_pipeline_open_origin(void) {
+  CHECK(check_truncated_pipeline_modifiers(">f | (a; b); time -p ! (c; d)",
+                                           true, 0, 0, SHELL_PIPE_TIME_NONE));
+  CHECK(check_truncated_pipeline_modifiers(">f | (a; b); ! ! { c; d; }", true,
+                                           0, 0, SHELL_PIPE_TIME_NONE));
+  CHECK(check_truncated_pipeline_modifiers(">f | (a; b); time if c; then d; fi",
+                                           true, 0, 0, SHELL_PIPE_TIME_NONE));
+  return true;
+}
+
+static bool truncated_pipeline_open_successor(void) {
+  CHECK(check_truncated_pipeline_modifiers(">f | b; time -p ! (c) | (d; e)",
+                                           false, 3, 0, SHELL_PIPE_TIME_NONE));
+  CHECK(
+      check_truncated_pipeline_modifiers(">f | b; time -p ! { c; } | { d; e; }",
+                                         false, 3, 0, SHELL_PIPE_TIME_NONE));
+  CHECK(check_truncated_pipeline_modifiers(">f | b; ! c | { d; e; }", false, 3,
+                                           0, SHELL_PIPE_TIME_NONE));
+  CHECK(check_truncated_pipeline_modifiers("time -p ! { a; } | b; c", false, 1,
+                                           1, SHELL_PIPE_TIME_POSIX));
+  return true;
+}
+
+/* A compound can begin with an empty case, so its first retained range
+ * need not carry the incoming PIPELINE type or pipe_input_mode. Preserve the
+ * known incoming feature even when the group's closing range is omitted. */
+static bool truncated_pipeline_open_first_range(void) {
+  static const char *const sources[] = {
+      "a | { case x in esac; b; c; }",
+      "a |& { case x in esac; { b; c; }; }",
+      "a | if case x in esac; then b; c; fi",
+      "a | case x in a) case x in esac;; b) b; c;; esac",
+      "a | { case x in esac & b; c; }",
+      "a | { case x in esac && b; c; }",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    shell_parse_result_t complete, prefix;
+    size_t length = strlen(sources[i]);
+    CHECK(shell_parse_fast(sources[i], length, &limits, &complete) ==
+              SHELL_OK &&
+          complete.count == 3 &&
+          (complete.cmds[1].features & SHELL_FEAT_PIPELINE));
+    limits.max_subcommands = 2;
+    CHECK(shell_parse_fast(sources[i], length, &limits, &prefix) ==
+              SHELL_ETRUNC &&
+          prefix.count == 2 &&
+          prefix.cmds[1].features == complete.cmds[1].features);
+    CHECK(!(complete.cmds[2].features & SHELL_FEAT_PIPELINE));
+  }
+  return true;
+}
+
 static bool diagnostic_completed_heredoc_prefix(void) {
   static const char source[] = "cat <<'Q'\n$X\nQ\ncat <<'R'\n";
   shell_parse_result_t result;
@@ -14371,6 +14491,11 @@ int main(void) {
       {"truncated complete groups only", truncated_complete_groups_only},
       {"truncated complete case clauses only",
        truncated_complete_case_clauses_only},
+      {"truncated pipeline open parent", truncated_pipeline_open_parent},
+      {"truncated pipeline open origin", truncated_pipeline_open_origin},
+      {"truncated pipeline open successor", truncated_pipeline_open_successor},
+      {"truncated pipeline open first range",
+       truncated_pipeline_open_first_range},
       {"diagnostic completed heredoc prefix",
        diagnostic_completed_heredoc_prefix},
       {"diagnostic unfinished heredoc body",
