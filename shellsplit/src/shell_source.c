@@ -510,6 +510,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
    * source of its argv-less header if none follows. */
   bool empty_time = false;
   size_t empty_time_start = 0, empty_time_end = 0;
+  size_t pending_prefix_stage = SIZE_MAX;
   shell_token_t token;
   /* A new header inherits its enclosing group's list role. */
 #define PLACE_IN_LIST(id)                                                      \
@@ -679,9 +680,11 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
          token.type == SHELL_TOKEN_PIPE ||
          token.type == SHELL_TOKEN_PIPE_BOTH || token.type == SHELL_TOKEN_AND ||
          token.type == SHELL_TOKEN_OR)) {
+      bool timed_empty_stage = empty_time;
       FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);
-      if (!newline || current != UINT32_MAX || !continuation) {
+      if (!newline || current != UINT32_MAX || !continuation ||
+          timed_empty_stage) {
         allow_prefix = token.type != SHELL_TOKEN_PIPE &&
                        token.type != SHELL_TOKEN_PIPE_BOTH;
         continuation = token.type == SHELL_TOKEN_PIPE ||
@@ -708,6 +711,7 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
         allow_prefix = false;
         if (prefix.has_modifier && prefix.stage_start > start) {
           covered = prefix.stage_start;
+          pending_prefix_stage = prefix.stage_start;
           if (prefix.time_mode != SHELL_PIPE_TIME_NONE) {
             empty_time = true;
             empty_time_start = start;
@@ -845,7 +849,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
       continuation = false;
       continue;
     }
-    if (structure && inside_case && structure->kind == SHELL_KEYWORD_ESAC) {
+    if (structure && inside_case && structure->kind == SHELL_KEYWORD_ESAC &&
+        !(keyword_end == length && current == UINT32_MAX &&
+          (continuation || pending_prefix_stage == start))) {
       FLUSH_EMPTY_TIME();
       header_finish(collector, current, base + start);
       current = groups[--group_count];
