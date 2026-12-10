@@ -94,7 +94,9 @@ static bool selection_matched_nothing(void) {
   return false;
 }
 
-#define TEST(name) static void test_##name(void)
+/* Keep each graph-heavy case in its own stack frame. Optimized sanitizer
+ * builds can otherwise inline enough cases into main to exceed its stack. */
+#define TEST(name) static __attribute__((noinline)) void test_##name(void)
 #define RUN(name)                                                              \
   if (selected(#name))                                                         \
     do {                                                                       \
