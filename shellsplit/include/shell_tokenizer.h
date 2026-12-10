@@ -224,7 +224,7 @@ typedef enum {
 typedef struct {
   uint32_t max_subcommands; // Max subcommands to return
   /* Strict mode rejects unterminated quotes, substitutions, parentheses,
-   * top-level heredocs, and invalid parameter expansions. A single trailing
+   * unterminated heredocs, and invalid parameter expansions. A single trailing
    * semicolon is accepted as a command-list terminator; trailing pipes and
    * logical operators are not. */
   bool strict_mode;
