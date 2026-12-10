@@ -1347,7 +1347,13 @@ static SHELL_NONNULL(1, 2) bool shell_tokenizer_next_raw(
                         condition.content != state->position + 2 ||
                         condition.after - condition.end > 2};
       state->position = condition.after;
-      state->in_conditional = condition.frame == SHELL_CONDITIONAL_INCOMPLETE;
+      /* Unsupported predicate semantics are independent of whether the
+       * conditional's closing delimiter has been established. An unframed
+       * unsupported expression owns the received tail, not a closed command. */
+      state->in_conditional =
+          condition.frame == SHELL_CONDITIONAL_INCOMPLETE ||
+          (condition.frame == SHELL_CONDITIONAL_UNSUPPORTED &&
+           condition.end == state->length);
       state->conditional_invalid = condition.frame == SHELL_CONDITIONAL_INVALID;
       return shell_token_return_current_group_context(state, token);
     }

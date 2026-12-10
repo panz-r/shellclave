@@ -170,7 +170,8 @@ typedef struct {
    * public iterator or command collector; literal `if` words are no group. */
   int if_group_depth;
   uint8_t group_kinds;      // shell_group_kind_t bitset of enclosing groups
-  bool in_conditional;      // Received unfinished conditional command
+  bool in_conditional;      // Received conditional without a proven closer
+                            // (not a definitive grammar error)
   bool conditional_invalid; // Established conditional grammar error
   bool in_arithmetic;       // Currently in arithmetic expansion
   int arith_depth;          // Arithmetic expansion nesting depth ($((...))
