@@ -308,6 +308,20 @@ static inline size_t shell_source_skip_escaped_line_endings_backward(
   return position;
 }
 
+/* A preframed range may end between the two bytes of a physical line
+ * continuation. Back up over that escape, but not over a literal backslash
+ * from an even run. The caller has established unquoted lexical boundaries;
+ * end is within the immutable source span. */
+static inline size_t shell_source_before_split_continuation(const char *input,
+                                                            size_t length,
+                                                            size_t end) {
+  if (end && end < length && input[end - 1] == '\\' && input[end] == '\n' &&
+      shell_source_skip_escaped_line_endings_backward(input, length, end + 1) <
+          end + 1)
+    return end - 1;
+  return end;
+}
+
 /* Shell lexical processing removes an unquoted backslash-newline before it
  * recognizes the token which follows.  Keep that logical lookahead separate
  * from span handling: every caller still reports and stores offsets in the
