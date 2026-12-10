@@ -20126,11 +20126,11 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
 
 /* A plan is allocation-free: it can also use the published scalar assignments
  * at the graph validation boundary without trusting cached argument bytes. */
-static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
-    dep_for_plan_argument_composition(const dep_token_t *word,
-                                      const dep_loop_variable_view_t *variables,
-                                      bool default_ifs,
-                                      dep_loop_composition_t *plan) {
+static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
+    dep_for_plan_scalar_composition(const dep_token_t *word,
+                                    const dep_loop_variable_view_t *variables,
+                                    bool default_ifs, bool case_word,
+                                    dep_loop_composition_t *plan) {
   *plan = (dep_loop_composition_t){0};
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
@@ -20232,8 +20232,9 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     } else {
       return SHELL_DEP_EPARSE;
     }
-    if (!quote && (!default_ifs || !dep_for_bytes_are_inert_unquoted(
-                                       selected, selected_length)))
+    if (!case_word && !quote &&
+        (!default_ifs ||
+         !dep_for_bytes_are_inert_unquoted(selected, selected_length)))
       return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EPARSE;
     if (!replacement)
@@ -20254,9 +20255,18 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
       !dep_for_decode_composition_literals(word->start, cursor, word->len,
                                            &quote, &quoted_word, &plan->payload,
                                            NULL, NULL) ||
-      quote || (!quoted_word && !plan->payload))
+      quote || (!case_word && !quoted_word && !plan->payload))
     return SHELL_DEP_EPARSE;
   return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
+    dep_for_plan_argument_composition(const dep_token_t *word,
+                                      const dep_loop_variable_view_t *variables,
+                                      bool default_ifs,
+                                      dep_loop_composition_t *plan) {
+  return dep_for_plan_scalar_composition(word, variables, default_ifs, false,
+                                         plan);
 }
 
 static SHELL_NONNULL(1, 2, 3) void dep_for_emit_composed_field(
@@ -24325,7 +24335,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
-/* Admit static literal alternatives and one optional final bare catch-all.
+/* Admit literal alternatives and patterns with one active star.
  * Pattern matching remains shell-local; it never consults the filesystem. */
 static shell_dep_error_t
 dep_sair_case_pattern(const char *source, size_t start, size_t end,
@@ -24335,9 +24345,8 @@ dep_sair_case_pattern(const char *source, size_t start, size_t end,
   if (!length || length > SHELL_CASE_LOCAL_BYTES ||
       !shell_case_pattern_compile(source + start, length, storage, pattern))
     return SHELL_DEP_EUNMODELED;
-  *catchall = length == 1 && source[start] == '*';
-  if (pattern->has_star && !*catchall)
-    return SHELL_DEP_EUNMODELED;
+  *catchall =
+      pattern->has_star && !pattern->prefix_length && !pattern->suffix_length;
   return SHELL_DEP_OK;
 }
 
@@ -24375,6 +24384,23 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
     selector->length = resolved->first_length;
     return SHELL_DEP_OK;
   }
+  if (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE)
+    return status;
+  /* Case selectors expand to one string, even when unquoted. */
+  dep_loop_composition_t plan;
+  status =
+      dep_for_plan_scalar_composition(&word, &variables, true, true, &plan);
+  if (status == SHELL_DEP_OK) {
+    char *bytes = shell_source_scratch_take(plan.payload ? plan.payload : 1);
+    if (!bytes)
+      return SHELL_DEP_EWORKSPACE;
+    char *out = bytes;
+    dep_for_emit_composed_field(&word, &plan, dep_for_copy_composed_field_bytes,
+                                &out);
+    selector->value = bytes;
+    selector->length = plan.payload;
+    return SHELL_DEP_OK;
+  }
   if (!script->allow_abstract ||
       (status != SHELL_DEP_EUNMODELED && status != SHELL_DEP_EPARSE))
     return status;
@@ -24389,18 +24415,17 @@ static shell_dep_error_t dep_sair_case_selector(dep_loop_lowering_t *script,
 /* For an abstract selector, every earlier arm must be proved unequal before a
  * later arm can be selected. A possible equality is not an equality proof. */
 static shell_dep_error_t
-dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
-                     size_t count, size_t owner,
-                     const dep_sair_selector_t *selector, size_t *chosen) {
+dep_sair_case_choose_one(const char *source, const shell_loop_span_t *spans,
+                         size_t count, size_t owner,
+                         const dep_sair_selector_t *selector, size_t *chosen) {
   *chosen = SIZE_MAX;
   bool uncertain = false;
-  bool catchall_seen = false;
   for (size_t i = owner + 1; i < count && spans[i].start < spans[owner].end;
        ++i) {
     const shell_loop_span_t *arm = &spans[i];
     if (arm->kind != SHELL_LOOP_CASE_ARM || arm->case_parent != owner + 1)
       continue;
-    if (!arm->case_terminated || catchall_seen)
+    if (!arm->case_terminated)
       return SHELL_DEP_EUNMODELED;
     bool matches = false;
     bool possible = false;
@@ -24418,17 +24443,22 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
       size_t next =
           shell_source_skip_inline_continuations(source, arm->words_end, end);
       if (catchall) {
-        if (cursor != arm->words_start || next != arm->words_end)
-          return SHELL_DEP_EUNMODELED;
-        catchall_seen = true;
         matches = true;
       } else if (selector->kind == SHELL_SAIR_VALUE_EXACT) {
+        if (pattern.has_star &&
+            (!dep_for_value_is_ascii(selector->value, selector->length) ||
+             !dep_for_value_is_ascii((const char *)storage,
+                                     pattern.prefix_length +
+                                         pattern.suffix_length)))
+          return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                               : SHELL_DEP_EUNMODELED;
         matches |= shell_case_pattern_matches(&pattern, selector->value,
                                               selector->length);
       } else {
-        possible |= shell_test_abstract_may_equal_literal(
-            &selector->constraint, (const char *)storage,
-            pattern.prefix_length);
+        possible |= pattern.has_star ||
+                    shell_test_abstract_may_equal_literal(
+                        &selector->constraint, (const char *)storage,
+                        pattern.prefix_length);
       }
       if (next == arm->words_end)
         break;
@@ -24449,6 +24479,72 @@ dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     return SHELL_DEP_ETRUNC;
   return uncertain ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
+}
+
+/* A finite selector has at most two possible strings. Dispatch each
+ * possible value independently and require the SAME first arm (or no
+ * match). Never publish either witness as the actual selector value.
+ * Bound temporary composition independently of the caller's scalar size. */
+static shell_dep_error_t
+dep_sair_case_choose(const char *source, const shell_loop_span_t *spans,
+                     size_t count, size_t owner,
+                     const dep_sair_selector_t *selector, size_t *chosen) {
+  const shell_test_abstract_constraint_t *c = &selector->constraint;
+  if (selector->kind == SHELL_SAIR_VALUE_EXACT || !c->finite)
+    return dep_sair_case_choose_one(source, spans, count, owner, selector,
+                                    chosen);
+  bool first = true;
+  unsigned seen = 0;
+  for (unsigned state = SHELL_TEST_SCALAR_ABSENT;
+       state <= SHELL_TEST_SCALAR_NONEMPTY; state <<= 1) {
+    if (!(c->finite_states & state))
+      continue;
+    bool alternate;
+    switch (c->transform) {
+    case '+':
+      alternate = state != SHELL_TEST_SCALAR_ABSENT;
+      break;
+    case 'A':
+      alternate = state == SHELL_TEST_SCALAR_NONEMPTY;
+      break;
+    case '-':
+      alternate = state == SHELL_TEST_SCALAR_ABSENT;
+      break;
+    default:
+      return SHELL_DEP_EUNMODELED;
+    }
+    unsigned bit = 1u << alternate;
+    if (seen & bit)
+      continue;
+    seen |= bit;
+    shell_dep_scalar_literal_t pieces[] = {
+        c->prefix, alternate ? c->alternate : (shell_dep_scalar_literal_t){0},
+        c->suffix};
+    char bytes[SHELL_CASE_LOCAL_BYTES];
+    size_t length = 0;
+    for (size_t j = 0; j < sizeof(pieces) / sizeof(pieces[0]); ++j) {
+      if (pieces[j].value_len > sizeof(bytes) - length)
+        return SHELL_DEP_EUNMODELED;
+      if (pieces[j].value_len) {
+        if (!shell_source_work_charge(pieces[j].value_len))
+          return SHELL_DEP_ETRUNC;
+        memcpy(bytes + length, pieces[j].value, pieces[j].value_len);
+        length += pieces[j].value_len;
+      }
+    }
+    dep_sair_selector_t exact = {
+        .value = bytes, .length = length, .kind = SHELL_SAIR_VALUE_EXACT};
+    size_t arm;
+    shell_dep_error_t status =
+        dep_sair_case_choose_one(source, spans, count, owner, &exact, &arm);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (!first && *chosen != arm)
+      return SHELL_DEP_EUNMODELED;
+    *chosen = arm;
+    first = false;
+  }
+  return first ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
 }
 
 static shell_dep_error_t dep_loop_lower_case(dep_loop_lowering_t *script,
@@ -25422,7 +25518,7 @@ dep_discover_values(const char *cmd, size_t length,
           bool catchall;
           if (dep_sair_case_pattern(cmd, cursor, end, storage, &pattern,
                                     &catchall) == SHELL_DEP_OK &&
-              !catchall) {
+              !pattern.has_star) {
             shell_test_value_t literal;
             if (shell_test_prepare_value(cmd + cursor, end - cursor, &literal))
               dep_discover_equality(&selector, &literal, discovery);
@@ -29694,6 +29790,7 @@ static void dep_sair_validate_fragment(const char *bytes, size_t length,
 static bool dep_sair_validate_value(const char *source,
                                     const shell_sair_operation_t *op,
                                     const dep_loop_variable_view_t *variables,
+                                    bool case_word,
                                     dep_sair_selector_t *selector) {
   dep_token_t word = {source + op->source_offset, op->source_length};
   *selector = (dep_sair_selector_t){
@@ -29716,8 +29813,8 @@ static bool dep_sair_validate_value(const char *source,
            check.matches && decoded == op->value_len;
   }
   dep_loop_composition_t plan;
-  if (dep_for_plan_argument_composition(&word, variables, true, &plan) !=
-      SHELL_DEP_OK)
+  if (dep_for_plan_scalar_composition(&word, variables, true, case_word,
+                                      &plan) != SHELL_DEP_OK)
     return false;
   dep_for_emit_composed_field(&word, &plan, dep_sair_validate_fragment, &check);
   return check.matches && check.position == op->value_len;
@@ -29912,10 +30009,13 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
       break;
     case SHELL_SAIR_VALUE_COMPOSITION: {
       dep_sair_selector_t selector;
+      bool case_word =
+          i + 1 < graph->sair_operation_count &&
+          graph->sair_operations[i + 1].kind == SHELL_SAIR_CASE_SELECTION;
       ok &= !op->index && !op->detail &&
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
             dep_sair_validate_value(graph->sair_source, op, &variable_view,
-                                    &selector);
+                                    case_word, &selector);
       break;
     }
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
@@ -30016,7 +30116,7 @@ static void dep_validate_sair_operations(const shell_dep_graph_t *graph,
                 spans[owner].words_end - spans[owner].words_start &&
             dep_sair_validate_case_reads(graph, i - 1) &&
             dep_sair_validate_value(graph->sair_source, value, &variable_view,
-                                    &selector) &&
+                                    true, &selector) &&
             dep_sair_case_choose(graph->sair_source, spans, span_count, owner,
                                  &selector, &chosen) == SHELL_DEP_OK &&
             op->index == (chosen == SIZE_MAX ? SHELL_SAIR_NO_SELECTION

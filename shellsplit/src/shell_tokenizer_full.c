@@ -4143,9 +4143,10 @@ static shell_error_t shell_list_validate_substitutions(
           span->body_end = token.position;
           span->end = cases.closed_case ? token.position
                                         : token.position + token.length;
-          span->case_terminated = cases.case_terminator && token.length == 2 &&
-                                  input[token.position] == ';' &&
-                                  input[token.position + 1] == ';';
+          span->case_terminated = cases.closed_case ||
+                                  (cases.case_terminator && token.length == 2 &&
+                                   input[token.position] == ';' &&
+                                   input[token.position + 1] == ';');
           loops->arm_indices[owner] = SIZE_MAX;
         }
         if (cases.closed_case) {

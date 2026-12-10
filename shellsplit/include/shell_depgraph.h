@@ -1651,12 +1651,12 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
 /* Opt in to bounded SAIR analysis with explicit entry scalar facts. This
  * admits stable simple-command lists and their mixtures with explicit for,
  * while/until and if/elif/else compounds within the limits for loop lowering.
- * This entry-aware path also admits literal case dispatch: every arm must use
- * static literal alternatives and end with `;;`; the final arm may instead be
- * a bare `*`. Dynamic patterns and fallthrough remain unsupported. The caller
- * must establish case-sensitive matching with `nocasematch` disabled. Exact
- * selector compositions are supported; the abstract entry point also accepts
- * a selector when exclusions prove a unique arm. Uncertain selection returns
+ * This entry-aware path admits literal case alternatives and patterns with one
+ * active star after collapsing adjacent stars. A star with literal flanks
+ * requires ASCII pattern and selector bytes. The first matching arm wins,
+ * and the final arm may omit `;;`. Dynamic patterns and fallthrough remain
+ * unsupported. The caller must disable `nocasematch`. Case selectors expand
+ * without field splitting or pathname expansion. Uncertain selection returns
  * SHELL_DEP_EUNMODELED. The retained SAIR operation sequence includes scalar
  * reads and case selection even when the selected arm is empty or no arm
  * matches. Source-only graph construction does not lower case. Command anomaly
@@ -1722,8 +1722,11 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * results with unknown operand bytes. The per-command masks above identify the
  * unavailable argument bytes (including any heuristic pathname-shaped data).
  * No concrete anomaly signature is available for those graphs. Abstract
- * case selectors may retain unknown bytes when every earlier literal is
- * proved unequal; SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
+ * case selectors may retain unknown bytes when earlier patterns are excluded
+ * or when all feasible finite values select the same arm or all miss. A
+ * finite selector has at most two values of up to 256 bytes each. A literal
+ * exclusion does not rule out a wildcard pattern.
+ * SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
  * non-command values, not abstract argv. Command-only signatures can
  * still be concrete. All entry
  * fact, workspace, failure and executor contracts of the exact API apply. */
