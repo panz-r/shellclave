@@ -1698,6 +1698,28 @@ shell_dep_error_t shell_dep_graph_parse_entry_partition_pair(
     shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
     size_t *case_count) SHELL_NONNULL(1, 4, 7, 8, 9);
 
+/* Opt-in partition variants: every alternative must establish reached
+ * commands and dependencies. Individual graphs may carry
+ * SHELL_DEP_STATUS_ABSTRACT_ARGV.
+ * The result is exhaustive under the supplied facts, not an exact argv trace
+ * where that bit is set. The exact partition APIs retain their old contracts.
+ * No source-only fallback, no partial set on failure. */
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count, const char *name,
+    uint32_t name_len,
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_MAX_PARTITIONS],
+    size_t *case_count) SHELL_NONNULL(1, 4, 7, 9, 10);
+
+shell_dep_error_t shell_dep_graph_parse_abstract_entry_partition_pair(
+    const char *cmd, size_t cmd_len, const char *initial_cwd,
+    const shell_dep_limits_t limits[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
+    const shell_dep_entry_scalar_t *entry, size_t entry_count,
+    const shell_dep_entry_partition_key_t keys[2],
+    shell_dep_entry_partition_t cases[SHELL_DEP_ENTRY_PAIR_MAX_PARTITIONS],
+    size_t *case_count) SHELL_NONNULL(1, 4, 7, 8, 9);
+
 /* Build from the unchanged strict result of shell_parse_fast(), or the
  * qualified prefix result of shell_parse_draft(). cmd and cmd_len must be
  * exactly the immutable source span described by fast. Supplying different
