@@ -75,8 +75,8 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_signed_numeric.txt
   sair_star_guards.txt
   sair_unknown_conditional_reads.txt
+  sair_unknown_slice_guard.txt
   sair_unknown_transform_guard.txt
-  sair_zero_slice.txt
   select_loop.txt
   tab_heredoc.txt
   tokenizer_deferred_gaps.txt

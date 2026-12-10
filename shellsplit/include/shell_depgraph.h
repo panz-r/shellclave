@@ -1547,7 +1547,8 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * the caller must establish the executor contract (ordinary scalar variables,
  * default IFS, stable command lookup and no unmodeled shell option/trap
  * effects). A reached guard must have a proved outcome. Counted scalar tests
- * can compare signed decimal operands and evaluate quoted scalar transforms.
+ * can compare signed decimal operands and evaluate quoted default, alternate,
+ * trim and substring expansions.
  * A separate source-static grammar admits pure scalar groups and Boolean
  * predicates without filesystem, descriptor or terminal tests. Missing
  * ordinary argument values fail closed unless every represented scalar state

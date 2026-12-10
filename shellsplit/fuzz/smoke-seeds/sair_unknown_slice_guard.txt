@@ -1,0 +1,1 @@
+if test -n "${MODE: -2:1}"; then cat p/yes; else cat p/no; fi

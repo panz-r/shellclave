@@ -1718,6 +1718,104 @@ bool compound_read_mutations(arena &workspace) {
   return true;
 }
 
+bool dynamic_entry_guards(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  struct fixture {
+    const char *guard, *value, *selected;
+    shell_dep_scalar_fact_kind_t kind;
+    std::vector<std::string> argv;
+    std::vector<std::pair<size_t, std::string>> reads;
+  };
+  const fixture cases[] = {
+      {"test \"${MODE:0:-1}\" = buil",
+       "build",
+       "p/yes",
+       SHELL_DEP_SCALAR_EXACT,
+       {"test", "buil", "=", "buil"},
+       {{0, "MODE"}}},
+  };
+  for (const auto &f : cases) {
+    const std::string source =
+        std::string("if ") + f.guard + "; then cat p/yes; else cat p/no; fi";
+    shell_dep_entry_scalar_t facts[] = {
+        {"MODE", f.value, 4,
+         static_cast<uint32_t>(f.value ? strlen(f.value) : 0), f.kind},
+        {"REGION", nullptr, 6, 0, SHELL_DEP_SCALAR_PRESENT}};
+    size_t stages;
+    projection actual;
+    const std::vector<std::vector<std::string>> expected = {
+        f.argv, {"cat", f.selected}};
+    if (shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                       "/workspace", &limits, facts, 2, &graph,
+                                       &ir) != SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid ||
+        !inspect_ir(source.data(), source.size(), graph, ir, stages) ||
+        stages != 2 || !project(graph, &ir, actual) ||
+        actual.argv != expected || actual.reads != f.reads)
+      return fail("dynamic recursive entry predicate", source);
+    sequences derived, standalone;
+    if (from_ir(source.data(), source.size(), ir, nullptr, derived) !=
+            SHELL_PROCESS_OK ||
+        shell_build_anomaly_netseqs_with_entry_scalars(
+            source.data(), source.size(), nullptr, facts, 2, &standalone.raw,
+            &standalone.typed, &standalone.count) != SHELL_PROCESS_OK ||
+        !derived.same(standalone) || !derived.matches_argv(expected))
+      return fail("dynamic entry predicate anomaly agreement", source);
+  }
+  for (const std::string guard :
+       {"test -n \"${MODE:1}\"", "test -n \"${MODE: -2:1}\"",
+        "test -n \"${MODE:0:-1}\"", "test \"${MODE: +1:+2}\" = b"}) {
+    const std::string source =
+        "if " + guard + "; then cat p/yes; else cat p/no; fi";
+    shell_dep_entry_analysis_t analysis = SHELL_DEP_ENTRY_NONE;
+    if (shell_dep_graph_parse_entry_or_source(
+            source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+            &graph, &analysis) != SHELL_DEP_OK ||
+        analysis != SHELL_DEP_ENTRY_SOURCE_ONLY ||
+        !shell_dep_graph_validate(&graph).valid || graph.entry_scalars ||
+        graph.scalar_assignments)
+      return fail("unknown slice guard fallback", source);
+    bool yes = false, no = false;
+    unsigned reads = 0;
+    for (uint32_t n = 0; n < graph.node_count; ++n) {
+      const auto &node = graph.nodes[n];
+      if (node.execution_ordinal)
+        return fail("fallback invented replay", source);
+      if (node.type == SHELL_NODE_DOC && node.doc.kind == SHELL_DOC_FILE) {
+        yes |= node.doc.path_len == 5 && !memcmp(node.doc.path, "p/yes", 5);
+        no |= node.doc.path_len == 4 && !memcmp(node.doc.path, "p/no", 4);
+      }
+    }
+    for (uint32_t e = 0; e < graph.edge_count; ++e)
+      if (graph.edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ) {
+        const auto &doc = graph.nodes[graph.edges[e].from].doc;
+        if (doc.name_len != 4 || memcmp(doc.name, "MODE", 4))
+          return fail("fallback slice read identity", source);
+        ++reads;
+      }
+    if (!yes || !no || reads != 1)
+      return fail("unknown slice coverage", source);
+  }
+  for (const std::string guard :
+       {"test -n \"${MODE:1+1}\"", "test -n \"${MODE:01}\"",
+        "test -n \"${MODE:2:-4}\""}) {
+    const std::string source =
+        "if " + guard + "; then cat p/yes; else cat p/no; fi";
+    shell_dep_entry_scalar_t fact = {"MODE", "build", 4, 5,
+                                     SHELL_DEP_SCALAR_EXACT};
+    if (shell_dep_graph_parse_entry_ir(source.data(), source.size(),
+                                       "/workspace", &limits, &fact, 1, &graph,
+                                       &ir) == SHELL_DEP_OK ||
+        graph.node_count || graph.edge_count || graph.entry_scalars || ir.count)
+      return fail("unsafe recursive or slice grammar admitted", source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -1730,7 +1828,7 @@ int main() {
       !fallback_presence(workspace) ||
       !static_predicate_rejections(workspace) || !entry_partition_pairs() ||
       !transformed_entry_guards(workspace) ||
-      !compound_read_mutations(workspace))
+      !compound_read_mutations(workspace) || !dynamic_entry_guards(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
