@@ -21791,6 +21791,26 @@ TEST(validation_numeric_direct_reads_despite_uncertainty) {
   pass_count++;
 }
 
+/* Removing both the graph occurrence and its matching SAIR record must
+ * not hide a reached command in an otherwise well-formed lowered list. */
+TEST(validation_rejects_missing_lowered_list_command) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for x in a; do cat; cat; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.sair_operation_count == 3);
+  int second = find_nth_cmd(&graph, 1);
+  ASSERT(second >= 0);
+  ASSERT(graph.sair_operations[2].kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+         graph.sair_operations[2].index == (uint32_t)second);
+  round8_remove_node(&graph, (uint32_t)second);
+  --graph.sair_operation_count;
+  shell_dep_graph_validation_t validation = shell_dep_graph_validate(&graph);
+  ASSERT(!validation.valid && validation.error_count != 0);
+  ASSERT(strstr(validation.errors[0].msg,
+                "SAIR journal does not follow source lists") != NULL);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21798,6 +21818,7 @@ int main(int argc, char **argv) {
   printf("Running depgraph tests...\n\n");
 
   printf("Basic Commands:\n");
+  RUN(validation_rejects_missing_lowered_list_command);
   RUN(validation_compound_initial_file_independent);
   RUN(validation_static_total_predicates_preserve_file_inventory);
   RUN(validation_reuses_conditional_node_grammar);
