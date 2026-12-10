@@ -114,8 +114,19 @@ bool shell_test_is_pure_scalar(const shell_test_program_t *program)
     SHELL_NONNULL(1);
 /* Prove a certain pure grammar with abstract string data operands. Masks
  * index program words, not command tokens. Unknown operand bytes are never
- * installed as static strings. Numeric/lookup/grammar roles cannot consume
- * abstract data. A non-unique or erroneous result is not a guard proof. */
+ * installed as static strings. Lookup/grammar roles cannot consume abstract
+ * data; numeric roles require exact outputs in every feasible category. A
+ * non-unique or erroneous result is not a guard proof. */
+/* Exact *outputs* for individual scalar categories. Never substitute a
+ * representative nonempty input. The byte cap keeps refinement independent
+ * of the size of an environment value, including in graph validation. */
+enum { SHELL_TEST_CATEGORY_VALUE_BYTES = 256 };
+typedef struct {
+  unsigned states;
+  uint16_t lengths[3];
+  char bytes[3][SHELL_TEST_CATEGORY_VALUE_BYTES];
+} shell_test_category_values_t;
+
 typedef struct {
   const void *identity; /* Same current scalar, not just the same fact kind. */
   shell_dep_scalar_literal_t prefix, suffix;
@@ -138,6 +149,7 @@ typedef struct {
   /* Identical complete, total, side-effect-free multi-fragment expressions
    * at the same scalar state have identical output, even without facts. */
   shell_dep_scalar_literal_t stable_word;
+  shell_test_category_values_t category_values;
 } shell_test_abstract_constraint_t;
 enum {
   SHELL_TEST_SCALAR_ABSENT = 1u,

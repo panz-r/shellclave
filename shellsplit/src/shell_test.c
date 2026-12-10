@@ -930,7 +930,7 @@ static bool pure_scalar_data(const shell_test_value_t *word) {
 }
 
 static bool pure_scalar_program(const shell_test_program_t *program,
-                                uint64_t abstract) {
+                                uint64_t abstract, uint64_t finite_numeric) {
   if (program->uncertain || program->proven_error)
     return false;
   uint64_t used = 0;
@@ -967,10 +967,19 @@ static bool pure_scalar_program(const shell_test_program_t *program,
 #define SCALAR_NUMERIC(kind, spelling) case TEST_NUMERIC_##kind:
       SHELL_NUMERIC_COMPARISONS(SCALAR_NUMERIC)
 #undef SCALAR_NUMERIC
-      if (!pure_scalar_data(&program->words[n.left]) ||
-          !pure_scalar_data(&program->words[n.right]))
-        return false;
-      break;
+      {
+        uint16_t operands[] = {n.left, n.right};
+        for (unsigned j = 0; j < 2; ++j) {
+          uint64_t bit = UINT64_C(1) << operands[j];
+          if (abstract & bit) {
+            if (!(finite_numeric & bit))
+              return false;
+            used |= bit;
+          } else if (!pure_scalar_data(&program->words[operands[j]]))
+            return false;
+        }
+        break;
+      }
     case TEST_FALSE:
     case TEST_TRUE:
     case TEST_NOT:
@@ -985,7 +994,7 @@ static bool pure_scalar_program(const shell_test_program_t *program,
 }
 
 bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
-  return pure_scalar_program(program, 0);
+  return pure_scalar_program(program, 0, 0);
 }
 
 /* Presence leaves in an admitted predicate read the same stable scalar state.
@@ -1054,7 +1063,8 @@ static unsigned test_evaluate_correlated_states(
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
   unsigned initial =
       evaluate(program, lookup, context, results, nonempty, constraints);
-  if (initial != (SHELL_TEST_FALSE | SHELL_TEST_TRUE))
+  if (initial == SHELL_TEST_TRUE || initial == SHELL_TEST_FALSE ||
+      initial == SHELL_TEST_ERROR_RESULT)
     return initial;
   test_correlated_state_t state = {.lookup = lookup, .context = context};
   shell_test_observe_presence(program, test_correlated_state_collect, &state);
@@ -1088,17 +1098,36 @@ static unsigned test_evaluate_correlated_states(
     if (!shell_source_work_charge(program->count))
       return SHELL_TEST_ERROR_RESULT;
     shell_test_abstract_constraint_t refined[SHELL_DEP_MAX_TOKENS];
+    shell_test_value_t words[SHELL_DEP_MAX_TOKENS];
+    shell_test_program_t selected_program = *program;
     if (constraints) {
       memcpy(refined, constraints, program->word_count * sizeof(*refined));
+      memcpy(words, program->words, program->word_count * sizeof(*words));
+      selected_program.words = words;
       for (unsigned w = 0; w < program->word_count; ++w)
         if (axis_of[w]) {
           refined[w].scalar_states = state.axes[axis_of[w] - 1].selected;
           if (refined[w].finite)
             refined[w].finite_states = refined[w].scalar_states;
+          const shell_test_category_values_t *v =
+              &constraints[w].category_values;
+          if (!words[w].known && (v->states & refined[w].scalar_states)) {
+            unsigned slot =
+                refined[w].scalar_states == SHELL_TEST_SCALAR_ABSENT  ? 0u
+                : refined[w].scalar_states == SHELL_TEST_SCALAR_EMPTY ? 1u
+                                                                      : 2u;
+            if (!shell_source_work_charge(v->lengths[slot]))
+              return SHELL_TEST_ERROR_RESULT;
+            /* These are exact OUTPUT bytes for the selected category,
+             * not a concrete witness for its unknown input. The already
+             * established grammar is never reparsed using these bytes. */
+            shell_test_set_value(&words[w], v->bytes[slot], v->lengths[slot]);
+          }
         }
     }
-    outcomes |= evaluate(program, test_correlated_state_lookup, &state, results,
-                         nonempty, constraints ? refined : NULL);
+    outcomes |=
+        evaluate(&selected_program, test_correlated_state_lookup, &state,
+                 results, nonempty, constraints ? refined : NULL);
     if (shell_source_work_exhausted())
       return SHELL_TEST_ERROR_RESULT;
     if (outcomes & SHELL_TEST_ERROR_RESULT || outcomes == 3u)
@@ -1110,7 +1139,7 @@ static unsigned test_evaluate_correlated_states(
 unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
                                             shell_test_lookup_t lookup,
                                             void *context) {
-  if (!pure_scalar_program(program, 0))
+  if (!pure_scalar_program(program, 0, 0))
     return SHELL_TEST_ERROR_RESULT;
   return test_evaluate_correlated_states(program, 0, NULL, lookup, context);
 }
@@ -1119,9 +1148,20 @@ unsigned shell_test_evaluate_abstract(
     const shell_test_program_t *program, uint64_t abstract, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
     shell_test_lookup_t lookup, void *context) {
-  if (!abstract || (nonempty & ~abstract) ||
-      (abstract >> program->word_count) ||
-      !pure_scalar_program(program, abstract))
+  if (!abstract || (nonempty & ~abstract) || (abstract >> program->word_count))
+    return SHELL_TEST_ERROR_RESULT;
+  /* Numeric operands need complete category projections. A nonnumeric
+   * output in any feasible category is still an argument error, never a
+   * false predicate. Only the existing fixed grammar can consume them. */
+  uint64_t finite_numeric = 0;
+  for (unsigned w = 0; w < program->word_count; ++w) {
+    uint64_t bit = UINT64_C(1) << w;
+    const shell_test_abstract_constraint_t *c = &constraints[w];
+    if ((abstract & bit) && c->scalar_states &&
+        c->category_values.states == c->scalar_states)
+      finite_numeric |= bit;
+  }
+  if (!pure_scalar_program(program, abstract, finite_numeric))
     return SHELL_TEST_ERROR_RESULT;
   return test_evaluate_correlated_states(program, nonempty, constraints, lookup,
                                          context);
