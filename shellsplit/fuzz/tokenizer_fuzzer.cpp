@@ -10501,24 +10501,75 @@ static int test_draft_source(const char *source, size_t length) {
       fprintf(stderr, "draft replay invariant: status=%d/%d length=%zu\n",
               status, replay_status, length);
   }
+  /* A larger scratch arena can remove a resource refusal, but it cannot
+   * change an already classified source or its retained records. Run this
+   * replay independently of the default-scratch, different-address replay.
+   * Compare only when neither operation exhausted its resources. */
+  if (valid && status != SHELL_SOURCE_TRUNCATED) {
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    if (!fuzz_source_limits(length, &limits)) {
+      free(draft);
+      return 1;
+    }
+    std::unique_ptr<shell_source_result_t> replayed(new shell_source_result_t);
+    shell_source_status_t replay_status =
+        shell_parse_draft(copy.get(), length, &limits, replayed.get());
+    valid = draft_records_valid(copy.get(), length, replay_status, *replayed) &&
+            !memcmp(source, copy.get(), length) &&
+            (replay_status == SHELL_SOURCE_TRUNCATED ||
+             (status == replay_status &&
+              draft_replay_equal(source, *draft, *replayed)));
+    if (!valid)
+      fprintf(stderr, "draft workspace invariant: status=%d/%d length=%zu\n",
+              status, replay_status, length);
+  }
   if (valid && draft->prefix_length) {
+    /* The published prefix is an independent span. Do not let strict parsing
+     * read bytes from the unfinished tail, even when they happen to be valid
+     * source memory at the original address. */
+    std::unique_ptr<char[]> prefix(new char[draft->prefix_length]);
+    memcpy(prefix.get(), source, draft->prefix_length);
     shell_parse_result_t strict = {};
     shell_limits_t limits = SHELL_LIMITS_DEFAULT;
     limits.strict_mode = true;
-    valid = shell_parse_fast(source, draft->prefix_length, &limits, &strict) ==
-                SHELL_OK &&
+    valid = shell_parse_fast(prefix.get(), draft->prefix_length, &limits,
+                             &strict) == SHELL_OK &&
             shellsplit_test_parse_equal(&strict, &draft->prefix);
+    if (!valid)
+      fprintf(stderr, "draft strict prefix invariant: %u/%zu\n",
+              draft->prefix_length, length);
+  }
+  /* A proven grammar error must not be accepted by strict parsing. Do not
+   * impose the converse: strict failure can mean unsupported syntax or a
+   * resource limit, not a proven grammar error. */
+  if (valid && status == SHELL_SOURCE_INVALID) {
+    shell_parse_result_t strict = {};
+    shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+    limits.strict_mode = true;
+    valid = shell_parse_fast(copy.get(), length, &limits, &strict) != SHELL_OK;
+    if (!valid)
+      fprintf(stderr, "strict parser accepted INVALID draft: length=%zu\n",
+              length);
   }
   /* A complete source is an append-repair witness for every proper byte
    * prefix. INVALID on a prefix contradicts that witness. Do not require
    * INCOMPLETE specifically: a prefix may itself be complete, unsupported,
-   * or exceed a resource limit. Bound the number of extra parses per input. */
+   * or exceed a resource limit. Exhaust short inputs; sample distinct cuts
+   * for longer ones to keep the extra parsing work bounded. */
   if (valid && status == SHELL_SOURCE_COMPLETE && length > 1) {
+    constexpr size_t exhaustive_limit = 16;
     size_t hash = 0;
     for (size_t i = 0; i < length; ++i)
       hash = hash * 33u + static_cast<unsigned char>(source[i]);
-    const size_t cuts[] = {length / 2, length - 1, 1 + hash % (length - 1)};
-    for (size_t cut : cuts) {
+    const size_t sampled[] = {1, length / 2, length - 1,
+                              1 + hash % (length - 1)};
+    const bool exhaustive = length <= exhaustive_limit;
+    const size_t count =
+        exhaustive ? length - 1 : sizeof(sampled) / sizeof(sampled[0]);
+    for (size_t i = 0; i < count; ++i) {
+      const size_t cut = exhaustive ? i + 1 : sampled[i];
+      if (!exhaustive && std::find(sampled, sampled + i, cut) != sampled + i)
+        continue;
       /* Do not leave the suffix readable: it could hide a lookahead bug. */
       std::unique_ptr<char[]> received(new char[cut]);
       memcpy(received.get(), source, cut);
