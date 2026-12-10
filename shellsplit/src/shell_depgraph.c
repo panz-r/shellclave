@@ -5667,10 +5667,23 @@ typedef struct {
   const shell_dep_word_value_t *value;
 } dep_loop_cached_word_t;
 
+enum { DEP_LOOP_WORD_FRAGMENT_LIMIT = 16, DEP_LOOP_RECENT_ARGUMENTS = 16 };
+_Static_assert(SHELL_MAX_GROUPS <= UINT8_MAX,
+               "loop variable slots fit byte indices");
+typedef struct {
+  dep_token_t word;
+  const shell_dep_word_value_t *value;
+  uintptr_t bindings[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  uint8_t slots[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  uint8_t count;
+  bool default_ifs;
+} dep_loop_recent_argument_t;
+
 typedef struct {
   shell_avl_node_t index[DEP_LOOP_WORD_CACHE_CAPACITY];
   dep_loop_cached_word_t words[DEP_LOOP_WORD_CACHE_CAPACITY];
   uint32_t count, root;
+  dep_loop_recent_argument_t recent[DEP_LOOP_RECENT_ARGUMENTS];
 } dep_loop_word_cache_t;
 
 /* The effective-route pass needs the final descriptor view for every graph
@@ -19675,7 +19688,7 @@ static SHELL_NONNULL(1, 2) const dep_loop_variable_t
  * are interpreted as source. Only proved constant arithmetic is allowed.
  * ANSI-C fragments mixed with expansions and locale-translated quotes
  * remain outside this subset. */
-enum { DEP_LOOP_WORD_FRAGMENT_LIMIT = 16, DEP_LOOP_WORD_MATCH_LIMIT = 64 };
+enum { DEP_LOOP_WORD_MATCH_LIMIT = 64 };
 
 typedef struct {
   const char *replacement;
@@ -19687,6 +19700,7 @@ typedef struct {
   const char *values[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   size_t lengths[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   uintptr_t identities[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  uint8_t slots[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   /* Numeric expansions have a small owned decimal representation. Other
    * transforms borrow a contiguous slice of the binding or source. */
   char decimal[DEP_LOOP_WORD_FRAGMENT_LIMIT][3 * sizeof(uint64_t) + 2];
@@ -20153,6 +20167,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     size_t selected_length, emitted_length = 0;
     bool replacement = false;
     uintptr_t identity;
+    uint8_t slot = UINT8_MAX;
     char *decimal = plan->decimal[plan->count];
     if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
       dep_loop_parameter_t selection;
@@ -20184,6 +20199,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
         selected = binding->word.first;
         selected_length = binding->word.first_length;
         identity = (uintptr_t)binding;
+        if (variable->kind == SHELL_DEP_SCALAR_EXACT)
+          slot = (uint8_t)(variable - variables->values);
         if (selection.op == 'R') {
           if (variable->kind != SHELL_DEP_SCALAR_EXACT || !selected)
             return SHELL_DEP_EPARSE;
@@ -20247,6 +20264,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     plan->values[i] = selected;
     plan->lengths[i] = selected_length;
     plan->identities[i] = identity;
+    plan->slots[i] = slot;
     cursor = parameter.after;
   }
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
@@ -20303,6 +20321,33 @@ static SHELL_NONNULL(1, 3) void dep_for_copy_composed_field_bytes(
   *out += length;
 }
 
+static dep_loop_recent_argument_t *
+dep_loop_recent_argument(dep_loop_word_cache_t *cache,
+                         const dep_token_t *word) {
+  return &cache->recent[(uintptr_t)word->start % DEP_LOOP_RECENT_ARGUMENTS];
+}
+
+/* Only exact, immutable bindings can reuse a materialized value. */
+static void dep_loop_remember_argument(dep_loop_word_cache_t *cache,
+                                       const dep_token_t *word,
+                                       bool default_ifs, size_t count,
+                                       const uintptr_t *bindings,
+                                       const uint8_t *slots,
+                                       const shell_dep_word_value_t *value) {
+  if (!cache)
+    return;
+  for (size_t i = 0; i < count; ++i)
+    if (slots[i] == UINT8_MAX)
+      return;
+  dep_loop_recent_argument_t *entry = dep_loop_recent_argument(cache, word);
+  entry->word = *word;
+  entry->default_ifs = default_ifs;
+  entry->count = (uint8_t)count;
+  entry->value = value;
+  memcpy(entry->bindings, bindings, count * sizeof(*bindings));
+  memcpy(entry->slots, slots, count * sizeof(*slots));
+}
+
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_resolve_composed_argument(const dep_token_t *word,
                                       const dep_loop_variable_view_t *variables,
@@ -20328,6 +20373,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     cached = &cache->words[match - 1];
     if (match != candidate) {
       *value = cached->value;
+      dep_loop_remember_argument(cache, word, default_ifs, plan.count,
+                                 plan.identities, plan.slots, *value);
       return SHELL_DEP_OK;
     }
     uintptr_t *stored = shell_source_scratch_take_array(
@@ -20354,6 +20401,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   if (cached)
     cached->value = entry;
   *value = entry;
+  dep_loop_remember_argument(cache, word, default_ifs, plan.count,
+                             plan.identities, plan.slots, entry);
   return SHELL_DEP_OK;
 }
 
@@ -20369,6 +20418,26 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                    bool default_ifs,
                                    dep_loop_word_cache_t *cache,
                                    const shell_dep_word_value_t **value) {
+  if (cache) {
+    const dep_loop_recent_argument_t *entry =
+        dep_loop_recent_argument(cache, word);
+    if (entry->word.start == word->start && entry->word.len == word->len &&
+        entry->default_ifs == default_ifs) {
+      size_t i = 0;
+      for (; i < entry->count; ++i) {
+        const dep_loop_variable_t *variable =
+            &variables->values[entry->slots[i]];
+        if (variable->kind != SHELL_DEP_SCALAR_EXACT ||
+            (uintptr_t)variable->value != entry->bindings[i])
+          break;
+      }
+      if (i == entry->count) {
+        *value = entry->value;
+        return SHELL_DEP_OK;
+      }
+    }
+    DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_ARGUMENT_PREPARATION);
+  }
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t parameter, extra;
   const char *name;
@@ -20413,8 +20482,14 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     return SHELL_DEP_EPARSE;
   }
   /* The same binding can supply many arguments and iterations. */
+  uintptr_t identity = (uintptr_t)binding;
+  uint8_t slot = variable->kind == SHELL_DEP_SCALAR_EXACT
+                     ? (uint8_t)(variable - variables->values)
+                     : UINT8_MAX;
   if (!quoted || (!prefix && !suffix)) {
     *value = &binding->word;
+    dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
+                               *value);
     return SHELL_DEP_OK;
   }
   dep_loop_cached_word_t *cached = NULL;
@@ -20436,6 +20511,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     cached = &cache->words[match - 1];
     if (match != candidate) {
       *value = cached->value;
+      dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
+                                 *value);
       return SHELL_DEP_OK;
     }
     cached->key = lookup.key;
@@ -20463,6 +20540,8 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   if (cached)
     cached->value = entry;
   *value = entry;
+  dep_loop_remember_argument(cache, word, default_ifs, 1, &identity, &slot,
+                             entry);
   return SHELL_DEP_OK;
 }
 
@@ -25005,6 +25084,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   if (normalized_length == SIZE_MAX)
     return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
   workspace->loop_words.count = workspace->loop_words.root = 0;
+  memset(workspace->loop_words.recent, 0, sizeof(workspace->loop_words.recent));
   dep_loop_segment_analysis_t build = {
       .script = &script,
       .initial_cwd = normalized_cwd,
