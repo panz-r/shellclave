@@ -29403,6 +29403,7 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
         !index->command_assignment[i] && !index->unowned_assignment &&
         !(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC);
     if (compound) {
+      DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_COMPOUND_READ_CHECK);
       if (i == entry_command && !cmd->has_redirections && !cmd->group_depth &&
           !index->command_assignment[i] && !index->unowned_assignment &&
           !(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC)) {
