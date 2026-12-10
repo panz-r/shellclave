@@ -796,12 +796,13 @@ static SHELL_NONNULL(1, 2) literal_rope_t
         parser->input[start] == '\n')
       break;
     if (compound) {
-      /* A final escape may still disappear with an appended LF. It has not
-       * committed an ordinary word after the compound's closing delimiter. */
-      parser->status =
-          start + 1 == parser->length && parser->input[start] == '\\'
-              ? SHELL_HEREDOC_WORD_INCOMPLETE
-              : SHELL_HEREDOC_WORD_INVALID;
+      /* A descriptor prefix or final escape can still precede a redirect. */
+      size_t diagnostic;
+      parser->status = shell_source_pending_fd_prefix(
+                           parser->input, start, parser->length, &diagnostic) !=
+                               SHELL_SOURCE_FD_PREFIX_NONE
+                           ? SHELL_HEREDOC_WORD_INCOMPLETE
+                           : SHELL_HEREDOC_WORD_INVALID;
       break;
     }
     literal_word_t word = literal_word(parser, '\0', false, false,
@@ -925,10 +926,19 @@ static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
          parser->input[parser->position] == '\n'))
       stage.any = true;
     if (!stage.any) {
-      if (parser->status == SHELL_HEREDOC_WORD_COMPLETE)
-        parser->status = parser->position == parser->length
-                             ? SHELL_HEREDOC_WORD_INCOMPLETE
-                             : SHELL_HEREDOC_WORD_INVALID;
+      if (parser->status == SHELL_HEREDOC_WORD_COMPLETE) {
+        bool pending = parser->position == parser->length;
+        if (!pending && parser->input[parser->position] == '&') {
+          /* An isolated ampersand can still become a combined redirector. */
+          size_t following = shell_source_logical_following(
+              parser->input, parser->length, parser->position);
+          pending =
+              following == parser->length || (following + 1 == parser->length &&
+                                              parser->input[following] == '\\');
+        }
+        parser->status = pending ? SHELL_HEREDOC_WORD_INCOMPLETE
+                                 : SHELL_HEREDOC_WORD_INVALID;
+      }
       break;
     }
     literal_join(&result, stage);

@@ -6647,6 +6647,75 @@ static void source_appendable_loop_and_if_markers(void) {
   }
 }
 
+/* The delimiter-only grammar needs the same provisional redirector
+ * boundaries as the main list parser, without inventing a typed redirect. */
+static void source_appendable_literal_redirectors(void) {
+  static const struct {
+    const char *received, *append;
+  } cases[] = {
+      {"cat << $( : | &", ">x )\n$(: | &> x)\n"},
+      {"cat << $( &\\", "\n>x )\n$(&> x)\n"},
+      {"cat << $( : && &\\\n", ">x )\n$(: && &> x)\n"},
+      {"cat << $( ( : ) 2", ">x )\n$( ( : ) 2> x)\n"},
+      {"cat << $( ( : ) 2\\", "\n>x )\n$( ( : ) 2> x)\n"},
+      {"cat << $( ( : ) {fd}", ">x )\n$( ( : ) {fd}> x)\n"},
+      {"cat << $( { :; } {f", "d}>x )\n$({ :; } {fd}> x)\n"},
+  };
+  static const char prior[] = "echo before; ";
+  for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+    for (unsigned with_prior = 0; with_prior <= 1; ++with_prior) {
+      char source[256];
+      size_t base = with_prior ? strlen(prior) : 0;
+      size_t received = base + strlen(cases[c].received);
+      int count =
+          snprintf(source, sizeof(source), "%s%s%s", with_prior ? prior : "",
+                   cases[c].received, cases[c].append);
+      CHECK(count > 0 && (size_t)count < sizeof(source));
+      shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+      strict.strict_mode = true;
+      CHECK(shell_source_workspace_size((size_t)count, &strict.workspace_size));
+      strict.workspace = malloc(strict.workspace_size);
+      CHECK(strict.workspace);
+      CHECK(shell_parse_draft(source, received, &strict, &status_draft) ==
+            SHELL_SOURCE_INCOMPLETE);
+      CHECK(status_draft.invalid_at == UINT32_MAX &&
+            status_draft.need == SHELL_SOURCE_NEEDS_HEREDOC_HEADER &&
+            status_draft.prefix_length == (with_prior ? base - 1 : 0) &&
+            status_draft.header_count == with_prior + 1 &&
+            !status_draft.headers[with_prior].complete &&
+            status_draft.heredoc_count == 1 &&
+            !status_draft.heredocs[0].header_complete &&
+            status_draft.heredocs[0].redirect == UINT32_MAX &&
+            status_draft.redirect_count == 0);
+      if (with_prior)
+        CHECK(status_draft.headers[0].complete);
+      CHECK(shell_parse_draft(source, (size_t)count, &strict, &status_draft) ==
+            SHELL_SOURCE_COMPLETE);
+      CHECK(status_draft.heredoc_count == 1 &&
+            status_draft.heredocs[0].complete &&
+            status_draft.redirect_count == 1);
+      shell_parse_result_t fast;
+      CHECK(shell_parse_fast(source, received, &strict, &fast) == SHELL_EPARSE);
+      CHECK(shell_parse_fast(source, (size_t)count, &strict, &fast) ==
+            SHELL_OK);
+      for (size_t cut = 0; cut < (size_t)count; ++cut) {
+        shell_source_status_t status =
+            shell_parse_draft(source, cut, &strict, &status_draft);
+        CHECK(status == SHELL_SOURCE_COMPLETE ||
+              status == SHELL_SOURCE_INCOMPLETE);
+      }
+      free(strict.workspace);
+    }
+  }
+  static const char *const rejected[] = {
+      "cat << $( : | & ",    "cat << $( &\\x",
+      "cat << $( ( : ) 2 ",  "cat << $( ( : ) {fd} ",
+      "cat << $( ( : ) {f-", "cat << $( ( : ) 42949672960",
+  };
+  for (size_t c = 0; c < sizeof(rejected) / sizeof(rejected[0]); ++c)
+    status_check(rejected[c], strlen(rejected[c]), SHELL_SOURCE_UNSUPPORTED);
+}
+
 /* Received-final reserved words and arithmetic disambiguation must not
  * turn an appendable draft into an established grammar error. The repaired
  * strings are admitted by the same strict frontend, with immutable spans. */
@@ -8225,6 +8294,7 @@ static int run_source(int argc, char **argv) {
   source_appendable_closer_and_delimiter_recovery();
   source_appendable_case_and_arithmetic();
   source_appendable_loop_and_if_markers();
+  source_appendable_literal_redirectors();
   source_compound_pending_escapes();
   source_pending_combined_redirector();
   source_pending_redirectors();
