@@ -1,0 +1,1 @@
+for x in build test; do case $x in b*d) cat p/yes ;; *) cat p/no; esac; done

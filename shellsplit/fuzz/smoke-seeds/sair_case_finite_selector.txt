@@ -1,0 +1,1 @@
+for x in a b; do case "p/${MODE:+enabled}" in p/*) cat "yes/$x" ;; *) cat "no/$x" ;; esac; done

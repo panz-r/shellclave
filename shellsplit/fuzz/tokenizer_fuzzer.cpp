@@ -11366,7 +11366,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     auto form = size > 1 ? data[1] : data[0];
     auto values = size > 2 ? data[2] : data[0];
     auto counts = size > 3 ? data[3] : data[0];
-    unsigned family = (size > 4 ? data[4] : data[0]) % 20;
+    unsigned family = (size > 4 ? data[4] : data[0]) % 21;
+    if (family == 20) {
+      run_check("extended SAIR case lowering",
+                !sair_test::extended_case_lowering(form, values, workspace));
+      break;
+    }
     if (family == 19) {
       run_check("literal SAIR case lowering",
                 !sair_test::literal_case_lowering(form, values, workspace));

@@ -3227,5 +3227,132 @@ inline bool literal_case_lowering(uint8_t form, uint8_t values,
   return true;
 }
 
+/* Exercise case-only expansion rules, first-match wildcard dispatch and
+ * finite selector proofs. Expected arm labels are computed independently
+ * from a small explicit value family; never call the production matcher. */
+inline bool extended_case_lowering(uint8_t form, uint8_t values,
+                                   arena &workspace) {
+  const char *modes[] = {"build", "bd", "d", "badx", "", "*", "a b", "-eq"};
+  std::string mode = modes[values % 8];
+  bool finite = (form & 8u) != 0, unquoted = (form & 16u) != 0 && !finite;
+  bool implicit = (form & 32u) != 0, repeat = (form & 64u) != 0;
+  bool first = (form & 128u) != 0;
+  std::string selector = finite     ? "\"p/${MODE:+enabled}\""
+                         : unquoted ? "$MODE"
+                                    : "\"$MODE\"";
+  std::string pattern, family;
+  if (finite) {
+    pattern = (form & 1u) ? "p/|p/enabled" : "p/*";
+    family = "yes";
+  } else {
+    switch (form & 7u) {
+    case 0:
+      pattern = "b*";
+      family = !mode.empty() && mode.front() == 'b' ? "yes" : "no";
+      break;
+    case 1:
+      pattern = "*d";
+      family = !mode.empty() && mode.back() == 'd' ? "yes" : "no";
+      break;
+    case 2:
+      pattern = "b*d";
+      family = mode.size() >= 2 && mode.front() == 'b' && mode.back() == 'd'
+                   ? "yes"
+                   : "no";
+      break;
+    case 3:
+      pattern = "b**d";
+      family = mode.size() >= 2 && mode.front() == 'b' && mode.back() == 'd'
+                   ? "yes"
+                   : "no";
+      break;
+    case 4:
+      pattern = "''|'a b'";
+      family = mode.empty() || mode == "a b" ? "yes" : "no";
+      break;
+    case 5:
+      pattern = "'*'";
+      family = mode == "*" ? "yes" : "no";
+      break;
+    case 6:
+      pattern = "build|*";
+      family = "yes";
+      break;
+    default:
+      pattern = "**";
+      family = "yes";
+      break;
+    }
+  }
+  // In the finite family a leading catch-all makes both results choose it.
+  if (first)
+    family = "first";
+  std::string source = std::string("for file in a") + (repeat ? " b c" : " b") +
+                       "; do case " + selector + " in " +
+                       (first ? "*) cat \"first/$file\" ;; " : "") + pattern +
+                       ") cat \"yes/$file\" ;; " + "*) cat \"no/$file\"" +
+                       (implicit ? "; esac" : " ;; esac") + "; done";
+  shell_dep_entry_scalar_t fact = {"MODE",
+                                   mode.data(),
+                                   4,
+                                   static_cast<uint32_t>(mode.size()),
+                                   SHELL_DEP_SCALAR_EXACT,
+                                   0,
+                                   {}};
+  shell_dep_limits_t limits;
+  if (!workspace.limits(source.size(), limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  auto status = shell_dep_graph_parse_abstract_entry_ir(
+      source.data(), source.size(), "/workspace", &limits,
+      finite ? nullptr : &fact, finite ? 0 : 1, &graph, &ir);
+  if (status != SHELL_DEP_OK ||
+      graph.status != (SHELL_DEP_STATUS_SAIR_CASE |
+                       (finite ? SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE : 0)) ||
+      !shellsplit_test_depgraph_invariants(source.data(), source.size(), status,
+                                           &graph, &limits) ||
+      ir.has_abstract_arguments)
+    return fail("extended case admission", source);
+  std::vector<std::vector<std::string>> argv;
+  std::vector<std::string> paths;
+  size_t iterations = repeat ? 3 : 2;
+  for (size_t j = 0; j < iterations; ++j) {
+    std::string path = family + "/" + char('a' + j);
+    argv.push_back({"cat", path});
+    paths.push_back("/workspace/" + path);
+  }
+  projection lowered;
+  std::vector<std::string> observed;
+  if (!project(graph, &ir, lowered) || lowered.argv != argv ||
+      !predicate_paths(graph, observed) || observed != paths)
+    return fail("extended case dependency projection", source);
+  size_t cases = 0, reads = 0;
+  for (size_t i = 0; i < ir.operation_count; ++i) {
+    const auto &op = ir.operations[i];
+    if (op.kind == SHELL_SAIR_SCALAR_READ &&
+        std::string(op.value, op.value_len) == "MODE")
+      ++reads;
+    if (op.kind != SHELL_SAIR_CASE_SELECTION)
+      continue;
+    ++cases;
+    if (!i || ir.operations[i - 1].kind != SHELL_SAIR_VALUE_COMPOSITION)
+      return fail("extended case selector missing", source);
+    const auto &value = ir.operations[i - 1];
+    if (finite ? (value.value || value.value_len ||
+                  value.value_kind != SHELL_SAIR_VALUE_NONEMPTY)
+               : (value.value_kind != SHELL_SAIR_VALUE_EXACT ||
+                  std::string(value.value, value.value_len) != mode))
+      return fail("extended case selector precision", source);
+  }
+  if (cases != iterations || reads != iterations)
+    return fail("extended case observation census", source);
+  sequences signature;
+  return (from_ir(source.data(), source.size(), ir, nullptr, signature) ==
+              SHELL_PROCESS_OK &&
+          signature.matches_argv(argv)) ||
+         fail("extended case anomaly projection", source);
+}
+
 } // namespace sair_test
 #endif

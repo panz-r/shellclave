@@ -3303,13 +3303,9 @@ bool case_operations(arena &workspace) {
   const char *rejected[] = {
       "case \"$MODE\" in build) cat p/a ;& *) cat p/b ;; esac",
       "case \"$MODE\" in build) cat p/a ;;& *) cat p/b ;; esac",
-      "case \"$MODE\" in build) cat p/a; esac",
-      "case \"$MODE\" in b*) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in b?) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in [ab]) cat p/a ;; *) cat p/b ;; esac",
       "case \"$MODE\" in $PATTERN) cat p/a ;; *) cat p/b ;; esac",
-      "case \"$MODE\" in *) cat p/a ;; build) cat p/b ;; esac",
-      "case \"$MODE\" in build|*) cat p/a ;; esac",
       "case \"$MODE\" in build) : ;; *) if true; then : ;; esac",
       "case \"$MODE\" in build) : ;; esac > p/out",
       "case \"$MODE\" in build) : ;; esac | cat",
@@ -3372,6 +3368,105 @@ bool case_operations(arena &workspace) {
   ops[0].value = "builx";
   if (shell_dep_graph_validate(&graph).valid)
     return fail("forged static selector", fixed);
+  return true;
+}
+
+bool extended_case_dispatch(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts = nullptr,
+                   size_t count = 0) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  struct example {
+    const char *source, *value, *path;
+  };
+  const example examples[] = {
+      {"case \"$MODE\" in b*) cat p/yes ;; *) cat p/no ;; esac", "build",
+       "p/yes"},
+      {"case \"$MODE\" in *ild) cat p/yes ;; *) cat p/no ;; esac", "build",
+       "p/yes"},
+      {"case \"$MODE\" in b*d) cat p/yes ;; *) cat p/no ;; esac", "bd",
+       "p/yes"},
+      {"case \"$MODE\" in b*d) cat p/yes ;; *) cat p/no ;; esac", "badx",
+       "p/no"},
+      {"case \"$MODE\" in b**d) cat p/yes ;; *) cat p/no ;; esac", "build",
+       "p/yes"},
+      {"case \"$MODE\" in *) cat p/yes ;; build) cat p/no ;; esac", "build",
+       "p/yes"},
+      {"case \"$MODE\" in build|*) cat p/yes ;; esac", "other", "p/yes"},
+      {"case \"$MODE\" in build) cat p/no ;; *) cat p/yes; esac", "other",
+       "p/yes"},
+      {"case \"$MODE\" in build) cat p/yes; esac", "build", "p/yes"},
+      {"case $MODE in 'a b') cat p/yes ;; *) cat p/no ;; esac", "a b", "p/yes"},
+      {"case $MODE in '*') cat p/yes ;; *) cat p/no ;; esac", "*", "p/yes"},
+      {"case $MODE in '') cat p/yes ;; *) cat p/no ;; esac", "", "p/yes"},
+      {"case p/${MODE} in 'p/a b') cat p/yes ;; *) cat p/no ;; esac", "a b",
+       "p/yes"},
+      {"case \"${UNKNOWN:+enabled}\" in ''|enabled) cat p/yes ;; *) cat p/no "
+       ";; esac",
+       nullptr, "p/yes"},
+      {"case \"p/${UNKNOWN+enabled}\" in p/*) cat p/yes ;; *) cat p/no ;; esac",
+       nullptr, "p/yes"},
+      {"case \"${UNKNOWN:+enabled}\" in **|no) cat p/yes ;; esac", nullptr,
+       "p/yes"},
+      {"case \"${UNKNOWN:+enabled}\" in other) cat p/no ;; esac", nullptr,
+       nullptr},
+  };
+  for (const auto &ex : examples) {
+    std::string source(ex.source);
+    shell_dep_entry_scalar_t fact = {
+        "MODE",
+        ex.value,
+        4,
+        ex.value ? static_cast<uint32_t>(strlen(ex.value)) : 0,
+        SHELL_DEP_SCALAR_EXACT,
+        0,
+        {}};
+    if (parse(source, ex.value ? &fact : nullptr, ex.value ? 1 : 0) !=
+            SHELL_DEP_OK ||
+        !shell_dep_graph_validate(&graph).valid)
+      return fail("extended case parse/validation", source);
+    std::vector<std::string> paths;
+    if (!predicate_paths(graph, paths) ||
+        (ex.path
+             ? paths != std::vector<std::string>{std::string("/workspace/") +
+                                                 ex.path}
+             : !paths.empty()))
+      return fail("extended case path projection", source);
+    if (!ex.value && (!(graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE) ||
+                      (graph.status & SHELL_DEP_STATUS_ABSTRACT_ARGV)))
+      return fail("finite case selector precision", source);
+  }
+  // Unknown literal exclusions are not wildcard-language exclusions. Nor may
+  // we choose an arm when the two finite selector results dispatch differently.
+  const std::string wildcard =
+      "case \"$MODE\" in b*) cat p/yes ;; *) cat p/no ;; esac";
+  shell_dep_entry_scalar_t fact = {
+      "MODE", "build", 4, 5, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  if (parse(wildcard, &fact, 1) == SHELL_DEP_OK || graph.node_count ||
+      graph.sair_operation_count)
+    return fail("invented wildcard disjointness", wildcard);
+  const std::string split = "case \"${UNKNOWN:+enabled}\" in '') cat p/yes ;; "
+                            "enabled) cat p/no ;; esac";
+  if (parse(split) == SHELL_DEP_OK || graph.node_count ||
+      graph.sair_operation_count)
+    return fail("finite selector chose inconsistent arms", split);
+  const std::string bad = "case x in *) cat p/yes ;; a?b) cat p/no ;; esac";
+  if (parse(bad) == SHELL_DEP_OK || graph.node_count ||
+      graph.sair_operation_count)
+    return fail("unsupported skipped pattern accepted", bad);
+  // Ordinary argv admission must not inherit the case-only no-splitting rule.
+  const std::string unsafe = "cat $MODE";
+  fact = {"MODE", "a b", 4, 3, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  if (parse(unsafe, &fact, 1) == SHELL_DEP_OK || graph.node_count ||
+      graph.sair_operation_count)
+    return fail("case context escaped into argv", unsafe);
   return true;
 }
 
@@ -3494,7 +3589,8 @@ int main() {
       !refined_predicate_boundaries(workspace) || !equality_partitions() ||
       !finite_value_partitions() || !automatic_value_partitions() ||
       !automatic_pair_partitions() || !correlated_state_boundaries(workspace) ||
-      !case_operations(workspace) || !automatic_case_partitions())
+      !case_operations(workspace) || !extended_case_dispatch(workspace) ||
+      !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),
@@ -3533,6 +3629,9 @@ int main() {
     auto continued_names = sair_test::generate_continued_names(
         static_cast<uint8_t>(form), static_cast<uint8_t>(form),
         static_cast<uint8_t>(form % 9));
+    if (!sair_test::extended_case_lowering(
+            static_cast<uint8_t>(form), static_cast<uint8_t>(form), workspace))
+      return 1;
     if (!sair_test::literal_case_lowering(static_cast<uint8_t>(form),
                                           static_cast<uint8_t>(form >> 3),
                                           workspace) ||
@@ -3573,6 +3672,6 @@ int main() {
       return 1;
     }
   }
-  puts("SAIR invariants: PASS (4864 generated cases and fixed boundaries)");
+  puts("SAIR invariants: PASS (5120 generated cases and fixed boundaries)");
   return 0;
 }
