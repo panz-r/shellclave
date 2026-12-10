@@ -465,9 +465,8 @@ static literal_word_t literal_word(literal_parser_t *parser, char closing,
                                               subscript_after,
                                               (unsigned char)c) &&
                (shell_source_space((unsigned char)c) || strchr(";&|<>()", c))) {
-      if ((c == '<' || c == '>') &&
-          shell_source_logical_following(parser->input, parser->length,
-                                         position) == parser->length) {
+      if (shell_source_pending_process_opener(parser->input, parser->length,
+                                              position)) {
         parser->position = parser->length;
         parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
       }
@@ -797,16 +796,25 @@ static SHELL_NONNULL(1, 2) literal_rope_t
         parser->input[start] == '\n')
       break;
     if (compound) {
-      parser->status = SHELL_HEREDOC_WORD_INVALID;
+      /* A final escape may still disappear with an appended LF. It has not
+       * committed an ordinary word after the compound's closing delimiter. */
+      parser->status =
+          start + 1 == parser->length && parser->input[start] == '\\'
+              ? SHELL_HEREDOC_WORD_INCOMPLETE
+              : SHELL_HEREDOC_WORD_INVALID;
       break;
     }
     literal_word_t word = literal_word(parser, '\0', false, false,
                                        assignment_prefix && !subscript_blocked);
+    /* An unfinished word need not have consumed any bytes (a final escape,
+     * for example), and its received spelling may look like a reserved word.
+     * Neither observation overrides the word scanner's result. */
+    if (parser->status != SHELL_HEREDOC_WORD_COMPLETE)
+      break;
     /* At received EOF this word can still gain a suffix, so an apparent
      * reserved word is not yet an unsupported construct. The substitution
      * itself also still needs its closing delimiter. */
-    if (parser->status == SHELL_HEREDOC_WORD_COMPLETE &&
-        word.end == parser->length) {
+    if (word.end == parser->length) {
       parser->status = SHELL_HEREDOC_WORD_INCOMPLETE;
       break;
     }
@@ -877,9 +885,18 @@ static literal_rope_t literal_list(literal_parser_t *parser, char closing) {
       break;
     }
     if (literal_at_closer(parser, closing)) {
-      if (need_command || (closing == '}' && !ended))
-        parser->status = SHELL_HEREDOC_WORD_INVALID;
-      else
+      if (need_command || (closing == '}' && !ended)) {
+        /* A brace at a still-open word boundary may acquire a suffix and
+         * become the required command rather than a group closer. */
+        size_t following = shell_source_logical_following(
+            parser->input, parser->length, parser->position);
+        bool pending_brace =
+            closing == '}' && (following == parser->length ||
+                               shell_source_pending_process_opener(
+                                   parser->input, parser->length, following));
+        parser->status = pending_brace ? SHELL_HEREDOC_WORD_INCOMPLETE
+                                       : SHELL_HEREDOC_WORD_INVALID;
+      } else
         parser->position++;
       break;
     }

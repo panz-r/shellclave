@@ -5468,13 +5468,11 @@ static SHELL_NONNULL(1) shell_error_t
                            token.type == SHELL_TOKEN_SUBSHELL_END)) {
       if (group_count == 0)
         return list_invalid_at(draft, token.position);
-      if (groups[group_count - 1].loop || groups[group_count - 1].if_role ||
-          groups[group_count - 1].case_phase != LIST_CASE_NONE)
-        return list_invalid_at(draft, token.position);
-      shell_list_group_state_t group = groups[--group_count];
-      if ((input[group.opening_position] == '(' && token.start[0] != ')') ||
-          (input[group.opening_position] == '{' && token.start[0] != '}'))
-        return list_invalid_at(draft, token.position);
+      shell_list_group_state_t group = groups[group_count - 1];
+      bool wrong_closer =
+          group.loop || group.if_role || group.case_phase != LIST_CASE_NONE ||
+          (input[group.opening_position] == '(' && token.start[0] != ')') ||
+          (input[group.opening_position] == '{' && token.start[0] != '}');
       /* `name()` is a function declaration marker, not an empty subshell.
        * Preserve its lexical classification while control-flow/function
        * semantics remain outside the canonical model. */
@@ -5482,8 +5480,27 @@ static SHELL_NONNULL(1) shell_error_t
           group.opening_type == SHELL_TOKEN_GROUP_START &&
           group.opening_position + 1 == token.position &&
           !group.parent.needs_stage;
-      if (state.needs_stage && !state.may_end && !empty_function_marker)
+      if (wrong_closer ||
+          (state.needs_stage && !state.may_end && !empty_function_marker)) {
+        /* A diagnostic GROUP_END for a received-final brace is provisional:
+         * an appended word byte (or process opener) can still supply the
+         * required stage. Unlike a ')' or a committed '}', it has not proved
+         * an invalid close. Keep the actual innermost container open. */
+        if (draft && can_append && state.needs_stage && !state.after_group &&
+            token.start[0] == '}') {
+          size_t following = shell_source_logical_following(input, input_length,
+                                                            token.position);
+          if (following == input_length ||
+              shell_source_pending_process_opener(input, input_length,
+                                                  following)) {
+            draft->need = SHELL_SOURCE_NEEDS_GROUP;
+            draft->incomplete_at = (uint32_t)group.opening_position;
+            return SHELL_OK;
+          }
+        }
         return list_invalid_at(draft, token.position);
+      }
+      group_count--;
       state = shell_list_state_after_compound(&group.parent);
       continue;
     }

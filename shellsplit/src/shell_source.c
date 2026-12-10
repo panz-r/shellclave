@@ -1220,8 +1220,9 @@ static SHELL_NONNULL(1, 2) bool collect_body(source_collector_t *collector,
             : NULL;
     bool pending_unmatched_brace =
         header->word_count == 0 && header->redirect_count == 0 &&
-        word_end == length && word_end - start == 1 && source[start] == '}' &&
-        !shell_token_is_literal(&token);
+        word_end == length && source[start] == '}' &&
+        !shell_token_is_literal(&token) &&
+        shell_source_logical_following(source, length, start) == length;
     if (keyword || pending_unmatched_brace) {
       /* The `if` family is structure and was placed above, unless it is the
        * word still open at the end of a draft. Every other reserved word is
