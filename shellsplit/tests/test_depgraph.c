@@ -21637,6 +21637,49 @@ TEST(validation_redirected_test_argument_reads) {
   pass_count++;
 }
 
+TEST(validation_indexes_compound_primary_matches) {
+  static shell_dep_graph_t graph;
+  const char *source =
+      "[[ -e a && -e b && (-e c || -f d) && e -nt f && -e g && -e h && -e i && "
+      "-e j && -e k && -e l && -e m && -e n && -e o && -e p && -e q ]]";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_FILE_COMPARE) != UINT32_MAX);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  size_t work = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_COMPOUND_PRIMARY_MATCH);
+  ASSERT(work != 0 && work <= 16 * 7);
+#endif
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge].flags = SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS << 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(validation_indexes_static_test_matches) {
+  static shell_dep_graph_t graph;
+  const char *source = "test -e a -a -e b -a -e c -a -e d -a e -nt f -a -e g "
+                       "-a -e h -a -e i -a -e j -a -e k -a -e l -a -e m";
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(round4_edge(&graph, SHELL_EDGE_FILE_COMPARE) != UINT32_MAX);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  size_t work =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_STATIC_TEST_MATCH);
+  ASSERT(work != 0 && work <= 12);
+#endif
+  uint32_t edge = round4_edge(&graph, SHELL_EDGE_FILE_TEST);
+  ASSERT(edge != UINT32_MAX);
+  graph.edges[edge].flags = SHELL_DEP_EDGE_FLAG_FILE_TEST_EXISTS << 1;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "-v") == 0)
     verbose = true;
@@ -21647,6 +21690,8 @@ int main(int argc, char **argv) {
   RUN(validation_compound_initial_file_independent);
   RUN(validation_static_total_predicates_preserve_file_inventory);
   RUN(validation_reuses_conditional_node_grammar);
+  RUN(validation_indexes_compound_primary_matches);
+  RUN(validation_indexes_static_test_matches);
   RUN(validation_compound_initial_read_independent);
   RUN(validation_reached_case_selector_read_completeness);
   RUN(validation_redirected_test_argument_reads);
