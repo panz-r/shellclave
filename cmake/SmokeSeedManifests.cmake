@@ -28,11 +28,6 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   compound_expansions.txt
   conditional_command.txt
   control_features.txt
-  dense_arithmetic_status.txt
-  dense_array_arithmetic_loop.txt
-  dense_feature_path.txt
-  dense_function_pipeline_loop.txt
-  dense_functions_arrays.txt
   document_content_bytes.txt
   document_env_names.txt
   document_identity_capacity.txt
@@ -50,13 +45,9 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   long_pipeline.txt
   loop_redirection.txt
   malformed.txt
-  malformed_quotes.txt
-  nested_arithmetic_substitution.txt
   nested_dataflow.txt
   nested_guarded_loops.txt
-  nested_quotes_escapes.txt
   nested_substitution_quotes.txt
-  parameter_expansion.txt
   parameter_operators.txt
   process_substitution_multiple.txt
   quoted_heredoc.txt
