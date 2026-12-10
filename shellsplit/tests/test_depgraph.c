@@ -20972,6 +20972,65 @@ TEST(validation_shared_cwd_reference_bounds) {
 
 /* Repeated isolated groups enter with the same retained directory. Multi-
  * parent transitions must not normalize the same prefix for each group. */
+/* A dot-prefixed relative child never cancels a base component. Repeated
+ * equivalent targets must neither normalize nor compare the inherited long
+ * prefix for every isolated cd. Alternate source spellings to require a
+ * canonical transition key rather than a source-pointer cache. */
+TEST(cwd_relative_child_transition_scaling) {
+  static shell_dep_graph_t graph;
+  char cwd[6002];
+  cwd[0] = '/';
+  memset(cwd + 1, 'a', 6000);
+  cwd[6001] = 0;
+  char source[512] = "";
+  for (unsigned i = 0; i < 16; ++i)
+    strcat(source, i % 2 ? "(cd ././child && cat); " : "(cd ./child && cat); ");
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  ASSERT(parse_cwd(source, cwd, &graph) == SHELL_DEP_OK);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  ASSERT(shellsplit_test_metadata_work(
+             SHELLSPLIT_TEST_WORK_PATH_NORMALIZATION) <= strlen(cwd) + 512);
+  ASSERT(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_CWD_INDEX) <= 256);
+#endif
+  ASSERT(graph.status == 0 && graph.cwd_buf.len == 12010);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned cats = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD || node->cmd.token_lens[0] != 3 ||
+        memcmp(node->cmd.tokens[0], "cat", 3))
+      continue;
+    ASSERT(node->cmd.cwd_known && node->cmd.cwd_absolute);
+    const char *target = get_cwd_str(&graph, node->cmd.cwd_offset);
+    ASSERT(!memcmp(target, cwd, 6001) && !strcmp(target + 6001, "/child"));
+    ++cats;
+  }
+  ASSERT(cats == 16);
+  const struct {
+    const char *base, *target;
+  } cases[] = {
+      {"/", "/child"},    {".", "child"},       {"", "child"},
+      {"..", "../child"}, {"a/b", "a/b/child"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    ASSERT(parse_cwd("cd ./child && cat", cases[i].base, &graph) ==
+           SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int cat = find_nth_cmd(&graph, 1);
+    ASSERT(cat >= 0 && graph.nodes[cat].cmd.cwd_known);
+    ASSERT_STR_EQ(get_cwd_str(&graph, graph.nodes[cat].cmd.cwd_offset),
+                  cases[i].target);
+  }
+  /* Parent transitions and relative child keys share the same private tree. */
+  ASSERT(parse_cwd("(cd ../.. && cat); (cd ./x && cat); "
+                   "(cd ../.. && cat); (cd ././x && cat)",
+                   "/a/b/c", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(cwd_multiple_parent_transition_scaling) {
   static shell_dep_graph_t graph;
   char cwd[6006];
@@ -21769,6 +21828,7 @@ int main(int argc, char **argv) {
   RUN(loop_scalar_binding_lookup_scaling);
   RUN(loop_reuses_immutable_segment_plans);
   RUN(validation_shared_cwd_reference_bounds);
+  RUN(cwd_relative_child_transition_scaling);
   RUN(cwd_multiple_parent_transition_scaling);
   RUN(resolved_argument_field_publication_scaling);
   RUN(loop_shared_argument_path_classification);

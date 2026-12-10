@@ -795,6 +795,7 @@ bool shell_dep_doc_file_identity_write(const shell_dep_graph_t *graph,
  * the index private: public CWD offsets and insertion order do not change. */
 #define DEP_CWD_INDEX_CAPACITY (SHELL_DEP_MAX_NODES + 2)
 typedef struct {
+  /* Parent depth, or a tagged relative suffix length and pool offset. */
   uint32_t parents;
   uint16_t source, target; /* UINT16_MAX target denotes capacity failure. */
 } dep_cwd_ancestor_t;
@@ -806,8 +807,8 @@ typedef struct {
    * means a new parent cannot fit in this pool. */
   uint16_t parents[DEP_CWD_INDEX_CAPACITY];
   uint32_t root, count;
-  /* Multiple-parent operands also repeat across isolated groups. Cache the
-   * complete transition, without installing intermediate directory entries. */
+  /* Parent and relative-child transitions repeat across isolated groups.
+   * Cache complete transitions without installing intermediate entries. */
   shell_avl_node_t ancestor_links[DEP_CWD_INDEX_CAPACITY];
   dep_cwd_ancestor_t ancestors[DEP_CWD_INDEX_CAPACITY];
   uint32_t ancestor_root, ancestor_count;
@@ -965,38 +966,91 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool dep_cwd_single_parent(
  * Do not intern intermediate prefixes: they need not fit the public pool.
  * Relative identities with uncanceled parent components use the existing
  * general normalizer. Cache each completed transition by offset and depth. */
+/* A parent-only operand has at most UINT32_MAX / 2 components. The
+ * high bit is therefore available to distinguish a normalized relative
+ * suffix. Its length and retained pool offset fit in the remaining bits. */
+#define DEP_CWD_SUFFIX_TAG UINT32_C(0x80000000)
+_Static_assert(SHELL_DEP_CWD_BUF_SIZE <= 32768,
+               "relative suffix offsets fit the transition key");
+typedef struct {
+  dep_cwd_ancestor_t transition;
+  const char *suffix;
+} dep_cwd_transition_key_t;
+
 static SHELL_NONNULL(1, 3) int dep_cwd_ancestor_compare(const void *context,
                                                         uint32_t entry,
                                                         const void *pending) {
-  const dep_cwd_index_t *index = context;
-  const dep_cwd_ancestor_t *left = &index->ancestors[entry];
-  const dep_cwd_ancestor_t *right = pending;
+  const dep_cwd_index_view_t *view = context;
+  const dep_cwd_ancestor_t *left = &view->index->ancestors[entry];
+  const dep_cwd_transition_key_t *key = pending;
+  const dep_cwd_ancestor_t *right = &key->transition;
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
   if (left->source != right->source)
     return left->source < right->source ? -1 : 1;
-  return left->parents < right->parents ? -1 : left->parents > right->parents;
+  bool suffix = (left->parents & DEP_CWD_SUFFIX_TAG) != 0;
+  bool pending_suffix = (right->parents & DEP_CWD_SUFFIX_TAG) != 0;
+  if (suffix != pending_suffix)
+    return suffix ? 1 : -1;
+  if (!suffix)
+    return left->parents < right->parents ? -1 : left->parents > right->parents;
+  uint32_t length = left->parents & UINT16_MAX;
+  uint32_t pending_length = right->parents & UINT16_MAX;
+  if (length != pending_length)
+    return length < pending_length ? -1 : 1;
+  const unsigned char *a = (const unsigned char *)view->pool->data +
+                           ((left->parents & ~DEP_CWD_SUFFIX_TAG) >> 16);
+  const unsigned char *b = (const unsigned char *)key->suffix;
+  for (uint32_t i = 0; i < length; ++i) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+    if (a[i] != b[i])
+      return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+static SHELL_NONNULL(1, 2, 3) uint32_t
+    dep_cwd_transition_find(const shell_dep_cwd_buf_t *pool,
+                            const dep_cwd_index_t *index,
+                            const dep_cwd_transition_key_t *key) {
+  const dep_cwd_index_view_t view = {pool, index};
+  uint32_t cursor = index->ancestor_root;
+  while (cursor) {
+    int order = dep_cwd_ancestor_compare(&view, cursor - 1, key);
+    if (!order)
+      return cursor;
+    cursor = order > 0 ? index->ancestor_links[cursor - 1].left
+                       : index->ancestor_links[cursor - 1].right;
+  }
+  return 0;
+}
+
+static SHELL_NONNULL(1, 2, 3) void dep_cwd_transition_record(
+    const shell_dep_cwd_buf_t *pool, dep_cwd_index_t *index,
+    const dep_cwd_transition_key_t *key) {
+  const dep_cwd_index_view_t view = {pool, index};
+  uint32_t match = 0, candidate = index->ancestor_count + 1;
+  index->ancestor_root = shell_avl_insert(
+      index->ancestor_links, index->ancestor_root, candidate,
+      DEP_CWD_INDEX_CAPACITY, dep_cwd_ancestor_compare, &view, key, &match);
+  if (match == candidate)
+    index->ancestors[index->ancestor_count++] = key->transition;
 }
 
 static SHELL_NONNULL(1, 2, 6, 7, 8) bool dep_cwd_multiple_parents(
     shell_dep_cwd_buf_t *pool, dep_cwd_index_t *index, uint32_t current_offset,
     uint32_t parents, uint32_t capacity, char *path, uint32_t *status,
     uint32_t *target) {
-  dep_cwd_ancestor_t key = {.parents = parents,
-                            .source = (uint16_t)current_offset};
-  uint32_t cursor = index->ancestor_root;
-  while (cursor) {
-    int order = dep_cwd_ancestor_compare(index, cursor - 1, &key);
-    if (!order) {
-      uint16_t cached = index->ancestors[cursor - 1].target;
-      if (cached == UINT16_MAX) {
-        *status |= SHELL_DEP_STATUS_TRUNCATED;
-        *target = current_offset;
-      } else
-        *target = cached;
-      return true;
-    }
-    cursor = order > 0 ? index->ancestor_links[cursor - 1].left
-                       : index->ancestor_links[cursor - 1].right;
+  dep_cwd_transition_key_t key = {
+      .transition = {.parents = parents, .source = (uint16_t)current_offset}};
+  uint32_t cached_entry = dep_cwd_transition_find(pool, index, &key);
+  if (cached_entry) {
+    uint16_t cached = index->ancestors[cached_entry - 1].target;
+    if (cached == UINT16_MAX) {
+      *status |= SHELL_DEP_STATUS_TRUNCATED;
+      *target = current_offset;
+    } else
+      *target = cached;
+    return true;
   }
   const char *current = pool->data + current_offset;
   bool absolute = current[0] == '/';
@@ -1028,18 +1082,68 @@ static SHELL_NONNULL(1, 2, 6, 7, 8) bool dep_cwd_multiple_parents(
     memcpy(path, current, end);
   path[end] = '\0';
   if (!dep_cwd_intern(pool, index, capacity, path, end + 1, target)) {
-    key.target = UINT16_MAX;
+    key.transition.target = UINT16_MAX;
     *status |= SHELL_DEP_STATUS_TRUNCATED;
     *target = current_offset;
   } else
-    key.target = (uint16_t)*target;
-  uint32_t match = 0, candidate = index->ancestor_count + 1;
-  index->ancestor_root = shell_avl_insert(
-      index->ancestor_links, index->ancestor_root, candidate,
-      DEP_CWD_INDEX_CAPACITY, dep_cwd_ancestor_compare, index, &key, &match);
-  if (match == candidate)
-    index->ancestors[index->ancestor_count++] = key;
+    key.transition.target = (uint16_t)*target;
+  dep_cwd_transition_record(pool, index, &key);
   return true;
+}
+
+/* Non-parent relative targets are admitted only when logical fallback is
+ * excluded. Their canonical suffix cannot cancel anything in the installed
+ * base. Normalize just that suffix, and reuse a completed transition even
+ * when another source spelling decodes to the same suffix. */
+static SHELL_NONNULL(1, 2, 4, 6, 7) uint32_t
+    dep_cwd_relative_child(shell_dep_graph_t *g, dep_cwd_index_t *index,
+                           uint32_t current_offset, const char *rel,
+                           uint32_t capacity, uint32_t *status, char *scratch) {
+  char *suffix = scratch;
+  size_t rel_len = strlen(rel);
+  size_t length;
+  if (rel_len < SHELL_DEP_CWD_BUF_SIZE) {
+    memcpy(suffix, rel, rel_len + 1);
+    length = dep_normalize_path(suffix, (uint32_t)rel_len, true);
+  } else {
+    length = dep_normalize_long_cwd(rel, rel_len, suffix,
+                                    SHELL_DEP_CWD_BUF_SIZE, true);
+    if (length == SIZE_MAX)
+      goto truncated;
+  }
+  if (length == 1 && suffix[0] == '.')
+    return current_offset;
+  dep_cwd_transition_key_t key = {
+      .transition = {.parents = DEP_CWD_SUFFIX_TAG | (uint32_t)length,
+                     .source = (uint16_t)current_offset},
+      .suffix = suffix};
+  uint32_t cached = dep_cwd_transition_find(&g->cwd_buf, index, &key);
+  if (cached)
+    return index->ancestors[cached - 1].target;
+  const char *current = g->cwd_buf.data + current_offset;
+  size_t prefix = dep_cwd_installed_length(&g->cwd_buf, index, current);
+  if (prefix == 1 && current[0] == '.')
+    prefix = 0;
+  bool separator = prefix && current[prefix - 1] != '/';
+  size_t suffix_start = prefix + separator;
+  if (suffix_start + length >= SHELL_DEP_CWD_BUF_SIZE)
+    goto truncated;
+  char *path = scratch + SHELL_DEP_CWD_BUF_SIZE;
+  memcpy(path, current, prefix);
+  if (separator)
+    path[prefix] = '/';
+  memcpy(path + suffix_start, suffix, length + 1);
+  uint32_t target;
+  if (!dep_cwd_intern(&g->cwd_buf, index, capacity, path,
+                      suffix_start + length + 1, &target))
+    goto truncated;
+  key.transition.target = (uint16_t)target;
+  key.transition.parents |= (target + (uint32_t)suffix_start) << 16;
+  dep_cwd_transition_record(&g->cwd_buf, index, &key);
+  return target;
+truncated:
+  *status |= SHELL_DEP_STATUS_TRUNCATED;
+  return current_offset;
 }
 
 /* current_offset references an installed pool entry. rel is a decoded nonempty
@@ -1053,7 +1157,7 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
   const char *current = rel[0] == '/' ? "" : g->cwd_buf.data + current_offset;
   /* Dot-only targets preserve an installed nonempty identity. A single
    * parent component can use a cached prefix. */
-  if (current[0] && rel[0] == '.') {
+  if (rel[0] == '.') {
     const char *p = rel;
     unsigned parents = 0;
     while (*p == '.') {
@@ -1068,6 +1172,8 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
         ++p;
       if (!*p) {
         uint32_t target;
+        if (!current[0])
+          break;
         if (!parents)
           return current_offset;
         if (parents == 1 ? dep_cwd_single_parent(&g->cwd_buf, index,
@@ -1080,6 +1186,9 @@ static SHELL_NONNULL(1, 2, 4, 6) uint32_t
         break;
       }
     }
+    if (*p && !parents)
+      return dep_cwd_relative_child(g, index, current_offset, rel,
+                                    effective_size, status, temp_path);
   }
   size_t cur_len =
       rel[0] == '/' ? 0 : dep_cwd_installed_length(&g->cwd_buf, index, current);
