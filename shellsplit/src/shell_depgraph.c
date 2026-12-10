@@ -24437,32 +24437,49 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       SHELL_SAIR_VALUE_NONE, NULL, 0);
 }
 
+/* Re-evaluate the pure guard at every reached visit. Inner literal for
+ * assignments may change its scalar facts. Never use a previous truth at a
+ * different state, and never publish a prefix of an unproved/nonterminating
+ * loop. The per-lexical visit and global command budgets bound this proof. */
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_loop_lower_while_until(dep_loop_lowering_t *script,
                                const shell_loop_span_t *span) {
-  bool success;
-  shell_dep_error_t status =
-      dep_loop_evaluate_and_lower_guard(script, span, &success);
-  if (status != SHELL_DEP_OK)
-    return status;
-  bool enters = success == (span->kind == SHELL_LOOP_WHILE);
-  status = dep_sair_plan_op(
-      script, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end - span->start,
-      enters ? (uint32_t)span->body_start : SHELL_SAIR_NO_SELECTION, 0,
-      SHELL_SAIR_VALUE_NONE, NULL, 0);
-  if (status != SHELL_DEP_OK)
-    return status;
-  if (enters) {
+  const size_t owner = (size_t)(span - script->spans);
+  const size_t body_index = script->next_span;
+  for (;;) {
+    if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT)
+      return SHELL_DEP_EUNMODELED;
+    bool success;
+    shell_dep_error_t status =
+        dep_loop_evaluate_and_lower_guard(script, span, &success);
+    if (status != SHELL_DEP_OK)
+      return status;
+    bool enters = success == (span->kind == SHELL_LOOP_WHILE);
+    status = dep_sair_plan_op(script, SHELL_SAIR_BRANCH_SELECTION, span->start,
+                              span->end - span->start,
+                              enters ? (uint32_t)span->body_start
+                                     : SHELL_SAIR_NO_SELECTION,
+                              0, SHELL_SAIR_VALUE_NONE, NULL, 0);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (!enters)
+      break;
+    size_t before = script->assignment_count;
     dep_loop_transfer_t result;
     uint32_t parent = script->loop_target;
     script->loop_target = (uint32_t)span->start;
+    script->next_span = body_index;
     status = dep_loop_lower_list_through_transfer(
         script, span->body_start, span->body_end, span->break_end,
         span->continue_end, &result);
     script->loop_target = parent;
     if (status != SHELL_DEP_OK)
       return status;
-    if (result != DEP_LOOP_TRANSFER_BREAK)
+    if (result == DEP_LOOP_TRANSFER_BREAK)
+      break;
+    /* The admitted non-assignment commands preserve scalar state. Without
+     * an assignment a uniquely true guard cannot become false. */
+    if (script->assignment_count == before)
       return SHELL_DEP_EUNMODELED;
   }
   dep_loop_skip_compound_spans(script, span->body_end);
@@ -30766,6 +30783,7 @@ typedef struct {
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
   uint32_t cursor, ordinal;
+  uint32_t guard_visits[SHELL_MAX_GROUPS];
   bool stderr_piped[SHELL_DEP_MAX_NODES];
 } dep_sair_journal_t;
 
@@ -30961,33 +30979,42 @@ static SHELL_NONNULL(1, 4) bool dep_sair_journal_compound(
         return false;
     }
   } else {
-    if (span->kind == SHELL_LOOP_CASE_ARM ||
-        !dep_sair_journal_segment(r, span->guard_start, span->guard_end, true,
-                                  DEP_LOOP_TRANSFER_NONE, loop_target) ||
-        !dep_sair_journal_take(r, SHELL_SAIR_PREDICATE_EVALUATION,
-                               span->guard_start, span->guard_end, false))
+    if (span->kind == SHELL_LOOP_CASE_ARM)
       return false;
-    selection = dep_sair_journal_take(r, SHELL_SAIR_BRANCH_SELECTION,
-                                      span->start, span->end, false);
-    if (!selection)
-      return false;
-    if (selection->index == span->body_start) {
-      bool loop = span->kind != SHELL_LOOP_IF;
-      if (!dep_sair_journal_list(r, span->body_start, span->body_end,
-                                 span->break_end, span->continue_end,
-                                 loop ? span->start : loop_target, transfer))
+    bool loop = span->kind != SHELL_LOOP_IF;
+    size_t body_index = r->next_span;
+    for (;;) {
+      if ((loop && ++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) ||
+          !dep_sair_journal_segment(r, span->guard_start, span->guard_end, true,
+                                    DEP_LOOP_TRANSFER_NONE, loop_target) ||
+          !dep_sair_journal_take(r, SHELL_SAIR_PREDICATE_EVALUATION,
+                                 span->guard_start, span->guard_end, false))
         return false;
-      if (loop) {
-        if (*transfer != DEP_LOOP_TRANSFER_BREAK)
+      selection = dep_sair_journal_take(r, SHELL_SAIR_BRANCH_SELECTION,
+                                        span->start, span->end, false);
+      if (!selection)
+        return false;
+      if (selection->index == span->body_start) {
+        r->next_span = body_index;
+        if (!dep_sair_journal_list(r, span->body_start, span->body_end,
+                                   span->break_end, span->continue_end,
+                                   loop ? span->start : loop_target, transfer))
           return false;
+        if (!loop)
+          break;
+        bool broken = *transfer == DEP_LOOP_TRANSFER_BREAK;
         *transfer = DEP_LOOP_TRANSFER_NONE;
+        if (!broken)
+          continue;
+      } else if (!loop && span->else_start &&
+                 selection->index == span->else_start) {
+        dep_sair_journal_skip(r, span->body_end);
+        if (!dep_sair_journal_list(
+                r, span->else_start, span->else_end, span->else_break_end,
+                span->else_continue_end, loop_target, transfer))
+          return false;
       }
-    } else if (span->else_start && selection->index == span->else_start) {
-      dep_sair_journal_skip(r, span->body_end);
-      if (!dep_sair_journal_list(r, span->else_start, span->else_end,
-                                 span->else_break_end, span->else_continue_end,
-                                 loop_target, transfer))
-        return false;
+      break;
     }
   }
   dep_sair_journal_skip(r, span->end);

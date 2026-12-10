@@ -4150,7 +4150,7 @@ bool automatic_case_partitions() {
 /* Unknown facts must not become invented bytes. Exercise the new proof
  * domains against concrete representatives, including operator-shaped data,
  * and require independent validation for every published graph. */
-bool abstract_operand_compositions(arena &workspace) {
+bool unknown_compositions_and_repeated_guards(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(8192, limits))
     return false;
@@ -4173,17 +4173,20 @@ bool abstract_operand_compositions(arena &workspace) {
   };
   auto check = [&](const std::string &script,
                    const shell_dep_entry_scalar_t *facts, size_t count,
-                   bool abstract) {
+                   bool abstract, unsigned predicates = 0) {
     if (parse(script, facts, count) != SHELL_DEP_OK ||
         !shell_dep_graph_validate(&graph).valid)
-      return fail("abstract operand proof admission", script);
+      return fail("unknown composition/repeated guard admission", script);
     bool yes = false, no = false, unknown = false;
+    unsigned evaluations = 0;
     for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
       const auto &op = graph.sair_operations[i];
       if (op.kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
         std::string cmd(script.data() + op.source_offset, op.source_length);
         yes |= cmd == "cat p/yes";
         no |= cmd == "cat p/no";
+      } else if (op.kind == SHELL_SAIR_PREDICATE_EVALUATION) {
+        ++evaluations;
       } else if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
                  (op.value_kind == SHELL_SAIR_VALUE_PRESENT ||
                   op.value_kind == SHELL_SAIR_VALUE_NONEMPTY)) {
@@ -4192,7 +4195,8 @@ bool abstract_operand_compositions(arena &workspace) {
         unknown = true;
       }
     }
-    return (yes && !no && abstract == unknown) ||
+    return (yes && !no && abstract == unknown &&
+            (!predicates || evaluations == predicates)) ||
            fail("wrong reached commands or precision", script);
   };
   struct fixture {
@@ -4257,7 +4261,8 @@ bool abstract_operand_compositions(arena &workspace) {
        {branch("test -n \"${X-}${Y-}\""), branch("test -n \"p${X}${Y-}\""),
         branch("test -n \"p${X:=a}${Y-}\""), branch("test -n ${X:-a}${Y:-b}"),
         branch("test \"${X-a}${Y+b}\" = \"${X-a}${Y+c}\""),
-        std::string("case ${X-}${Y-} in ?*) cat p/yes;; *) cat p/no;; esac")})
+        std::string("case ${X-}${Y-} in ?*) cat p/yes;; *) cat p/no;; esac"),
+        std::string("while true; do for X in a; do :; done; done; cat p/no")})
     if (!reject(script))
       return false;
   if (!reject(branch("test \"${#X}\" = 0"), &present) ||
@@ -4283,6 +4288,40 @@ bool abstract_operand_compositions(arena &workspace) {
       graph.sair_operation_count || graph.entry_scalars ||
       !shell_dep_graph_validate(&graph).valid)
     return fail("unknown composition fallback", ambiguous);
+  const std::string ambiguous_loop =
+      "while test -n \"${X-}\"; do for X in ''; do :; done; done; cat p/yes";
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          ambiguous_loop.data(), ambiguous_loop.size(), "/workspace", &limits,
+          nullptr, 0, &graph, &analysis) == SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_NONE || graph.node_count ||
+      graph.edge_count || graph.sair_operations || graph.entry_scalars)
+    return fail("unknown loop fallback publication", ambiguous_loop);
+  const std::string state_loop =
+      "while test -n \"$X\"; do for X in ''; do :; done; done; cat p/yes";
+  if (!check(state_loop, &nonempty, 1, true, 2))
+    return false;
+  const std::string prefix = "for X in a; do :; done; ";
+  const std::string tail = "; cat p/yes";
+  for (const auto &script :
+       {prefix + "while test \"$X\" = a; do for X in b; do :; done; done" +
+            tail,
+        prefix + "until test \"$X\" = b; do for X in b; do :; done; done" +
+            tail,
+        prefix +
+            "while test \"$X\" = a; do for X in b; do :; done; continue; done" +
+            tail})
+    if (!check(script, nullptr, 0, false, 2))
+      return false;
+  const std::string multiple =
+      prefix +
+      "while test \"$X\" != c; do if test \"$X\" = a; then "
+      "for X in b; do :; done; else for X in c; do :; done; fi; done" +
+      tail;
+  if (!check(multiple, nullptr, 0, false, 5))
+    return false;
+  if (!reject("while test -n \"${X-}\"; do for X in ''; do :; done; done" +
+              tail))
+    return false;
   return true;
 }
 
@@ -4310,7 +4349,7 @@ int main() {
       !retained_case_operations(workspace) || !operation_ownership(workspace) ||
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
-      !abstract_operand_compositions(workspace) ||
+      !unknown_compositions_and_repeated_guards(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
