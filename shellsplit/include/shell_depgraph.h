@@ -2399,8 +2399,8 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp)
  * that the published assignment table itself is faithful to that source. This
  * public validator checks graph topology. Exact membership of every later
  * pipeline stage is source grammar, not recoverable from PIPE edges after
- * descriptor routing. A retained local pipe pair cannot be the definite binding
- * of a same-scope command separated by an immediate list connector.
+ * descriptor routing. A pipe route cannot connect commands in the same list
+ * component, including stages whose redirects replace their local bindings.
  * Construction derives membership from the parser-produced ranges; an unchanged
  * parse and its matching immutable source are caller preconditions, not
  * independently revalidated input. In the complete flat static subset with no

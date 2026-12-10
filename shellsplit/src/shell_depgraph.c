@@ -34241,7 +34241,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     }
     for (uint32_t i = 0; i < g->edge_count && r.valid; ++i) {
       const shell_dep_edge_t *edge = &g->edges[i];
-      if ((edge->type == SHELL_EDGE_FD_OPEN ||
+      if (((edge->type == SHELL_EDGE_PIPE &&
+            !(g->status & SHELL_DEP_STATUS_TRUNCATED)) ||
+           edge->type == SHELL_EDGE_FD_OPEN ||
            (edge->type == SHELL_EDGE_SUBST &&
             edge->flags == SHELL_DEP_EDGE_FLAG_NONE &&
             edge->target_fd != SHELL_DEP_FD_NONE)) &&
@@ -34249,8 +34251,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           dep_is_execution_node(g, edge->to) &&
           dep_find_list_component_root(list_component_parent, edge->from) ==
               dep_find_list_component_root(list_component_parent, edge->to)) {
-        dep_validation_edge_error(&r, i,
-                                  "process route crosses retained list scope");
+        dep_validation_edge_error(
+            &r, i,
+            edge->type == SHELL_EDGE_PIPE
+                ? "pipe route crosses retained list scope"
+                : "process route crosses retained list scope");
         break;
       }
       if (edge->type != SHELL_EDGE_READ && edge->type != SHELL_EDGE_WRITE &&
