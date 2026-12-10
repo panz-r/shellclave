@@ -29788,8 +29788,8 @@ static void dep_validate_parameter_reads(const shell_dep_graph_t *graph,
     bool selector_reads_complete = reached_case;
     bool argument_reads_complete =
         i == entry_command && direct_test && simple && !lowered_test &&
-        !cmd->has_redirections && !cmd->group_depth &&
-        !index->command_assignment[i] && !index->unowned_assignment &&
+        !cmd->group_depth && !index->command_assignment[i] &&
+        !index->unowned_assignment &&
         !(graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC);
     if (compound) {
       DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_COMPOUND_READ_CHECK);
