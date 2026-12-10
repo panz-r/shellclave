@@ -23795,7 +23795,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   dep_partial_test_t partial = {0};
   if (!*success && !dep_token_static_equals(&tokens.tokens[0], "false")) {
     status = dep_loop_evaluate_test_guard(script, &tokens, success);
-    if (script->allow_abstract && plan->body.count == 1 &&
+    if (script->allow_abstract &&
         (status == SHELL_DEP_EUNMODELED || status == SHELL_DEP_EPARSE)) {
       const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
       status = dep_prove_partial_test(&tokens, &variables, &partial);
@@ -23808,6 +23808,24 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   *success ^= (range->pipeline_negation_count & 1u) != 0;
   /* Arguments still undergo ordinary stable-segment admission/resolution.
    * A status builtin ignores its argv, not the effects of expanding it. */
+  if (partial.truth != SHELL_CONDITIONAL_UNKNOWN && plan->body.count > 1) {
+    /* The masks belong only to the final predicate command. Split a
+     * qualified sequential guard, retaining any ! modifiers before its
+     * final command word. The prefix still requires fully resolved argv. */
+    const shell_range_t *previous = &plan->body.cmds[plan->body.count - 2];
+    size_t split = guard + previous->start + previous->len;
+    size_t final =
+        shell_source_skip_list_trivia(source, span->guard_end, split);
+    if (final < span->guard_end && source[final] == ';')
+      final = shell_source_skip_list_trivia(source, span->guard_end, final + 1);
+    if (final > guard + range->start)
+      return SHELL_DEP_EPARSE;
+    status = dep_loop_record_reached_segment(script, guard, split,
+                                             DEP_LOOP_TRANSFER_NONE);
+    if (status != SHELL_DEP_OK)
+      return status;
+    guard = final;
+  }
   status = dep_loop_record_reached_segment(script, guard, span->guard_end,
                                            DEP_LOOP_TRANSFER_NONE);
   if (status == SHELL_DEP_OK)
