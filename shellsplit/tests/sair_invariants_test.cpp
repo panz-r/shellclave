@@ -2339,6 +2339,117 @@ bool partial_predicate_partitions() {
   return true;
 }
 
+bool refined_predicate_boundaries(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_analysis_ir_t ir;
+  shell_dep_entry_scalar_t facts[] = {
+      {"MODE", "build", 4, 5, SHELL_DEP_SCALAR_EXCLUDES},
+      {"OTHER", "build", 5, 5, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES},
+      {"PROJECT", nullptr, 7, 0, SHELL_DEP_SCALAR_PRESENT}};
+  auto branch = [](const std::string &guard) {
+    return "if " + guard + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *entry, size_t count) {
+    return shell_dep_graph_parse_abstract_entry_ir(source.data(), source.size(),
+                                                   "/workspace", &limits, entry,
+                                                   count, &graph, &ir);
+  };
+  auto empty = [&]() {
+    return !graph.node_count && !graph.edge_count && !graph.cwd_buf.len &&
+           !graph.entry_scalars && !graph.scalar_assignments && !ir.count &&
+           !ir.has_abstract_arguments &&
+           !(graph.status & SHELL_DEP_STATUS_ABSTRACT_ARGV);
+  };
+  for (const char *guard :
+       {"test \"$MODE\" = \"$OTHER\"", "test \"$MODE\" = other",
+        "test -n \"$MODE\"", "test -n \"$MODE\" -a -v PROJECT",
+        "test -n \"p/$MISSING\"", "test \"p/$MODE\" = build",
+        "test \"${MODE:-other}\" = \"$MODE\"",
+        "test -n \"${MISSING:-x}\" -a -v PROJECT", "test -n \"$OTHER\"; true",
+        "cat \"$MODE\"; test -n \"$OTHER\"", "test -n \"${MODE:-$(echo x)}\"",
+        "test -n \"${MISSING:=fallback}\"",
+        "test -n \"${MISSING:?fallback}\""}) {
+    const std::string source = branch(guard);
+    if (parse(source, facts, 3) == SHELL_DEP_OK || !empty())
+      return fail("unproved refinement published", source);
+  }
+  if (parse("cat \"$MODE\"", facts, 3) == SHELL_DEP_OK || !empty())
+    return fail("exclusion treated as concrete bytes", "cat \"$MODE\"");
+  const std::string source = branch("test \"$MODE\" = build");
+  if (parse(source, facts, 3) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("exclusion mutation fixture", source);
+  std::vector<std::string> paths;
+  if (!predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/no"})
+    return fail("exclusion outcome", source);
+  const auto original = facts[0];
+  facts[0].value = "other";
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("stale exclusion proof accepted", source);
+  facts[0] = {"MODE", nullptr, 4, 0, SHELL_DEP_SCALAR_PRESENT};
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("weakened exclusion proof accepted", source);
+  facts[0] = original;
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored exclusion proof rejected", source);
+  const std::string rebound = source + "; for MODE in build; do " +
+                              branch("test \"$MODE\" = build") + "; done";
+  paths.clear();
+  if (parse(rebound, facts, 3) != SHELL_DEP_OK ||
+      !shell_dep_graph_validate(&graph).valid || ir.count != 4 ||
+      ir.segments[0].predicate_truth != SHELL_CONDITIONAL_FALSE ||
+      ir.segments[2].predicate_truth != SHELL_CONDITIONAL_UNKNOWN ||
+      !predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/no", "/workspace/p/yes"})
+    return fail("exclusion survives script rebinding", rebound);
+  // New facts also participate in old exact, value-independent selectors.
+  const std::string selected = "cat p/${OTHER:+configured}/${MODE+present}";
+  if (parse(selected, facts, 3) != SHELL_DEP_OK ||
+      graph.status != SHELL_DEP_STATUS_OK || ir.has_abstract_arguments ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("exclusion category lost", selected);
+  paths.clear();
+  if (!predicate_paths(graph, paths) ||
+      paths != std::vector<std::string>{"/workspace/p/configured/present"})
+    return fail("exclusion selector projection", selected);
+  shell_dep_entry_analysis_t analysis;
+  auto fallback = [&](const std::string &script,
+                      const shell_dep_entry_scalar_t *entry, size_t count,
+                      shell_dep_entry_analysis_t expected,
+                      std::vector<std::string> wanted) {
+    paths.clear();
+    return (shell_dep_graph_parse_abstract_entry_or_source(
+                script.data(), script.size(), "/workspace", &limits, entry,
+                count, &graph, &analysis) == SHELL_DEP_OK &&
+            analysis == expected && shell_dep_graph_validate(&graph).valid &&
+            predicate_paths(graph, paths) && paths == wanted) ||
+           fail("refined fallback classification", script);
+  };
+  if (!fallback(source, nullptr, 0, SHELL_DEP_ENTRY_SOURCE_ONLY,
+                {"/workspace/p/no", "/workspace/p/yes"}) ||
+      !fallback(source, facts, 3, SHELL_DEP_ENTRY_ABSTRACT,
+                {"/workspace/p/no"}) ||
+      !fallback(branch("test -n \"${MISSING:-fallback}\""), nullptr, 0,
+                SHELL_DEP_ENTRY_ABSTRACT, {"/workspace/p/yes"}))
+    return false;
+  // Validate fact shape and reject an empty or missing excluded literal.
+  for (auto invalid :
+       {shell_dep_entry_scalar_t{"MODE", "", 4, 0, SHELL_DEP_SCALAR_EXCLUDES},
+        shell_dep_entry_scalar_t{"MODE", nullptr, 4, 0,
+                                 SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES},
+        shell_dep_entry_scalar_t{"MODE", "a\0b", 4, 3,
+                                 SHELL_DEP_SCALAR_EXCLUDES}}) {
+    if (parse(source, &invalid, 1) != SHELL_DEP_EINPUT || !empty())
+      return fail("invalid exclusion fact", source);
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -2355,7 +2466,8 @@ int main() {
       !test_argument_read_mutations(workspace) ||
       !replacement_limits(workspace) ||
       !partial_predicate_boundaries(workspace) ||
-      !partial_predicate_partitions())
+      !partial_predicate_partitions() ||
+      !refined_predicate_boundaries(workspace))
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
     auto ex = sair_test::generate(static_cast<uint8_t>(form),

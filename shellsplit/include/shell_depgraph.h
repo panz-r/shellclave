@@ -904,19 +904,25 @@ typedef struct {
 
 /* Abstract entry facts constrain the same ordinary scalar domain. EXACT
  * retains the original byte-span convention; the other kinds require NULL
- * value and zero length. No abstract fact supplies a substitute byte string. */
+ * value and zero length, except EXCLUDES kinds which carry one excluded
+ * nonempty literal. No abstract fact supplies a substitute byte string. */
 typedef enum {
   SHELL_DEP_SCALAR_EXACT = 0, /* Known bytes, or explicitly absent. */
   SHELL_DEP_SCALAR_PRESENT,   /* Set, contents (including empty) unknown. */
   SHELL_DEP_SCALAR_NONEMPTY,  /* Set and nonempty, contents unknown. */
   SHELL_DEP_SCALAR_NULLISH,   /* Either absent or set to the empty string. */
+  SHELL_DEP_SCALAR_EXCLUDES, /* Set, not equal to the supplied nonempty literal.
+                              */
+  SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, /* Set, nonempty, not equal to literal. */
 } shell_dep_scalar_fact_kind_t;
 
 /* An application-proved scalar fact at the shell entry boundary (after
  * shell startup), not a script assignment. name and value are byte spans.
  * For EXACT, NULL with value_len == 0 explicitly establishes absence; a
  * non-NULL zero-length value establishes a set but empty scalar. For other
- * kinds, value must be NULL and value_len zero. Omitted names are UNKNOWN,
+ * kinds, value must be NULL and value_len zero, except EXCLUDES and
+ * NONEMPTY_EXCLUDES: value/value_len specify a nonempty excluded literal,
+ * NOT the scalar bytes. Omitted names are UNKNOWN,
  * never implicitly unset. Only ordinary scalar identifiers are admitted;
  * variable attributes and shell startup effects are not inferred. */
 typedef struct {
@@ -1577,7 +1583,8 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * NONEMPTY also selects ${name:+word}. NULLISH selects ${name:-word},
  * ${name:+word} (empty), or ${name-} (empty). A known-present zero-length
  * substring and a longest trim whose pattern consists only of stars yield
- * empty. Presence guards use PRESENT and NONEMPTY as proofs of presence, while
+ * empty. Presence guards use PRESENT, NONEMPTY and their exclusion kinds as
+ * proofs of presence, while
  * NULLISH may represent absence. An EXACT result determines the reached
  * commands and their bytes from the supplied entry facts, which may describe
  * several entry states. Explicitly absent variables may be used with the
@@ -1600,15 +1607,16 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
 /* Opt in to dependency analysis with partially known pure predicate operands.
  * The exact entry API remains unchanged. This API can establish the reached
  * commands, argument cardinality and actual predicate/file effects when
- * one double-quoted scalar reference per operand, with optional inert affixes
- * or literal defaults, preserves a pure test/[ grammar and proves a unique
- * Boolean outcome. Partial operands
- * are restricted to single-command guards. Longer recursive expressions
- * admit only one abstract final -n/-z operand, without grouping. No unknown
- * bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes such
- * results with unknown operand bytes. The per-command masks above identify the
- * unavailable argument bytes (including any heuristic pathname-shaped data).
- * No concrete anomaly signature is available for those graphs. All entry
+ * a stable pure test/[ grammar and unique Boolean outcome are proved for
+ * single double-quoted scalar references, optionally with inert affixes or
+ * literal defaults. A known-present unchanged scalar can be compared with
+ * itself or a literal it excludes. Partial operands are restricted to
+ * single-command guards. Longer recursive expressions admit only one abstract
+ * final -n/-z or right-hand string comparison operand, without grouping. No
+ * unknown bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes
+ * such results with unknown operand bytes. The per-command masks above identify
+ * the unavailable argument bytes (including any heuristic pathname-shaped
+ * data). No concrete anomaly signature is available for those graphs. All entry
  * fact, workspace, failure and executor contracts of the exact API apply. */
 shell_dep_error_t shell_dep_graph_parse_with_abstract_predicates(
     const char *cmd, size_t cmd_len, const char *initial_cwd,

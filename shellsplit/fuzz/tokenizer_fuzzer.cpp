@@ -11368,7 +11368,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     auto counts = size > 3 ? data[3] : data[0];
     unsigned family = (size > 4 ? data[4] : data[0]) % 16;
     if (family == 15) {
-      run_check("abstract defaults and affixes",
+      run_check("refined SAIR predicate operands",
                 !sair_test::refined_predicate_case(form, values, workspace));
       break;
     }
