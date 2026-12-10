@@ -737,12 +737,45 @@ static int test_fast_parser(const char *input, size_t length) {
       {1, true, nullptr, 0},
   };
 
+  shell_parse_result_t baseline[2] = {};
+  shell_error_t baseline_status[2] = {};
   for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
-    shell_parse_result_t result = {};
+    shell_parse_result_t result;
+    memset(&result, 0xa5, sizeof(result));
     shell_error_t err = shell_parse_fast(input, length, &limits[i], &result);
     if (validate_fast_result(input, length, err, &result,
                              limits[i].max_subcommands))
       return 1;
+    size_t mode = limits[i].strict_mode ? 1 : 0;
+    if (i < 2) {
+      baseline[mode] = result;
+      baseline_status[mode] = err;
+    } else if (err == SHELL_OK && baseline_status[mode] == SHELL_OK) {
+      // Capacity must not change any meaningful metadata when both parses
+      // complete. Do not compare unfinished group descriptors on truncation.
+      const char *field =
+          shellsplit_test_parse_difference(&baseline[mode], &result);
+      if (field) {
+        fprintf(stderr, "fast parser capacity changed %s (strict=%zu)\n", field,
+                mode);
+        return 1;
+      }
+    }
+  }
+
+  // NULL limits are the documented equivalent of the explicit defaults.
+  // Use different initial bytes to detect dependence on caller-owned output.
+  shell_parse_result_t implicit;
+  memset(&implicit, 0x5a, sizeof(implicit));
+  shell_error_t err = shell_parse_fast(input, length, nullptr, &implicit);
+  if (validate_fast_result(input, length, err, &implicit,
+                           SHELL_MAX_SUBCOMMANDS) ||
+      err != baseline_status[0])
+    return 1;
+  const char *field = shellsplit_test_parse_difference(&baseline[0], &implicit);
+  if (field) {
+    fprintf(stderr, "fast parser implicit defaults changed %s\n", field);
+    return 1;
   }
   return 0;
 }
