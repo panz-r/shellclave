@@ -5004,6 +5004,12 @@ bool multi_axis_category_projections(arena &workspace) {
       branch("test \"1${X:+2}${Y:+3}\" -ge 1"),
       "case \"${X+a}${Y+b}\" in ''|a|b|ab) cat p/yes;; *) cat p/no;; esac",
       "case ${X+a}${Y+b} in ''|a|b|ab) cat p/yes;; *) cat p/no;; esac",
+      branch("test -z \"${X+a}\" -o -n \"${X+a}\""),
+      branch("test \"${X+a}${Y+b}\" != z -a \"${Y+b}${X+a}\" != z"),
+      branch("test -v X -o \"${X+a}${Y+b}\" != a"),
+      branch("test \\( \"${X+a}\" = \"${X+a}\" \\)"),
+      branch("test ! \"1${X:+2}\" -lt 1"),
+      branch("[ ! \"1${X:+2}${Y:+3}\" -lt 1 ]"),
       branch("test \"${X+a}${Y+b}\" != \"${Y+b}${Z+a}z\""),
   };
   for (const auto &source : positive) {
@@ -5062,6 +5068,9 @@ bool multi_axis_category_projections(arena &workspace) {
       branch("test -z \"${X+a}\" -o -n \"${X+-a}\""),
       branch("test \"${X+a}${Y+b}${Z+c}\" != z"),
       "case \"${X+a}${Y+b}\" in a) cat p/yes;; *) cat p/no;; esac",
+      // A pure finite predicate proof must not publish the general graph
+      // builder's conservative, incompatible unary file-test edges.
+      branch("test \"${X:+x}${Y:+y}$((1+2))\" != \"${Y+b}${Z+a}\" -a 0"),
   };
   for (const auto &source : uncertain)
     if (parse(source, nullptr, 0, true) == SHELL_DEP_OK || !unpublished())
@@ -5070,6 +5079,10 @@ bool multi_axis_category_projections(arena &workspace) {
   const shell_dep_entry_scalar_t nullish[] = {
       {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
       {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}}};
+  const std::string incompatible =
+      branch("test \"${Y+a}${X+a}\" = \"${X+a}p${Y+b}\" -a z");
+  if (parse(incompatible, nullish, 1, true) == SHELL_DEP_OK || !unpublished())
+    return fail("multi-axis incompatible general segment", incompatible);
   struct exact_fixture {
     std::string source;
     std::vector<std::string> paths;

@@ -21554,6 +21554,8 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
  * cannot be binary lookahead or
  * a parenthesis boundary. In particular -n "$x" -a ... is unsafe for an
  * arbitrary nonempty x (e.g. '=' or '-nt').
+ * Complete finite non-operator domains may use the static template in
+ * recursive and grouped forms: every possible output preserves data roles.
  * The same bounded proof is used by planning and public graph validation. */
 static shell_dep_error_t
 dep_prove_partial_test(const dep_token_list_t *tokens,
@@ -21581,9 +21583,24 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
   uint64_t abstract = proof->present | proof->nonempty;
   if (!abstract)
     return SHELL_DEP_EUNMODELED;
-  /* Grouping can re-dispatch by argument count after seeing data bytes.
-   * Defer it even where a more precise proof might be possible. */
-  for (uint32_t t = 1; t < end; ++t)
+  /* A complete finite domain of non-operator data preserves the static
+   * template's grammar even in recursive/grouped predicates. Keep the
+   * old restricted positions for operands with unknown bytes. */
+  bool finite_data = true;
+  for (uint32_t t = 1; t < end; ++t) {
+    if (!(abstract & (UINT64_C(1) << t)))
+      continue;
+    const shell_test_category_values_t *v = &constraints[t - 1].category_values;
+    if (!shell_test_category_complete(v)) {
+      finite_data = false;
+      break;
+    }
+    for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i)
+      if ((v->domain & (1u << i)) &&
+          shell_test_static_roles(v->bytes[i], v->lengths[i]))
+        finite_data = false;
+  }
+  for (uint32_t t = 1; !finite_data && t < end; ++t)
     if (dep_token_static_equals(&tokens->tokens[t], "(") ||
         dep_token_static_equals(&tokens->tokens[t], ")"))
       return SHELL_DEP_EUNMODELED;
@@ -21593,7 +21610,7 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
        dep_token_static_equals(&tokens->tokens[3], "==") ||
        dep_token_static_equals(&tokens->tokens[3], "!=")) &&
       !(abstract & ~((UINT64_C(1) << 2) | (UINT64_C(1) << 4)));
-  if (end > 4 && !counted_negated_binary &&
+  if (end > 4 && !finite_data && !counted_negated_binary &&
       (abstract != (UINT64_C(1) << (end - 1)) ||
        !(dep_token_static_equals(&tokens->tokens[end - 2], "-n") ||
          dep_token_static_equals(&tokens->tokens[end - 2], "-z") ||
@@ -21644,8 +21661,11 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
     }
     if (status == SHELL_DEP_OK) {
       dep_partial_state_t state = {variables};
+      /* Complete non-role domains cannot change the static grammar. Do not
+       * re-dispatch them as unrestricted unknown words. The abstract evaluator
+       * still verifies that every unknown operand occupies a pure data role. */
       unsigned outcomes =
-          shell_test_refresh(&program)
+          (finite_data || shell_test_refresh(&program))
               ? shell_test_evaluate_abstract(&program, abstract >> 1,
                                              proof->nonempty >> 1, constraints,
                                              dep_partial_lookup, &state)
@@ -25727,6 +25747,19 @@ typedef struct {
   uint32_t last_appended_command, segment_ordinal;
 } dep_loop_segment_analysis_t;
 
+/* Lowered segments preserve descriptors and admit only ordinary resource
+ * and scalar-read edges. The general graph builder can conservatively
+ * infer other effects from unavailable argument bytes even after a pure
+ * predicate proof. Such a segment cannot be published as a lowering. */
+static SHELL_NONNULL(1) bool dep_lowered_edge_allowed(
+    const shell_dep_edge_t *e) {
+  return e->type == SHELL_EDGE_SEQ || e->type == SHELL_EDGE_PIPE ||
+         e->type == SHELL_EDGE_ARG || e->type == SHELL_EDGE_READ ||
+         e->type == SHELL_EDGE_WRITE ||
+         (e->type == SHELL_EDGE_ENV &&
+          e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
+}
+
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_loop_analyze_and_append_segment(dep_loop_segment_analysis_t *build,
                                         const dep_loop_segment_span_t *span) {
@@ -25771,6 +25804,12 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   shell_source_scope_end(previous);
   if (status != SHELL_DEP_OK)
     return status;
+
+  for (uint32_t e = 0; e < segment_result->graph.edge_count; ++e) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_SUBGRAPH_COPY);
+    if (!dep_lowered_edge_allowed(&segment_result->graph.edges[e]))
+      return SHELL_DEP_EUNMODELED;
+  }
 
   uint32_t segment_ordinal = build->segment_ordinal + 1;
   uint32_t command_count = 0;
@@ -33950,11 +33989,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       continue;
     }
 
-    if (lowered_command_count && e->type != SHELL_EDGE_SEQ &&
-        e->type != SHELL_EDGE_PIPE && e->type != SHELL_EDGE_ARG &&
-        e->type != SHELL_EDGE_READ && e->type != SHELL_EDGE_WRITE &&
-        !(e->type == SHELL_EDGE_ENV &&
-          e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ)) {
+    if (lowered_command_count && !dep_lowered_edge_allowed(e)) {
       dep_validation_edge_error(&r, i, "edge outside the lowering subset");
       continue;
     }

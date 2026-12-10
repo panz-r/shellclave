@@ -1742,13 +1742,16 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * exclusion proofs. An operand can have an exact output for each feasible
  * category tuple without having one output common to all tuples. A composed
  * finite operand can cover up to two scalar axes and nine outputs of 256 bytes
- * each. Counted signed-decimal comparisons require an exact operand output
- * for every feasible tuple. Invalid arguments remain errors. Longer recursive
- * expressions admit only one abstract final -n/-z or right-hand string
- * comparison operand, without grouping. A predicate correlates at most three
- * scalar axes (27 tuples). Only the final command of a sequential guard may
- * use abstract operands. No unknown bytes are substituted.
- * SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes such
+ * each. Signed-decimal comparisons in the admitted pure grammar can use an
+ * abstract operand whose output is exact for every feasible tuple. Invalid
+ * arguments remain errors. Partial operands are restricted to the final
+ * command of a sequential guard. Longer recursive expressions admit complete
+ * finite domains with non-operator output bytes, preserving the source-static
+ * grammar including grouping. Otherwise they admit only one abstract final
+ * -n/-z or right-hand string comparison operand without grouping. A predicate
+ * correlates at most three scalar axes (27 tuples). Earlier guard commands
+ * require concrete argv. No unknown
+ * bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes such
  * results with unknown operand bytes. The per-command masks above identify the
  * unavailable argument bytes (including any heuristic pathname-shaped data).
  * No concrete anomaly signature is available for those graphs. Abstract
