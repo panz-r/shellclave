@@ -20950,19 +20950,24 @@ static SHELL_NONNULL(1) bool dep_partial_identity_transform(
   return false;
 }
 
-/* A literal trim can produce empty from a nonempty value only when the
- * entire value equals its pattern. Wildcards are intentionally excluded. */
-static SHELL_NONNULL(1) bool dep_partial_trim_excluded(
-    const dep_loop_parameter_t *p, const shell_dep_entry_scalar_t *fact) {
-  if (!fact || !p->operand_length ||
-      !dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length))
+static bool dep_partial_literal_excluded(shell_dep_scalar_literal_t literal,
+                                         const shell_dep_entry_scalar_t *fact) {
+  if (!fact || !literal.value_len)
     return false;
-  shell_dep_scalar_literal_t literal = {p->operand,
-                                        (uint32_t)p->operand_length};
   for (size_t i = 0; i < dep_fact_exclusion_count(fact); ++i)
     if (dep_scalar_literal_equal(literal, dep_fact_exclusion(fact, i), true))
       return true;
   return false;
+}
+
+/* A literal trim empties a nonempty scalar only on a whole-value match. */
+static SHELL_NONNULL(1) bool dep_partial_trim_excluded(
+    const dep_loop_parameter_t *p, const shell_dep_entry_scalar_t *fact) {
+  return dep_for_bytes_are_inert_unquoted(p->operand, p->operand_length) &&
+         dep_partial_literal_excluded(
+             (shell_dep_scalar_literal_t){p->operand,
+                                          (uint32_t)p->operand_length},
+             fact);
 }
 
 /* Classify one already parsed side-effect-free parameter fragment. A
@@ -20982,6 +20987,13 @@ static SHELL_NONNULL(2, 4) shell_dep_scalar_fact_kind_t
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
   bool nonempty = kind == SHELL_DEP_SCALAR_NONEMPTY;
+  unsigned states = kind == SHELL_DEP_SCALAR_NULLISH
+                        ? SHELL_TEST_SCALAR_ABSENT | SHELL_TEST_SCALAR_EMPTY
+                    : nonempty ? SHELL_TEST_SCALAR_NONEMPTY
+                    : present
+                        ? SHELL_TEST_SCALAR_EMPTY | SHELL_TEST_SCALAR_NONEMPTY
+                        : SHELL_TEST_SCALAR_ANY;
+  unsigned maybe = SHELL_TEST_SCALAR_NONEMPTY, surely = 0;
   bool unchanged =
       present &&
       (!parameter.op || parameter.op == '-' ||
@@ -20998,18 +21010,17 @@ static SHELL_NONNULL(2, 4) shell_dep_scalar_fact_kind_t
   if (!unchanged) {
     if (finite) {
       constraint->finite = true;
-      constraint->finite_states =
-          kind == SHELL_DEP_SCALAR_NULLISH
-              ? SHELL_TEST_SCALAR_ABSENT | SHELL_TEST_SCALAR_EMPTY
-          : present ? SHELL_TEST_SCALAR_EMPTY | SHELL_TEST_SCALAR_NONEMPTY
-                    : SHELL_TEST_SCALAR_ANY;
+      constraint->finite_states = states;
+      surely = maybe = parameter.op == '+' ? SHELL_TEST_SCALAR_EMPTY |
+                                                 SHELL_TEST_SCALAR_NONEMPTY
+                       : parameter.op == 'A' ? SHELL_TEST_SCALAR_NONEMPTY
+                                             : SHELL_TEST_SCALAR_ABSENT;
       constraint->alternate = (shell_dep_scalar_literal_t){
           parameter.operand, (uint32_t)parameter.operand_length};
-      nonempty = false;
     } else if (parameter.op == 'L' && present) {
       /* A decimal length always has at least one byte, regardless of
        * the locale-dependent character count. */
-      nonempty = true;
+      surely = maybe = states;
       constraint->decimal_nonzero = kind == SHELL_DEP_SCALAR_NONEMPTY;
     } else if (parameter.op == 'S' && present && !parameter.negative_limit) {
       /* Constant nonnegative lengths never produce substring errors.
@@ -21019,24 +21030,38 @@ static SHELL_NONNULL(2, 4) shell_dep_scalar_fact_kind_t
       if (parameter.bounded && !parameter.limit)
         return SHELL_DEP_SCALAR_EXACT;
       bool last = parameter.negative_offset && parameter.offset == 1;
-      nonempty = nonempty && (!parameter.offset || last);
+      surely = !parameter.offset || last ? SHELL_TEST_SCALAR_NONEMPTY : 0;
       if (last)
         constraint->middle_max_chars = 1;
       else if (parameter.bounded)
         constraint->middle_max_chars = (uint32_t)parameter.limit;
       else if (parameter.negative_offset)
         constraint->middle_max_chars = (uint32_t)parameter.offset;
-    } else if ((parameter.op == '#' || parameter.op == '%') && nonempty &&
-               dep_partial_trim_excluded(&parameter, var->exclusion)) {
-      /* No whole-value match: even a longest literal trim leaves data. */
-    } else if (parameter.op == 'R' && present &&
-               parameter.replacement.replacement_length) {
-      /* Replacing nonempty literal matches by nonempty literals cannot
-       * erase the last character, including global/anchored modes. */
+    } else if ((parameter.op == '#' || parameter.op == '%') && present) {
+      /* Every admitted trim is total for a present ordinary scalar. The
+       * result may be empty; retain its identity even without an exclusion. */
+      if (dep_for_pattern_trims_entire_value(&parameter))
+        return SHELL_DEP_SCALAR_EXACT;
+      surely = dep_partial_trim_excluded(&parameter, var->exclusion)
+                   ? SHELL_TEST_SCALAR_NONEMPTY
+                   : 0;
+    } else if (parameter.op == 'R' && present) {
+      /* One deleting match can erase a nonempty value only if the entire
+       * value equals the pattern. Global deletion can erase repetitions. */
+      const shell_scalar_replacement_t *r = &parameter.replacement;
+      surely = (r->replacement_length ||
+                (r->mode != SHELL_SCALAR_REPLACE_ALL &&
+                 dep_partial_literal_excluded(
+                     (shell_dep_scalar_literal_t){r->pattern,
+                                                  (uint32_t)r->pattern_length},
+                     var->exclusion)))
+                   ? SHELL_TEST_SCALAR_NONEMPTY
+                   : 0;
     } else if (parameter.op == 'D') {
       if (kind == SHELL_DEP_SCALAR_NULLISH)
         return SHELL_DEP_SCALAR_EXACT;
-      nonempty = parameter.operand_length != 0;
+      surely = maybe =
+          parameter.operand_length ? states : SHELL_TEST_SCALAR_NONEMPTY;
       if (var && var->exclusion) {
         constraint->exclusions = var->exclusion;
         constraint->alternate = (shell_dep_scalar_literal_t){
@@ -21045,11 +21070,14 @@ static SHELL_NONNULL(2, 4) shell_dep_scalar_fact_kind_t
     } else if (parameter.op == '-') {
       if (kind == SHELL_DEP_SCALAR_NULLISH && !parameter.operand_length)
         return SHELL_DEP_SCALAR_EXACT;
-      nonempty = false;
+      surely = maybe =
+          SHELL_TEST_SCALAR_NONEMPTY |
+          (parameter.operand_length ? SHELL_TEST_SCALAR_ABSENT : 0);
     } else
       return SHELL_DEP_SCALAR_EXACT;
   }
   if (unchanged) {
+    surely = SHELL_TEST_SCALAR_NONEMPTY;
     constraint->identity = var;
     constraint->exclusions = var->exclusion;
   }
@@ -21063,8 +21091,12 @@ static SHELL_NONNULL(2, 4) shell_dep_scalar_fact_kind_t
   if (parameter.op == 'S' || parameter.op == '#' || parameter.op == '%' ||
       parameter.op == 'R')
     constraint->transform_operand = spelling;
-  constraint->middle_nonempty = nonempty;
-  return nonempty ? SHELL_DEP_SCALAR_NONEMPTY : SHELL_DEP_SCALAR_PRESENT;
+  constraint->scalar_states = states;
+  constraint->maybe_nonempty_states = maybe & states;
+  constraint->surely_nonempty_states = surely & states;
+  constraint->middle_nonempty = constraint->surely_nonempty_states == states;
+  return constraint->middle_nonempty ? SHELL_DEP_SCALAR_NONEMPTY
+                                     : SHELL_DEP_SCALAR_PRESENT;
 }
 
 /* A double-quoted gap can include literal punctuation/whitespace, but no
@@ -21107,7 +21139,9 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
   shell_word_fragment_view_t fragment;
   size_t begin = quoted ? 1 : 0, end = word->len - begin;
   size_t cursor = begin, fragments = 0;
-  bool abstract = false, nonempty = false;
+  bool abstract = false, nonempty = false, relational = true;
+  unsigned states = SHELL_TEST_SCALAR_ANY, maybe = 0, surely = 0;
+  shell_dep_scalar_literal_t name = {0};
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &fragment)) {
     dep_loop_parameter_t parameter;
@@ -21116,7 +21150,8 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
         fragment.after > end ||
         !dep_partial_gap(word->start + cursor, fragment.start - cursor,
                          quoted) ||
-        !dep_partial_parse_fragment(word, &fragment, &parameter))
+        (fragment.kind != SHELL_WORD_FRAGMENT_ARITHMETIC &&
+         !dep_partial_parse_fragment(word, &fragment, &parameter)))
       return SHELL_DEP_SCALAR_EXACT;
     if (fragments == 1)
       constraint->prefix = (shell_dep_scalar_literal_t){
@@ -21125,11 +21160,14 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
       nonempty |= fragment.start != cursor;
     shell_test_abstract_constraint_t part = {0};
     shell_dep_scalar_fact_kind_t kind =
-        dep_partial_parameter(parameter, variables,
-                              (shell_dep_scalar_literal_t){
-                                  word->start + fragment.start,
-                                  (uint32_t)(fragment.after - fragment.start)},
-                              &part);
+        fragment.kind == SHELL_WORD_FRAGMENT_ARITHMETIC
+            ? SHELL_DEP_SCALAR_EXACT
+            : dep_partial_parameter(
+                  parameter, variables,
+                  (shell_dep_scalar_literal_t){
+                      word->start + fragment.start,
+                      (uint32_t)(fragment.after - fragment.start)},
+                  &part);
     if (kind == SHELL_DEP_SCALAR_EXACT) {
       /* The exact planner is also allocation-free. Use it for deterministic
        * selections, concrete transforms and constant-length slices. */
@@ -21143,6 +21181,14 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
     } else {
       abstract = true;
       nonempty |= kind == SHELL_DEP_SCALAR_NONEMPTY;
+      if (!name.value_len)
+        name = part.scalar_name;
+      if (!part.scalar_states ||
+          !dep_scalar_literal_equal(name, part.scalar_name, true))
+        relational = false;
+      states &= part.scalar_states;
+      maybe |= part.maybe_nonempty_states;
+      surely |= part.surely_nonempty_states;
     }
     cursor = fragment.after;
   }
@@ -21151,6 +21197,13 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
     return SHELL_DEP_SCALAR_EXACT;
   constraint->suffix = (shell_dep_scalar_literal_t){word->start + cursor,
                                                     (uint32_t)(end - cursor)};
+  if (relational && states) {
+    constraint->scalar_name = name;
+    constraint->scalar_states = states;
+    constraint->maybe_nonempty_states = (nonempty ? states : maybe) & states;
+    constraint->surely_nonempty_states = (nonempty ? states : surely) & states;
+    nonempty |= constraint->surely_nonempty_states == states;
+  }
   constraint->middle_nonempty = nonempty;
   constraint->stable_word =
       (shell_dep_scalar_literal_t){word->start, word->len};
@@ -21174,7 +21227,8 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand(
   shell_word_fragment_view_t fragment, extra;
   if (!shell_source_next_word_fragment(word->start, word->len, &scan,
                                        &fragment) ||
-      fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+      (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER &&
+       fragment.kind != SHELL_WORD_FRAGMENT_ARITHMETIC) ||
       fragment.quote != (quoted ? '"' : 0) || fragment.start < begin ||
       fragment.after > end ||
       !dep_partial_gap(word->start + begin, fragment.start - begin, quoted))

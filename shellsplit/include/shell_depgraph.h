@@ -1712,9 +1712,10 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * a stable pure test/[ grammar and unique Boolean outcome are proved for
  * double-quoted ordinary scalar references and literal default/alternate
  * operators, including compositions of up to 16 total fragments. Each
- * fragment must be safe over all represented states, or exactly resolved.
- * Quoted literal gaps may include ASCII punctuation and whitespace, but
- * not quote transitions, escapes, or expansion introducers. A known-present
+ * fragment must be safe over all represented states, or exactly resolved
+ * (including constant, pure arithmetic). Quoted literal gaps may include
+ * ASCII punctuation and whitespace, but not quote transitions, escapes, or
+ * expansion introducers. A known-present
  * unchanged scalar can be compared with
  * itself (including identical affixes) or a literal it excludes. Literal
  * affixes also establish disjoint strings and minimum lengths; uncertain
@@ -1726,11 +1727,13 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * with nonnegative lengths retain character-count bounds. Zero-offset
  * unbounded slices, empty or shortest all-star trims, and literal identity
  * replacements preserve the scalar's identity and exclusions. Nondeleting
- * literal replacements preserve nonemptiness. So do literal trims when the
- * input is nonempty and the entry fact excludes the whole pattern.
- * Finite selectors compare all feasible
- * pairs, correlating choices only for the same scalar and operator. A default
- * fallback is included in exclusion proofs.
+ * literal replacements preserve nonemptiness. A literal trim or single-match
+ * deletion preserves it when a nonempty entry fact excludes the whole
+ * pattern. Total transforms can retain equality even when their output may be
+ * empty. Analyze absent, empty and nonempty categories consistently for each
+ * scalar across pure predicates and composed words, including comparisons
+ * with empty middles and literal affixes. A default fallback is included in
+ * exclusion proofs.
  * Partial operands are restricted to the
  * final command of a sequential guard. Longer recursive expressions admit
  * only one abstract final -n/-z or right-hand string comparison operand,

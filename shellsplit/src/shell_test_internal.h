@@ -126,6 +126,9 @@ typedef struct {
   bool finite, middle_nonempty;
   /* Feasible categories of the underlying scalar for finite selectors. */
   unsigned finite_states;
+  /* Category-wise nullness of the middle, not invented scalar bytes.
+   * Zero scalar_states means no such relation is retained. */
+  unsigned scalar_states, maybe_nonempty_states, surely_nonempty_states;
   /* Stable scalar name and transform, even when no entry fact exists.
    * Used only for identical transformations / correlated finite selectors. */
   shell_dep_scalar_literal_t scalar_name, transform_operand;
