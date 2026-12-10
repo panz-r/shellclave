@@ -1496,11 +1496,12 @@ typedef struct {
  * literal text and up to 16 expansion fragments under ordinary quoting. Known
  * scalars support literal default and alternate operands, ASCII length and
  * substring operations, and shortest or longest prefix and suffix removal.
- * A trim pattern is literal or contains one active star with at most 64
- * literal flank bytes in total. Substring indices are signed decimal
- * literals with magnitude at most UINT32_MAX. A signed offset requires
- * whitespace after the colon. A negative length marks an endpoint relative
- * to the end of the original value.
+ * Trim patterns use inert ASCII literals, stars, question marks and explicit
+ * bracket sets, including !-negation. Wildcard patterns are limited to 65
+ * source bytes. Ranges, character classes, escapes and expanded patterns are
+ * excluded. Substring indices are signed decimal literals with magnitude at
+ * most UINT32_MAX. A signed offset requires whitespace after the colon. A
+ * negative length marks an endpoint relative to the end of the original value.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
  * reads or writes. Unprotected bytes must be inert under default IFS and
  * pathname expansion. An unquoted result must contain at least one byte.
@@ -1548,29 +1549,30 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * default IFS, stable command lookup and no unmodeled shell option/trap
  * effects). A reached guard must have a proved outcome. Counted scalar tests
  * can compare signed decimal operands and evaluate quoted default, alternate,
- * trim and substring expansions. Bounded recursive tests admit pure scalar
- * groups and Boolean predicates with static operators and presence-query names.
- * Resolved data operands must be single fields with no test-operator role.
- * The grammar admits at most 4096 bytes of source argv. Missing
- * ordinary argument values fail closed unless every represented scalar state
- * yields the same bytes and field count. PRESENT selects ${name+word}.
+ * trim and substring expansions. Bounded recursive tests admit
+ * pure scalar groups and Boolean predicates with static operators and
+ * presence-query names. Resolved data operands must be single fields with no
+ * test-operator role. The grammar admits at most 4096 bytes of source argv.
+ * Missing ordinary argument values fail closed unless every represented scalar
+ * state yields the same bytes and field count. PRESENT selects ${name+word}.
  * NONEMPTY also selects ${name:+word}. NULLISH selects ${name:-word},
  * ${name:+word} (empty), or ${name-} (empty). A known-present zero-length
- * substring and a longest trim with a bare star both yield empty. Presence
- * guards use PRESENT and NONEMPTY as proofs of presence, while NULLISH may
- * represent absence. An EXACT result determines the reached commands and their
- * bytes from the supplied entry facts, which may describe several entry states.
- * Explicitly absent variables may be used with the supported default/alternate
- * operators, not direct expansion or substring/length/trim operators. A loop
- * assignment replaces the fact. The combined number of entry names and reached
- * assigned names is bounded by SHELL_MAX_GROUPS. An explicit for list may
- * contain words proved to yield one field, evaluated against the state before
- * any iteration assignment. Values, work and output remain workspace/budget
- * limited. Only complete successful graphs borrow entry_scalars; on failure the
- * pointer and count are cleared. Do not use a graph with entry assumptions for
- * a different entry state. Existing source-only entry points do not consume
- * these facts; they retain their unknown-entry behavior. All other graph
- * storage, source, and executor preconditions apply. */
+ * substring and a longest trim whose pattern consists only of stars yield
+ * empty. Presence guards use PRESENT and NONEMPTY as proofs of presence, while
+ * NULLISH may represent absence. An EXACT result determines the reached
+ * commands and their bytes from the supplied entry facts, which may describe
+ * several entry states. Explicitly absent variables may be used with the
+ * supported default/alternate operators, not direct expansion or substring,
+ * length or trim operators. A loop assignment replaces the fact.
+ * The combined number of entry names and reached assigned names is bounded by
+ * SHELL_MAX_GROUPS. An explicit for list may contain words proved to yield one
+ * field, evaluated against the state before any iteration assignment. Values,
+ * work and output remain workspace/budget limited. Only complete successful
+ * graphs borrow entry_scalars; on failure the pointer and count are cleared. Do
+ * not use a graph with entry assumptions for a different entry state. Existing
+ * source-only entry points do not consume these facts; they retain their
+ * unknown-entry behavior. All other graph storage, source, and executor
+ * preconditions apply. */
 shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
     const char *cmd, size_t cmd_len, const char *initial_cwd,
     const shell_dep_limits_t *limits, const shell_dep_entry_scalar_t *entry,

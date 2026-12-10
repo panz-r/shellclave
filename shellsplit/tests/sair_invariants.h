@@ -92,13 +92,59 @@ inline bool value_record(const shell_dep_word_value_t &value) {
  * with wrong/missing
  * bytes, and 1 for agreement. Compare directly against the retained payload
  * so repeated large values do not require another expanded allocation. */
-/* Independent one-star oracle: enumerate candidate lengths, rather than
- * searching for the moving flank in the production scan direction. */
+/* Independent candidate-length oracle. The general pattern matcher uses
+ * memoized recursive choices for one entire candidate, not the production
+ * streaming automaton or its reversed suffix traversal. */
+inline bool trim_candidate(const std::string &candidate,
+                           const std::string &pattern) {
+  const size_t width = candidate.size() + 1;
+  std::vector<int8_t> memo((pattern.size() + 1) * width, -1);
+  auto match = [&](auto &&self, size_t p, size_t v) -> bool {
+    auto &cached = memo[p * width + v];
+    if (cached >= 0)
+      return cached != 0;
+    bool result = false;
+    if (p == pattern.size())
+      result = v == candidate.size();
+    else if (pattern[p] == '*')
+      result = self(self, p + 1, v) ||
+               (v < candidate.size() && self(self, p, v + 1));
+    else if (v < candidate.size()) {
+      if (pattern[p] == '[') {
+        size_t end = pattern.find(']', p + 1);
+        if (end != std::string::npos) {
+          size_t first = p + 1;
+          bool negated = pattern[first] == '!';
+          first += negated;
+          bool member = pattern.substr(first, end - first).find(candidate[v]) !=
+                        std::string::npos;
+          result = member != negated && self(self, end + 1, v + 1);
+        }
+      } else
+        result = (pattern[p] == '?' || pattern[p] == candidate[v]) &&
+                 self(self, p + 1, v + 1);
+    }
+    cached = result;
+    return result;
+  };
+  return match(match, 0, 0);
+}
+
+inline bool all_stars(const std::string &pattern) {
+  return !pattern.empty() &&
+         pattern.find_first_not_of('*') == std::string::npos;
+}
+
 inline std::string trim_reference(const std::string &value,
                                   const std::string &pattern, bool prefix,
                                   bool longest) {
+  if (all_stars(pattern))
+    return longest ? "" : value;
   auto star = pattern.find('*');
-  if (star == std::string::npos) {
+  bool general = pattern.find_first_of("?[") != std::string::npos ||
+                 (star != std::string::npos &&
+                  pattern.find('*', star + 1) != std::string::npos);
+  if (!general && star == std::string::npos) {
     if (value.size() < pattern.size())
       return value;
     const size_t start = prefix ? 0 : value.size() - pattern.size();
@@ -107,6 +153,8 @@ inline std::string trim_reference(const std::string &value,
     return prefix ? value.substr(pattern.size()) : value.substr(0, start);
   }
   auto matches = [&](const std::string &candidate) {
+    if (general)
+      return trim_candidate(candidate, pattern);
     auto suffix = pattern.substr(star + 1);
     return candidate.size() >= pattern.size() - 1 &&
            candidate.compare(0, star, pattern, 0, star) == 0 &&
@@ -246,13 +294,24 @@ inline int scalar_word(const char *word, size_t length,
               return 0;
             }
             operand_start = p;
-            bool star = false;
             while (p < end) {
-              if ((op == '#' || op == '%') && word[p] == '*' && !star)
-                star = true;
-              else if (!plain(word[p]))
+              bool trim = op == '#' || op == '%';
+              if (trim && (word[p] == '*' || word[p] == '?'))
+                ++p;
+              else if (trim && word[p] == '[') {
+                ++p;
+                if (p < end && word[p] == '!')
+                  ++p;
+                size_t first = p;
+                while (p < end && plain(word[p]) && word[p] != '-')
+                  ++p;
+                if (p == first || p == end || word[p] != ']')
+                  return 0;
+                ++p;
+              } else if (plain(word[p]))
+                ++p;
+              else
                 break;
-              ++p;
             }
             operand_length = p - operand_start;
           }
@@ -298,7 +357,8 @@ inline int scalar_word(const char *word, size_t length,
             // A selected original value is known empty in this category.
           } else if ((op == 'S' && set && bounded && !slice_length) ||
                      (set && (op == '#' || op == '%') && longest &&
-                      operand_length == 1 && word[operand_start] == '*')) {
+                      all_stars(
+                          std::string(word + operand_start, operand_length)))) {
             // Every character sequence has an empty zero-length slice or
             // is removed entirely by the longest all-matching pattern.
           } else {
@@ -333,8 +393,8 @@ inline int scalar_word(const char *word, size_t length,
         } else if (op == '+') {
           selected_length = 0;
         } else if (op == 'L' || op == 'S' || op == '#' || op == '%') {
-          if (!((op == '#' || op == '%') && longest && operand_length == 1 &&
-                word[operand_start] == '*') &&
+          if (!((op == '#' || op == '%') && longest &&
+                all_stars(std::string(word + operand_start, operand_length))) &&
               !std::all_of(selected, selected + selected_length,
                            [](unsigned char ch) { return ch < 128; }))
             return 0;
@@ -358,14 +418,15 @@ inline int scalar_word(const char *word, size_t length,
               selected_length = static_cast<size_t>(stop - start);
             }
           } else {
-            // Bound the deliberately simple enumerating oracle for fuzz inputs.
-            if (selected_length > 512 &&
-                memchr(word + operand_start, '*', operand_length))
+            std::string pattern(word + operand_start, operand_length);
+            if ((selected_length > 512 &&
+                 pattern.find('*') != std::string::npos) ||
+                (selected_length > 64 &&
+                 (pattern.find_first_of("?[") != std::string::npos ||
+                  std::count(pattern.begin(), pattern.end(), '*') > 1)))
               return 0;
-            decimal = trim_reference(
-                std::string(selected, selected_length),
-                std::string(word + operand_start, operand_length), op == '#',
-                longest);
+            decimal = trim_reference(std::string(selected, selected_length),
+                                     pattern, op == '#', longest);
             selected = decimal.data();
             selected_length = decimal.size();
           }
