@@ -162,6 +162,12 @@ typedef enum {
 shell_control_syntax_t shell_tokenizer_control_syntax(const char *input,
                                                       size_t input_length);
 
+/* True when all received case boundaries are framed and the control walk
+ * is complete, independently of unfinished non-control syntax. Requires
+ * a source span already admitted by the diagnostic syntax validator. */
+bool shell_tokenizer_closed_case_control(const char *input, size_t length)
+    SHELL_NONNULL(1);
+
 /* Whole-source validation boundary: reject embedded NUL and prohibited
  * control/DEL bytes, then qualify high bytes by their source domain. Ordinary
  * word, comment and heredoc data admit them; code domains stay restricted.

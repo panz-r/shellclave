@@ -2974,7 +2974,7 @@ static SHELL_NONNULL(1) shell_control_syntax_t
     return SHELL_CONTROL_SYNTAX_PREFIX;
   /* The caller can retain structured case records only after a complete
    * strict control walk has established their boundaries. */
-  if (saw_control && cases.saw_case && parsed_case)
+  if (cases.saw_case && parsed_case)
     *parsed_case = true;
   return saw_control ? SHELL_CONTROL_SYNTAX_COMPLETE
                      : SHELL_CONTROL_SYNTAX_NONE;
@@ -2994,6 +2994,20 @@ shell_control_syntax_t shell_tokenizer_control_syntax(const char *input,
       control_syntax_scan_impl(input, input_length, false, NULL);
   shell_source_scope_end(previous);
   return result;
+}
+
+/* A diagnostic list can have a complete case and an unrelated unfinished
+ * word or parenthesized group. The structured control walk proves the case
+ * boundaries without requiring those unrelated constructs to be complete.
+ * Do not enable this projection for unfinished loop/control syntax. */
+bool shell_tokenizer_closed_case_control(const char *input, size_t length) {
+  shell_source_scope_t previous = shell_source_scope_begin(input, length);
+  bool parsed_case = false;
+  shell_control_syntax_t status =
+      control_syntax_scan_impl(input, length, true, &parsed_case);
+  shell_source_scope_end(previous);
+  return parsed_case && (status == SHELL_CONTROL_SYNTAX_NONE ||
+                         status == SHELL_CONTROL_SYNTAX_COMPLETE);
 }
 
 static bool full_tokens_are_redirect_prefix(const shell_token_t *tokens,
