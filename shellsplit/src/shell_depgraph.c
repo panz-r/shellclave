@@ -19337,7 +19337,23 @@ typedef struct {
   size_t name_length;
   const shell_dep_for_binding_t *value;
   shell_dep_scalar_fact_kind_t kind;
+  const shell_dep_entry_scalar_t *exclusion;
 } dep_loop_variable_t;
+
+static bool dep_fact_excludes(shell_dep_scalar_fact_kind_t kind) {
+  return kind == SHELL_DEP_SCALAR_EXCLUDES ||
+         kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+}
+
+/* Project the value-domain category without losing the separate exclusion. */
+static shell_dep_scalar_fact_kind_t
+dep_fact_category(shell_dep_scalar_fact_kind_t kind) {
+  if (kind == SHELL_DEP_SCALAR_EXCLUDES)
+    return SHELL_DEP_SCALAR_PRESENT;
+  if (kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
+    return SHELL_DEP_SCALAR_NONEMPTY;
+  return kind;
+}
 
 static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
                                                           size_t length) {
@@ -19381,6 +19397,11 @@ static bool dep_entry_scalars_valid(const shell_dep_entry_scalar_t *entry,
       return false;
     switch (fact->kind) {
     case SHELL_DEP_SCALAR_EXACT:
+      break;
+    case SHELL_DEP_SCALAR_EXCLUDES:
+    case SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES:
+      if (!fact->value || !fact->value_len)
+        return false;
       break;
     case SHELL_DEP_SCALAR_PRESENT:
     case SHELL_DEP_SCALAR_NONEMPTY:
@@ -20022,6 +20043,7 @@ static SHELL_NONNULL(1, 3, 4) bool dep_for_resolve_parameter_from_fact(
     const dep_loop_parameter_t *parameter, shell_dep_scalar_fact_kind_t kind,
     const char **value, size_t *length) {
   char op = parameter->op;
+  kind = dep_fact_category(kind);
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
   if ((present && op == '+') ||
@@ -20625,10 +20647,12 @@ static unsigned dep_partial_lookup(const char *name, size_t length,
 /* Prove one field with abstract bytes, not a surrogate concrete value.
  * Admit a single double-quoted ordinary parameter and inert literal affixes.
  * A default operator can guarantee nonemptiness even with no entry fact.
- * Leave deterministic expansions to concrete operand resolution. */
+ * Do not turn a deterministic expansion into an abstract one. Only an
+ * unchanged, known-present scalar can carry its identity/exclusion proof. */
 static shell_dep_scalar_fact_kind_t
 dep_partial_operand(const dep_token_t *word,
-                    const dep_loop_variable_view_t *variables) {
+                    const dep_loop_variable_view_t *variables,
+                    shell_test_abstract_constraint_t *constraint) {
   if (word->len < 4 || word->start[0] != '"' ||
       word->start[word->len - 1] != '"' || !shell_source_work_charge(word->len))
     return SHELL_DEP_SCALAR_EXACT;
@@ -20652,7 +20676,8 @@ dep_partial_operand(const dep_token_t *word,
     return SHELL_DEP_SCALAR_EXACT;
   const dep_loop_variable_t *var = dep_for_find_bound_variable(
       variables, parameter.name, parameter.name_length);
-  shell_dep_scalar_fact_kind_t kind = var ? var->kind : SHELL_DEP_SCALAR_EXACT;
+  shell_dep_scalar_fact_kind_t kind =
+      var ? dep_fact_category(var->kind) : SHELL_DEP_SCALAR_EXACT;
   if (var && kind == SHELL_DEP_SCALAR_EXACT)
     return SHELL_DEP_SCALAR_EXACT;
   bool present =
@@ -20675,6 +20700,13 @@ dep_partial_operand(const dep_token_t *word,
       return SHELL_DEP_SCALAR_EXACT;
   }
   bool affixed = fragment.start != 1 || fragment.after != word->len - 1;
+  if (unchanged && !affixed) {
+    constraint->identity = var;
+    if (var->exclusion) {
+      constraint->excluded = var->exclusion->value;
+      constraint->excluded_length = var->exclusion->value_len;
+    }
+  }
   return nonempty || affixed ? SHELL_DEP_SCALAR_NONEMPTY
                              : SHELL_DEP_SCALAR_PRESENT;
 }
@@ -20683,7 +20715,8 @@ dep_partial_operand(const dep_token_t *word,
  * from every abstract word, and refresh using actual concrete data for the
  * remaining expansions. In counted 1..3 argument grammar, a known operator
  * fixes the data positions. In longer expressions admit only an abstract
- * final unary operand, with no grouping: it cannot be binary lookahead or
+ * final unary or string-comparison operand without grouping: it cannot be
+ * binary lookahead or
  * a parenthesis boundary. In particular -n "$x" -a ... is unsafe for an
  * arbitrary nonempty x (e.g. '=' or '-nt').
  * The same bounded proof is used by planning and public graph validation. */
@@ -20700,9 +20733,10 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
       return SHELL_DEP_EUNMODELED;
     --end;
   }
+  shell_test_abstract_constraint_t constraints[SHELL_DEP_MAX_TOKENS] = {0};
   for (uint32_t t = 1; t < end; ++t) {
     shell_dep_scalar_fact_kind_t kind =
-        dep_partial_operand(&tokens->tokens[t], variables);
+        dep_partial_operand(&tokens->tokens[t], variables, &constraints[t - 1]);
     uint64_t bit = UINT64_C(1) << t;
     if (kind == SHELL_DEP_SCALAR_PRESENT)
       proof->present |= bit;
@@ -20720,7 +20754,10 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
       return SHELL_DEP_EUNMODELED;
   if (end > 4 && (abstract != (UINT64_C(1) << (end - 1)) ||
                   !(dep_token_static_equals(&tokens->tokens[end - 2], "-n") ||
-                    dep_token_static_equals(&tokens->tokens[end - 2], "-z"))))
+                    dep_token_static_equals(&tokens->tokens[end - 2], "-z") ||
+                    dep_token_static_equals(&tokens->tokens[end - 2], "=") ||
+                    dep_token_static_equals(&tokens->tokens[end - 2], "==") ||
+                    dep_token_static_equals(&tokens->tokens[end - 2], "!="))))
     return SHELL_DEP_EUNMODELED;
   size_t mark = shell_source_scratch_mark();
   shell_test_program_t program;
@@ -20768,7 +20805,7 @@ dep_prove_partial_test(const dep_token_list_t *tokens,
       unsigned outcomes =
           shell_test_refresh(&program)
               ? shell_test_evaluate_abstract(&program, abstract >> 1,
-                                             proof->nonempty >> 1,
+                                             proof->nonempty >> 1, constraints,
                                              dep_partial_lookup, &state)
               : SHELL_TEST_ERROR_RESULT;
       if (outcomes == SHELL_TEST_TRUE || outcomes == SHELL_TEST_FALSE)
@@ -20940,7 +20977,7 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
   }
   dep_loop_variable_t variable = {plan->name, plan->name_length,
                                   &plan->bindings[iteration],
-                                  SHELL_DEP_SCALAR_EXACT};
+                                  SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
   const dep_loop_variable_view_t variables = {&variable, &link, 1};
   return dep_loop_resolve_segment_arguments(source, plan, &variables,
@@ -23399,7 +23436,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
     values[i] = (shell_dep_for_binding_t){0};
     if (!shell_source_work_charge(fact->name_len))
       return SHELL_DEP_ETRUNC;
-    if (fact->value) {
+    if (fact->kind == SHELL_DEP_SCALAR_EXACT && fact->value) {
       char *bytes;
       shell_dep_error_t status = dep_for_allocate_word_record(
           fact->value_len, &values[i].word, &bytes);
@@ -23408,8 +23445,9 @@ static SHELL_NONNULL(1) shell_dep_error_t
       memcpy(bytes, fact->value, fact->value_len);
       dep_for_measure_display(&values[i].word, &values[i].word.loop_plain);
     }
-    script->variables[i] = (dep_loop_variable_t){fact->name, fact->name_len,
-                                                 &values[i], fact->kind};
+    script->variables[i] = (dep_loop_variable_t){
+        fact->name, fact->name_len, &values[i], fact->kind,
+        dep_fact_excludes(fact->kind) ? fact : NULL};
   }
   /* The entry table has already established unique variable names. */
   for (uint32_t i = 0; i < count; ++i) {
@@ -23979,6 +24017,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     binding->value = value;
     binding->kind = SHELL_DEP_SCALAR_EXACT;
+    binding->exclusion = NULL;
     size_t a = script->assignment_count++;
     script->assignments[a] = (shell_dep_scalar_assignment_t){
         .name = list->name,
@@ -24138,6 +24177,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
       script->variables[variable].value =
           script->assignment_values[next_assignment++];
       script->variables[variable].kind = SHELL_DEP_SCALAR_EXACT;
+      script->variables[variable].exclusion = NULL;
     }
     shell_dep_error_t status =
         dep_loop_analyze_and_append_segment(build, &script->segments[i]);
@@ -24206,6 +24246,8 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
         i < entry_count ? &script.entry_bindings[i] : NULL;
     script.variables[i].kind =
         i < entry_count ? entry[i].kind : SHELL_DEP_SCALAR_EXACT;
+    script.variables[i].exclusion =
+        i < entry_count && dep_fact_excludes(entry[i].kind) ? &entry[i] : NULL;
   }
   /* All admitted loop segments preserve CWD. Normalize the external spelling
    * once and reuse the normalized path across segments. */
@@ -24451,24 +24493,26 @@ typedef struct {
   size_t slot;
   unsigned mask, count;
   bool exact;
+  dep_token_t exclusion;
 } dep_partition_axis_t;
 
-static SHELL_NONNULL(1, 4, 5) bool dep_partition_axis(
-    const shell_dep_entry_partition_key_t *key,
-    const shell_dep_entry_scalar_t *entry, size_t entry_count, size_t *count,
-    dep_partition_axis_t *axis) {
+static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
+    dep_partition_axis(const shell_dep_entry_partition_key_t *key,
+                       const shell_dep_entry_scalar_t *entry,
+                       size_t entry_count, size_t *count,
+                       dep_partition_axis_t *axis) {
   *axis = (dep_partition_axis_t){.slot = entry_count,
                                  .mask = DEP_PART_ABSENT | DEP_PART_EMPTY |
                                          DEP_PART_NONEMPTY};
   if (!shell_source_work_charge(key->name_len) ||
       !dep_logical_env_name_valid(key->name, key->name_len) ||
       !dep_loop_scalar_name_allowed(key->name, key->name_len))
-    return false;
+    return SHELL_DEP_EINPUT;
   for (size_t i = 0; i < entry_count; ++i) {
     if (entry[i].name_len != key->name_len)
       continue;
     if (!shell_source_work_charge(key->name_len))
-      return false;
+      return SHELL_DEP_ETRUNC;
     if (!memcmp(entry[i].name, key->name, key->name_len)) {
       axis->slot = i;
       break;
@@ -24476,11 +24520,11 @@ static SHELL_NONNULL(1, 4, 5) bool dep_partition_axis(
   }
   if (axis->slot == entry_count) {
     if (*count == SHELL_MAX_GROUPS)
-      return false;
+      return SHELL_DEP_EINPUT;
     axis->slot = (*count)++;
   } else {
     const shell_dep_entry_scalar_t *fact = &entry[axis->slot];
-    switch (fact->kind) {
+    switch (dep_fact_category(fact->kind)) {
     case SHELL_DEP_SCALAR_EXACT:
       axis->exact = true;
       axis->mask = !fact->value      ? DEP_PART_ABSENT
@@ -24496,12 +24540,16 @@ static SHELL_NONNULL(1, 4, 5) bool dep_partition_axis(
     case SHELL_DEP_SCALAR_NULLISH:
       axis->mask = DEP_PART_ABSENT | DEP_PART_EMPTY;
       break;
+    default:
+      return SHELL_DEP_EINPUT;
     }
+    if (dep_fact_excludes(fact->kind))
+      axis->exclusion = (dep_token_t){fact->value, fact->value_len};
   }
   axis->count = !!(axis->mask & DEP_PART_ABSENT) +
                 !!(axis->mask & DEP_PART_EMPTY) +
                 !!(axis->mask & DEP_PART_NONEMPTY);
-  return true;
+  return SHELL_DEP_OK;
 }
 
 static SHELL_NONNULL(1, 2, 4) void dep_partition_refine(
@@ -24518,12 +24566,19 @@ static SHELL_NONNULL(1, 2, 4) void dep_partition_refine(
       --index;
     }
   }
-  facts[axis->slot] = (shell_dep_entry_scalar_t){
-      .name = key->name,
-      .name_len = key->name_len,
-      .value = bit == DEP_PART_EMPTY ? "" : NULL,
-      .kind = bit == DEP_PART_NONEMPTY ? SHELL_DEP_SCALAR_NONEMPTY
-                                       : SHELL_DEP_SCALAR_EXACT};
+  shell_dep_entry_scalar_t fact = {.name = key->name,
+                                   .name_len = key->name_len};
+  if (bit == DEP_PART_EMPTY)
+    fact.value = "";
+  else if (bit == DEP_PART_NONEMPTY) {
+    fact.kind = SHELL_DEP_SCALAR_NONEMPTY;
+    if (axis->exclusion.start) {
+      fact.kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+      fact.value = axis->exclusion.start;
+      fact.value_len = axis->exclusion.len;
+    }
+  }
+  facts[axis->slot] = fact;
 }
 
 static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
@@ -24547,10 +24602,14 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
   dep_partition_axis_t axes[2];
   size_t count = entry_count, needed = 1;
   for (size_t i = 0; i < key_count; ++i) {
-    if (!dep_partition_axis(&keys[i], entry, entry_count, &count, &axes[i]))
+    status = dep_partition_axis(&keys[i], entry, entry_count, &count, &axes[i]);
+    if (status != SHELL_DEP_OK)
       goto finish;
     needed *= axes[i].count;
   }
+  status = SHELL_DEP_EINPUT;
+  if (needed > capacity)
+    goto finish;
   if (key_count == 2 && keys[0].name_len == keys[1].name_len &&
       (!shell_source_work_charge(keys[0].name_len) ||
        !memcmp(keys[0].name, keys[1].name, keys[0].name_len)))
@@ -24748,6 +24807,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
       break;
     case SHELL_DEP_SCALAR_NULLISH:
       fputs(" = <unset or empty>\n", fp);
+      break;
+    case SHELL_DEP_SCALAR_EXCLUDES:
+    case SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES:
+      fprintf(fp, " = <%s, excludes %u-byte literal>\n",
+              fact->kind == SHELL_DEP_SCALAR_EXCLUDES ? "set" : "nonempty",
+              fact->value_len);
       break;
     case SHELL_DEP_SCALAR_EXACT:
       if (!fact->value)
@@ -28372,13 +28437,16 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
-    bindings[i].word.first = fact->value;
-    bindings[i].word.first_length = fact->value_len;
-    bindings[i].word.loop_plain =
-        fact->value &&
-        dep_for_bytes_are_inert_unquoted(fact->value, fact->value_len);
-    variables[i] = (dep_loop_variable_t){fact->name, fact->name_len,
-                                         &bindings[i], fact->kind};
+    if (fact->kind == SHELL_DEP_SCALAR_EXACT) {
+      bindings[i].word.first = fact->value;
+      bindings[i].word.first_length = fact->value_len;
+      bindings[i].word.loop_plain =
+          fact->value &&
+          dep_for_bytes_are_inert_unquoted(fact->value, fact->value_len);
+    }
+    variables[i] = (dep_loop_variable_t){
+        fact->name, fact->name_len, &bindings[i], fact->kind,
+        dep_fact_excludes(fact->kind) ? fact : NULL};
   }
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     uint32_t match = 0;
@@ -28404,7 +28472,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_validate_lowered_argument_paths(
       bool new_variable = !variables[index].value;
       variables[index] =
           (dep_loop_variable_t){entry->name, entry->name_len, &bindings[index],
-                                SHELL_DEP_SCALAR_EXACT};
+                                SHELL_DEP_SCALAR_EXACT, NULL};
       if (new_variable) {
         uint32_t match = 0;
         variable_view.root =

@@ -505,11 +505,10 @@ void shell_test_prove_error(shell_test_program_t *program) {
   program->proven_error = true;
 }
 
-static SHELL_NONNULL(1, 2, 3,
-                     4) unsigned evaluate(const shell_test_program_t *p,
-                                          shell_test_lookup_t lookup,
-                                          void *context, unsigned *results,
-                                          uint64_t nonempty) {
+static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
+    const shell_test_program_t *p, shell_test_lookup_t lookup, void *context,
+    unsigned *results, uint64_t nonempty,
+    const shell_test_abstract_constraint_t *constraints) {
   for (unsigned i = 0; i < p->count; ++i) {
     SHELL_SOURCE_WORD_SCAN(1);
     shell_test_node_t n = p->nodes[i];
@@ -543,11 +542,34 @@ static SHELL_NONNULL(1, 2, 3,
                             !b->value_length) ||
                            ((nonempty & (UINT64_C(1) << n.right)) && a->known &&
                             !a->value_length);
-      result = unequal_empty ? (n.operation == TEST_EQUAL ? SHELL_TEST_FALSE
-                                                          : SHELL_TEST_TRUE)
-               : !a->known || !b->known               ? 3u
-               : equal == (n.operation == TEST_EQUAL) ? SHELL_TEST_TRUE
-                                                      : SHELL_TEST_FALSE;
+      /* Only facts tied to an actual scalar identity can correlate two
+       * unknown operands. A literal exclusion never supplies actual bytes. */
+      bool same = false, excluded = false;
+      if (constraints) {
+        const shell_test_abstract_constraint_t *ca = &constraints[n.left];
+        const shell_test_abstract_constraint_t *cb = &constraints[n.right];
+        same = ca->identity && ca->identity == cb->identity;
+        if (b->known && ca->excluded &&
+            ca->excluded_length == b->value_length) {
+          if (!shell_source_work_charge(b->value_length))
+            return SHELL_TEST_ERROR_RESULT;
+          excluded = !memcmp(ca->excluded, b->value, b->value_length);
+        }
+        if (a->known && cb->excluded &&
+            cb->excluded_length == a->value_length) {
+          if (!shell_source_work_charge(a->value_length))
+            return SHELL_TEST_ERROR_RESULT;
+          excluded |= !memcmp(cb->excluded, a->value, a->value_length);
+        }
+      }
+      result =
+          same
+              ? (n.operation == TEST_EQUAL ? SHELL_TEST_TRUE : SHELL_TEST_FALSE)
+          : unequal_empty || excluded
+              ? (n.operation == TEST_EQUAL ? SHELL_TEST_FALSE : SHELL_TEST_TRUE)
+          : !a->known || !b->known               ? 3u
+          : equal == (n.operation == TEST_EQUAL) ? SHELL_TEST_TRUE
+                                                 : SHELL_TEST_FALSE;
       break;
     }
     case TEST_PRESENT:
@@ -708,22 +730,22 @@ bool shell_test_is_pure_scalar(const shell_test_program_t *program) {
   return pure_scalar_program(program, 0);
 }
 
-unsigned shell_test_evaluate_abstract(const shell_test_program_t *program,
-                                      uint64_t abstract, uint64_t nonempty,
-                                      shell_test_lookup_t lookup,
-                                      void *context) {
+unsigned shell_test_evaluate_abstract(
+    const shell_test_program_t *program, uint64_t abstract, uint64_t nonempty,
+    const shell_test_abstract_constraint_t *constraints,
+    shell_test_lookup_t lookup, void *context) {
   if (!abstract || (nonempty & ~abstract) ||
       (abstract >> program->word_count) ||
       !pure_scalar_program(program, abstract))
     return SHELL_TEST_ERROR_RESULT;
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  return evaluate(program, lookup, context, results, nonempty);
+  return evaluate(program, lookup, context, results, nonempty, constraints);
 }
 
 unsigned shell_test_evaluate(const shell_test_program_t *program,
                              shell_test_lookup_t lookup, void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  return evaluate(program, lookup, context, results, 0);
+  return evaluate(program, lookup, context, results, 0, NULL);
 }
 
 void shell_test_observe_files(const shell_test_program_t *program,
@@ -829,7 +851,7 @@ bool shell_test_require(const shell_test_program_t *program, unsigned desired,
                         shell_test_lookup_t lookup, shell_test_assume_t assume,
                         void *context) {
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  unsigned all = evaluate(program, lookup, context, results, 0);
+  unsigned all = evaluate(program, lookup, context, results, 0, NULL);
   if (!(all & desired))
     return true;
   if (desired == SHELL_TEST_FALSE && (all & SHELL_TEST_ERROR_RESULT))

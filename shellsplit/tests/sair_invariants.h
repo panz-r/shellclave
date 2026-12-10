@@ -2161,7 +2161,10 @@ inline bool abstract_predicate_case(uint8_t form, uint8_t values,
   return true;
 }
 
-/* Check abstract defaults and affixes against concrete witnesses. */
+/* Correlation/exclusion and abstract one-field proofs. Expected truth is
+ * specified independently for each domain; concrete witnesses include data
+ * that looks like test grammar. In the recursive slice a concrete operator
+ * word can be conservatively rejected by the exact grammar-role check. */
 inline bool refined_predicate_case(uint8_t form, uint8_t values,
                                    arena &workspace) {
   bool negate = (form & 16) != 0, truth = true, unknown = false;
@@ -2170,8 +2173,29 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
   uint64_t present = 0, nonempty = 0;
   unsigned reads = 1, project_reads = 0;
   std::string guard;
-  const unsigned shapes[] = {4, 5, 6, 7, 8, 13, 14};
-  switch (shapes[form % (sizeof(shapes) / sizeof(*shapes))]) {
+  switch (form & 15) {
+  case 0:
+    guard = "test \"$X\" = \"${X}\"";
+    present = 10;
+    reads = 2;
+    break;
+  case 1:
+    guard = "test \"${X}\" != \"$X\"";
+    present = 10;
+    reads = 2;
+    truth = false;
+    break;
+  case 2:
+    guard = "test \"${X-fallback}\" = \"$X\"";
+    present = 10;
+    reads = 2;
+    break;
+  case 3:
+    guard = "test \"${X:-fallback}\" = \"$X\"";
+    kind = SHELL_DEP_SCALAR_NONEMPTY;
+    nonempty = 10;
+    reads = 2;
+    break;
   case 4:
     guard = "test -n \"p/$X\"";
     nonempty = 4;
@@ -2196,6 +2220,31 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
     nonempty = 4;
     truth = false;
     break;
+  case 9:
+    guard = "test \"$X\" = build";
+    kind = SHELL_DEP_SCALAR_EXCLUDES;
+    present = 2;
+    truth = false;
+    break;
+  case 10:
+    guard = "test build != \"$X\"";
+    kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+    nonempty = 8;
+    break;
+  case 11:
+    guard = "test -v PROJECT -a build != \"$X\"";
+    kind = SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
+    nonempty = 64;
+    truth = project_present;
+    project_reads = 1;
+    break;
+  case 12:
+    guard = "test -v PROJECT -o '' = \"$X\"";
+    kind = SHELL_DEP_SCALAR_NONEMPTY;
+    nonempty = 64;
+    truth = project_present;
+    project_reads = 1;
+    break;
   case 13:
     guard = "test -n \"$X\"";
     kind = SHELL_DEP_SCALAR_NONEMPTY;
@@ -2207,7 +2256,10 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
     nonempty = 4;
     break;
   default:
-    return false;
+    guard = "test \"${X:-}\" = \"$X\"";
+    present = 10;
+    reads = 2;
+    break;
   }
   if (negate)
     guard = "! " + guard;
@@ -2222,10 +2274,12 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
   }
   source += "; do if " + guard +
             "; then cat \"yes/$file\"; else cat \"no/$file\"; fi; done";
+  bool excluded = kind == SHELL_DEP_SCALAR_EXCLUDES ||
+                  kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
   shell_dep_entry_scalar_t facts[] = {
       {"PROJECT", nullptr, 7, 0,
        project_present ? SHELL_DEP_SCALAR_PRESENT : SHELL_DEP_SCALAR_EXACT},
-      {"X", nullptr, 1, 0, kind}};
+      {"X", excluded ? "build" : nullptr, 1, excluded ? 5u : 0u, kind}};
   shell_dep_limits_t limits;
   if (!workspace.limits(source.size(), limits))
     return false;
@@ -2306,7 +2360,11 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
   for (const char *bytes : witnesses) {
     if (!bytes && !unknown)
       continue;
-    if (bytes && !*bytes && kind == SHELL_DEP_SCALAR_NONEMPTY)
+    if (bytes && !*bytes &&
+        (kind == SHELL_DEP_SCALAR_NONEMPTY ||
+         kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES))
+      continue;
+    if (excluded && bytes && !strcmp(bytes, "build"))
       continue;
     facts[1] = {"X", bytes, 1,
                 bytes ? static_cast<uint32_t>(strlen(bytes)) : 0u,
@@ -2315,6 +2373,12 @@ inline bool refined_predicate_case(uint8_t form, uint8_t values,
     auto status = shell_dep_graph_parse_entry_ir(source.data(), source.size(),
                                                  "/workspace", &limits, facts,
                                                  2, &graph, &ir);
+    if (status != SHELL_DEP_OK && (form & 15) >= 11 && (form & 15) <= 12 &&
+        bytes &&
+        (!strcmp(bytes, "=") || !strcmp(bytes, "-eq") || !strcmp(bytes, "!") ||
+         !strcmp(bytes, ")")))
+      continue; // exact recursive grammar deliberately rejects role-looking
+                // data
     if (status != SHELL_DEP_OK || graph.status != SHELL_DEP_STATUS_OK ||
         ir.has_abstract_arguments || !shell_dep_graph_validate(&graph).valid ||
         !predicate_paths(graph, observed) || observed != paths)

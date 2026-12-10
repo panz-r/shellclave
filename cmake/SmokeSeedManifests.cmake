@@ -64,10 +64,10 @@ set(SHELLCLAVE_SHELLSPLIT_SMOKE_SEEDS
   sair_ambiguous_predicate.txt
   sair_conditional_transfer.txt
   sair_constant_arithmetic.txt
+  sair_correlated_predicate.txt
   sair_dynamic_header.txt
   sair_dynamic_predicate.txt
   sair_elif_break_both.txt
-  sair_negated_guard.txt
   sair_nested_replay.txt
   sair_pattern_replacements.txt
   sair_refined_default.txt
