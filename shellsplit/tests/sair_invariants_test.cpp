@@ -9175,6 +9175,211 @@ bool partial_locale_category_domains(arena &workspace) {
   return true;
 }
 
+/* The abstract path must use the same literal projection as the exact
+ * planner, but must never equate a decoded anchor with unknown data. */
+bool decoded_abstract_affixes(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  shell_dep_entry_scalar_t nonempty = present;
+  nonempty.kind = SHELL_DEP_SCALAR_NONEMPTY;
+  shell_dep_entry_scalar_t exact = {"X", "é", 1, 2, SHELL_DEP_SCALAR_EXACT,
+                                    0,   {}};
+  shell_dep_graph_t graph{};
+  auto predicate = [](const std::string &p) {
+    return "if " + p + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto guarded = [&](const std::string &p) {
+    return "if test -v X; then " + predicate(p) + "; else cat p/absent; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const std::string &p) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths == std::vector<std::string>{"/workspace/p/" + p};
+  };
+  auto parse = [&](const std::string &s, const shell_dep_entry_scalar_t *f) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        s.data(), s.size(), "/workspace", &limits, f, f ? 1u : 0u, &graph);
+  };
+  struct fixture {
+    std::string expression;
+    const shell_dep_entry_scalar_t *fact;
+    const char *selected;
+  };
+  const fixture predicates[] = {
+      {R"SAIR(test -n p"${X-}")SAIR", nullptr, "yes"},
+      {R"SAIR(test -n "${X-}"s)SAIR", nullptr, "yes"},
+      {R"SAIR(test 'a b'"${X-}" != a)SAIR", nullptr, "yes"},
+      {R"SAIR(test "\"${X-}" != z)SAIR", nullptr, "yes"},
+      {R"SAIR(test "${X-}\$" != z)SAIR", nullptr, "yes"},
+      {R"SAIR(test "${X-}\`" != z)SAIR", nullptr, "yes"},
+      {R"SAIR(test "${X-}\\" != z)SAIR", nullptr, "yes"},
+      {R"SAIR(test "é${X-}" != z)SAIR", nullptr, "yes"},
+      {R"SAIR(test "${X-}é" = z)SAIR", nullptr, "no"},
+      {"test \"p\\\n${X-}\" != z", nullptr, "yes"},
+      {R"SAIR(test "${X-}"' : '"${Y-}" != z)SAIR", nullptr, "yes"},
+      {R"SAIR(test a"${X-}"'b'"${Y-}" != c"${Z-}")SAIR", nullptr, "yes"},
+      {R"SAIR(test -v X -o p"${X-a}"'b'"${Y+b}" = "pa"'b'"${Y+b}")SAIR",
+       nullptr, "yes"},
+      {R"SAIR(test p"${#X}" != p0)SAIR", &nonempty, "yes"},
+      {R"SAIR(test '00'"${#X}" -ge 0)SAIR", &present, "yes"},
+      {R"SAIR(test '+'"${#X}" -ge 0)SAIR", &present, "yes"},
+      {R"SAIR(test -n p"${X:0:1}""${Y-}")SAIR", &exact, "yes"},
+      {R"SAIR(test p"${X:0:1}""${Y-}" != z)SAIR", &exact, "yes"},
+      {R"SAIR(test "${Y-}"'x'"${X:0:1}" != z)SAIR", &exact, "yes"},
+      {R"SAIR(test p"${X+a}" != z)SAIR", nullptr, "yes"},
+  };
+  for (const auto &f : predicates) {
+    const auto source = predicate(f.expression);
+    if (parse(source, f.fact) != SHELL_DEP_OK || !path(graph, f.selected))
+      return fail("decoded abstract predicate", source);
+    bool abstract = false;
+    for (size_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op.value_kind != SHELL_SAIR_VALUE_EXACT) {
+        if (op.value || op.value_len)
+          return fail("decoded abstract bytes fabricated", source);
+        abstract = true;
+      }
+    }
+    if (!abstract)
+      return fail("decoded unknown word lost its abstraction", source);
+  }
+  for (
+      const auto &f :
+      {fixture{
+           R"SAIR(case p"${X-}" in p*) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           nullptr, "yes"},
+       fixture{
+           R"SAIR(case "${X-}"s in *s) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           nullptr, "yes"},
+       fixture{
+           R"SAIR(case "${X-}"'x'${Y-} in ?*) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           nullptr, "yes"},
+       fixture{
+           R"SAIR(case "${X-}"'x'"${Y-}" in ?*) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           nullptr, "yes"},
+       fixture{
+           R"SAIR(case p"${X:0:1}""${Y-}" in p?*) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+           &exact, "yes"}}) {
+    if (parse(f.expression, f.fact) != SHELL_DEP_OK ||
+        !path(graph, f.selected) ||
+        !(graph.status & SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE))
+      return fail("decoded abstract selector", f.expression);
+  }
+  for (const auto &f :
+       {fixture{R"SAIR(test p"${X-}" = p)SAIR", nullptr, ""},
+        fixture{R"SAIR(test -n p"${X}")SAIR", nullptr, ""},
+        fixture{R"SAIR(test -n "${X-}"p${Y-})SAIR", nullptr, ""},
+        fixture{R"SAIR(test -n "${X-}"*)SAIR", nullptr, ""},
+        fixture{R"SAIR(test -n "${X-}"''"${Y-}" -a yes)SAIR", nullptr, ""},
+        fixture{R"SAIR(test '00'"${#X}" -eq 0)SAIR", &present, ""},
+        fixture{R"SAIR(test -n p"${X:1:-1}""${Y-}")SAIR", &exact, ""},
+        fixture{R"SAIR(test -n p"${X-}""${Y-}$((1/0))")SAIR", nullptr, ""}}) {
+    auto source = predicate(f.expression);
+    if (parse(source, f.fact) == SHELL_DEP_OK || graph.node_count ||
+        graph.sair_operation_count || graph.entry_scalar_count)
+      return fail("decoded ambiguous/erroneous operand admitted", source);
+  }
+  auto source = predicate(R"SAIR(test p"${#X}" != p0)SAIR");
+  if (parse(source, &nonempty) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("decoded length mutation setup", source);
+  nonempty.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("decoded proof survived weakened entry fact", source);
+  nonempty.kind = SHELL_DEP_SCALAR_NONEMPTY;
+  if (!shell_dep_graph_validate(&graph).valid)
+    return fail("restored decoded proof rejected", source);
+  source =
+      R"SAIR(while test p"${X-}" != p; do for X in ''; do :; done; done; cat p/yes)SAIR";
+  if (parse(source, &nonempty) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("decoded guard after rebinding", source);
+  unsigned visits = 0;
+  for (size_t i = 0; i < graph.sair_operation_count; ++i)
+    visits += graph.sair_operations[i].kind == SHELL_SAIR_PREDICATE_EVALUATION;
+  if (visits != 2)
+    return fail("decoded guard visit count", source);
+
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(8192, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  struct partition_fixture {
+    std::string source;
+    std::vector<std::string> literals;
+    const char *absent, *empty;
+  };
+  const partition_fixture partitions[] = {
+      {predicate(R"SAIR(test p"${X-}"s = pabs)SAIR"), {"ab"}, "no", "no"},
+      {predicate(R"SAIR(test 'a b'"${X-}" = 'a bx')SAIR"), {"x"}, "no", "no"},
+      {predicate(R"SAIR(test "é${X-}" = éabc)SAIR"), {"abc"}, "no", "no"},
+      {predicate(R"SAIR(test "${X-}\$" = 'abc$')SAIR"), {"abc"}, "no", "no"},
+      {R"SAIR(case p"${X-}"s in pabs) cat p/yes ;; *) cat p/no ;; esac)SAIR",
+       {"ab"},
+       "no",
+       "no"},
+      {guarded(R"SAIR(test p"${X#a}"s = pbs)SAIR"),
+       {"b", "ab"},
+       "absent",
+       "no"},
+      {guarded(R"SAIR(test -z "${X#a}"'')SAIR"), {"a"}, "absent", "yes"},
+      {guarded(R"SAIR(test '0'"${#X}" -eq 0)SAIR"), {}, "absent", "yes"},
+  };
+  for (const auto &f : partitions) {
+    size_t count = 0;
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            f.source.data(), f.source.size(), "/workspace", caps, nullptr, 0,
+            "X", 1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != f.literals.size() + 3 || !path(cases[0].graph, f.absent) ||
+        !path(cases[1].graph, f.empty) || !path(cases[count - 1].graph, "no"))
+      return fail("decoded affix exhaustive partition", f.source);
+    for (size_t i = 0; i < f.literals.size(); ++i) {
+      const auto &fact = cases[i + 2].facts[0];
+      if (fact.kind != SHELL_DEP_SCALAR_EXACT || !fact.value ||
+          std::string(fact.value, fact.value_len) != f.literals[i] ||
+          !path(cases[i + 2].graph, "yes"))
+        return fail("decoded affix exact partition literal", f.source);
+    }
+    auto &residual = cases[count - 1].facts[0];
+    if (f.literals.empty()) {
+      if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY)
+        return fail("unexpected decoded hint", f.source);
+      continue;
+    }
+    if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+        residual.additional_exclusion_count + 1 != f.literals.size() ||
+        std::string(residual.value, residual.value_len) != f.literals[0])
+      return fail("decoded residual exclusions", f.source);
+    for (size_t i = 1; i < f.literals.size(); ++i)
+      if (std::string(residual.additional_exclusions[i - 1].value,
+                      residual.additional_exclusions[i - 1].value_len) !=
+          f.literals[i])
+        return fail("decoded residual exclusion bytes", f.source);
+    auto saved = residual;
+    residual = nonempty;
+    if (shell_dep_graph_validate(&cases[count - 1].graph).valid)
+      return fail("decoded residual survived exclusion removal", f.source);
+    residual = saved;
+    if (!shell_dep_graph_validate(&cases[count - 1].graph).valid)
+      return fail("restored decoded residual rejected", f.source);
+  }
+  source = predicate(R"SAIR(test p"${X-}" = p)SAIR");
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          source.data(), source.size(), "/workspace", &limits, nullptr, 0,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      graph.entry_scalar_count || !shell_dep_graph_validate(&graph).valid)
+    return fail("decoded ambiguous source-only fallback", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -9220,6 +9425,7 @@ int main() {
       !locale_transform_domains(workspace) ||
       !locale_category_domains(workspace) ||
       !partial_locale_category_domains(workspace) ||
+      !decoded_abstract_affixes(workspace) ||
       !locale_independent_entry_transforms(workspace) ||
       !symbolic_trim_intersections(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())

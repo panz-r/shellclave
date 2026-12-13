@@ -2379,8 +2379,7 @@ static unsigned test_evaluate_correlated_states(
             stride *= 3;
           }
           unsigned output = shell_test_category_slot(v, slot, utf8);
-          if ((v->nonempty & (1u << slot)) ||
-              (v->locale_paired && v->affixes[output].min_bytes))
+          if ((v->nonempty & (1u << slot)) || v->affixes[output].min_bytes)
             selected_nonempty |= UINT64_C(1) << w;
           refined[w].projected_affix = &v->affixes[output];
           if (shell_test_category_output_exact(v, slot, utf8)) {
