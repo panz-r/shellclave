@@ -1124,6 +1124,14 @@ static bool parse_heredoc(shell_tokenizer_state_t *state, shell_token_t *token,
    * grammar. In particular an open $[...] must not expose '(' as a group. */
   if (delimiter_status == SHELL_HEREDOC_WORD_INCOMPLETE)
     position = state->length;
+  else if (!delimiter_valid && parsed.strip_tabs) {
+    /* The optional dash is part of the operator even when the delimiter
+     * is missing or unsupported. In particular <<-# starts a comment at
+     * the delimiter boundary, not an ordinary word beginning with '-'. */
+    position = shell_source_skip_escaped_line_endings(
+                   state->input, state->length, operator_after) +
+               1;
+  }
   token->type = SHELL_TOKEN_HEREDOC;
   token->start = state->input + start_pos;
   token->length = position - start_pos;
