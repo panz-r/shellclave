@@ -6705,11 +6705,12 @@ bool repeated_scalar_preimages(arena &workspace) {
       analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
       !shell_dep_graph_validate(&graph).valid)
     return fail("repeated scalar source fallback", ambiguous);
-  /* Different scalars or transformations cannot be treated as repeated
-   * reads of the same stable contribution. Infinite inverses remain unknown. */
+  /* Different scalars or nonidentity transformations cannot be treated
+   * as repeated reads of the same stable contribution. Mixed defaults now
+   * have a separate nonempty-category proof. Infinite inverses remain unknown.
+   */
   const std::string rejected[] = {
       predicate(R"SAIR(test "${X-}:${Y-}" = 'a:b')SAIR"),
-      predicate(R"SAIR(test "${X-a}:${X-b}" = 'a:b')SAIR"),
       guard(predicate(R"SAIR(test "${X#a}:${X#b}" = 'a:b')SAIR")),
       guard(predicate(R"SAIR(test "${X:0:2}:${X:0:2}" = 'ab:ab')SAIR")),
       guard(predicate(R"SAIR(test -z "${X//a/}${X//a/}")SAIR")),
@@ -7020,6 +7021,222 @@ bool relational_word_equations(arena &workspace) {
   return true;
 }
 
+/* Keep the one-contribution domain through repetition, and intersect
+ * necessary empty-input languages of different stable transformations. */
+bool relational_contribution_domains(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  const shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  const shell_dep_entry_scalar_t nonempty = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  const shell_dep_entry_scalar_t excluded = {
+      "X", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 0, {}};
+  auto predicate = [](const std::string &p) {
+    return "if " + p + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto guarded = [&](const std::string &p) {
+    return "if test -v X; then " + predicate(p) + "; else cat p/absent; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  shell_dep_graph_t graph{};
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *fact, size_t count = 1u) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, fact,
+        fact ? count : 0u, &graph);
+  };
+  struct fixture {
+    std::string p;
+    const shell_dep_entry_scalar_t *fact;
+  };
+  const std::string long_value(130, 'a');
+  const std::string wrong = std::string(65, 'a') + "b" + std::string(64, 'a');
+  const std::string long_repeat =
+      "\"${X+" + long_value + "}${X+" + long_value + "}\"";
+  const fixture positive[] = {
+      {R"SAIR(test "${X-}a${X-}" != "b${X-}${X-}")SAIR", nullptr},
+      {R"SAIR(test "a${X-}bc${X-}" != "a${X-}${X-}bd")SAIR", nullptr},
+      /* Derived width 67: the literal inventory has odd counts of both
+       * a and b, although the total length equation is integral. */
+      {"test \"${X-}${X-}${X-}\" != \"${X-}" + std::string(67, 'a') +
+           std::string(67, 'b') + "\"",
+       nullptr},
+      {R"SAIR(test "${#X}${#X}" != aa)SAIR", &present},
+      {R"SAIR(test "${#X}:${#X}" != 01:01)SAIR", &present},
+      {R"SAIR(test "${#X}${#X}" != 00)SAIR", &nonempty},
+      {R"SAIR(test "${X:1:1}${X:1:1}" != abab)SAIR", &present},
+      {"test " + long_repeat + " != " + wrong + wrong, nullptr},
+      {R"SAIR(test "${X-a}:${X-b}" != a:c)SAIR", nullptr},
+      {R"SAIR(test "${X:-a}:${X-b}" != b:a)SAIR", nullptr},
+      {R"SAIR(test "${X:-a}:${X:0}" = "$X:${X#*}")SAIR", &nonempty},
+      {R"SAIR(test "$X:${X:0}" = "${X-a}:${X#*}")SAIR", &present},
+      {R"SAIR(test "${X-a}${X:-b}" != aa)SAIR", &excluded},
+      {R"SAIR(test -n "${X#a}${X%b}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X/a/}${X#b}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X//a/}${X//b/}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X//ab/}${X//ba/}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X#aab}${X//a/}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X//ab/}${X%ababa}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X#a}${X%a}${X//b/}")SAIR", &nonempty},
+  };
+  for (const auto &f : positive) {
+    auto source = predicate(f.p);
+    if (parse(source, f.fact) != SHELL_DEP_OK || !path(graph, "yes"))
+      return fail("relational contribution proof", source);
+  }
+  /* The same constraints apply to case selectors and their first-match
+   * finite literal patterns, not only to test/[ predicates. */
+  const fixture case_fixtures[] = {
+      {R"SAIR(case "${X#a}${X%b}" in '') cat p/no ;; *) cat p/yes ;; esac)SAIR",
+       &nonempty},
+      {R"SAIR(case "${#X}${#X}" in aa|bbbb) cat p/no ;; *) cat p/yes ;; esac)SAIR",
+       &present},
+      {R"SAIR(case "${X-a}${X-b}" in ac) cat p/no ;; *) cat p/yes ;; esac)SAIR",
+       nullptr},
+  };
+  for (const auto &f : case_fixtures)
+    if (parse(f.p, f.fact) != SHELL_DEP_OK || !path(graph, "yes"))
+      return fail("relational contribution case", f.p);
+  /* Required presence/nullness and exclusion information cannot disappear
+   * from the retained graph. The original source remains unchanged. */
+  for (unsigned index : {5u, 10u, 12u, 13u, 15u, 16u}) {
+    auto source = predicate(positive[index].p);
+    auto fact = *positive[index].fact;
+    if (parse(source, &fact) != SHELL_DEP_OK || !path(graph, "yes"))
+      return fail("relational contribution mutation fixture", source);
+    auto *retained =
+        const_cast<shell_dep_entry_scalar_t *>(graph.entry_scalars);
+    auto saved = *retained;
+    *retained = index == 12 ? nonempty : present;
+    if (shell_dep_graph_validate(&graph).valid)
+      return fail("relational contribution weakened fact", source);
+    *retained = saved;
+  }
+  const fixture negative[] = {
+      {R"SAIR(test "${X-a}:${X-b}" != a:b)SAIR", nullptr},
+      {R"SAIR(test "${X-a}:${X-b}" = "${X-a}:${X-a}")SAIR", nullptr},
+      {R"SAIR(test "${X:-a}:${X:0}" = "$X:${X#*}")SAIR", &present},
+      {R"SAIR(test "${X-a}${X:-b}" != aa)SAIR", &nonempty},
+      {R"SAIR(test -n "${X//a/}${X//aa/}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X//ab/}${X//abab/}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X#aa}${X//a/}")SAIR", &nonempty},
+      {R"SAIR(test -n "${X#a}${Y-b}")SAIR", &nonempty},
+      {R"SAIR(test "a${X-}" = "${X-}a")SAIR", nullptr},
+      {R"SAIR(test "${#X}${#X}" != 00)SAIR", &present},
+      {R"SAIR(test "${X:1:1}${X:1:1}" != "éé")SAIR", &present},
+      {"test " + long_repeat + " != " + long_value + long_value, nullptr},
+      {"test \"${X-}${X-}${X-}\" != \"${X-}" + std::string(134, 'a') + "\"",
+       nullptr},
+      {R"SAIR(test -n "${X//a/}${X//b/}")SAIR", nullptr},
+  };
+  for (const auto &f : negative) {
+    auto source = predicate(f.p);
+    if (parse(source, f.fact) != SHELL_DEP_EUNMODELED || graph.node_count ||
+        graph.sair_operation_count)
+      return fail("ambiguous contribution domain", source);
+  }
+  auto y = nonempty;
+  y.name = "Y";
+  shell_dep_entry_scalar_t pair[] = {nonempty, y};
+  auto separate = predicate(R"SAIR(test -n "${X#a}${Y#b}")SAIR");
+  if (parse(separate, pair, 2) != SHELL_DEP_EUNMODELED || graph.node_count ||
+      graph.sair_operation_count)
+    return fail("different scalar empty preimages", separate);
+  /* Exact absent/empty values are still evaluated separately, not equated
+   * through the nonempty-only mixed identity template. */
+  auto exact_source = predicate(R"SAIR(test "${X-a}:${X-b}" = a:b)SAIR");
+  for (const char *v : {static_cast<const char *>(nullptr), "", "a", "a:b"}) {
+    shell_dep_entry_scalar_t exact = {"X",
+                                      v,
+                                      1,
+                                      v ? static_cast<uint32_t>(strlen(v)) : 0u,
+                                      SHELL_DEP_SCALAR_EXACT,
+                                      0,
+                                      {}};
+    if (parse(exact_source, &exact) != SHELL_DEP_OK ||
+        !path(graph, v ? "no" : "yes"))
+      return fail("mixed identity exact categories", exact_source);
+  }
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          exact_source.data(), exact_source.size(), "/workspace", &limits,
+          nullptr, 0, &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      !shell_dep_graph_validate(&graph).valid)
+    return fail("mixed identity source fallback", exact_source);
+
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  struct partition_fixture {
+    std::string source, value;
+    const char *absent, *empty;
+  };
+  const partition_fixture partitions[] = {
+      {predicate(R"SAIR(test "${X-a}:${X-b}" = a:b)SAIR"), "", "yes", "no"},
+      {predicate(R"SAIR(test "${X-a}${X:-b}" = aa)SAIR"), "a", "no", "no"},
+      {predicate(R"SAIR(test "${X-a}${X:-b}" = "a${X-}")SAIR"), "a", "no",
+       "no"},
+      {guarded(R"SAIR(test -z "${X#a}${X%a}")SAIR"), "a", "absent", "yes"},
+      {guarded(R"SAIR(test -z "${X#a}${X%b}")SAIR"), "", "absent", "yes"},
+      {guarded(R"SAIR(test -z "${X//a/}${X#aa}")SAIR"), "aa", "absent", "yes"},
+      {guarded(R"SAIR(test -z "${X//a/}${X//b/}")SAIR"), "", "absent", "yes"},
+      {R"SAIR(if test -v X; then case "${X#a}${X%a}" in '') cat p/yes ;; *) cat p/no ;; esac; else cat p/absent; fi)SAIR",
+       "a", "absent", "yes"},
+  };
+  for (const auto &f : partitions) {
+    size_t count = 0;
+    bool fixed = !f.value.empty();
+    if (shell_dep_graph_parse_abstract_entry_auto_partition(
+            f.source.data(), f.source.size(), "/workspace", caps, nullptr, 0,
+            "X", 1, cases.data(), &count) != SHELL_DEP_OK ||
+        count != (fixed ? 4u : 3u) || !path(cases[0].graph, f.absent) ||
+        !path(cases[1].graph, f.empty) || !path(cases[count - 1].graph, "no"))
+      return fail("mixed contribution partition", f.source);
+    auto &residual = cases[count - 1].facts[0];
+    if (fixed) {
+      const auto &fact = cases[2].facts[0];
+      if (fact.kind != SHELL_DEP_SCALAR_EXACT || !fact.value ||
+          std::string(fact.value, fact.value_len) != f.value ||
+          residual.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+          std::string(residual.value, residual.value_len) != f.value ||
+          !path(cases[2].graph, "yes"))
+        return fail("mixed contribution partition literal", f.source);
+      auto saved = residual;
+      residual = nonempty;
+      if (shell_dep_graph_validate(&cases[count - 1].graph).valid)
+        return fail("mixed contribution residual weakened", f.source);
+      residual = saved;
+    } else if (residual.kind != SHELL_DEP_SCALAR_NONEMPTY)
+      return fail("unexpected finite hint for disjoint empty languages",
+                  f.source);
+  }
+  /* Commuting generators have an infinite shared empty-input language;
+   * the automatic finite-literal partition cannot claim to cover it. */
+  auto infinite = guarded(R"SAIR(test -z "${X//a/}${X//aa/}")SAIR");
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          infinite.data(), infinite.size(), "/workspace", caps, nullptr, 0, "X",
+          1, cases.data(), &count) != SHELL_DEP_EUNMODELED ||
+      count)
+    return fail("infinite shared empty-input language", infinite);
+  for (const auto &item : cases)
+    if (item.graph.node_count || item.graph.sair_operation_count)
+      return fail("partial mixed contribution partition", infinite);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -7058,6 +7275,7 @@ int main() {
       !synthesized_entry_partitions() || !synthesized_pair_partitions() ||
       !literal_transform_preimages() || !repeated_scalar_preimages(workspace) ||
       !relational_word_equations(workspace) ||
+      !relational_contribution_domains(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

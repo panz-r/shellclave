@@ -914,6 +914,40 @@ static unsigned test_equation_root(unsigned char *parents, unsigned i) {
   return i;
 }
 
+/* Literal byte inventories provide an alignment-independent necessary
+ * condition. Each occurrence of the shared contribution contributes the
+ * same histogram. Its multiplicity for each byte must be a nonnegative
+ * integer satisfying the difference between the two literal inventories.
+ * This can prove disjointness even if slots do not align or width is too
+ * large for the position solver. It cannot prove equality. */
+static bool test_equation_inventory_disjoint(const shell_test_repeat_t *a,
+                                             shell_dep_scalar_literal_t ap,
+                                             shell_dep_scalar_literal_t as,
+                                             const shell_test_repeat_t *b,
+                                             shell_dep_scalar_literal_t bp,
+                                             shell_dep_scalar_literal_t bs) {
+  int32_t inventory[256] = {0};
+  for (unsigned side = 0; side < 2; ++side) {
+    const shell_test_repeat_t *r = side ? b : a;
+    for (unsigned i = 0; i <= r->count; ++i) {
+      shell_dep_scalar_literal_t slot =
+          test_equation_slot(r, side ? bp : ap, side ? bs : as, i);
+      if (!shell_source_work_charge((size_t)slot.value_len + 1u))
+        return false;
+      for (size_t j = 0; j < slot.value_len; ++j)
+        inventory[(unsigned char)slot.value[j]] += side ? -1 : 1;
+    }
+  }
+  if (!shell_source_work_charge(256))
+    return false;
+  int32_t delta = (int32_t)b->count - (int32_t)a->count;
+  for (unsigned i = 0; i < 256; ++i)
+    if (delta ? inventory[i] % delta || inventory[i] / delta < 0
+              : inventory[i] != 0)
+      return true;
+  return false;
+}
+
 void shell_test_word_equation(const shell_test_repeat_t *a,
                               shell_dep_scalar_literal_t ap,
                               shell_dep_scalar_literal_t as,
@@ -939,8 +973,11 @@ void shell_test_word_equation(const shell_test_repeat_t *a,
       shell_dep_scalar_literal_t y = test_equation_slot(b, bp, bs, i);
       /* Equal slot lengths align all literals for ANY contribution width.
        * Do not interpret misaligned slots as contradictions. */
-      if (x.value_len != y.value_len)
+      if (x.value_len != y.value_len) {
+        if (test_equation_inventory_disjoint(a, ap, as, b, bp, bs))
+          out->kind = SHELL_TEST_EQUATION_DISJOINT;
         return;
+      }
       identical &= test_literal_equal(x, y);
     }
     if (!shell_source_work_exhausted())
@@ -962,8 +999,11 @@ void shell_test_word_equation(const shell_test_repeat_t *a,
     return;
   }
   size_t width = diff / delta;
-  if (width > SHELL_TEST_INVERSE_BYTES)
+  if (width > SHELL_TEST_INVERSE_BYTES) {
+    if (test_equation_inventory_disjoint(a, ap, as, b, bp, bs))
+      out->kind = SHELL_TEST_EQUATION_DISJOINT;
     return;
+  }
   if (!shell_source_work_charge(al + bl + (a->count + b->count) * width +
                                 2u * (a->count + b->count) + 2u * width + 1u))
     return;
@@ -1017,35 +1057,12 @@ contradiction:
   out->kind = SHELL_TEST_EQUATION_DISJOINT;
 }
 
-/* A literal can equal a composed value only if its affixes match, and its
- * middle is in the operand's abstract domain. In a default expression the
- * fallback is an additional possible middle, not an excluded value. */
-static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
-    const shell_test_abstract_constraint_t *c,
-    const shell_test_value_t *literal) {
-  size_t length = literal->value_length;
-  if (c->prefix.value_len > length ||
-      c->suffix.value_len > length - c->prefix.value_len ||
-      !test_span_equal(c->prefix.value, literal->value, c->prefix.value_len) ||
-      !test_span_equal(c->suffix.value,
-                       literal->value + length - c->suffix.value_len,
-                       c->suffix.value_len))
-    return false;
-  const shell_test_category_affix_t *a = c->projected_affix;
-  if (a &&
-      (a->min_bytes > length ||
-       (size_t)a->prefix_length + a->suffix_length + a->middle_nonempty >
-           length ||
-       !test_span_equal(a->prefix, literal->value, a->prefix_length) ||
-       !test_span_equal(a->suffix, literal->value + length - a->suffix_length,
-                        a->suffix_length)))
-    return false;
-  size_t middle_length = length - c->prefix.value_len - c->suffix.value_len;
-  /* The proof adapter limits concrete operands to its argv budget. */
-  if (middle_length > UINT32_MAX)
-    return true;
-  shell_dep_scalar_literal_t middle = {literal->value + c->prefix.value_len,
-                                       (uint32_t)middle_length};
+/* The domain of a single contribution remains distinct from the shape of
+ * the entire composed word. Retain decimal, character-count, nullness and
+ * finite-selector properties after the repetition equation extracts it. */
+static bool
+test_middle_shape_may_equal(const shell_test_abstract_constraint_t *c,
+                            shell_dep_scalar_literal_t middle) {
   if ((test_constraint_nonempty_middle(c) && !middle.value_len) ||
       (test_constraint_empty_middle(c) && middle.value_len))
     return false;
@@ -1082,19 +1099,85 @@ static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
             test_literal_equal(middle, c->alternate)) ||
            ((possible & SHELL_TEST_FALSE) && !middle.value_len);
   }
+  return true;
+}
+
+static bool test_repeat_applies(const shell_test_abstract_constraint_t *c) {
+  return !c->repeat.nonempty_only ||
+         c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY;
+}
+
+static bool
+test_repeat_part_may_equal(const shell_test_abstract_constraint_t *c,
+                           shell_dep_scalar_literal_t part) {
+  const shell_test_repeat_t *r = &c->repeat;
+  shell_test_abstract_constraint_t shape = {
+      .scalar_states = c->scalar_states,
+      .maybe_nonempty_states = r->maybe_nonempty_states,
+      .surely_nonempty_states = r->surely_nonempty_states,
+      .middle_max_chars = r->max_chars,
+      .transform = r->transform,
+      .decimal_nonzero =
+          r->transform == 'L' && c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY,
+      .finite = r->finite,
+      .finite_states = c->scalar_states,
+      .alternate = r->alternate};
+  return test_middle_shape_may_equal(&shape, part);
+}
+
+/* A literal can equal a composed value only if its affixes match, and its
+ * middle is in the operand's abstract domain. In a default expression the
+ * fallback is an additional possible middle, not an excluded value. */
+static SHELL_NONNULL(1, 2) bool test_constraint_may_equal(
+    const shell_test_abstract_constraint_t *c,
+    const shell_test_value_t *literal) {
+  size_t length = literal->value_length;
+  if (c->prefix.value_len > length ||
+      c->suffix.value_len > length - c->prefix.value_len ||
+      !test_span_equal(c->prefix.value, literal->value, c->prefix.value_len) ||
+      !test_span_equal(c->suffix.value,
+                       literal->value + length - c->suffix.value_len,
+                       c->suffix.value_len))
+    return false;
+  const shell_test_category_affix_t *a = c->projected_affix;
+  if (a &&
+      (a->min_bytes > length ||
+       (size_t)a->prefix_length + a->suffix_length + a->middle_nonempty >
+           length ||
+       !test_span_equal(a->prefix, literal->value, a->prefix_length) ||
+       !test_span_equal(a->suffix, literal->value + length - a->suffix_length,
+                        a->suffix_length)))
+    return false;
+  size_t middle_length = length - c->prefix.value_len - c->suffix.value_len;
+  /* The proof adapter limits concrete operands to its argv budget. */
+  if (middle_length > UINT32_MAX)
+    return true;
+  shell_dep_scalar_literal_t middle = {literal->value + c->prefix.value_len,
+                                       (uint32_t)middle_length};
+  if (!test_middle_shape_may_equal(c, middle))
+    return false;
+  if (c->finite)
+    return true;
   if (c->repeat.count > 1) {
-    shell_dep_scalar_literal_t part = middle;
-    if (!shell_test_repeat_middle(&c->repeat, &part))
-      return shell_source_work_exhausted();
-    /* The original transform's exclusions apply to ONE contribution,
-     * never to the full repeated string. A default is an identity only
-     * on the nonempty category; absent/empty are separately projected. */
-    if (c->inverse.mode && !test_inverse_may_equal(c, part))
-      return false;
-    if (c->repeat.input_identity &&
-        c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY &&
-        (!part.value_len || test_inverse_input_excluded(c->inverse_fact, part)))
-      return shell_source_work_exhausted();
+    /* Mixed identities can differ in absent/empty states. Never use
+     * their nonempty-axis repetition relation before that refinement. */
+    if (test_repeat_applies(c)) {
+      shell_dep_scalar_literal_t part = middle;
+      if (!shell_test_repeat_middle(&c->repeat, &part))
+        return shell_source_work_exhausted();
+      if (!test_repeat_part_may_equal(c, part))
+        return false;
+      /* The original transform's exclusions apply to ONE contribution,
+       * never to the full repeated string. A default is an identity only
+       * on the nonempty category; absent/empty are separately projected. */
+      if (c->inverse.mode && !test_inverse_may_equal(c, part))
+        return false;
+      if (c->repeat.input_identity &&
+          c->scalar_states == SHELL_TEST_SCALAR_NONEMPTY &&
+          (!part.value_len ||
+           test_inverse_input_excluded(c->inverse_fact, part)))
+        return shell_source_work_exhausted();
+    }
   } else if (c->inverse.mode && !test_inverse_may_equal(c, middle))
     return false;
   if (c->alternate.value && test_literal_equal(middle, c->alternate))
@@ -1238,7 +1321,8 @@ static bool
 test_equation_same_contribution(const shell_test_abstract_constraint_t *a,
                                 const shell_test_abstract_constraint_t *b) {
   const shell_test_repeat_t *ar = &a->repeat, *br = &b->repeat;
-  if (!ar->count || !br->count || !test_constraint_same_scalar(a, b))
+  if (!ar->count || !br->count || !test_constraint_same_scalar(a, b) ||
+      !test_repeat_applies(a) || !test_repeat_applies(b))
     return false;
   return (ar->direct && br->direct) ||
          (ar->input_identity && br->input_identity &&

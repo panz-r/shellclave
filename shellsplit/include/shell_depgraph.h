@@ -1746,7 +1746,13 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * deleting replacements do so if the whole pattern is excluded by a
  * nonempty entry fact. Global deletion needs a stronger proof. Total admitted
  * trims and deleting replacements retain identity even when their result's
- * nullness is unknown. A bounded category-wise analysis correlates absence,
+ * nullness is unknown. A composition of total transforms of the same scalar
+ * can prove nonemptiness when their necessary nonempty-input languages for
+ * empty output are disjoint: literal single/anchored removals require the
+ * whole literal, and global literal deletions require positive repetitions
+ * of it. Different generators with no common positive repetition cannot
+ * both erase the same nonempty scalar. A bounded category-wise analysis
+ * correlates absence,
  * empty and nonempty states of the same scalar across pure predicates and
  * within composed words, including comparisons with empty middles and known
  * affixes. Different scalar names are not correlated. Where an admitted
@@ -1782,14 +1788,21 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * within a 4096-byte word may be compared as repetitions of one stable byte
  * sequence with literal gaps. A comparison can derive a unique repeated
  * contribution or exclude the literal if no such contribution exists.
- * Input exclusions and transform inverses apply to that contribution, not
- * to the entire repeated composition.
+ * Input exclusions, transform inverses, and the contribution's nullness,
+ * finite-output, decimal and character-count constraints apply to that
+ * contribution, not to the entire repeated composition. Different admitted
+ * identity/default spellings may share a repeated contribution on the
+ * nonempty input category ONLY; absent and empty states are independently
+ * accounted for.
  * Two total words sharing one stable contribution can also be compared
  * by their literal slots and a byte-length equation. Equal occurrence
  * counts with aligned slots can prove identity or contradiction; unequal
  * counts constrain the contribution to one width. For widths up to 65
  * bytes, byte-position equality can prove a contradiction or derive a
- * unique necessary contribution, checked against the existing abstract
+ * unique necessary contribution. A literal byte inventory can prove
+ * disjointness even with unaligned slots or a larger necessary width;
+ * equal byte inventories do not establish equality. Necessary contributions
+ * are checked against the existing abstract
  * constraints and finite transform inverses. This does not decide general
  * word equations, and unknown scalar bytes are never materialized as input.
  * Partial operands are restricted to the
@@ -1987,7 +2000,11 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * literal replacement, or a zero-offset bounded slice shorter than its
  * width. Repeated stable parameter reads with literal gaps can first invert
  * the repetition to obtain the unique contribution, then use the same
- * input inverse. Gap-free repetitions can also supply empty-output hints.
+ * input inverse. Gap-free compositions can also supply empty-output hints:
+ * one fixed necessary nonempty input of a literal removal suffices, even
+ * when another contribution has an infinite empty-input language. Disjoint
+ * necessary languages on the same axis need no such nonempty hint. Mixed
+ * identity/default repetitions are inverted only for nonempty inputs.
  * An equality or inequality between two admitted repeated/single scalar
  * words can also discover a unique necessary contribution by a bounded
  * word equation. On the nonempty input category, equivalent identity
