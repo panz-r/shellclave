@@ -2591,6 +2591,61 @@ static bool truncated_stage_redirect_background(void) {
   return ok;
 }
 
+/* The first range of a simple stage must preserve background syntax in
+ * resumed argv fragments, even when none of those fragments fit. Literal
+ * ampersands and later, unrelated list units remain negative controls. */
+static bool truncated_stage_resumed_background(void) {
+  static const struct {
+    const char *source;
+    bool background;
+  } cases[] = {
+      {"a <<<x $(b &)", true},
+      {"a <<<x `b &`", true},
+      {"a <<<x <(b &)", true},
+      {"a <<<x >(b &)", true},
+      {"a <<<x \"$(b &)\"", true},
+      {"a <<<x ${v:-$(b &)}", true},
+      {"a <<<x x$(b &)y", true},
+      {"a <<<x @(x|$(b &))", true},
+      {"a <<<x y <<<z $(b &)", true},
+      {"a <<<x y >$(b &)", true},
+      {"a <<<x y <<E\n$(b &)\nE\n", true},
+      {"a <<E $(b &)\nE\n", true},
+      {"a <<<x $(b &) | c", true},
+      {"a <<<x $(b &); c", true},
+      {"a <<<x $(b &) && c", true},
+      {"a <<<x $(b &)\n# comment\nc", true},
+      {"a <<<x \"&\"", false},
+      {"a <<<x '$(b &)'", false},
+      {"a <<<x \\&", false},
+      {"a <<<x \"$((1&2))\"", false},
+      {"a <<<x ${v:-&}", false},
+      {"a <<<x $(b)", false},
+      {"a <<<x x; c &", false},
+      {"a <<<x x | c &", false},
+      {"a <<<x x && c &", false},
+      {"a <<<x x # $(b &)\n", false},
+      {"a <<'E' x\n$(b &)\nE\n", false},
+      {"a <<<x x <<'E'\n$(b &)\nE\n", false},
+      {"a <<<x x\n$(b &)", false},
+      {"{ a <<<x $(b &); }", true},
+      {"(a <<<x $(b &))", true},
+      {"case x in x) a <<<x $(b &);; esac", true},
+      {"{ a <<<x x; b & }", false},
+      {"(a <<<x x; b &)", false},
+      {"case x in x) a <<<x x;; y) b &;; esac", false},
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    if (!check_truncated_stage_redirect_background(cases[i].source,
+                                                   cases[i].background)) {
+      fprintf(stderr, "resumed source: %s\n", cases[i].source);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 static bool truncated_complete_groups_only(void) {
   static const char *const sources[] = {"echo a; { :; :; }", "{ { :; }; :; }",
                                         "{ :; }; { :; :; }"};
@@ -16943,6 +16998,8 @@ int main(void) {
       {"truncated group document features", truncated_group_document_features},
       {"truncated stage redirect background",
        truncated_stage_redirect_background},
+      {"truncated stage resumed background",
+       truncated_stage_resumed_background},
       {"truncated complete groups only", truncated_complete_groups_only},
       {"truncated complete case clauses only",
        truncated_complete_case_clauses_only},

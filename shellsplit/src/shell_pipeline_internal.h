@@ -60,6 +60,9 @@ typedef struct {
   uint32_t group_input_unit[SHELL_MAX_GROUPS];
   /* Lexically established descriptor prefix for operator-only documents. */
   uint32_t document_start[SHELL_MAX_SUBCOMMANDS];
+  /* Received end of the last retained simple stage, including
+   * omitted document/argument fragments. Only used on range truncation. */
+  uint32_t last_stage_end;
   uint16_t group_connector[SHELL_MAX_GROUPS];
   uint16_t group_successor[SHELL_MAX_GROUPS];
   uint32_t group_connector_start[SHELL_MAX_GROUPS];
@@ -112,6 +115,8 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
   shell_tokenizer_init_prechecked(&state, source, length);
   shell_token_t token;
   uint32_t range = 0, group = 0;
+  index->last_stage_end = 0;
+  bool last_stage_open = false;
   uint16_t stack[SHELL_MAX_GROUPS];
   /* Per open group: the section of an IF group's most recent event. */
   uint8_t section[SHELL_MAX_GROUPS][2];
@@ -148,6 +153,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
           &parsed->case_clauses[case_clause[depth - 1]];
       if (clause->terminator != SHELL_CASE_END_IMPLICIT &&
           clause->body_end == token.position) {
+        last_stage_open = false;
         case_clause[depth - 1] = clause->next;
         case_header[depth - 1] = true;
         connector = SHELL_TYPE_SIMPLE;
@@ -180,6 +186,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
       break;
     }
     if (list) {
+      last_stage_open = false;
       bool newline =
           token.type == SHELL_TOKEN_SEMICOLON && (token.start[0] == '\n');
       /* A physical newline after a binary list operator is continuation,
@@ -220,6 +227,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
     if (token.type != SHELL_TOKEN_GROUP_END && depth != 0 &&
         (owner->kind == SHELL_GROUP_IF || owner->kind == SHELL_GROUP_CASE) &&
         owner->end == token.position + token.length) {
+      last_stage_open = false;
       if (owner->kind == SHELL_GROUP_CASE)
         shell_tokenizer_case_boundary(&state, state.position, false);
       closed = stack[--depth];
@@ -228,6 +236,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
       continue;
     }
     if (token.type == SHELL_TOKEN_GROUP_START || word_open) {
+      last_stage_open = false;
       if (group < parsed->group_count &&
           parsed->groups[group].start == token.position) {
         if (depth != 0 &&
@@ -254,6 +263,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
       continue;
     }
     if (token.type == SHELL_TOKEN_GROUP_END) {
+      last_stage_open = false;
       size_t end = token.position + token.length;
       if (depth != 0 && parsed->groups[stack[depth - 1]].end == end) {
         closed = stack[--depth];
@@ -271,6 +281,7 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
         (token.type == SHELL_TOKEN_CASE_TERMINATE ||
          token.type == SHELL_TOKEN_CASE_FALLTHROUGH ||
          token.type == SHELL_TOKEN_CASE_TEST_NEXT)) {
+      last_stage_open = false;
       last_range = UINT32_MAX;
       closed = UINT16_MAX;
       connector = SHELL_TYPE_SIMPLE;
@@ -290,8 +301,21 @@ static SHELL_NONNULL(1, 3, 4) inline void shell_pipeline_index_connectors(
           parsed->cmds[range].start >= token.position)
         index->document_start[range] = (uint32_t)token.position;
       last_range = range++;
+      if ((parsed->status & SHELL_STATUS_TRUNCATED) && range == parsed->count) {
+        last_stage_open = true;
+        index->last_stage_end =
+            parsed->cmds[last_range].start + parsed->cmds[last_range].len;
+      }
       SHELL_PIPELINE_WORK();
     }
+    /* A reserved-word transition (including loop list boundaries) or a
+     * compound closer cannot extend a simple stage. The token extent, not
+     * state.position, excludes any deferred document body skipped by next. */
+    if (state.lexical_command_position || state.lexical_compound_end ||
+        closed != UINT16_MAX)
+      last_stage_open = false;
+    if (last_stage_open && end > index->last_stage_end)
+      index->last_stage_end = (uint32_t)end;
     if (command_position && !state.lexical_command_position)
       connector = SHELL_TYPE_SIMPLE;
     command_position = state.lexical_command_position;
