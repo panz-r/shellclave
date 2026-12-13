@@ -93,9 +93,44 @@ static inline SHELL_NONNULL(1, 3, 4, 5) bool shell_builtin_signed_index(
   return true;
 }
 
+/* For a NUL-free scalar span, C/POSIX counts bytes; UTF-8 cannot merge
+ * an ASCII byte with other bytes. Each maximal non-ASCII run contributes at
+ * least one character, even for malformed input. Leading/trailing ASCII runs
+ * establish exact character boundaries without selecting an executor locale. If
+ * the lower bound equals the byte count, every byte is a character. */
+typedef struct {
+  size_t lower, prefix, suffix;
+} shell_scalar_character_bounds_t;
+
+static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
+    const char *value, size_t length, shell_scalar_character_bounds_t *bounds) {
+  if (!shell_source_work_charge(length))
+    return false;
+  *bounds = (shell_scalar_character_bounds_t){0};
+  bool nonascii_run = false;
+  for (size_t i = 0; i < length; ++i) {
+    bool nonascii = (unsigned char)value[i] >= 128;
+    if (!nonascii || !nonascii_run)
+      ++bounds->lower;
+    nonascii_run = nonascii;
+    if (nonascii)
+      bounds->suffix = 0;
+    else {
+      if (bounds->prefix == i)
+        ++bounds->prefix;
+      ++bounds->suffix;
+    }
+  }
+  if (bounds->lower == length)
+    bounds->prefix = bounds->suffix = length;
+  return true;
+}
+
 /* The scalar pattern alphabet is deliberately byte-oriented. Bracket sets
  * contain explicit inert characters, not locale-dependent ranges/classes,
- * collating symbols or escapes. The matcher supports ASCII scalar values. */
+ * collating symbols or escapes. Character-sensitive atoms require ASCII
+ * subjects; ASCII literals, stars and positive sets also admit non-ASCII
+ * subjects in the C/POSIX or UTF-8 executor contract. */
 #define SHELL_SCALAR_PATTERN_BYTES 65u
 static inline bool shell_scalar_inert_byte(unsigned char c) {
   return shell_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '/';

@@ -1,3 +1,4 @@
+#include "shell_builtin_word_internal.h"
 #include "shell_source_internal.h"
 #include "shell_source_runtime_internal.h"
 #include "shell_test_internal.h"
@@ -586,9 +587,10 @@ test_constraint_nonempty_middle(const shell_test_abstract_constraint_t *c) {
          (c->scalar_states && !(c->scalar_states & ~c->surely_nonempty_states));
 }
 
-/* ASCII literal removal/replacement cannot erase any non-ASCII byte.
- * Thus an ASCII target has only ASCII preimages, even in UTF-8. Work and
- * capacity failures return false (no proof), never a truncated inventory. */
+/* ASCII literal removal/replacement preserves every non-ASCII byte in
+ * order, including malformed sequences. Its bounded inverse can therefore
+ * use byte strings in either locale family. Work and capacity failures
+ * return false (no proof), never a truncated inventory. */
 static bool test_preimage_add(shell_test_preimages_t *out, const char *bytes,
                               size_t length) {
   if (!length) {
@@ -610,7 +612,7 @@ static bool test_preimage_add(shell_test_preimages_t *out, const char *bytes,
 }
 
 /* Find the match selected by the admitted single literal operation. The
- * inverse candidate is ASCII and has bounded length. */
+ * inverse candidate has bounded length; the literal pattern is ASCII. */
 static size_t test_inverse_match(const shell_test_literal_inverse_t *inverse,
                                  const char *bytes, size_t length) {
   size_t width = inverse->pattern.value_len;
@@ -633,8 +635,9 @@ static size_t test_inverse_match(const shell_test_literal_inverse_t *inverse,
  * to one unchanged byte or to the complete replacement. Enumerate both
  * possibilities, then replay greedy nonoverlapping matching on the candidate.
  * Replay is necessary: a reconstructed match can start across segment
- * boundaries, before the match guessed during inversion. All candidates and
- * output are ASCII. No resource failure can masquerade as an empty preimage. */
+ * boundaries, before the match guessed during inversion. Matching is
+ * independent of the subject encoding because the pattern is ASCII.
+ * No resource failure can masquerade as an empty preimage. */
 static bool
 test_global_forward_equal(const shell_test_literal_inverse_t *inverse,
                           const char *input, size_t input_length,
@@ -708,24 +711,28 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
       replacement > SHELL_TEST_INVERSE_BYTES ||
       !shell_source_work_charge(length + pattern + replacement + 1u))
     return false;
-  for (size_t i = 0; i < length; ++i)
-    if (!(unsigned char)target[i] || (unsigned char)target[i] >= 128)
+  if (memchr(target, '\0', length))
+    return false;
+  if (inverse->mode == SHELL_TEST_INVERSE_PREFIX_SLICE ||
+      inverse->mode == SHELL_TEST_INVERSE_TAIL_SLICE) {
+    shell_scalar_character_bounds_t bounds;
+    if (!shell_scalar_character_bounds(target, length, &bounds))
       return false;
-  if (inverse->mode == SHELL_TEST_INVERSE_PREFIX_SLICE) {
-    /* An ASCII prefix shorter than its positive character limit must be
-     * the entire original scalar. At the limit an arbitrary tail is possible.
-     */
-    if (length == inverse->width)
+    /* Compare the requested character width with conservative lower and
+     * upper bounds on the target's characters. A target at the slice
+     * width in any locale can have infinitely many preimages. */
+    if (inverse->mode == SHELL_TEST_INVERSE_PREFIX_SLICE) {
+      if (bounds.lower > inverse->width)
+        return true;
+      if (length < inverse->width)
+        return test_preimage_add(out, target, length) &&
+               !shell_source_work_exhausted();
       return false;
-    return (length > inverse->width ||
-            test_preimage_add(out, target, length)) &&
-           !shell_source_work_exhausted();
-  }
-  if (inverse->mode == SHELL_TEST_INVERSE_TAIL_SLICE) {
+    }
     /* A negative offset either starts out of range (empty), or leaves a
      * fixed number of characters. A matching nonempty output of that width
      * can have an arbitrary preceding input, so it has no finite inverse. */
-    return length && length != inverse->width;
+    return length && (length < inverse->width || bounds.lower > inverse->width);
   }
   if (!pattern)
     return false;
@@ -776,7 +783,9 @@ bool shell_test_literal_preimages(const shell_test_literal_inverse_t *inverse,
     return false;
   /* No match means the input was already the target. Otherwise replace
    * one occurrence of the output replacement by the original pattern.
-   * For deletion, every byte boundary is a potential insertion point.
+   * For deletion, every byte boundary is a potential insertion point,
+   * even inside a multibyte output character: deleting an intervening
+   * ASCII match can join malformed runs into a valid UTF-8 sequence.
    * Filter candidates using the original first/anchored match rule. */
   if (test_inverse_match(inverse, target, length) == SIZE_MAX &&
       !test_preimage_add(out, target, length))

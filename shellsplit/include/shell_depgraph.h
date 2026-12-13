@@ -1604,17 +1604,23 @@ typedef struct {
  * `break` or `continue`, optionally with a static decimal level equal to one.
  * Reached commands must preserve parent shell state. A word may concatenate
  * literal text and up to 16 expansion fragments under ordinary quoting. Known
- * scalars support literal default and alternate operands, ASCII length and
+ * scalars support literal default and alternate operands, length and
  * substring operations, and shortest or longest prefix and suffix removal.
+ * Non-ASCII lengths and slices are exact only when their character counts
+ * or byte boundaries are proved invariant across C/POSIX and UTF-8 locales.
+ * ASCII anchors and conservative character-count bounds suffice for some
+ * such proofs, even on malformed byte sequences.
  * Trim patterns use inert ASCII literals, stars, question marks and explicit
  * bracket sets, including !-negation. Wildcard patterns are limited to 65
  * source bytes. Ranges, character classes, escapes and expanded patterns are
- * excluded. Literal replacement admits first, all, prefix and suffix
- * matches against a known ASCII value. The nonempty pattern has at most
- * 64 bytes. Replacement text may be empty. A composed word can replace up
- * to 64 disjoint matches. Unquoted replacement requires an inert original
- * value. Substring indices are signed decimal literals with magnitude at
- * most UINT32_MAX. Spaces and tabs may surround an index. A signed offset
+ * excluded. ASCII literals, stars and positive ASCII sets can trim known
+ * non-ASCII values; question marks and negated sets still require ASCII
+ * values. Literal replacement admits first, all, prefix and suffix
+ * matches against a known value using ASCII patterns. The nonempty pattern
+ * has at most 64 bytes. Replacement text may be empty. A composed word can
+ * replace up to 64 disjoint matches. Unquoted replacement requires an inert
+ * original value. Substring indices are signed decimal literals with magnitude
+ * at most UINT32_MAX. Spaces and tabs may surround an index. A signed offset
  * requires whitespace after the colon. A negative length marks an endpoint
  * relative to the end of the original value.
  * Arithmetic expansion requires a constant signed 64-bit value with no variable
@@ -1793,12 +1799,14 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * choices for the same scalar. A default fallback is included in exclusion
  * proofs. For a single literal trim, first or anchored literal replacement
  * (including deletion), or a nondeleting global literal replacement, bounded
- * ASCII output preimages can be excluded using the input scalar facts. Global
- * inversion rechecks nonoverlapping match order and has a 4096-visit cap.
+ * output preimages (including non-ASCII bytes) can be excluded using the input
+ * scalar facts. Global inversion rechecks nonoverlapping match order and
+ * has a 4096-visit cap.
  * A global one-byte deletion can exclude outputs containing that byte.
- * A positive-width zero-offset slice has an exact ASCII input preimage
- * when the output is shorter than its width; a negative-offset slice
- * excludes nonempty ASCII literals of a different resulting width.
+ * A positive-width zero-offset slice has an exact input preimage when
+ * the output's byte count is shorter than its character width. A slice
+ * excludes nonempty targets of incompatible character width using the
+ * conservative lower and upper character-count bounds.
  * This proof admits at most four distinct nonempty inputs of at most 65
  * bytes each, plus the empty input category. Larger or infinite preimages
  * give no such proof. Literal affixes may surround the transformed value.
@@ -2012,7 +2020,7 @@ shell_dep_error_t shell_dep_graph_parse_abstract_entry_value_partition(
  * recursive pure test templates. Unary string predicates, comparisons with
  * an empty string, and empty literal case patterns can discover the full-match
  * literal of a literal trim or single-match deleting replacement as a hint.
- * A bounded ASCII equality or finite literal case pattern can additionally
+ * A bounded equality or finite literal case pattern can additionally
  * discover the preimages of an admitted literal trim, single-match literal
  * replacement (including anchored and deleting forms), nondeleting global
  * literal replacement, or a zero-offset bounded slice shorter than its
