@@ -208,6 +208,8 @@ typedef struct {
       length_chars_lower; /* Locale-independent lower bound from exact input. */
   size_t
       length_bytes_upper; /* Known input byte count for a length transform. */
+  bool length_two_modes;  /* Strict UTF-8: lower/upper are the two exact counts.
+                           */
   char transform;
   bool finite;
   shell_dep_scalar_literal_t alternate;
@@ -263,6 +265,7 @@ typedef struct {
   size_t
       length_chars_lower; /* Locale-independent lower bound from exact input. */
   size_t length_bytes_upper; /* Nonzero upper bound from known input bytes. */
+  bool length_two_modes; /* Strict UTF-8, not a general interval endpoint. */
   uint32_t middle_max_chars; /* Nonzero bound in executor characters. */
   /* Identical complete, total, side-effect-free multi-fragment expressions
    * at the same scalar state have identical output, even without facts. */
@@ -288,6 +291,13 @@ bool shell_test_abstract_data_only(
     const shell_test_abstract_constraint_t *constraint) SHELL_NONNULL(1);
 bool shell_test_abstract_integer(
     const shell_test_abstract_constraint_t *constraint) SHELL_NONNULL(1);
+/* Render the complete admitted word for a fixed executor character mode.
+ * Only length contributions of strictly valid exact UTF-8 input qualify.
+ * The result is temporary proof storage, never a published argv value. */
+bool shell_test_locale_length_word(
+    const shell_test_abstract_constraint_t *constraint, bool utf8,
+    char bytes[SHELL_TEST_CATEGORY_VALUE_BYTES], size_t *length)
+    SHELL_NONNULL(1, 3, 4);
 /* SAIR-only stable scalar lookups: repeated presence tests share a state. */
 unsigned shell_test_evaluate_stable_scalars(const shell_test_program_t *program,
                                             shell_test_lookup_t lookup,

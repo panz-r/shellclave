@@ -1611,7 +1611,11 @@ typedef struct {
  * ASCII anchors and conservative character-count bounds suffice for some
  * such proofs, even on malformed byte sequences. A strictly valid UTF-8
  * span also gives its exact UTF-8 character count as a locale-independent
- * lower bound, with the byte count as the upper bound.
+ * lower bound, with the byte count as the upper bound. Substrings of
+ * strictly valid UTF-8 may also compare the complete byte-mode and UTF-8
+ * results, including equal output at different offsets. Both must be total
+ * and yield identical bytes. Malformed spans keep the invariant-boundary
+ * rules.
  * Trim patterns use inert ASCII literals, stars, question marks and explicit
  * bracket sets, including !-negation. Wildcard patterns are limited to 65
  * source bytes. Ranges, character classes, escapes and expanded patterns are
@@ -1827,7 +1831,15 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * additionally bound the character count above by the byte length and below
  * by the number of ASCII bytes plus maximal non-ASCII runs (or the exact
  * UTF-8 character count for a strictly valid span), without selecting an
- * executor locale. Identical current scalar lengths with the same sign
+ * executor locale. Strictly valid UTF-8 exact input also gives a two-value
+ * domain, correlated by the one executor locale across every operand.
+ * Bounded literal compositions and repeated lengths (up to 256 output
+ * bytes) may use the two exact words in temporary predicate proofs,
+ * including numeric forms valid in both modes. Unknown input still uses
+ * the ordinary abstract domains. A substring's character-count upper
+ * bound can exclude a literal with a greater conservative character lower
+ * bound, not merely an oversized ASCII literal. Identical current scalar
+ * lengths with the same sign
  * compare numerically equal, regardless of padding. Within each feasible
  * scalar-category tuple, a bounded order partition of up to three lengths
  * splits their domains at comparison literals and range endpoints. At most
@@ -1899,7 +1911,9 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * or glob) may retain unknown bytes when earlier patterns are excluded
  * or when all feasible finite values select the same arm or all miss. A
  * simple finite selector has at most two values; a composed selector may
- * have up to 27 category-specific values, each at most 256 bytes. For
+ * have up to 27 category-specific values, each at most 256 bytes. The two
+ * locale-specific length-word projections can similarly prove agreement of
+ * first matching arms without publishing either word as exact. For
  * unknown strings, ASCII affixes and a guaranteed middle character can prove
  * that
  * a wildcard matches every feasible value or none. A positive decimal
