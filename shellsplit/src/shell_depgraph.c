@@ -27248,6 +27248,81 @@ static SHELL_NONNULL(1) bool dep_case_anchor_conflict(
   return false;
 }
 
+/* Return distinct members borrowed from a small positive set's storage.
+ * A set outside the finite domain cannot supply literal exclusions or hints. */
+static size_t dep_case_small_set(const dep_trim_atom_t *a,
+                                 const char **members) {
+  if (a->kind != '[' || a->negate || !a->set_length)
+    return 0;
+  size_t used = 0;
+  for (size_t j = 0; j < a->set_length; ++j) {
+    if (!shell_source_work_charge(used + 1u))
+      return 0;
+    size_t k = 0;
+    while (k < used && *members[k] != a->set[j])
+      ++k;
+    if (k < used)
+      continue;
+    if (used == SHELL_DEP_SCALAR_MAX_EXCLUSIONS)
+      return 0;
+    members[used++] = a->set + j;
+  }
+  return used;
+}
+
+/* A star-free pattern of literals and small positive bracket sets denotes
+ * a finite set of literal strings. Enumerate only if the entire product
+ * fits the exclusion domain. Negated sets and question marks do not. */
+static SHELL_NONNULL(1, 3) size_t
+    dep_case_finite_literals(const dep_trim_atom_t *atoms, size_t count,
+                             char literals[SHELL_DEP_SCALAR_MAX_EXCLUSIONS]
+                                          [SHELL_SCALAR_PATTERN_BYTES]) {
+  if (count > SHELL_SCALAR_PATTERN_BYTES)
+    return 0;
+  size_t alternatives = 1;
+  unsigned char widths[SHELL_SCALAR_PATTERN_BYTES];
+  char choices[SHELL_SCALAR_PATTERN_BYTES][SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+  for (size_t j = 0; j < count; ++j) {
+    const dep_trim_atom_t *a = &atoms[j];
+    if (!a->kind) {
+      widths[j] = 1;
+      choices[j][0] = (char)a->literal;
+      continue;
+    }
+    const char *members[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+    size_t n = dep_case_small_set(a, members);
+    if (!n || n > SHELL_DEP_SCALAR_MAX_EXCLUSIONS / alternatives)
+      return 0;
+    widths[j] = (unsigned char)n;
+    for (size_t k = 0; k < n; ++k)
+      choices[j][k] = *members[k];
+    alternatives *= n;
+  }
+  for (size_t i = 0; i < alternatives; ++i) {
+    if (!shell_source_work_charge(count + 1u))
+      return 0;
+    size_t rank = i;
+    for (size_t j = 0; j < count; ++j) {
+      literals[i][j] = choices[j][rank % widths[j]];
+      rank /= widths[j];
+    }
+  }
+  return alternatives;
+}
+
+static bool
+dep_case_finite_pattern_disjoint(const dep_trim_atom_t *atoms, size_t count,
+                                 const shell_test_abstract_constraint_t *c) {
+  char literals[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+  size_t n = dep_case_finite_literals(atoms, count, literals);
+  if (!n)
+    return false;
+  for (size_t i = 0; i < n; ++i)
+    if (shell_test_abstract_may_equal_literal(c, literals[i], count))
+      return false;
+  return !shell_source_work_exhausted();
+}
+
 static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
     dep_case_abstract_pattern(const dep_trim_atom_t *atoms, size_t count,
                               const shell_test_abstract_constraint_t *c) {
@@ -27272,7 +27347,8 @@ static SHELL_NONNULL(1, 3) dep_case_abstract_match_t
   }
   uint64_t minimum =
       (uint64_t)c->prefix.value_len + c->suffix.value_len + extra;
-  if ((!has_star && minimum > required) ||
+  if ((!has_star && (minimum > required ||
+                     dep_case_finite_pattern_disjoint(atoms, count, c))) ||
       dep_case_anchor_conflict(atoms, count, c->prefix, false, extra,
                                first_middle_char) ||
       dep_case_anchor_conflict(atoms, count, c->suffix, true, extra,
@@ -29037,40 +29113,51 @@ publish:
 
 /* These spans are hints, not a proof of which guard will be reached. The
  * eventual partition is exhaustive independently of what discovery finds.
- * Borrow only contiguous literal bytes from immutable source; never retain
- * a pointer into temporary grammar scratch. */
+ * Prefer immutable source spans. Small decoded hints that have no matching
+ * source span live in this local inventory until copied to the used output
+ * arena, never in released grammar scratch. */
 typedef struct {
   const shell_dep_entry_partition_key_t *key;
   const shell_dep_entry_scalar_t *fact;
   shell_dep_scalar_literal_t literals[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
+  char decoded[SHELL_DEP_SCALAR_MAX_EXCLUSIONS][SHELL_SCALAR_PATTERN_BYTES];
+  bool copied[SHELL_DEP_SCALAR_MAX_EXCLUSIONS];
   size_t count;
   bool overflow;
 } dep_discovered_values_t;
 
-static bool dep_discovery_literal(const shell_test_value_t *word,
-                                  shell_dep_scalar_literal_t *literal) {
-  if (!word->known || !word->value_length || word->value_length > UINT32_MAX ||
-      shell_source_argument_has_dynamic_syntax(word->source, word->length))
-    return false;
-  const char *source = word->source;
-  size_t length = word->length;
-  if (length >= 2 && (source[0] == '\'' || source[0] == '"') &&
-      source[length - 1] == source[0]) {
-    ++source;
-    length -= 2;
+/* The caller has already established the decoded value. Locating identical
+ * source bytes is solely a lifetime optimization, not another parse. */
+static SHELL_NONNULL(1, 3) const
+    char *dep_discovery_source_slice(const char *source, size_t length,
+                                     const char *value, size_t bytes) {
+  if (!bytes || bytes > length)
+    return NULL;
+  if (length == bytes)
+    return shell_source_work_charge(bytes) && !memcmp(source, value, bytes)
+               ? source
+               : NULL;
+  for (size_t i = 0; i <= length - bytes; ++i) {
+    if (!shell_source_work_charge(1))
+      return NULL;
+    if (source[i] != value[0])
+      continue;
+    if (!shell_source_work_charge(bytes))
+      return NULL;
+    if (!memcmp(source + i, value, bytes))
+      return source + i;
   }
-  if (length != word->value_length || !shell_source_work_charge(length) ||
-      memcmp(source, word->value, length))
-    return false;
-  *literal = (shell_dep_scalar_literal_t){source, (uint32_t)length};
-  return true;
+  return NULL;
 }
 
-/* Retain only distinct, feasible nonempty source-backed hints. */
+/* Retain distinct, feasible nonempty hints. Copy only bounded decoded
+ * values; ordinary source-backed literals retain their original bounds. */
 static SHELL_NONNULL(1) void dep_discover_add_literal(
-    dep_discovered_values_t *discovery, shell_dep_scalar_literal_t literal) {
+    dep_discovered_values_t *discovery, shell_dep_scalar_literal_t literal,
+    bool copy) {
   if (!literal.value_len || discovery->overflow ||
-      shell_source_work_exhausted())
+      shell_source_work_exhausted() ||
+      (copy && literal.value_len > SHELL_SCALAR_PATTERN_BYTES))
     return;
   if (discovery->fact)
     for (size_t i = 0; i < dep_fact_exclusion_count(discovery->fact); ++i)
@@ -29080,9 +29167,23 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
   for (size_t i = 0; i < discovery->count; ++i)
     if (dep_scalar_literal_equal(literal, discovery->literals[i], true))
       return;
-  if (discovery->count == SHELL_DEP_SCALAR_MAX_EXCLUSIONS) {
+  size_t available =
+      SHELL_DEP_SCALAR_MAX_EXCLUSIONS -
+      (discovery->fact ? dep_fact_exclusion_count(discovery->fact) : 0);
+  if (discovery->count == available) {
+    /* Optional hints are not a proof inventory. The residual domain still
+     * contains every omitted value and must independently lower. Do not
+     * reject just because an unreachable guard contributes another hint. */
     discovery->overflow = true;
     return;
+  }
+  if (copy) {
+    if (!shell_source_work_charge(literal.value_len))
+      return;
+    char *bytes = discovery->decoded[discovery->count];
+    memcpy(bytes, literal.value, literal.value_len);
+    literal.value = bytes;
+    discovery->copied[discovery->count] = true;
   }
   discovery->literals[discovery->count++] = literal;
 }
@@ -29090,9 +29191,9 @@ static SHELL_NONNULL(1) void dep_discover_add_literal(
 /* A literal trim or single deleting replacement is empty precisely for
  * the empty scalar or the whole literal match. Global deletion can also
  * erase repeated patterns, so it has no such finite partition boundary. */
-static SHELL_NONNULL(1, 2) void dep_discover_empty_transform(
-    const dep_token_t *word, dep_discovered_values_t *discovery,
-    bool case_word) {
+static void dep_discover_empty_transform(const dep_token_t *word,
+                                         dep_discovered_values_t *discovery,
+                                         bool case_word) {
   bool quoted = word->len >= 4 && word->start[0] == '"' &&
                 word->start[word->len - 1] == '"';
   if (!quoted && !case_word)
@@ -29103,11 +29204,12 @@ static SHELL_NONNULL(1, 2) void dep_discover_empty_transform(
   dep_loop_parameter_t p;
   if (!shell_source_next_word_fragment(word->start, word->len, &scan,
                                        &fragment) ||
-      fragment.start != begin || fragment.after != end ||
-      fragment.quote != (quoted ? '"' : 0) ||
-      shell_source_next_word_fragment(word->start, word->len, &scan, &extra) ||
-      !dep_partial_parse_fragment(word, &fragment, &p) ||
-      p.name_length != discovery->key->name_len ||
+      fragment.start != begin || fragment.quote != (quoted ? '"' : 0))
+    return;
+  if (shell_source_next_word_fragment(word->start, word->len, &scan, &extra) ||
+      fragment.after != end || !dep_partial_parse_fragment(word, &fragment, &p))
+    return;
+  if (p.name_length != discovery->key->name_len ||
       !shell_source_work_charge(p.name_length) ||
       memcmp(p.name, discovery->key->name, p.name_length))
     return;
@@ -29122,34 +29224,35 @@ static SHELL_NONNULL(1, 2) void dep_discover_empty_transform(
         p.replacement.pattern, (uint32_t)p.replacement.pattern_length};
   else
     return;
-  dep_discover_add_literal(discovery, literal);
+  dep_discover_add_literal(discovery, literal, false);
 }
 
-static SHELL_NONNULL(1, 2) void dep_discover_nullness(
-    const shell_test_value_t *word, void *context) {
+static void dep_discover_nullness(const shell_test_value_t *word,
+                                  void *context) {
   dep_token_t token = {word->source, (uint32_t)word->length};
   dep_discover_empty_transform(&token, context, false);
 }
 
-/* Invert a single ordinary scalar, identity transform or literal-default
- * expansion with context-admitted affixes. For nonempty scalar values the
- * default operators are identities; absent and empty states are separate
- * partition categories. */
-static void dep_discover_equality(const shell_test_value_t *dynamic,
-                                  const shell_test_value_t *other,
-                                  dep_discovered_values_t *discovery,
-                                  bool case_word) {
-  if (discovery->overflow || shell_source_work_exhausted())
+/* Invert an ordinary scalar, identity transform or literal-default
+ * expansion with context-admitted affixes and optional stable repetitions.
+ * For nonempty scalar values the default operators are identities; absent
+ * and empty states are separate partition categories. */
+static SHELL_NONNULL(1, 2, 6) void dep_discover_equality_bytes(
+    const shell_test_value_t *dynamic, const char *source, size_t source_len,
+    const char *value, size_t value_len, dep_discovered_values_t *discovery,
+    bool case_word) {
+  if (discovery->overflow || shell_source_work_exhausted() ||
+      value_len > UINT32_MAX)
     return;
-  if (other->known && !other->value_length &&
-      !shell_source_argument_has_dynamic_syntax(other->source, other->length)) {
+  if (!value_len) {
     dep_token_t token = {dynamic->source, (uint32_t)dynamic->length};
     dep_discover_empty_transform(&token, discovery, case_word);
     return;
   }
-  shell_dep_scalar_literal_t literal;
-  if (!dep_discovery_literal(other, &literal))
-    return;
+  const char *backed =
+      dep_discovery_source_slice(source, source_len, value, value_len);
+  shell_dep_scalar_literal_t literal = {backed ? backed : value,
+                                        (uint32_t)value_len};
   const char *word = dynamic->source;
   size_t length = dynamic->length;
   bool quoted = length >= 4 && word[0] == '"' && word[length - 1] == '"';
@@ -29161,30 +29264,44 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
   if (!shell_source_next_word_fragment(word, length, &scan, &fragment) ||
       fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
       fragment.quote != (quoted ? '"' : 0) || fragment.start < begin ||
-      fragment.after > end ||
-      shell_source_next_word_fragment(word, length, &scan, &extra))
+      fragment.after > end)
     return;
   dep_loop_parameter_t parameter;
-  if (!dep_for_parse_parameter_expansion(
-          word + fragment.start, fragment.after - fragment.start, &parameter) ||
-      (parameter.op && parameter.op != '-' && parameter.op != 'D' &&
-       !dep_partial_identity_transform(&parameter)) ||
-      parameter.name_length != discovery->key->name_len ||
+  size_t last = fragment.after;
+  if (shell_source_next_word_fragment(word, length, &scan, &extra) ||
+      !dep_for_parse_parameter_expansion(
+          word + fragment.start, fragment.after - fragment.start, &parameter))
+    return;
+  if (parameter.name_length != discovery->key->name_len ||
       !shell_source_work_charge(parameter.name_length) ||
       memcmp(parameter.name, discovery->key->name, parameter.name_length))
     return;
-  size_t prefix = fragment.start - begin, suffix = end - fragment.after;
+  size_t prefix = fragment.start - begin, suffix = end - last;
   if (!dep_partial_gap(word + begin, prefix, quoted) ||
-      !dep_partial_gap(word + fragment.after, suffix, quoted) ||
-      prefix > literal.value_len || suffix >= literal.value_len - prefix ||
+      !dep_partial_gap(word + last, suffix, quoted) ||
+      prefix > literal.value_len || suffix > literal.value_len - prefix ||
       !shell_source_work_charge(prefix + suffix) ||
       memcmp(word + begin, literal.value, prefix) ||
-      memcmp(word + fragment.after, literal.value + literal.value_len - suffix,
-             suffix))
+      memcmp(word + last, literal.value + literal.value_len - suffix, suffix))
     return;
   literal.value += prefix;
   literal.value_len -= (uint32_t)(prefix + suffix);
-  dep_discover_add_literal(discovery, literal);
+  if (!parameter.op || parameter.op == '-' || parameter.op == 'D' ||
+      dep_partial_identity_transform(&parameter)) {
+    dep_discover_add_literal(discovery, literal, !backed);
+    return;
+  }
+}
+
+static void dep_discover_equality(const shell_test_value_t *dynamic,
+                                  const shell_test_value_t *other,
+                                  dep_discovered_values_t *discovery,
+                                  bool case_word) {
+  if (other->known &&
+      !shell_source_argument_has_dynamic_syntax(other->source, other->length))
+    dep_discover_equality_bytes(dynamic, other->source, other->length,
+                                other->value, other->value_length, discovery,
+                                case_word);
 }
 
 static void dep_discover_comparison(const shell_test_value_t *a,
@@ -29242,11 +29359,22 @@ dep_discover_values(const char *cmd, size_t length,
           size_t n;
           if (dep_sair_case_pattern(cmd, cursor, end, storage, &pattern,
                                     &catchall, &extended, atoms,
-                                    &n) == SHELL_DEP_OK &&
-              !extended && !pattern.has_star) {
-            shell_test_value_t literal;
-            if (shell_test_prepare_value(cmd + cursor, end - cursor, &literal))
-              dep_discover_equality(&selector, &literal, discovery, true);
+                                    &n) == SHELL_DEP_OK) {
+            if (!extended && !pattern.has_star) {
+              dep_discover_equality_bytes(
+                  &selector, cmd + cursor, end - cursor, (const char *)storage,
+                  pattern.prefix_length, discovery, true);
+            } else if (extended) {
+              /* Use the same complete finite language as exclusion proofs.
+               * Members are decoded data, not standalone shell words. */
+              char values[SHELL_DEP_SCALAR_MAX_EXCLUSIONS]
+                         [SHELL_SCALAR_PATTERN_BYTES];
+              size_t members = dep_case_finite_literals(atoms, n, values);
+              for (size_t j = 0; j < members; ++j)
+                dep_discover_equality_bytes(&selector, cmd + cursor,
+                                            end - cursor, values[j], n,
+                                            discovery, true);
+            }
           }
           size_t next =
               shell_source_skip_inline_continuations(cmd, arm->words_end, end);
@@ -29257,8 +29385,6 @@ dep_discover_values(const char *cmd, size_t length,
         }
       }
       shell_source_scratch_release(mark);
-      if (discovery->overflow)
-        status = SHELL_DEP_EUNMODELED;
       if (shell_source_scratch_exhausted())
         status = SHELL_DEP_EWORKSPACE;
       if (shell_source_work_exhausted() || shell_source_structural_exhausted())
@@ -29300,8 +29426,6 @@ dep_discover_values(const char *cmd, size_t length,
       status = qualified;
     }
     shell_source_scratch_release(mark);
-    if (discovery->overflow)
-      status = SHELL_DEP_EUNMODELED;
     if (shell_source_scratch_exhausted())
       status = SHELL_DEP_EWORKSPACE;
     if (shell_source_work_exhausted() || shell_source_structural_exhausted())
@@ -29312,6 +29436,46 @@ dep_discover_values(const char *cmd, size_t length,
   if (shell_source_work_exhausted() || shell_source_structural_exhausted())
     status = SHELL_DEP_ETRUNC;
   shell_source_workspace_end(scope);
+  return status;
+}
+
+/* Relocate a decoded discovery hint into the tail of this case's own
+ * arena. The graph constructor sees the shortened workspace; neither its
+ * fixed prefix nor retained source scratch can overwrite the copied bytes.
+ * Source-backed and caller-provided spans need no additional storage. */
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_partition_retain_literal(const dep_discovered_values_t *discovery,
+                                 const char **value,
+                                 shell_dep_limits_t *limits) {
+  for (size_t i = 0; i < discovery->count; ++i) {
+    if (!discovery->copied[i] || *value != discovery->literals[i].value)
+      continue;
+    size_t bytes = discovery->literals[i].value_len;
+    if (!limits->workspace ||
+        limits->workspace_size < sizeof(dep_route_workspace_t) ||
+        bytes > limits->workspace_size - sizeof(dep_route_workspace_t))
+      return SHELL_DEP_EWORKSPACE;
+    if (!shell_source_work_charge(bytes))
+      return SHELL_DEP_ETRUNC;
+    limits->workspace_size -= bytes;
+    char *storage = (char *)limits->workspace + limits->workspace_size;
+    memcpy(storage, *value, bytes);
+    *value = storage;
+    break;
+  }
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_partition_retain_fact(const dep_discovered_values_t *discovery,
+                              shell_dep_entry_scalar_t *fact,
+                              shell_dep_limits_t *limits) {
+  shell_dep_error_t status =
+      dep_partition_retain_literal(discovery, &fact->value, limits);
+  for (size_t j = 0;
+       status == SHELL_DEP_OK && j < fact->additional_exclusion_count; ++j)
+    status = dep_partition_retain_literal(
+        discovery, &fact->additional_exclusions[j].value, limits);
   return status;
 }
 
@@ -29395,7 +29559,15 @@ static SHELL_NONNULL(1, 4, 7, 9, 11) shell_dep_error_t dep_graph_partition(
                            item->facts);
       rank /= axes[i].count;
     }
-    status = dep_graph_parse_root(cmd, cmd_len, initial_cwd, &limits[n], NULL,
+    shell_dep_limits_t case_limits = limits[n];
+    if (discover)
+      for (size_t i = 0; i < key_count; ++i) {
+        status = dep_partition_retain_fact(
+            &discovered[i], &item->facts[axes[i].slot], &case_limits);
+        if (status != SHELL_DEP_OK)
+          goto finish;
+      }
+    status = dep_graph_parse_root(cmd, cmd_len, initial_cwd, &case_limits, NULL,
                                   &item->graph, NULL, NULL, NULL, true,
                                   item->facts, count, allow_abstract);
     if (status != SHELL_DEP_OK)

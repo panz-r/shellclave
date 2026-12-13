@@ -5687,6 +5687,123 @@ bool case_language_proofs(arena &workspace) {
   return true;
 }
 
+/* Finite positive bracket languages can consume existing literal
+ * exclusions, and one-character alternatives are source-backed hints. */
+bool finite_bracket_partitions(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  shell_dep_entry_scalar_t fact = {
+      "X", "a", 1, 1, SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES, 1, {{"b", 1}}};
+  auto parse = [&](const std::string &source) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, &fact, 1, &graph);
+  };
+  auto yes = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  const std::string single =
+      "case \"$X\" in [ab]) cat p/no;; *) cat p/yes;; esac";
+  const std::string affix =
+      "case \"p/$X/s\" in p/[ab]/s) cat p/no;; *) cat p/yes;; esac";
+  for (const auto *source : {&single, &affix})
+    if (parse(*source) != SHELL_DEP_OK || !yes(graph, "yes"))
+      return fail("finite bracket exclusions", *source);
+  fact.additional_exclusion_count = 0;
+  if (shell_dep_graph_validate(&graph).valid || parse(single) == SHELL_DEP_OK ||
+      graph.sair_operations)
+    return fail("finite bracket exclusion weakening", single);
+  fact = {"X",
+          "ac",
+          1,
+          2,
+          SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES,
+          3,
+          {{"ad", 2}, {"bc", 2}, {"bd", 2}}};
+  const std::string product =
+      "case \"$X\" in [ab][cd]) cat p/no;; *) cat p/yes;; esac";
+  if (parse(product) != SHELL_DEP_OK || !yes(graph, "yes"))
+    return fail("finite bracket Cartesian product", product);
+  fact.additional_exclusion_count = 2;
+  if (shell_dep_graph_validate(&graph).valid || parse(product) == SHELL_DEP_OK)
+    return fail("finite bracket product incomplete exclusions", product);
+  fact = {"X", "a", 1, 1, SHELL_DEP_SCALAR_EXCLUDES, 1, {{"b", 1}}};
+  const std::string fallback =
+      "case \"${X:-a}\" in [ab]) cat p/no;; *) cat p/yes;; esac";
+  if (parse(fallback) == SHELL_DEP_OK || graph.sair_operations)
+    return fail("excluded literal reintroduced by default", fallback);
+
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count;
+  auto partition = [&](const std::string &source) {
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        source.data(), source.size(), "/workspace", caps, nullptr, 0, "X", 1,
+        cases.data(), &count);
+  };
+  const std::string finite = "case ${X-} in [ab]) cat p/first;; [cd]) cat "
+                             "p/second;; *) cat p/other;; esac";
+  if (partition(finite) != SHELL_DEP_OK || count != capacity)
+    return fail("automatic bracket-set partition", finite);
+  for (size_t i = 0; i < count; ++i) {
+    const auto &f = cases[i].facts[0];
+    if (!yes(cases[i].graph, i == 2 || i == 3   ? "first"
+                             : i == 4 || i == 5 ? "second"
+                                                : "other") ||
+        (i == 0   ? f.value != nullptr
+         : i == 1 ? !f.value || f.value_len != 0
+         : i < 6  ? f.kind != SHELL_DEP_SCALAR_EXACT || f.value_len != 1 ||
+                       f.value[0] != "abcd"[i - 2]
+                 : f.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+                       f.value_len != 1 || f.value[0] != 'a' ||
+                       f.additional_exclusion_count != 3))
+      return fail("exhaustive bracket partition facts", finite);
+    if (i == 6)
+      for (size_t j = 0; j < 3; ++j)
+        if (f.additional_exclusions[j].value_len != 1 ||
+            f.additional_exclusions[j].value[0] != "bcd"[j])
+          return fail("bracket residual exclusions", finite);
+  }
+  const std::string duplicate =
+      "case \"${X:-a}\" in [aaaaab]) cat p/yes;; *) cat p/no;; esac";
+  if (partition(duplicate) != SHELL_DEP_OK || count != 5)
+    return fail("bracket partition deduplication", duplicate);
+  for (size_t i = 0; i < count; ++i)
+    if (!yes(cases[i].graph, i == 4 ? "no" : "yes"))
+      return fail("bracket partition default semantics", duplicate);
+  /* A class too large to represent is not a discovery hint. If an arm is
+   * nevertheless proved independently, keep the ordinary category split. */
+  const std::string broad = "case ${X-} in [abcde]|*) cat p/yes;; esac";
+  if (partition(broad) != SHELL_DEP_OK || count != 3)
+    return fail("oversized optional bracket hint", broad);
+  for (size_t i = 0; i < count; ++i)
+    if (!yes(cases[i].graph, "yes"))
+      return fail("oversized hint coverage", broad);
+  const std::string incomplete[] = {
+      "case ${X-} in [abcde]) cat p/yes;; *) cat p/no;; esac",
+      "case ${X-} in [ab]*) cat p/yes;; *) cat p/no;; esac",
+      "case ${X-} in [!ab]) cat p/yes;; *) cat p/no;; esac",
+  };
+  for (const auto &source : incomplete) {
+    if (partition(source) == SHELL_DEP_OK || count)
+      return fail("unrepresentable bracket partition", source);
+    for (const auto &item : cases)
+      if (item.graph.node_count || item.graph.sair_operations ||
+          item.graph.entry_scalars || item.graph.scalar_assignments)
+        return fail("partial bracket partition publication", source);
+  }
+  return true;
+}
+
 /* Static pattern projection must retain protection of individual bytes,
  * and all entry categories must still agree on the first selected arm. */
 bool quoted_case_patterns(arena &workspace) {
@@ -5827,6 +5944,82 @@ b]?) cat p/yes;; *) cat p/no;; esac)SAIR",
   if (parse(source, &fact, 1) == SHELL_DEP_OK || graph.sair_operations)
     return fail("66-byte quote-aware pattern", source);
 
+  /* Partition hints from decoded members must refer to immutable source,
+   * and the residual domain must exclude every exact matching byte. */
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count;
+  auto partition = [&](const std::string &script) {
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        script.data(), script.size(), "/workspace", caps, nullptr, 0, "X", 1,
+        cases.data(), &count);
+  };
+  const std::string partitions[] = {
+      R"SAIR(case ${X-} in ['a'b]) cat p/yes;; *) cat p/no;; esac)SAIR",
+      R"SAIR(case ${X-} in [a\b]) cat p/yes;; *) cat p/no;; esac)SAIR",
+      "case ${X-} in [a\\\nb]) cat p/yes;; *) cat p/no;; esac",
+  };
+  for (const auto &script : partitions) {
+    if (partition(script) != SHELL_DEP_OK || count != 5)
+      return fail("quoted bracket auto partition", script);
+    for (size_t i = 0; i < count; ++i) {
+      const auto &f = cases[i].facts[0];
+      if (!path(cases[i].graph, i == 2 || i == 3 ? "yes" : "no"))
+        return fail("quoted bracket partition path", script);
+      if (i >= 2 &&
+          (!f.value || f.value_len != 1 || f.value[0] != (i == 3 ? 'b' : 'a') ||
+           reinterpret_cast<uintptr_t>(f.value) <
+               reinterpret_cast<uintptr_t>(script.data()) ||
+           reinterpret_cast<uintptr_t>(f.value) >=
+               reinterpret_cast<uintptr_t>(script.data() + script.size())))
+        return fail("partition hint not source-backed", script);
+      if (i == 4 && (f.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+                     f.additional_exclusion_count != 1 ||
+                     f.additional_exclusions[0].value_len != 1 ||
+                     f.additional_exclusions[0].value[0] != 'b'))
+        return fail("quoted bracket residual domain", script);
+    }
+  }
+  const std::string literal_partitions[] = {
+      R"SAIR(case ${X-} in abc'') cat p/yes;; *) cat p/no;; esac)SAIR",
+      R"SAIR(case ${X-} in \abc) cat p/yes;; *) cat p/no;; esac)SAIR",
+      R"SAIR(case ${X-} in $'abc') cat p/yes;; *) cat p/no;; esac)SAIR",
+      R"SAIR(if test "${X-}" = abc''; then cat p/yes; else cat p/no; fi)SAIR",
+      R"SAIR(if test "${X-}" = \abc; then cat p/yes; else cat p/no; fi)SAIR",
+  };
+  for (const auto &script : literal_partitions) {
+    if (partition(script) != SHELL_DEP_OK || count != 4)
+      return fail("decoded literal auto partition", script);
+    for (size_t i = 0; i < count; ++i) {
+      if (!path(cases[i].graph, i == 2 ? "yes" : "no"))
+        return fail("decoded literal partition path", script);
+      const auto &f = cases[i].facts[0];
+      if (i >= 2 &&
+          (!f.value || f.value_len != 3 || memcmp(f.value, "abc", 3) ||
+           reinterpret_cast<uintptr_t>(f.value) <
+               reinterpret_cast<uintptr_t>(script.data()) ||
+           reinterpret_cast<uintptr_t>(f.value) + 3 >
+               reinterpret_cast<uintptr_t>(script.data() + script.size())))
+        return fail("decoded literal partition lifetime", script);
+    }
+    if (cases[3].facts[0].kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES)
+      return fail("decoded literal residual domain", script);
+  }
+  /* A byte decoded from ANSI-C syntax need not exist in source. The
+   * new discovery path retains such a hint in each case's own arena. */
+  source =
+      R"SAIR(case ${X-} in [$'\x61'b]) cat p/yes;; *) cat p/no;; esac)SAIR";
+  if (partition(source) != SHELL_DEP_OK || count != 5)
+    return fail("synthetic bracket partition", source);
+  for (size_t i = 0; i < count; ++i)
+    if (!path(cases[i].graph, i == 2 || i == 3 ? "yes" : "no"))
+      return fail("synthetic bracket partition path", source);
+
   return true;
 }
 
@@ -5934,6 +6127,201 @@ bool literal_brackets_and_encoded_selectors(arena &workspace) {
   return true;
 }
 
+/* Discovery may establish literal values that cannot borrow their source
+ * spelling. Each partition must own its synthesized bytes in its own
+ * immutable workspace, including every exclusion in the residual domain. */
+bool synthesized_entry_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  size_t count;
+  auto parse = [&](const std::string &script,
+                   const shell_dep_limits_t *limits) {
+    return shell_dep_graph_parse_abstract_entry_auto_partition(
+        script.data(), script.size(), "/workspace", limits, nullptr, 0, "X", 1,
+        cases.data(), &count);
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto retained = [&](size_t i, const std::string &script, const char *bytes,
+                      size_t length, const std::string &expected) {
+    if (!bytes || length != expected.size() ||
+        std::string(bytes, length) != expected)
+      return false;
+    auto at = reinterpret_cast<uintptr_t>(bytes);
+    auto source = reinterpret_cast<uintptr_t>(script.data());
+    auto arena = reinterpret_cast<uintptr_t>(caps[i].workspace);
+    auto in = [&](uintptr_t start, size_t size) {
+      return at >= start && at - start <= size && length <= size - (at - start);
+    };
+    return in(source, script.size()) || in(arena, caps[i].workspace_size);
+  };
+  struct fixture {
+    std::string script;
+    std::vector<std::string> values;
+  };
+  const fixture fixtures[] = {
+      {R"SAIR(case ${X-} in [ab][cd]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"ac", "bc", "ad", "bd"}},
+      {R"SAIR(case "p/${X-}/s" in p/[ab]/s) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"a", "b"}},
+      {R"SAIR(case ${X-} in a[bc]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"ab", "ac"}},
+      {R"SAIR(case ${X-} in [*?]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"*", "?"}},
+      {R"SAIR(case ${X-} in [' 'a]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {" ", "a"}},
+      {R"SAIR(case ${X-} in []a]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"]", "a"}},
+      {R"SAIR(case ${X-} in [$'\x61'b]) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"a", "b"}},
+      {R"SAIR(case ${X-} in a"b"c) cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"abc"}},
+      {R"SAIR(case ${X-} in $'\x61') cat p/yes;; *) cat p/no;; esac)SAIR",
+       {"a"}},
+      {R"SAIR(if test "${X-}" = $'\x61'; then cat p/yes; else cat p/no; fi)SAIR",
+       {"a"}},
+      {R"SAIR(if test "p/${X-}/s" = 'p/'a"b"'/s'; then cat p/yes; else cat p/no; fi)SAIR",
+       {"ab"}},
+      {R"SAIR(if test "${X-}" = a'b'c; then cat p/yes; else cat p/no; fi)SAIR",
+       {"abc"}},
+  };
+  for (const auto &f : fixtures) {
+    if (parse(f.script, caps) != SHELL_DEP_OK || count != f.values.size() + 3)
+      return fail("synthesized literal partition", f.script);
+    for (size_t i = 0; i < count; ++i) {
+      const auto &fact = cases[i].facts[0];
+      bool match = i >= 2 && i < count - 1;
+      if (!path(cases[i].graph, match ? "yes" : "no"))
+        return fail("synthesized partition path", f.script);
+      if (i == 0 ? fact.kind != SHELL_DEP_SCALAR_EXACT || fact.value ||
+                       fact.value_len
+          : i == 1 ? fact.kind != SHELL_DEP_SCALAR_EXACT || !fact.value ||
+                         fact.value_len
+          : match ? fact.kind != SHELL_DEP_SCALAR_EXACT ||
+                        !retained(i, f.script, fact.value, fact.value_len,
+                                  f.values[i - 2])
+                  : fact.kind != SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES ||
+                        !retained(i, f.script, fact.value, fact.value_len,
+                                  f.values[0]) ||
+                        fact.additional_exclusion_count != f.values.size() - 1)
+        return fail("synthesized partition domain or lifetime", f.script);
+      if (i == count - 1)
+        for (size_t j = 0; j < fact.additional_exclusion_count; ++j)
+          if (!retained(i, f.script, fact.additional_exclusions[j].value,
+                        fact.additional_exclusions[j].value_len,
+                        f.values[j + 1]))
+            return fail("synthesized residual exclusion lifetime", f.script);
+    }
+    /* Removing the residual exclusion must invalidate the branch proof. */
+    auto &residual = cases[count - 1].facts[0];
+    residual.kind = SHELL_DEP_SCALAR_NONEMPTY;
+    residual.value = nullptr;
+    residual.value_len = 0;
+    residual.additional_exclusion_count = 0;
+    if (shell_dep_graph_validate(&cases[count - 1].graph).valid)
+      return fail("synthesized residual fact weakened", f.script);
+  }
+  /* Decoded literals that cannot borrow contiguous source are bounded
+   * independently of the already supported longer source-backed hints. */
+  auto synthesized_word = [](size_t n) {
+    std::string script = "case ${X-} in ";
+    for (size_t j = 0; j < n; ++j)
+      script += "'a'";
+    return script + ") cat p/yes;; *) cat p/no;; esac";
+  };
+  auto bounded = synthesized_word(65);
+  if (parse(bounded, caps) != SHELL_DEP_OK || count != 4 ||
+      !path(cases[2].graph, "yes") || !path(cases[3].graph, "no") ||
+      !retained(2, bounded, cases[2].facts[0].value,
+                cases[2].facts[0].value_len, std::string(65, 'a')))
+    return fail("65-byte synthesized literal bound", bounded);
+  bounded = synthesized_word(66);
+  if (parse(bounded, caps) == SHELL_DEP_OK || count)
+    return fail("66-byte synthesized literal bound", bounded);
+  const std::string oversized =
+      "case ${X-} in [abc][de]) cat p/yes;; *) cat p/no;; esac";
+  if (parse(oversized, caps) == SHELL_DEP_OK || count)
+    return fail("oversized finite product partition", oversized);
+  auto small = caps[0];
+  if (!shell_dep_workspace_size(&small, &small.workspace_size))
+    return false;
+  shell_dep_limits_t limited[capacity];
+  memcpy(limited, caps, sizeof(limited));
+  limited[capacity - 1] = small;
+  // Use that case's own non-overlapping workspace even on failure.
+  limited[capacity - 1].workspace = caps[capacity - 1].workspace;
+  if (parse(fixtures[0].script, limited) != SHELL_DEP_EWORKSPACE || count)
+    return fail("synthesized residual workspace exhaustion",
+                fixtures[0].script);
+  for (const auto &item : cases)
+    if (item.graph.node_count || item.graph.sair_operations ||
+        item.graph.entry_scalars || item.facts[0].name || item.facts[0].value)
+      return fail("partial synthesized partition publication",
+                  fixtures[0].script);
+  return true;
+}
+
+/* The two discovery inventories have independent temporary storage. A
+ * graph in the paired product may need synthesized facts on both axes. */
+bool synthesized_pair_partitions() {
+  constexpr size_t capacity = SHELL_DEP_ENTRY_AUTO_PAIR_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t limits[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, limits[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  shell_dep_entry_partition_key_t keys[2] = {{"X", 1}, {"Y", 1}};
+  const std::string source =
+      R"SAIR(if test "${X-}" = $'\x61'; then cat p/xa; else cat p/xother; fi; )SAIR"
+      R"SAIR(case ${Y-} in b"c") cat p/yb;; *) cat p/yother;; esac)SAIR";
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition_pair(
+          source.data(), source.size(), "/workspace", limits, nullptr, 0, keys,
+          cases.data(), &count) != SHELL_DEP_OK ||
+      count != capacity)
+    return fail("synthesized paired entry product", source);
+  for (size_t i = 0; i < count; ++i) {
+    auto &item = cases[i];
+    const size_t ranks[] = {i / 4, i % 4};
+    std::vector<std::string> paths;
+    if (!shell_dep_graph_validate(&item.graph).valid ||
+        !predicate_paths(item.graph, paths) ||
+        paths != std::vector<std::string>{
+                     ranks[0] == 2 ? "/workspace/p/xa" : "/workspace/p/xother",
+                     ranks[1] == 2 ? "/workspace/p/yb" : "/workspace/p/yother"})
+      return fail("synthesized paired graph", source);
+    for (size_t axis = 0; axis < 2; ++axis) {
+      const auto &f = item.facts[axis];
+      if (ranks[axis] < 2) {
+        if (f.kind != SHELL_DEP_SCALAR_EXACT || f.value_len ||
+            (f.value != nullptr) != (ranks[axis] == 1))
+          return fail("paired absent/empty facts", source);
+        continue;
+      }
+      auto at = reinterpret_cast<uintptr_t>(f.value);
+      auto begin = reinterpret_cast<uintptr_t>(limits[i].workspace);
+      if (!f.value ||
+          std::string(f.value, f.value_len) != (axis ? "bc" : "a") ||
+          at < begin || at - begin > limits[i].workspace_size ||
+          f.value_len > limits[i].workspace_size - (at - begin) ||
+          f.kind != (ranks[axis] == 2 ? SHELL_DEP_SCALAR_EXACT
+                                      : SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES))
+        return fail("paired synthesized fact lifetime", source);
+    }
+  }
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -5965,8 +6353,11 @@ int main() {
       !multi_axis_category_projections(workspace) ||
       !partial_joint_projections(workspace) ||
       !category_affix_projections(workspace) ||
-      !case_language_proofs(workspace) || !quoted_case_patterns(workspace) ||
+      !case_language_proofs(workspace) ||
+      !finite_bracket_partitions(workspace) ||
+      !quoted_case_patterns(workspace) ||
       !literal_brackets_and_encoded_selectors(workspace) ||
+      !synthesized_entry_partitions() || !synthesized_pair_partitions() ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {
