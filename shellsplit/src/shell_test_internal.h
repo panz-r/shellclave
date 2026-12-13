@@ -193,10 +193,33 @@ typedef struct {
   uint16_t gap_bytes;
   uint8_t count;
   bool input_identity; /* Identity on nonempty input, not on all states. */
+  bool direct;         /* Ordinary direct reference, independent of spelling. */
 } shell_test_repeat_t;
 bool shell_test_repeat_middle(const shell_test_repeat_t *repeat,
                               shell_dep_scalar_literal_t *middle)
     SHELL_NONNULL(1, 2);
+
+/* One stable contribution with literal slots before, between and after its
+ * occurrences. Compare only templates whose contribution identity has
+ * independently been established. A fixed result is a necessary value,
+ * not a witness or proof that the input can actually produce that value. */
+enum {
+  SHELL_TEST_EQUATION_UNKNOWN,
+  SHELL_TEST_EQUATION_DISJOINT,
+  SHELL_TEST_EQUATION_IDENTICAL,
+  SHELL_TEST_EQUATION_WIDTH,
+  SHELL_TEST_EQUATION_FIXED,
+};
+typedef struct {
+  unsigned kind;
+  size_t width;
+  char bytes[SHELL_TEST_INVERSE_BYTES];
+} shell_test_word_equation_t;
+void shell_test_word_equation(
+    const shell_test_repeat_t *a, shell_dep_scalar_literal_t ap,
+    shell_dep_scalar_literal_t as, const shell_test_repeat_t *b,
+    shell_dep_scalar_literal_t bp, shell_dep_scalar_literal_t bs,
+    shell_test_word_equation_t *out) SHELL_NONNULL(1, 4, 7);
 
 typedef struct {
   const void *identity; /* Same current scalar, not just the same fact kind. */

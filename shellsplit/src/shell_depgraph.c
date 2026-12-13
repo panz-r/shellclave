@@ -22043,10 +22043,11 @@ static SHELL_NONNULL(1, 3, 4) bool dep_partial_repeat_template(
     repeat->ends[repeat->count++] = (uint16_t)fragment.after;
     cursor = fragment.after;
   }
-  if (repeat->count < 2 || scan.position != word->len ||
+  if (!repeat->count || scan.position != word->len ||
       !dep_partial_gap(word->start + cursor, end - cursor, quoted))
     return false;
   repeat->source = word->start;
+  repeat->direct = !parameter->op;
   repeat->input_identity = !parameter->op || parameter->op == '-' ||
                            parameter->op == 'D' ||
                            dep_partial_identity_transform(parameter);
@@ -22199,6 +22200,17 @@ static shell_dep_scalar_fact_kind_t dep_partial_operand_base(
       word->start + begin, (uint32_t)(fragment.start - begin)};
   constraint->suffix = (shell_dep_scalar_literal_t){
       word->start + fragment.after, (uint32_t)(end - fragment.after)};
+  if (word->len <= SHELL_TEST_REPEAT_SOURCE_BYTES) {
+    constraint->repeat = (shell_test_repeat_t){
+        .source = word->start,
+        .starts = {(uint16_t)fragment.start},
+        .ends = {(uint16_t)fragment.after},
+        .count = 1,
+        .direct = !parameter.op,
+        .input_identity = !parameter.op || parameter.op == '-' ||
+                          parameter.op == 'D' ||
+                          dep_partial_identity_transform(&parameter)};
+  }
   return kind == SHELL_DEP_SCALAR_NONEMPTY || constraint->prefix.value_len ||
                  constraint->suffix.value_len
              ? SHELL_DEP_SCALAR_NONEMPTY
@@ -29456,11 +29468,78 @@ static void dep_discover_equality(const shell_test_value_t *dynamic,
                                 case_word);
 }
 
+/* Optional nonempty input hints from two dynamic words sharing one stable
+ * parameter contribution. Missing/empty categories are always partitioned
+ * independently, and every residual must still lower and validate. */
+static void dep_discover_word_equation(const shell_test_value_t *a,
+                                       const shell_test_value_t *b,
+                                       dep_discovered_values_t *discovery) {
+  if (a->known || b->known || discovery->overflow ||
+      shell_source_work_exhausted() ||
+      a->length > SHELL_TEST_REPEAT_SOURCE_BYTES ||
+      b->length > SHELL_TEST_REPEAT_SOURCE_BYTES || a->length < 4 ||
+      b->length < 4 || a->source[0] != '"' || a->source[a->length - 1] != '"' ||
+      b->source[0] != '"' || b->source[b->length - 1] != '"')
+    return;
+  dep_token_t at = {a->source, (uint32_t)a->length};
+  dep_token_t bt = {b->source, (uint32_t)b->length};
+  shell_test_repeat_t ar, br;
+  dep_loop_parameter_t ap, bp;
+  if (!dep_partial_repeat_template(&at, true, &ar, &ap) ||
+      !dep_partial_repeat_template(&bt, true, &br, &bp))
+    return;
+  shell_dep_scalar_literal_t name = {discovery->key->name,
+                                     (uint32_t)discovery->key->name_len};
+  if (!dep_scalar_literal_equal(
+          name, (shell_dep_scalar_literal_t){ap.name, (uint32_t)ap.name_length},
+          true) ||
+      !dep_scalar_literal_equal(
+          name, (shell_dep_scalar_literal_t){bp.name, (uint32_t)bp.name_length},
+          true))
+    return;
+  if (!(ar.input_identity && br.input_identity) &&
+      !dep_scalar_literal_equal(
+          (shell_dep_scalar_literal_t){ar.source + ar.starts[0],
+                                       ar.ends[0] - ar.starts[0]},
+          (shell_dep_scalar_literal_t){br.source + br.starts[0],
+                                       br.ends[0] - br.starts[0]},
+          true))
+    return;
+  size_t ae = ar.ends[ar.count - 1], be = br.ends[br.count - 1];
+  shell_test_word_equation_t eq;
+  shell_test_word_equation(
+      &ar, (shell_dep_scalar_literal_t){a->source + 1, ar.starts[0] - 1u},
+      (shell_dep_scalar_literal_t){a->source + ae,
+                                   (uint32_t)(a->length - 1 - ae)},
+      &br, (shell_dep_scalar_literal_t){b->source + 1, br.starts[0] - 1u},
+      (shell_dep_scalar_literal_t){b->source + be,
+                                   (uint32_t)(b->length - 1 - be)},
+      &eq);
+  if (eq.kind != SHELL_TEST_EQUATION_FIXED)
+    return;
+  if (ar.input_identity) {
+    dep_discover_add_literal(
+        discovery, (shell_dep_scalar_literal_t){eq.bytes, (uint32_t)eq.width},
+        true);
+    return;
+  }
+  shell_test_literal_inverse_t inverse = dep_partial_literal_inverse(&ap);
+  shell_test_preimages_t inputs;
+  if (!inverse.mode ||
+      !shell_test_literal_preimages(&inverse, eq.bytes, eq.width, &inputs))
+    return;
+  for (size_t i = 0; i < inputs.count; ++i)
+    dep_discover_add_literal(
+        discovery,
+        (shell_dep_scalar_literal_t){inputs.bytes[i], inputs.lengths[i]}, true);
+}
+
 static void dep_discover_comparison(const shell_test_value_t *a,
                                     const shell_test_value_t *b,
                                     void *context) {
   dep_discover_equality(a, b, context, false);
   dep_discover_equality(b, a, context, false);
+  dep_discover_word_equation(a, b, context);
 }
 
 static shell_dep_error_t
