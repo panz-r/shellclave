@@ -13926,6 +13926,119 @@ static bool test_array_assignment_quote_metadata(void) {
   return true;
 }
 
+/* An established compound assignment does not become a subshell group
+ * merely because its closing delimiter has not yet been received. */
+static bool test_received_array_assignment_tokens(void) {
+  static const struct {
+    const char *prefix, *opener, *suffix;
+    size_t depth;
+    uint8_t kinds;
+  } roles[] = {
+      {"", "a=(", "", 0, 0},
+      {"", "a+=(", "", 0, 0},
+      {"", "a[0]=(", "", 0, 0},
+      {"x=1 ", "a=(", "", 0, 0},
+      {"declare -a ", "a=(", "", 0, 0},
+      {"{ ", "a=(", "; }", 1, SHELL_GROUP_BRACE},
+      {"if :; then ", "a=(", "; fi", 1, SHELL_GROUP_IF},
+      {"case x in x) ", "a=(", ";; esac", 1, SHELL_GROUP_CASE},
+  };
+  static const struct {
+    const char *body, *close;
+    bool quoted, escaped;
+  } bodies[] = {
+      {"", ")", false, false},
+      {"x", ")", false, false},
+      {"x 'q'", ")", true, false},
+      {"x \"q\"", ")", true, false},
+      {"x \"q", "\")", true, false},
+      {"x 'q", "')", true, false},
+      {"x\\ y", ")", false, true},
+      {"x \"a\\$", "\")", true, true},
+      {"x $'a\\n'", ")", true, true},
+      {"x \\\n y", ")", false, true},
+      {"x # \"q\" \\\n y", ")", false, false},
+      {"x # \"q\" \\", "\n)", false, false},
+      {"x $(echo \"q\"", "))", false, false},
+      {"x $(echo \\q)", ")", false, false},
+      {"x <(echo \\q", "))", false, false},
+      {"x $((1 + 2", ")))", false, false},
+      {"x @(a|\"q\"", "))", true, false},
+      {"[\"key\"]=x", ")", true, false},
+  };
+  bool ok = true;
+  for (size_t r = 0; r < sizeof(roles) / sizeof(*roles); ++r) {
+    for (size_t b = 0; b < sizeof(bodies) / sizeof(*bodies); ++b) {
+      char source[256];
+      snprintf(source, sizeof(source), "%s%s%s", roles[r].prefix,
+               roles[r].opener, bodies[b].body);
+      size_t start = strlen(roles[r].prefix), length = strlen(source);
+      shell_tokenizer_state_t state;
+      shell_token_t token;
+      CHECK(shell_tokenizer_init(&state, source, length, NULL));
+      size_t found = 0;
+      bool correct = true;
+      while (shell_tokenizer_next(&state, &token)) {
+        if (token.position < start)
+          continue;
+        ++found;
+        correct &= token.type == SHELL_TOKEN_ARRAY_ASSIGNMENT &&
+                   token.start == source + start && token.position == start &&
+                   token.length == length - start &&
+                   token.group_depth == roles[r].depth &&
+                   token.group_kinds == roles[r].kinds &&
+                   token.is_quoted == bodies[b].quoted &&
+                   token.is_escaped == bodies[b].escaped;
+      }
+      if (!correct || found != 1 || state.paren_depth || state.in_subshell) {
+        fprintf(stderr, "misframed received array: %s\n", source);
+        ok = false;
+      }
+      shell_limits_t strict = SHELL_LIMITS_DEFAULT;
+      strict.strict_mode = true;
+      shell_parse_result_t result;
+      CHECK(shell_parse_fast(source, length, &strict, &result) != SHELL_OK);
+      shell_command_t *commands = NULL;
+      size_t count = 0;
+      shell_tokenize_status_t status =
+          shell_tokenize_commands(source, length, &commands, &count);
+      shell_commands_free(commands, count);
+      CHECK(status != SHELL_TOKENIZE_OK);
+
+      /* Completing the received source confirms its array role; a nested
+       * closer is not a replacement for the missing array delimiter. */
+      snprintf(source + length, sizeof(source) - length, "%s%s",
+               bodies[b].close, roles[r].suffix);
+      CHECK(shell_tokenizer_init(&state, source, strlen(source), NULL));
+      found = 0;
+      while (shell_tokenizer_next(&state, &token)) {
+        if (token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT)
+          continue;
+        ++found;
+        CHECK(token.position == start &&
+              token.length == length - start + strlen(bodies[b].close) &&
+              token.group_depth == roles[r].depth &&
+              token.group_kinds == roles[r].kinds &&
+              token.is_quoted == bodies[b].quoted &&
+              token.is_escaped == bodies[b].escaped);
+      }
+      CHECK(found == 1);
+    }
+  }
+  /* An ordinary argument and an assignment role blocked by a redirect do
+   * not acquire compound-array ownership in the diagnostic iterator. */
+  const char *const negative[] = {"echo a=(x", "a=1 >f b=(x"};
+  for (size_t i = 0; i < sizeof(negative) / sizeof(*negative); ++i) {
+    shell_tokenizer_state_t state;
+    shell_token_t token;
+    CHECK(shell_tokenizer_init(&state, negative[i], strlen(negative[i]), NULL));
+    while (shell_tokenizer_next(&state, &token))
+      CHECK(token.type != SHELL_TOKEN_ARRAY_ASSIGNMENT);
+  }
+  CHECK(ok);
+  return true;
+}
+
 /* Loops keep lexical header words in flattened records. A compound's
  * timing context still reaches its body and its outer pipeline successors.
  * Select a unique ordinary word to check its record without prescribing
@@ -15542,6 +15655,8 @@ int main(void) {
       {"received heredoc expansion features",
        test_received_heredoc_expansion_features},
       {"array assignment quote metadata", test_array_assignment_quote_metadata},
+      {"received array assignment tokens",
+       test_received_array_assignment_tokens},
       {"loop pipeline modifiers", test_loop_pipeline_modifiers},
       {"fast closed case diagnostic prefix",
        fast_closed_case_diagnostic_prefix},
