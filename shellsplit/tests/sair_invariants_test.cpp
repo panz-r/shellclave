@@ -7237,6 +7237,182 @@ bool relational_contribution_domains(arena &workspace) {
   return true;
 }
 
+/* Infinite decimal domains are not finite category witnesses. The
+ * magnitude and grammar proofs must survive exact graph validation. */
+bool abstract_integer_and_data_domains(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(4096, limits))
+    return false;
+  shell_dep_entry_scalar_t present = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
+  shell_dep_entry_scalar_t nonempty = {
+      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  shell_dep_entry_scalar_t exact_utf8 = {
+      "X", "\xc3\xa9", 1, 2, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  shell_dep_entry_scalar_t exact_bad = {
+      "X", "\xc3", 1, 1, SHELL_DEP_SCALAR_EXACT, 0, {}};
+  shell_dep_entry_scalar_t pair[] = {nonempty, present};
+  pair[1].name = "Y";
+  shell_dep_entry_scalar_t exact_pair[] = {
+      exact_utf8, {"Y", "abc", 1, 3, SHELL_DEP_SCALAR_EXACT, 0, {}}};
+  shell_dep_graph_t graph{};
+  auto predicate = [](const std::string &p) {
+    return "if " + p + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto path = [](const shell_dep_graph_t &g, const char *branch) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&g).valid && predicate_paths(g, paths) &&
+           paths ==
+               std::vector<std::string>{std::string("/workspace/p/") + branch};
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t count) {
+    return shell_dep_graph_parse_with_abstract_predicates(
+        source.data(), source.size(), "/workspace", &limits, facts, count,
+        &graph);
+  };
+  struct fixture {
+    std::string predicate;
+    const shell_dep_entry_scalar_t *facts;
+    size_t count;
+    const char *branch;
+  };
+  const fixture positive[] = {
+      {R"SAIR(test "${#X}" -ge 0)SAIR", &present, 1, "yes"},
+      {R"SAIR(test "${#X}" -gt 0)SAIR", &nonempty, 1, "yes"},
+      {R"SAIR(test "${#X}" -ne -1)SAIR", &present, 1, "yes"},
+      {R"SAIR(test "-${#X}" -lt 0)SAIR", &nonempty, 1, "yes"},
+      {R"SAIR(test "+00${#X}" -eq "${#X}")SAIR", &present, 1, "yes"},
+      {R"SAIR(test "  -00${#X} " -le 0)SAIR", &present, 1, "yes"},
+      {R"SAIR(test "${#X}" -eq "${#X}")SAIR", &present, 1, "yes"},
+      {R"SAIR(test "${#X}" -gt "-${#Y}")SAIR", pair, 2, "yes"},
+      {R"SAIR(test "${#X}" -gt "-1${Y:+0}")SAIR", &present, 1, "yes"},
+      {R"SAIR(test ! "${#X}" -lt 0)SAIR", &present, 1, "yes"},
+      {R"SAIR(test \( "${#X}" -ge 0 \))SAIR", &present, 1, "yes"},
+      {R"SAIR([ \( "${#X}" -ge 0 \) ])SAIR", &present, 1, "yes"},
+      {R"SAIR(test "${#X}" -ge 0 -a "-${#X}" -le 0)SAIR", &present, 1, "yes"},
+      {R"SAIR(test "${#X}" -eq 0 -o "${#X}" -gt 0)SAIR", &present, 1, "yes"},
+      {R"SAIR(test -n "p/${X-}" -a -n "q/${X-}")SAIR", nullptr, 0, "yes"},
+      {R"SAIR(test \( "p/${X-}" != q \))SAIR", nullptr, 0, "yes"},
+      {R"SAIR(test "${X-}abcd" != a -a "${X-}abcd" != b)SAIR", nullptr, 0,
+       "yes"},
+      /* Three copies cannot equal any nonempty test operator spelling. */
+      {R"SAIR(test "${X-}${X-}${X-}" != z -a yes)SAIR", nullptr, 0, "yes"},
+      {"test \"${#X}\" != " + std::to_string(INTMAX_MAX) + "0", &present, 1,
+       "yes"},
+      {R"SAIR(test "${#X}" -le 2)SAIR", &exact_utf8, 1, "yes"},
+      {R"SAIR(test "${#X}" -eq 3)SAIR", &exact_utf8, 1, "no"},
+      {R"SAIR(test "${#X}" != 3)SAIR", &exact_utf8, 1, "yes"},
+      {R"SAIR(test "${#X}${#X}" != 33)SAIR", &exact_utf8, 1, "yes"},
+      {R"SAIR(test "${#X}" -lt "${#Y}")SAIR", exact_pair, 2, "yes"},
+      {R"SAIR(test "${#X}" -eq 1)SAIR", &exact_bad, 1, "yes"},
+  };
+  for (const auto &f : positive) {
+    auto source = predicate(f.predicate);
+    if (parse(source, f.facts, f.count) != SHELL_DEP_OK ||
+        !path(graph, f.branch))
+      return fail("abstract integer or data domain", source);
+    bool abstract_value = false;
+    for (size_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          (op.value_kind == SHELL_SAIR_VALUE_PRESENT ||
+           op.value_kind == SHELL_SAIR_VALUE_NONEMPTY)) {
+        if (op.value || op.value_len)
+          return fail("abstract numeric bytes fabricated", source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("missing abstract value", source);
+  }
+  /* A known byte count does not choose between C and UTF-8 character counts. */
+  const fixture negative[] = {
+      {R"SAIR(test "${#X}" -eq 1)SAIR", &exact_utf8, 1, ""},
+      {R"SAIR(test "${#X}" -eq 0)SAIR", &present, 1, ""},
+      {R"SAIR(test "${#X}" -ge 0)SAIR", nullptr, 0, ""},
+      {R"SAIR(test "${#X}" -gt invalid)SAIR", &present, 1, ""},
+      {R"SAIR(test "1${#X}" -gt 0)SAIR", &nonempty, 1, ""},
+      {R"SAIR(test "${#X}0" -gt 0)SAIR", &nonempty, 1, ""},
+      {R"SAIR(test "${#X}${#X}" -gt 0)SAIR", &nonempty, 1, ""},
+      {R"SAIR(test "${#X}" -gt "${#Y}")SAIR", pair, 2, ""},
+      {R"SAIR(test -n "${X-}" -a -n p)SAIR", nullptr, 0, ""},
+      /* Two equal copies can be ==, changing the counted grammar. */
+      {R"SAIR(test "${X-}${X-}" != z -a yes)SAIR", nullptr, 0, ""},
+      {R"SAIR(test -v "p${X-}" -o yes)SAIR", nullptr, 0, ""},
+  };
+  for (const auto &f : negative) {
+    auto source = predicate(f.predicate);
+    if (parse(source, f.facts, f.count) != SHELL_DEP_EUNMODELED ||
+        graph.node_count || graph.sair_operation_count)
+      return fail("ambiguous numeric or operator domain", source);
+  }
+  const std::string case_source =
+      R"SAIR(case "${#X}" in 3) cat p/no ;; *) cat p/yes ;; esac)SAIR";
+  if (parse(case_source, &exact_utf8, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("known byte bound case", case_source);
+  const std::string loop =
+      R"SAIR(while test "${#X}" -gt 0; do for X in ''; do :; done; done; cat p/yes)SAIR";
+  if (parse(loop, &nonempty, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("numeric length loop termination", loop);
+  unsigned guards = 0;
+  for (size_t i = 0; i < graph.sair_operation_count; ++i)
+    if (graph.sair_operations[i].kind == SHELL_SAIR_PREDICATE_EVALUATION)
+      ++guards;
+  if (guards != 2)
+    return fail("numeric length repeated guard count", loop);
+
+  /* These facts are application assumptions, not inferred bytes. Revalidate
+   * external graphs after weakening the necessary retained assumption. */
+  auto source = predicate(R"SAIR(test "${#X}" -gt 0)SAIR");
+  auto fact = nonempty;
+  if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("numeric mutation fixture", source);
+  fact = present;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("numeric weakened presence", source);
+  source = predicate(R"SAIR(test "${#X}" -le 2)SAIR");
+  fact = exact_utf8;
+  if (parse(source, &fact, 1) != SHELL_DEP_OK || !path(graph, "yes"))
+    return fail("length upper bound mutation fixture", source);
+  fact.value = "\xc3\xa9\xc3\xa9\xc3\xa9";
+  fact.value_len = 6;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("changed exact length bound", source);
+
+  constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
+  arena arenas[capacity];
+  shell_dep_limits_t caps[capacity];
+  for (size_t i = 0; i < capacity; ++i)
+    if (!arenas[i].limits(4096, caps[i]))
+      return false;
+  std::vector<shell_dep_entry_partition_t> cases(capacity);
+  const std::string partition = "if test -v X; then " +
+                                predicate(R"SAIR(test "${#X}" -eq 0)SAIR") +
+                                "; else cat p/absent; fi";
+  size_t count = 0;
+  if (shell_dep_graph_parse_abstract_entry_auto_partition(
+          partition.data(), partition.size(), "/workspace", caps, nullptr, 0,
+          "X", 1, cases.data(), &count) != SHELL_DEP_OK ||
+      count != 3 || !path(cases[0].graph, "absent") ||
+      !path(cases[1].graph, "yes") || !path(cases[2].graph, "no") ||
+      cases[0].facts[0].kind != SHELL_DEP_SCALAR_EXACT ||
+      cases[0].facts[0].value ||
+      cases[1].facts[0].kind != SHELL_DEP_SCALAR_EXACT ||
+      !cases[1].facts[0].value || cases[1].facts[0].value_len ||
+      cases[2].facts[0].kind != SHELL_DEP_SCALAR_NONEMPTY)
+    return fail("numeric length exhaustive entry partition", partition);
+  source = predicate(R"SAIR(test "${#X}" -eq 0)SAIR");
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          source.data(), source.size(), "/workspace", &limits, &present, 1,
+          &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operation_count ||
+      graph.entry_scalar_count || !shell_dep_graph_validate(&graph).valid)
+    return fail("numeric ambiguous source fallback", source);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -7276,6 +7452,7 @@ int main() {
       !literal_transform_preimages() || !repeated_scalar_preimages(workspace) ||
       !relational_word_equations(workspace) ||
       !relational_contribution_domains(workspace) ||
+      !abstract_integer_and_data_domains(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

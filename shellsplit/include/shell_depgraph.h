@@ -1768,14 +1768,23 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * strengthen literal comparisons and ASCII-anchored case proofs without
  * assuming that concatenated byte lengths are character counts.
  * Signed-decimal comparisons in the admitted pure grammar may consume an
- * abstract operand only if its output is exact in every feasible tuple;
- * argument errors remain errors. These proofs do not materialize unknown
- * bytes or assume presence when the fact is
- * missing. Finite selectors compare all feasible pairs, correlating choices
- * for the same scalar. A default fallback is included in exclusion proofs.
- * For a single literal trim, first or anchored literal replacement (including
- * deletion), or a nondeleting global literal replacement, bounded ASCII
- * output preimages can be excluded using the input scalar facts. Global
+ * abstract operand if its output is exact in every feasible tuple, or if
+ * it is a scalar length with only magnitude-preserving literal affixes
+ * (leading ASCII whitespace, optional sign and zero padding, trailing
+ * ASCII whitespace). The length domain is nonnegative, positive for a
+ * nonempty scalar, and bounded by INTMAX_MAX. Exact non-ASCII input bytes
+ * additionally bound the character count by the byte length without
+ * selecting an executor locale. Identical current scalar lengths with
+ * the same sign compare numerically equal, regardless of padding.
+ * Argument errors remain errors. Longer grouped and recursive predicates
+ * may consume abstract data proved disjoint from every test operator
+ * spelling; the pure grammar and total expansion must still be established.
+ * These proofs do not materialize unknown bytes or assume presence when
+ * the fact is missing. Finite selectors compare all feasible pairs, correlating
+ * choices for the same scalar. A default fallback is included in exclusion
+ * proofs. For a single literal trim, first or anchored literal replacement
+ * (including deletion), or a nondeleting global literal replacement, bounded
+ * ASCII output preimages can be excluded using the input scalar facts. Global
  * inversion rechecks nonoverlapping match order and has a 4096-visit cap.
  * A global one-byte deletion can exclude outputs containing that byte.
  * A positive-width zero-offset slice has an exact ASCII input preimage

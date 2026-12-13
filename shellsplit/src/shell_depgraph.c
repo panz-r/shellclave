@@ -21920,8 +21920,19 @@ dep_partial_parameter(dep_loop_parameter_t parameter,
       variables, parameter.name, parameter.name_length);
   shell_dep_scalar_fact_kind_t kind =
       var ? dep_fact_category(var->kind) : SHELL_DEP_SCALAR_EXACT;
-  if (var && kind == SHELL_DEP_SCALAR_EXACT)
-    return SHELL_DEP_SCALAR_EXACT;
+  if (var && kind == SHELL_DEP_SCALAR_EXACT) {
+    /* Exact bytes need not establish an exact character count when the
+     * executor locale is unspecified within C/POSIX and UTF-8. Preserve
+     * the input fact; only the length result is abstract. No absent or
+     * ASCII value uses this fallback. */
+    const shell_dep_word_value_t *value = &var->value->word;
+    if (parameter.op != 'L' || !value->first ||
+        dep_for_value_is_ascii(value->first, value->first_length) ||
+        shell_source_work_exhausted())
+      return SHELL_DEP_SCALAR_EXACT;
+    kind = SHELL_DEP_SCALAR_NONEMPTY;
+    constraint->length_bytes_upper = value->first_length;
+  }
   bool present =
       kind == SHELL_DEP_SCALAR_PRESENT || kind == SHELL_DEP_SCALAR_NONEMPTY;
   bool nonempty = kind == SHELL_DEP_SCALAR_NONEMPTY;
@@ -22245,6 +22256,7 @@ static shell_dep_scalar_fact_kind_t dep_partial_composed_operand(
       repeat.maybe_nonempty_states = part.maybe_nonempty_states;
       repeat.surely_nonempty_states = part.surely_nonempty_states;
       repeat.max_chars = part.middle_max_chars;
+      repeat.length_bytes_upper = part.length_bytes_upper;
       repeat.transform = part.transform;
       repeat.finite = part.finite;
       repeat.alternate = part.alternate;
@@ -22546,24 +22558,26 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
   uint64_t abstract = proof->present | proof->nonempty;
   if (!abstract)
     return SHELL_DEP_EUNMODELED;
-  /* A complete finite domain of non-operator data preserves the static
-   * template's grammar even in recursive/grouped predicates. Keep the
-   * old restricted positions for operands with unknown bytes. */
-  bool finite_data = true;
+  /* A domain proved disjoint from all operator spellings preserves the
+   * static template's grammar even in recursive/grouped predicates.
+   * Keep the old restricted positions for unrestricted unknown bytes. */
+  bool grammar_data = true;
   for (uint32_t t = 1; t < end; ++t) {
     if (!(abstract & (UINT64_C(1) << t)))
       continue;
     const shell_test_category_values_t *v = &projections[t - 1];
     if (!shell_test_category_complete(v)) {
-      finite_data = false;
+      if (end > 4 && shell_test_abstract_data_only(&constraints[t - 1]))
+        continue;
+      grammar_data = false;
       break;
     }
     for (unsigned i = 0; i < SHELL_TEST_CATEGORY_VALUE_COUNT; ++i)
       if ((v->domain & (1u << i)) &&
           shell_test_static_roles(v->bytes[i], v->lengths[i]))
-        finite_data = false;
+        grammar_data = false;
   }
-  for (uint32_t t = 1; !finite_data && t < end; ++t)
+  for (uint32_t t = 1; !grammar_data && t < end; ++t)
     if (dep_token_static_equals(&tokens->tokens[t], "(") ||
         dep_token_static_equals(&tokens->tokens[t], ")"))
       return SHELL_DEP_EUNMODELED;
@@ -22573,7 +22587,7 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
        dep_token_static_equals(&tokens->tokens[3], "==") ||
        dep_token_static_equals(&tokens->tokens[3], "!=")) &&
       !(abstract & ~((UINT64_C(1) << 2) | (UINT64_C(1) << 4)));
-  if (end > 4 && !finite_data && !counted_negated_binary &&
+  if (end > 4 && !grammar_data && !counted_negated_binary &&
       (abstract != (UINT64_C(1) << (end - 1)) ||
        !(dep_token_static_equals(&tokens->tokens[end - 2], "-n") ||
          dep_token_static_equals(&tokens->tokens[end - 2], "-z") ||
@@ -22624,11 +22638,11 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
     }
     if (status == SHELL_DEP_OK) {
       dep_partial_state_t state = {variables};
-      /* Complete non-role domains cannot change the static grammar. Do not
+      /* Proved non-role domains cannot change the static grammar. Do not
        * re-dispatch them as unrestricted unknown words. The abstract evaluator
        * still verifies that every unknown operand occupies a pure data role. */
       unsigned outcomes =
-          (finite_data || shell_test_refresh(&program))
+          (grammar_data || shell_test_refresh(&program))
               ? shell_test_evaluate_abstract(
                     &program, abstract >> 1, proof->nonempty >> 1, constraints,
                     projections, dep_partial_lookup, &state)
