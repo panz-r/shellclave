@@ -4337,7 +4337,7 @@ bool unknown_compositions_and_repeated_guards(arena &workspace) {
 /* Transform proofs are properties of the entire represented domain, not
  * concrete witnesses. Check admission, selected commands, publication and
  * independent validation against each representative exact state. */
-bool abstract_transforms_and_partitions(arena &workspace) {
+bool abstract_transform_partitions(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(8192, limits))
     return false;
@@ -4456,25 +4456,24 @@ bool abstract_transforms_and_partitions(arena &workspace) {
         graph.scalar_assignments)
       return fail("unsafe transform admission", f.source);
 
-  // Validate copies of the journal against weaker entry facts while leaving
-  // each original graph's borrowed facts intact.
-  std::vector<shell_dep_graph_t> altered;
+  // The graph borrows the entry assumptions. Weakening one must invalidate
+  // the retained proof, not silently change the reached command sequence.
+  auto weakened = excluded;
   const std::string trim = branch("test -n \"${X##abc}\"");
-  if (parse(trim, &excluded) != SHELL_DEP_OK ||
+  if (parse(trim, &weakened) != SHELL_DEP_OK ||
       !selected(trim, graph, "cat p/yes"))
     return fail("trim weakening fixture", trim);
-  altered.push_back(graph);
-  altered[0].entry_scalars = &nonempty;
-  if (shell_dep_graph_validate(&altered[0]).valid)
+  weakened = nonempty;
+  if (shell_dep_graph_validate(&graph).valid)
     return fail("trim proof survived exclusion removal", trim);
+  weakened = nonempty;
   const std::string slice =
       "case \"${X:0:1}\" in ?) cat p/yes;; *) cat p/no;; esac";
-  if (parse(slice, &nonempty) != SHELL_DEP_OK ||
+  if (parse(slice, &weakened) != SHELL_DEP_OK ||
       !selected(slice, graph, "cat p/yes"))
     return fail("slice weakening fixture", slice);
-  altered[0] = graph;
-  altered[0].entry_scalars = &present;
-  if (shell_dep_graph_validate(&altered[0]).valid)
+  weakened = present;
+  if (shell_dep_graph_validate(&graph).valid)
     return fail("slice proof survived nullness weakening", slice);
 
   constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
@@ -4543,7 +4542,8 @@ bool abstract_transforms_and_partitions(arena &workspace) {
   return true;
 }
 
-/* Compare category-wise nullness proofs with concrete representatives. */
+/* Category-wise proof joins preserve unknown bytes and can discover finite
+ * entry boundaries through nullness-producing transformations. */
 bool correlated_nullness_partitions(arena &workspace) {
   shell_dep_limits_t limits;
   if (!workspace.limits(8192, limits))
@@ -4667,15 +4667,15 @@ bool correlated_nullness_partitions(arena &workspace) {
         graph.scalar_assignments)
       return fail("uncertain category proof admitted", f.source);
 
-  const shell_dep_entry_scalar_t weakened = {
-      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_NONEMPTY, 0, {}};
+  auto weakened = excluded;
   const std::string deletion = branch("test -n \"${X/abc/}\"");
-  if (parse(deletion, &excluded) != SHELL_DEP_OK ||
+  if (parse(deletion, &weakened) != SHELL_DEP_OK ||
       !selected(deletion, graph, "cat p/yes"))
     return fail("deletion weakening fixture", deletion);
-  std::vector<shell_dep_graph_t> altered{graph};
-  altered[0].entry_scalars = &weakened;
-  if (shell_dep_graph_validate(&altered[0]).valid)
+  weakened.kind = SHELL_DEP_SCALAR_NONEMPTY;
+  weakened.value = nullptr;
+  weakened.value_len = 0;
+  if (shell_dep_graph_validate(&graph).valid)
     return fail("deletion proof survived exclusion removal", deletion);
 
   constexpr size_t capacity = SHELL_DEP_ENTRY_VALUE_MAX_PARTITIONS;
@@ -4735,7 +4735,6 @@ bool correlated_nullness_partitions(arena &workspace) {
           item.graph.scalar_assignments)
         return fail("partial nullness partition published", source);
   }
-
   return true;
 }
 
@@ -4933,21 +4932,23 @@ bool category_value_projections(arena &workspace) {
         return fail("common field concrete refinement", f.source);
     }
   }
-  const shell_dep_entry_scalar_t weakened = {
-      "X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}};
-  if (parse(exact[0].source, &nullish, false) != SHELL_DEP_OK ||
+  // The graph borrows the fact: a weakened retained assumption must not
+  // validate an output or predicate no longer proved for the entire domain.
+  auto weakened = nullish;
+  if (parse(exact[0].source, &weakened, false) != SHELL_DEP_OK ||
       !paths_are(exact[0].paths))
     return fail("common field weakening fixture", exact[0].source);
-  std::vector<shell_dep_graph_t> altered{graph};
-  altered[0].entry_scalars = &weakened;
-  if (shell_dep_graph_validate(&altered[0]).valid)
+  weakened.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
     return fail("common field survived weakened fact", exact[0].source);
-  if (parse(positive[5].source, &excluded, true) != SHELL_DEP_OK ||
+  weakened = excluded;
+  if (parse(positive[5].source, &weakened, true) != SHELL_DEP_OK ||
       !paths_are({"/workspace/p/yes"}))
     return fail("projected exclusion fixture", positive[5].source);
-  altered[0] = graph;
-  altered[0].entry_scalars = &weakened;
-  if (shell_dep_graph_validate(&altered[0]).valid)
+  weakened.kind = SHELL_DEP_SCALAR_PRESENT;
+  weakened.value = nullptr;
+  weakened.value_len = 0;
+  if (shell_dep_graph_validate(&graph).valid)
     return fail("projected equality survived exclusion removal",
                 positive[5].source);
 
@@ -5066,7 +5067,7 @@ bool multi_axis_category_projections(arena &workspace) {
       branch("test \"${X:+2}${Y:+3}\" -ge 0"),
       branch("test ${X+a}${Y+b} != z"),
       branch("test -z \"${X+a}\" -o -n \"${X+-a}\""),
-      branch("test \"${X+a}${Y+b}${Z+c}\" != z"),
+      branch("test \"${X+a}${Y+b}${Z+c}${W+d}\" != z"),
       "case \"${X+a}${Y+b}\" in a) cat p/yes;; *) cat p/no;; esac",
       // A pure finite predicate proof must not publish the general graph
       // builder's conservative, incompatible unary file-test edges.
@@ -5076,7 +5077,7 @@ bool multi_axis_category_projections(arena &workspace) {
     if (parse(source, nullptr, 0, true) == SHELL_DEP_OK || !unpublished())
       return fail("multi-axis uncertainty or incompatible edges", source);
 
-  const shell_dep_entry_scalar_t nullish[] = {
+  shell_dep_entry_scalar_t nullish[] = {
       {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
       {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}}};
   const std::string incompatible =
@@ -5118,12 +5119,10 @@ bool multi_axis_category_projections(arena &workspace) {
   if (parse(exact[0].source, nullish, 2, false) != SHELL_DEP_OK ||
       !paths_are(exact[0].paths))
     return fail("multi-axis weakening fixture", exact[0].source);
-  const shell_dep_entry_scalar_t weakened[] = {
-      nullish[0], {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT, 0, {}}};
-  shell_dep_graph_t weakened_graph = graph;
-  weakened_graph.entry_scalars = weakened;
-  if (shell_dep_graph_validate(&weakened_graph).valid)
+  nullish[1].kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
     return fail("multi-axis common field survived weakening", exact[0].source);
+  nullish[1].kind = SHELL_DEP_SCALAR_NULLISH;
   const std::string ordered = "cat \"p/${X+a}${Y+b}${X-a}${Y-b}\"";
   if (parse(ordered, nullish, 2, false) == SHELL_DEP_OK || !unpublished())
     return fail("multi-axis nonconstant field admitted", ordered);
@@ -5197,6 +5196,171 @@ bool multi_axis_category_projections(arena &workspace) {
   return true;
 }
 
+/* Category projections with three axes and with only partly exact outputs.
+ * Each feasible input state is considered; an unresolved tuple is not
+ * discarded and a nonempty input never acquires a representative value. */
+bool partial_joint_projections(arena &workspace) {
+  shell_dep_limits_t limits;
+  if (!workspace.limits(8192, limits))
+    return false;
+  shell_dep_graph_t graph;
+  auto branch = [](const char *guard) {
+    return std::string("if ") + guard + "; then cat p/yes; else cat p/no; fi";
+  };
+  auto parse = [&](const std::string &source,
+                   const shell_dep_entry_scalar_t *facts, size_t count,
+                   bool abstract = true) {
+    return abstract ? shell_dep_graph_parse_with_abstract_predicates(
+                          source.data(), source.size(), "/workspace", &limits,
+                          facts, count, &graph)
+                    : shell_dep_graph_parse_with_entry_scalars(
+                          source.data(), source.size(), "/workspace", &limits,
+                          facts, count, &graph);
+  };
+  auto paths_are = [&](const std::vector<std::string> &wanted) {
+    std::vector<std::string> paths;
+    return shell_dep_graph_validate(&graph).valid &&
+           predicate_paths(graph, paths) && paths == wanted;
+  };
+  auto unpublished = [&]() {
+    return !graph.node_count && !graph.edge_count && !graph.sair_operations &&
+           !graph.entry_scalars && !graph.scalar_assignments;
+  };
+  const std::string positive[] = {
+      branch("test \"${X+a}${Y+b}${Z+c}\" != z"),
+      branch("test \"${X+a}${Y+a}${Z+a}\" = \"${Z+a}${Y+a}${X+a}\""),
+      branch("test \"1${X:+2}${Y:+3}${Z:+4}\" -ge 1"),
+      "case \"${X+a}${Y+b}${Z+c}\" in ''|a|b|c|ab|ac|bc|abc) cat p/yes;; *) "
+      "cat p/no;; esac",
+      branch("test -v X -o z != \"${X-q}${Y+a}\""),
+      branch("test -v X -o z != \"${X-q}${Y+a}${Z+b}\""),
+      branch("test -v X -o -n \"${X-q}${Y-}\""),
+      branch("test -v X -o -n \"${X-q}${Y-a}${Z-b}\""),
+  };
+  const char *values[] = {nullptr, "", "a", "v", " x y ", "\xff"};
+  for (const auto &source : positive) {
+    if (parse(source, nullptr, 0) != SHELL_DEP_OK ||
+        !paths_are({"/workspace/p/yes"}))
+      return fail("partial joint category proof", source);
+    bool abstract_value = false;
+    for (uint32_t i = 0; i < graph.sair_operation_count; ++i) {
+      const auto &op = graph.sair_operations[i];
+      if (op.kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op.value_kind != SHELL_SAIR_VALUE_EXACT) {
+        if (op.value || op.value_len)
+          return fail("partial joint invented value", source);
+        abstract_value = true;
+      }
+    }
+    if (!abstract_value)
+      return fail("partial joint missing abstract value", source);
+    for (const char *x : values)
+      for (const char *y : values)
+        for (const char *z : values) {
+          const shell_dep_entry_scalar_t facts[] = {
+              {"X",
+               x,
+               1,
+               x ? static_cast<uint32_t>(strlen(x)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}},
+              {"Y",
+               y,
+               1,
+               y ? static_cast<uint32_t>(strlen(y)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}},
+              {"Z",
+               z,
+               1,
+               z ? static_cast<uint32_t>(strlen(z)) : 0,
+               SHELL_DEP_SCALAR_EXACT,
+               0,
+               {}}};
+          if (parse(source, facts, 3) != SHELL_DEP_OK ||
+              !paths_are({"/workspace/p/yes"}))
+            return fail("partial joint concrete refinement", source);
+        }
+  }
+  shell_dep_entry_scalar_t x = {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_PRESENT,
+                                0,   {}};
+  const std::string length = branch("test \"${#X}\" != \"${X:+0}\"");
+  const std::string length_case =
+      "case \"${#X}\" in 0|[123456789]*) cat p/yes;; *) cat p/no;; esac";
+  for (const auto &source : {length, length_case}) {
+    if (parse(source, &x, 1) != SHELL_DEP_OK ||
+        !paths_are({"/workspace/p/yes"}))
+      return fail("category-refined positive length", source);
+  }
+  const std::string positive_length =
+      "case \"${#X}\" in [123456789]*) cat p/yes;; *) cat p/no;; esac";
+  x.kind = SHELL_DEP_SCALAR_NONEMPTY;
+  if (parse(positive_length, &x, 1) != SHELL_DEP_OK ||
+      !paths_are({"/workspace/p/yes"}))
+    return fail("positive decimal case", positive_length);
+  x.kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("positive decimal case survives weakening", positive_length);
+  if (parse(positive_length, &x, 1) == SHELL_DEP_OK || !unpublished())
+    return fail("uncertain decimal case admitted", positive_length);
+  const std::string uncertain[] = {
+      branch("test \"${X+a}${Y+b}${Z+c}\" = abc"),
+      branch("test \"${X+a}${Y+b}${Z+c}${W+d}\" != z"),
+      branch("test \"${X+a}${Y+b}${Z+c}\" = \"${Z+c}${Y+b}${X+a}\""),
+      branch("test \"1${X:+2}${Y:+3}${Z:+x}\" -ge 1"),
+      branch("test -v X -o -n \"${X-}${Y-}\""),
+      branch("test -v X -o -n \"${X-q}${Y}${Z-b}\""),
+      branch("test -v X -o z != \"${X-z}${Y+a}${Z+b}\""),
+      branch("test -v X -o 1 -le \"1${X-q}${Y-}\""),
+      "case \"${X+a}${Y+b}${Z+c}\" in abc) cat p/yes;; *) cat p/no;; esac",
+  };
+  for (const auto &source : uncertain)
+    if (parse(source, nullptr, 0) == SHELL_DEP_OK || !unpublished())
+      return fail("partial joint uncertainty or error admitted", source);
+  shell_dep_entry_scalar_t nullish[] = {
+      {"X", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+      {"Y", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}},
+      {"Z", nullptr, 1, 0, SHELL_DEP_SCALAR_NULLISH, 0, {}}};
+  const std::string value = "${X+a}${X-a}${Y+b}${Y-b}${Z+c}${Z-c}";
+  const std::string command = "cat \"p/" + value + "\"";
+  const std::string exact[] = {
+      command,
+      "cat p/" + value,
+      "for W in \"" + value + "\"; do cat \"p/$W\"; done",
+  };
+  for (const auto &source : exact)
+    if (parse(source, nullish, 3, false) != SHELL_DEP_OK ||
+        !paths_are({"/workspace/p/abc"}) ||
+        (graph.status & (SHELL_DEP_STATUS_ABSTRACT_ARGV |
+                         SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE)))
+      return fail("three-axis common exact field", source);
+  const std::string case_source =
+      "case " + value + " in abc) cat p/yes;; *) cat p/no;; esac";
+  if (parse(case_source, nullish, 3, false) != SHELL_DEP_OK ||
+      !paths_are({"/workspace/p/yes"}))
+    return fail("three-axis common exact selector", case_source);
+  const std::string rebind =
+      "for W in a b; do " + command + "; for Z in z; do :; done; done";
+  if (parse(rebind, nullish, 3, false) != SHELL_DEP_OK ||
+      !paths_are({"/workspace/p/abc", "/workspace/p/abcz"}))
+    return fail("three-axis rebinding", rebind);
+  if (parse(command, nullish, 3, false) != SHELL_DEP_OK)
+    return fail("three-axis weakening fixture", command);
+  nullish[2].kind = SHELL_DEP_SCALAR_PRESENT;
+  if (shell_dep_graph_validate(&graph).valid)
+    return fail("three-axis common field survives weakening", command);
+  shell_dep_entry_analysis_t analysis;
+  if (shell_dep_graph_parse_abstract_entry_or_source(
+          uncertain[0].data(), uncertain[0].size(), "/workspace", &limits,
+          nullptr, 0, &graph, &analysis) != SHELL_DEP_OK ||
+      analysis != SHELL_DEP_ENTRY_SOURCE_ONLY || graph.sair_operations ||
+      graph.entry_scalars || !shell_dep_graph_validate(&graph).valid)
+    return fail("three-axis source fallback", uncertain[0]);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -5222,10 +5386,11 @@ int main() {
       !loop_history_validation(workspace) ||
       !source_journal_validation(workspace) ||
       !unknown_compositions_and_repeated_guards(workspace) ||
-      !abstract_transforms_and_partitions(workspace) ||
+      !abstract_transform_partitions(workspace) ||
       !correlated_nullness_partitions(workspace) ||
       !category_value_projections(workspace) ||
       !multi_axis_category_projections(workspace) ||
+      !partial_joint_projections(workspace) ||
       !abstract_wildcard_boundaries(workspace) || !automatic_case_partitions())
     return 1;
   for (unsigned form = 0; form < 256; ++form) {

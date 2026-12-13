@@ -1687,9 +1687,9 @@ shell_dep_graph_parse(const char *cmd, size_t cmd_len, const char *initial_cwd,
  * NONEMPTY also selects ${name:+word}. NULLISH selects ${name:-word},
  * ${name:+word} (empty), or ${name-} (empty). A known-present zero-length
  * substring and a longest trim whose pattern consists only of stars yield
- * empty. For a composition with up to two uncertain scalar names, a bounded
+ * empty. For a composition with up to three uncertain scalar names, a bounded
  * category projection (absent, empty, nonempty) can also prove one common
- * exact field across every feasible tuple (at most nine). This uses at most
+ * exact field across every feasible tuple (at most 27). This uses at most
  * 4096 source word bytes and 256 output bytes; nonempty inputs remain
  * abstract. The
  * original field-cardinality and expansion-totality checks still apply.
@@ -1732,27 +1732,36 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * even without entry facts, including identical total composed expressions.
  * Abstract scalar lengths are canonical decimal strings and exclude zero
  * when the scalar is known nonempty. For present scalars, constant slices
- * with nonnegative lengths retain character-count bounds. Zero-offset
- * unbounded slices, empty or shortest all-star trims, and literal identity
+ * with nonnegative lengths retain sound character-count bounds. Zero-offset
+ * unbounded slices, empty/shortest all-star trims and literal identity
  * replacements preserve the scalar's identity and exclusions. Nondeleting
- * literal replacements preserve nonemptiness. A literal trim or single-match
- * deletion preserves it when a nonempty entry fact excludes the whole
- * pattern. Total transforms can retain equality even when their output may be
- * empty. Analyze absent, empty and nonempty categories consistently for each
- * scalar across pure predicates and composed words, including comparisons
- * with empty middles and literal affixes. A default fallback is included in
- * exclusion proofs. An operand can have an exact output for each feasible
- * category tuple without having one output common to all tuples. A composed
- * finite operand can cover up to two scalar axes and nine outputs of 256 bytes
- * each. Signed-decimal comparisons in the admitted pure grammar can use an
- * abstract operand whose output is exact for every feasible tuple. Invalid
- * arguments remain errors. Partial operands are restricted to the final
- * command of a sequential guard. Longer recursive expressions admit complete
- * finite domains with non-operator output bytes, preserving the source-static
- * grammar including grouping. Otherwise they admit only one abstract final
- * -n/-z or right-hand string comparison operand without grouping. A predicate
- * correlates at most three scalar axes (27 tuples). Earlier guard commands
- * require concrete argv. No unknown
+ * literal replacements preserve nonemptiness; literal trims and single-match
+ * deleting replacements do so if the whole pattern is excluded by a
+ * nonempty entry fact. Global deletion needs a stronger proof. Total admitted
+ * trims and deleting replacements retain identity even when their result's
+ * nullness is unknown. A bounded category-wise analysis correlates absence,
+ * empty and nonempty states of the same scalar across pure predicates and
+ * within composed words, including comparisons with empty middles and known
+ * affixes. Different scalar names are not correlated. Where an admitted
+ * operand has a proved exact output for a scalar category, the predicate
+ * proof can use those bytes for that category only. This includes a bounded
+ * composed finite selector (up to three scalar axes, 27 outputs of 256
+ * bytes each) and category-specific default or transform results. Partial grids
+ * may refine a separately proved total word without assuming the remaining
+ * outputs are exact; a tuple can prove nonemptiness without exact bytes.
+ * Signed-decimal comparisons in the admitted pure grammar may consume an
+ * abstract operand only if its output is exact in every feasible tuple;
+ * argument errors remain errors. These proofs do not materialize unknown
+ * bytes or assume presence when the fact is
+ * missing. Finite selectors compare all feasible pairs, correlating choices
+ * for the same scalar. A default fallback is included in exclusion proofs.
+ * Partial operands are restricted to the
+ * final command of a sequential guard. Longer recursive expressions admit
+ * complete finite domains with non-operator output bytes, preserving
+ * the source-static grammar including grouping. Otherwise they admit only
+ * one abstract final -n/-z or right-hand string comparison operand without
+ * grouping. A predicate correlates at most three scalar axes (27 tuples).
+ * Earlier guard commands require concrete argv. No unknown
  * bytes are substituted. SHELL_DEP_STATUS_ABSTRACT_ARGV distinguishes such
  * results with unknown operand bytes. The per-command masks above identify the
  * unavailable argument bytes (including any heuristic pathname-shaped data).
@@ -1761,10 +1770,12 @@ shell_dep_error_t shell_dep_graph_parse_with_entry_scalars(
  * or glob) may retain unknown bytes when earlier patterns are excluded
  * or when all feasible finite values select the same arm or all miss. A
  * simple finite selector has at most two values; a composed selector may
- * have up to nine category-specific values, each at most 256 bytes. For
+ * have up to 27 category-specific values, each at most 256 bytes. For
  * unknown strings, ASCII affixes and a guaranteed middle character can prove
- * that a wildcard matches every feasible value or none. A literal exclusion
- * alone does not rule out a wildcard.
+ * that
+ * a wildcard matches every feasible value or none. A positive decimal
+ * length has a nonzero first digit. A partial selector projection may
+ * combine exact and abstract tuple proofs when all select the same arm.
  * SHELL_DEP_STATUS_SAIR_ABSTRACT_VALUE marks those
  * non-command values, not abstract argv. Command-only signatures can
  * still be concrete. All entry
