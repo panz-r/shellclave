@@ -119,6 +119,14 @@ static void suppressed_process_child_grammar(void) {
     CHECK(status_draft.header_count == 1);
     CHECK(shell_parse_fast(valid[i], n, &strict, &result) == SHELL_OK);
   }
+  /* The array assignment stops draft projection inside the open process
+   * substitution. Check the remaining grammar without publishing a child
+   * command or treating a fallback rejection as proof of invalid syntax. */
+  static const char pending[] = "echo \"${x:->(a=(x); echo hi";
+  static const char rejected[] = "echo \"${x:->(a=(x); |";
+  status_check(pending, sizeof(pending) - 1, SHELL_SOURCE_INCOMPLETE);
+  CHECK(status_draft.header_count == 1);
+  status_check(rejected, sizeof(rejected) - 1, SHELL_SOURCE_UNSUPPORTED);
   /* A grammar-only process spelling can still contain an active command
    * substitution in the surrounding word's expansion rules. */
   static const char nested[] = "echo \"${x:-<(echo $(echo hi))}\"";
