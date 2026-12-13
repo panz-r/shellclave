@@ -8775,6 +8775,102 @@ TEST(test_unused_process_descriptor_setup) {
   pass_count++;
 }
 
+TEST(validation_mixed_word_substitution_kind) {
+  shell_dep_graph_t g;
+  ASSERT(parse("cat $(echo a) <(echo b)", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  unsigned checked = 0;
+  for (uint32_t i = 0; i < g.edge_count; ++i) {
+    shell_dep_edge_t *e = &g.edges[i];
+    if (e->type != SHELL_EDGE_SUBST)
+      continue;
+    e->flags ^= SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD;
+    ASSERT(!shell_dep_graph_validate(&g).valid);
+    e->flags ^= SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD;
+    ++checked;
+  }
+  ASSERT(checked == 2);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  pass_count++;
+}
+
+TEST(validation_direct_capture_producer_fd) {
+  shell_dep_graph_t g;
+  ASSERT(parse("cat $(echo a)", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  unsigned checked = 0;
+  for (uint32_t i = 0; i < g.edge_count; ++i) {
+    shell_dep_edge_t *e = &g.edges[i];
+    if (e->type == SHELL_EDGE_SUBST) {
+      ASSERT(e->source_fd == 1);
+      e->source_fd = 2;
+      ASSERT(!shell_dep_graph_validate(&g).valid);
+      e->source_fd = 1;
+      ++checked;
+    }
+  }
+  ASSERT(checked == 1);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  /* A real redirect can make stderr a capture producer. */
+  ASSERT(parse("cat $(echo a 2>&1)", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  pass_count++;
+}
+
+TEST(validation_nested_inherited_fd_identity) {
+  shell_dep_graph_t g;
+  ASSERT(parse("cat $(echo a)", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  int child = find_nth_cmd(&g, 1);
+  ASSERT(child >= 0);
+  unsigned reads = 0, writes = 0;
+  for (uint32_t i = 0; i < g.edge_count; ++i) {
+    shell_dep_edge_t *e = &g.edges[i];
+    if (e->type == SHELL_EDGE_READ && e->to == (uint32_t)child &&
+        g.nodes[e->from].type == SHELL_NODE_FD) {
+      ASSERT(e->target_fd == 0);
+      e->target_fd = 2;
+      ASSERT(!shell_dep_graph_validate(&g).valid);
+      e->target_fd = 0;
+      ++reads;
+    }
+    if (e->type == SHELL_EDGE_WRITE && e->from == (uint32_t)child &&
+        g.nodes[e->to].type == SHELL_NODE_FD) {
+      ASSERT(e->source_fd == 2);
+      e->source_fd = 1;
+      ASSERT(!shell_dep_graph_validate(&g).valid);
+      e->source_fd = 2;
+      ++writes;
+    }
+  }
+  ASSERT(reads == 1 && writes == 1);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  pass_count++;
+}
+
+TEST(validation_nested_async_input_fd) {
+  shell_dep_graph_t g;
+  ASSERT(parse("cat $(cat &)", &g) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  unsigned checked = 0;
+  for (uint32_t i = 0; i < g.edge_count; ++i) {
+    shell_dep_edge_t *e = &g.edges[i];
+    if (e->type == SHELL_EDGE_READ && g.nodes[e->from].type == SHELL_NODE_DOC &&
+        (g.nodes[e->from].doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT)) {
+      ASSERT(e->target_fd == 0);
+      e->target_fd = 1;
+      ASSERT(!shell_dep_graph_validate(&g).valid);
+      e->target_fd = 0;
+      ++checked;
+    }
+  }
+  ASSERT(checked == 1);
+  ASSERT(shell_dep_graph_validate(&g).valid);
+  pass_count++;
+}
+
+/* --- COMPLEX COMMANDS --- */
+
 TEST(graph_dump_contract) {
   FILE *output = tmpfile();
   ASSERT(output != NULL);
@@ -22843,6 +22939,10 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_argv_as_file_setup_operand);
   RUN(test_unused_output_file_setup);
   RUN(test_unused_process_descriptor_setup);
+  RUN(validation_mixed_word_substitution_kind);
+  RUN(validation_direct_capture_producer_fd);
+  RUN(validation_nested_inherited_fd_identity);
+  RUN(validation_nested_async_input_fd);
 
   printf("\nComplex:\n");
   RUN(graph_dump_contract);

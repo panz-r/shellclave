@@ -32172,6 +32172,55 @@ static SHELL_NONNULL(1, 3) int dep_compare_named_fd_copy_sources(
   return a->source_fd < b->source_fd ? -1 : a->source_fd != b->source_fd;
 }
 
+/* Identify a direct producer's enclosing retained argv expansion. A consumer
+ * may contain both capture and process words; consumer-wide admission cannot
+ * establish which expansion produced this edge. Limit the negative proof to
+ * unambiguous ordinary argv spans and a bounded private source scan. */
+static SHELL_NONNULL(1, 2) char dep_direct_argv_substitution_kind(
+    const shell_dep_graph_t *g, const dep_validation_index_t *index,
+    uint32_t producer, uint32_t owner) {
+  const shell_dep_node_t *node = &g->nodes[producer];
+  const shell_dep_cmd_t *cmd = &g->nodes[owner].cmd;
+  uint32_t last_length;
+  const char *first = dep_execution_occurrence(node);
+  const char *last = dep_execution_last_span(node, &last_length);
+  if ((g->status & SHELL_DEP_STATUS_TRUNCATED) ||
+      g->nodes[owner].execution_ordinal || cmd->has_redirections ||
+      cmd->kind != SHELL_COMMAND_SIMPLE || index->command_assignment[owner] ||
+      index->unowned_assignment || !first || !last ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS)
+    return 0;
+  for (uint32_t i = 0; i < cmd->token_count; ++i) {
+    dep_token_t word = {cmd->tokens[i], cmd->token_lens[i]};
+    if (!word.start || !word.len || word.len > 4096 ||
+        !dep_producer_may_be_within_span(node, word.start, word.len))
+      continue;
+    _Alignas(max_align_t) unsigned char scratch[16384];
+    shell_source_operation_t previous = shell_source_operation_suspend();
+    shell_source_operation_begin(word.start, word.len);
+    shell_source_workspace_scope_t scope =
+        shell_source_workspace_begin_retained(word.start, word.len, scratch,
+                                              sizeof(scratch));
+    shell_source_substitution_scan_t scan = {0};
+    dep_token_t fragment;
+    char kind = 0;
+    while (dep_next_word_substitution(&word, &scan, &fragment) ==
+           SHELL_SOURCE_SCAN_FOUND) {
+      if (dep_producer_may_be_within_span(node, fragment.start, fragment.len)) {
+        kind = fragment.start[0];
+        break;
+      }
+    }
+    if (shell_source_scratch_exhausted() || shell_source_work_exhausted())
+      kind = 0;
+    shell_source_workspace_end(scope);
+    shell_source_operation_end();
+    shell_source_operation_restore(previous);
+    return kind;
+  }
+  return 0;
+}
+
 /* Document operands and case selectors retain their own expansion source.
  * Descriptor-bearing routes may originate outside these spans, so this
  * applies only to direct word capture and its intermediate collector. */
@@ -36254,6 +36303,24 @@ dep_validate_graph(const shell_dep_graph_t *g) {
   uint8_t lowered_routes[SHELL_DEP_MAX_NODES] = {0};
   /* ARG edges that belong to a lowered segment have one matched argv word. */
   uint8_t lowered_token_by_arg_edge[SHELL_DEP_MAX_EDGES];
+  /* Substitution pipes alone do not rename inherited descriptors. Exclude
+   * any explicit setup or compound owner before extending the flat stream
+   * identity proofs to nested simple commands. */
+  bool unremapped_streams =
+      r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED);
+  if (r.valid && !(g->status & SHELL_DEP_STATUS_TRUNCATED)) {
+    for (uint32_t n = 0; n < g->node_count; ++n) {
+      const shell_dep_node_t *node = &g->nodes[n];
+      if (node->type == SHELL_NODE_GROUP ||
+          (node->type == SHELL_NODE_CMD && node->cmd.has_redirections))
+        unremapped_streams = false;
+    }
+    for (uint32_t i = 0; i < g->edge_count && unremapped_streams; ++i)
+      if (g->edges[i].type == SHELL_EDGE_FD_OPEN ||
+          g->edges[i].type == SHELL_EDGE_FD_CLOSE)
+        unremapped_streams = false;
+  }
+
   for (uint32_t i = 0;
        i < g->edge_count && r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS;
        i++) {
@@ -36522,6 +36589,19 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           (ft == SHELL_NODE_CMD || ft == SHELL_NODE_GROUP ||
            ft == SHELL_NODE_TIME))
         ok = dep_validate_capture_producer_scope(g, &index, e->from, e->to);
+      if (ok && ft == SHELL_NODE_CMD && tt == SHELL_NODE_CMD &&
+          (e->flags == SHELL_DEP_EDGE_FLAG_NONE ||
+           e->flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD)) {
+        char kind =
+            dep_direct_argv_substitution_kind(g, &index, e->from, e->to);
+        if (kind == '$' || kind == '`')
+          ok = e->flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD;
+        else if (kind == '<')
+          ok = e->flags == SHELL_DEP_EDGE_FLAG_NONE;
+        if (ok && unremapped_streams &&
+            (kind == '$' || kind == '`' || kind == '<'))
+          ok = e->source_fd == 1;
+      }
       if (ok && ft == SHELL_NODE_DOC && tt == SHELL_NODE_DOC)
         ok = dep_validate_file_capture_into_document(
             g, &index, e->to, &g->nodes[e->from].doc,
@@ -37055,6 +37135,17 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_edge_error(&r, i, "duplicate effective byte route");
         continue;
       }
+    }
+    if (ok && unremapped_streams) {
+      if ((e->type == SHELL_EDGE_READ && ft == SHELL_NODE_FD &&
+           e->target_fd != g->nodes[e->from].fd.number) ||
+          (e->type == SHELL_EDGE_WRITE && tt == SHELL_NODE_FD &&
+           ft == SHELL_NODE_CMD && e->source_fd != g->nodes[e->to].fd.number))
+        ok = false;
+      if (e->type == SHELL_EDGE_READ && ft == SHELL_NODE_DOC &&
+          (g->nodes[e->from].doc.flags & SHELL_DEP_DOC_FLAG_IMPLICIT) &&
+          e->target_fd != 0)
+        ok = false;
     }
     if (!ok) {
       dep_validation_edge_error(
